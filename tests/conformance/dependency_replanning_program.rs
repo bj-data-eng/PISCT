@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::dependency_replanning_matrix::{
-    CaseFamily, CaseId, DependencyReplanningMatrix, ExpectedResult, MatrixCase,
+    CaseFamily, CaseId, DependencyReplanningMatrix, MatrixCase,
 };
 
 const MAX_PUBLIC_STEPS: usize = 12;
@@ -372,7 +372,6 @@ pub(super) struct CaseDescriptor {
     pub(super) semantic: CaseId,
     pub(super) precondition: CasePrecondition,
     pub(super) requests: Vec<PublicRequestShape>,
-    pub(super) expected_results: Vec<ExpectedResult>,
     pub(super) transition: ExpectedTransition,
     pub(super) readback: ReadbackDescription,
 }
@@ -617,7 +616,6 @@ pub(super) struct ValidatedPublicProgram {
     case_id: CaseId,
     id: ProgramId,
     fixture_definition: FixtureDefinitionIdentity,
-    expected_result: ExpectedResult,
     required_readback: String,
     capabilities: BTreeSet<PublicCapability>,
     captures: Vec<CaptureDeclaration>,
@@ -643,10 +641,6 @@ impl ValidatedPublicProgram {
         }
     }
 
-    pub(super) const fn expected_result(&self) -> ExpectedResult {
-        self.expected_result
-    }
-
     pub(super) fn required_readback(&self) -> &str {
         &self.required_readback
     }
@@ -659,8 +653,8 @@ impl ValidatedPublicProgram {
         self.steps.iter().map(|step| step.request.clone())
     }
 
-    pub(super) const fn descriptor(&self) -> &CaseDescriptor {
-        &self.descriptor
+    pub(super) const fn precondition_lifecycle(&self) -> &LifecycleDescriptor {
+        &self.descriptor.precondition.lifecycle
     }
 
     pub(super) fn result_operations(&self) -> Vec<PublicOperation> {
@@ -700,6 +694,53 @@ impl ValidatedPublicProgram {
             expected_database_residue: self.cleanup.expected_database_residue,
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn with_execution_from_for_test(&self, divergent: &Self) -> Self {
+        let mut swapped = divergent.clone();
+        swapped.case_id = self.case_id;
+        swapped.id = self.id.clone();
+        swapped.fixture_definition = self.fixture_definition.clone();
+        swapped.descriptor.semantic = self.case_id;
+        swapped.descriptor.precondition.semantic = self.case_id;
+        swapped.descriptor.transition.semantic = self.case_id;
+        swapped.descriptor.readback.semantic = self.case_id;
+        for request in &mut swapped.descriptor.requests {
+            request.replace_semantic_for_test(self.case_id);
+        }
+        for step in &mut swapped.steps {
+            step.request.replace_semantic_for_test(self.case_id);
+        }
+        swapped
+    }
+}
+
+#[cfg(test)]
+impl PublicRequestShape {
+    fn replace_semantic_for_test(&mut self, semantic: CaseId) {
+        match self {
+            Self::DependencyEdit(request) => request.semantic = semantic,
+            Self::PlanningPublication {
+                semantic: value, ..
+            }
+            | Self::NextAction {
+                semantic: value, ..
+            }
+            | Self::RolePrompt {
+                semantic: value, ..
+            }
+            | Self::RoleVerification {
+                semantic: value, ..
+            }
+            | Self::RoleSubmission {
+                semantic: value, ..
+            }
+            | Self::AssignmentCorrection {
+                semantic: value, ..
+            }
+            | Self::FullStatusReadback { semantic: value } => *value = semantic,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -722,7 +763,6 @@ pub(super) struct AuthoredPublicProgram {
     case_id: CaseId,
     id: ProgramId,
     fixture_definition: FixtureDefinitionIdentity,
-    expected_result: ExpectedResult,
     required_readback: String,
     capabilities: Vec<PublicCapability>,
     captures: Vec<CaptureDeclaration>,
@@ -733,14 +773,18 @@ pub(super) struct AuthoredPublicProgram {
 }
 
 impl AuthoredPublicProgram {
-    fn lower(case: &MatrixCase, fixture_ordinal: usize) -> Result<Self, ProgramValidationError> {
-        let descriptor = descriptor_for_case(case);
+    fn lower(
+        case: &MatrixCase,
+        record: DeclarativeProgramRecord,
+        fixture_ordinal: usize,
+    ) -> Result<Self, ProgramValidationError> {
+        let descriptor = descriptor_for_record(case.id(), &record);
         let requests = descriptor.requests.clone();
         let operations = requests
             .iter()
             .map(PublicRequestShape::operation)
             .collect::<Vec<_>>();
-        let result_step_ordinals = result_operation_indexes(&descriptor, &operations)
+        let result_step_ordinals = result_operation_indexes(record.result_capture, &operations)
             .into_iter()
             .map(|index| u8::try_from(index + 1).expect("bounded program result ordinal"))
             .collect();
@@ -780,7 +824,6 @@ impl AuthoredPublicProgram {
                 "p04-c05-t02-fixture-{fixture_ordinal:02}-{}",
                 case.id().as_str()
             )),
-            expected_result: case.expected_result(),
             required_readback: case.required_readback().to_owned(),
             capabilities,
             captures: CaptureSlot::ALL
@@ -830,26 +873,12 @@ impl AuthoredPublicProgram {
         {
             return Err(ProgramValidationError::DescriptorMismatch);
         }
-        if self.expected_result
-            != *self
-                .descriptor
-                .expected_results
-                .last()
-                .expect("closed descriptor has a result")
-        {
-            return Err(ProgramValidationError::DescriptorMismatch);
-        }
         let authored_operations = self
             .descriptor
             .requests
             .iter()
             .map(PublicRequestShape::operation)
             .collect::<Vec<_>>();
-        let expected_result_ordinals =
-            result_operation_indexes(&self.descriptor, &authored_operations)
-                .into_iter()
-                .map(|index| u8::try_from(index + 1).expect("bounded expected result ordinal"))
-                .collect::<Vec<_>>();
         let mut expected_operations = authored_operations;
         if expected_operations
             .last()
@@ -870,7 +899,7 @@ impl AuthoredPublicProgram {
                 .unwrap_or(expected_operations[0]);
             return Err(ProgramValidationError::MissingOperation(missing));
         }
-        if self.result_step_ordinals != expected_result_ordinals
+        if self.result_step_ordinals.is_empty()
             || self
                 .result_step_ordinals
                 .iter()
@@ -967,7 +996,6 @@ impl AuthoredPublicProgram {
             case_id: self.case_id,
             id: self.id,
             fixture_definition: self.fixture_definition,
-            expected_result: self.expected_result,
             required_readback: self.required_readback,
             capabilities: actual_capabilities,
             captures: self.captures,
@@ -1006,6 +1034,11 @@ pub(super) struct DependencyReplanningPrograms {
 
 impl DependencyReplanningPrograms {
     pub(super) fn lower(matrix: &DependencyReplanningMatrix) -> Result<Self, ProgramCatalogError> {
+        let mut records = declarative_program_records();
+        if records.len() != 27 {
+            return Err(ProgramCatalogError::ProgramCount(records.len()));
+        }
+        records.push(exceptional_resumption_control_record());
         let mut programs = Vec::with_capacity(28);
         let mut cases = BTreeSet::new();
         let mut ids = BTreeSet::new();
@@ -1016,7 +1049,12 @@ impl DependencyReplanningPrograms {
             .filter(|case| case.family() != CaseFamily::Coverage)
             .enumerate()
         {
-            let program = AuthoredPublicProgram::lower(case, index + 1)
+            let record = records
+                .iter()
+                .find(|record| record.case_id == case.id())
+                .cloned()
+                .ok_or(ProgramCatalogError::MissingProgram(case.id()))?;
+            let program = AuthoredPublicProgram::lower(case, record, index + 1)
                 .map_err(|error| ProgramCatalogError::InvalidProgram {
                     case: case.id(),
                     error,
@@ -1059,6 +1097,7 @@ pub(super) enum ProgramCatalogError {
     DuplicateCase(CaseId),
     DuplicateProgramId(CaseId),
     ReusedFixture(CaseId),
+    MissingProgram(CaseId),
     ProgramCount(usize),
 }
 
@@ -1105,13 +1144,8 @@ fn operation_required_captures(operation: PublicOperation) -> BTreeSet<CaptureSl
     common.iter().chain(specific).copied().collect()
 }
 
-fn result_operation_indexes(
-    descriptor: &CaseDescriptor,
-    operations: &[PublicOperation],
-) -> Vec<usize> {
-    if descriptor.expected_results.len() == descriptor.requests.len()
-        && descriptor.expected_results.len() > 1
-    {
+fn result_operation_indexes(capture: ResultCapture, operations: &[PublicOperation]) -> Vec<usize> {
+    if capture == ResultCapture::EveryOperation {
         (0..operations.len()).collect()
     } else {
         vec![operations.len() - 1]
@@ -1207,232 +1241,422 @@ fn status(semantic: CaseId) -> PublicRequestShape {
     PublicRequestShape::FullStatusReadback { semantic }
 }
 
-fn dependency_requests(case: &MatrixCase) -> Option<Vec<PublicRequestShape>> {
-    use DependencyMutationKind::{Add, Remove};
-    use DependencyRequestShape as Shape;
-    use TaskReference::{Cycle, ForeignOne, Four, One, Three, Two, Unknown};
-    let semantic = case.id();
-    let requested = GenerationReference::Requested;
-    let requests = match case.graph_or_transition() {
-        "chain T02->T01" => vec![edit(
-            semantic,
-            Shape::AddSingle,
-            requested,
-            vec![mutation(Add, Two, One)],
-            None,
-        )],
-        "chain T03->T02->T01" => vec![edit(
-            semantic,
-            Shape::AddChain,
-            requested,
-            vec![mutation(Add, Two, One), mutation(Add, Three, Two)],
-            None,
-        )],
-        "fan-in T03->{T01,T02}" => vec![edit(
-            semantic,
-            Shape::AddFanInReverse,
-            requested,
-            vec![mutation(Add, Three, Two), mutation(Add, Three, One)],
-            None,
-        )],
-        "fan-out {T02,T03}->T01" => vec![edit(
-            semantic,
-            Shape::AddFanOut,
-            requested,
-            vec![mutation(Add, Two, One), mutation(Add, Three, One)],
-            None,
-        )],
-        "independent branches T02->T01 and T04->T03" => vec![edit(
-            semantic,
-            Shape::AddIndependentBranches,
-            requested,
-            vec![mutation(Add, Two, One), mutation(Add, Four, Three)],
-            None,
-        )],
-        "remove blocking edge" => vec![edit(
-            semantic,
-            Shape::RemoveSingle,
-            requested,
-            vec![mutation(Remove, Two, One)],
-            None,
-        )],
-        "add then remove same edge" => vec![
-            edit(
-                semantic,
-                Shape::AddSingle,
-                requested,
-                vec![mutation(Add, Two, One)],
-                None,
-            ),
-            edit(
-                semantic,
-                Shape::RemoveSingle,
-                requested,
-                vec![mutation(Remove, Two, One)],
-                None,
-            ),
-        ],
-        "canonical dependency order" => vec![edit(
-            semantic,
-            Shape::AddThreeReverseOrder,
-            requested,
-            vec![
-                mutation(Add, Four, Three),
-                mutation(Add, Four, One),
-                mutation(Add, Four, Two),
-            ],
-            None,
-        )],
-        "duplicate add in one batch" => vec![edit(
-            semantic,
-            Shape::DuplicateAdd,
-            requested,
-            vec![mutation(Add, Two, One), mutation(Add, Two, One)],
-            None,
-        )],
-        "repeated existing add" => vec![edit(
-            semantic,
-            Shape::RepeatedAdd,
-            requested,
-            vec![mutation(Add, Two, One)],
-            None,
-        )],
-        "absent remove" => vec![edit(
-            semantic,
-            Shape::AbsentRemove,
-            requested,
-            vec![mutation(Remove, Two, One)],
-            None,
-        )],
-        "self edge" => vec![edit(
-            semantic,
-            Shape::SelfEdge,
-            requested,
-            vec![mutation(Add, One, One)],
-            None,
-        )],
-        "two-node cycle" => vec![edit(
-            semantic,
-            Shape::TwoNodeCycle,
-            requested,
-            vec![mutation(Add, Two, One)],
-            None,
-        )],
-        "long cycle" => vec![edit(
-            semantic,
-            Shape::LongCycle,
-            requested,
-            vec![mutation(Add, Three, One)],
-            None,
-        )],
-        "unknown target" => vec![edit(
-            semantic,
-            Shape::UnknownTask,
-            requested,
-            vec![mutation(Add, Two, Unknown)],
-            None,
-        )],
-        "non-task target" => vec![edit(
-            semantic,
-            Shape::NonTask,
-            requested,
-            vec![mutation(Add, Two, Cycle)],
-            None,
-        )],
-        "cross-project target" => vec![edit(
-            semantic,
-            Shape::CrossProject,
-            requested,
-            vec![mutation(Add, Two, ForeignOne)],
-            None,
-        )],
-        "stale generation" => vec![edit(
-            semantic,
-            Shape::StaleGeneration,
-            GenerationReference::Requested,
-            vec![mutation(Add, Two, One)],
-            None,
-        )],
-        "ineligible target state" => vec![edit(
-            semantic,
-            Shape::IneligibleTarget,
-            requested,
-            vec![mutation(Add, Two, One)],
-            None,
-        )],
-        "active candidate freeze" | "candidate freeze" => vec![edit(
-            semantic,
-            Shape::CandidateFrozen,
-            requested,
-            vec![mutation(Add, Two, One)],
-            None,
-        )],
-        "mixed batch dependency failure" => vec![edit(
-            semantic,
-            Shape::ValidDocumentWithInvalidDependency,
-            requested,
-            vec![mutation(Add, One, One)],
-            Some(DocumentMutation::InsertValidSection),
-        )],
-        "mixed batch document failure" => vec![edit(
-            semantic,
-            Shape::InvalidDocumentWithValidDependency,
-            requested,
-            vec![mutation(Add, Two, One)],
-            Some(DocumentMutation::ReplaceUnknownSection),
-        )],
-        _ => return None,
-    };
-    Some(requests)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FixtureSetup {
+    Pending,
+    StaleGeneration,
+    IneligibleTarget,
+    CandidateReviewReserved,
+    CandidateReviewPending,
+    ActiveImplementation,
 }
 
-fn requests_for_case(case: &MatrixCase) -> Vec<PublicRequestShape> {
-    let semantic = case.id();
-    let active = AssignmentReference::Active;
-    match case.family() {
-        CaseFamily::Topology => {
-            let Some(mut requests) = dependency_requests(case) else {
-                return vec![next(semantic)];
-            };
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResultCapture {
+    LastOperation,
+    EveryOperation,
+}
+
+#[derive(Debug, Clone)]
+struct DeclarativeProgramRecord {
+    case_id: CaseId,
+    setup: FixtureSetup,
+    effect: TransitionEffect,
+    result_capture: ResultCapture,
+    requests: Vec<PublicRequestShape>,
+}
+
+fn declarative_program_records() -> Vec<DeclarativeProgramRecord> {
+    use AssignmentReference::Active;
+    use DependencyMutationKind::{Add, Remove};
+    use DependencyRequestShape as Shape;
+    use FixtureSetup::{ActiveImplementation, CandidateReviewPending, CandidateReviewReserved};
+    use FixtureSetup::{IneligibleTarget, Pending, StaleGeneration};
+    use ResultCapture::{EveryOperation, LastOperation};
+    use TaskReference::{Cycle, ForeignOne, Four, One, Three, Two, Unknown};
+    use TransitionEffect::{CandidatePublished, GraphEdit, NoEffect, ReadinessAdvance};
+
+    let record =
+        |id: &'static str, setup, effect, result_capture, requests: Vec<PublicRequestShape>| {
+            DeclarativeProgramRecord {
+                case_id: CaseId::parse(id).expect("typed product program key"),
+                setup,
+                effect,
+                result_capture,
+                requests,
+            }
+        };
+    let request = |id: &'static str, shape, edits, document| {
+        edit(
+            CaseId::parse(id).expect("typed product program key"),
+            shape,
+            GenerationReference::Requested,
+            edits,
+            document,
+        )
+    };
+    let topology =
+        |id: &'static str, effect, edits: Vec<PublicRequestShape>, closes_assignment: bool| {
+            let semantic = CaseId::parse(id).expect("typed product program key");
+            let mut requests = edits;
             requests.push(next(semantic));
-            if !matches!(
-                case.graph_or_transition(),
-                "remove blocking edge" | "add then remove same edge"
-            ) {
+            if closes_assignment {
                 requests.extend([
-                    prompt(semantic, active),
-                    submit(semantic, active, SubmitOutcome::Completed),
+                    prompt(semantic, Active),
+                    submit(semantic, Active, SubmitOutcome::Completed),
                 ]);
             }
-            requests
-        }
-        CaseFamily::InvalidTopology => dependency_requests(case)
-            .expect("validated invalid-topology row has one dependency request"),
-        CaseFamily::Replanning => match case.request() {
-            "publish replacement snapshot during implementation" => {
-                vec![publish(semantic), next(semantic)]
-            }
-            "attempt authoring mutation correction and dependency edit" => vec![
-                next(semantic),
-                prompt(semantic, active),
-                verify(semantic, active),
-                submit(semantic, active, SubmitOutcome::Completed),
-                correct(semantic, active, CorrectionDirective::AttemptFrozen),
-                dependency_requests(case)
-                    .expect("validated frozen-candidate program has one dependency edit")
-                    .remove(0),
+            record(id, Pending, effect, LastOperation, requests)
+        };
+
+    vec![
+        record(
+            "TOP-01",
+            Pending,
+            NoEffect,
+            LastOperation,
+            vec![next(CaseId::parse("TOP-01").expect("key"))],
+        ),
+        topology(
+            "TOP-02",
+            ReadinessAdvance,
+            vec![request(
+                "TOP-02",
+                Shape::AddSingle,
+                vec![mutation(Add, Two, One)],
+                None,
+            )],
+            true,
+        ),
+        topology(
+            "TOP-03",
+            ReadinessAdvance,
+            vec![request(
+                "TOP-03",
+                Shape::AddChain,
+                vec![mutation(Add, Two, One), mutation(Add, Three, Two)],
+                None,
+            )],
+            true,
+        ),
+        topology(
+            "TOP-04",
+            GraphEdit,
+            vec![request(
+                "TOP-04",
+                Shape::AddFanInReverse,
+                vec![mutation(Add, Three, Two), mutation(Add, Three, One)],
+                None,
+            )],
+            true,
+        ),
+        topology(
+            "TOP-05",
+            ReadinessAdvance,
+            vec![request(
+                "TOP-05",
+                Shape::AddFanOut,
+                vec![mutation(Add, Two, One), mutation(Add, Three, One)],
+                None,
+            )],
+            true,
+        ),
+        topology(
+            "TOP-06",
+            ReadinessAdvance,
+            vec![request(
+                "TOP-06",
+                Shape::AddIndependentBranches,
+                vec![mutation(Add, Two, One), mutation(Add, Four, Three)],
+                None,
+            )],
+            true,
+        ),
+        topology(
+            "TOP-07",
+            ReadinessAdvance,
+            vec![request(
+                "TOP-07",
+                Shape::RemoveSingle,
+                vec![mutation(Remove, Two, One)],
+                None,
+            )],
+            false,
+        ),
+        topology(
+            "TOP-08",
+            NoEffect,
+            vec![
+                request(
+                    "TOP-08",
+                    Shape::AddSingle,
+                    vec![mutation(Add, Two, One)],
+                    None,
+                ),
+                request(
+                    "TOP-08",
+                    Shape::RemoveSingle,
+                    vec![mutation(Remove, Two, One)],
+                    None,
+                ),
             ],
-            "publish a second candidate" => vec![publish(semantic), publish(semantic)],
-            request => panic!("unknown replanning request {request:?}"),
-        },
-        CaseFamily::Resumption => vec![publish(semantic)],
-        CaseFamily::Coverage => panic!("coordination rows have no declarative program"),
+            false,
+        ),
+        topology(
+            "TOP-09",
+            GraphEdit,
+            vec![request(
+                "TOP-09",
+                Shape::AddThreeReverseOrder,
+                vec![
+                    mutation(Add, Four, Three),
+                    mutation(Add, Four, One),
+                    mutation(Add, Four, Two),
+                ],
+                None,
+            )],
+            true,
+        ),
+        record(
+            "TOP-10",
+            Pending,
+            NoEffect,
+            LastOperation,
+            vec![next(CaseId::parse("TOP-10").expect("key"))],
+        ),
+        record(
+            "NEG-01",
+            Pending,
+            GraphEdit,
+            LastOperation,
+            vec![request(
+                "NEG-01",
+                Shape::DuplicateAdd,
+                vec![mutation(Add, Two, One), mutation(Add, Two, One)],
+                None,
+            )],
+        ),
+        record(
+            "NEG-02",
+            Pending,
+            NoEffect,
+            LastOperation,
+            vec![request(
+                "NEG-02",
+                Shape::RepeatedAdd,
+                vec![mutation(Add, Two, One)],
+                None,
+            )],
+        ),
+        record(
+            "NEG-03",
+            Pending,
+            NoEffect,
+            LastOperation,
+            vec![request(
+                "NEG-03",
+                Shape::AbsentRemove,
+                vec![mutation(Remove, Two, One)],
+                None,
+            )],
+        ),
+        record(
+            "NEG-04",
+            Pending,
+            NoEffect,
+            LastOperation,
+            vec![request(
+                "NEG-04",
+                Shape::SelfEdge,
+                vec![mutation(Add, One, One)],
+                None,
+            )],
+        ),
+        record(
+            "NEG-05",
+            Pending,
+            NoEffect,
+            LastOperation,
+            vec![request(
+                "NEG-05",
+                Shape::TwoNodeCycle,
+                vec![mutation(Add, Two, One)],
+                None,
+            )],
+        ),
+        record(
+            "NEG-06",
+            Pending,
+            NoEffect,
+            LastOperation,
+            vec![request(
+                "NEG-06",
+                Shape::LongCycle,
+                vec![mutation(Add, Three, One)],
+                None,
+            )],
+        ),
+        record(
+            "NEG-07",
+            Pending,
+            NoEffect,
+            LastOperation,
+            vec![request(
+                "NEG-07",
+                Shape::UnknownTask,
+                vec![mutation(Add, Two, Unknown)],
+                None,
+            )],
+        ),
+        record(
+            "NEG-08",
+            Pending,
+            NoEffect,
+            LastOperation,
+            vec![request(
+                "NEG-08",
+                Shape::NonTask,
+                vec![mutation(Add, Two, Cycle)],
+                None,
+            )],
+        ),
+        record(
+            "NEG-09",
+            Pending,
+            NoEffect,
+            LastOperation,
+            vec![request(
+                "NEG-09",
+                Shape::CrossProject,
+                vec![mutation(Add, Two, ForeignOne)],
+                None,
+            )],
+        ),
+        record(
+            "NEG-10",
+            StaleGeneration,
+            NoEffect,
+            LastOperation,
+            vec![request(
+                "NEG-10",
+                Shape::StaleGeneration,
+                vec![mutation(Add, Two, One)],
+                None,
+            )],
+        ),
+        record(
+            "NEG-11",
+            IneligibleTarget,
+            NoEffect,
+            LastOperation,
+            vec![request(
+                "NEG-11",
+                Shape::IneligibleTarget,
+                vec![mutation(Add, Two, One)],
+                None,
+            )],
+        ),
+        record(
+            "NEG-12",
+            CandidateReviewReserved,
+            NoEffect,
+            LastOperation,
+            vec![request(
+                "NEG-12",
+                Shape::CandidateFrozen,
+                vec![mutation(Add, Two, One)],
+                None,
+            )],
+        ),
+        record(
+            "NEG-13",
+            Pending,
+            NoEffect,
+            LastOperation,
+            vec![request(
+                "NEG-13",
+                Shape::ValidDocumentWithInvalidDependency,
+                vec![mutation(Add, One, One)],
+                Some(DocumentMutation::InsertValidSection),
+            )],
+        ),
+        record(
+            "NEG-14",
+            Pending,
+            NoEffect,
+            LastOperation,
+            vec![request(
+                "NEG-14",
+                Shape::InvalidDocumentWithValidDependency,
+                vec![mutation(Add, Two, One)],
+                Some(DocumentMutation::ReplaceUnknownSection),
+            )],
+        ),
+        record(
+            "RPL-01",
+            ActiveImplementation,
+            CandidatePublished,
+            LastOperation,
+            vec![
+                publish(CaseId::parse("RPL-01").expect("key")),
+                next(CaseId::parse("RPL-01").expect("key")),
+            ],
+        ),
+        record(
+            "RPL-02",
+            CandidateReviewReserved,
+            NoEffect,
+            EveryOperation,
+            vec![
+                next(CaseId::parse("RPL-02").expect("key")),
+                prompt(CaseId::parse("RPL-02").expect("key"), Active),
+                verify(CaseId::parse("RPL-02").expect("key"), Active),
+                submit(
+                    CaseId::parse("RPL-02").expect("key"),
+                    Active,
+                    SubmitOutcome::Completed,
+                ),
+                correct(
+                    CaseId::parse("RPL-02").expect("key"),
+                    Active,
+                    CorrectionDirective::AttemptFrozen,
+                ),
+                request(
+                    "RPL-02",
+                    Shape::CandidateFrozen,
+                    vec![mutation(Add, Two, One)],
+                    None,
+                ),
+            ],
+        ),
+        record(
+            "RPL-03",
+            CandidateReviewPending,
+            NoEffect,
+            LastOperation,
+            vec![
+                publish(CaseId::parse("RPL-03").expect("key")),
+                publish(CaseId::parse("RPL-03").expect("key")),
+            ],
+        ),
+    ]
+}
+
+fn exceptional_resumption_control_record() -> DeclarativeProgramRecord {
+    let case_id = CaseId::parse("RES-03").expect("typed exceptional control key");
+    DeclarativeProgramRecord {
+        case_id,
+        setup: FixtureSetup::ActiveImplementation,
+        effect: TransitionEffect::TransactionRolledBack,
+        result_capture: ResultCapture::LastOperation,
+        requests: vec![publish(case_id)],
     }
 }
 
-fn lifecycle_for_case(
-    case: &MatrixCase,
-) -> (LifecycleDescriptor, LifecycleDescriptor, TransitionEffect) {
+fn lifecycle_for_setup(
+    setup: FixtureSetup,
+    effect: TransitionEffect,
+) -> (LifecycleDescriptor, LifecycleDescriptor) {
     use AssignmentReference::{Active, PlanningReview};
     use BasisState::{AcceptedOnly, CandidateUnderReview};
     use DescriptorActionState::{Pending, Reserved};
@@ -1514,8 +1738,8 @@ fn lifecycle_for_case(
             0,
         )
     };
-    let pre = match case.precondition() {
-        "target has newer generation" => {
+    let pre = match setup {
+        FixtureSetup::StaleGeneration => {
             let mut pre = lifecycle(
                 Implementation,
                 AcceptedOnly,
@@ -1530,7 +1754,7 @@ fn lifecycle_for_case(
             pre.context = ContextReference::Stale;
             pre
         }
-        "implementation is not pending or returned" => {
+        FixtureSetup::IneligibleTarget => {
             let mut pre = lifecycle(
                 Implementation,
                 AcceptedOnly,
@@ -1548,7 +1772,7 @@ fn lifecycle_for_case(
                 .insert(TaskReference::Two, ReviewLifecycleState::Accepted);
             pre
         }
-        "planning candidate active" | "candidate under review" => lifecycle(
+        FixtureSetup::CandidateReviewReserved => lifecycle(
             ReplanningReview,
             CandidateUnderReview,
             Reserved,
@@ -1559,7 +1783,7 @@ fn lifecycle_for_case(
             0,
             0,
         ),
-        "one candidate is active" => lifecycle(
+        FixtureSetup::CandidateReviewPending => lifecycle(
             ReplanningReview,
             CandidateUnderReview,
             Pending,
@@ -1570,7 +1794,7 @@ fn lifecycle_for_case(
             0,
             0,
         ),
-        "accepted snapshot and active assignments" | "active implementation" => lifecycle(
+        FixtureSetup::ActiveImplementation => lifecycle(
             Implementation,
             AcceptedOnly,
             Reserved,
@@ -1581,20 +1805,7 @@ fn lifecycle_for_case(
             0,
             0,
         ),
-        _ => pending(),
-    };
-    let effect = match case.graph_or_transition() {
-        "chain T02->T01"
-        | "chain T03->T02->T01"
-        | "fan-out {T02,T03}->T01"
-        | "independent branches T02->T01 and T04->T03"
-        | "remove blocking edge" => TransitionEffect::ReadinessAdvance,
-        "fan-in T03->{T01,T02}" | "canonical dependency order" | "duplicate add in one batch" => {
-            TransitionEffect::GraphEdit
-        }
-        "active proposal" => TransitionEffect::CandidatePublished,
-        "proposal rollback" => TransitionEffect::TransactionRolledBack,
-        _ => TransitionEffect::NoEffect,
+        FixtureSetup::Pending => pending(),
     };
     let post = match effect {
         TransitionEffect::GraphEdit | TransitionEffect::ReadinessAdvance => {
@@ -1615,15 +1826,7 @@ fn lifecycle_for_case(
         ),
         TransitionEffect::NoEffect | TransitionEffect::TransactionRolledBack => pre.clone(),
     };
-    (pre, post, effect)
-}
-
-fn expected_results(case: &MatrixCase, request_count: usize) -> Vec<ExpectedResult> {
-    if case.required_readback().starts_with("each operation ") {
-        vec![case.expected_result(); request_count]
-    } else {
-        vec![case.expected_result()]
-    }
+    (pre, post)
 }
 
 type TransitionSets = (
@@ -1665,10 +1868,10 @@ fn transition_sets(effect: TransitionEffect) -> TransitionSets {
     }
 }
 
-fn descriptor_for_case(case: &MatrixCase) -> CaseDescriptor {
-    let semantic = case.id();
-    let requests = requests_for_case(case);
-    let (pre, post, effect) = lifecycle_for_case(case);
+fn descriptor_for_record(semantic: CaseId, record: &DeclarativeProgramRecord) -> CaseDescriptor {
+    let requests = record.requests.clone();
+    let (pre, post) = lifecycle_for_setup(record.setup, record.effect);
+    let effect = record.effect;
     let (preserved, invalidated, released, evidence_invalidated, added, removed, reseeded) =
         transition_sets(effect);
     CaseDescriptor {
@@ -1677,7 +1880,6 @@ fn descriptor_for_case(case: &MatrixCase) -> CaseDescriptor {
             semantic,
             lifecycle: pre,
         },
-        expected_results: expected_results(case, requests.len()),
         transition: ExpectedTransition {
             semantic,
             effect,

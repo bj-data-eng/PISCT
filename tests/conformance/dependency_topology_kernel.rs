@@ -17,25 +17,29 @@ use super::{
         ExecutionExpectation, ExecutionFailureKind, ExecutionPermit, ExpectationBinding,
         ExpectationContext, ExpectationPreparationError, ExpectationProvider,
         FixtureExecutionCapabilities, FixtureFacts, FixtureResource, FreshDurableReadback,
-        FreshPublicReadback, IndependentOracleState, KernelError, MinimumTier, MutationKind,
-        NormalizedDurableState, NormalizedPublicPreState, NormalizedPublicReadback, OracleClosure,
-        Platform, PreparationInputs, PreparedExpectation, PublicReadbackRequest, RawDriverResult,
-        RegistryError, ReproductionSelector, ResourceOwner, ScenarioId, SemanticDefinition,
-        ValidatedDriverBinding,
+        FreshPublicReadback, IndependentOracleState, KernelError, MinimumTier,
+        MintedReceiptEvidenceView, MutationKind, NormalizedDurableState, NormalizedPublicPreState,
+        NormalizedPublicReadback, OracleClosure, Platform, PreparationInputs, PreparedExpectation,
+        PublicReadbackRequest, RawDriverResult, RegistryError, ReproductionSelector, ResourceOwner,
+        ScenarioId, SemanticDefinition, ValidatedDriverBinding,
     },
     dependency_replanning_matrix::{
         CaseFamily as MatrixCaseFamily, DependencyReplanningMatrix, ExpectedResult, MatrixCase,
         MatrixParseError,
     },
-    dependency_replanning_program::{DependencyReplanningPrograms, ProgramCatalogError},
+    dependency_replanning_program::{
+        DependencyMutation, DependencyMutationKind, DependencyReplanningPrograms,
+        DependencyRequestShape, ProgramCatalogError, TaskReference,
+    },
     dependency_topology_legacy_characterization::{
         LegacyCharacterization, LegacyInterruptionCharacterization,
         execute_fresh_legacy_characterization,
     },
     dependency_topology_runner::{
+        IndependentC05Expectation, IndependentExpectationSemantics, InvalidExpectationFixture,
         InvalidTopologyKernelDriverEvidence, PreparedInvalidTopologyKernelExpectation,
         PreparedReplanningKernelExpectation, PreparedRes03KernelExpectation,
-        PreparedTopologyKernelExpectation, ReplanningKernelDriverEvidence,
+        PreparedTopologyKernelExpectation, ReplanningExecutionMode, ReplanningKernelDriverEvidence,
         Res03KernelDriverEvidence, Res03PrivateControl, TopologyExecutionError,
         TopologyKernelDriverEvidence, execute_invalid_topology_for_kernel,
         execute_replanning_for_kernel, execute_res03_for_kernel, execute_topology_for_kernel,
@@ -500,14 +504,14 @@ fn render_c05_kernel_report<'a>(
             receipts.len()
         )));
     }
-    receipts.sort_by_key(|receipt| report_order(receipt.view().key().case_id().as_str()));
+    receipts.sort_by_key(|receipt| report_order(&receipt.view()));
     let mut unique = BTreeSet::new();
     let mut report = b"c05_kernel_report=v1\n".to_vec();
     for receipt in receipts {
         let view = receipt.view();
         let case_id = view.key().case_id().as_str();
         if view.key().scenario_id().as_str() != SCENARIO_ID
-            || report_order(case_id).is_none()
+            || report_order(&view).is_none()
             || !unique.insert(case_id)
         {
             return Err(TopologyKernelExecutionError::Kernel(format!(
@@ -574,14 +578,12 @@ fn report_row<'a>(
         return Err(TopologyKernelExecutionError::PublicReadbackDivergence);
     }
     let (binding, interruption) = match view.binding() {
-        case_kernel::DriverBindingEvidence::Declarative
-            if case_id != "RES-03" && view.interruption().is_none() =>
-        {
+        case_kernel::DriverBindingEvidence::Declarative if view.interruption().is_none() => {
             ("declarative", None)
         }
         case_kernel::DriverBindingEvidence::Exceptional(
             ExceptionalCapability::PrivateInterruption,
-        ) if case_id == "RES-03" => {
+        ) => {
             let evidence = view.interruption().ok_or_else(|| {
                 TopologyKernelExecutionError::Kernel(
                     "RES-03 receipt lacks compared interruption evidence".into(),
@@ -601,14 +603,6 @@ fn report_row<'a>(
             )));
         }
     };
-    let expected_family = report_family(case_id).ok_or_else(|| {
-        TopologyKernelExecutionError::Kernel(format!("{case_id} has no report family"))
-    })?;
-    if view.family().as_str() != expected_family {
-        return Err(TopologyKernelExecutionError::Kernel(format!(
-            "{case_id} receipt family diverged from its stable report family"
-        )));
-    }
     if view.cleanup().closed_resources() != view.registered_resources()
         || !view.cleanup().residual_resources().is_empty()
         || view.cleanup().retained_diagnostic_fixture()
@@ -645,27 +639,17 @@ fn report_row<'a>(
     })
 }
 
-fn report_order(case_id: &str) -> Option<(u8, u8)> {
-    let (prefix, number) = case_id.split_once('-')?;
+fn report_order(view: &MintedReceiptEvidenceView<'_>) -> Option<(u8, u8)> {
+    let (_, number) = view.key().case_id().as_str().split_once('-')?;
     let number = number.parse::<u8>().ok()?;
-    let group = match (prefix, number) {
-        ("TOP", 1..=10) => 0,
-        ("NEG", 1..=14) => 1,
-        ("RPL", 1..=3) => 2,
-        ("RES", 3) => 3,
+    let group = match (view.family().as_str(), number) {
+        ("topology", 1..=10) => 0,
+        ("invalid-topology", 1..=14) => 1,
+        ("replanning", 1..=3) => 2,
+        ("resumption", 3) => 3,
         _ => return None,
     };
     Some((group, number))
-}
-
-fn report_family(case_id: &str) -> Option<&'static str> {
-    match case_id.split_once('-')?.0 {
-        "TOP" => Some("topology"),
-        "NEG" => Some("invalid-topology"),
-        "RPL" => Some("replanning"),
-        "RES" => Some("resumption"),
-        _ => None,
-    }
 }
 
 impl Res03KernelRun {
@@ -821,6 +805,48 @@ pub(super) struct ReadbackDivergenceKernelEvidence {
 
 #[cfg(test)]
 impl ReadbackDivergenceKernelEvidence {
+    pub(super) fn failure(&self) -> Option<&TopologyKernelExecutionError> {
+        self.failure.as_ref()
+    }
+
+    pub(super) const fn receipt_minted(&self) -> bool {
+        self.receipt_minted
+    }
+
+    pub(super) const fn coverage_admission_rejection(&self) -> Option<&CoverageRejectionKind> {
+        self.coverage_admission_rejection.as_ref()
+    }
+}
+
+#[cfg(test)]
+pub(super) struct DivergentProgramOracleProbe {
+    selected_raw_result: Box<str>,
+    selected_public_readback: Box<str>,
+    reselected_raw_result: Box<str>,
+    reselected_public_readback: Box<str>,
+    failure: Option<TopologyKernelExecutionError>,
+    receipt_minted: bool,
+    coverage_admission_rejection: Option<CoverageRejectionKind>,
+}
+
+#[cfg(test)]
+impl DivergentProgramOracleProbe {
+    pub(super) fn selected_raw_result(&self) -> &str {
+        &self.selected_raw_result
+    }
+
+    pub(super) fn selected_public_readback(&self) -> &str {
+        &self.selected_public_readback
+    }
+
+    pub(super) fn reselected_raw_result(&self) -> &str {
+        &self.reselected_raw_result
+    }
+
+    pub(super) fn reselected_public_readback(&self) -> &str {
+        &self.reselected_public_readback
+    }
+
     pub(super) fn failure(&self) -> Option<&TopologyKernelExecutionError> {
         self.failure.as_ref()
     }
@@ -1328,6 +1354,73 @@ pub(super) fn execute_topology_with_divergence_for_test(
     suite
         .execute_topology_case(case, program, Some(divergence))
         .map(|_| ())
+}
+
+#[cfg(test)]
+pub(super) fn probe_divergent_program_after_expectation_selection_for_test()
+-> Result<DivergentProgramOracleProbe, TopologyKernelExecutionError> {
+    let matrix = DependencyReplanningMatrix::parse(MATRIX)
+        .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
+    let programs = DependencyReplanningPrograms::lower(&matrix)
+        .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
+    let independent_expectations = independent_expectation_records(&matrix)
+        .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
+    let case = matrix
+        .cases()
+        .iter()
+        .find(|case| case.id().as_str() == "TOP-01")
+        .ok_or_else(|| TopologyKernelExecutionError::Registration("TOP-01 is absent".into()))?;
+    let selected_program = programs.program("TOP-01").ok_or_else(|| {
+        TopologyKernelExecutionError::Registration("TOP-01 program is absent".into())
+    })?;
+    let divergent_source = programs.program("TOP-02").ok_or_else(|| {
+        TopologyKernelExecutionError::Registration("TOP-02 program is absent".into())
+    })?;
+    let divergent_program = selected_program.with_execution_from_for_test(divergent_source);
+    let mut suite = register_c05_product_cases()
+        .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
+    let key = product_key("TOP-01");
+    let selected = suite
+        .topology_expectations
+        .get(&key)
+        .cloned()
+        .ok_or_else(|| {
+            TopologyKernelExecutionError::Registration("TOP-01 expectation is absent".into())
+        })?;
+    let independent_expectation = independent_expectations.get(&case.id()).ok_or_else(|| {
+        TopologyKernelExecutionError::Registration(
+            "TOP-01 independent expectation is absent".into(),
+        )
+    })?;
+    let reselected = prepare_topology_kernel_expectation(case, independent_expectation)
+        .map_err(|error| TopologyKernelExecutionError::Runner(format!("{error:?}")))?;
+    let requirements = suite.topology_coverage_requirements()?;
+    let mut audit = CoverageAudit::new(&suite.registry, requirements);
+    let result = suite.execute_topology_case(case, &divergent_program, None);
+    let receipt_minted = result.is_ok();
+    let failure = result.as_ref().err().cloned();
+    let coverage_admission_rejection = match result {
+        Ok(receipt) => audit
+            .admit(CoverageSubmission::Receipt(receipt))
+            .err()
+            .map(|rejection| rejection.kind().clone()),
+        Err(_) => audit
+            .admit(CoverageSubmission::Claim(CoverageClaim::new(
+                key,
+                product_obligation_id("TOP-01"),
+            )))
+            .err()
+            .map(|rejection| rejection.kind().clone()),
+    };
+    Ok(DivergentProgramOracleProbe {
+        selected_raw_result: selected.raw_result().into(),
+        selected_public_readback: selected.public_post_readback().into(),
+        reselected_raw_result: reselected.raw_result().into(),
+        reselected_public_readback: reselected.public_post_readback().into(),
+        failure,
+        receipt_minted,
+        coverage_admission_rejection,
+    })
 }
 
 pub(super) const SCENARIO_ID: &str = "replanning-dependency-topology";
@@ -2043,6 +2136,7 @@ pub(super) fn register_c05_product_cases()
 -> Result<DependencyTopologyKernel, ProductRegistrationError> {
     let matrix = DependencyReplanningMatrix::parse(MATRIX)?;
     let programs = DependencyReplanningPrograms::lower(&matrix)?;
+    let independent_expectations = independent_expectation_records(&matrix)?;
     let scenario_id = ScenarioId::new(SCENARIO_ID).expect("stable scenario ID");
     let known_obligations = product_obligations(&matrix);
     let mut case_registrations = Vec::new();
@@ -2089,22 +2183,26 @@ pub(super) fn register_c05_product_cases()
         let program = programs
             .program(&case_id)
             .expect("validated product row has one declarative program");
+        let independent_expectation = independent_expectations.get(&row.id()).ok_or_else(|| {
+            ProductRegistrationError::Topology(TopologyExecutionError::Oracle(format!(
+                "missing independent expectation {case_id}"
+            )))
+        })?;
         let topology_expectation = (row.family() == MatrixCaseFamily::Topology)
-            .then(|| prepare_topology_kernel_expectation(row, program))
+            .then(|| prepare_topology_kernel_expectation(row, independent_expectation))
             .transpose()?;
         let invalid_topology_expectation = (row.family() == MatrixCaseFamily::InvalidTopology)
-            .then(|| prepare_invalid_topology_kernel_expectation(row, program))
+            .then(|| prepare_invalid_topology_kernel_expectation(row, independent_expectation))
             .transpose()?;
         let replanning_expectation = (row.family() == MatrixCaseFamily::Replanning)
-            .then(|| prepare_replanning_kernel_expectation(row, program))
+            .then(|| prepare_replanning_kernel_expectation(row, independent_expectation))
             .transpose()?;
         let row_res03_expectation = (row.family() == MatrixCaseFamily::Resumption)
-            .then(|| prepare_res03_kernel_expectation(row, program))
+            .then(|| prepare_res03_kernel_expectation(row, independent_expectation))
             .transpose()?;
         expectation_bindings.push(ExpectationBinding::new(
             key.clone(),
-            Box::new(MatrixExpectationProvider::new(
-                row,
+            Box::new(IndependentProductExpectationProvider::new(
                 topology_expectation.clone(),
                 invalid_topology_expectation.clone(),
                 replanning_expectation.clone(),
@@ -2155,7 +2253,7 @@ pub(super) fn register_c05_product_cases()
         };
         registrations.push(ProductRegistration {
             case_id: case_id.into(),
-            expected_result: row.expected_result(),
+            expected_result: independent_expectation.expected_result(),
             driver,
         });
     }
@@ -2178,6 +2276,317 @@ pub(super) fn register_c05_product_cases()
         res03_expectation,
         res03_capture,
     })
+}
+
+fn independent_expectation_records(
+    matrix: &DependencyReplanningMatrix,
+) -> Result<
+    BTreeMap<super::dependency_replanning_matrix::CaseId, IndependentC05Expectation>,
+    ProductRegistrationError,
+> {
+    use DependencyMutationKind::{Add, Remove};
+    use DependencyRequestShape as Shape;
+    use ExpectedResult::{CoordinationRejected, RetryableBackendFailure, StaleGeneration, Success};
+    use IndependentExpectationSemantics::{InvalidTopology, Replanning, Resumption, Topology};
+    use InvalidExpectationFixture::{AcceptedTasks, CandidateReview, Pending};
+    use ReplanningExecutionMode::{PublishCandidate, RejectFrozenMutations, RejectNestedCandidate};
+    use TaskReference::{Cycle, ForeignOne, Four, One, Three, Two, Unknown};
+
+    let mutation = |kind, target, prerequisite| DependencyMutation {
+        kind,
+        target,
+        prerequisite,
+    };
+    let typed = vec![
+        (
+            "TOP-01",
+            Success,
+            Topology {
+                preseed_blocking_edge: false,
+                edit_batches: vec![],
+                accepted_count: 0,
+            },
+        ),
+        (
+            "TOP-02",
+            Success,
+            Topology {
+                preseed_blocking_edge: false,
+                edit_batches: vec![vec![mutation(Add, Two, One)]],
+                accepted_count: 1,
+            },
+        ),
+        (
+            "TOP-03",
+            Success,
+            Topology {
+                preseed_blocking_edge: false,
+                edit_batches: vec![vec![mutation(Add, Two, One), mutation(Add, Three, Two)]],
+                accepted_count: 2,
+            },
+        ),
+        (
+            "TOP-04",
+            Success,
+            Topology {
+                preseed_blocking_edge: false,
+                edit_batches: vec![vec![mutation(Add, Three, Two), mutation(Add, Three, One)]],
+                accepted_count: 2,
+            },
+        ),
+        (
+            "TOP-05",
+            Success,
+            Topology {
+                preseed_blocking_edge: false,
+                edit_batches: vec![vec![mutation(Add, Two, One), mutation(Add, Three, One)]],
+                accepted_count: 1,
+            },
+        ),
+        (
+            "TOP-06",
+            Success,
+            Topology {
+                preseed_blocking_edge: false,
+                edit_batches: vec![vec![mutation(Add, Two, One), mutation(Add, Four, Three)]],
+                accepted_count: 1,
+            },
+        ),
+        (
+            "TOP-07",
+            Success,
+            Topology {
+                preseed_blocking_edge: true,
+                edit_batches: vec![vec![mutation(Remove, Two, One)]],
+                accepted_count: 0,
+            },
+        ),
+        (
+            "TOP-08",
+            Success,
+            Topology {
+                preseed_blocking_edge: false,
+                edit_batches: vec![
+                    vec![mutation(Add, Two, One)],
+                    vec![mutation(Remove, Two, One)],
+                ],
+                accepted_count: 0,
+            },
+        ),
+        (
+            "TOP-09",
+            Success,
+            Topology {
+                preseed_blocking_edge: false,
+                edit_batches: vec![vec![
+                    mutation(Add, Four, Three),
+                    mutation(Add, Four, One),
+                    mutation(Add, Four, Two),
+                ]],
+                accepted_count: 1,
+            },
+        ),
+        (
+            "TOP-10",
+            Success,
+            Topology {
+                preseed_blocking_edge: false,
+                edit_batches: vec![],
+                accepted_count: 0,
+            },
+        ),
+        (
+            "NEG-01",
+            Success,
+            InvalidTopology {
+                shape: Shape::DuplicateAdd,
+                seed_edits: vec![],
+                edits: vec![mutation(Add, Two, One), mutation(Add, Two, One)],
+                fixture: Pending,
+            },
+        ),
+        (
+            "NEG-02",
+            Success,
+            InvalidTopology {
+                shape: Shape::RepeatedAdd,
+                seed_edits: vec![mutation(Add, Two, One)],
+                edits: vec![mutation(Add, Two, One)],
+                fixture: Pending,
+            },
+        ),
+        (
+            "NEG-03",
+            Success,
+            InvalidTopology {
+                shape: Shape::AbsentRemove,
+                seed_edits: vec![],
+                edits: vec![mutation(Remove, Two, One)],
+                fixture: Pending,
+            },
+        ),
+        (
+            "NEG-04",
+            CoordinationRejected,
+            InvalidTopology {
+                shape: Shape::SelfEdge,
+                seed_edits: vec![],
+                edits: vec![mutation(Add, One, One)],
+                fixture: Pending,
+            },
+        ),
+        (
+            "NEG-05",
+            CoordinationRejected,
+            InvalidTopology {
+                shape: Shape::TwoNodeCycle,
+                seed_edits: vec![mutation(Add, One, Two)],
+                edits: vec![mutation(Add, Two, One)],
+                fixture: Pending,
+            },
+        ),
+        (
+            "NEG-06",
+            CoordinationRejected,
+            InvalidTopology {
+                shape: Shape::LongCycle,
+                seed_edits: vec![mutation(Add, One, Two), mutation(Add, Two, Three)],
+                edits: vec![mutation(Add, Three, One)],
+                fixture: Pending,
+            },
+        ),
+        (
+            "NEG-07",
+            CoordinationRejected,
+            InvalidTopology {
+                shape: Shape::UnknownTask,
+                seed_edits: vec![],
+                edits: vec![mutation(Add, Two, Unknown)],
+                fixture: Pending,
+            },
+        ),
+        (
+            "NEG-08",
+            CoordinationRejected,
+            InvalidTopology {
+                shape: Shape::NonTask,
+                seed_edits: vec![],
+                edits: vec![mutation(Add, Two, Cycle)],
+                fixture: Pending,
+            },
+        ),
+        (
+            "NEG-09",
+            CoordinationRejected,
+            InvalidTopology {
+                shape: Shape::CrossProject,
+                seed_edits: vec![],
+                edits: vec![mutation(Add, Two, ForeignOne)],
+                fixture: Pending,
+            },
+        ),
+        (
+            "NEG-10",
+            StaleGeneration,
+            InvalidTopology {
+                shape: Shape::StaleGeneration,
+                seed_edits: vec![],
+                edits: vec![mutation(Add, Two, One)],
+                fixture: Pending,
+            },
+        ),
+        (
+            "NEG-11",
+            CoordinationRejected,
+            InvalidTopology {
+                shape: Shape::IneligibleTarget,
+                seed_edits: vec![],
+                edits: vec![mutation(Add, Two, One)],
+                fixture: AcceptedTasks,
+            },
+        ),
+        (
+            "NEG-12",
+            CoordinationRejected,
+            InvalidTopology {
+                shape: Shape::CandidateFrozen,
+                seed_edits: vec![],
+                edits: vec![mutation(Add, Two, One)],
+                fixture: CandidateReview,
+            },
+        ),
+        (
+            "NEG-13",
+            CoordinationRejected,
+            InvalidTopology {
+                shape: Shape::ValidDocumentWithInvalidDependency,
+                seed_edits: vec![],
+                edits: vec![mutation(Add, One, One)],
+                fixture: Pending,
+            },
+        ),
+        (
+            "NEG-14",
+            CoordinationRejected,
+            InvalidTopology {
+                shape: Shape::InvalidDocumentWithValidDependency,
+                seed_edits: vec![],
+                edits: vec![mutation(Add, Two, One)],
+                fixture: Pending,
+            },
+        ),
+        ("RPL-01", Success, Replanning(PublishCandidate)),
+        (
+            "RPL-02",
+            CoordinationRejected,
+            Replanning(RejectFrozenMutations),
+        ),
+        (
+            "RPL-03",
+            CoordinationRejected,
+            Replanning(RejectNestedCandidate),
+        ),
+        ("RES-03", RetryableBackendFailure, Resumption),
+    ];
+    let mut records = BTreeMap::new();
+    for (id, expected_result, semantics) in typed {
+        let case_id =
+            super::dependency_replanning_matrix::CaseId::parse(id).expect("typed expectation key");
+        let row = matrix
+            .cases()
+            .iter()
+            .find(|row| row.id() == case_id)
+            .ok_or_else(|| {
+                ProductRegistrationError::Topology(TopologyExecutionError::Oracle(format!(
+                    "matrix row {id} is absent"
+                )))
+            })?;
+        if records
+            .insert(
+                case_id,
+                IndependentC05Expectation::new(
+                    case_id,
+                    expected_result,
+                    row.required_readback(),
+                    semantics,
+                ),
+            )
+            .is_some()
+        {
+            return Err(ProductRegistrationError::Topology(
+                TopologyExecutionError::Oracle(format!("duplicate independent expectation {id}")),
+            ));
+        }
+    }
+    if records.len() != 28 {
+        return Err(ProductRegistrationError::Topology(
+            TopologyExecutionError::Oracle(format!(
+                "expected 28 independent expectations, observed {}",
+                records.len()
+            )),
+        ));
+    }
+    Ok(records)
 }
 
 fn product_obligations(matrix: &DependencyReplanningMatrix) -> BTreeSet<CoverageObligation> {
@@ -2228,28 +2637,21 @@ fn semantic_definition(row: &MatrixCase) -> SemanticDefinition {
     ))
 }
 
-struct MatrixExpectationProvider {
-    case_id: Box<str>,
-    expected_result: ExpectedResult,
-    required_readback: Box<str>,
+struct IndependentProductExpectationProvider {
     topology: Option<PreparedTopologyKernelExpectation>,
     invalid_topology: Option<PreparedInvalidTopologyKernelExpectation>,
     replanning: Option<PreparedReplanningKernelExpectation>,
     res03: Option<PreparedRes03KernelExpectation>,
 }
 
-impl MatrixExpectationProvider {
+impl IndependentProductExpectationProvider {
     fn new(
-        row: &MatrixCase,
         topology: Option<PreparedTopologyKernelExpectation>,
         invalid_topology: Option<PreparedInvalidTopologyKernelExpectation>,
         replanning: Option<PreparedReplanningKernelExpectation>,
         res03: Option<PreparedRes03KernelExpectation>,
     ) -> Self {
         Self {
-            case_id: row.id().as_str().into(),
-            expected_result: row.expected_result(),
-            required_readback: row.required_readback().into(),
             topology,
             invalid_topology,
             replanning,
@@ -2258,12 +2660,12 @@ impl MatrixExpectationProvider {
     }
 }
 
-impl case_kernel::sealed::ExpectationProvider for MatrixExpectationProvider {}
+impl case_kernel::sealed::ExpectationProvider for IndependentProductExpectationProvider {}
 
-impl ExpectationProvider for MatrixExpectationProvider {
+impl ExpectationProvider for IndependentProductExpectationProvider {
     fn prepare(
         &mut self,
-        context: ExpectationContext<'_>,
+        _context: ExpectationContext<'_>,
     ) -> Result<PreparedExpectation, ExpectationPreparationError> {
         if let Some(expectation) = &self.topology {
             return Ok(PreparedExpectation::for_execution(
@@ -2328,25 +2730,7 @@ impl ExpectationProvider for MatrixExpectationProvider {
                 execution_expectation,
             ));
         }
-        let result_class = expected_result_class(self.expected_result);
-        let evidence = format!(
-            "matrix:{}:{}:{}:{}",
-            self.case_id,
-            result_class,
-            context.public_pre_state().as_str(),
-            self.required_readback,
-        );
-        Ok(PreparedExpectation::for_execution(
-            &evidence,
-            ExecutionExpectation::new(
-                MutationKind::Ordinary,
-                RawDriverResult::new(result_class),
-                PublicReadbackRequest::new(&self.required_readback),
-                NormalizedPublicReadback::new(&self.required_readback),
-                0,
-                OracleClosure::NoEffect,
-            ),
-        ))
+        Err(ExpectationPreparationError::IndependentOracleUnavailable)
     }
 }
 
@@ -2666,18 +3050,6 @@ fn product_key(case_id: &str) -> CaseKey {
         ScenarioId::new(SCENARIO_ID).expect("stable scenario ID"),
         KernelCaseId::new(case_id).expect("validated matrix case ID"),
     )
-}
-
-fn expected_result_class(result: ExpectedResult) -> &'static str {
-    match result {
-        ExpectedResult::Success => "success",
-        ExpectedResult::CoordinationRejected => "coordination_rejected",
-        ExpectedResult::StaleGeneration => "stale_generation",
-        ExpectedResult::RetryableBackendFailure => "retryable_backend_failure",
-        ExpectedResult::AuthorizationDenied => {
-            panic!("authorization denial is outside the validated C05 matrix")
-        }
-    }
 }
 
 #[derive(Default)]

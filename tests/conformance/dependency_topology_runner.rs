@@ -57,10 +57,105 @@ const MATRIX: &[u8] = include_bytes!(concat!(
 ));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReplanningExecutionMode {
+pub(super) enum ReplanningExecutionMode {
     PublishCandidate,
     RejectFrozenMutations,
     RejectNestedCandidate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum InvalidExpectationFixture {
+    Pending,
+    AcceptedTasks,
+    CandidateReview,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum IndependentExpectationSemantics {
+    Topology {
+        preseed_blocking_edge: bool,
+        edit_batches: Vec<Vec<DependencyMutation>>,
+        accepted_count: usize,
+    },
+    InvalidTopology {
+        shape: DependencyRequestShape,
+        seed_edits: Vec<DependencyMutation>,
+        edits: Vec<DependencyMutation>,
+        fixture: InvalidExpectationFixture,
+    },
+    Replanning(ReplanningExecutionMode),
+    Resumption,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct IndependentC05Expectation {
+    case_id: super::dependency_replanning_matrix::CaseId,
+    expected_result: ExpectedResult,
+    required_readback: Box<str>,
+    semantics: IndependentExpectationSemantics,
+}
+
+impl IndependentC05Expectation {
+    pub(super) fn new(
+        case_id: super::dependency_replanning_matrix::CaseId,
+        expected_result: ExpectedResult,
+        required_readback: &str,
+        semantics: IndependentExpectationSemantics,
+    ) -> Self {
+        Self {
+            case_id,
+            expected_result,
+            required_readback: required_readback.into(),
+            semantics,
+        }
+    }
+
+    pub(super) const fn case_id(&self) -> super::dependency_replanning_matrix::CaseId {
+        self.case_id
+    }
+
+    pub(super) const fn expected_result(&self) -> ExpectedResult {
+        self.expected_result
+    }
+
+    pub(super) fn required_readback(&self) -> &str {
+        &self.required_readback
+    }
+
+    pub(super) const fn semantics(&self) -> &IndependentExpectationSemantics {
+        &self.semantics
+    }
+
+    fn result_operation_trace(&self) -> Vec<String> {
+        use PublicOperation::AdminCorrect;
+        use PublicOperation::{CoordinatorEdit, CoordinatorNext, CoordinatorPublishPlanning};
+        use PublicOperation::{CoordinatorPrompt, CoordinatorSubmit, CoordinatorVerify};
+        let operations: &[PublicOperation] = match &self.semantics {
+            IndependentExpectationSemantics::Replanning(
+                ReplanningExecutionMode::PublishCandidate,
+            ) => &[CoordinatorNext],
+            IndependentExpectationSemantics::Replanning(
+                ReplanningExecutionMode::RejectFrozenMutations,
+            ) => &[
+                CoordinatorNext,
+                CoordinatorPrompt,
+                CoordinatorVerify,
+                CoordinatorSubmit,
+                AdminCorrect,
+                CoordinatorEdit,
+            ],
+            IndependentExpectationSemantics::Replanning(
+                ReplanningExecutionMode::RejectNestedCandidate,
+            )
+            | IndependentExpectationSemantics::Resumption => &[CoordinatorPublishPlanning],
+            IndependentExpectationSemantics::Topology { .. }
+            | IndependentExpectationSemantics::InvalidTopology { .. } => &[],
+        };
+        operations
+            .iter()
+            .map(|operation| operation.tool().to_owned())
+            .collect()
+    }
 }
 
 fn dependency_shape(program: &ValidatedPublicProgram) -> Option<DependencyRequestShape> {
@@ -931,17 +1026,27 @@ struct ReplanningKernelReadback {
 
 pub(super) fn prepare_topology_kernel_expectation(
     case: &MatrixCase,
-    program: &ValidatedPublicProgram,
+    expectation: &IndependentC05Expectation,
 ) -> Result<PreparedTopologyKernelExpectation, TopologyExecutionError> {
-    if case.family() != CaseFamily::Topology || program.case_id() != case.id() {
+    let IndependentExpectationSemantics::Topology {
+        preseed_blocking_edge,
+        edit_batches,
+        accepted_count,
+    } = expectation.semantics()
+    else {
         return Err(TopologyExecutionError::Program(
-            "topology kernel expectation requires one matching TOP program".into(),
+            "topology kernel expectation requires typed topology semantics".into(),
+        ));
+    };
+    if case.family() != CaseFamily::Topology || expectation.case_id() != case.id() {
+        return Err(TopologyExecutionError::Program(
+            "topology kernel expectation requires one matching typed TOP oracle".into(),
         ));
     }
     let tasks = TopologyTasks::new();
     let mut pre_oracle = OracleDependencyGraph::try_new(tasks.project, tasks.identities)
         .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
-    if has_dependency_shape(program, DependencyRequestShape::RemoveSingle) {
+    if *preseed_blocking_edge {
         pre_oracle
             .apply_proposed_batch(&[DependencyEdit::add(
                 CoordinationIdentity::Task(tasks.identities[1]),
@@ -949,30 +1054,30 @@ pub(super) fn prepare_topology_kernel_expectation(
             )])
             .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
     }
-    let final_oracle = predicted_final_oracle(program, &tasks, &pre_oracle)?;
-    let (selected_tasks, accepted_count) = predicted_selected_tasks(program, &tasks, &pre_oracle)?;
-    let operation_trace = expected_topology_transport_trace(program)?;
+    let (final_oracle, selected_tasks) =
+        independently_predicted_topology(edit_batches, *accepted_count, &tasks, &pre_oracle)?;
+    let operation_trace = independent_topology_transport_trace(
+        edit_batches,
+        *accepted_count,
+        *preseed_blocking_edge,
+    )?;
     let public_pre_readback = expected_kernel_readback(&pre_oracle, &tasks, &[], 0, 0, &[])?;
-    let edit_calls = program
-        .requests()
-        .filter_map(|request| match request {
-            PublicRequestShape::DependencyEdit(edit) => Some(emitted_edit_calls(&edit.edits)),
-            _ => None,
-        })
+    let edit_calls = edit_batches
+        .iter()
+        .map(|edits| emitted_edit_calls(edits).map(|calls| calls.len()))
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
-        .map(|calls| calls.len())
         .sum::<usize>();
     let lifecycle_revision =
-        u64::try_from(edit_calls + accepted_count * 7 + usize::from(accepted_count == 0))
+        u64::try_from(edit_calls + *accepted_count * 7 + usize::from(*accepted_count == 0))
             .map_err(|_| TopologyExecutionError::Oracle("predicted revision overflow".into()))?;
     let public_post_readback = expected_kernel_readback(
         &final_oracle,
         &tasks,
         &selected_tasks,
-        accepted_count,
+        *accepted_count,
         lifecycle_revision,
-        if accepted_count == 0 {
+        if *accepted_count == 0 {
             &selected_tasks[..1]
         } else {
             &[]
@@ -982,12 +1087,12 @@ pub(super) fn prepare_topology_kernel_expectation(
         raw_result: encode_raw_driver_result(
             &operation_trace,
             "P01",
-            expected_public_result_class(case.expected_result()),
+            expected_public_result_class(expectation.expected_result()),
         )?,
         operation_trace,
         public_pre_readback,
         public_post_readback,
-        readback_request: program.required_readback().to_owned(),
+        readback_request: expectation.required_readback().to_owned(),
     })
 }
 
@@ -1014,50 +1119,83 @@ pub(super) fn execute_topology_for_kernel(
 
 pub(super) fn prepare_invalid_topology_kernel_expectation(
     case: &MatrixCase,
-    program: &ValidatedPublicProgram,
+    expectation: &IndependentC05Expectation,
 ) -> Result<PreparedInvalidTopologyKernelExpectation, TopologyExecutionError> {
-    if case.family() != CaseFamily::InvalidTopology || program.case_id() != case.id() {
+    let IndependentExpectationSemantics::InvalidTopology {
+        shape,
+        seed_edits,
+        edits,
+        fixture,
+    } = expectation.semantics()
+    else {
         return Err(TopologyExecutionError::Program(
-            "invalid topology kernel expectation requires one matching NEG program".into(),
+            "invalid topology expectation requires typed invalid semantics".into(),
+        ));
+    };
+    if case.family() != CaseFamily::InvalidTopology || expectation.case_id() != case.id() {
+        return Err(TopologyExecutionError::Program(
+            "invalid topology kernel expectation requires one matching typed NEG oracle".into(),
         ));
     }
     let tasks = TopologyTasks::new();
-    let (pre_oracle, oracle_expectation) = invalid_oracle_expectation(case, program, &tasks)?;
-    let mut post_oracle = pre_oracle.clone();
-    if case.expected_result() == ExpectedResult::Success {
-        let edits = program
-            .requests()
-            .filter_map(|request| match request {
-                PublicRequestShape::DependencyEdit(edit) => Some(edit.edits),
-                _ => None,
-            })
-            .flatten()
-            .map(|mutation| oracle_edit_for_any(&tasks, mutation))
-            .collect::<Result<Vec<_>, _>>()?;
-        post_oracle
-            .apply_proposed_batch(&edits)
-            .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+    let mut pre_oracle = OracleDependencyGraph::try_new(tasks.project, tasks.identities)
+        .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+    let seed_edits = seed_edits
+        .iter()
+        .copied()
+        .map(|mutation| oracle_edit_for_any(&tasks, mutation))
+        .collect::<Result<Vec<_>, _>>()?;
+    pre_oracle
+        .apply_proposed_batch(&seed_edits)
+        .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+    if *fixture == InvalidExpectationFixture::AcceptedTasks {
+        for task in [tasks.identities[0], tasks.identities[1]] {
+            pre_oracle
+                .accept_implementation(task)
+                .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+            pre_oracle
+                .accept_immediate_review(task)
+                .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+        }
     }
-    if post_oracle.edges() != oracle_expectation.expected_edges()
-        || post_oracle.eligible_tasks() != oracle_expectation.expected_eligible()
+    let mut post_oracle = pre_oracle.clone();
+    let oracle_edits = edits
+        .iter()
+        .copied()
+        .map(|mutation| oracle_edit_for_any(&tasks, mutation))
+        .collect::<Result<Vec<_>, _>>()?;
+    if expectation.expected_result() == ExpectedResult::Success {
+        post_oracle
+            .apply_proposed_batch(&oracle_edits)
+            .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+    } else if !matches!(
+        shape,
+        DependencyRequestShape::StaleGeneration
+            | DependencyRequestShape::IneligibleTarget
+            | DependencyRequestShape::CandidateFrozen
+            | DependencyRequestShape::InvalidDocumentWithValidDependency
+    ) && pre_oracle.validate_proposed_batch(&oracle_edits).is_ok()
     {
         return Err(TopologyExecutionError::Oracle(
-            "invalid topology kernel expectation diverged before transport".into(),
+            "authored rejection unexpectedly validated".into(),
         ));
     }
 
-    let operation_trace = expected_invalid_topology_transport_trace(program);
-    let public_pre_readback = expected_invalid_kernel_readback(&pre_oracle, &tasks, program, 0)?;
-    let public_post_readback = expected_invalid_kernel_readback(
+    let operation_trace = independent_invalid_topology_transport_trace(*shape);
+    let target = edits.first().map(|edit| edit.target).ok_or_else(|| {
+        TopologyExecutionError::Oracle("typed invalid expectation has no edit target".into())
+    })?;
+    let public_pre_readback =
+        independent_invalid_kernel_readback(&pre_oracle, &tasks, *shape, *fixture, target, 0)?;
+    let public_post_readback = independent_invalid_kernel_readback(
         &post_oracle,
         &tasks,
-        program,
-        u64::from(has_dependency_shape(
-            program,
-            DependencyRequestShape::DuplicateAdd,
-        )),
+        *shape,
+        *fixture,
+        target,
+        u64::from(*shape == DependencyRequestShape::DuplicateAdd),
     )?;
-    let class = match case.expected_result() {
+    let class = match expectation.expected_result() {
         ExpectedResult::Success => PublicResultClass::Success,
         ExpectedResult::CoordinationRejected => PublicResultClass::CoordinationRejected,
         ExpectedResult::StaleGeneration => PublicResultClass::StaleGeneration {
@@ -1075,7 +1213,7 @@ pub(super) fn prepare_invalid_topology_kernel_expectation(
         operation_trace,
         public_pre_readback,
         public_post_readback,
-        readback_request: program.required_readback().to_owned(),
+        readback_request: expectation.required_readback().to_owned(),
     })
 }
 
@@ -1112,30 +1250,31 @@ pub(super) fn execute_invalid_topology_for_kernel(
 
 pub(super) fn prepare_replanning_kernel_expectation(
     case: &MatrixCase,
-    program: &ValidatedPublicProgram,
+    expectation: &IndependentC05Expectation,
 ) -> Result<PreparedReplanningKernelExpectation, TopologyExecutionError> {
-    if case.family() != CaseFamily::Replanning || program.case_id() != case.id() {
+    let IndependentExpectationSemantics::Replanning(mode) = expectation.semantics() else {
+        return Err(TopologyExecutionError::Program(
+            "replanning expectation requires typed replanning semantics".into(),
+        ));
+    };
+    if case.family() != CaseFamily::Replanning || expectation.case_id() != case.id() {
         return Err(TopologyExecutionError::Program(
             "replanning kernel expectation requires one matching RPL program".into(),
         ));
     }
-    let operation_trace = program
-        .result_operations()
-        .into_iter()
-        .map(|operation| operation.tool().to_owned())
-        .collect::<Vec<_>>();
+    let operation_trace = expectation.result_operation_trace();
     let (public_pre_readback, public_post_readback) =
-        expected_replanning_kernel_readbacks(program)?;
+        independent_replanning_kernel_readbacks(*mode)?;
     Ok(PreparedReplanningKernelExpectation {
         raw_result: encode_raw_driver_result(
             &operation_trace,
             "P01",
-            expected_public_result_class(case.expected_result()),
+            expected_public_result_class(expectation.expected_result()),
         )?,
         operation_trace,
         public_pre_readback,
         public_post_readback,
-        readback_request: program.required_readback().to_owned(),
+        readback_request: expectation.required_readback().to_owned(),
     })
 }
 
@@ -1198,21 +1337,21 @@ pub(super) fn execute_replanning_for_kernel(
 
 pub(super) fn prepare_res03_kernel_expectation(
     case: &MatrixCase,
-    program: &ValidatedPublicProgram,
+    expectation: &IndependentC05Expectation,
 ) -> Result<PreparedRes03KernelExpectation, TopologyExecutionError> {
     if case.family() != CaseFamily::Resumption
         || case.id().as_str() != "RES-03"
-        || program.case_id() != case.id()
+        || expectation.case_id() != case.id()
+        || !matches!(
+            expectation.semantics(),
+            IndependentExpectationSemantics::Resumption
+        )
     {
         return Err(TopologyExecutionError::Program(
             "RES-03 kernel expectation requires the reviewed resumption program".into(),
         ));
     }
-    let operation_trace = program
-        .result_operations()
-        .into_iter()
-        .map(|operation| operation.tool().to_owned())
-        .collect::<Vec<_>>();
+    let operation_trace = expectation.result_operation_trace();
     let readback = serialize_replanning_kernel_readback(ReplanningKernelReadback {
         target: "P02".into(),
         stage: "implementation".into(),
@@ -1234,7 +1373,7 @@ pub(super) fn prepare_res03_kernel_expectation(
         operation_trace,
         public_pre_readback: readback.clone(),
         public_post_readback: readback,
-        readback_request: program.required_readback().to_owned(),
+        readback_request: expectation.required_readback().to_owned(),
     })
 }
 
@@ -1277,10 +1416,50 @@ pub(super) fn execute_res03_for_kernel(
     })
 }
 
-fn expected_replanning_kernel_readbacks(
-    program: &ValidatedPublicProgram,
+fn actual_replanning_kernel_readback(
+    readback: &CapturedPublicReadback,
+    tasks: &TopologyTasks,
+) -> Result<String, TopologyExecutionError> {
+    let candidate = readback.state.planning.candidate_snapshot_id.as_deref();
+    let review = readback.state.planning.review_assignment.as_ref();
+    serialize_replanning_kernel_readback(ReplanningKernelReadback {
+        target: readback.target.clone(),
+        stage: readback.state.stage.clone(),
+        allocation_cursor: readback.state.allocation_cursor,
+        lifecycle_revision: readback.state.lifecycle_revision,
+        accepted_basis_active: readback.state.planning.accepted_snapshot_id.is_some(),
+        candidate_active: candidate.is_some()
+            && readback.state.planning.candidate_snapshot.is_some(),
+        candidate_review_state: candidate
+            .and_then(|_| review.map(|assignment| assignment.state.clone())),
+        candidate_review_matches_candidate: candidate.is_some_and(|candidate| {
+            review.is_some_and(|assignment| assignment.context_key == candidate)
+        }),
+        interrupted_stage: readback.state.planning.interrupted_stage.clone(),
+        task_one_state: readback
+            .state
+            .task_lifecycle
+            .get(&tasks.identities[0])
+            .cloned()
+            .ok_or_else(|| {
+                TopologyExecutionError::PublicReadback(
+                    "replanning readback omitted task one lifecycle".into(),
+                )
+            })?,
+    })
+}
+
+fn serialize_replanning_kernel_readback(
+    readback: ReplanningKernelReadback,
+) -> Result<String, TopologyExecutionError> {
+    serde_json::to_string(&readback)
+        .map_err(|error| TopologyExecutionError::PublicReadback(error.to_string()))
+}
+
+fn independent_replanning_kernel_readbacks(
+    mode: ReplanningExecutionMode,
 ) -> Result<(String, String), TopologyExecutionError> {
-    let (pre, post) = match replanning_execution_mode(program)? {
+    let (pre, post) = match mode {
         ReplanningExecutionMode::PublishCandidate => (
             ReplanningKernelReadback {
                 target: "P01".into(),
@@ -1344,52 +1523,114 @@ fn expected_replanning_kernel_readbacks(
     ))
 }
 
-fn actual_replanning_kernel_readback(
-    readback: &CapturedPublicReadback,
+fn independently_predicted_topology(
+    edit_batches: &[Vec<DependencyMutation>],
+    accepted_count: usize,
     tasks: &TopologyTasks,
-) -> Result<String, TopologyExecutionError> {
-    let candidate = readback.state.planning.candidate_snapshot_id.as_deref();
-    let review = readback.state.planning.review_assignment.as_ref();
-    serialize_replanning_kernel_readback(ReplanningKernelReadback {
-        target: readback.target.clone(),
-        stage: readback.state.stage.clone(),
-        allocation_cursor: readback.state.allocation_cursor,
-        lifecycle_revision: readback.state.lifecycle_revision,
-        accepted_basis_active: readback.state.planning.accepted_snapshot_id.is_some(),
-        candidate_active: candidate.is_some()
-            && readback.state.planning.candidate_snapshot.is_some(),
-        candidate_review_state: candidate
-            .and_then(|_| review.map(|assignment| assignment.state.clone())),
-        candidate_review_matches_candidate: candidate.is_some_and(|candidate| {
-            review.is_some_and(|assignment| assignment.context_key == candidate)
-        }),
-        interrupted_stage: readback.state.planning.interrupted_stage.clone(),
-        task_one_state: readback
-            .state
-            .task_lifecycle
-            .get(&tasks.identities[0])
-            .cloned()
+    pre_oracle: &OracleDependencyGraph,
+) -> Result<(OracleDependencyGraph, Vec<TaskIdentity>), TopologyExecutionError> {
+    let mut final_oracle = pre_oracle.clone();
+    for edits in edit_batches {
+        let edits = edits
+            .iter()
+            .copied()
+            .map(|edit| oracle_edit_for(tasks, edit))
+            .collect::<Result<Vec<_>, _>>()?;
+        final_oracle
+            .apply_proposed_batch(&edits)
+            .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+    }
+    let mut selection_oracle = pre_oracle.clone();
+    for edits in edit_batches {
+        for emitted in emitted_edit_calls(edits)? {
+            let edits = emitted
+                .into_iter()
+                .map(|edit| oracle_edit_for(tasks, edit))
+                .collect::<Result<Vec<_>, _>>()?;
+            selection_oracle
+                .apply_proposed_batch(&edits)
+                .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+        }
+    }
+    let selection_count = accepted_count.max(1);
+    let mut selected = Vec::with_capacity(selection_count);
+    for ordinal in 0..selection_count {
+        let task = selection_oracle
+            .eligible_tasks()
+            .into_iter()
+            .next()
             .ok_or_else(|| {
-                TopologyExecutionError::PublicReadback(
-                    "replanning readback omitted task one lifecycle".into(),
-                )
-            })?,
-    })
+                TopologyExecutionError::Oracle("no independently predicted eligible task".into())
+            })?;
+        selected.push(task);
+        if ordinal < accepted_count {
+            selection_oracle
+                .accept_implementation(task)
+                .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+            selection_oracle
+                .accept_immediate_review(task)
+                .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+            final_oracle
+                .accept_implementation(task)
+                .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+            final_oracle
+                .accept_immediate_review(task)
+                .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+        }
+    }
+    Ok((final_oracle, selected))
 }
 
-fn serialize_replanning_kernel_readback(
-    readback: ReplanningKernelReadback,
-) -> Result<String, TopologyExecutionError> {
-    serde_json::to_string(&readback)
-        .map_err(|error| TopologyExecutionError::PublicReadback(error.to_string()))
+fn independent_topology_transport_trace(
+    edit_batches: &[Vec<DependencyMutation>],
+    accepted_count: usize,
+    preseed_blocking_edge: bool,
+) -> Result<Vec<String>, TopologyExecutionError> {
+    let mut trace = vec![PublicOperation::CoordinatorStatus.tool().to_owned()];
+    if preseed_blocking_edge {
+        trace.extend([
+            PublicOperation::CoordinatorStatus.tool().to_owned(),
+            PublicOperation::CoordinatorEdit.tool().to_owned(),
+            PublicOperation::CoordinatorStatus.tool().to_owned(),
+        ]);
+    }
+    for edits in edit_batches {
+        for _ in emitted_edit_calls(edits)? {
+            push_operation_with_readback(&mut trace, PublicOperation::CoordinatorEdit);
+        }
+    }
+    if accepted_count == 0 {
+        push_operation_with_readback(&mut trace, PublicOperation::CoordinatorNext);
+    }
+    for _ in 0..accepted_count {
+        for operation in [
+            PublicOperation::CoordinatorNext,
+            PublicOperation::CoordinatorPrompt,
+            PublicOperation::CoordinatorVerify,
+            PublicOperation::CoordinatorSubmit,
+            PublicOperation::CoordinatorNext,
+            PublicOperation::CoordinatorPrompt,
+            PublicOperation::CoordinatorVerify,
+            PublicOperation::CoordinatorSubmit,
+            PublicOperation::CoordinatorNext,
+            PublicOperation::CoordinatorSubmit,
+        ] {
+            push_operation_with_readback(&mut trace, operation);
+        }
+    }
+    trace.extend([
+        PublicOperation::CoordinatorStatus.tool().to_owned(),
+        PublicOperation::CoordinatorStatus.tool().to_owned(),
+    ]);
+    Ok(trace)
 }
 
-fn expected_invalid_topology_transport_trace(program: &ValidatedPublicProgram) -> Vec<String> {
+fn independent_invalid_topology_transport_trace(shape: DependencyRequestShape) -> Vec<String> {
     let mut trace = vec![
         PublicOperation::CoordinatorStatus.tool().to_owned(),
         "document_read".to_owned(),
     ];
-    if has_dependency_shape(program, DependencyRequestShape::CrossProject) {
+    if shape == DependencyRequestShape::CrossProject {
         trace.push(PublicOperation::CoordinatorStatus.tool().to_owned());
     }
     trace.extend([
@@ -1398,20 +1639,22 @@ fn expected_invalid_topology_transport_trace(program: &ValidatedPublicProgram) -
         PublicOperation::CoordinatorStatus.tool().to_owned(),
         "document_read".to_owned(),
     ]);
-    if has_dependency_shape(program, DependencyRequestShape::CrossProject) {
+    if shape == DependencyRequestShape::CrossProject {
         trace.push(PublicOperation::CoordinatorStatus.tool().to_owned());
     }
     trace
 }
 
-fn expected_invalid_kernel_readback(
+fn independent_invalid_kernel_readback(
     oracle: &OracleDependencyGraph,
     tasks: &TopologyTasks,
-    program: &ValidatedPublicProgram,
+    shape: DependencyRequestShape,
+    fixture: InvalidExpectationFixture,
+    target: TaskReference,
     lifecycle_revision: u64,
 ) -> Result<String, TopologyExecutionError> {
-    let accepted = has_dependency_shape(program, DependencyRequestShape::IneligibleTarget);
-    let checked_out = has_dependency_shape(program, DependencyRequestShape::CandidateFrozen);
+    let accepted = fixture == InvalidExpectationFixture::AcceptedTasks;
+    let checked_out = fixture == InvalidExpectationFixture::CandidateReview;
     let task_state = |task: TaskIdentity| {
         if accepted && matches!(task.task_number(), 1 | 2) {
             "accepted"
@@ -1435,7 +1678,7 @@ fn expected_invalid_kernel_readback(
         } else {
             "implementation"
         },
-        allocation_cursor: if has_dependency_shape(program, DependencyRequestShape::CrossProject) {
+        allocation_cursor: if shape == DependencyRequestShape::CrossProject {
             16
         } else {
             8
@@ -1499,7 +1742,7 @@ fn expected_invalid_kernel_readback(
         assignments,
         accepted_basis_active: true,
         candidate_active: checked_out,
-        document: expected_invalid_document_readback(program, tasks)?,
+        document: independent_invalid_document_readback(tasks, target)?,
         document_unchanged: true,
         foreign_project_unchanged: true,
     })
@@ -1554,11 +1797,11 @@ fn actual_invalid_kernel_readback(
     })
 }
 
-fn expected_invalid_document_readback(
-    program: &ValidatedPublicProgram,
+fn independent_invalid_document_readback(
     tasks: &TopologyTasks,
+    target: TaskReference,
 ) -> Result<InvalidDocumentKernelReadback, TopologyExecutionError> {
-    let path = invalid_target_path(program, tasks)?;
+    let path = tasks.reference_path(target);
     let task = numeric_task(&path).ok_or_else(|| {
         TopologyExecutionError::Oracle(format!("invalid topology target is not a task: {path}"))
     })?;
@@ -1619,53 +1862,6 @@ fn serialize_invalid_kernel_readback(
 ) -> Result<String, TopologyExecutionError> {
     serde_json::to_string(&readback)
         .map_err(|error| TopologyExecutionError::PublicReadback(error.to_string()))
-}
-
-fn expected_topology_transport_trace(
-    program: &ValidatedPublicProgram,
-) -> Result<Vec<String>, TopologyExecutionError> {
-    let mut trace = vec![PublicOperation::CoordinatorStatus.tool().to_owned()];
-    if has_dependency_shape(program, DependencyRequestShape::RemoveSingle) {
-        trace.extend([
-            PublicOperation::CoordinatorStatus.tool().to_owned(),
-            PublicOperation::CoordinatorEdit.tool().to_owned(),
-            PublicOperation::CoordinatorStatus.tool().to_owned(),
-        ]);
-    }
-
-    for request in program.requests() {
-        if let PublicRequestShape::DependencyEdit(edit) = request {
-            for _ in emitted_edit_calls(&edit.edits)? {
-                push_operation_with_readback(&mut trace, PublicOperation::CoordinatorEdit);
-            }
-        }
-    }
-
-    let accepted_count = topology_acceptance_count(program)?;
-    if accepted_count == 0 {
-        push_operation_with_readback(&mut trace, PublicOperation::CoordinatorNext);
-    }
-    for _ in 0..accepted_count {
-        for operation in [
-            PublicOperation::CoordinatorNext,
-            PublicOperation::CoordinatorPrompt,
-            PublicOperation::CoordinatorVerify,
-            PublicOperation::CoordinatorSubmit,
-            PublicOperation::CoordinatorNext,
-            PublicOperation::CoordinatorPrompt,
-            PublicOperation::CoordinatorVerify,
-            PublicOperation::CoordinatorSubmit,
-            PublicOperation::CoordinatorNext,
-            PublicOperation::CoordinatorSubmit,
-        ] {
-            push_operation_with_readback(&mut trace, operation);
-        }
-    }
-    trace.extend([
-        PublicOperation::CoordinatorStatus.tool().to_owned(),
-        PublicOperation::CoordinatorStatus.tool().to_owned(),
-    ]);
-    Ok(trace)
 }
 
 fn push_operation_with_readback(trace: &mut Vec<String>, operation: PublicOperation) {
@@ -2867,16 +3063,12 @@ fn execute_legacy_resumption_observation()
     };
     let program = registered_program(&programs, case)?;
     if case.id().as_str() != "RES-03"
-        || program.expected_result() != ExpectedResult::RetryableBackendFailure
         || program.operations().collect::<Vec<_>>()
             != [
                 PublicOperation::CoordinatorPublishPlanning,
                 PublicOperation::CoordinatorStatus,
             ]
         || program.result_operations() != [PublicOperation::CoordinatorPublishPlanning]
-        || program.descriptor().transition.effect
-            != super::dependency_replanning_program::TransitionEffect::TransactionRolledBack
-        || program.descriptor().precondition.lifecycle != program.descriptor().transition.post
     {
         return Err(TopologyExecutionError::Program(
             "RES-03 is not the reviewed proposal-plus-readback rollback descriptor".into(),
@@ -3215,7 +3407,7 @@ fn validate_res03_program_pre_state(
         BasisState, DescriptorActionState, DescriptorStage, ReviewLifecycleState,
         TaskLifecycleState, TaskReference,
     };
-    let lifecycle = &program.descriptor().precondition.lifecycle;
+    let lifecycle = program.precondition_lifecycle();
     let task = |reference| match reference {
         TaskReference::One => Some(tasks.identities[0]),
         TaskReference::Two => Some(tasks.identities[1]),

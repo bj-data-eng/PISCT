@@ -279,9 +279,7 @@ impl LegacyObservationCapture {
             LegacyCaptureState::Pending(_) => return Err(ObservationError::AlreadyPrepared),
             LegacyCaptureState::Vacant => {}
         }
-        if oracle.case_id() != program.case_id()
-            || oracle.expected_result() != program.expected_result()
-        {
+        if oracle.case_id() != program.case_id() {
             return Err(ObservationError::OracleMismatch);
         }
         if required_relations.is_empty() {
@@ -306,7 +304,11 @@ impl LegacyObservationCapture {
             expected_workspace: None,
             expected_client: deterministic_pre_schema.owner.client.clone(),
             expected_target: deterministic_pre_schema.owner.target.clone(),
-            expected_result: Some(expected_result(program, schematic_bindings)),
+            expected_result: Some(expected_result(
+                program,
+                oracle.expected_result(),
+                schematic_bindings,
+            )),
             expected_pre_readback: ExpectedPreReadback::Relational {
                 deterministic_schema: Box::new(relational_projection(deterministic_pre_schema)),
                 materialized: None,
@@ -340,9 +342,7 @@ impl LegacyObservationCapture {
             LegacyCaptureState::Pending(_) => return Err(ObservationError::AlreadyPrepared),
             LegacyCaptureState::Vacant => {}
         }
-        if oracle.case_id() != program.case_id()
-            || oracle.expected_result() != program.expected_result()
-        {
+        if oracle.case_id() != program.case_id() {
             return Err(ObservationError::OracleMismatch);
         }
         let pending = PendingObservation {
@@ -355,7 +355,11 @@ impl LegacyObservationCapture {
             expected_target: schematic_bindings
                 .text(CaptureSlot::PrimaryTarget)
                 .to_owned(),
-            expected_result: Some(expected_result(program, schematic_bindings)),
+            expected_result: Some(expected_result(
+                program,
+                oracle.expected_result(),
+                schematic_bindings,
+            )),
             expected_pre_readback: ExpectedPreReadback::DeferredExact { materialized: None },
             expected_post_readback: ExpectedPostReadback::DeferredExact { materialized: None },
             expected_cleanup: None,
@@ -382,9 +386,7 @@ impl LegacyObservationCapture {
             LegacyCaptureState::Pending(_) => return Err(ObservationError::AlreadyPrepared),
             LegacyCaptureState::Vacant => {}
         }
-        if oracle.case_id() != program.case_id()
-            || oracle.expected_result() != program.expected_result()
-        {
+        if oracle.case_id() != program.case_id() {
             return Err(ObservationError::OracleMismatch);
         }
         let pending = PendingObservation {
@@ -397,7 +399,11 @@ impl LegacyObservationCapture {
             expected_target: schematic_bindings
                 .text(CaptureSlot::PrimaryTarget)
                 .to_owned(),
-            expected_result: Some(expected_result(program, schematic_bindings)),
+            expected_result: Some(expected_result(
+                program,
+                oracle.expected_result(),
+                schematic_bindings,
+            )),
             expected_pre_readback: ExpectedPreReadback::DeferredExact { materialized: None },
             expected_post_readback: ExpectedPostReadback::DeferredRelational {
                 deterministic_schema: None,
@@ -462,7 +468,11 @@ impl LegacyObservationCapture {
             || expected_pre.owner != pending.program.materialized_readback_owner(bindings)
             || deterministic_post_schema.owner != expected_pre.owner
             || pending.expected_result.as_ref()
-                != Some(&expected_result(&pending.program, bindings))
+                != Some(&expected_result(
+                    &pending.program,
+                    pending.oracle.expected_result(),
+                    bindings,
+                ))
             || expected_pre.state.dependencies != *oracle_pre_state.edges()
             || expected_pre.state.eligible != oracle_pre_state.eligible_tasks()
             || deterministic_post_schema.state.dependencies != *pending.oracle.expected_edges()
@@ -516,7 +526,11 @@ impl LegacyObservationCapture {
             || expected_pre.owner != pending.program.materialized_readback_owner(bindings)
             || expected_post.owner != expected_pre.owner
             || pending.expected_result.as_ref()
-                != Some(&expected_result(&pending.program, bindings))
+                != Some(&expected_result(
+                    &pending.program,
+                    pending.oracle.expected_result(),
+                    bindings,
+                ))
             || expected_pre.state.dependencies != *oracle_pre_state.edges()
             || expected_pre.state.eligible != oracle_pre_state.eligible_tasks()
             || expected_post.state.dependencies != *pending.oracle.expected_edges()
@@ -524,7 +538,7 @@ impl LegacyObservationCapture {
         {
             return Err(ObservationError::RelationalSchemaMismatch);
         }
-        if pending.program.expected_result() != ExpectedResult::Success
+        if pending.oracle.expected_result() != ExpectedResult::Success
             && expected_pre != expected_post
         {
             return Err(ObservationError::RejectedEffect);
@@ -567,7 +581,11 @@ impl LegacyObservationCapture {
         if relational_projection(expected_pre.clone()) != **deterministic_schema
             || expected_pre.owner != pending.program.materialized_readback_owner(bindings)
             || pending.expected_result.as_ref()
-                != Some(&expected_result(&pending.program, bindings))
+                != Some(&expected_result(
+                    &pending.program,
+                    pending.oracle.expected_result(),
+                    bindings,
+                ))
         {
             return Err(ObservationError::RelationalSchemaMismatch);
         }
@@ -803,10 +821,11 @@ fn relational_projection(mut readback: NormalizedPublicReadback) -> NormalizedPu
 
 fn expected_result(
     program: &ValidatedPublicProgram,
+    expected_result: ExpectedResult,
     bindings: &CapturedBindings,
 ) -> PublicResultEnvelope {
     let operations = program.result_operations();
-    let class = match program.expected_result() {
+    let class = match expected_result {
         ExpectedResult::Success => PublicResultClass::Success,
         ExpectedResult::CoordinationRejected => PublicResultClass::CoordinationRejected,
         ExpectedResult::StaleGeneration => PublicResultClass::StaleGeneration {

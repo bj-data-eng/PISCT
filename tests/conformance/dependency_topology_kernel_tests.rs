@@ -26,8 +26,9 @@ use super::{
         execute_res03_with_actual_readback_divergence_for_test,
         execute_res03_without_prepared_intent_for_test,
         execute_topology_before_preparation_for_test, execute_topology_through_kernel,
-        execute_topology_with_divergence_for_test, probe_fresh_legacy_claim_boundary,
-        probe_mutated_actual_evidence_for_kernel_report,
+        execute_topology_with_divergence_for_test,
+        probe_divergent_program_after_expectation_selection_for_test,
+        probe_fresh_legacy_claim_boundary, probe_mutated_actual_evidence_for_kernel_report,
         probe_post_receipt_interruption_report_authority, prove_fresh_legacy_kernel_equivalence,
         register_c05_product_cases, render_equal_c05_kernel_reports,
     },
@@ -50,6 +51,34 @@ fn kernel_receipts_match_fresh_legacy_characterization_for_28_product_cases() {
     assert_eq!(equivalence.compared_cases(), 28);
     assert_eq!(equivalence.characterization_cases(), 28);
     assert_eq!(equivalence.admitted_kernel_receipts(), 28);
+}
+
+#[test]
+fn divergent_program_after_expectation_selection_preserves_oracle_and_blocks_credit() {
+    let probe = probe_divergent_program_after_expectation_selection_for_test()
+        .expect("the typed divergent program must reach execution after expectation selection");
+
+    assert_eq!(
+        probe.selected_raw_result(),
+        probe.reselected_raw_result(),
+        "the expected raw result changed when only the executable program changed"
+    );
+    assert_eq!(
+        probe.selected_public_readback(),
+        probe.reselected_public_readback(),
+        "the expected public readback changed when only the executable program changed"
+    );
+    assert_eq!(
+        probe.failure(),
+        Some(&TopologyKernelExecutionError::Kernel(
+            "ReadbackRequestMismatch".into()
+        ))
+    );
+    assert!(!probe.receipt_minted());
+    assert_eq!(
+        probe.coverage_admission_rejection(),
+        Some(&CoverageRejectionKind::NonAuthoritativeClaim)
+    );
 }
 
 #[test]
