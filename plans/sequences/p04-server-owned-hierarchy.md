@@ -157,10 +157,10 @@ defects they reveal, but they do not reopen the public hierarchy design.
 ### C07 C05 Behavioral Kernel Cutover
 
 - Owner: `surgeist-agent`
-- Specification sections: 13.9-16 and acceptance 29-31 and 35.
+- Specification sections: 13.9-16 and acceptance 29-31, 33, and 35.
 - Outcome: migrate C05's 28 product cases to ordinary or justified exceptional kernel execution and retire four executable coordination/audit rows.
 - Prerequisites and entry: clean published C06; legacy semantic routing, runner inventory, receipt/coverage authority, and 32-row report remain.
-- Exit evidence: 28 actual receipts preserve results, readbacks, interruption, and cleanup; a stable 28-case report reproduces; `COV-01..04` and planning-state tests earn no credit.
+- Exit evidence: 28 receipts preserve results, readbacks, interruption, and cleanup; one stable report reproduces; active tests consume only test-owned definitions; `COV-01..04`, planning artifacts, and planning-state tests earn no credit.
 - Handoff: publish before generated migration with C05 duplicate authorities gone.
 
 ### C08 Generated Lifecycle Kernel Migration
