@@ -809,7 +809,6 @@ pub(super) struct LegacyExecutionOutput {
     result: PublicResultEnvelope,
     pre_readback: NormalizedPublicReadback,
     post_readback: NormalizedPublicReadback,
-    required_readback: String,
     cleanup: CleanupReport,
 }
 
@@ -826,7 +825,6 @@ impl LegacyExecutionOutput {
             result: evidence.result,
             pre_readback: evidence.pre_readback,
             post_readback: evidence.post_readback,
-            required_readback: program.required_readback().to_owned(),
             cleanup: evidence.cleanup,
         })
     }
@@ -849,10 +847,6 @@ impl LegacyExecutionOutput {
 
     pub(super) const fn post_readback(&self) -> &NormalizedPublicReadback {
         &self.post_readback
-    }
-
-    pub(super) fn required_readback(&self) -> &str {
-        &self.required_readback
     }
 
     pub(super) const fn cleanup(&self) -> &CleanupReport {

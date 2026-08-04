@@ -9,7 +9,7 @@ use super::{
     },
     dependency_topology_model::{
         CaseId, ExpectedResult, OracleDependencyGraph, PreparedOracleExpectation,
-        ProductCaseDefinition, ProjectIdentity, TaskIdentity,
+        ProductExpectationDefinition, ProjectIdentity, TaskIdentity,
     },
 };
 use std::{
@@ -26,6 +26,15 @@ pub(super) struct PreparedObservationExpectation {
 }
 
 impl PreparedObservationExpectation {
+    pub(super) fn successful(case_id: CaseId, oracle: &OracleDependencyGraph) -> Self {
+        Self {
+            case_id,
+            expected_result: ExpectedResult::Success,
+            expected_edges: oracle.edges().clone(),
+            expected_eligible: oracle.eligible_tasks(),
+        }
+    }
+
     pub(super) fn from_batch(expectation: PreparedOracleExpectation) -> Self {
         Self {
             case_id: expectation.case_id(),
@@ -36,7 +45,7 @@ impl PreparedObservationExpectation {
     }
 
     pub(super) fn external_no_effect(
-        case: &ProductCaseDefinition,
+        case: &ProductExpectationDefinition,
         oracle: &OracleDependencyGraph,
     ) -> Result<Self, ObservationError> {
         if case.expected_result() == ExpectedResult::Success {
@@ -50,7 +59,10 @@ impl PreparedObservationExpectation {
         })
     }
 
-    pub(super) fn current(case: &ProductCaseDefinition, oracle: &OracleDependencyGraph) -> Self {
+    pub(super) fn current(
+        case: &ProductExpectationDefinition,
+        oracle: &OracleDependencyGraph,
+    ) -> Self {
         Self {
             case_id: case.id(),
             expected_result: case.expected_result(),

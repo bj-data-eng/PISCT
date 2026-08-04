@@ -494,6 +494,7 @@ pub(super) struct ExecutionExpectation {
     mutation: MutationKind,
     raw_result: RawDriverResult,
     readback_request: PublicReadbackRequest,
+    required_readback: PublicReadbackRequest,
     public_readback: NormalizedPublicReadback,
     public_pre_observation: u64,
     oracle_closure: OracleClosure,
@@ -510,16 +511,23 @@ impl ExecutionExpectation {
         public_pre_observation: u64,
         oracle_closure: OracleClosure,
     ) -> Self {
+        let required_readback = readback_request.clone();
         Self {
             mutation,
             raw_result,
             readback_request,
+            required_readback,
             public_readback,
             public_pre_observation,
             oracle_closure,
             durable_readback: None,
             interruption: None,
         }
+    }
+
+    pub(super) fn with_required_readback(mut self, required_readback: &str) -> Self {
+        self.required_readback = PublicReadbackRequest::new(required_readback);
+        self
     }
 
     pub(super) fn requiring_durable_no_effect(mut self) -> Self {
@@ -1514,6 +1522,7 @@ pub(super) struct ComparedCase {
     actual: DriverExecution,
     public_pre_state: NormalizedPublicPreState,
     public_readback: FreshPublicReadback,
+    required_readback: PublicReadbackRequest,
     durable_readback: Option<FreshDurableReadback>,
     oracle_state: IndependentOracleState,
     driver: DriverBinding,
@@ -1685,6 +1694,7 @@ struct ReceiptEvidence {
     public_readback: FreshPublicReadback,
     durable_readback: Option<Box<FreshDurableReadback>>,
     driver_readback_request: PublicReadbackRequest,
+    required_readback: PublicReadbackRequest,
     interruption: Option<ActualInterruptionEvidence>,
     binding: DriverBindingEvidence,
     registered_resources: BTreeSet<FixtureResource>,
@@ -1734,6 +1744,10 @@ impl<'a> MintedReceiptEvidenceView<'a> {
         &self.0.driver_readback_request
     }
 
+    pub(super) fn required_readback(&self) -> &'a PublicReadbackRequest {
+        &self.0.required_readback
+    }
+
     pub(super) fn interruption(&self) -> Option<&'a ActualInterruptionEvidence> {
         self.0.interruption.as_ref()
     }
@@ -1766,6 +1780,7 @@ impl CleanupClosedCase {
             result: self.compared.actual.raw_result,
             public_pre_state: self.compared.public_pre_state,
             driver_readback_request: self.compared.actual.readback_request,
+            required_readback: self.compared.required_readback,
             interruption: self.compared.actual.interruption,
             public_readback: self.compared.public_readback,
             durable_readback: self.compared.durable_readback.map(Box::new),
@@ -1785,6 +1800,7 @@ pub(super) struct CoverageRequirement {
     public_pre_state: NormalizedPublicPreState,
     public_readback: NormalizedPublicReadback,
     readback_request: PublicReadbackRequest,
+    required_readback: PublicReadbackRequest,
 }
 
 impl CoverageRequirement {
@@ -1797,6 +1813,7 @@ impl CoverageRequirement {
         public_readback: NormalizedPublicReadback,
         readback_request: PublicReadbackRequest,
     ) -> Self {
+        let required_readback = readback_request.clone();
         Self {
             obligation,
             family,
@@ -1805,7 +1822,13 @@ impl CoverageRequirement {
             public_pre_state,
             public_readback,
             readback_request,
+            required_readback,
         }
+    }
+
+    pub(super) fn with_required_readback(mut self, required_readback: &str) -> Self {
+        self.required_readback = PublicReadbackRequest::new(required_readback);
+        self
     }
 }
 
@@ -1991,6 +2014,7 @@ impl CoverageAudit {
                 ))
             } else if receipt.0.driver_readback_request != requirement.readback_request
                 || receipt.0.public_readback.request != requirement.readback_request
+                || receipt.0.required_readback != requirement.required_readback
             {
                 Some(CoverageRejectionKind::ReadbackBindingMismatch(
                     obligation.clone(),
@@ -2280,6 +2304,7 @@ impl ExecutedCase {
             actual: self.actual,
             public_pre_state: self.public_pre_state,
             public_readback: self.public_readback,
+            required_readback: self.expectation.1.required_readback,
             durable_readback: self.durable_readback,
             oracle_state,
             driver: self.driver,

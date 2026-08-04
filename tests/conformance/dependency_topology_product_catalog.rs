@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 
-use super::dependency_topology_model::{CaseFamily, CaseId, ExpectedResult, ProductCaseDefinition};
+use super::dependency_topology_model::{
+    CaseFamily, CaseId, ExpectedResult, ProductExpectationDefinition, ProductProgramDefinition,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ProductDefinition {
@@ -34,13 +36,20 @@ impl ProductDefinition {
         }
     }
 
-    fn materialize(self) -> ProductCaseDefinition {
-        ProductCaseDefinition::product_definition(
+    fn program(self) -> ProductProgramDefinition {
+        ProductProgramDefinition::new(
             self.id,
             self.family,
             self.graph_or_transition,
             self.request,
             self.precondition,
+        )
+    }
+
+    fn expectation(self) -> ProductExpectationDefinition {
+        ProductExpectationDefinition::new(
+            self.id,
+            self.family,
             self.expected_result,
             self.required_readback,
         )
@@ -56,7 +65,8 @@ pub(super) enum ProductCatalogError {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct C05ProductCatalog {
-    cases: Vec<ProductCaseDefinition>,
+    kernel_cases: Vec<KernelProductCase>,
+    legacy_cases: Vec<LegacyCharacterizationCase>,
 }
 
 impl C05ProductCatalog {
@@ -86,46 +96,147 @@ impl C05ProductCatalog {
                 });
             }
         }
+        let kernel_cases = definitions
+            .iter()
+            .copied()
+            .map(KernelProductCase::from)
+            .collect();
+        let legacy_cases = definitions
+            .iter()
+            .copied()
+            .map(LegacyCharacterizationCase::from)
+            .collect();
         Ok(Self {
-            cases: definitions
-                .iter()
-                .copied()
-                .map(ProductDefinition::materialize)
-                .collect(),
+            kernel_cases,
+            legacy_cases,
         })
     }
 
     pub(super) fn kernel_view(&self) -> KernelProductCatalog<'_> {
-        KernelProductCatalog { cases: &self.cases }
+        KernelProductCatalog {
+            cases: &self.kernel_cases,
+        }
     }
 
     pub(super) fn legacy_characterization_view(&self) -> LegacyCharacterizationCatalog<'_> {
-        LegacyCharacterizationCatalog { cases: &self.cases }
+        LegacyCharacterizationCatalog {
+            cases: &self.legacy_cases,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct KernelProductCase {
+    program: ProductProgramDefinition,
+    expectation: ProductExpectationDefinition,
+}
+
+impl From<ProductDefinition> for KernelProductCase {
+    fn from(definition: ProductDefinition) -> Self {
+        Self {
+            program: definition.program(),
+            expectation: definition.expectation(),
+        }
+    }
+}
+
+impl KernelProductCase {
+    pub(super) const fn program(&self) -> &ProductProgramDefinition {
+        &self.program
+    }
+
+    pub(super) const fn expectation(&self) -> &ProductExpectationDefinition {
+        &self.expectation
+    }
+
+    pub(super) const fn id(&self) -> CaseId {
+        self.program.id()
+    }
+
+    pub(super) const fn family(&self) -> CaseFamily {
+        self.program.family()
+    }
+
+    pub(super) fn graph_or_transition(&self) -> &str {
+        self.program.graph_or_transition()
+    }
+
+    pub(super) fn request(&self) -> &str {
+        self.program.request()
+    }
+
+    pub(super) fn precondition(&self) -> &str {
+        self.program.precondition()
+    }
+
+    pub(super) const fn expected_result(&self) -> ExpectedResult {
+        self.expectation.expected_result()
+    }
+
+    pub(super) fn required_readback(&self) -> &str {
+        self.expectation.required_readback()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct LegacyCharacterizationCase {
+    program: ProductProgramDefinition,
+    expectation: ProductExpectationDefinition,
+}
+
+impl From<ProductDefinition> for LegacyCharacterizationCase {
+    fn from(definition: ProductDefinition) -> Self {
+        Self {
+            program: definition.program(),
+            expectation: definition.expectation(),
+        }
+    }
+}
+
+impl LegacyCharacterizationCase {
+    pub(super) const fn program(&self) -> &ProductProgramDefinition {
+        &self.program
+    }
+
+    pub(super) const fn expectation(&self) -> &ProductExpectationDefinition {
+        &self.expectation
+    }
+
+    pub(super) const fn id(&self) -> CaseId {
+        self.program.id()
+    }
+
+    pub(super) const fn family(&self) -> CaseFamily {
+        self.program.family()
+    }
+
+    pub(super) fn required_readback(&self) -> &str {
+        self.expectation.required_readback()
     }
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct KernelProductCatalog<'a> {
-    cases: &'a [ProductCaseDefinition],
+    cases: &'a [KernelProductCase],
 }
 
 impl<'a> KernelProductCatalog<'a> {
-    pub(super) const fn cases(self) -> &'a [ProductCaseDefinition] {
+    pub(super) const fn cases(self) -> &'a [KernelProductCase] {
         self.cases
     }
 
-    pub(super) fn case(self, case_id: &str) -> Option<&'a ProductCaseDefinition> {
+    pub(super) fn case(self, case_id: &str) -> Option<&'a KernelProductCase> {
         self.cases.iter().find(|case| case.id().as_str() == case_id)
     }
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct LegacyCharacterizationCatalog<'a> {
-    cases: &'a [ProductCaseDefinition],
+    cases: &'a [LegacyCharacterizationCase],
 }
 
 impl<'a> LegacyCharacterizationCatalog<'a> {
-    pub(super) const fn cases(self) -> &'a [ProductCaseDefinition] {
+    pub(super) const fn cases(self) -> &'a [LegacyCharacterizationCase] {
         self.cases
     }
 }

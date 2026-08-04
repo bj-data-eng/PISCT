@@ -91,25 +91,21 @@ impl CaseId {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ProductCaseDefinition {
+pub(super) struct ProductProgramDefinition {
     id: CaseId,
     family: CaseFamily,
     graph_or_transition: String,
     request: String,
     precondition: String,
-    expected_result: ExpectedResult,
-    required_readback: String,
 }
 
-impl ProductCaseDefinition {
-    pub(super) fn product_definition(
+impl ProductProgramDefinition {
+    pub(super) fn new(
         id: CaseId,
         family: CaseFamily,
         graph_or_transition: &'static str,
         request: &'static str,
         precondition: &'static str,
-        expected_result: ExpectedResult,
-        required_readback: &'static str,
     ) -> Self {
         assert_eq!(id.family, family);
         Self {
@@ -118,8 +114,6 @@ impl ProductCaseDefinition {
             graph_or_transition: graph_or_transition.to_owned(),
             request: request.to_owned(),
             precondition: precondition.to_owned(),
-            expected_result,
-            required_readback: required_readback.to_owned(),
         }
     }
 
@@ -141,6 +135,39 @@ impl ProductCaseDefinition {
 
     pub(super) fn precondition(&self) -> &str {
         &self.precondition
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ProductExpectationDefinition {
+    id: CaseId,
+    family: CaseFamily,
+    expected_result: ExpectedResult,
+    required_readback: String,
+}
+
+impl ProductExpectationDefinition {
+    pub(super) fn new(
+        id: CaseId,
+        family: CaseFamily,
+        expected_result: ExpectedResult,
+        required_readback: &'static str,
+    ) -> Self {
+        assert_eq!(id.family, family);
+        Self {
+            id,
+            family,
+            expected_result,
+            required_readback: required_readback.to_owned(),
+        }
+    }
+
+    pub(super) const fn id(&self) -> CaseId {
+        self.id
+    }
+
+    pub(super) const fn family(&self) -> CaseFamily {
+        self.family
     }
 
     pub(super) const fn expected_result(&self) -> ExpectedResult {
@@ -568,7 +595,7 @@ impl OracleDependencyGraph {
 
     pub(super) fn prepare_batch_expectation(
         &self,
-        case: &ProductCaseDefinition,
+        case: &ProductExpectationDefinition,
         edits: &[DependencyEdit],
     ) -> Result<PreparedOracleExpectation, ExpectationPreparationError> {
         let validation = self.validate_proposed_batch(edits);

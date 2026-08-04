@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::dependency_topology_model::{CaseId, ProductCaseDefinition};
+use super::dependency_topology_model::{CaseId, ProductProgramDefinition};
 
 const MAX_PUBLIC_STEPS: usize = 12;
 
@@ -614,7 +614,6 @@ pub(super) struct ValidatedPublicProgram {
     case_id: CaseId,
     id: ProgramId,
     fixture_definition: FixtureDefinitionIdentity,
-    required_readback: String,
     capabilities: BTreeSet<PublicCapability>,
     captures: Vec<CaptureDeclaration>,
     steps: Vec<PublicStep>,
@@ -639,8 +638,12 @@ impl ValidatedPublicProgram {
         }
     }
 
-    pub(super) fn required_readback(&self) -> &str {
-        &self.required_readback
+    pub(super) fn readback_operation(&self) -> PublicOperation {
+        self.steps
+            .iter()
+            .find(|step| step.owns_readback)
+            .expect("validated readback owner")
+            .operation
     }
 
     pub(super) fn operations(&self) -> impl Iterator<Item = PublicOperation> + '_ {
@@ -761,7 +764,6 @@ pub(super) struct AuthoredPublicProgram {
     case_id: CaseId,
     id: ProgramId,
     fixture_definition: FixtureDefinitionIdentity,
-    required_readback: String,
     capabilities: Vec<PublicCapability>,
     captures: Vec<CaptureDeclaration>,
     steps: Vec<PublicStep>,
@@ -772,7 +774,7 @@ pub(super) struct AuthoredPublicProgram {
 
 impl AuthoredPublicProgram {
     fn lower(
-        case: &ProductCaseDefinition,
+        case: &ProductProgramDefinition,
         record: DeclarativeProgramRecord,
         fixture_ordinal: usize,
     ) -> Result<Self, ProgramValidationError> {
@@ -822,7 +824,6 @@ impl AuthoredPublicProgram {
                 "p04-c05-t02-fixture-{fixture_ordinal:02}-{}",
                 case.id().as_str()
             )),
-            required_readback: case.required_readback().to_owned(),
             capabilities,
             captures: CaptureSlot::ALL
                 .into_iter()
@@ -994,7 +995,6 @@ impl AuthoredPublicProgram {
             case_id: self.case_id,
             id: self.id,
             fixture_definition: self.fixture_definition,
-            required_readback: self.required_readback,
             capabilities: actual_capabilities,
             captures: self.captures,
             steps: self.steps,
@@ -1031,8 +1031,8 @@ pub(super) struct DependencyReplanningPrograms {
 }
 
 impl DependencyReplanningPrograms {
-    pub(super) fn lower(
-        catalog_cases: &[ProductCaseDefinition],
+    pub(super) fn lower<'a>(
+        catalog_cases: impl IntoIterator<Item = &'a ProductProgramDefinition>,
     ) -> Result<Self, ProgramCatalogError> {
         let mut records = declarative_program_records();
         if records.len() != 27 {
@@ -1043,7 +1043,7 @@ impl DependencyReplanningPrograms {
         let mut cases = BTreeSet::new();
         let mut ids = BTreeSet::new();
         let mut fixtures = BTreeSet::new();
-        for (index, case) in catalog_cases.iter().enumerate() {
+        for (index, case) in catalog_cases.into_iter().enumerate() {
             let record = records
                 .iter()
                 .find(|record| record.case_id == case.id())

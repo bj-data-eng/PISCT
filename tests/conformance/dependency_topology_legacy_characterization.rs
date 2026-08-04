@@ -78,7 +78,7 @@ fn characterize_retained_execution(
         raw_result,
         pre_readback,
         post_readback,
-        required_readback: execution.observation.required_readback().to_owned(),
+        required_readback: execution.required_readback,
         interruption,
         cleanup_closed: execution.cleanup_closed,
     })
