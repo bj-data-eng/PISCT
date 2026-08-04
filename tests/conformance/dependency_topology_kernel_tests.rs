@@ -83,6 +83,15 @@ fn divergent_program_after_expectation_selection_preserves_oracle_and_blocks_cre
 
 #[test]
 fn equal_kernel_receipts_render_byte_identical_28_case_report() {
+    let matrix = matrix();
+    let suite = register_c05_product_cases().expect("C05 product registry must validate");
+    let product_rows = matrix
+        .cases()
+        .iter()
+        .filter(|row| row.family() != CaseFamily::Coverage)
+        .collect::<Vec<_>>();
+    assert_eq!(product_rows.len(), suite.product_registrations().len());
+
     let reports = render_equal_c05_kernel_reports()
         .expect("admitted cleanup-closed receipts must render the successor report");
 
@@ -97,20 +106,12 @@ fn equal_kernel_receipts_render_byte_identical_28_case_report() {
     assert_eq!(lines[0], "c05_kernel_report=v1");
     assert_eq!(lines.len(), 29);
 
-    let expected_ids = (1..=10)
-        .map(|number| format!("TOP-{number:02}"))
-        .chain((1..=14).map(|number| format!("NEG-{number:02}")))
-        .chain((1..=3).map(|number| format!("RPL-{number:02}")))
-        .chain(["RES-03".to_owned()])
-        .collect::<Vec<_>>();
-    let matrix = matrix();
     let mut observed_keys = BTreeSet::new();
-    for ((line, expected_id), matrix_row) in lines[1..].iter().zip(&expected_ids).zip(
-        matrix
-            .cases()
-            .iter()
-            .filter(|row| row.family() != CaseFamily::Coverage),
-    ) {
+    for ((line, matrix_row), registration) in lines[1..]
+        .iter()
+        .zip(product_rows)
+        .zip(suite.product_registrations())
+    {
         let row: ParsedKernelReportRow =
             serde_json::from_str(line).expect("each successor row is one compact JSON object");
         assert_eq!(
@@ -118,40 +119,19 @@ fn equal_kernel_receipts_render_byte_identical_28_case_report() {
             *line,
             "row key order and compact escaping are exact"
         );
-        assert_eq!(matrix_row.id().as_str(), *expected_id);
+        let expected_id = matrix_row.id().as_str();
+        assert_eq!(registration.case_id(), expected_id);
         assert_eq!(
             row.case_key,
             format!("replanning-dependency-topology/{expected_id}")
         );
         assert!(observed_keys.insert(row.case_key.clone()));
-        assert!(!row.case_key.contains("COV-"));
-        let (family, binding, closed_resources) = match expected_id.as_bytes()[0] {
-            b'T' => (
-                "topology",
-                "declarative",
-                vec!["stdio-runtime", "turso-database"],
-            ),
-            b'N' => (
-                "invalid-topology",
-                "declarative",
-                vec!["stdio-runtime", "turso-database"],
-            ),
-            b'R' if expected_id.starts_with("RPL-") => (
-                "replanning",
-                "declarative",
-                vec!["stdio-runtime", "turso-database"],
-            ),
-            b'R' => (
-                "resumption",
-                "private-interruption",
-                vec![
-                    "fixture-root",
-                    "private-process",
-                    "process-reaper",
-                    "turso-database",
-                ],
-            ),
-            _ => unreachable!("closed report case family"),
+        let family = match matrix_row.family() {
+            CaseFamily::Topology => "topology",
+            CaseFamily::InvalidTopology => "invalid-topology",
+            CaseFamily::Replanning => "replanning",
+            CaseFamily::Resumption => "resumption",
+            CaseFamily::Coverage => unreachable!("coordination rows are not product rows"),
         };
         assert_eq!(row.family, family);
         let expected_result_class = match matrix_row.expected_result() {
@@ -171,19 +151,32 @@ fn equal_kernel_receipts_render_byte_identical_28_case_report() {
         serde_json::from_str::<serde_json::Value>(&row.post_readback)
             .expect("post_readback is the normalized receipt string");
         assert_eq!(row.required_readback, matrix_row.required_readback());
-        assert_eq!(row.binding, binding);
-        if expected_id == "RES-03" {
-            assert_eq!(
-                row.interruption,
+        let (binding, interruption) = match registration.driver() {
+            ProductDriverRegistration::Declarative => ("declarative", None),
+            ProductDriverRegistration::Exceptional {
+                capability: ExceptionalCapability::PrivateInterruption,
+                ..
+            } => (
+                "private-interruption",
                 Some(ParsedKernelReportInterruption {
                     classification: "lifecycle.planning_snapshot_proposed".into(),
                     point: "before_commit".into(),
-                })
-            );
-        } else {
-            assert_eq!(row.interruption, None);
-        }
-        assert_eq!(row.cleanup.closed_resources, closed_resources);
+                }),
+            ),
+            ProductDriverRegistration::Exceptional { capability, .. } => {
+                panic!("unsupported C05 report capability: {capability:?}")
+            }
+        };
+        assert_eq!(row.binding, binding);
+        assert_eq!(row.interruption, interruption);
+        assert_eq!(
+            row.cleanup.closed_resources,
+            registration
+                .registered_cleanup_resources()
+                .iter()
+                .map(|resource| resource.as_str().to_owned())
+                .collect::<Vec<_>>()
+        );
         assert!(
             row.cleanup
                 .closed_resources

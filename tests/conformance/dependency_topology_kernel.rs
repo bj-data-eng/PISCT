@@ -1454,6 +1454,7 @@ pub(super) struct ProductRegistration {
     case_id: Box<str>,
     expected_result: ExpectedResult,
     driver: ProductDriverRegistration,
+    registered_cleanup_resources: BTreeSet<FixtureResource>,
 }
 
 impl ProductRegistration {
@@ -1467,6 +1468,10 @@ impl ProductRegistration {
 
     pub(super) fn driver(&self) -> &ProductDriverRegistration {
         &self.driver
+    }
+
+    pub(super) fn registered_cleanup_resources(&self) -> &BTreeSet<FixtureResource> {
+        &self.registered_cleanup_resources
     }
 }
 
@@ -2254,6 +2259,24 @@ pub(super) fn register_c05_product_cases()
         registrations.push(ProductRegistration {
             case_id: case_id.into(),
             expected_result: independent_expectation.expected_result(),
+            registered_cleanup_resources: match &driver {
+                ProductDriverRegistration::Declarative => BTreeSet::from([
+                    FixtureResource::new("stdio-runtime"),
+                    FixtureResource::new("turso-database"),
+                ]),
+                ProductDriverRegistration::Exceptional {
+                    capability: ExceptionalCapability::PrivateInterruption,
+                    ..
+                } => BTreeSet::from([
+                    FixtureResource::new("private-process"),
+                    FixtureResource::new("process-reaper"),
+                    FixtureResource::new("fixture-root"),
+                    FixtureResource::new("turso-database"),
+                ]),
+                ProductDriverRegistration::Exceptional { capability, .. } => {
+                    unreachable!("unsupported C05 exceptional capability: {capability:?}")
+                }
+            },
             driver,
         });
     }
