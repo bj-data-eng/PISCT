@@ -483,8 +483,18 @@ impl ResourceOwner {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct FixtureResource(Box<str>);
+
+impl FixtureResource {
+    pub(super) fn new(value: &str) -> Self {
+        Self(value.into())
+    }
+}
+
 pub(super) struct FixtureExecutionCapabilities {
     resource_owner: ResourceOwner,
+    resources: BTreeSet<FixtureResource>,
     public_readback: Option<FreshPublicReadback>,
     declarative_driver: Option<Box<dyn CaseDriver>>,
     driver_capabilities: DriverExecutionCapabilities,
@@ -499,6 +509,7 @@ impl FixtureExecutionCapabilities {
     ) -> Self {
         Self {
             resource_owner,
+            resources: BTreeSet::from([FixtureResource::new("runtime")]),
             public_readback,
             declarative_driver: None,
             driver_capabilities: DriverExecutionCapabilities,
@@ -512,10 +523,16 @@ impl FixtureExecutionCapabilities {
     ) -> Self {
         Self {
             resource_owner,
+            resources: BTreeSet::from([FixtureResource::new("runtime")]),
             public_readback,
             declarative_driver: Some(declarative_driver),
             driver_capabilities: DriverExecutionCapabilities,
         }
+    }
+
+    pub(super) fn with_resources(mut self, resources: BTreeSet<FixtureResource>) -> Self {
+        self.resources = resources;
+        self
     }
 }
 
@@ -660,7 +677,9 @@ pub(super) enum KernelPhase {
     ExternalActivity,
     Prepared,
     Executed,
+    Compared,
     ComparisonFailed,
+    CleanupFailed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -670,6 +689,7 @@ pub(super) enum KernelOperation {
     DriverExecution,
     PublicReadback,
     Comparison,
+    Cleanup,
     ExpectationPreparation,
     RecordExternalActivity(ExternalActivity),
 }
@@ -731,6 +751,20 @@ impl KernelDiagnosticContext {
         context
     }
 
+    fn after_comparison(&self) -> Self {
+        let mut context = self.clone();
+        context.phase = KernelPhase::Compared;
+        context.operation = KernelOperation::Comparison;
+        context
+    }
+
+    fn after_cleanup_failure(&self) -> Self {
+        let mut context = self.clone();
+        context.phase = KernelPhase::CleanupFailed;
+        context.operation = KernelOperation::Cleanup;
+        context
+    }
+
     pub(super) fn key(&self) -> &CaseKey {
         &self.key
     }
@@ -773,7 +807,14 @@ impl RegistrationState {
 
 pub(super) struct CaseRegistry {
     known_obligations: BTreeSet<CoverageObligation>,
+    coverage_cases: BTreeMap<CaseKey, CoverageCaseAuthority>,
     cases: BTreeMap<CaseKey, RegistrationState>,
+}
+
+#[derive(Clone)]
+struct CoverageCaseAuthority {
+    family: CaseFamily,
+    obligations: BTreeSet<CoverageObligation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -867,6 +908,7 @@ impl CaseRegistry {
         }
 
         let mut cases = BTreeMap::new();
+        let mut coverage_cases = BTreeMap::new();
         for (key, registration) in registrations_by_key {
             let mut provider_bindings = expectations_by_key.remove(&key).unwrap_or_default();
             if provider_bindings.len() != 1 {
@@ -899,6 +941,13 @@ impl CaseRegistry {
                 provider,
                 driver,
             };
+            coverage_cases.insert(
+                case.key.clone(),
+                CoverageCaseAuthority {
+                    family: case.metadata.family().clone(),
+                    obligations: case.metadata.coverage_obligations().clone(),
+                },
+            );
             let context = KernelDiagnosticContext::registered(&case);
             cases.insert(
                 case.key.clone(),
@@ -911,6 +960,7 @@ impl CaseRegistry {
 
         Ok(Self {
             known_obligations,
+            coverage_cases,
             cases,
         })
     }
@@ -1048,6 +1098,7 @@ impl CaseRegistry {
             definition: registered.definition,
             metadata: registered.metadata,
             expectation,
+            public_pre_state: inputs.public_pre_state,
             oracle_before: inputs.oracle_state,
             driver: registered.driver,
         })
@@ -1112,6 +1163,7 @@ pub(super) struct PreparedCase {
     definition: SemanticDefinition,
     metadata: CaseMetadata,
     expectation: PreparedExpectation,
+    public_pre_state: NormalizedPublicPreState,
     oracle_before: IndependentOracleState,
     driver: DriverBinding,
     permit: ExecutionPermit,
@@ -1124,6 +1176,7 @@ impl PreparedCase {
             definition: self.definition,
             metadata: self.metadata,
             expectation: self.expectation,
+            public_pre_state: self.public_pre_state,
             oracle_before: self.oracle_before,
             driver: self.driver,
             permit: self.permit,
@@ -1136,6 +1189,7 @@ pub(super) struct ExecutionAdmission {
     definition: SemanticDefinition,
     metadata: CaseMetadata,
     expectation: PreparedExpectation,
+    public_pre_state: NormalizedPublicPreState,
     oracle_before: IndependentOracleState,
     driver: DriverBinding,
     permit: ExecutionPermit,
@@ -1206,6 +1260,7 @@ pub(super) struct ExecutedCase {
     key: CaseKey,
     metadata: CaseMetadata,
     expectation: PreparedExpectation,
+    public_pre_state: NormalizedPublicPreState,
     oracle_before: IndependentOracleState,
     driver: DriverBinding,
     fixture: FixtureExecutionCapabilities,
@@ -1283,10 +1338,12 @@ pub(super) struct ComparedCase {
     key: CaseKey,
     metadata: CaseMetadata,
     actual: DriverExecution,
+    public_pre_state: NormalizedPublicPreState,
     public_readback: FreshPublicReadback,
     oracle_state: IndependentOracleState,
     driver: DriverBinding,
     fixture: FixtureExecutionCapabilities,
+    context: KernelDiagnosticContext,
 }
 
 impl ComparedCase {
@@ -1319,6 +1376,427 @@ impl ComparedCase {
 
     pub(super) fn resource_owner(&self) -> &ResourceOwner {
         &self.fixture.resource_owner
+    }
+
+    pub(super) fn begin_cleanup(self) -> CleanupGuard {
+        CleanupGuard { compared: self }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CleanupObservation {
+    closed_resources: BTreeSet<FixtureResource>,
+    residual_resources: BTreeSet<FixtureResource>,
+    retained_diagnostic_fixture: bool,
+}
+
+impl CleanupObservation {
+    pub(super) fn new(
+        closed_resources: BTreeSet<FixtureResource>,
+        residual_resources: BTreeSet<FixtureResource>,
+        retained_diagnostic_fixture: bool,
+    ) -> Self {
+        Self {
+            closed_resources,
+            residual_resources,
+            retained_diagnostic_fixture,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum CleanupFailureKind {
+    DiagnosticFixtureRetained,
+    ResidualResources(BTreeSet<FixtureResource>),
+    UnclosedResources(BTreeSet<FixtureResource>),
+}
+
+pub(super) struct CleanupGuard {
+    compared: ComparedCase,
+}
+
+struct CleanupFailureData {
+    kind: CleanupFailureKind,
+    guard: CleanupGuard,
+    context: KernelDiagnosticContext,
+}
+
+pub(super) struct CleanupFailure(Box<CleanupFailureData>);
+
+impl CleanupFailure {
+    pub(super) fn kind(&self) -> &CleanupFailureKind {
+        &self.0.kind
+    }
+
+    pub(super) fn resource_owner(&self) -> &ResourceOwner {
+        self.0.guard.compared.resource_owner()
+    }
+
+    pub(super) fn context(&self) -> &KernelDiagnosticContext {
+        &self.0.context
+    }
+
+    pub(super) fn into_guard(self) -> CleanupGuard {
+        self.0.guard
+    }
+}
+
+pub(super) struct CleanupClosedCase {
+    compared: ComparedCase,
+    closure: CleanupObservation,
+}
+
+impl CleanupGuard {
+    pub(super) fn close(
+        self,
+        observation: CleanupObservation,
+    ) -> Result<CleanupClosedCase, CleanupFailure> {
+        let failure_kind = if observation.retained_diagnostic_fixture {
+            Some(CleanupFailureKind::DiagnosticFixtureRetained)
+        } else if !observation.residual_resources.is_empty() {
+            Some(CleanupFailureKind::ResidualResources(
+                observation.residual_resources.clone(),
+            ))
+        } else {
+            let unclosed = self
+                .compared
+                .fixture
+                .resources
+                .difference(&observation.closed_resources)
+                .cloned()
+                .collect::<BTreeSet<_>>();
+            (!unclosed.is_empty()).then_some(CleanupFailureKind::UnclosedResources(unclosed))
+        };
+        if let Some(kind) = failure_kind {
+            let context = self.compared.context.after_cleanup_failure();
+            return Err(CleanupFailure(Box::new(CleanupFailureData {
+                kind,
+                guard: self,
+                context,
+            })));
+        }
+        Ok(CleanupClosedCase {
+            compared: self.compared,
+            closure: observation,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum DriverBindingEvidence {
+    Declarative,
+    Exceptional(ExceptionalCapability),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReceiptEvidence {
+    key: CaseKey,
+    family: CaseFamily,
+    trace: ExecutedOperationTrace,
+    result: RawDriverResult,
+    public_pre_state: NormalizedPublicPreState,
+    public_readback: FreshPublicReadback,
+    driver_readback_request: PublicReadbackRequest,
+    binding: DriverBindingEvidence,
+    registered_resources: BTreeSet<FixtureResource>,
+    cleanup: CleanupObservation,
+}
+
+pub(super) struct AuthoritativeCaseReceipt(ReceiptEvidence);
+
+impl CleanupClosedCase {
+    pub(super) fn mint_receipt(self) -> AuthoritativeCaseReceipt {
+        let binding = match &self.compared.driver {
+            DriverBinding::Ordinary(_) => DriverBindingEvidence::Declarative,
+            DriverBinding::Exceptional { capability, .. } => {
+                DriverBindingEvidence::Exceptional(*capability)
+            }
+        };
+        AuthoritativeCaseReceipt(ReceiptEvidence {
+            key: self.compared.key,
+            family: self.compared.metadata.family,
+            trace: self.compared.actual.trace,
+            result: self.compared.actual.raw_result,
+            public_pre_state: self.compared.public_pre_state,
+            driver_readback_request: self.compared.actual.readback_request,
+            public_readback: self.compared.public_readback,
+            binding,
+            registered_resources: self.compared.fixture.resources,
+            cleanup: self.closure,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CoverageRequirement {
+    obligation: CoverageObligation,
+    family: CaseFamily,
+    result: RawDriverResult,
+    operation: Box<str>,
+    public_pre_state: NormalizedPublicPreState,
+    public_readback: NormalizedPublicReadback,
+    readback_request: PublicReadbackRequest,
+}
+
+impl CoverageRequirement {
+    pub(super) fn new(
+        obligation: CoverageObligation,
+        family: CaseFamily,
+        result: RawDriverResult,
+        operation: &str,
+        public_pre_state: NormalizedPublicPreState,
+        public_readback: NormalizedPublicReadback,
+        readback_request: PublicReadbackRequest,
+    ) -> Self {
+        Self {
+            obligation,
+            family,
+            result,
+            operation: operation.into(),
+            public_pre_state,
+            public_readback,
+            readback_request,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CoverageClaim {
+    key: CaseKey,
+    obligation: CoverageObligation,
+}
+
+impl CoverageClaim {
+    pub(super) fn new(key: CaseKey, obligation: CoverageObligation) -> Self {
+        Self { key, obligation }
+    }
+}
+
+pub(super) enum CoverageSubmission {
+    Receipt(AuthoritativeCaseReceipt),
+    Claim(CoverageClaim),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum CoverageRejectionKind {
+    NonAuthoritativeClaim,
+    DuplicateReceipt(CaseKey),
+    UnknownCase(CaseKey),
+    MissingRequirement(CoverageObligation),
+    FamilyMismatch(CoverageObligation),
+    ResultMismatch(CoverageObligation),
+    OperationMismatch(CoverageObligation),
+    PublicPreStateMismatch(CoverageObligation),
+    PublicReadbackMismatch(CoverageObligation),
+    ReadbackBindingMismatch(CoverageObligation),
+    CleanupNotClosed,
+}
+
+pub(super) struct CoverageRejection {
+    kind: CoverageRejectionKind,
+    receipt: Option<Box<AuthoritativeCaseReceipt>>,
+    claim: Option<CoverageClaim>,
+}
+
+impl CoverageRejection {
+    pub(super) fn kind(&self) -> &CoverageRejectionKind {
+        &self.kind
+    }
+
+    pub(super) fn into_receipt(self) -> Option<AuthoritativeCaseReceipt> {
+        self.receipt.map(|receipt| *receipt)
+    }
+
+    pub(super) fn claim(&self) -> Option<&CoverageClaim> {
+        self.claim.as_ref()
+    }
+}
+
+pub(super) struct CoverageCredit {
+    receipt: Option<AuthoritativeCaseReceipt>,
+    obligations: BTreeSet<CoverageObligation>,
+}
+
+impl CoverageCredit {
+    pub(super) fn obligations(&self) -> &BTreeSet<CoverageObligation> {
+        &self.obligations
+    }
+
+    pub(super) fn into_receipt(self) -> Option<AuthoritativeCaseReceipt> {
+        self.receipt
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct UnexecutedObligation {
+    key: CaseKey,
+    obligation: CoverageObligation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CoverageIncomplete {
+    unexecuted: BTreeSet<UnexecutedObligation>,
+}
+
+impl CoverageIncomplete {
+    pub(super) fn unexecuted(&self) -> &BTreeSet<UnexecutedObligation> {
+        &self.unexecuted
+    }
+}
+
+pub(super) struct CoverageAudit {
+    cases: BTreeMap<CaseKey, CoverageCaseAuthority>,
+    requirements: BTreeMap<CoverageObligation, CoverageRequirement>,
+    credited_cases: BTreeSet<CaseKey>,
+    credited_obligations: BTreeSet<UnexecutedObligation>,
+}
+
+impl CoverageAudit {
+    pub(super) fn new(registry: &CaseRegistry, requirements: Vec<CoverageRequirement>) -> Self {
+        Self {
+            cases: registry.coverage_cases.clone(),
+            requirements: requirements
+                .into_iter()
+                .map(|requirement| (requirement.obligation.clone(), requirement))
+                .collect(),
+            credited_cases: BTreeSet::new(),
+            credited_obligations: BTreeSet::new(),
+        }
+    }
+
+    pub(super) fn admit(
+        &mut self,
+        submission: CoverageSubmission,
+    ) -> Result<CoverageCredit, CoverageRejection> {
+        let receipt = match submission {
+            CoverageSubmission::Receipt(receipt) => receipt,
+            CoverageSubmission::Claim(claim) => {
+                return Err(CoverageRejection {
+                    kind: CoverageRejectionKind::NonAuthoritativeClaim,
+                    receipt: None,
+                    claim: Some(claim),
+                });
+            }
+        };
+        let key = receipt.0.key.clone();
+        let Some(case_authority) = self.cases.get(&key) else {
+            return Err(reject_receipt(
+                CoverageRejectionKind::UnknownCase(key),
+                receipt,
+            ));
+        };
+        if self.credited_cases.contains(&key) {
+            return Err(reject_receipt(
+                CoverageRejectionKind::DuplicateReceipt(key),
+                receipt,
+            ));
+        }
+        if receipt.0.cleanup.retained_diagnostic_fixture
+            || !receipt.0.cleanup.residual_resources.is_empty()
+            || receipt.0.cleanup.closed_resources != receipt.0.registered_resources
+        {
+            return Err(reject_receipt(
+                CoverageRejectionKind::CleanupNotClosed,
+                receipt,
+            ));
+        }
+
+        for obligation in &case_authority.obligations {
+            let Some(requirement) = self.requirements.get(obligation) else {
+                return Err(reject_receipt(
+                    CoverageRejectionKind::MissingRequirement(obligation.clone()),
+                    receipt,
+                ));
+            };
+            let mismatch = if receipt.0.family != case_authority.family
+                || receipt.0.family != requirement.family
+            {
+                Some(CoverageRejectionKind::FamilyMismatch(obligation.clone()))
+            } else if receipt.0.result != requirement.result {
+                Some(CoverageRejectionKind::ResultMismatch(obligation.clone()))
+            } else if !receipt
+                .0
+                .trace
+                .0
+                .iter()
+                .any(|operation| operation.as_ref() == requirement.operation.as_ref())
+            {
+                Some(CoverageRejectionKind::OperationMismatch(obligation.clone()))
+            } else if receipt.0.public_pre_state != requirement.public_pre_state {
+                Some(CoverageRejectionKind::PublicPreStateMismatch(
+                    obligation.clone(),
+                ))
+            } else if receipt.0.public_readback.normalized != requirement.public_readback {
+                Some(CoverageRejectionKind::PublicReadbackMismatch(
+                    obligation.clone(),
+                ))
+            } else if receipt.0.driver_readback_request != requirement.readback_request
+                || receipt.0.public_readback.request != requirement.readback_request
+            {
+                Some(CoverageRejectionKind::ReadbackBindingMismatch(
+                    obligation.clone(),
+                ))
+            } else {
+                None
+            };
+            if let Some(kind) = mismatch {
+                return Err(reject_receipt(kind, receipt));
+            }
+        }
+
+        let obligations = case_authority.obligations.clone();
+        self.credited_cases.insert(key.clone());
+        self.credited_obligations
+            .extend(
+                obligations
+                    .iter()
+                    .cloned()
+                    .map(|obligation| UnexecutedObligation {
+                        key: key.clone(),
+                        obligation,
+                    }),
+            );
+        Ok(CoverageCredit {
+            receipt: Some(receipt),
+            obligations,
+        })
+    }
+
+    pub(super) fn finish(&self) -> Result<(), CoverageIncomplete> {
+        let expected = self
+            .cases
+            .iter()
+            .flat_map(|(key, authority)| {
+                authority
+                    .obligations
+                    .iter()
+                    .cloned()
+                    .map(|obligation| UnexecutedObligation {
+                        key: key.clone(),
+                        obligation,
+                    })
+            })
+            .collect::<BTreeSet<_>>();
+        let unexecuted = expected
+            .difference(&self.credited_obligations)
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        if unexecuted.is_empty() {
+            Ok(())
+        } else {
+            Err(CoverageIncomplete { unexecuted })
+        }
+    }
+}
+
+fn reject_receipt(
+    kind: CoverageRejectionKind,
+    receipt: AuthoritativeCaseReceipt,
+) -> CoverageRejection {
+    CoverageRejection {
+        kind,
+        receipt: Some(Box::new(receipt)),
+        claim: None,
     }
 }
 
@@ -1475,6 +1953,7 @@ impl ExecutionAdmission {
             key: self.key,
             metadata: self.metadata,
             expectation: self.expectation,
+            public_pre_state: self.public_pre_state,
             oracle_before: self.oracle_before,
             driver: self.driver,
             fixture,
@@ -1518,10 +1997,12 @@ impl ExecutedCase {
             key: self.key,
             metadata: self.metadata,
             actual: self.actual,
+            public_pre_state: self.public_pre_state,
             public_readback: self.public_readback,
             oracle_state,
             driver: self.driver,
             fixture: self.fixture,
+            context: self.context.after_comparison(),
         })
     }
 }
@@ -1793,6 +2274,507 @@ mod tests {
             8,
             NormalizedPublicReadback::new(value),
         )
+    }
+
+    fn fixture_resources() -> BTreeSet<FixtureResource> {
+        ["runtime", "database", "sidecar"]
+            .into_iter()
+            .map(FixtureResource::new)
+            .collect()
+    }
+
+    fn coverage_requirement() -> CoverageRequirement {
+        CoverageRequirement::new(
+            obligation(),
+            CaseFamily::new("lifecycle").expect("valid family"),
+            RawDriverResult::new("accepted"),
+            "admin-correct",
+            NormalizedPublicPreState::new("normalized-pre-state"),
+            NormalizedPublicReadback::new("normalized-successor"),
+            PublicReadbackRequest::new("public-status"),
+        )
+    }
+
+    struct ActualEvidence<'a> {
+        family: &'a str,
+        result: &'a str,
+        operations: &'a [&'a str],
+        public_pre_state: &'a str,
+        public_readback: &'a str,
+        readback_request: &'a str,
+        exceptional: bool,
+    }
+
+    fn case_with_actual_evidence(
+        case_id: &str,
+        evidence: ActualEvidence<'_>,
+    ) -> (CoverageAudit, ComparedCase) {
+        let case_key = key(case_id);
+        let case_metadata = CaseMetadata::new(
+            MinimumTier::Fast,
+            Platform::All,
+            CaseFamily::new(evidence.family).expect("valid family"),
+            ReproductionSelector::new("stable lifecycle rerun").expect("valid selector"),
+            BTreeSet::from([obligation()]),
+        )
+        .expect("complete metadata");
+        let expectation = ExecutionExpectation::new(
+            MutationKind::Administrative,
+            RawDriverResult::new(evidence.result),
+            PublicReadbackRequest::new(evidence.readback_request),
+            NormalizedPublicReadback::new(evidence.public_readback),
+            7,
+            OracleClosure::Successor(IndependentOracleState::new("successor-oracle")),
+        );
+        let actual = DriverExecution::new(
+            ExecutedOperationTrace::new(evidence.operations),
+            RawDriverResult::new(evidence.result),
+            PublicReadbackRequest::new(evidence.readback_request),
+        );
+        let calls = Rc::new(Cell::new(0));
+        let driver = if evidence.exceptional {
+            DriverBindingDraft::exceptional(
+                case_key.clone(),
+                Some(ExceptionalCapability::PrivateInterruption),
+                Some("requires one bounded private interruption".into()),
+                Some(Box::new(RecordingDriver {
+                    calls: calls.clone(),
+                    actual: actual.clone(),
+                })),
+            )
+        } else {
+            DriverBindingDraft::ordinary(
+                case_key.clone(),
+                DeclarativeProgram::new(&["read-public-status"]),
+            )
+        };
+        let mut registry = CaseRegistry::validate(
+            known_obligations(),
+            vec![CaseRegistration::new(
+                case_key.clone(),
+                SemanticDefinition::new("registered-semantic-definition"),
+                case_metadata,
+            )],
+            vec![ExpectationBinding::new(
+                case_key.clone(),
+                Box::new(ExecutionProvider {
+                    expectation: Some(expectation),
+                }),
+            )],
+            vec![driver],
+        )
+        .unwrap_or_else(|_| panic!("valid lifecycle registry"));
+        let audit = CoverageAudit::new(&registry, vec![coverage_requirement()]);
+        let fixture = if evidence.exceptional {
+            FixtureExecutionCapabilities::new(
+                ResourceOwner::new(&format!("fixture-{case_id}")),
+                Some(FreshPublicReadback::new(
+                    PublicReadbackRequest::new(evidence.readback_request),
+                    8,
+                    NormalizedPublicReadback::new(evidence.public_readback),
+                )),
+            )
+        } else {
+            FixtureExecutionCapabilities::with_declarative_driver(
+                ResourceOwner::new(&format!("fixture-{case_id}")),
+                Some(FreshPublicReadback::new(
+                    PublicReadbackRequest::new(evidence.readback_request),
+                    8,
+                    NormalizedPublicReadback::new(evidence.public_readback),
+                )),
+                Box::new(DeclarativeRecordingDriver {
+                    calls: calls.clone(),
+                    actual,
+                }),
+            )
+        }
+        .with_resources(fixture_resources());
+        let compared = registry
+            .prepare(
+                &case_key,
+                PreparationInputs::new(
+                    FixtureFacts::new("fixture-facts"),
+                    NormalizedPublicPreState::new(evidence.public_pre_state),
+                    IndependentOracleState::new("independent-oracle"),
+                ),
+            )
+            .expect("independent expectation preparation succeeds")
+            .admit_execution()
+            .execute_for_key(&case_key, fixture)
+            .unwrap_or_else(|_| panic!("actual execution and readback are retained"))
+            .compare()
+            .unwrap_or_else(|_| panic!("actual evidence matches independent case expectation"));
+        assert_eq!(calls.get(), 1);
+        (audit, compared)
+    }
+
+    fn ordinary_case() -> (CoverageAudit, ComparedCase) {
+        case_with_actual_evidence(
+            "TOP-01",
+            ActualEvidence {
+                family: "lifecycle",
+                result: "accepted",
+                operations: &["admin-correct", "public-status"],
+                public_pre_state: "normalized-pre-state",
+                public_readback: "normalized-successor",
+                readback_request: "public-status",
+                exceptional: false,
+            },
+        )
+    }
+
+    fn unexecuted_audit(case_id: &str) -> CoverageAudit {
+        let calls = Rc::new(Cell::new(0));
+        let registry = execution_registry(
+            case_id,
+            execution_expectation(
+                MutationKind::Administrative,
+                "accepted",
+                "normalized-successor",
+                OracleClosure::Successor(IndependentOracleState::new("successor-oracle")),
+            ),
+            driver_execution("accepted"),
+            calls.clone(),
+        );
+        let audit = CoverageAudit::new(&registry, vec![coverage_requirement()]);
+        assert_eq!(calls.get(), 0, "registration does not execute the driver");
+        audit
+    }
+
+    fn close_and_mint(compared: ComparedCase) -> AuthoritativeCaseReceipt {
+        compared
+            .begin_cleanup()
+            .close(CleanupObservation::new(
+                fixture_resources(),
+                BTreeSet::new(),
+                false,
+            ))
+            .unwrap_or_else(|_| panic!("all registered resources close without residue"))
+            .mint_receipt()
+    }
+
+    fn rejection_kind(result: Result<CoverageCredit, CoverageRejection>) -> CoverageRejectionKind {
+        match result {
+            Err(rejection) => rejection.kind().clone(),
+            Ok(_) => panic!("coverage was awarded to rejected evidence"),
+        }
+    }
+
+    #[test]
+    fn receipt_is_unavailable_until_comparison_and_cleanup_close() {
+        let mut unexecuted = unexecuted_audit("TOP-01");
+        let before_comparison = unexecuted.admit(CoverageSubmission::Claim(CoverageClaim::new(
+            key("TOP-01"),
+            obligation(),
+        )));
+        assert_eq!(
+            rejection_kind(before_comparison),
+            CoverageRejectionKind::NonAuthoritativeClaim,
+            "registration and labels cannot substitute for executed comparison"
+        );
+
+        let (mut audit, compared) = ordinary_case();
+
+        let early = audit.admit(CoverageSubmission::Claim(CoverageClaim::new(
+            key("TOP-01"),
+            obligation(),
+        )));
+        assert_eq!(
+            rejection_kind(early),
+            CoverageRejectionKind::NonAuthoritativeClaim,
+            "compared evidence without cleanup closure is not a receipt"
+        );
+
+        let receipt = close_and_mint(compared);
+        assert_eq!(receipt.0.key, key("TOP-01"));
+        assert_eq!(receipt.0.family, CaseFamily::new("lifecycle").unwrap());
+        assert_eq!(
+            receipt.0.trace,
+            ExecutedOperationTrace::new(&["admin-correct", "public-status"])
+        );
+        assert_eq!(receipt.0.result, RawDriverResult::new("accepted"));
+        assert_eq!(
+            receipt.0.public_pre_state,
+            NormalizedPublicPreState::new("normalized-pre-state")
+        );
+        assert_eq!(
+            receipt.0.public_readback.normalized(),
+            &NormalizedPublicReadback::new("normalized-successor")
+        );
+        assert_eq!(
+            receipt.0.driver_readback_request,
+            PublicReadbackRequest::new("public-status")
+        );
+        assert_eq!(receipt.0.binding, DriverBindingEvidence::Declarative);
+        assert_eq!(receipt.0.cleanup.closed_resources, fixture_resources());
+
+        let credit = audit
+            .admit(CoverageSubmission::Receipt(receipt))
+            .unwrap_or_else(|_| panic!("cleanup-closed receipt earns its exact obligation"));
+        assert_eq!(credit.obligations(), &BTreeSet::from([obligation()]));
+    }
+
+    #[test]
+    fn retained_or_residual_fixture_cannot_mint_receipt() {
+        for (observation, expected_kind) in [
+            (
+                CleanupObservation::new(fixture_resources(), BTreeSet::new(), true),
+                CleanupFailureKind::DiagnosticFixtureRetained,
+            ),
+            (
+                CleanupObservation::new(
+                    fixture_resources(),
+                    BTreeSet::from([FixtureResource::new("database-sidecar")]),
+                    false,
+                ),
+                CleanupFailureKind::ResidualResources(BTreeSet::from([FixtureResource::new(
+                    "database-sidecar",
+                )])),
+            ),
+            (
+                CleanupObservation::new(
+                    BTreeSet::from([FixtureResource::new("runtime")]),
+                    BTreeSet::new(),
+                    false,
+                ),
+                CleanupFailureKind::UnclosedResources(BTreeSet::from([
+                    FixtureResource::new("database"),
+                    FixtureResource::new("sidecar"),
+                ])),
+            ),
+        ] {
+            let (_, compared) = ordinary_case();
+            let failure = match compared.begin_cleanup().close(observation) {
+                Err(failure) => failure,
+                Ok(_) => panic!("retained, residual, or unclosed resources minted a receipt"),
+            };
+            assert_eq!(failure.kind(), &expected_kind);
+            assert_eq!(failure.context().key(), &key("TOP-01"));
+            assert_eq!(failure.context().phase(), KernelPhase::CleanupFailed);
+            assert_eq!(failure.context().operation(), KernelOperation::Cleanup);
+            assert_eq!(
+                failure.context().reproduction_selector().0.as_ref(),
+                "stable lifecycle rerun"
+            );
+            assert_eq!(
+                failure.resource_owner(),
+                &ResourceOwner::new("fixture-TOP-01")
+            );
+
+            let receipt = failure
+                .into_guard()
+                .close(CleanupObservation::new(
+                    fixture_resources(),
+                    BTreeSet::new(),
+                    false,
+                ))
+                .unwrap_or_else(|_| panic!("failed cleanup retains ownership for retry"))
+                .mint_receipt();
+            assert_eq!(receipt.0.key, key("TOP-01"));
+        }
+    }
+
+    #[test]
+    fn duplicate_forged_or_unknown_receipts_receive_no_coverage_credit() {
+        let (mut audit, compared) = ordinary_case();
+        assert_eq!(
+            rejection_kind(audit.admit(CoverageSubmission::Claim(CoverageClaim::new(
+                key("TOP-01"),
+                obligation(),
+            )))),
+            CoverageRejectionKind::NonAuthoritativeClaim
+        );
+
+        let (_, unknown_compared) = case_with_actual_evidence(
+            "TOP-99",
+            ActualEvidence {
+                family: "lifecycle",
+                result: "accepted",
+                operations: &["admin-correct", "public-status"],
+                public_pre_state: "normalized-pre-state",
+                public_readback: "normalized-successor",
+                readback_request: "public-status",
+                exceptional: false,
+            },
+        );
+        let unknown_receipt = close_and_mint(unknown_compared);
+        let unknown = match audit.admit(CoverageSubmission::Receipt(unknown_receipt)) {
+            Err(rejection) => rejection,
+            Ok(_) => panic!("unknown receipt earned coverage"),
+        };
+        assert_eq!(
+            unknown.kind(),
+            &CoverageRejectionKind::UnknownCase(key("TOP-99"))
+        );
+        assert_eq!(
+            unknown
+                .into_receipt()
+                .expect("unknown rejection retains receipt authority")
+                .0
+                .key,
+            key("TOP-99")
+        );
+
+        let credit = audit
+            .admit(CoverageSubmission::Receipt(close_and_mint(compared)))
+            .unwrap_or_else(|_| panic!("first exact receipt earns credit"));
+        let receipt = credit
+            .into_receipt()
+            .expect("credit retains the authoritative receipt");
+        let duplicate = audit.admit(CoverageSubmission::Receipt(receipt));
+        assert_eq!(
+            rejection_kind(duplicate),
+            CoverageRejectionKind::DuplicateReceipt(key("TOP-01"))
+        );
+    }
+
+    #[test]
+    fn exceptional_driver_cannot_certify_its_own_coverage() {
+        let (mut audit, compared) = case_with_actual_evidence(
+            "RES-03",
+            ActualEvidence {
+                family: "lifecycle",
+                result: "accepted",
+                operations: &["admin-correct", "public-status"],
+                public_pre_state: "normalized-pre-state",
+                public_readback: "normalized-successor",
+                readback_request: "public-status",
+                exceptional: true,
+            },
+        );
+        assert_eq!(
+            compared.exceptional_capability(),
+            Some(ExceptionalCapability::PrivateInterruption)
+        );
+        let driver_claim = match audit.admit(CoverageSubmission::Claim(CoverageClaim::new(
+            key("RES-03"),
+            obligation(),
+        ))) {
+            Err(rejection) => rejection,
+            Ok(_) => panic!("exceptional driver claim earned coverage"),
+        };
+        assert_eq!(
+            driver_claim.kind(),
+            &CoverageRejectionKind::NonAuthoritativeClaim
+        );
+        let retained_claim = driver_claim
+            .claim()
+            .expect("rejected driver claim remains actionable");
+        assert_eq!(retained_claim.key, key("RES-03"));
+        assert_eq!(retained_claim.obligation, obligation());
+
+        let receipt = close_and_mint(compared);
+        assert_eq!(
+            receipt.0.binding,
+            DriverBindingEvidence::Exceptional(ExceptionalCapability::PrivateInterruption)
+        );
+        let credit = audit
+            .admit(CoverageSubmission::Receipt(receipt))
+            .unwrap_or_else(|_| panic!("shared cleanup/audit lifecycle admits exceptional case"));
+        assert_eq!(credit.obligations(), &BTreeSet::from([obligation()]));
+        assert_eq!(audit.finish(), Ok(()));
+    }
+
+    #[test]
+    fn case_label_without_authoritative_receipt_earns_no_credit() {
+        let mut audit = unexecuted_audit("TOP-01");
+        assert_eq!(
+            rejection_kind(audit.admit(CoverageSubmission::Claim(CoverageClaim::new(
+                key("TOP-01"),
+                obligation(),
+            )))),
+            CoverageRejectionKind::NonAuthoritativeClaim
+        );
+    }
+
+    #[test]
+    fn registered_but_unexecuted_obligation_remains_incomplete() {
+        let audit = unexecuted_audit("TOP-01");
+        let incomplete = audit
+            .finish()
+            .expect_err("registration without actual receipt remains unexecuted");
+        assert_eq!(
+            incomplete.unexecuted(),
+            &BTreeSet::from([UnexecutedObligation {
+                key: key("TOP-01"),
+                obligation: obligation(),
+            }])
+        );
+    }
+
+    #[test]
+    fn mismatched_actual_family_result_operation_or_readback_evidence_earns_no_credit() {
+        for (family, result, operations, pre_state, readback, request, expected_rejection) in [
+            (
+                "replanning",
+                "accepted",
+                vec!["admin-correct", "public-status"],
+                "normalized-pre-state",
+                "normalized-successor",
+                "public-status",
+                CoverageRejectionKind::FamilyMismatch(obligation()),
+            ),
+            (
+                "lifecycle",
+                "rejected",
+                vec!["admin-correct", "public-status"],
+                "normalized-pre-state",
+                "normalized-successor",
+                "public-status",
+                CoverageRejectionKind::ResultMismatch(obligation()),
+            ),
+            (
+                "lifecycle",
+                "accepted",
+                vec!["coordinator-status"],
+                "normalized-pre-state",
+                "normalized-successor",
+                "public-status",
+                CoverageRejectionKind::OperationMismatch(obligation()),
+            ),
+            (
+                "lifecycle",
+                "accepted",
+                vec!["admin-correct", "public-status"],
+                "different-pre-state",
+                "normalized-successor",
+                "public-status",
+                CoverageRejectionKind::PublicPreStateMismatch(obligation()),
+            ),
+            (
+                "lifecycle",
+                "accepted",
+                vec!["admin-correct", "public-status"],
+                "normalized-pre-state",
+                "different-successor",
+                "public-status",
+                CoverageRejectionKind::PublicReadbackMismatch(obligation()),
+            ),
+            (
+                "lifecycle",
+                "accepted",
+                vec!["admin-correct", "public-status"],
+                "normalized-pre-state",
+                "normalized-successor",
+                "different-status",
+                CoverageRejectionKind::ReadbackBindingMismatch(obligation()),
+            ),
+        ] {
+            let (mut audit, compared) = case_with_actual_evidence(
+                "TOP-01",
+                ActualEvidence {
+                    family,
+                    result,
+                    operations: &operations,
+                    public_pre_state: pre_state,
+                    public_readback: readback,
+                    readback_request: request,
+                    exceptional: false,
+                },
+            );
+            let rejection = audit.admit(CoverageSubmission::Receipt(close_and_mint(compared)));
+            assert_eq!(rejection_kind(rejection), expected_rejection);
+        }
     }
 
     #[test]
