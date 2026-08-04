@@ -435,6 +435,48 @@ impl NormalizedPublicReadback {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ExpectedInterruptionEvidence {
+    classification: Box<str>,
+    point: Box<str>,
+}
+
+impl ExpectedInterruptionEvidence {
+    fn new(classification: &str, point: &str) -> Self {
+        Self {
+            classification: classification.into(),
+            point: point.into(),
+        }
+    }
+
+    fn matches(&self, actual: &ActualInterruptionEvidence) -> bool {
+        self.classification == actual.classification && self.point == actual.point
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ActualInterruptionEvidence {
+    classification: Box<str>,
+    point: Box<str>,
+}
+
+impl ActualInterruptionEvidence {
+    pub(super) fn new(classification: &str, point: &str) -> Self {
+        Self {
+            classification: classification.into(),
+            point: point.into(),
+        }
+    }
+
+    pub(super) fn classification(&self) -> &str {
+        &self.classification
+    }
+
+    pub(super) fn point(&self) -> &str {
+        &self.point
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MutationKind {
     Ordinary,
@@ -456,6 +498,7 @@ pub(super) struct ExecutionExpectation {
     public_pre_observation: u64,
     oracle_closure: OracleClosure,
     durable_readback: Option<DurableReadbackExpectation>,
+    interruption: Option<ExpectedInterruptionEvidence>,
 }
 
 impl ExecutionExpectation {
@@ -475,11 +518,17 @@ impl ExecutionExpectation {
             public_pre_observation,
             oracle_closure,
             durable_readback: None,
+            interruption: None,
         }
     }
 
     pub(super) fn requiring_durable_no_effect(mut self) -> Self {
         self.durable_readback = Some(DurableReadbackExpectation::NoEffect);
+        self
+    }
+
+    pub(super) fn requiring_interruption(mut self, classification: &str, point: &str) -> Self {
+        self.interruption = Some(ExpectedInterruptionEvidence::new(classification, point));
         self
     }
 }
@@ -635,6 +684,7 @@ pub(super) struct DriverExecution {
     public_pre_state: Option<NormalizedPublicPreState>,
     public_readback: Option<FreshPublicReadback>,
     durable_readback: Option<FreshDurableReadback>,
+    interruption: Option<ActualInterruptionEvidence>,
 }
 
 impl DriverExecution {
@@ -650,6 +700,7 @@ impl DriverExecution {
             public_pre_state: None,
             public_readback: None,
             durable_readback: None,
+            interruption: None,
         }
     }
 
@@ -665,6 +716,14 @@ impl DriverExecution {
 
     pub(super) fn with_durable_readback(mut self, readback: FreshDurableReadback) -> Self {
         self.durable_readback = Some(readback);
+        self
+    }
+
+    pub(super) fn with_actual_interruption(
+        mut self,
+        interruption: ActualInterruptionEvidence,
+    ) -> Self {
+        self.interruption = Some(interruption);
         self
     }
 
@@ -1385,8 +1444,9 @@ pub(super) struct ExecutedCase {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ComparisonFailureKind {
-    RawResultMismatch,
-    PublicReadbackMismatch,
+    RawResult,
+    PublicReadback,
+    Interruption,
 }
 
 struct ComparisonFailureData {
@@ -1625,6 +1685,7 @@ struct ReceiptEvidence {
     public_readback: FreshPublicReadback,
     durable_readback: Option<Box<FreshDurableReadback>>,
     driver_readback_request: PublicReadbackRequest,
+    interruption: Option<ActualInterruptionEvidence>,
     binding: DriverBindingEvidence,
     registered_resources: BTreeSet<FixtureResource>,
     cleanup: CleanupObservation,
@@ -1673,6 +1734,10 @@ impl<'a> MintedReceiptEvidenceView<'a> {
         &self.0.driver_readback_request
     }
 
+    pub(super) fn interruption(&self) -> Option<&'a ActualInterruptionEvidence> {
+        self.0.interruption.as_ref()
+    }
+
     pub(super) fn binding(&self) -> &'a DriverBindingEvidence {
         &self.0.binding
     }
@@ -1701,6 +1766,7 @@ impl CleanupClosedCase {
             result: self.compared.actual.raw_result,
             public_pre_state: self.compared.public_pre_state,
             driver_readback_request: self.compared.actual.readback_request,
+            interruption: self.compared.actual.interruption,
             public_readback: self.compared.public_readback,
             durable_readback: self.compared.durable_readback.map(Box::new),
             binding,
@@ -2179,7 +2245,7 @@ impl ExecutedCase {
 
     pub(super) fn compare(self) -> Result<ComparedCase, ComparisonFailure> {
         let failure_kind = if self.actual.raw_result != self.expectation.1.raw_result {
-            Some(ComparisonFailureKind::RawResultMismatch)
+            Some(ComparisonFailureKind::RawResult)
         } else if self.public_pre_state != self.expected_public_pre_state
             || self.public_readback.normalized != self.expectation.1.public_readback
             || !durable_readback_matches(
@@ -2187,7 +2253,12 @@ impl ExecutedCase {
                 self.durable_readback.as_ref(),
             )
         {
-            Some(ComparisonFailureKind::PublicReadbackMismatch)
+            Some(ComparisonFailureKind::PublicReadback)
+        } else if !interruption_matches(
+            self.expectation.1.interruption.as_ref(),
+            self.actual.interruption.as_ref(),
+        ) {
+            Some(ComparisonFailureKind::Interruption)
         } else {
             None
         };
@@ -2215,6 +2286,17 @@ impl ExecutedCase {
             fixture: self.fixture,
             context: self.context.after_comparison(),
         })
+    }
+}
+
+fn interruption_matches(
+    expected: Option<&ExpectedInterruptionEvidence>,
+    actual: Option<&ActualInterruptionEvidence>,
+) -> bool {
+    match (expected, actual) {
+        (None, None) => true,
+        (Some(expected), Some(actual)) => expected.matches(actual),
+        _ => false,
     }
 }
 
@@ -3248,12 +3330,12 @@ mod tests {
             (
                 "rejected",
                 "normalized-successor",
-                ComparisonFailureKind::RawResultMismatch,
+                ComparisonFailureKind::RawResult,
             ),
             (
                 "accepted",
                 "divergent-successor",
-                ComparisonFailureKind::PublicReadbackMismatch,
+                ComparisonFailureKind::PublicReadback,
             ),
         ] {
             let calls = Rc::new(Cell::new(0));

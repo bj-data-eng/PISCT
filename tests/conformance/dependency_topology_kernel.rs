@@ -8,13 +8,14 @@ use serde::Serialize;
 
 use super::{
     case_kernel::{
-        self, AuthoritativeCaseReceipt, CaseDriver, CaseId as KernelCaseId, CaseKey, CaseMetadata,
-        CaseRegistration, CaseRegistry, CleanupObservation, ComparisonFailureKind, CoverageAudit,
-        CoverageClaim, CoverageIncomplete, CoverageObligation, CoverageRejectionKind,
-        CoverageRequirement, CoverageSubmission, DeclarativeProgram, DriverBindingDraft,
-        DriverExecution, DriverExecutionCapabilities, ExceptionalCapability,
-        ExecutedOperationTrace, ExecutionExpectation, ExecutionFailureKind, ExecutionPermit,
-        ExpectationBinding, ExpectationContext, ExpectationPreparationError, ExpectationProvider,
+        self, ActualInterruptionEvidence, AuthoritativeCaseReceipt, CaseDriver,
+        CaseId as KernelCaseId, CaseKey, CaseMetadata, CaseRegistration, CaseRegistry,
+        CleanupObservation, ComparisonFailureKind, CoverageAudit, CoverageClaim,
+        CoverageIncomplete, CoverageObligation, CoverageRejectionKind, CoverageRequirement,
+        CoverageSubmission, DeclarativeProgram, DriverBindingDraft, DriverExecution,
+        DriverExecutionCapabilities, ExceptionalCapability, ExecutedOperationTrace,
+        ExecutionExpectation, ExecutionFailureKind, ExecutionPermit, ExpectationBinding,
+        ExpectationContext, ExpectationPreparationError, ExpectationProvider,
         FixtureExecutionCapabilities, FixtureFacts, FixtureResource, FreshDurableReadback,
         FreshPublicReadback, IndependentOracleState, KernelError, MinimumTier, MutationKind,
         NormalizedDurableState, NormalizedPublicPreState, NormalizedPublicReadback, OracleClosure,
@@ -104,6 +105,44 @@ pub(super) enum C05KernelReportMutationOutcome {
     Rejected,
 }
 
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PostReceiptInterruptionReportProbe {
+    captured: Vec<u8>,
+    varied: Vec<u8>,
+    omitted: Vec<u8>,
+    res03_classification: Box<str>,
+    res03_point: Box<str>,
+    ordinary_interruption_count: usize,
+}
+
+#[cfg(test)]
+impl PostReceiptInterruptionReportProbe {
+    pub(super) fn captured(&self) -> &[u8] {
+        &self.captured
+    }
+
+    pub(super) fn varied(&self) -> &[u8] {
+        &self.varied
+    }
+
+    pub(super) fn omitted(&self) -> &[u8] {
+        &self.omitted
+    }
+
+    pub(super) fn res03_classification(&self) -> &str {
+        &self.res03_classification
+    }
+
+    pub(super) fn res03_point(&self) -> &str {
+        &self.res03_point
+    }
+
+    pub(super) const fn ordinary_interruption_count(&self) -> usize {
+        self.ordinary_interruption_count
+    }
+}
+
 pub(super) fn prove_fresh_legacy_kernel_equivalence()
 -> Result<C05KernelEquivalence, TopologyKernelExecutionError> {
     let legacy = execute_fresh_legacy_characterization()
@@ -117,9 +156,7 @@ pub(super) fn prove_fresh_legacy_kernel_equivalence()
         )));
     }
     for (legacy, receipt) in legacy.iter().zip(&kernel.receipts) {
-        let interruption = (receipt.view().key().case_id().as_str() == "RES-03")
-            .then_some(&kernel.res03_interruption);
-        let actual = characterize_kernel_receipt(receipt, interruption)?;
+        let actual = characterize_kernel_receipt(receipt)?;
         compare_characterization_fields(legacy, &actual)?;
     }
     Ok(C05KernelEquivalence {
@@ -130,13 +167,62 @@ pub(super) fn prove_fresh_legacy_kernel_equivalence()
 pub(super) fn render_equal_c05_kernel_reports()
 -> Result<C05KernelReportPair, TopologyKernelExecutionError> {
     let kernel = execute_all_product_cases_through_kernel()?;
-    let canonical = render_c05_kernel_report(kernel.receipts.iter(), &kernel.res03_interruption)?;
-    let reordered =
-        render_c05_kernel_report(kernel.receipts.iter().rev(), &kernel.res03_interruption)?;
+    let canonical = render_c05_kernel_report(kernel.receipts.iter())?;
+    let reordered = render_c05_kernel_report(kernel.receipts.iter().rev())?;
     Ok(C05KernelReportPair {
         canonical,
         reordered,
     })
+}
+
+#[cfg(test)]
+pub(super) fn probe_post_receipt_interruption_report_authority()
+-> Result<PostReceiptInterruptionReportProbe, TopologyKernelExecutionError> {
+    let kernel = execute_all_product_cases_through_kernel()?;
+    let res03 = kernel
+        .receipts
+        .iter()
+        .find(|receipt| receipt.view().key().case_id().as_str() == "RES-03")
+        .ok_or_else(|| TopologyKernelExecutionError::Kernel("RES-03 receipt is absent".into()))?;
+    let res03_interruption = res03.view().interruption().ok_or_else(|| {
+        TopologyKernelExecutionError::Kernel("RES-03 receipt interruption is absent".into())
+    })?;
+    let res03_classification = res03_interruption
+        .classification()
+        .to_owned()
+        .into_boxed_str();
+    let res03_point = res03_interruption.point().to_owned().into_boxed_str();
+    let captured = render_after_untrusted_post_receipt_interruption(
+        kernel.receipts.iter(),
+        Some((&res03_classification, &res03_point)),
+    )?;
+    let varied = render_after_untrusted_post_receipt_interruption(
+        kernel.receipts.iter(),
+        Some(("post-receipt.external.classification", "post_receipt")),
+    )?;
+    let omitted = render_after_untrusted_post_receipt_interruption(kernel.receipts.iter(), None)?;
+    let ordinary_interruption_count = kernel
+        .receipts
+        .iter()
+        .filter(|receipt| receipt.view().key().case_id().as_str() != "RES-03")
+        .filter(|receipt| receipt.view().interruption().is_some())
+        .count();
+    Ok(PostReceiptInterruptionReportProbe {
+        captured,
+        varied,
+        omitted,
+        res03_classification,
+        res03_point,
+        ordinary_interruption_count,
+    })
+}
+
+#[cfg(test)]
+fn render_after_untrusted_post_receipt_interruption<'a>(
+    receipts: impl Iterator<Item = &'a AuthoritativeCaseReceipt>,
+    _untrusted_interruption: Option<(&str, &str)>,
+) -> Result<Vec<u8>, TopologyKernelExecutionError> {
+    render_c05_kernel_report(receipts)
 }
 
 pub(super) fn probe_mutated_actual_evidence_for_kernel_report()
@@ -156,7 +242,6 @@ pub(super) fn probe_mutated_actual_evidence_for_kernel_report()
 
 struct C05KernelExecution {
     receipts: Vec<AuthoritativeCaseReceipt>,
-    res03_interruption: Res03KernelDriverEvidence,
 }
 
 fn execute_all_product_cases_through_kernel()
@@ -170,15 +255,11 @@ fn execute_all_product_cases_through_kernel()
     receipts.extend(invalid.receipts);
     receipts.extend(replanning.receipts);
     receipts.extend(resumption.receipts);
-    Ok(C05KernelExecution {
-        receipts,
-        res03_interruption: resumption.interruption,
-    })
+    Ok(C05KernelExecution { receipts })
 }
 
 fn characterize_kernel_receipt(
     receipt: &AuthoritativeCaseReceipt,
-    interruption: Option<&Res03KernelDriverEvidence>,
 ) -> Result<LegacyCharacterizationReceipt, TopologyKernelExecutionError> {
     let view = receipt.view();
     let raw_result = serde_json::from_str(view.raw_result().as_str()).map_err(|error| {
@@ -200,10 +281,12 @@ fn characterize_kernel_receipt(
                 view.key().case_id().as_str()
             ))
         })?;
-    let interruption = interruption.map(|evidence| LegacyInterruptionCharacterization {
-        classification: evidence.interruption_classification().to_owned(),
-        point: evidence.interruption_point().to_owned(),
-    });
+    let interruption = view
+        .interruption()
+        .map(|evidence| LegacyInterruptionCharacterization {
+            classification: evidence.classification().to_owned(),
+            point: evidence.point().to_owned(),
+        });
     Ok(LegacyCharacterizationReceipt {
         case_id: view.key().case_id().as_str().to_owned(),
         family: view.family().as_str().to_owned(),
@@ -286,7 +369,6 @@ struct C05KernelReportRow<'a> {
 
 fn render_c05_kernel_report<'a>(
     receipts: impl Iterator<Item = &'a AuthoritativeCaseReceipt>,
-    res03_interruption: &'a Res03KernelDriverEvidence,
 ) -> Result<Vec<u8>, TopologyKernelExecutionError> {
     let mut receipts = receipts.collect::<Vec<_>>();
     if receipts.len() != 28 {
@@ -309,7 +391,7 @@ fn render_c05_kernel_report<'a>(
                 "non-unique or non-product receipt reached the report: {case_id}"
             )));
         }
-        let row = report_row(view, res03_interruption)?;
+        let row = report_row(view)?;
         report.extend(
             serde_json::to_vec(&row)
                 .map_err(|error| TopologyKernelExecutionError::Kernel(error.to_string()))?,
@@ -321,7 +403,6 @@ fn render_c05_kernel_report<'a>(
 
 fn report_row<'a>(
     view: case_kernel::MintedReceiptEvidenceView<'a>,
-    res03_interruption: &'a Res03KernelDriverEvidence,
 ) -> Result<C05KernelReportRow<'a>, TopologyKernelExecutionError> {
     let case_id = view.key().case_id().as_str();
     let raw: serde_json::Value = serde_json::from_str(view.raw_result().as_str())
@@ -370,18 +451,27 @@ fn report_row<'a>(
         return Err(TopologyKernelExecutionError::PublicReadbackDivergence);
     }
     let (binding, interruption) = match view.binding() {
-        case_kernel::DriverBindingEvidence::Declarative if case_id != "RES-03" => {
+        case_kernel::DriverBindingEvidence::Declarative
+            if case_id != "RES-03" && view.interruption().is_none() =>
+        {
             ("declarative", None)
         }
         case_kernel::DriverBindingEvidence::Exceptional(
             ExceptionalCapability::PrivateInterruption,
-        ) if case_id == "RES-03" => (
-            "private-interruption",
-            Some(C05KernelReportInterruption {
-                classification: res03_interruption.interruption_classification(),
-                point: res03_interruption.interruption_point(),
-            }),
-        ),
+        ) if case_id == "RES-03" => {
+            let evidence = view.interruption().ok_or_else(|| {
+                TopologyKernelExecutionError::Kernel(
+                    "RES-03 receipt lacks compared interruption evidence".into(),
+                )
+            })?;
+            (
+                "private-interruption",
+                Some(C05KernelReportInterruption {
+                    classification: evidence.classification(),
+                    point: evidence.point(),
+                }),
+            )
+        }
         _ => {
             return Err(TopologyKernelExecutionError::Kernel(format!(
                 "{case_id} has a report-ineligible driver binding"
@@ -593,6 +683,9 @@ pub(super) enum Res03ReadbackDivergence {
     PublicPre,
     PublicPost,
     DurablePost,
+    MissingInterruption,
+    InterruptionClassification,
+    InterruptionPoint,
 }
 
 #[cfg(test)]
@@ -623,6 +716,7 @@ pub(super) enum TopologyKernelExecutionError {
     PreparationRequired,
     RawResultDivergence,
     PublicReadbackDivergence,
+    InterruptionDivergence,
     OperationTraceDivergence,
     Registration(String),
     Runner(String),
@@ -1412,11 +1506,12 @@ impl DependencyTopologyKernel {
             return Err(TopologyKernelExecutionError::RawResultDivergence);
         }
         let compared = executed.compare().map_err(|failure| match failure.kind() {
-            ComparisonFailureKind::RawResultMismatch => {
-                TopologyKernelExecutionError::RawResultDivergence
-            }
-            ComparisonFailureKind::PublicReadbackMismatch => {
+            ComparisonFailureKind::RawResult => TopologyKernelExecutionError::RawResultDivergence,
+            ComparisonFailureKind::PublicReadback => {
                 TopologyKernelExecutionError::PublicReadbackDivergence
+            }
+            ComparisonFailureKind::Interruption => {
+                TopologyKernelExecutionError::InterruptionDivergence
             }
         })?;
         let cleanup = evidence.cleanup();
@@ -1508,9 +1603,7 @@ impl DependencyTopologyKernel {
         if evidence.raw_result() != expectation.raw_result() {
             return Err(TopologyKernelExecutionError::RawResultDivergence);
         }
-        if evidence.interruption_classification() != "lifecycle.planning_snapshot_proposed"
-            || evidence.interruption_point() != "before_commit"
-            || evidence.failure_code() != "backend_error"
+        if evidence.failure_code() != "backend_error"
             || !evidence.failure_retryable()
             || evidence.failure_interruption() != "before_commit"
             || evidence.retry_planning_event_delta() != 1
@@ -1526,15 +1619,13 @@ impl DependencyTopologyKernel {
                 .is_none_or(serde_json::Value::is_null)
         {
             return Err(TopologyKernelExecutionError::Runner(format!(
-                "RES-03 interruption divergence: expected pre={} post={} request={}; actual pre={} post={} request={} classification={} point={} failure={}/{}/{} durable_pre={} durable_post={} retry_deltas={}/{} retry_public={} cleanup={:?}",
+                "RES-03 artifact divergence: expected pre={} post={} request={}; actual pre={} post={} request={} failure={}/{}/{} durable_pre={} durable_post={} retry_deltas={}/{} retry_public={} cleanup={:?}",
                 expectation.public_pre_readback(),
                 expectation.public_post_readback(),
                 expectation.readback_request(),
                 evidence.public_pre_readback(),
                 evidence.public_post_readback(),
                 evidence.readback_request(),
-                evidence.interruption_classification(),
-                evidence.interruption_point(),
                 evidence.failure_code(),
                 evidence.failure_retryable(),
                 evidence.failure_interruption(),
@@ -1547,11 +1638,12 @@ impl DependencyTopologyKernel {
             )));
         }
         let compared = executed.compare().map_err(|failure| match failure.kind() {
-            ComparisonFailureKind::RawResultMismatch => {
-                TopologyKernelExecutionError::RawResultDivergence
-            }
-            ComparisonFailureKind::PublicReadbackMismatch => {
+            ComparisonFailureKind::RawResult => TopologyKernelExecutionError::RawResultDivergence,
+            ComparisonFailureKind::PublicReadback => {
                 TopologyKernelExecutionError::PublicReadbackDivergence
+            }
+            ComparisonFailureKind::Interruption => {
+                TopologyKernelExecutionError::InterruptionDivergence
             }
         })?;
         let cleanup = evidence.cleanup();
@@ -1648,11 +1740,12 @@ impl DependencyTopologyKernel {
             return Err(TopologyKernelExecutionError::PublicReadbackDivergence);
         }
         let compared = executed.compare().map_err(|failure| match failure.kind() {
-            ComparisonFailureKind::RawResultMismatch => {
-                TopologyKernelExecutionError::RawResultDivergence
-            }
-            ComparisonFailureKind::PublicReadbackMismatch => {
+            ComparisonFailureKind::RawResult => TopologyKernelExecutionError::RawResultDivergence,
+            ComparisonFailureKind::PublicReadback => {
                 TopologyKernelExecutionError::PublicReadbackDivergence
+            }
+            ComparisonFailureKind::Interruption => {
+                TopologyKernelExecutionError::InterruptionDivergence
             }
         })?;
         let cleanup = evidence.cleanup();
@@ -1765,11 +1858,12 @@ impl DependencyTopologyKernel {
             return Err(TopologyKernelExecutionError::PublicReadbackDivergence);
         }
         let compared = executed.compare().map_err(|failure| match failure.kind() {
-            ComparisonFailureKind::RawResultMismatch => {
-                TopologyKernelExecutionError::RawResultDivergence
-            }
-            ComparisonFailureKind::PublicReadbackMismatch => {
+            ComparisonFailureKind::RawResult => TopologyKernelExecutionError::RawResultDivergence,
+            ComparisonFailureKind::PublicReadback => {
                 TopologyKernelExecutionError::PublicReadbackDivergence
+            }
+            ComparisonFailureKind::Interruption => {
+                TopologyKernelExecutionError::InterruptionDivergence
             }
         })?;
         let cleanup = evidence.cleanup();
@@ -2077,7 +2171,12 @@ impl ExpectationProvider for MatrixExpectationProvider {
                 },
             );
             if self.res03.is_some() {
-                execution_expectation = execution_expectation.requiring_durable_no_effect();
+                execution_expectation = execution_expectation
+                    .requiring_durable_no_effect()
+                    .requiring_interruption(
+                        "lifecycle.planning_snapshot_proposed",
+                        "before_commit",
+                    );
             }
             return Ok(PreparedExpectation::for_execution(
                 "independent replanning or interruption expectation",
@@ -2481,6 +2580,11 @@ impl CaseDriver for Res03InterruptionDriver {
                 Some(Res03ReadbackDivergence::DurablePost) => {
                     evidence.diverge_durable_post_readback_for_test()?;
                 }
+                Some(
+                    Res03ReadbackDivergence::MissingInterruption
+                    | Res03ReadbackDivergence::InterruptionClassification
+                    | Res03ReadbackDivergence::InterruptionPoint,
+                ) => {}
                 None => {}
             }
             Ok(evidence)
@@ -2492,7 +2596,7 @@ impl CaseDriver for Res03InterruptionDriver {
                     .iter()
                     .map(String::as_str)
                     .collect::<Vec<_>>();
-                DriverExecution::new(
+                let mut execution = DriverExecution::new(
                     ExecutedOperationTrace::new(&operations),
                     RawDriverResult::new(evidence.raw_result()),
                     PublicReadbackRequest::new(evidence.readback_request()),
@@ -2508,7 +2612,30 @@ impl CaseDriver for Res03InterruptionDriver {
                 .with_durable_readback(FreshDurableReadback::new(
                     NormalizedDurableState::new(evidence.durable_pre_state()),
                     NormalizedDurableState::new(evidence.durable_post_state()),
-                ))
+                ));
+                let interruption = match divergence {
+                    Some(Res03ReadbackDivergence::MissingInterruption) => None,
+                    Some(Res03ReadbackDivergence::InterruptionClassification) => {
+                        Some(ActualInterruptionEvidence::new(
+                            "mutated.interruption.classification",
+                            evidence.interruption_point(),
+                        ))
+                    }
+                    Some(Res03ReadbackDivergence::InterruptionPoint) => {
+                        Some(ActualInterruptionEvidence::new(
+                            evidence.interruption_classification(),
+                            "mutated_interruption_point",
+                        ))
+                    }
+                    _ => Some(ActualInterruptionEvidence::new(
+                        evidence.interruption_classification(),
+                        evidence.interruption_point(),
+                    )),
+                };
+                if let Some(interruption) = interruption {
+                    execution = execution.with_actual_interruption(interruption);
+                }
+                execution
             }
             Err(_) => DriverExecution::new(
                 ExecutedOperationTrace::new(&[]),

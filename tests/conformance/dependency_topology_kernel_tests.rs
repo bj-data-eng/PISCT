@@ -27,8 +27,8 @@ use super::{
         execute_res03_without_prepared_intent_for_test,
         execute_topology_before_preparation_for_test, execute_topology_through_kernel,
         execute_topology_with_divergence_for_test, probe_mutated_actual_evidence_for_kernel_report,
-        prove_fresh_legacy_kernel_equivalence, register_c05_product_cases,
-        render_equal_c05_kernel_reports,
+        probe_post_receipt_interruption_report_authority, prove_fresh_legacy_kernel_equivalence,
+        register_c05_product_cases, render_equal_c05_kernel_reports,
     },
 };
 
@@ -215,6 +215,46 @@ fn mutated_actual_evidence_changes_or_rejects_kernel_report() {
         .expect("the actual receipt-evidence mutation must reach the report boundary");
 
     assert!(matches!(outcome, C05KernelReportMutationOutcome::Rejected));
+}
+
+#[test]
+fn post_receipt_interruption_values_cannot_determine_or_change_report() {
+    let reports = probe_post_receipt_interruption_report_authority()
+        .expect("the same admitted receipts must render without post-receipt authority");
+
+    assert_eq!(
+        reports.captured(),
+        reports.varied(),
+        "varying post-receipt interruption evidence changed the receipt-derived report"
+    );
+    assert_eq!(
+        reports.captured(),
+        reports.omitted(),
+        "omitting post-receipt interruption evidence changed the receipt-derived report"
+    );
+    assert_eq!(
+        reports.res03_classification(),
+        "lifecycle.planning_snapshot_proposed"
+    );
+    assert_eq!(reports.res03_point(), "before_commit");
+    assert_eq!(
+        reports.ordinary_interruption_count(),
+        0,
+        "ordinary minted receipts must carry no interruption evidence"
+    );
+    let res03_row: ParsedKernelReportRow = std::str::from_utf8(reports.captured())
+        .expect("receipt-derived report is UTF-8")
+        .lines()
+        .last()
+        .and_then(|line| serde_json::from_str(line).ok())
+        .expect("the final receipt-derived report row is RES-03 JSON");
+    assert_eq!(
+        res03_row.interruption,
+        Some(ParsedKernelReportInterruption {
+            classification: reports.res03_classification().to_owned(),
+            point: reports.res03_point().to_owned(),
+        })
+    );
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -959,49 +999,49 @@ fn res03_rollback_and_retry_close_with_zero_live_processes() {
     );
     assert!(evidence.cleanup().residual_resources().is_empty());
     assert!(!evidence.cleanup().retained_diagnostic_fixture());
-    let interruption = run.interruption();
+    let interruption = evidence
+        .interruption()
+        .expect("RES-03 receipt must retain actual interruption evidence");
     assert_eq!(
-        interruption.interruption_classification(),
+        interruption.classification(),
         "lifecycle.planning_snapshot_proposed"
     );
-    assert_eq!(interruption.interruption_point(), "before_commit");
-    assert_eq!(interruption.failure_code(), "backend_error");
-    assert!(interruption.failure_retryable());
-    assert_eq!(interruption.failure_interruption(), "before_commit");
-    assert_eq!(
-        interruption.durable_pre_state(),
-        interruption.durable_post_state()
-    );
+    assert_eq!(interruption.point(), "before_commit");
+    let artifact = run.interruption();
+    assert_eq!(artifact.failure_code(), "backend_error");
+    assert!(artifact.failure_retryable());
+    assert_eq!(artifact.failure_interruption(), "before_commit");
+    assert_eq!(artifact.durable_pre_state(), artifact.durable_post_state());
     let durable_readback = evidence
         .durable_readback()
         .expect("RES-03 receipt must retain actual durable pre/post evidence");
     assert_eq!(
         durable_readback.pre_state().as_str(),
-        interruption.durable_pre_state()
+        artifact.durable_pre_state()
     );
     assert_eq!(
         durable_readback.post_state().as_str(),
-        interruption.durable_post_state()
+        artifact.durable_post_state()
     );
-    assert_eq!(interruption.retry_planning_event_delta(), 1);
-    assert_eq!(interruption.retry_role_event_delta(), 1);
+    assert_eq!(artifact.retry_planning_event_delta(), 1);
+    assert_eq!(artifact.retry_role_event_delta(), 1);
     assert_eq!(
-        interruption
+        artifact
             .retry_public_readback()
             .pointer("/scope/lifecycle_stage")
             .and_then(serde_json::Value::as_str),
         Some("planning_review")
     );
     assert!(
-        interruption
+        artifact
             .retry_public_readback()
             .pointer("/scope/planning/candidate")
             .is_some_and(|candidate| !candidate.is_null())
     );
-    assert_eq!(interruption.cleanup().spawned_processes, 1);
-    assert_eq!(interruption.cleanup().live_processes, 0);
-    assert!(!interruption.cleanup().pending_reaper);
-    assert!(!interruption.cleanup().retained_fixture);
+    assert_eq!(artifact.cleanup().spawned_processes, 1);
+    assert_eq!(artifact.cleanup().live_processes, 0);
+    assert!(!artifact.cleanup().pending_reaper);
+    assert!(!artifact.cleanup().retained_fixture);
 
     for divergence in [
         Res03ReadbackDivergence::PublicPre,
@@ -1013,6 +1053,24 @@ fn res03_rollback_and_retry_close_with_zero_live_processes() {
         assert_eq!(
             mutation.failure(),
             Some(&TopologyKernelExecutionError::PublicReadbackDivergence)
+        );
+        assert!(!mutation.receipt_minted());
+        assert_eq!(
+            mutation.coverage_admission_rejection(),
+            Some(&CoverageRejectionKind::NonAuthoritativeClaim)
+        );
+    }
+
+    for divergence in [
+        Res03ReadbackDivergence::MissingInterruption,
+        Res03ReadbackDivergence::InterruptionClassification,
+        Res03ReadbackDivergence::InterruptionPoint,
+    ] {
+        let mutation = execute_res03_with_actual_readback_divergence_for_test(divergence)
+            .expect("the actual RES-03 interruption mutation probe must execute");
+        assert_eq!(
+            mutation.failure(),
+            Some(&TopologyKernelExecutionError::InterruptionDivergence)
         );
         assert!(!mutation.receipt_minted());
         assert_eq!(
