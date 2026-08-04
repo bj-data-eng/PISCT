@@ -178,8 +178,8 @@ defects they reveal, but they do not reopen the public hierarchy design.
 - Specification sections: 13.1-13.7, 13.9-16 and acceptance 28-30, 32-36.
 - Outcome: migrate checked-in scenarios and overlays, derive tiers/audit from the kernel, and retire parallel dispatch authorities.
 - Prerequisites and entry: clean published C08; checked-in and imperative paths still bypass the common lifecycle.
-- Exit evidence: every case is ordinary or justified exceptional; tiers audit actual receipts; changed tests comply; the classified untouched-test inventory is ready for its later initiative.
-- Handoff: publish before structured reports with one conformance authority.
+- Exit evidence: every case is ordinary or justified exceptional; tiers audit actual receipts; every test created or materially changed in C06-C09 complies with Section 13.10; every remaining file/assertion family is inventoried with classification, disposition, owning consumer boundary, and focused command.
+- Handoff: publish before C10 only with one conformance authority and the complete deferred-test inventory.
 
 ### C10 Structured Planning-Review Reports And Evidence
 
