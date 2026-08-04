@@ -43,6 +43,16 @@ before-commit failure artifact is outside the closed declarative language. That
 driver returns actual interruption and public-readback evidence only; it cannot
 compare, clean up, mint a receipt, render the report, or award coverage.
 
+Every C05 driver normalizes its actual public result into `RawDriverResult` as
+one compact JSON object with exact key order `operations`, `target`, `class`.
+`operations` is the actual ordered array of public tool-name strings; `target`
+is the normalized public target string; `class` is an object whose first key is
+`kind` with exact value `success`, `coordination_rejected`,
+`stale_generation`, or `retryable_backend_failure`. Only stale generation adds
+numeric keys `expected` then `observed`. No expected value or matrix label
+enters this encoding; it comes from the captured transport result and is
+compared with the independently prepared expectation before receipt minting.
+
 The legacy C05 runner and report may execute only as fresh characterization
 during equivalence work. Their receipts never enter `CoverageAudit`, never mix
 with kernel receipts, and are removed after field-for-field equivalence is
@@ -218,6 +228,11 @@ scanner, generator, CI rule, or external acquisition.
   order; no map is serialized. `case_key` is
   `replanning-dependency-topology/<case-id>`; `pre_readback` and
   `post_readback` are the exact normalized receipt strings;
+  `family` is the receipt literal `topology`, `invalid-topology`, `replanning`,
+  or `resumption`; `result_class` is the verbatim actual `class.kind` from the
+  receipt's normalized `RawDriverResult`; `operations` is the receipt trace as
+  an ordered JSON string array; `required_readback` is the exact receipt
+  `PublicReadbackRequest` string;
   `interruption` is `null` except for `RES-03`, whose object keys are exactly
   `classification` then `point`; `binding` is `declarative` or
   `private-interruption`; and `cleanup` has exact keys `closed_resources`,
@@ -235,8 +250,10 @@ scanner, generator, CI rule, or external acquisition.
   after semantic row validation and is never used as the behavioral oracle.
   The digest is SHA-256 over the complete report bytes, spelled `sha256:` plus
   64 lowercase hexadecimal digits, and frozen at exact artifact
-  `dependency_topology_kernel.rs::P04_C07_C05_KERNEL_REPORT_SHA256`. The task
-  review fixes that constant's value and report grammar for the C08 handoff.
+  `dependency_topology_kernel.rs::P04_C07_C05_KERNEL_REPORT_SHA256`. The worker
+  freezes that constant only after independent semantic row validation; task
+  review verifies its exact value and report grammar for the C08 handoff without
+  editing either.
 - Focused commands:
   - `cargo test --offline --locked --test mcp_conformance 'conformance::dependency_topology_kernel_tests::kernel_receipts_match_fresh_legacy_characterization_for_28_product_cases' -- --exact --nocapture`
   - `cargo test --offline --locked --test mcp_conformance 'conformance::dependency_topology_kernel_tests::equal_kernel_receipts_render_byte_identical_28_case_report' -- --exact --nocapture`
@@ -314,6 +331,8 @@ Final commands:
 cargo fmt --check
 SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
 cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
+cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
+cargo test --offline --locked --test mcp_conformance stress -- --ignored --exact --nocapture
 cargo test --offline --locked --all-targets
 cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
 cargo build --offline --locked --release --bin surgeist-agent-mcp
@@ -332,13 +351,15 @@ test -z "$(git status --porcelain=v1 --untracked-files=no)"
 git status --short --branch
 ```
 
-The manifest must be nonempty and the unsafe scan must return no match; the
-exact-range checks must report only C07 work; the tracked-status assertion must
-be empty while preserving the user-owned untracked `tmp/`. After all eight task
-reviews, final checks, and holistic review are clean, publish and remotely read
-back C07 on authority `main`. The handoff freezes the 28-case registry, ordinary
-and exceptional C05 adapters, receipt view, coverage obligations, successor
-report format/digest, and exact comprehensive selector for C08. A genuine
-blocker is limited to a requirement conflict, unowned state, forbidden `unsafe`,
-missing already-authorized tooling, or publication failure under the canonical
+Each tier command must report `running 1 test` and pass; the selected C05 command
+must additionally report 28 kernel receipts and no `COV` row. The manifest must
+be nonempty and the unsafe scan must return no match; the exact-range checks must
+report only C07 work; the tracked-status assertion must be empty while
+preserving the user-owned untracked `tmp/`. After all eight task reviews, final
+checks, and holistic review are clean, publish and remotely read back C07 on
+authority `main`. The handoff freezes the 28-case registry, ordinary and
+exceptional C05 adapters, receipt view, coverage obligations, successor report
+format/digest, and exact comprehensive selector for C08. A genuine blocker is
+limited to a requirement conflict, unowned state, forbidden `unsafe`, missing
+already-authorized tooling, or publication failure under the canonical
 workflow.
