@@ -13,11 +13,12 @@ use super::{
         DriverExecution, DriverExecutionCapabilities, ExceptionalCapability,
         ExecutedOperationTrace, ExecutionExpectation, ExecutionFailureKind, ExecutionPermit,
         ExpectationBinding, ExpectationContext, ExpectationPreparationError, ExpectationProvider,
-        FixtureExecutionCapabilities, FixtureFacts, FixtureResource, FreshPublicReadback,
-        IndependentOracleState, KernelError, MinimumTier, MutationKind, NormalizedPublicPreState,
-        NormalizedPublicReadback, OracleClosure, Platform, PreparationInputs, PreparedExpectation,
-        PublicReadbackRequest, RawDriverResult, RegistryError, ReproductionSelector, ResourceOwner,
-        ScenarioId, SemanticDefinition, ValidatedDriverBinding,
+        FixtureExecutionCapabilities, FixtureFacts, FixtureResource, FreshDurableReadback,
+        FreshPublicReadback, IndependentOracleState, KernelError, MinimumTier, MutationKind,
+        NormalizedDurableState, NormalizedPublicPreState, NormalizedPublicReadback, OracleClosure,
+        Platform, PreparationInputs, PreparedExpectation, PublicReadbackRequest, RawDriverResult,
+        RegistryError, ReproductionSelector, ResourceOwner, ScenarioId, SemanticDefinition,
+        ValidatedDriverBinding,
     },
     dependency_replanning_matrix::{
         CaseFamily as MatrixCaseFamily, DependencyReplanningMatrix, ExpectedResult, MatrixCase,
@@ -190,6 +191,44 @@ pub(super) enum TopologyEvidenceDivergence {
     ReorderedOperations,
 }
 
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReplanningReadbackDivergence {
+    PublicPre,
+    PublicPost,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Res03ReadbackDivergence {
+    PublicPre,
+    PublicPost,
+    DurablePost,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ReadbackDivergenceKernelEvidence {
+    failure: Option<TopologyKernelExecutionError>,
+    receipt_minted: bool,
+    coverage_admission_rejection: Option<CoverageRejectionKind>,
+}
+
+#[cfg(test)]
+impl ReadbackDivergenceKernelEvidence {
+    pub(super) fn failure(&self) -> Option<&TopologyKernelExecutionError> {
+        self.failure.as_ref()
+    }
+
+    pub(super) const fn receipt_minted(&self) -> bool {
+        self.receipt_minted
+    }
+
+    pub(super) const fn coverage_admission_rejection(&self) -> Option<&CoverageRejectionKind> {
+        self.coverage_admission_rejection.as_ref()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum TopologyKernelExecutionError {
     PreparationRequired,
@@ -240,6 +279,49 @@ pub(super) fn execute_replanning_through_kernel()
     Ok(ReplanningKernelRun { receipts })
 }
 
+#[cfg(test)]
+pub(super) fn execute_replanning_with_actual_readback_divergence_for_test(
+    divergence: ReplanningReadbackDivergence,
+) -> Result<ReadbackDivergenceKernelEvidence, TopologyKernelExecutionError> {
+    let matrix = DependencyReplanningMatrix::parse(MATRIX)
+        .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
+    let programs = DependencyReplanningPrograms::lower(&matrix)
+        .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
+    let case = matrix
+        .cases()
+        .iter()
+        .find(|case| case.id().as_str() == "RPL-01")
+        .ok_or_else(|| TopologyKernelExecutionError::Registration("RPL-01 is absent".into()))?;
+    let program = programs.program("RPL-01").ok_or_else(|| {
+        TopologyKernelExecutionError::Registration("RPL-01 program is absent".into())
+    })?;
+    let mut suite = register_c05_product_cases()
+        .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
+    let requirements = suite.replanning_coverage_requirements()?;
+    let mut audit = CoverageAudit::new(&suite.registry, requirements);
+    let result = suite.execute_replanning_case_with_options(case, program, Some(divergence));
+    let receipt_minted = result.is_ok();
+    let failure = result.as_ref().err().cloned();
+    let coverage_admission_rejection = match result {
+        Ok(receipt) => audit
+            .admit(CoverageSubmission::Receipt(receipt))
+            .err()
+            .map(|rejection| rejection.kind().clone()),
+        Err(_) => audit
+            .admit(CoverageSubmission::Claim(CoverageClaim::new(
+                product_key("RPL-01"),
+                product_obligation_id("RPL-01"),
+            )))
+            .err()
+            .map(|rejection| rejection.kind().clone()),
+    };
+    Ok(ReadbackDivergenceKernelEvidence {
+        failure,
+        receipt_minted,
+        coverage_admission_rejection,
+    })
+}
+
 pub(super) fn execute_res03_through_kernel() -> Result<Res03KernelRun, TopologyKernelExecutionError>
 {
     let matrix = DependencyReplanningMatrix::parse(MATRIX)
@@ -272,6 +354,52 @@ pub(super) fn execute_res03_through_kernel() -> Result<Res03KernelRun, TopologyK
     Ok(Res03KernelRun {
         receipts: vec![receipt],
         interruption,
+    })
+}
+
+#[cfg(test)]
+pub(super) fn execute_res03_with_actual_readback_divergence_for_test(
+    divergence: Res03ReadbackDivergence,
+) -> Result<ReadbackDivergenceKernelEvidence, TopologyKernelExecutionError> {
+    let matrix = DependencyReplanningMatrix::parse(MATRIX)
+        .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
+    let programs = DependencyReplanningPrograms::lower(&matrix)
+        .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
+    let case = matrix
+        .cases()
+        .iter()
+        .find(|case| case.id().as_str() == "RES-03")
+        .ok_or_else(|| TopologyKernelExecutionError::Registration("RES-03 is absent".into()))?;
+    let program = programs.program("RES-03").ok_or_else(|| {
+        TopologyKernelExecutionError::Registration("RES-03 program is absent".into())
+    })?;
+    let mut suite = register_c05_product_cases()
+        .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
+    suite.res03_capture.borrow_mut().divergence = Some(divergence);
+    let requirements = suite.res03_coverage_requirements()?;
+    let mut audit = CoverageAudit::new(&suite.registry, requirements);
+    let result = suite
+        .execute_res03_case_with_divergence(case, program)
+        .map(|(receipt, _)| receipt);
+    let receipt_minted = result.is_ok();
+    let failure = result.as_ref().err().cloned();
+    let coverage_admission_rejection = match result {
+        Ok(receipt) => audit
+            .admit(CoverageSubmission::Receipt(receipt))
+            .err()
+            .map(|rejection| rejection.kind().clone()),
+        Err(_) => audit
+            .admit(CoverageSubmission::Claim(CoverageClaim::new(
+                product_key("RES-03"),
+                product_obligation_id("RES-03"),
+            )))
+            .err()
+            .map(|rejection| rejection.kind().clone()),
+    };
+    Ok(ReadbackDivergenceKernelEvidence {
+        failure,
+        receipt_minted,
+        coverage_admission_rejection,
     })
 }
 
@@ -526,19 +654,13 @@ pub(super) fn execute_topology_before_preparation_for_test()
     let program = programs.program("TOP-01").ok_or_else(|| {
         TopologyKernelExecutionError::Registration("TOP-01 program is absent".into())
     })?;
-    let expectation = prepare_topology_kernel_expectation(case, program)
-        .map_err(|error| TopologyKernelExecutionError::Runner(format!("{error:?}")))?;
     let mut suite = register_c05_product_cases()
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
     let key = product_key("TOP-01");
     let capture = Rc::new(RefCell::new(TopologyTransportCapture::default()));
     let fixture = FixtureExecutionCapabilities::with_declarative_driver(
         ResourceOwner::new("unprepared-topology"),
-        Some(FreshPublicReadback::new(
-            PublicReadbackRequest::new(expectation.readback_request()),
-            1,
-            NormalizedPublicReadback::new(expectation.public_post_readback()),
-        )),
+        None,
         Box::new(TopologyTransportDriver::new(
             case.clone(),
             program.clone(),
@@ -829,6 +951,15 @@ impl DependencyTopologyKernel {
         case: &MatrixCase,
         program: &super::dependency_replanning_program::ValidatedPublicProgram,
     ) -> Result<AuthoritativeCaseReceipt, TopologyKernelExecutionError> {
+        self.execute_replanning_case_with_options(case, program, None)
+    }
+
+    fn execute_replanning_case_with_options(
+        &mut self,
+        case: &MatrixCase,
+        program: &super::dependency_replanning_program::ValidatedPublicProgram,
+        divergence: Option<ReplanningReadbackDivergence>,
+    ) -> Result<AuthoritativeCaseReceipt, TopologyKernelExecutionError> {
         let key = product_key(&case.id().as_str());
         let expectation = self
             .replanning_expectations
@@ -858,14 +989,11 @@ impl DependencyTopologyKernel {
         let capture = Rc::new(RefCell::new(ReplanningTransportCapture::default()));
         let fixture = FixtureExecutionCapabilities::with_declarative_driver(
             ResourceOwner::new("replanning-stdio-fixture"),
-            Some(FreshPublicReadback::new(
-                PublicReadbackRequest::new(expectation.readback_request()),
-                1,
-                NormalizedPublicReadback::new(expectation.public_post_readback()),
-            )),
+            None,
             Box::new(ReplanningTransportDriver::new(
                 case.clone(),
                 program.clone(),
+                divergence,
                 capture.clone(),
             )),
         )
@@ -891,21 +1019,6 @@ impl DependencyTopologyKernel {
         }
         if evidence.raw_result() != expectation.raw_result() {
             return Err(TopologyKernelExecutionError::RawResultDivergence);
-        }
-        if evidence.public_pre_readback() != expectation.public_pre_readback()
-            || evidence.public_post_readback() != expectation.public_post_readback()
-            || evidence.readback_request() != expectation.readback_request()
-        {
-            return Err(TopologyKernelExecutionError::Runner(format!(
-                "{} replanning readback divergence: expected pre={} post={} request={}; actual pre={} post={} request={}",
-                case.id().as_str(),
-                expectation.public_pre_readback(),
-                expectation.public_post_readback(),
-                expectation.readback_request(),
-                evidence.public_pre_readback(),
-                evidence.public_post_readback(),
-                evidence.readback_request(),
-            )));
         }
         let compared = executed.compare().map_err(|failure| match failure.kind() {
             ComparisonFailureKind::RawResultMismatch => {
@@ -940,6 +1053,15 @@ impl DependencyTopologyKernel {
 
     fn execute_res03_case(
         &mut self,
+        case: &MatrixCase,
+        program: &super::dependency_replanning_program::ValidatedPublicProgram,
+    ) -> Result<(AuthoritativeCaseReceipt, Res03KernelDriverEvidence), TopologyKernelExecutionError>
+    {
+        self.execute_res03_case_with_divergence(case, program)
+    }
+
+    fn execute_res03_case_with_divergence(
+        &mut self,
         _case: &MatrixCase,
         _program: &super::dependency_replanning_program::ValidatedPublicProgram,
     ) -> Result<(AuthoritativeCaseReceipt, Res03KernelDriverEvidence), TopologyKernelExecutionError>
@@ -969,11 +1091,7 @@ impl DependencyTopologyKernel {
         ]);
         let fixture = FixtureExecutionCapabilities::new(
             ResourceOwner::new("res03-private-interruption-fixture"),
-            Some(FreshPublicReadback::new(
-                PublicReadbackRequest::new(expectation.readback_request()),
-                1,
-                NormalizedPublicReadback::new(expectation.public_post_readback()),
-            )),
+            None,
         )
         .with_resources(resources.clone());
         let executed = prepared
@@ -999,15 +1117,11 @@ impl DependencyTopologyKernel {
         if evidence.raw_result() != expectation.raw_result() {
             return Err(TopologyKernelExecutionError::RawResultDivergence);
         }
-        if evidence.public_pre_readback() != expectation.public_pre_readback()
-            || evidence.public_post_readback() != expectation.public_post_readback()
-            || evidence.readback_request() != expectation.readback_request()
-            || evidence.interruption_classification() != "lifecycle.planning_snapshot_proposed"
+        if evidence.interruption_classification() != "lifecycle.planning_snapshot_proposed"
             || evidence.interruption_point() != "before_commit"
             || evidence.failure_code() != "backend_error"
             || !evidence.failure_retryable()
             || evidence.failure_interruption() != "before_commit"
-            || evidence.durable_pre_state() != evidence.durable_post_state()
             || evidence.retry_planning_event_delta() != 1
             || evidence.retry_role_event_delta() != 1
             || evidence
@@ -1106,11 +1220,7 @@ impl DependencyTopologyKernel {
         let capture = Rc::new(RefCell::new(TopologyTransportCapture::default()));
         let fixture = FixtureExecutionCapabilities::with_declarative_driver(
             ResourceOwner::new("topology-stdio-fixture"),
-            Some(FreshPublicReadback::new(
-                PublicReadbackRequest::new(expectation.readback_request()),
-                1,
-                NormalizedPublicReadback::new(expectation.public_post_readback()),
-            )),
+            None,
             Box::new(TopologyTransportDriver::new(
                 case.clone(),
                 program.clone(),
@@ -1217,11 +1327,7 @@ impl DependencyTopologyKernel {
         let capture = Rc::new(RefCell::new(InvalidTopologyTransportCapture::default()));
         let fixture = FixtureExecutionCapabilities::with_declarative_driver(
             ResourceOwner::new("invalid-topology-stdio-fixture"),
-            Some(FreshPublicReadback::new(
-                PublicReadbackRequest::new(expectation.readback_request()),
-                1,
-                NormalizedPublicReadback::new(expectation.public_post_readback()),
-            )),
+            None,
             Box::new(InvalidTopologyTransportDriver::new(
                 case.clone(),
                 program.clone(),
@@ -1565,22 +1671,26 @@ impl ExpectationProvider for MatrixExpectationProvider {
         }
         if let Some(expectation) = self.replanning.as_ref().or(self.res03.as_ref()) {
             let no_effect = expectation.public_pre_readback() == expectation.public_post_readback();
+            let mut execution_expectation = ExecutionExpectation::new(
+                MutationKind::Ordinary,
+                RawDriverResult::new(expectation.raw_result()),
+                PublicReadbackRequest::new(expectation.readback_request()),
+                NormalizedPublicReadback::new(expectation.public_post_readback()),
+                0,
+                if no_effect {
+                    OracleClosure::NoEffect
+                } else {
+                    OracleClosure::Successor(IndependentOracleState::new(
+                        expectation.public_post_readback(),
+                    ))
+                },
+            );
+            if self.res03.is_some() {
+                execution_expectation = execution_expectation.requiring_durable_no_effect();
+            }
             return Ok(PreparedExpectation::for_execution(
                 "independent replanning or interruption expectation",
-                ExecutionExpectation::new(
-                    MutationKind::Ordinary,
-                    RawDriverResult::new(expectation.raw_result()),
-                    PublicReadbackRequest::new(expectation.readback_request()),
-                    NormalizedPublicReadback::new(expectation.public_post_readback()),
-                    0,
-                    if no_effect {
-                        OracleClosure::NoEffect
-                    } else {
-                        OracleClosure::Successor(IndependentOracleState::new(
-                            expectation.public_post_readback(),
-                        ))
-                    },
-                ),
+                execution_expectation,
             ));
         }
         let result_class = expected_result_class(self.expected_result);
@@ -1663,6 +1773,14 @@ impl CaseDriver for TopologyTransportDriver {
                     RawDriverResult::new(evidence.raw_result()),
                     PublicReadbackRequest::new(evidence.readback_request()),
                 )
+                .with_public_observation(
+                    NormalizedPublicPreState::new(evidence.public_pre_readback()),
+                    FreshPublicReadback::new(
+                        PublicReadbackRequest::new(evidence.readback_request()),
+                        1,
+                        NormalizedPublicReadback::new(evidence.public_post_readback()),
+                    ),
+                )
             }
             Err(_) => DriverExecution::new(
                 ExecutedOperationTrace::new(&[]),
@@ -1703,6 +1821,7 @@ struct ReplanningTransportCapture {
 struct ReplanningTransportDriver {
     case: MatrixCase,
     program: super::dependency_replanning_program::ValidatedPublicProgram,
+    divergence: Option<ReplanningReadbackDivergence>,
     capture: Rc<RefCell<ReplanningTransportCapture>>,
 }
 
@@ -1710,11 +1829,13 @@ impl ReplanningTransportDriver {
     fn new(
         case: MatrixCase,
         program: super::dependency_replanning_program::ValidatedPublicProgram,
+        divergence: Option<ReplanningReadbackDivergence>,
         capture: Rc<RefCell<ReplanningTransportCapture>>,
     ) -> Self {
         Self {
             case,
             program,
+            divergence,
             capture,
         }
     }
@@ -1731,7 +1852,19 @@ impl CaseDriver for ReplanningTransportDriver {
     ) -> DriverExecution {
         debug_assert_eq!(permit.key(), binding.key());
         debug_assert!(binding.program().is_some());
-        let outcome = execute_replanning_for_kernel(&self.case, &self.program);
+        let outcome =
+            execute_replanning_for_kernel(&self.case, &self.program).and_then(|mut evidence| {
+                match self.divergence {
+                    Some(ReplanningReadbackDivergence::PublicPre) => {
+                        evidence.diverge_public_pre_readback_for_test()?;
+                    }
+                    Some(ReplanningReadbackDivergence::PublicPost) => {
+                        evidence.diverge_public_post_readback_for_test()?;
+                    }
+                    None => {}
+                }
+                Ok(evidence)
+            });
         let execution = match &outcome {
             Ok(evidence) => {
                 let operations = evidence
@@ -1743,6 +1876,14 @@ impl CaseDriver for ReplanningTransportDriver {
                     ExecutedOperationTrace::new(&operations),
                     RawDriverResult::new(evidence.raw_result()),
                     PublicReadbackRequest::new(evidence.readback_request()),
+                )
+                .with_public_observation(
+                    NormalizedPublicPreState::new(evidence.public_pre_readback()),
+                    FreshPublicReadback::new(
+                        PublicReadbackRequest::new(evidence.readback_request()),
+                        1,
+                        NormalizedPublicReadback::new(evidence.public_post_readback()),
+                    ),
                 )
             }
             Err(_) => DriverExecution::new(
@@ -1801,6 +1942,14 @@ impl CaseDriver for InvalidTopologyTransportDriver {
                     ExecutedOperationTrace::new(&operations),
                     RawDriverResult::new(evidence.raw_result()),
                     PublicReadbackRequest::new(evidence.readback_request()),
+                )
+                .with_public_observation(
+                    NormalizedPublicPreState::new(evidence.public_pre_readback()),
+                    FreshPublicReadback::new(
+                        PublicReadbackRequest::new(evidence.readback_request()),
+                        1,
+                        NormalizedPublicReadback::new(evidence.public_post_readback()),
+                    ),
                 )
             }
             Err(_) => DriverExecution::new(
@@ -1899,6 +2048,7 @@ fn expected_result_class(result: ExpectedResult) -> &'static str {
 #[derive(Default)]
 struct Res03TransportCapture {
     entered: bool,
+    divergence: Option<Res03ReadbackDivergence>,
     outcome: Option<Result<Res03KernelDriverEvidence, TopologyExecutionError>>,
 }
 
@@ -1928,7 +2078,22 @@ impl CaseDriver for Res03InterruptionDriver {
             Some(ExceptionalCapability::PrivateInterruption)
         );
         self.capture.borrow_mut().entered = true;
-        let outcome = execute_res03_for_kernel(&self.control);
+        let divergence = self.capture.borrow().divergence;
+        let outcome = execute_res03_for_kernel(&self.control).and_then(|mut evidence| {
+            match divergence {
+                Some(Res03ReadbackDivergence::PublicPre) => {
+                    evidence.diverge_public_pre_readback_for_test()?;
+                }
+                Some(Res03ReadbackDivergence::PublicPost) => {
+                    evidence.diverge_public_post_readback_for_test()?;
+                }
+                Some(Res03ReadbackDivergence::DurablePost) => {
+                    evidence.diverge_durable_post_readback_for_test()?;
+                }
+                None => {}
+            }
+            Ok(evidence)
+        });
         let execution = match &outcome {
             Ok(evidence) => {
                 let operations = evidence
@@ -1941,6 +2106,18 @@ impl CaseDriver for Res03InterruptionDriver {
                     RawDriverResult::new(evidence.raw_result()),
                     PublicReadbackRequest::new(evidence.readback_request()),
                 )
+                .with_public_observation(
+                    NormalizedPublicPreState::new(evidence.public_pre_readback()),
+                    FreshPublicReadback::new(
+                        PublicReadbackRequest::new(evidence.readback_request()),
+                        1,
+                        NormalizedPublicReadback::new(evidence.public_post_readback()),
+                    ),
+                )
+                .with_durable_readback(FreshDurableReadback::new(
+                    NormalizedDurableState::new(evidence.durable_pre_state()),
+                    NormalizedDurableState::new(evidence.durable_post_state()),
+                ))
             }
             Err(_) => DriverExecution::new(
                 ExecutedOperationTrace::new(&[]),

@@ -527,6 +527,20 @@ impl ReplanningKernelDriverEvidence {
     pub(super) const fn cleanup(&self) -> &CleanupReport {
         &self.cleanup
     }
+
+    #[cfg(test)]
+    pub(super) fn diverge_public_pre_readback_for_test(
+        &mut self,
+    ) -> Result<(), TopologyExecutionError> {
+        diverge_normalized_json_for_test(&mut self.public_pre_readback)
+    }
+
+    #[cfg(test)]
+    pub(super) fn diverge_public_post_readback_for_test(
+        &mut self,
+    ) -> Result<(), TopologyExecutionError> {
+        diverge_normalized_json_for_test(&mut self.public_post_readback)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -628,6 +642,42 @@ impl Res03KernelDriverEvidence {
     pub(super) const fn cleanup(&self) -> &Res03ObservedCleanup {
         &self.cleanup
     }
+
+    #[cfg(test)]
+    pub(super) fn diverge_public_pre_readback_for_test(
+        &mut self,
+    ) -> Result<(), TopologyExecutionError> {
+        diverge_normalized_json_for_test(&mut self.public_pre_readback)
+    }
+
+    #[cfg(test)]
+    pub(super) fn diverge_public_post_readback_for_test(
+        &mut self,
+    ) -> Result<(), TopologyExecutionError> {
+        diverge_normalized_json_for_test(&mut self.public_post_readback)
+    }
+
+    #[cfg(test)]
+    pub(super) fn diverge_durable_post_readback_for_test(
+        &mut self,
+    ) -> Result<(), TopologyExecutionError> {
+        diverge_normalized_json_for_test(&mut self.durable_post_state)
+    }
+}
+
+#[cfg(test)]
+fn diverge_normalized_json_for_test(value: &mut String) -> Result<(), TopologyExecutionError> {
+    let mut parsed: Value = serde_json::from_str(value)
+        .map_err(|error| TopologyExecutionError::PublicReadback(error.to_string()))?;
+    let object = parsed.as_object_mut().ok_or_else(|| {
+        TopologyExecutionError::PublicReadback(
+            "normalized readback mutation requires a JSON object".into(),
+        )
+    })?;
+    object.insert("actual_evidence_divergence".into(), Value::Bool(true));
+    *value = serde_json::to_string(&parsed)
+        .map_err(|error| TopologyExecutionError::PublicReadback(error.to_string()))?;
+    Ok(())
 }
 
 impl InvalidTopologyKernelDriverEvidence {

@@ -10,11 +10,14 @@ use super::{
     dependency_topology_kernel::{
         DriverEvidenceAuthority, InvalidTopologyEvidenceDivergence, PartialBatchMutationBoundary,
         PartialBatchMutationHalf, ProductDriverRegistration, RES03_EXCEPTION_JUSTIFICATION,
-        SCENARIO_ID, TopologyEvidenceDivergence, TopologyKernelExecutionError,
+        ReplanningReadbackDivergence, Res03ReadbackDivergence, SCENARIO_ID,
+        TopologyEvidenceDivergence, TopologyKernelExecutionError,
         execute_invalid_topology_through_kernel, execute_invalid_topology_with_divergence_for_test,
         execute_partial_batch_evidence_mutation_for_test,
         execute_partial_batch_half_evidence_mutation_for_test, execute_replanning_through_kernel,
-        execute_res03_through_kernel, execute_res03_without_prepared_intent_for_test,
+        execute_replanning_with_actual_readback_divergence_for_test, execute_res03_through_kernel,
+        execute_res03_with_actual_readback_divergence_for_test,
+        execute_res03_without_prepared_intent_for_test,
         execute_topology_before_preparation_for_test, execute_topology_through_kernel,
         execute_topology_with_divergence_for_test, register_c05_product_cases,
     },
@@ -670,6 +673,23 @@ fn replanning_cases_require_prepared_successor_readback_before_receipt() {
             "frozen and nested candidate rejections require exact no-effect readback"
         );
     }
+
+    for divergence in [
+        ReplanningReadbackDivergence::PublicPre,
+        ReplanningReadbackDivergence::PublicPost,
+    ] {
+        let mutation = execute_replanning_with_actual_readback_divergence_for_test(divergence)
+            .expect("the actual replanning readback mutation probe must execute");
+        assert_eq!(
+            mutation.failure(),
+            Some(&TopologyKernelExecutionError::PublicReadbackDivergence)
+        );
+        assert!(!mutation.receipt_minted());
+        assert_eq!(
+            mutation.coverage_admission_rejection(),
+            Some(&CoverageRejectionKind::NonAuthoritativeClaim)
+        );
+    }
 }
 
 #[test]
@@ -737,6 +757,17 @@ fn res03_rollback_and_retry_close_with_zero_live_processes() {
         interruption.durable_pre_state(),
         interruption.durable_post_state()
     );
+    let durable_readback = evidence
+        .durable_readback()
+        .expect("RES-03 receipt must retain actual durable pre/post evidence");
+    assert_eq!(
+        durable_readback.pre_state().as_str(),
+        interruption.durable_pre_state()
+    );
+    assert_eq!(
+        durable_readback.post_state().as_str(),
+        interruption.durable_post_state()
+    );
     assert_eq!(interruption.retry_planning_event_delta(), 1);
     assert_eq!(interruption.retry_role_event_delta(), 1);
     assert_eq!(
@@ -756,4 +787,22 @@ fn res03_rollback_and_retry_close_with_zero_live_processes() {
     assert_eq!(interruption.cleanup().live_processes, 0);
     assert!(!interruption.cleanup().pending_reaper);
     assert!(!interruption.cleanup().retained_fixture);
+
+    for divergence in [
+        Res03ReadbackDivergence::PublicPre,
+        Res03ReadbackDivergence::PublicPost,
+        Res03ReadbackDivergence::DurablePost,
+    ] {
+        let mutation = execute_res03_with_actual_readback_divergence_for_test(divergence)
+            .expect("the actual RES-03 readback mutation probe must execute");
+        assert_eq!(
+            mutation.failure(),
+            Some(&TopologyKernelExecutionError::PublicReadbackDivergence)
+        );
+        assert!(!mutation.receipt_minted());
+        assert_eq!(
+            mutation.coverage_admission_rejection(),
+            Some(&CoverageRejectionKind::NonAuthoritativeClaim)
+        );
+    }
 }

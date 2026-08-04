@@ -455,6 +455,7 @@ pub(super) struct ExecutionExpectation {
     public_readback: NormalizedPublicReadback,
     public_pre_observation: u64,
     oracle_closure: OracleClosure,
+    durable_readback: Option<DurableReadbackExpectation>,
 }
 
 impl ExecutionExpectation {
@@ -473,7 +474,13 @@ impl ExecutionExpectation {
             public_readback,
             public_pre_observation,
             oracle_closure,
+            durable_readback: None,
         }
+    }
+
+    pub(super) fn requiring_durable_no_effect(mut self) -> Self {
+        self.durable_readback = Some(DurableReadbackExpectation::NoEffect);
+        self
     }
 }
 
@@ -507,6 +514,50 @@ impl FreshPublicReadback {
 
     pub(super) fn normalized(&self) -> &NormalizedPublicReadback {
         &self.normalized
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct NormalizedDurableState(Box<str>);
+
+impl NormalizedDurableState {
+    pub(super) fn new(value: &str) -> Self {
+        Self(value.into())
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DurableReadbackExpectation {
+    NoEffect,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct FreshDurableReadback {
+    pre_state: NormalizedDurableState,
+    post_state: NormalizedDurableState,
+}
+
+impl FreshDurableReadback {
+    pub(super) fn new(
+        pre_state: NormalizedDurableState,
+        post_state: NormalizedDurableState,
+    ) -> Self {
+        Self {
+            pre_state,
+            post_state,
+        }
+    }
+
+    pub(super) fn pre_state(&self) -> &NormalizedDurableState {
+        &self.pre_state
+    }
+
+    pub(super) fn post_state(&self) -> &NormalizedDurableState {
+        &self.post_state
     }
 }
 
@@ -581,6 +632,9 @@ pub(super) struct DriverExecution {
     trace: ExecutedOperationTrace,
     raw_result: RawDriverResult,
     readback_request: PublicReadbackRequest,
+    public_pre_state: Option<NormalizedPublicPreState>,
+    public_readback: Option<FreshPublicReadback>,
+    durable_readback: Option<FreshDurableReadback>,
 }
 
 impl DriverExecution {
@@ -593,7 +647,25 @@ impl DriverExecution {
             trace,
             raw_result,
             readback_request,
+            public_pre_state: None,
+            public_readback: None,
+            durable_readback: None,
         }
+    }
+
+    pub(super) fn with_public_observation(
+        mut self,
+        public_pre_state: NormalizedPublicPreState,
+        public_readback: FreshPublicReadback,
+    ) -> Self {
+        self.public_pre_state = Some(public_pre_state);
+        self.public_readback = Some(public_readback);
+        self
+    }
+
+    pub(super) fn with_durable_readback(mut self, readback: FreshDurableReadback) -> Self {
+        self.durable_readback = Some(readback);
+        self
     }
 
     pub(super) fn trace(&self) -> &ExecutedOperationTrace {
@@ -1300,12 +1372,14 @@ pub(super) struct ExecutedCase {
     key: CaseKey,
     metadata: CaseMetadata,
     expectation: PreparedExpectation,
+    expected_public_pre_state: NormalizedPublicPreState,
     public_pre_state: NormalizedPublicPreState,
     oracle_before: IndependentOracleState,
     driver: DriverBinding,
     fixture: FixtureExecutionCapabilities,
     actual: DriverExecution,
     public_readback: FreshPublicReadback,
+    durable_readback: Option<FreshDurableReadback>,
     context: KernelDiagnosticContext,
 }
 
@@ -1380,6 +1454,7 @@ pub(super) struct ComparedCase {
     actual: DriverExecution,
     public_pre_state: NormalizedPublicPreState,
     public_readback: FreshPublicReadback,
+    durable_readback: Option<FreshDurableReadback>,
     oracle_state: IndependentOracleState,
     driver: DriverBinding,
     fixture: FixtureExecutionCapabilities,
@@ -1548,13 +1623,14 @@ struct ReceiptEvidence {
     result: RawDriverResult,
     public_pre_state: NormalizedPublicPreState,
     public_readback: FreshPublicReadback,
+    durable_readback: Option<Box<FreshDurableReadback>>,
     driver_readback_request: PublicReadbackRequest,
     binding: DriverBindingEvidence,
     registered_resources: BTreeSet<FixtureResource>,
     cleanup: CleanupObservation,
 }
 
-pub(super) struct AuthoritativeCaseReceipt(ReceiptEvidence);
+pub(super) struct AuthoritativeCaseReceipt(Box<ReceiptEvidence>);
 
 pub(super) struct MintedReceiptEvidenceView<'a>(&'a ReceiptEvidence);
 
@@ -1589,6 +1665,10 @@ impl<'a> MintedReceiptEvidenceView<'a> {
         &self.0.public_readback
     }
 
+    pub(super) fn durable_readback(&self) -> Option<&'a FreshDurableReadback> {
+        self.0.durable_readback.as_deref()
+    }
+
     pub(super) fn driver_readback_request(&self) -> &'a PublicReadbackRequest {
         &self.0.driver_readback_request
     }
@@ -1614,7 +1694,7 @@ impl CleanupClosedCase {
                 DriverBindingEvidence::Exceptional(*capability)
             }
         };
-        AuthoritativeCaseReceipt(ReceiptEvidence {
+        AuthoritativeCaseReceipt(Box::new(ReceiptEvidence {
             key: self.compared.key,
             family: self.compared.metadata.family,
             trace: self.compared.actual.trace,
@@ -1622,10 +1702,11 @@ impl CleanupClosedCase {
             public_pre_state: self.compared.public_pre_state,
             driver_readback_request: self.compared.actual.readback_request,
             public_readback: self.compared.public_readback,
+            durable_readback: self.compared.durable_readback.map(Box::new),
             binding,
             registered_resources: self.compared.fixture.resources,
             cleanup: self.closure,
-        })
+        }))
     }
 }
 
@@ -1939,7 +2020,7 @@ impl ExecutionAdmission {
             })));
         }
 
-        let actual = match &mut self.driver {
+        let mut actual = match &mut self.driver {
             DriverBinding::Ordinary(program) => {
                 let Some(mut driver) = fixture.declarative_driver.take() else {
                     return Err(ExecutionFailure(Box::new(ExecutionFailureData {
@@ -2000,7 +2081,16 @@ impl ExecutionAdmission {
                 oracle_before: Some(self.oracle_before),
             })));
         }
-        let Some(public_readback) = fixture.public_readback.take() else {
+        let public_pre_state = actual
+            .public_pre_state
+            .take()
+            .unwrap_or_else(|| self.public_pre_state.clone());
+        let durable_readback = actual.durable_readback.take();
+        let Some(public_readback) = actual
+            .public_readback
+            .take()
+            .or_else(|| fixture.public_readback.take())
+        else {
             return Err(ExecutionFailure(Box::new(ExecutionFailureData {
                 kind: ExecutionFailureKind::FreshReadbackRequired {
                     mutation: self.expectation.1.mutation,
@@ -2065,12 +2155,14 @@ impl ExecutionAdmission {
             key: self.key,
             metadata: self.metadata,
             expectation: self.expectation,
-            public_pre_state: self.public_pre_state,
+            expected_public_pre_state: self.public_pre_state,
+            public_pre_state,
             oracle_before: self.oracle_before,
             driver: self.driver,
             fixture,
             actual,
             public_readback,
+            durable_readback,
             context,
         })
     }
@@ -2088,7 +2180,13 @@ impl ExecutedCase {
     pub(super) fn compare(self) -> Result<ComparedCase, ComparisonFailure> {
         let failure_kind = if self.actual.raw_result != self.expectation.1.raw_result {
             Some(ComparisonFailureKind::RawResultMismatch)
-        } else if self.public_readback.normalized != self.expectation.1.public_readback {
+        } else if self.public_pre_state != self.expected_public_pre_state
+            || self.public_readback.normalized != self.expectation.1.public_readback
+            || !durable_readback_matches(
+                self.expectation.1.durable_readback,
+                self.durable_readback.as_ref(),
+            )
+        {
             Some(ComparisonFailureKind::PublicReadbackMismatch)
         } else {
             None
@@ -2111,11 +2209,25 @@ impl ExecutedCase {
             actual: self.actual,
             public_pre_state: self.public_pre_state,
             public_readback: self.public_readback,
+            durable_readback: self.durable_readback,
             oracle_state,
             driver: self.driver,
             fixture: self.fixture,
             context: self.context.after_comparison(),
         })
+    }
+}
+
+fn durable_readback_matches(
+    expectation: Option<DurableReadbackExpectation>,
+    actual: Option<&FreshDurableReadback>,
+) -> bool {
+    match (expectation, actual) {
+        (None, None) => true,
+        (Some(DurableReadbackExpectation::NoEffect), Some(actual)) => {
+            actual.pre_state == actual.post_state
+        }
+        _ => false,
     }
 }
 
