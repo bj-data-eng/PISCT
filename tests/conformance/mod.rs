@@ -5,19 +5,14 @@ mod coverage_registry;
 mod dependency_replanning_matrix;
 mod dependency_replanning_observation;
 mod dependency_replanning_program;
-#[cfg(test)]
-mod dependency_replanning_program_tests;
 mod dependency_replanning_receipt;
-mod dependency_topology_coverage;
-#[cfg(test)]
-mod dependency_topology_coverage_tests;
 mod dependency_topology_kernel;
 #[cfg(test)]
 mod dependency_topology_kernel_tests;
 mod dependency_topology_legacy_characterization;
-mod dependency_topology_runner;
 #[cfg(test)]
-mod dependency_topology_runner_tests;
+mod dependency_topology_legacy_characterization_tests;
+mod dependency_topology_runner;
 mod error;
 mod fixture;
 mod generated_lifecycle_compatibility;

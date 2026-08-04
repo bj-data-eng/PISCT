@@ -19,7 +19,7 @@ pub(super) struct LegacyInterruptionCharacterization {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct LegacyCharacterizationReceipt {
+pub(super) struct LegacyCharacterization {
     pub(super) case_id: String,
     pub(super) family: String,
     pub(super) public_request: Vec<String>,
@@ -32,7 +32,7 @@ pub(super) struct LegacyCharacterizationReceipt {
 }
 
 pub(super) fn execute_fresh_legacy_characterization()
--> Result<Vec<LegacyCharacterizationReceipt>, TopologyExecutionError> {
+-> Result<Vec<LegacyCharacterization>, TopologyExecutionError> {
     execute_retained_legacy_c05_product_cases()?
         .into_iter()
         .map(characterize_retained_execution)
@@ -41,25 +41,25 @@ pub(super) fn execute_fresh_legacy_characterization()
 
 fn characterize_retained_execution(
     execution: RetainedLegacyC05Execution,
-) -> Result<LegacyCharacterizationReceipt, TopologyExecutionError> {
+) -> Result<LegacyCharacterization, TopologyExecutionError> {
     let pre_readback = legacy_readback(
         execution.family,
-        execution.receipt.pre_readback(),
+        execution.observation.pre_readback(),
         execution.pre_document,
         execution.document_unchanged,
         execution.foreign_project_unchanged,
     )?;
     let post_readback = legacy_readback(
         execution.family,
-        execution.receipt.post_readback(),
+        execution.observation.post_readback(),
         execution.post_document,
         execution.document_unchanged,
         execution.foreign_project_unchanged,
     )?;
     let raw_result = legacy_raw_result(
         &execution.operation_trace,
-        &execution.receipt.result().target,
-        execution.receipt.result().class,
+        &execution.observation.result().target,
+        execution.observation.result().class,
     );
     let interruption =
         execution.interruption.map(
@@ -68,14 +68,14 @@ fn characterize_retained_execution(
                 point,
             },
         );
-    Ok(LegacyCharacterizationReceipt {
-        case_id: execution.receipt.case_id().to_owned(),
+    Ok(LegacyCharacterization {
+        case_id: execution.observation.case_id().to_owned(),
         family: family_name(execution.family).to_owned(),
         public_request: execution.operation_trace,
         raw_result,
         pre_readback,
         post_readback,
-        required_readback: execution.receipt.required_readback().to_owned(),
+        required_readback: execution.observation.required_readback().to_owned(),
         interruption,
         cleanup_closed: execution.cleanup_closed,
     })
@@ -108,7 +108,7 @@ fn legacy_readback(
         CaseFamily::InvalidTopology => {
             let document = document.ok_or_else(|| {
                 TopologyExecutionError::PublicReadback(
-                    "retained invalid-topology receipt omitted its observed document".into(),
+                    "retained invalid-topology observation omitted its observed document".into(),
                 )
             })?;
             let assignments = readback
@@ -152,7 +152,7 @@ fn legacy_readback(
                 .map(|(_, state)| task_lifecycle_name(*state))
                 .ok_or_else(|| {
                     TopologyExecutionError::PublicReadback(
-                        "retained replanning receipt omitted task one lifecycle".into(),
+                        "retained replanning observation omitted task one lifecycle".into(),
                     )
                 })?;
             Ok(json!({

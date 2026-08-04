@@ -330,6 +330,56 @@ fn product_rows_register_once_while_coordination_rows_remain_inert() {
 }
 
 #[test]
+fn coordination_rows_cannot_register_mint_report_or_earn_credit() {
+    let suite = register_c05_product_cases().expect("C05 product registry must validate");
+    let report = render_equal_c05_kernel_reports()
+        .expect("kernel receipts must independently render the successor report");
+
+    for row in matrix()
+        .cases()
+        .iter()
+        .filter(|row| row.family() == CaseFamily::Coverage)
+    {
+        let case_id = row.id().as_str();
+        let coordination_key = key(&case_id);
+        assert_eq!(
+            suite.try_admit_execution(&coordination_key),
+            Err(KernelError::UnknownCase(coordination_key.clone())),
+            "coordination row {case_id} must not register with the kernel",
+        );
+        assert_eq!(
+            suite.reject_non_receipt_credit(coordination_key),
+            CoverageRejectionKind::NonAuthoritativeClaim,
+            "coordination row {case_id} must not earn kernel credit",
+        );
+        assert!(
+            !report
+                .canonical()
+                .windows(case_id.len())
+                .any(|bytes| bytes == case_id.as_bytes()),
+            "coordination row {case_id} must not enter the kernel report",
+        );
+    }
+    assert_eq!(
+        std::str::from_utf8(report.canonical())
+            .expect("kernel report is UTF-8")
+            .lines()
+            .count(),
+        29,
+    );
+}
+
+#[test]
+fn legacy_and_kernel_receipts_cannot_be_combined() {
+    let equivalence = prove_fresh_legacy_kernel_equivalence()
+        .expect("fresh characterization may compare with independently admitted kernel evidence");
+
+    assert_eq!(equivalence.compared_cases(), 28);
+    assert_eq!(equivalence.characterization_cases(), 28);
+    assert_eq!(equivalence.admitted_kernel_receipts(), 28);
+}
+
+#[test]
 fn res03_requires_private_interruption_without_driver_owned_evidence() {
     let suite = register_c05_product_cases().expect("C05 product registry must validate");
     let registration = suite

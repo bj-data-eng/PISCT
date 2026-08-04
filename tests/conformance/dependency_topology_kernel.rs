@@ -29,7 +29,7 @@ use super::{
     },
     dependency_replanning_program::{DependencyReplanningPrograms, ProgramCatalogError},
     dependency_topology_legacy_characterization::{
-        LegacyCharacterizationReceipt, LegacyInterruptionCharacterization,
+        LegacyCharacterization, LegacyInterruptionCharacterization,
         execute_fresh_legacy_characterization,
     },
     dependency_topology_runner::{
@@ -76,11 +76,21 @@ pub(super) struct Res03KernelRun {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct C05KernelEquivalence {
     compared_cases: usize,
+    characterization_cases: usize,
+    admitted_kernel_receipts: usize,
 }
 
 impl C05KernelEquivalence {
     pub(super) const fn compared_cases(&self) -> usize {
         self.compared_cases
+    }
+
+    pub(super) const fn characterization_cases(&self) -> usize {
+        self.characterization_cases
+    }
+
+    pub(super) const fn admitted_kernel_receipts(&self) -> usize {
+        self.admitted_kernel_receipts
     }
 }
 
@@ -161,6 +171,8 @@ pub(super) fn prove_fresh_legacy_kernel_equivalence()
     }
     Ok(C05KernelEquivalence {
         compared_cases: legacy.len(),
+        characterization_cases: legacy.len(),
+        admitted_kernel_receipts: kernel.receipts.len(),
     })
 }
 
@@ -260,7 +272,7 @@ fn execute_all_product_cases_through_kernel()
 
 fn characterize_kernel_receipt(
     receipt: &AuthoritativeCaseReceipt,
-) -> Result<LegacyCharacterizationReceipt, TopologyKernelExecutionError> {
+) -> Result<LegacyCharacterization, TopologyKernelExecutionError> {
     let view = receipt.view();
     let raw_result = serde_json::from_str(view.raw_result().as_str()).map_err(|error| {
         TopologyKernelExecutionError::Kernel(format!(
@@ -287,7 +299,7 @@ fn characterize_kernel_receipt(
             classification: evidence.classification().to_owned(),
             point: evidence.point().to_owned(),
         });
-    Ok(LegacyCharacterizationReceipt {
+    Ok(LegacyCharacterization {
         case_id: view.key().case_id().as_str().to_owned(),
         family: view.family().as_str().to_owned(),
         public_request: view
@@ -308,8 +320,8 @@ fn characterize_kernel_receipt(
 }
 
 fn compare_characterization_fields(
-    legacy: &LegacyCharacterizationReceipt,
-    kernel: &LegacyCharacterizationReceipt,
+    legacy: &LegacyCharacterization,
+    kernel: &LegacyCharacterization,
 ) -> Result<(), TopologyKernelExecutionError> {
     let fields = [
         ("case_id", legacy.case_id == kernel.case_id),
@@ -1324,6 +1336,18 @@ impl DependencyTopologyKernel {
 
     pub(super) fn try_admit_execution(&self, key: &CaseKey) -> Result<(), KernelError> {
         self.registry.try_admit_execution(key).map(|_| ())
+    }
+
+    pub(super) fn reject_non_receipt_credit(&self, key: CaseKey) -> CoverageRejectionKind {
+        let mut audit = CoverageAudit::new(&self.registry, Vec::new());
+        match audit.admit(CoverageSubmission::Claim(CoverageClaim::new(
+            key,
+            CoverageObligation::new("coordination-row")
+                .expect("stable non-product obligation label"),
+        ))) {
+            Err(rejection) => rejection.kind().clone(),
+            Ok(_) => panic!("a claim without a kernel receipt earned credit"),
+        }
     }
 
     pub(super) fn prepare(

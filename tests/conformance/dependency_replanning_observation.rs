@@ -4,17 +4,12 @@ use super::{
         ProjectIdentity, TaskIdentity,
     },
     dependency_replanning_program::{
-        AssignmentReference, BasisState, CaptureSlot, CapturedBindings, ContextReference,
-        DescriptorActionState, DescriptorStage, ExpectedTransition, GenerationReference,
-        LifecycleDescriptor, ProgramToken, ReviewLifecycleState, TaskLifecycleState, TaskReference,
-        ValidatedPublicProgram,
+        CaptureSlot, CapturedBindings, ProgramToken, ValidatedPublicProgram,
     },
     dependency_replanning_receipt::{
-        AuthoritativeTestReceipt, CaptureNormalizationError, CapturedPublicReadback, CleanupReport,
-        FixtureProvenanceError, FixtureRuntimeProvenance, NormalizedActionState,
-        NormalizedAssignmentState, NormalizedGitEvidenceState, NormalizedPlanningState,
-        NormalizedPublicReadback, NormalizedPublicState, NormalizedReconciliationState,
-        NormalizedStage, ObservationEvidence, PublicResultClass, PublicResultEnvelope,
+        CaptureNormalizationError, CapturedPublicReadback, CleanupReport, FixtureProvenanceError,
+        FixtureRuntimeProvenance, LegacyExecutionOutput, NormalizedPublicReadback,
+        NormalizedPublicState, ObservationEvidence, PublicResultClass, PublicResultEnvelope,
     },
 };
 use std::{
@@ -104,8 +99,7 @@ impl PendingObservation {
             return Err(ObservationError::RelationRebound);
         }
         let pre_readback = match &self.expected_pre_readback {
-            ExpectedPreReadback::Exact(expected)
-            | ExpectedPreReadback::DeferredExact {
+            ExpectedPreReadback::DeferredExact {
                 materialized: Some(expected),
             }
             | ExpectedPreReadback::Relational {
@@ -118,8 +112,7 @@ impl PendingObservation {
             } => return Err(ObservationError::UnboundRelation),
         };
         let post_readback = match &self.expected_post_readback {
-            ExpectedPostReadback::Exact(expected)
-            | ExpectedPostReadback::DeferredExact {
+            ExpectedPostReadback::DeferredExact {
                 materialized: Some(expected),
             }
             | ExpectedPostReadback::Relational {
@@ -158,7 +151,6 @@ impl PendingObservation {
 
 #[derive(Debug, Clone)]
 enum ExpectedPreReadback {
-    Exact(Box<NormalizedPublicReadback>),
     DeferredExact {
         materialized: Option<Box<NormalizedPublicReadback>>,
     },
@@ -170,7 +162,6 @@ enum ExpectedPreReadback {
 
 #[derive(Debug, Clone)]
 enum ExpectedPostReadback {
-    Exact(Box<NormalizedPublicReadback>),
     DeferredExact {
         materialized: Option<Box<NormalizedPublicReadback>>,
     },
@@ -207,58 +198,35 @@ pub(super) struct RelationalObservationPreparation {
 }
 
 #[derive(Debug, Clone)]
-enum ClosureState {
+enum LegacyCaptureState {
     Vacant,
     Pending(Box<PendingObservation>),
-    Committed(Box<AuthoritativeTestReceipt>),
-    ConsumedForTransportTest,
 }
 
 #[derive(Debug)]
-pub(super) struct PreparedObservationClosure {
-    state: ClosureState,
+pub(super) struct LegacyObservationCapture {
+    state: LegacyCaptureState,
     phase_gate: ObservationPhaseGate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ObservationClosurePhase {
+pub(super) enum LegacyCapturePhase {
     Vacant,
     Pending,
-    Committed,
     Consumed,
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct ObservationPhaseGate {
-    phase: Arc<Mutex<ObservationClosurePhase>>,
-    #[cfg(test)]
-    test_hook: Arc<Mutex<Option<ObservationGateTestHook>>>,
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ObservationGateTestPoint {
-    TransitionStateUpdated,
-    AdmissionGranted,
-}
-
-#[cfg(test)]
-#[derive(Clone)]
-struct ObservationGateTestHook(Arc<dyn Fn(ObservationGateTestPoint) + Send + Sync + 'static>);
-
-#[cfg(test)]
-impl std::fmt::Debug for ObservationGateTestHook {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("ObservationGateTestHook(..)")
-    }
+    phase: Arc<Mutex<LegacyCapturePhase>>,
 }
 
 impl ObservationPhaseGate {
-    pub(super) fn phase(&self) -> ObservationClosurePhase {
+    pub(super) fn phase(&self) -> LegacyCapturePhase {
         self.phase
             .lock()
             .map(|phase| *phase)
-            .unwrap_or(ObservationClosurePhase::Consumed)
+            .unwrap_or(LegacyCapturePhase::Consumed)
     }
 
     pub(super) fn with_pending_admission<T>(
@@ -269,170 +237,29 @@ impl ObservationPhaseGate {
             .phase
             .lock()
             .map_err(|_| ObservationAdmissionError::Poisoned)?;
-        if *phase != ObservationClosurePhase::Pending {
+        if *phase != LegacyCapturePhase::Pending {
             return Err(ObservationAdmissionError::NotPending(*phase));
         }
-        #[cfg(test)]
-        self.notify_test_hook(ObservationGateTestPoint::AdmissionGranted);
         Ok(admitted())
-    }
-
-    #[cfg(test)]
-    pub(super) fn install_test_hook(
-        &self,
-        hook: impl Fn(ObservationGateTestPoint) + Send + Sync + 'static,
-    ) {
-        *self.test_hook.lock().expect("observation test hook lock") =
-            Some(ObservationGateTestHook(Arc::new(hook)));
-    }
-
-    #[cfg(test)]
-    pub(super) fn notify_test_hook(&self, point: ObservationGateTestPoint) {
-        let hook = self
-            .test_hook
-            .lock()
-            .expect("observation test hook lock")
-            .clone();
-        if let Some(hook) = hook {
-            (hook.0)(point);
-        }
     }
 }
 
-impl PreparedObservationClosure {
+impl LegacyObservationCapture {
     pub(super) fn new() -> Self {
         Self {
-            state: ClosureState::Vacant,
+            state: LegacyCaptureState::Vacant,
             phase_gate: ObservationPhaseGate {
-                phase: Arc::new(Mutex::new(ObservationClosurePhase::Vacant)),
-                #[cfg(test)]
-                test_hook: Arc::new(Mutex::new(None)),
+                phase: Arc::new(Mutex::new(LegacyCapturePhase::Vacant)),
             },
         }
     }
 
-    pub(super) fn phase(&self) -> ObservationClosurePhase {
+    pub(super) fn phase(&self) -> LegacyCapturePhase {
         self.phase_gate.phase()
     }
 
     pub(super) fn phase_gate(&self) -> ObservationPhaseGate {
         self.phase_gate.clone()
-    }
-
-    pub(super) fn consume_for_transport_test(&mut self) -> Result<(), ObservationError> {
-        match self.state {
-            ClosureState::Pending(_) => {
-                let mut phase = self
-                    .phase_gate
-                    .phase
-                    .lock()
-                    .map_err(|_| ObservationError::GatePoisoned)?;
-                self.state = ClosureState::ConsumedForTransportTest;
-                #[cfg(test)]
-                self.phase_gate
-                    .notify_test_hook(ObservationGateTestPoint::TransitionStateUpdated);
-                *phase = ObservationClosurePhase::Consumed;
-                Ok(())
-            }
-            ClosureState::Vacant => Err(ObservationError::NotPrepared),
-            ClosureState::Committed(_) | ClosureState::ConsumedForTransportTest => {
-                Err(ObservationError::IntentConsumed)
-            }
-        }
-    }
-
-    pub(super) fn prepare(
-        &mut self,
-        program: &ValidatedPublicProgram,
-        oracle_pre_state: &OracleDependencyGraph,
-        oracle: PreparedObservationExpectation,
-        bindings: &CapturedBindings,
-    ) -> Result<(), ObservationError> {
-        match self.state {
-            ClosureState::Pending(_) => return Err(ObservationError::AlreadyPrepared),
-            ClosureState::Committed(_) | ClosureState::ConsumedForTransportTest => {
-                return Err(ObservationError::IntentConsumed);
-            }
-            ClosureState::Vacant => {}
-        }
-        if program.case_id() != oracle.case_id() {
-            return Err(ObservationError::CaseMismatch);
-        }
-        if program.expected_result() != oracle.expected_result() {
-            return Err(ObservationError::ResultMismatch);
-        }
-        let expected_pre_state = expected_state(
-            bindings,
-            &program.descriptor().precondition.lifecycle,
-            Some(&program.descriptor().transition),
-            None,
-            false,
-            oracle_pre_state.edges().clone(),
-            oracle_pre_state.eligible_tasks(),
-        );
-        let expected_post_state = expected_state(
-            bindings,
-            &program.descriptor().transition.post,
-            Some(&program.descriptor().transition),
-            Some(&program.descriptor().precondition.lifecycle),
-            true,
-            oracle.expected_edges().clone(),
-            oracle.expected_eligible().to_vec(),
-        );
-        validate_pre_state_bindings(bindings, &expected_pre_state)?;
-        validate_stable_post_bindings(bindings, &expected_post_state)?;
-        let expected_eligible_from_oracle = oracle
-            .expected_eligible()
-            .iter()
-            .copied()
-            .filter(|task| expected_post_state.task_paths.contains_key(task))
-            .collect::<Vec<_>>();
-        if expected_post_state.dependencies != *oracle.expected_edges()
-            || expected_post_state.eligible != expected_eligible_from_oracle
-        {
-            return Err(ObservationError::OracleMismatch);
-        }
-        if program.expected_result() != ExpectedResult::Success
-            && expected_post_state != expected_pre_state
-        {
-            return Err(ObservationError::RejectedEffect);
-        }
-        let owner = program.materialized_readback_owner(bindings);
-        let expected_pre_readback = NormalizedPublicReadback {
-            owner: owner.clone(),
-            state: expected_pre_state,
-        };
-        let expected_post_readback = NormalizedPublicReadback {
-            owner,
-            state: expected_post_state,
-        };
-        let expected_cleanup =
-            CleanupReport::expected(&program.materialized_cleanup_owner(bindings));
-        let mut pending = PendingObservation {
-            program: program.clone(),
-            token: program.token(),
-            expected_workspace: Some(bindings.text(CaptureSlot::Workspace).to_owned()),
-            expected_client: bindings.text(CaptureSlot::PrimaryClient).to_owned(),
-            expected_target: bindings.text(CaptureSlot::PrimaryTarget).to_owned(),
-            expected_result: Some(expected_result(program, bindings)),
-            expected_pre_readback: ExpectedPreReadback::Exact(Box::new(expected_pre_readback)),
-            expected_post_readback: ExpectedPostReadback::Exact(Box::new(expected_post_readback)),
-            expected_cleanup: Some(expected_cleanup),
-            fixture_provenance: None,
-            oracle,
-        };
-        pending.capture_fixture_provenance()?;
-        let mut phase = self
-            .phase_gate
-            .phase
-            .lock()
-            .map_err(|_| ObservationError::GatePoisoned)?;
-        self.state = ClosureState::Pending(Box::new(pending));
-        #[cfg(test)]
-        self.phase_gate
-            .notify_test_hook(ObservationGateTestPoint::TransitionStateUpdated);
-        *phase = ObservationClosurePhase::Pending;
-        Ok(())
     }
 
     pub(super) fn prepare_relational_schematic(
@@ -449,11 +276,8 @@ impl PreparedObservationClosure {
             required_relations,
         } = preparation;
         match self.state {
-            ClosureState::Pending(_) => return Err(ObservationError::AlreadyPrepared),
-            ClosureState::Committed(_) | ClosureState::ConsumedForTransportTest => {
-                return Err(ObservationError::IntentConsumed);
-            }
-            ClosureState::Vacant => {}
+            LegacyCaptureState::Pending(_) => return Err(ObservationError::AlreadyPrepared),
+            LegacyCaptureState::Vacant => {}
         }
         if oracle.case_id() != program.case_id()
             || oracle.expected_result() != program.expected_result()
@@ -501,11 +325,8 @@ impl PreparedObservationClosure {
             .phase
             .lock()
             .map_err(|_| ObservationError::GatePoisoned)?;
-        self.state = ClosureState::Pending(Box::new(pending));
-        #[cfg(test)]
-        self.phase_gate
-            .notify_test_hook(ObservationGateTestPoint::TransitionStateUpdated);
-        *phase = ObservationClosurePhase::Pending;
+        self.state = LegacyCaptureState::Pending(Box::new(pending));
+        *phase = LegacyCapturePhase::Pending;
         Ok(())
     }
 
@@ -516,11 +337,8 @@ impl PreparedObservationClosure {
         schematic_bindings: &CapturedBindings,
     ) -> Result<(), ObservationError> {
         match self.state {
-            ClosureState::Pending(_) => return Err(ObservationError::AlreadyPrepared),
-            ClosureState::Committed(_) | ClosureState::ConsumedForTransportTest => {
-                return Err(ObservationError::IntentConsumed);
-            }
-            ClosureState::Vacant => {}
+            LegacyCaptureState::Pending(_) => return Err(ObservationError::AlreadyPrepared),
+            LegacyCaptureState::Vacant => {}
         }
         if oracle.case_id() != program.case_id()
             || oracle.expected_result() != program.expected_result()
@@ -549,11 +367,8 @@ impl PreparedObservationClosure {
             .phase
             .lock()
             .map_err(|_| ObservationError::GatePoisoned)?;
-        self.state = ClosureState::Pending(Box::new(pending));
-        #[cfg(test)]
-        self.phase_gate
-            .notify_test_hook(ObservationGateTestPoint::TransitionStateUpdated);
-        *phase = ObservationClosurePhase::Pending;
+        self.state = LegacyCaptureState::Pending(Box::new(pending));
+        *phase = LegacyCapturePhase::Pending;
         Ok(())
     }
 
@@ -564,11 +379,8 @@ impl PreparedObservationClosure {
         schematic_bindings: &CapturedBindings,
     ) -> Result<(), ObservationError> {
         match self.state {
-            ClosureState::Pending(_) => return Err(ObservationError::AlreadyPrepared),
-            ClosureState::Committed(_) | ClosureState::ConsumedForTransportTest => {
-                return Err(ObservationError::IntentConsumed);
-            }
-            ClosureState::Vacant => {}
+            LegacyCaptureState::Pending(_) => return Err(ObservationError::AlreadyPrepared),
+            LegacyCaptureState::Vacant => {}
         }
         if oracle.case_id() != program.case_id()
             || oracle.expected_result() != program.expected_result()
@@ -601,8 +413,8 @@ impl PreparedObservationClosure {
             .phase
             .lock()
             .map_err(|_| ObservationError::GatePoisoned)?;
-        self.state = ClosureState::Pending(Box::new(pending));
-        *phase = ObservationClosurePhase::Pending;
+        self.state = LegacyCaptureState::Pending(Box::new(pending));
+        *phase = LegacyCapturePhase::Pending;
         Ok(())
     }
 
@@ -618,11 +430,8 @@ impl PreparedObservationClosure {
             return Err(ObservationError::UnboundRelation);
         }
         let pending = match &mut self.state {
-            ClosureState::Pending(pending) => pending,
-            ClosureState::Vacant => return Err(ObservationError::NotPrepared),
-            ClosureState::Committed(_) | ClosureState::ConsumedForTransportTest => {
-                return Err(ObservationError::IntentConsumed);
-            }
+            LegacyCaptureState::Pending(pending) => pending,
+            LegacyCaptureState::Vacant => return Err(ObservationError::NotPrepared),
         };
         let expected_pre = expected_pre
             .normalize()
@@ -679,11 +488,8 @@ impl PreparedObservationClosure {
         expected_post: CapturedPublicReadback,
     ) -> Result<(), ObservationError> {
         let pending = match &mut self.state {
-            ClosureState::Pending(pending) => pending,
-            ClosureState::Vacant => return Err(ObservationError::NotPrepared),
-            ClosureState::Committed(_) | ClosureState::ConsumedForTransportTest => {
-                return Err(ObservationError::IntentConsumed);
-            }
+            LegacyCaptureState::Pending(pending) => pending,
+            LegacyCaptureState::Vacant => return Err(ObservationError::NotPrepared),
         };
         let expected_pre = expected_pre
             .normalize()
@@ -739,11 +545,8 @@ impl PreparedObservationClosure {
         expected_pre: CapturedPublicReadback,
     ) -> Result<(), ObservationError> {
         let pending = match &mut self.state {
-            ClosureState::Pending(pending) => pending,
-            ClosureState::Vacant => return Err(ObservationError::NotPrepared),
-            ClosureState::Committed(_) | ClosureState::ConsumedForTransportTest => {
-                return Err(ObservationError::IntentConsumed);
-            }
+            LegacyCaptureState::Pending(pending) => pending,
+            LegacyCaptureState::Vacant => return Err(ObservationError::NotPrepared),
         };
         let expected_pre = expected_pre
             .normalize()
@@ -783,11 +586,8 @@ impl PreparedObservationClosure {
         bound_relations: BTreeSet<ObservationRelation>,
     ) -> Result<(), ObservationError> {
         let pending = match &mut self.state {
-            ClosureState::Pending(pending) => pending,
-            ClosureState::Vacant => return Err(ObservationError::NotPrepared),
-            ClosureState::Committed(_) | ClosureState::ConsumedForTransportTest => {
-                return Err(ObservationError::IntentConsumed);
-            }
+            LegacyCaptureState::Pending(pending) => pending,
+            LegacyCaptureState::Vacant => return Err(ObservationError::NotPrepared),
         };
         let expected_post = expected_post
             .normalize()
@@ -823,13 +623,10 @@ impl PreparedObservationClosure {
     pub(super) fn observe(
         &mut self,
         evidence: ObservationEvidence,
-    ) -> Result<&AuthoritativeTestReceipt, ObservationError> {
+    ) -> Result<LegacyExecutionOutput, ObservationError> {
         let pending = match &self.state {
-            ClosureState::Vacant => return Err(ObservationError::NotPrepared),
-            ClosureState::Committed(_) | ClosureState::ConsumedForTransportTest => {
-                return Err(ObservationError::SecondCommit);
-            }
-            ClosureState::Pending(pending) => pending,
+            LegacyCaptureState::Vacant => return Err(ObservationError::NotPrepared),
+            LegacyCaptureState::Pending(pending) => pending,
         };
         let fixture_provenance = pending
             .fixture_provenance
@@ -860,9 +657,6 @@ impl PreparedObservationClosure {
             return Err(ObservationError::ResultMismatch);
         }
         match &pending.expected_pre_readback {
-            ExpectedPreReadback::Exact(expected) if evidence.pre_readback != **expected => {
-                return Err(ObservationError::ReadbackMismatch);
-            }
             ExpectedPreReadback::Relational {
                 materialized: Some(expected),
                 ..
@@ -880,8 +674,7 @@ impl PreparedObservationClosure {
             ExpectedPreReadback::DeferredExact { materialized: None } => {
                 return Err(ObservationError::UnboundRelation);
             }
-            ExpectedPreReadback::Exact(_)
-            | ExpectedPreReadback::DeferredExact {
+            ExpectedPreReadback::DeferredExact {
                 materialized: Some(_),
             }
             | ExpectedPreReadback::Relational {
@@ -890,9 +683,6 @@ impl PreparedObservationClosure {
             } => {}
         }
         match &pending.expected_post_readback {
-            ExpectedPostReadback::Exact(expected) if evidence.post_readback != **expected => {
-                return Err(ObservationError::ReadbackMismatch);
-            }
             ExpectedPostReadback::Relational {
                 materialized: Some(expected),
                 ..
@@ -919,8 +709,7 @@ impl PreparedObservationClosure {
             ExpectedPostReadback::DeferredExact { materialized: None } => {
                 return Err(ObservationError::UnboundRelation);
             }
-            ExpectedPostReadback::Exact(_)
-            | ExpectedPostReadback::DeferredExact {
+            ExpectedPostReadback::DeferredExact {
                 materialized: Some(_),
             }
             | ExpectedPostReadback::Relational {
@@ -935,33 +724,21 @@ impl PreparedObservationClosure {
         if pending.expected_cleanup.as_ref() != Some(&evidence.cleanup) {
             return Err(ObservationError::CleanupMismatch);
         }
-        let _committed_oracle_case = pending.oracle.case_id();
-        let receipt =
-            AuthoritativeTestReceipt::commit(&pending.program, evidence, fixture_provenance)
-                .map_err(ObservationError::FixtureProvenance)?;
+        let _characterized_oracle_case = pending.oracle.case_id();
+        let observation = LegacyExecutionOutput::from_characterized_observation(
+            &pending.program,
+            evidence,
+            fixture_provenance,
+        )
+        .map_err(ObservationError::FixtureProvenance)?;
         let mut phase = self
             .phase_gate
             .phase
             .lock()
             .map_err(|_| ObservationError::GatePoisoned)?;
-        self.state = ClosureState::Committed(Box::new(receipt));
-        #[cfg(test)]
-        self.phase_gate
-            .notify_test_hook(ObservationGateTestPoint::TransitionStateUpdated);
-        *phase = ObservationClosurePhase::Committed;
-        match &self.state {
-            ClosureState::Committed(receipt) => Ok(receipt),
-            _ => unreachable!("observation just committed"),
-        }
-    }
-
-    pub(super) fn committed_receipt(&self) -> Option<&AuthoritativeTestReceipt> {
-        match &self.state {
-            ClosureState::Committed(receipt) => Some(receipt),
-            ClosureState::Vacant
-            | ClosureState::Pending(_)
-            | ClosureState::ConsumedForTransportTest => None,
-        }
+        self.state = LegacyCaptureState::Vacant;
+        *phase = LegacyCapturePhase::Vacant;
+        Ok(observation)
     }
 }
 
@@ -1050,410 +827,6 @@ fn expected_result(
     }
 }
 
-fn expected_state(
-    bindings: &CapturedBindings,
-    lifecycle: &LifecycleDescriptor,
-    transition: Option<&ExpectedTransition>,
-    pre_lifecycle: Option<&LifecycleDescriptor>,
-    post: bool,
-    dependencies: BTreeSet<super::dependency_replanning_matrix::DependencyEdge>,
-    eligible: Vec<TaskIdentity>,
-) -> NormalizedPublicState {
-    let project = ProjectIdentity::new(1).expect("positive fixture project");
-    let tasks = [1_u16, 2, 3, 4]
-        .map(|number| TaskIdentity::new(project, 1, 2, 5, number).expect("positive fixture task"));
-    let task_slots = [
-        CaptureSlot::TaskOnePath,
-        CaptureSlot::TaskTwoPath,
-        CaptureSlot::TaskThreePath,
-        CaptureSlot::TaskFourPath,
-    ];
-    let all_references = [
-        TaskReference::One,
-        TaskReference::Two,
-        TaskReference::Three,
-        TaskReference::Four,
-    ];
-    let mut members = all_references.into_iter().collect::<BTreeSet<_>>();
-    if let Some(transition) = transition {
-        if post {
-            members.retain(|reference| !transition.removed.contains(reference));
-        } else {
-            members.retain(|reference| !transition.added.contains(reference));
-        }
-    }
-    let task_paths = all_references
-        .into_iter()
-        .zip(tasks)
-        .zip(task_slots)
-        .filter(|((reference, _), _)| members.contains(reference))
-        .map(|((_, task), slot)| (task, bindings.text(slot).to_owned()))
-        .collect::<BTreeMap<_, _>>();
-    let stage = normalized_stage(lifecycle.stage);
-    let mut task_lifecycle = lifecycle
-        .task_states
-        .iter()
-        .filter(|(reference, _)| members.contains(reference))
-        .filter_map(|(reference, state)| {
-            task_for_reference(*reference, tasks).map(|task| (task, *state))
-        })
-        .collect::<BTreeMap<_, _>>();
-    let mut immediate_review_lifecycle = lifecycle
-        .review_states
-        .iter()
-        .filter(|(reference, _)| members.contains(reference))
-        .filter_map(|(reference, state)| {
-            task_for_reference(*reference, tasks).map(|task| (task, *state))
-        })
-        .collect::<BTreeMap<_, _>>();
-    if post && let Some(transition) = transition {
-        for reference in &transition.invalidated {
-            let Some(task) = task_for_reference(*reference, tasks) else {
-                continue;
-            };
-            if transition.removed.contains(reference) {
-                task_lifecycle.remove(&task);
-                immediate_review_lifecycle.remove(&task);
-            } else if transition.reseeded.contains(reference) {
-                task_lifecycle.insert(task, TaskLifecycleState::Pending);
-                immediate_review_lifecycle.insert(task, ReviewLifecycleState::NotStarted);
-            } else {
-                task_lifecycle.insert(task, TaskLifecycleState::Invalidated);
-                immediate_review_lifecycle.insert(task, ReviewLifecycleState::Invalidated);
-            }
-        }
-        for reference in &transition.added {
-            if let Some(task) = task_for_reference(*reference, tasks) {
-                task_lifecycle.insert(task, TaskLifecycleState::Pending);
-                immediate_review_lifecycle.insert(task, ReviewLifecycleState::NotStarted);
-            }
-        }
-        if let Some(pre_lifecycle) = pre_lifecycle {
-            for reference in &transition.preserved {
-                if let Some(task) = task_for_reference(*reference, tasks) {
-                    task_lifecycle.insert(task, pre_lifecycle.task_states[reference]);
-                    immediate_review_lifecycle.insert(task, pre_lifecycle.review_states[reference]);
-                }
-            }
-        }
-    }
-    let assignments = members
-        .iter()
-        .filter_map(|reference| {
-            let task = task_for_reference(*reference, tasks)?;
-            let source = if post
-                && transition.is_some_and(|transition| transition.preserved.contains(reference))
-            {
-                pre_lifecycle.unwrap_or(lifecycle)
-            } else {
-                lifecycle
-            };
-            Some((
-                task,
-                expected_assignment(
-                    *reference,
-                    task,
-                    source,
-                    ExpectedAssignmentContext {
-                        transition,
-                        post,
-                        dependencies: &dependencies,
-                        task_paths: &task_paths,
-                        bindings,
-                    },
-                ),
-            ))
-        })
-        .collect::<BTreeMap<_, _>>();
-    let mut reservations = lifecycle
-        .reservations
-        .iter()
-        .filter_map(|reference| task_for_reference(*reference, tasks))
-        .collect::<BTreeSet<_>>();
-    let mut evidence_digests = lifecycle
-        .evidence
-        .iter()
-        .filter_map(|reference| task_for_reference(*reference, tasks))
-        .map(|task| (task, bindings.text(CaptureSlot::ContextDigest).to_owned()))
-        .collect::<BTreeMap<_, _>>();
-    if post && let Some(transition) = transition {
-        for reference in transition.released.iter().chain(&transition.invalidated) {
-            if let Some(task) = task_for_reference(*reference, tasks) {
-                reservations.remove(&task);
-            }
-        }
-        for reference in transition
-            .evidence_invalidated
-            .iter()
-            .chain(&transition.invalidated)
-        {
-            if let Some(task) = task_for_reference(*reference, tasks) {
-                evidence_digests.remove(&task);
-            }
-        }
-        for reference in &transition.removed {
-            if let Some(task) = task_for_reference(*reference, tasks) {
-                reservations.remove(&task);
-                evidence_digests.remove(&task);
-            }
-        }
-    }
-    let candidate_snapshot = match lifecycle.basis {
-        BasisState::AcceptedOnly | BasisState::Promoted => None,
-        BasisState::CandidateUnderReview
-        | BasisState::CandidateReturned
-        | BasisState::CorrectedCandidate => {
-            Some(bindings.text(CaptureSlot::CandidateSnapshot).to_owned())
-        }
-    };
-    let eligible = eligible
-        .into_iter()
-        .filter(|task| task_paths.contains_key(task))
-        .collect();
-    NormalizedPublicState {
-        registered: true,
-        workspace: bindings.text(CaptureSlot::Workspace).to_owned(),
-        project_paths: vec!["P01".into()],
-        target: bindings.text(CaptureSlot::PrimaryTarget).to_owned(),
-        allocation_cursor: bindings
-            .number(CaptureSlot::AllocationCursor)
-            .checked_add_signed(i64::from(lifecycle.cursor_delta))
-            .expect("bounded cursor delta"),
-        lifecycle_revision: bindings
-            .number(CaptureSlot::LifecycleRevision)
-            .checked_add_signed(i64::from(lifecycle.revision_delta))
-            .expect("bounded revision delta"),
-        stage,
-        task_paths,
-        task_lifecycle,
-        immediate_review_lifecycle,
-        dependencies,
-        eligible,
-        assignments,
-        planning: NormalizedPlanningState {
-            accepted_snapshot_id: None,
-            accepted_snapshot: bindings.text(CaptureSlot::AcceptedSnapshot).to_owned(),
-            candidate_snapshot_id: None,
-            candidate_snapshot,
-            basis_digest: bindings.text(CaptureSlot::ContextDigest).to_owned(),
-            interrupted_stage: (stage == NormalizedStage::Interrupted)
-                .then_some(NormalizedStage::Implementation),
-            author_assignment: None,
-            review_assignment: None,
-        },
-        reservations,
-        evidence_digests,
-        reconciliation: expected_reconciliation(transition, tasks),
-        findings: Vec::new(),
-        git_evidence: NormalizedGitEvidenceState {
-            repository_head: "commit:fixture-head".into(),
-            status_digest: "sha256:fixture-status".into(),
-            commits: Vec::new(),
-            spans: Vec::new(),
-        },
-        generated_operation: None,
-        publication: None,
-    }
-}
-
-struct ExpectedAssignmentContext<'a> {
-    transition: Option<&'a ExpectedTransition>,
-    post: bool,
-    dependencies: &'a BTreeSet<super::dependency_replanning_matrix::DependencyEdge>,
-    task_paths: &'a BTreeMap<TaskIdentity, String>,
-    bindings: &'a CapturedBindings,
-}
-
-fn expected_assignment(
-    reference: TaskReference,
-    task: TaskIdentity,
-    lifecycle: &LifecycleDescriptor,
-    context: ExpectedAssignmentContext<'_>,
-) -> NormalizedAssignmentState {
-    let ExpectedAssignmentContext {
-        transition,
-        post,
-        dependencies,
-        task_paths,
-        bindings,
-    } = context;
-    let reseeded =
-        post && transition.is_some_and(|transition| transition.reseeded.contains(&reference));
-    let replacement = reseeded
-        && transition.is_some_and(|transition| {
-            transition.invalidated.contains(&reference) || transition.added.contains(&reference)
-        });
-    let invalidated = post
-        && transition.is_some_and(|transition| {
-            transition.invalidated.contains(&reference) && !transition.reseeded.contains(&reference)
-        });
-    let generation = if reseeded {
-        bindings.number(CaptureSlot::ObservedGeneration) + 1
-    } else {
-        generation_value(lifecycle.generation, bindings)
-    };
-    let (role, action, assignment_stage, state, context) = if replacement {
-        (
-            "worker",
-            "implement",
-            NormalizedStage::Implementation,
-            NormalizedActionState::Pending,
-            ContextReference::Promoted,
-        )
-    } else if invalidated {
-        (
-            "worker",
-            "invalidated_implementation",
-            NormalizedStage::Implementation,
-            NormalizedActionState::Invalidated,
-            ContextReference::Stale,
-        )
-    } else if reference == TaskReference::One {
-        let (role, action) = match lifecycle.assignment {
-            AssignmentReference::Active => ("worker", "implement"),
-            AssignmentReference::ReturnedAuthor => ("author", "revise_planning"),
-            AssignmentReference::PlanningReview => ("reviewer", "review_planning"),
-            AssignmentReference::Invalidated => ("worker", "invalidated_implementation"),
-        };
-        (
-            role,
-            action,
-            normalized_stage(lifecycle.stage),
-            normalized_action(lifecycle.action),
-            lifecycle.context,
-        )
-    } else {
-        (
-            "worker",
-            "implement",
-            NormalizedStage::Implementation,
-            task_action_state(lifecycle.task_states[&reference]),
-            lifecycle.context,
-        )
-    };
-    let suffix = task_suffix(reference);
-    let context = context_label(context);
-    let dependency_paths = dependencies
-        .iter()
-        .filter(|edge| edge.target() == task)
-        .filter_map(|edge| task_paths.get(&edge.prerequisite()).cloned())
-        .collect();
-    NormalizedAssignmentState {
-        assignment: Some(format!(
-            "{}:{suffix}:g{generation}",
-            bindings.text(CaptureSlot::Assignment)
-        )),
-        generation,
-        context_key: format!(
-            "{}:{suffix}:{context}",
-            bindings.text(CaptureSlot::ContextKey)
-        ),
-        context_digest: Some(format!(
-            "{}:{suffix}:{context}",
-            bindings.text(CaptureSlot::ContextDigest)
-        )),
-        role: role.into(),
-        action: action.into(),
-        stage: assignment_stage,
-        state,
-        dependencies: dependency_paths,
-        reservation_owner: (state == NormalizedActionState::CheckedOut)
-            .then(|| bindings.text(CaptureSlot::PrimaryClient).to_owned()),
-        persisted_gate_digest: None,
-    }
-}
-
-fn expected_reconciliation(
-    transition: Option<&ExpectedTransition>,
-    tasks: [TaskIdentity; 4],
-) -> NormalizedReconciliationState {
-    let map = |references: Option<&BTreeSet<TaskReference>>| {
-        references
-            .into_iter()
-            .flatten()
-            .filter_map(|reference| task_for_reference(*reference, tasks))
-            .collect::<BTreeSet<_>>()
-    };
-    NormalizedReconciliationState {
-        preserved: map(transition.map(|value| &value.preserved)),
-        invalidated: map(transition.map(|value| &value.invalidated)),
-        released: map(transition.map(|value| &value.released)),
-        evidence_invalidated: map(transition.map(|value| &value.evidence_invalidated)),
-        added: map(transition.map(|value| &value.added)),
-        removed: map(transition.map(|value| &value.removed)),
-        reseeded: map(transition.map(|value| &value.reseeded)),
-    }
-}
-
-fn generation_value(reference: GenerationReference, bindings: &CapturedBindings) -> u64 {
-    match reference {
-        GenerationReference::Requested => bindings.number(CaptureSlot::RequestedGeneration),
-        GenerationReference::Observed => bindings.number(CaptureSlot::ObservedGeneration),
-        GenerationReference::Next => bindings.number(CaptureSlot::ObservedGeneration) + 1,
-    }
-}
-
-fn normalized_action(action: DescriptorActionState) -> NormalizedActionState {
-    match action {
-        DescriptorActionState::Pending => NormalizedActionState::Pending,
-        DescriptorActionState::Returned => NormalizedActionState::Returned,
-        DescriptorActionState::Reserved => NormalizedActionState::CheckedOut,
-        DescriptorActionState::Accepted => NormalizedActionState::Accepted,
-        DescriptorActionState::Invalidated => NormalizedActionState::Invalidated,
-    }
-}
-
-fn task_action_state(state: TaskLifecycleState) -> NormalizedActionState {
-    match state {
-        TaskLifecycleState::Pending => NormalizedActionState::Pending,
-        TaskLifecycleState::Returned => NormalizedActionState::Returned,
-        TaskLifecycleState::CheckedOut => NormalizedActionState::CheckedOut,
-        TaskLifecycleState::Completed => NormalizedActionState::Completed,
-        TaskLifecycleState::Accepted => NormalizedActionState::Accepted,
-        TaskLifecycleState::Invalidated => NormalizedActionState::Invalidated,
-    }
-}
-
-const fn task_suffix(reference: TaskReference) -> &'static str {
-    match reference {
-        TaskReference::One => "T01",
-        TaskReference::Two => "T02",
-        TaskReference::Three => "T03",
-        TaskReference::Four => "T04",
-        TaskReference::Unknown | TaskReference::ForeignOne | TaskReference::Cycle => "invalid",
-    }
-}
-
-const fn context_label(context: ContextReference) -> &'static str {
-    match context {
-        ContextReference::Accepted => "accepted",
-        ContextReference::Candidate => "candidate",
-        ContextReference::Returned => "returned",
-        ContextReference::Promoted => "promoted",
-        ContextReference::Stale => "stale",
-    }
-}
-
-fn normalized_stage(stage: DescriptorStage) -> NormalizedStage {
-    match stage {
-        DescriptorStage::Planning => NormalizedStage::Planning,
-        DescriptorStage::Implementation => NormalizedStage::Implementation,
-        DescriptorStage::ReplanningReview => NormalizedStage::ReplanningReview,
-        DescriptorStage::Interrupted => NormalizedStage::Interrupted,
-        DescriptorStage::Complete => NormalizedStage::Complete,
-    }
-}
-
-fn task_for_reference(reference: TaskReference, tasks: [TaskIdentity; 4]) -> Option<TaskIdentity> {
-    match reference {
-        TaskReference::One => Some(tasks[0]),
-        TaskReference::Two => Some(tasks[1]),
-        TaskReference::Three => Some(tasks[2]),
-        TaskReference::Four => Some(tasks[3]),
-        TaskReference::Unknown | TaskReference::ForeignOne | TaskReference::Cycle => None,
-    }
-}
-
 fn validate_pre_state_bindings(
     bindings: &CapturedBindings,
     state: &NormalizedPublicState,
@@ -1506,28 +879,6 @@ fn validate_pre_state_bindings(
     Ok(())
 }
 
-fn validate_stable_post_bindings(
-    bindings: &CapturedBindings,
-    state: &NormalizedPublicState,
-) -> Result<(), ObservationError> {
-    if state.workspace != bindings.text(CaptureSlot::Workspace)
-        || state.target != bindings.text(CaptureSlot::PrimaryTarget)
-    {
-        return Err(ObservationError::CaptureBindingMismatch);
-    }
-    if !task_paths_match_bindings(bindings, &state.task_paths)
-        || state.assignments.keys().ne(state.task_paths.keys())
-        || state.task_lifecycle.keys().ne(state.task_paths.keys())
-        || state
-            .immediate_review_lifecycle
-            .keys()
-            .ne(state.task_paths.keys())
-    {
-        return Err(ObservationError::CaptureBindingMismatch);
-    }
-    Ok(())
-}
-
 fn task_paths_match_bindings(
     bindings: &CapturedBindings,
     task_paths: &BTreeMap<TaskIdentity, String>,
@@ -1560,7 +911,6 @@ fn task_paths_match_bindings(
 pub(super) enum ObservationError {
     NotPrepared,
     AlreadyPrepared,
-    IntentConsumed,
     MissingExecutionIdentity,
     ProgramMismatch,
     CaseMismatch,
@@ -1573,7 +923,6 @@ pub(super) enum ObservationError {
     RejectedEffect,
     ReadbackMismatch,
     CleanupMismatch,
-    SecondCommit,
     UnboundRelation,
     RelationRebound,
     RelationalSchemaMismatch,
@@ -1584,6 +933,6 @@ pub(super) enum ObservationError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ObservationAdmissionError {
-    NotPending(ObservationClosurePhase),
+    NotPending(LegacyCapturePhase),
     Poisoned,
 }

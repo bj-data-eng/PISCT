@@ -360,25 +360,6 @@ impl LifecycleScenario {
         self.metrics.snapshot().startup_count
     }
 
-    pub(crate) fn tool_call_count(&self) -> u64 {
-        self.metrics.snapshot().tool_call_count
-    }
-
-    #[cfg(test)]
-    pub(super) fn request_count(&self) -> u64 {
-        self.metrics.snapshot().request_count
-    }
-
-    #[cfg(test)]
-    pub(super) fn client_for_test(&self) -> McpClient {
-        self.client.clone()
-    }
-
-    #[cfg(test)]
-    pub(super) fn metadata_for_test(&self) -> Value {
-        self.metadata.clone()
-    }
-
     pub(super) fn install_observation_phase_gate(
         &mut self,
         gate: ObservationPhaseGate,

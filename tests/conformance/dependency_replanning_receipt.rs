@@ -397,17 +397,7 @@ impl FixtureRuntimeProvenance {
         Ok(())
     }
 
-    pub(super) fn proves(&self, slot: &FixtureVolatileSlot, value: &str) -> bool {
-        self.admitted_values
-            .get(slot)
-            .is_some_and(|admitted| admitted == value)
-    }
-
-    pub(super) const fn fixture_identity(&self) -> &FixtureIdentity {
-        &self.fixture_identity
-    }
-
-    fn validate_for_receipt(
+    fn validate_for_observation(
         &self,
         program: &ValidatedPublicProgram,
         evidence: &NormalizedObservationEvidence,
@@ -471,26 +461,6 @@ impl FixtureRuntimeProvenance {
             "sha256:{}",
             super::test_digest::digest_hex(material.as_bytes())
         )
-    }
-
-    #[cfg(test)]
-    fn remove_fact_for_test(&mut self) {
-        if let Some(slot) = self.admitted_values.keys().next().cloned() {
-            self.admitted_values.remove(&slot);
-        }
-    }
-
-    #[cfg(test)]
-    fn tamper_fact_for_test(&mut self) {
-        if let Some(value) = self.admitted_values.values_mut().next() {
-            value.push_str("-tampered");
-        }
-    }
-
-    #[cfg(test)]
-    fn make_stale_for_test(&mut self) {
-        self.fixture_identity.workspace.push_str("-stale");
-        self.integrity_seal = self.recomputed_integrity_seal();
     }
 }
 
@@ -833,48 +803,32 @@ fn parse_review_lifecycle(state: &str) -> Result<ReviewLifecycleState, CaptureNo
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct AuthoritativeTestReceipt {
-    execution_id: String,
+pub(super) struct LegacyExecutionOutput {
     case_id: String,
     program_id: ProgramId,
-    program_token: ProgramToken,
-    workspace: String,
-    client: String,
-    target: String,
     result: PublicResultEnvelope,
     pre_readback: NormalizedPublicReadback,
     post_readback: NormalizedPublicReadback,
     required_readback: String,
     cleanup: CleanupReport,
-    fixture_provenance: FixtureRuntimeProvenance,
 }
 
-impl AuthoritativeTestReceipt {
-    pub(super) fn commit(
+impl LegacyExecutionOutput {
+    pub(super) fn from_characterized_observation(
         program: &ValidatedPublicProgram,
         evidence: NormalizedObservationEvidence,
         fixture_provenance: FixtureRuntimeProvenance,
     ) -> Result<Self, FixtureProvenanceError> {
-        fixture_provenance.validate_for_receipt(program, &evidence)?;
+        fixture_provenance.validate_for_observation(program, &evidence)?;
         Ok(Self {
-            execution_id: evidence.execution_id,
             case_id: evidence.case_id,
             program_id: program.id().clone(),
-            program_token: evidence.program_token,
-            workspace: evidence.workspace,
-            client: evidence.client,
-            target: evidence.target,
             result: evidence.result,
             pre_readback: evidence.pre_readback,
             post_readback: evidence.post_readback,
             required_readback: program.required_readback().to_owned(),
             cleanup: evidence.cleanup,
-            fixture_provenance,
         })
-    }
-
-    pub(super) fn execution_id(&self) -> &str {
-        &self.execution_id
     }
 
     pub(super) fn case_id(&self) -> &str {
@@ -883,22 +837,6 @@ impl AuthoritativeTestReceipt {
 
     pub(super) fn program_id(&self) -> &ProgramId {
         &self.program_id
-    }
-
-    pub(super) const fn program_token(&self) -> &ProgramToken {
-        &self.program_token
-    }
-
-    pub(super) fn workspace(&self) -> &str {
-        &self.workspace
-    }
-
-    pub(super) fn client(&self) -> &str {
-        &self.client
-    }
-
-    pub(super) fn target(&self) -> &str {
-        &self.target
     }
 
     pub(super) const fn result(&self) -> &PublicResultEnvelope {
@@ -919,66 +857,5 @@ impl AuthoritativeTestReceipt {
 
     pub(super) const fn cleanup(&self) -> &CleanupReport {
         &self.cleanup
-    }
-
-    pub(super) const fn fixture_provenance(&self) -> &FixtureRuntimeProvenance {
-        &self.fixture_provenance
-    }
-
-    #[cfg(test)]
-    pub(super) fn reconstruct_with_pre_readback_repository_head_before_receipt_for_test(
-        &self,
-        program: &ValidatedPublicProgram,
-        repository_head: &str,
-    ) -> Result<Self, FixtureProvenanceError> {
-        let mut evidence = self.observation_evidence();
-        evidence.pre_readback.state.git_evidence.repository_head = repository_head.to_owned();
-        Self::commit(program, evidence, self.fixture_provenance.clone())
-    }
-
-    #[cfg(test)]
-    pub(super) fn reconstruct_with_pre_readback_status_digest_before_receipt_for_test(
-        &self,
-        program: &ValidatedPublicProgram,
-        status_digest: &str,
-    ) -> Result<Self, FixtureProvenanceError> {
-        let mut evidence = self.observation_evidence();
-        evidence.pre_readback.state.git_evidence.status_digest = status_digest.to_owned();
-        Self::commit(program, evidence, self.fixture_provenance.clone())
-    }
-
-    #[cfg(test)]
-    pub(super) fn fixture_provenance_mismatch_probes_fail_for_test(
-        &self,
-        program: &ValidatedPublicProgram,
-        other_program: &ValidatedPublicProgram,
-    ) -> bool {
-        let evidence = self.observation_evidence();
-        let mut missing = self.fixture_provenance.clone();
-        missing.remove_fact_for_test();
-        let mut tampered = self.fixture_provenance.clone();
-        tampered.tamper_fact_for_test();
-        let mut stale = self.fixture_provenance.clone();
-        stale.make_stale_for_test();
-        Self::commit(program, evidence.clone(), missing).is_err()
-            && Self::commit(program, evidence.clone(), tampered).is_err()
-            && Self::commit(program, evidence.clone(), stale).is_err()
-            && Self::commit(other_program, evidence, self.fixture_provenance.clone()).is_err()
-    }
-
-    #[cfg(test)]
-    fn observation_evidence(&self) -> NormalizedObservationEvidence {
-        NormalizedObservationEvidence {
-            execution_id: self.execution_id.clone(),
-            case_id: self.case_id.clone(),
-            program_token: self.program_token.clone(),
-            workspace: self.workspace.clone(),
-            client: self.client.clone(),
-            target: self.target.clone(),
-            result: self.result.clone(),
-            pre_readback: self.pre_readback.clone(),
-            post_readback: self.post_readback.clone(),
-            cleanup: self.cleanup.clone(),
-        }
     }
 }

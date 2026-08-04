@@ -174,11 +174,6 @@ impl CaseId {
     pub(super) const Rpl02: Self = Self::new(CaseFamily::Replanning, 2);
     pub(super) const Rpl03: Self = Self::new(CaseFamily::Replanning, 3);
     pub(super) const Res03: Self = Self::new(CaseFamily::Resumption, 3);
-    pub(super) const Cov01: Self = Self::new(CaseFamily::Coverage, 1);
-    pub(super) const Cov02: Self = Self::new(CaseFamily::Coverage, 2);
-    pub(super) const Cov03: Self = Self::new(CaseFamily::Coverage, 3);
-    pub(super) const Cov04: Self = Self::new(CaseFamily::Coverage, 4);
-
     const fn new(family: CaseFamily, ordinal: u8) -> Self {
         Self { family, ordinal }
     }
@@ -197,23 +192,8 @@ impl CaseId {
             .then_some(Self { family, ordinal })
     }
 
-    pub(super) const fn from_case_id(case_id: Self) -> Self {
-        case_id
-    }
-
     pub(super) fn as_str(self) -> String {
         format!("{}-{:02}", self.family.prefix(), self.ordinal)
-    }
-
-    pub(super) fn authored_row_index(self) -> usize {
-        let family_offset = match self.family {
-            CaseFamily::Topology => 0,
-            CaseFamily::InvalidTopology => 10,
-            CaseFamily::Replanning => 24,
-            CaseFamily::Resumption => 27,
-            CaseFamily::Coverage => 28,
-        };
-        family_offset + usize::from(self.ordinal - self.family.first_ordinal())
     }
 }
 
@@ -256,25 +236,6 @@ impl MatrixCase {
 
     pub(super) fn required_readback(&self) -> &str {
         &self.required_readback
-    }
-
-    #[cfg(test)]
-    pub(super) fn replace_authored_fields_for_test(&mut self, replacement: &Self) {
-        self.graph_or_transition = replacement.graph_or_transition.clone();
-        self.request = replacement.request.clone();
-        self.precondition = replacement.precondition.clone();
-        self.required_readback = replacement.required_readback.clone();
-    }
-
-    #[cfg(test)]
-    pub(super) fn replace_authored_field_for_test(&mut self, axis: usize, value: &str) {
-        match axis {
-            0 => self.graph_or_transition = value.to_owned(),
-            1 => self.request = value.to_owned(),
-            2 => self.precondition = value.to_owned(),
-            3 => self.required_readback = value.to_owned(),
-            _ => panic!("unknown authored matrix field axis {axis}"),
-        }
     }
 }
 
