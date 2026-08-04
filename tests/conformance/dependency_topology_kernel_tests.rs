@@ -8,8 +8,10 @@ use super::{
     },
     dependency_replanning_matrix::{CaseFamily, DependencyReplanningMatrix},
     dependency_topology_kernel::{
-        DriverEvidenceAuthority, ProductDriverRegistration, RES03_EXCEPTION_JUSTIFICATION,
-        SCENARIO_ID, TopologyEvidenceDivergence, TopologyKernelExecutionError,
+        DriverEvidenceAuthority, InvalidTopologyEvidenceDivergence, ProductDriverRegistration,
+        RES03_EXCEPTION_JUSTIFICATION, SCENARIO_ID, TopologyEvidenceDivergence,
+        TopologyKernelExecutionError, execute_invalid_topology_through_kernel,
+        execute_invalid_topology_with_divergence_for_test,
         execute_topology_before_preparation_for_test, execute_topology_through_kernel,
         execute_topology_with_divergence_for_test, register_c05_product_cases,
     },
@@ -242,6 +244,146 @@ fn topology_result_or_readback_divergence_blocks_kernel_credit() {
         assert_eq!(
             execute_topology_with_divergence_for_test(divergence),
             Err(TopologyKernelExecutionError::OperationTraceDivergence)
+        );
+    }
+}
+
+#[test]
+fn fourteen_invalid_graph_cases_close_with_exact_result_and_readback() {
+    let run = execute_invalid_topology_through_kernel()
+        .expect("all fourteen invalid graph programs must close through the case kernel");
+    let expected_ids = [
+        "NEG-01", "NEG-02", "NEG-03", "NEG-04", "NEG-05", "NEG-06", "NEG-07", "NEG-08", "NEG-09",
+        "NEG-10", "NEG-11", "NEG-12", "NEG-13", "NEG-14",
+    ];
+    let actual_ids = run
+        .receipts()
+        .iter()
+        .map(|receipt| receipt.view().key().case_id().as_str())
+        .collect::<Vec<_>>();
+
+    assert_eq!(actual_ids, expected_ids);
+    for receipt in run.receipts() {
+        let evidence = receipt.view();
+        let raw: serde_json::Value = serde_json::from_str(evidence.raw_result().as_str())
+            .expect("invalid graph result must be compact actual JSON");
+        let operations = raw["operations"]
+            .as_array()
+            .expect("complete actual public operation trace");
+        assert_eq!(raw["target"], "P01");
+        assert!(matches!(
+            raw["class"]["kind"].as_str(),
+            Some("success" | "coordination_rejected" | "stale_generation")
+        ));
+        assert!(
+            evidence
+                .raw_result()
+                .as_str()
+                .starts_with("{\"operations\":")
+        );
+        assert!(
+            evidence
+                .raw_result()
+                .as_str()
+                .contains("],\"target\":\"P01\",\"class\":{\"kind\":")
+        );
+        assert_eq!(
+            evidence
+                .operation_trace()
+                .operations()
+                .iter()
+                .map(|operation| operation.as_ref())
+                .collect::<Vec<_>>(),
+            operations
+                .iter()
+                .map(|operation| operation.as_str().expect("public tool name"))
+                .collect::<Vec<_>>()
+        );
+        let pre: serde_json::Value = serde_json::from_str(evidence.public_pre_state().as_str())
+            .expect("normalized invalid graph pre-readback");
+        let post: serde_json::Value =
+            serde_json::from_str(evidence.public_readback().normalized().as_str())
+                .expect("normalized invalid graph post-readback");
+        assert_eq!(pre["owner_client"], "stdio:primary");
+        assert_eq!(pre["owner_target"], "P01");
+        assert_eq!(pre["owner_workspace_matches_state"], true);
+        assert_eq!(post["document_unchanged"], true);
+        assert_eq!(post["foreign_project_unchanged"], true);
+        let class = raw["class"]["kind"].as_str().expect("closed result class");
+        if matches!(class, "coordination_rejected" | "stale_generation") {
+            assert_eq!(
+                post, pre,
+                "rejected or stale edit requires exact no-effect readback"
+            );
+        }
+        if class == "stale_generation" {
+            assert_eq!(raw["class"]["expected"], 0);
+            assert_eq!(raw["class"]["observed"], 1);
+            assert_eq!(raw["class"].as_object().expect("stale class").len(), 3);
+        } else {
+            assert_eq!(raw["class"].as_object().expect("result class").len(), 1);
+        }
+        assert_eq!(
+            evidence.public_readback().request(),
+            evidence.driver_readback_request()
+        );
+        assert_eq!(
+            evidence.cleanup().closed_resources(),
+            evidence.registered_resources()
+        );
+        assert!(evidence.cleanup().residual_resources().is_empty());
+    }
+
+    let neg01 = run.receipts()[0].view();
+    let neg01_post: serde_json::Value =
+        serde_json::from_str(neg01.public_readback().normalized().as_str())
+            .expect("NEG-01 post-readback");
+    assert_eq!(
+        neg01_post["state"]["dependencies"],
+        serde_json::json!([[2, 1]])
+    );
+    assert_eq!(neg01_post["state"]["lifecycle_revision"], 1);
+    let neg12 = run.receipts()[11].view();
+    let neg12_post: serde_json::Value =
+        serde_json::from_str(neg12.public_readback().normalized().as_str())
+            .expect("NEG-12 post-readback");
+    assert_eq!(neg12_post["candidate_active"], true);
+    assert_eq!(neg12_post["state"]["stage"], "replanning_review");
+}
+
+#[test]
+fn rejected_dependency_edit_without_no_effect_readback_produces_no_receipt() {
+    assert_eq!(
+        execute_invalid_topology_with_divergence_for_test(
+            InvalidTopologyEvidenceDivergence::MissingNoEffectReadback,
+        ),
+        Err(TopologyKernelExecutionError::PublicReadbackDivergence)
+    );
+}
+
+#[test]
+fn partial_batch_effect_cannot_earn_kernel_credit() {
+    assert_eq!(
+        execute_invalid_topology_with_divergence_for_test(
+            InvalidTopologyEvidenceDivergence::PartialBatchEffect,
+        ),
+        Err(TopologyKernelExecutionError::PublicReadbackDivergence)
+    );
+    assert_eq!(
+        execute_invalid_topology_with_divergence_for_test(
+            InvalidTopologyEvidenceDivergence::RawResult,
+        ),
+        Err(TopologyKernelExecutionError::RawResultDivergence)
+    );
+    for divergence in [
+        InvalidTopologyEvidenceDivergence::Edge,
+        InvalidTopologyEvidenceDivergence::Generation,
+        InvalidTopologyEvidenceDivergence::Cursor,
+        InvalidTopologyEvidenceDivergence::PostState,
+    ] {
+        assert_eq!(
+            execute_invalid_topology_with_divergence_for_test(divergence),
+            Err(TopologyKernelExecutionError::PublicReadbackDivergence)
         );
     }
 }
