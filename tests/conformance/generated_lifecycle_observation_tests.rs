@@ -10,9 +10,8 @@ use super::{
         DerivedCoverage, ReceiptAudit, ReceiptMismatch, canonical_semantic_json_for_test,
         derive_action_for_test, sha256_hex,
     },
-    generated_lifecycle_receipt::{
-        ExecutedLifecycleReceipt, GeneratedReceiptSelection, receipt_from_values_for_test,
-    },
+    generated_lifecycle_receipt::{GeneratedReceiptSelection, receipt_from_values_for_test},
+    generated_lifecycle_receipt_projection::ReceiptObservationProjection,
     generated_lifecycle_templates::generated_templates,
     scenario_runner::run_validated_scenario_for_generated_receipt_test,
 };
@@ -104,15 +103,67 @@ fn p04_c04_t06_real_closed_receipt_derives_without_diagnostic_authority() {
     let report = run_validated_scenario_for_generated_receipt_test(prefix, selection)
         .expect("real generated prefix");
     let receipt = &report.generated_lifecycle_receipts()[0];
+    let projection = receipt.observation_projection();
     let expected = compatible_case(capability.axis_values());
     let observed =
-        ObservedLifecycleTuple::try_from(audit(receipt, &expected)).unwrap_or_else(|error| {
+        ObservedLifecycleTuple::try_from(audit(projection, &expected)).unwrap_or_else(|error| {
             panic!(
                 "real authoritative receipt derives: {error:?}\n{}",
                 receipt.semantic_value()
             )
         });
     assert_eq!(observed.values(), &capability.axis_values());
+}
+
+#[test]
+fn accepted_request_correction_projection_matches_strict_transition() {
+    assert_real_capability_projection(LifecycleAction::RequestCorrection, "return-assignment-call");
+}
+
+#[test]
+fn accepted_publication_attestation_projection_matches_strict_transition() {
+    assert_real_capability_projection(
+        LifecycleAction::AttestPublication,
+        "publication-attest-call",
+    );
+}
+
+fn assert_real_capability_projection(action: LifecycleAction, call_id: &str) {
+    let templates = generated_templates().expect("generated templates");
+    let (template, index, capability) = templates
+        .families()
+        .iter()
+        .find_map(|template| {
+            template
+                .capabilities()
+                .iter()
+                .enumerate()
+                .find(|(_, capability)| {
+                    capability.axis_values()[0] == AxisValue::LifecycleAction(action)
+                        && capability.call_id() == call_id
+                })
+                .map(|(index, capability)| (template, index, *capability))
+        })
+        .expect("generated action capability");
+    let prefix = &template.prefixes()[index];
+    let selection = GeneratedReceiptSelection::for_capability(
+        super::generated_lifecycle_model::FrozenSeed::from_compatibility(),
+        1,
+        template.family(),
+        prefix.document().id(),
+        &capability,
+    );
+    let report = run_validated_scenario_for_generated_receipt_test(prefix, selection)
+        .expect("generated action prefix");
+    let receipt = &report.generated_lifecycle_receipts()[0];
+    let expected = compatible_case(capability.axis_values());
+    ObservedLifecycleTuple::try_from(audit(receipt.observation_projection(), &expected))
+        .unwrap_or_else(|error| {
+            panic!(
+                "{action:?} projection matches strict transition: {error:?}\n{}",
+                receipt.semantic_value()["oracle_transition"]
+            )
+        });
 }
 
 fn expected_values() -> [AxisValue; 6] {
@@ -223,48 +274,33 @@ fn semantic_fixture() -> Value {
     })
 }
 
-fn receipt() -> ExecutedLifecycleReceipt {
-    receipt_from_values_for_test(
-        semantic_fixture(),
-        json!({
-            "seed":"5040342d47454e31", "ordinal":1,
-            "family":"post-holistic publication", "case":"case-label",
-            "step":"step-label", "label":"authored-label"
-        }),
-    )
-    .expect("authoritative receipt fixture")
+fn receipt() -> ReceiptObservationProjection {
+    receipt_from_semantic(semantic_fixture())
 }
 
-fn receipt_from_semantic(semantic: Value) -> ExecutedLifecycleReceipt {
-    receipt_from_values_for_test(
-        semantic,
-        json!({
-            "seed":"5040342d47454e31", "ordinal":1,
-            "family":"post-holistic publication", "case":"case-label",
-            "step":"step-label", "label":"authored-label"
-        }),
-    )
-    .expect("authoritative receipt fixture")
+fn receipt_from_semantic(semantic: Value) -> ReceiptObservationProjection {
+    ReceiptObservationProjection::from_values_for_test(semantic)
+        .expect("authoritative observation projection fixture")
 }
 
 fn audit<'a>(
-    receipt: &'a ExecutedLifecycleReceipt,
+    receipt: &'a ReceiptObservationProjection,
     expected: &'a CompatibleLifecycleCase,
 ) -> ReceiptAudit<'a> {
     ReceiptAudit { receipt, expected }
 }
 
 fn mutate(
-    receipt: &ExecutedLifecycleReceipt,
+    receipt: &ReceiptObservationProjection,
     pointer: &str,
     value: Value,
-) -> ExecutedLifecycleReceipt {
+) -> ReceiptObservationProjection {
     receipt
         .with_semantic_mutation_for_test(pointer, value)
         .expect("valid receipt-shaped mutation")
 }
 
-fn remove(receipt: &ExecutedLifecycleReceipt, pointer: &str) -> ExecutedLifecycleReceipt {
+fn remove(receipt: &ReceiptObservationProjection, pointer: &str) -> ReceiptObservationProjection {
     let mut semantic = receipt.semantic_value();
     let (parent, key) = pointer.rsplit_once('/').expect("JSON pointer has a parent");
     semantic
@@ -324,7 +360,7 @@ fn complete_action(kind: &str, role: &str, stage: &str, state: &str) -> Value {
     })
 }
 
-fn complete_projection_receipt() -> ExecutedLifecycleReceipt {
+fn complete_projection_receipt() -> ReceiptObservationProjection {
     let mut semantic = semantic_fixture();
     let before = complete_public_status(complete_action(
         "implement",
@@ -354,6 +390,75 @@ fn complete_projection_receipt() -> ExecutedLifecycleReceipt {
         }
     });
     receipt_from_semantic(semantic)
+}
+
+#[test]
+fn complete_receipt_rejects_published_successor_with_matching_revision_and_task_bits() {
+    let receipt = complete_projection_receipt();
+    let receipt = mutate(
+        &receipt,
+        "/oracle_transition/after/stage",
+        json!("published"),
+    );
+    let receipt = mutate(
+        &receipt,
+        "/oracle_transition/after/public_readback_stage",
+        json!("complete"),
+    );
+    let receipt = mutate(
+        &receipt,
+        "/oracle_transition/after/eligible_action",
+        Value::Null,
+    );
+    let receipt = mutate(
+        &receipt,
+        "/oracle_transition/normalized_public_after/structuredContent/scope/lifecycle_stage",
+        json!("complete"),
+    );
+    let receipt = mutate(
+        &receipt,
+        "/normalized_public_post_state/structuredContent/scope/lifecycle_stage",
+        json!("complete"),
+    );
+
+    assert_eq!(
+        ObservedLifecycleTuple::try_from(audit(&receipt, &expected_case())),
+        Err(ReceiptMismatch::Closure)
+    );
+}
+
+#[test]
+fn complete_receipt_rejects_action_reservation_generation_and_no_effect_successors() {
+    let expected = expected_case();
+    for (pointer, value) in [
+        (
+            "/oracle_transition/after/eligible_action/kind",
+            json!("holistic_review"),
+        ),
+        ("/oracle_transition/after/reservation", json!("reserved")),
+        (
+            "/oracle_transition/after/eligible_action/generation",
+            json!(2),
+        ),
+    ] {
+        let changed = mutate(&complete_projection_receipt(), pointer, value);
+        assert_eq!(
+            ObservedLifecycleTuple::try_from(audit(&changed, &expected)),
+            Err(ReceiptMismatch::Closure),
+            "impossible Complete successor at {pointer}"
+        );
+    }
+
+    let mut no_effect = complete_projection_receipt().semantic_value();
+    no_effect["oracle_transition"]["after"] = no_effect["oracle_transition"]["before"].clone();
+    no_effect["oracle_transition"]["normalized_public_after"] =
+        no_effect["oracle_transition"]["normalized_public_before"].clone();
+    no_effect["normalized_public_post_state"] = no_effect["normalized_public_pre_state"].clone();
+    assert_eq!(
+        ObservedLifecycleTuple::try_from(audit(&receipt_from_semantic(no_effect), &expected)),
+        Err(ReceiptMismatch::Closure),
+        "Complete cannot claim success without its exact state transition"
+    );
 }
 
 #[test]
@@ -1061,14 +1166,24 @@ fn p04_c04_t06_diagnostics_never_change_digest_but_semantic_mutations_change_or_
     let expected = expected_case();
     let receipt = receipt();
     let baseline = DerivedCoverage::try_from(audit(&receipt, &expected)).expect("coverage");
-    let diagnostics = receipt
+    let executed = receipt_from_values_for_test(
+        receipt.semantic_value(),
+        json!({
+            "seed":"5040342d47454e31", "ordinal":1,
+            "family":"post-holistic publication", "case":"case-label",
+            "step":"step-label", "label":"authored-label"
+        }),
+    )
+    .expect("executed receipt fixture");
+    let diagnostics = executed
         .with_diagnostics_for_test(json!({
             "seed":"ffffffffffffffff", "ordinal":99, "family":"renamed-family",
             "case":"renamed-case", "step":"renamed-step", "label":"renamed-label"
         }))
         .expect("diagnostic mutation");
     let diagnostic_coverage =
-        DerivedCoverage::try_from(audit(&diagnostics, &expected)).expect("diagnostics are inert");
+        DerivedCoverage::try_from(audit(diagnostics.observation_projection(), &expected))
+            .expect("diagnostics are inert");
     assert_eq!(baseline.pairs(), diagnostic_coverage.pairs());
     assert_eq!(baseline.transition(), diagnostic_coverage.transition());
     assert_eq!(

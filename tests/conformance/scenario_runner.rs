@@ -16,9 +16,10 @@ use super::{
     error::{FailureClass, HarnessError},
     fixture::ScenarioFixture,
     generated_lifecycle_compatibility::generated_oracle_before_execution,
-    generated_lifecycle_model::{AuthorityMode, ExecutedLifecycleReceipt},
+    generated_lifecycle_model::AuthorityMode,
     generated_lifecycle_receipt::{
-        GeneratedReceiptCapture, GeneratedReceiptSelection, request_target,
+        ExecutedLifecycleReceipt, GeneratedReceiptCapture, GeneratedReceiptSelection,
+        request_target,
     },
     metrics::ScenarioMetrics,
     process::McpProcess,

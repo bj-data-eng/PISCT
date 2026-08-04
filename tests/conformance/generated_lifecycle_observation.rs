@@ -7,7 +7,7 @@ use super::{
         AuthorityMode, AxisValue, CompatibleLifecycleCase, CrossAxisPair, LifecycleAction,
         ObservedLifecycleTuple, PathKind, ResultClass, Role, Stage,
     },
-    generated_lifecycle_receipt::ExecutedLifecycleReceipt,
+    generated_lifecycle_receipt_projection::ReceiptObservationProjection,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +36,7 @@ impl ReceiptPath {
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ReceiptAudit<'a> {
-    pub(super) receipt: &'a ExecutedLifecycleReceipt,
+    pub(super) receipt: &'a ReceiptObservationProjection,
     pub(super) expected: &'a CompatibleLifecycleCase,
 }
 
@@ -976,7 +976,7 @@ fn validate_authority_result(
 }
 
 fn validate_closure(
-    receipt: &ExecutedLifecycleReceipt,
+    receipt: &ReceiptObservationProjection,
     semantic: &Value,
     action: LifecycleAction,
     role: Role,
@@ -1037,7 +1037,14 @@ fn validate_closure(
         .ok_or(ReceiptMismatch::Closure)?;
     let advanced_revision = before_revision.checked_add(1);
     match outcome {
-        "accepted" if advanced_revision == Some(after_revision) => {}
+        "accepted"
+            if accepted_transition_matches(
+                action,
+                before,
+                after,
+                advanced_revision == Some(after_revision),
+                after_revision == before_revision,
+            ) => {}
         "accepted"
             if after_revision == before_revision
                 && accepted_same_revision_effect(action, before, after) => {}
@@ -1047,7 +1054,7 @@ fn validate_closure(
     let pre = semantic
         .get("normalized_public_pre_state")
         .ok_or(ReceiptMismatch::Closure)?;
-    if receipt.oracle_public_pre_state() != pre {
+    if receipt.captured_public_pre_state() != pre {
         return Err(ReceiptMismatch::Closure);
     }
     let post = semantic
@@ -1107,7 +1114,8 @@ fn accepted_same_revision_effect(
     after: &serde_json::Map<String, Value>,
 ) -> bool {
     if before == after {
-        return true;
+        return action == LifecycleAction::FreshStart
+            && before.get("stage").and_then(Value::as_str) == Some("published");
     }
     let before_state = before
         .get("eligible_action")
@@ -1167,7 +1175,7 @@ fn accepted_same_revision_effect(
             *generation = before["eligible_action"]["generation"].clone();
             normalized_after.insert("reservation".to_owned(), before["reservation"].clone());
         }
-        LifecycleAction::RequestCorrection | LifecycleAction::ReturnAssignment
+        LifecycleAction::ReturnAssignment
             if matches!(before_state, Some("reserved" | "checked_out"))
                 && after_state == Some("returned")
                 && before.get("reservation").and_then(Value::as_str) == Some("reserved")
@@ -1179,6 +1187,339 @@ fn accepted_same_revision_effect(
         _ => return false,
     }
     normalized_after == *before
+}
+
+fn accepted_transition_matches(
+    action: LifecycleAction,
+    before: &serde_json::Map<String, Value>,
+    after: &serde_json::Map<String, Value>,
+    revision_advanced: bool,
+    same_revision: bool,
+) -> bool {
+    let before_stage = before.get("stage").and_then(Value::as_str);
+    let after_stage = after.get("stage").and_then(Value::as_str);
+    let before_action = eligible_action(before);
+    let after_action = eligible_action(after);
+    let before_reservation = before.get("reservation").and_then(Value::as_str);
+    let after_reservation = after.get("reservation").and_then(Value::as_str);
+
+    match action {
+        LifecycleAction::FreshStart => {
+            revision_advanced
+                && before_stage == Some("not_started")
+                && after_stage == Some("authored_planning")
+                && before_action.is_none()
+                && action_matches(
+                    after_action,
+                    "author",
+                    "coordinator",
+                    &["eligible", "pending"],
+                )
+                && action_generation_is(after_action, 1)
+                && before_reservation == Some("none")
+                && after_reservation == Some("available")
+        }
+        LifecycleAction::ImportedCandidateStart => {
+            revision_advanced
+                && before_stage == Some("not_started")
+                && after_stage == Some("planning_review")
+                && before_action.is_none()
+                && action_matches(
+                    after_action,
+                    "planning_review",
+                    "reviewer",
+                    &["eligible", "pending"],
+                )
+                && action_generation_is(after_action, 1)
+                && before_reservation == Some("none")
+                && after_reservation == Some("available")
+        }
+        LifecycleAction::Reserve => {
+            same_revision
+                && before_stage == Some("authored_planning")
+                && after_stage == before_stage
+                && action_matches(
+                    before_action,
+                    "author",
+                    "coordinator",
+                    &["eligible", "pending"],
+                )
+                && action_matches(
+                    after_action,
+                    "author",
+                    "coordinator",
+                    &["reserved", "checked_out"],
+                )
+                && same_action_identity(before_action, after_action)
+                && before_reservation == Some("available")
+                && after_reservation == Some("reserved")
+        }
+        LifecycleAction::Reseed => {
+            same_revision
+                && before_stage == Some("authored_planning")
+                && after_stage == before_stage
+                && action_matches(before_action, "author", "coordinator", &["returned"])
+                && action_matches(
+                    after_action,
+                    "author",
+                    "coordinator",
+                    &["reserved", "checked_out"],
+                )
+                && successor_generation(before_action, after_action)
+                && before_reservation == Some("returned")
+                && after_reservation == Some("reserved")
+        }
+        LifecycleAction::RecordCompletion => {
+            same_revision
+                && before_stage == after_stage
+                && matches!(
+                    before_stage,
+                    Some("authored_planning" | "task_review" | "holistic_review")
+                )
+                && action_matches_state(before_action, &["reserved", "checked_out"])
+                && action_matches_state(after_action, &["completed"])
+                && same_action_identity(before_action, after_action)
+                && before_reservation == after_reservation
+        }
+        LifecycleAction::Complete => {
+            revision_advanced
+                && before_stage == Some("implementation")
+                && after_stage == Some("task_review")
+                && action_matches_any_kind(
+                    before_action,
+                    &["implement", "correct"],
+                    "worker",
+                    &["reserved", "checked_out"],
+                )
+                && action_matches(
+                    after_action,
+                    "task_review",
+                    "reviewer",
+                    &["eligible", "pending"],
+                )
+                && same_target_and_generation(before_action, after_action)
+                && before_reservation == Some("reserved")
+                && after_reservation == Some("available")
+        }
+        LifecycleAction::AcceptReview => {
+            revision_advanced
+                && before_reservation == Some("reserved")
+                && after_reservation == Some("available")
+                && match (before_stage, after_stage) {
+                    (Some("planning_review"), Some("implementation")) => {
+                        action_matches(before_action, "planning_review", "reviewer", &["completed"])
+                            && action_matches(
+                                after_action,
+                                "implement",
+                                "worker",
+                                &["eligible", "pending"],
+                            )
+                    }
+                    (Some("task_review"), Some("implementation")) => {
+                        action_matches(before_action, "task_review", "reviewer", &["completed"])
+                            && action_matches(
+                                after_action,
+                                "implement",
+                                "worker",
+                                &["eligible", "pending"],
+                            )
+                    }
+                    (Some("task_review"), Some("holistic_review")) => {
+                        action_matches(before_action, "task_review", "reviewer", &["completed"])
+                            && action_matches(
+                                after_action,
+                                "holistic_review",
+                                "reviewer",
+                                &["eligible", "pending"],
+                            )
+                    }
+                    (Some("holistic_review"), Some("publication_eligible")) => {
+                        action_matches(before_action, "holistic_review", "reviewer", &["completed"])
+                            && after_action.is_some_and(|action| {
+                                matches!(
+                                    action.get("kind").and_then(Value::as_str),
+                                    Some(
+                                        "initiative_sprawl_review"
+                                            | "semver_classification"
+                                            | "generated_planning_snapshot"
+                                            | "authorized_publication"
+                                    )
+                                ) && action
+                                    .get("state")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|state| matches!(state, "eligible" | "pending"))
+                            })
+                    }
+                    _ => false,
+                }
+        }
+        LifecycleAction::RequestCorrection => {
+            revision_advanced
+                && before_stage == Some("planning_review")
+                && after_stage == Some("authored_planning")
+                && action_matches(
+                    before_action,
+                    "planning_review",
+                    "reviewer",
+                    &["reserved", "checked_out"],
+                )
+                && action_matches(
+                    after_action,
+                    "author",
+                    "coordinator",
+                    &["eligible", "pending"],
+                )
+                && same_target_and_generation(before_action, after_action)
+                && before_reservation == Some("reserved")
+                && after_reservation == Some("available")
+        }
+        LifecycleAction::ReturnAssignment => {
+            same_revision
+                && before_stage == after_stage
+                && before_stage == Some("authored_planning")
+                && action_matches_state(before_action, &["reserved", "checked_out"])
+                && action_matches_state(after_action, &["returned"])
+                && same_action_identity(before_action, after_action)
+                && before_reservation == Some("reserved")
+                && after_reservation == Some("returned")
+        }
+        LifecycleAction::Invalidate => {
+            revision_advanced
+                && matches!(
+                    (before_stage, after_stage),
+                    (
+                        Some("holistic_review" | "published"),
+                        Some("implementation")
+                    )
+                )
+                && action_matches_any_kind(
+                    after_action,
+                    &["implement", "correct"],
+                    "worker",
+                    &["eligible", "pending"],
+                )
+                && after_reservation == Some("available")
+        }
+        LifecycleAction::AttestPublication => {
+            same_revision
+                && before == after
+                && before_stage == Some("publication_eligible")
+                && action_matches(
+                    before_action,
+                    "authorized_publication",
+                    "coordinator",
+                    &["reserved", "checked_out"],
+                )
+                && before_reservation == Some("reserved")
+        }
+        LifecycleAction::Publish => {
+            revision_advanced
+                && before_stage == Some("publication_eligible")
+                && after_stage == Some("published")
+                && action_matches(
+                    before_action,
+                    "authorized_publication",
+                    "coordinator",
+                    &["completed"],
+                )
+                && after_action.is_none()
+                && after_reservation == Some("none")
+        }
+    }
+}
+
+fn eligible_action(
+    observation: &serde_json::Map<String, Value>,
+) -> Option<&serde_json::Map<String, Value>> {
+    observation
+        .get("eligible_action")
+        .and_then(Value::as_object)
+}
+
+fn action_matches(
+    action: Option<&serde_json::Map<String, Value>>,
+    kind: &str,
+    role: &str,
+    states: &[&str],
+) -> bool {
+    action.is_some_and(|action| {
+        action.get("kind").and_then(Value::as_str) == Some(kind)
+            && action.get("role").and_then(Value::as_str) == Some(role)
+            && action
+                .get("state")
+                .and_then(Value::as_str)
+                .is_some_and(|state| states.contains(&state))
+    })
+}
+
+fn action_matches_any_kind(
+    action: Option<&serde_json::Map<String, Value>>,
+    kinds: &[&str],
+    role: &str,
+    states: &[&str],
+) -> bool {
+    action.is_some_and(|action| {
+        action
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| kinds.contains(&kind))
+            && action.get("role").and_then(Value::as_str) == Some(role)
+            && action
+                .get("state")
+                .and_then(Value::as_str)
+                .is_some_and(|state| states.contains(&state))
+    })
+}
+
+fn action_matches_state(action: Option<&serde_json::Map<String, Value>>, states: &[&str]) -> bool {
+    action.is_some_and(|action| {
+        action
+            .get("state")
+            .and_then(Value::as_str)
+            .is_some_and(|state| states.contains(&state))
+    })
+}
+
+fn action_generation_is(action: Option<&serde_json::Map<String, Value>>, generation: u64) -> bool {
+    action.and_then(|action| action.get("generation")) == Some(&Value::from(generation))
+}
+
+fn same_action_identity(
+    before: Option<&serde_json::Map<String, Value>>,
+    after: Option<&serde_json::Map<String, Value>>,
+) -> bool {
+    before.zip(after).is_some_and(|(before, after)| {
+        ["generation", "kind", "path", "role"]
+            .into_iter()
+            .all(|key| before.get(key) == after.get(key))
+    })
+}
+
+fn same_target_and_generation(
+    before: Option<&serde_json::Map<String, Value>>,
+    after: Option<&serde_json::Map<String, Value>>,
+) -> bool {
+    before.zip(after).is_some_and(|(before, after)| {
+        ["generation", "path"]
+            .into_iter()
+            .all(|key| before.get(key) == after.get(key))
+    })
+}
+
+fn successor_generation(
+    before: Option<&serde_json::Map<String, Value>>,
+    after: Option<&serde_json::Map<String, Value>>,
+) -> bool {
+    before.zip(after).is_some_and(|(before, after)| {
+        before
+            .get("generation")
+            .and_then(Value::as_u64)
+            .and_then(|generation| generation.checked_add(1))
+            == after.get("generation").and_then(Value::as_u64)
+            && ["kind", "path", "role"]
+                .into_iter()
+                .all(|key| before.get(key) == after.get(key))
+    })
 }
 
 fn validate_selected_identity(
@@ -1296,7 +1637,34 @@ fn validate_transition_relationships(
                 return Err(ReceiptMismatch::Closure);
             }
         }
-        _ => {}
+        LifecycleAction::Invalidate => {
+            let index = target_index.ok_or(ReceiptMismatch::Closure)?;
+            if before_tasks[..index] != after_tasks[..index]
+                || after_tasks[index..]
+                    .iter()
+                    .any(|acceptance| *acceptance != (false, false))
+            {
+                return Err(ReceiptMismatch::Closure);
+            }
+        }
+        LifecycleAction::AcceptReview => {
+            if before_tasks != after_tasks {
+                return Err(ReceiptMismatch::Closure);
+            }
+        }
+        LifecycleAction::FreshStart
+        | LifecycleAction::ImportedCandidateStart
+        | LifecycleAction::Reserve
+        | LifecycleAction::Reseed
+        | LifecycleAction::RecordCompletion
+        | LifecycleAction::RequestCorrection
+        | LifecycleAction::ReturnAssignment
+        | LifecycleAction::AttestPublication
+        | LifecycleAction::Publish => {
+            if before_tasks != after_tasks {
+                return Err(ReceiptMismatch::Closure);
+            }
+        }
     }
     Ok(())
 }
@@ -2605,7 +2973,7 @@ fn public_stage_matches(stage: Stage, public: &str) -> bool {
 }
 
 fn canonical_semantic_json(
-    receipt: &ExecutedLifecycleReceipt,
+    receipt: &ReceiptObservationProjection,
     tuple: &ObservedLifecycleTuple,
 ) -> String {
     let semantic = receipt.semantic_value();
@@ -2655,7 +3023,7 @@ fn canonical_semantic_json(
 
 #[cfg(test)]
 pub(super) fn canonical_semantic_json_for_test(
-    receipt: &ExecutedLifecycleReceipt,
+    receipt: &ReceiptObservationProjection,
     tuple: &ObservedLifecycleTuple,
 ) -> String {
     canonical_semantic_json(receipt, tuple)

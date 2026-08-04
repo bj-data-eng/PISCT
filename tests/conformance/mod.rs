@@ -32,6 +32,7 @@ mod generated_lifecycle_observation;
 #[cfg(test)]
 mod generated_lifecycle_observation_tests;
 mod generated_lifecycle_receipt;
+mod generated_lifecycle_receipt_projection;
 #[cfg(test)]
 mod generated_lifecycle_receipt_tests;
 mod generated_lifecycle_runner;

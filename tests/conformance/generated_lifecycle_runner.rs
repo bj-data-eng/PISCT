@@ -5,9 +5,9 @@ use super::{
         GeneratedCoverageAudit, ObservedLifecycleReceipt, ReceiptObservationError,
     },
     generated_lifecycle_covering::{GeneratedCovering, derive_generated_covering},
-    generated_lifecycle_model::{ExecutedLifecycleReceipt, FrozenSeed},
+    generated_lifecycle_model::FrozenSeed,
     generated_lifecycle_observation::ReceiptMismatch,
-    generated_lifecycle_receipt::GeneratedReceiptSelection,
+    generated_lifecycle_receipt::{ExecutedLifecycleReceipt, GeneratedReceiptSelection},
     generated_lifecycle_templates::{GeneratedTemplates, generated_templates},
     scenario_runner::{
         GeneratedObservationMutation,
@@ -563,7 +563,7 @@ where
         let observed = observe(receipt.clone());
         match ObservedLifecycleReceipt::after_cleanup(
             case_ordinal,
-            observed,
+            observed.observation_projection().clone(),
             case,
             report.process_live_after_cleanup(),
             report.fixture_root(),

@@ -11,7 +11,7 @@ use super::{
         Axis, AxisValue, CompatibleLifecycleCase, CrossAxisPair, FrozenSeed,
     },
     generated_lifecycle_observation::{DerivedCoverage, ReceiptAudit, ReceiptMismatch, sha256_hex},
-    generated_lifecycle_receipt::ExecutedLifecycleReceipt,
+    generated_lifecycle_receipt_projection::ReceiptObservationProjection,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,7 +23,7 @@ pub(super) enum ReceiptObservationError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ObservedLifecycleReceipt {
     ordinal: usize,
-    receipt: ExecutedLifecycleReceipt,
+    receipt: ReceiptObservationProjection,
     expected: CompatibleLifecycleCase,
     coverage: DerivedCoverage,
     cleanup_closed: bool,
@@ -32,7 +32,7 @@ pub(super) struct ObservedLifecycleReceipt {
 impl ObservedLifecycleReceipt {
     pub(super) fn after_cleanup(
         ordinal: usize,
-        receipt: ExecutedLifecycleReceipt,
+        receipt: ReceiptObservationProjection,
         expected: &CompatibleLifecycleCase,
         process_live_after_cleanup: u64,
         fixture_root: &Path,

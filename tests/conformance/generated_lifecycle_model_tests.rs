@@ -3,10 +3,11 @@ use std::str::FromStr;
 
 use super::generated_lifecycle_model::{
     AuthoredLifecycleTuple, AuthorityMode, Axis, AxisValue, CompatibilityResult,
-    CompatibleLifecycleCase, ExecutedLifecycleReceipt, FrozenSeed, GeneratedLifecycleAxes,
-    Incompatibility, LifecycleAction, ObservedLifecycleTuple, PathKind, ResultClass, Role, Stage,
-    TemplateFamily, all_cross_axis_pairs,
+    CompatibleLifecycleCase, FrozenSeed, GeneratedLifecycleAxes, Incompatibility, LifecycleAction,
+    ObservedLifecycleTuple, PathKind, ResultClass, Role, Stage, TemplateFamily,
+    all_cross_axis_pairs,
 };
+use super::generated_lifecycle_receipt::ExecutedLifecycleReceipt;
 
 #[test]
 fn p04_c04_t01_closed_axes_and_values_match_section_13_8_order() {

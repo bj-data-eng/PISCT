@@ -650,8 +650,6 @@ impl CompatibleLifecycleCase {
 
 pub(super) type CompatibilityResult = Result<CompatibleLifecycleCase, Incompatibility>;
 
-pub(super) use super::generated_lifecycle_receipt::ExecutedLifecycleReceipt;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct ObservedLifecycleTuple {
     seal: private::ObservedTupleSeal,
