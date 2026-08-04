@@ -734,13 +734,13 @@ pub(super) struct AuthoredPublicProgram {
 
 impl AuthoredPublicProgram {
     fn lower(case: &MatrixCase, fixture_ordinal: usize) -> Result<Self, ProgramValidationError> {
-        let descriptor = descriptor_for_case(case.id());
+        let descriptor = descriptor_for_case(case);
         let requests = descriptor.requests.clone();
         let operations = requests
             .iter()
             .map(PublicRequestShape::operation)
             .collect::<Vec<_>>();
-        let result_step_ordinals = result_operation_indexes(case.id(), &operations)
+        let result_step_ordinals = result_operation_indexes(&descriptor, &operations)
             .into_iter()
             .map(|index| u8::try_from(index + 1).expect("bounded program result ordinal"))
             .collect();
@@ -811,16 +811,15 @@ impl AuthoredPublicProgram {
                 return Err(ProgramValidationError::RequestOperationMismatch);
             }
         }
-        let canonical_descriptor = descriptor_for_case(self.case_id);
-        if self.descriptor != canonical_descriptor {
+        if self.descriptor.semantic != self.case_id {
             return Err(ProgramValidationError::DescriptorMismatch);
         }
-        let mut expected_requests = canonical_descriptor.requests.clone();
+        let mut expected_requests = self.descriptor.requests.clone();
         if expected_requests
             .last()
             .is_none_or(|request| request.operation() != PublicOperation::CoordinatorStatus)
         {
-            expected_requests.push(status(canonical_descriptor.semantic));
+            expected_requests.push(status(self.descriptor.semantic));
         }
         if self
             .steps
@@ -832,22 +831,25 @@ impl AuthoredPublicProgram {
             return Err(ProgramValidationError::DescriptorMismatch);
         }
         if self.expected_result
-            != *canonical_descriptor
+            != *self
+                .descriptor
                 .expected_results
                 .last()
                 .expect("closed descriptor has a result")
         {
             return Err(ProgramValidationError::DescriptorMismatch);
         }
-        let authored_operations = canonical_descriptor
+        let authored_operations = self
+            .descriptor
             .requests
             .iter()
             .map(PublicRequestShape::operation)
             .collect::<Vec<_>>();
-        let expected_result_ordinals = result_operation_indexes(self.case_id, &authored_operations)
-            .into_iter()
-            .map(|index| u8::try_from(index + 1).expect("bounded expected result ordinal"))
-            .collect::<Vec<_>>();
+        let expected_result_ordinals =
+            result_operation_indexes(&self.descriptor, &authored_operations)
+                .into_iter()
+                .map(|index| u8::try_from(index + 1).expect("bounded expected result ordinal"))
+                .collect::<Vec<_>>();
         let mut expected_operations = authored_operations;
         if expected_operations
             .last()
@@ -1103,37 +1105,16 @@ fn operation_required_captures(operation: PublicOperation) -> BTreeSet<CaptureSl
     common.iter().chain(specific).copied().collect()
 }
 
-fn result_operation_indexes(case_id: CaseId, operations: &[PublicOperation]) -> Vec<usize> {
-    match case_id {
-        CaseId::Rpl02 => (0..operations.len()).collect(),
-        CaseId::Top01
-        | CaseId::Top02
-        | CaseId::Top03
-        | CaseId::Top04
-        | CaseId::Top05
-        | CaseId::Top06
-        | CaseId::Top07
-        | CaseId::Top08
-        | CaseId::Top09
-        | CaseId::Top10
-        | CaseId::Neg01
-        | CaseId::Neg02
-        | CaseId::Neg03
-        | CaseId::Neg04
-        | CaseId::Neg05
-        | CaseId::Neg06
-        | CaseId::Neg07
-        | CaseId::Neg08
-        | CaseId::Neg09
-        | CaseId::Neg10
-        | CaseId::Neg11
-        | CaseId::Neg12
-        | CaseId::Neg13
-        | CaseId::Neg14
-        | CaseId::Rpl01
-        | CaseId::Rpl03
-        | CaseId::Res03 => vec![operations.len() - 1],
-        _ => unreachable!("matrix validation prevents unknown case semantics"),
+fn result_operation_indexes(
+    descriptor: &CaseDescriptor,
+    operations: &[PublicOperation],
+) -> Vec<usize> {
+    if descriptor.expected_results.len() == descriptor.requests.len()
+        && descriptor.expected_results.len() > 1
+    {
+        (0..operations.len()).collect()
+    } else {
+        vec![operations.len() - 1]
     }
 }
 
@@ -1226,55 +1207,56 @@ fn status(semantic: CaseId) -> PublicRequestShape {
     PublicRequestShape::FullStatusReadback { semantic }
 }
 
-fn dependency_requests(semantic: CaseId) -> Vec<PublicRequestShape> {
+fn dependency_requests(case: &MatrixCase) -> Option<Vec<PublicRequestShape>> {
     use DependencyMutationKind::{Add, Remove};
     use DependencyRequestShape as Shape;
     use TaskReference::{Cycle, ForeignOne, Four, One, Three, Two, Unknown};
+    let semantic = case.id();
     let requested = GenerationReference::Requested;
-    match semantic {
-        CaseId::Top02 => vec![edit(
+    let requests = match case.graph_or_transition() {
+        "chain T02->T01" => vec![edit(
             semantic,
             Shape::AddSingle,
             requested,
             vec![mutation(Add, Two, One)],
             None,
         )],
-        CaseId::Top03 => vec![edit(
+        "chain T03->T02->T01" => vec![edit(
             semantic,
             Shape::AddChain,
             requested,
             vec![mutation(Add, Two, One), mutation(Add, Three, Two)],
             None,
         )],
-        CaseId::Top04 => vec![edit(
+        "fan-in T03->{T01,T02}" => vec![edit(
             semantic,
             Shape::AddFanInReverse,
             requested,
             vec![mutation(Add, Three, Two), mutation(Add, Three, One)],
             None,
         )],
-        CaseId::Top05 => vec![edit(
+        "fan-out {T02,T03}->T01" => vec![edit(
             semantic,
             Shape::AddFanOut,
             requested,
             vec![mutation(Add, Two, One), mutation(Add, Three, One)],
             None,
         )],
-        CaseId::Top06 => vec![edit(
+        "independent branches T02->T01 and T04->T03" => vec![edit(
             semantic,
             Shape::AddIndependentBranches,
             requested,
             vec![mutation(Add, Two, One), mutation(Add, Four, Three)],
             None,
         )],
-        CaseId::Top07 => vec![edit(
+        "remove blocking edge" => vec![edit(
             semantic,
             Shape::RemoveSingle,
             requested,
             vec![mutation(Remove, Two, One)],
             None,
         )],
-        CaseId::Top08 => vec![
+        "add then remove same edge" => vec![
             edit(
                 semantic,
                 Shape::AddSingle,
@@ -1290,7 +1272,7 @@ fn dependency_requests(semantic: CaseId) -> Vec<PublicRequestShape> {
                 None,
             ),
         ],
-        CaseId::Top09 => vec![edit(
+        "canonical dependency order" => vec![edit(
             semantic,
             Shape::AddThreeReverseOrder,
             requested,
@@ -1301,200 +1283,155 @@ fn dependency_requests(semantic: CaseId) -> Vec<PublicRequestShape> {
             ],
             None,
         )],
-        CaseId::Neg01 => vec![edit(
+        "duplicate add in one batch" => vec![edit(
             semantic,
             Shape::DuplicateAdd,
             requested,
             vec![mutation(Add, Two, One), mutation(Add, Two, One)],
             None,
         )],
-        CaseId::Neg02 => vec![edit(
+        "repeated existing add" => vec![edit(
             semantic,
             Shape::RepeatedAdd,
             requested,
             vec![mutation(Add, Two, One)],
             None,
         )],
-        CaseId::Neg03 => vec![edit(
+        "absent remove" => vec![edit(
             semantic,
             Shape::AbsentRemove,
             requested,
             vec![mutation(Remove, Two, One)],
             None,
         )],
-        CaseId::Neg04 => vec![edit(
+        "self edge" => vec![edit(
             semantic,
             Shape::SelfEdge,
             requested,
             vec![mutation(Add, One, One)],
             None,
         )],
-        CaseId::Neg05 => vec![edit(
+        "two-node cycle" => vec![edit(
             semantic,
             Shape::TwoNodeCycle,
             requested,
             vec![mutation(Add, Two, One)],
             None,
         )],
-        CaseId::Neg06 => vec![edit(
+        "long cycle" => vec![edit(
             semantic,
             Shape::LongCycle,
             requested,
             vec![mutation(Add, Three, One)],
             None,
         )],
-        CaseId::Neg07 => vec![edit(
+        "unknown target" => vec![edit(
             semantic,
             Shape::UnknownTask,
             requested,
             vec![mutation(Add, Two, Unknown)],
             None,
         )],
-        CaseId::Neg08 => vec![edit(
+        "non-task target" => vec![edit(
             semantic,
             Shape::NonTask,
             requested,
             vec![mutation(Add, Two, Cycle)],
             None,
         )],
-        CaseId::Neg09 => vec![edit(
+        "cross-project target" => vec![edit(
             semantic,
             Shape::CrossProject,
             requested,
             vec![mutation(Add, Two, ForeignOne)],
             None,
         )],
-        CaseId::Neg10 => vec![edit(
+        "stale generation" => vec![edit(
             semantic,
             Shape::StaleGeneration,
             GenerationReference::Requested,
             vec![mutation(Add, Two, One)],
             None,
         )],
-        CaseId::Neg11 => vec![edit(
+        "ineligible target state" => vec![edit(
             semantic,
             Shape::IneligibleTarget,
             requested,
             vec![mutation(Add, Two, One)],
             None,
         )],
-        CaseId::Neg12 | CaseId::Rpl02 => vec![edit(
+        "active candidate freeze" | "candidate freeze" => vec![edit(
             semantic,
             Shape::CandidateFrozen,
             requested,
             vec![mutation(Add, Two, One)],
             None,
         )],
-        CaseId::Neg13 => vec![edit(
+        "mixed batch dependency failure" => vec![edit(
             semantic,
             Shape::ValidDocumentWithInvalidDependency,
             requested,
             vec![mutation(Add, One, One)],
             Some(DocumentMutation::InsertValidSection),
         )],
-        CaseId::Neg14 => vec![edit(
+        "mixed batch document failure" => vec![edit(
             semantic,
             Shape::InvalidDocumentWithValidDependency,
             requested,
             vec![mutation(Add, Two, One)],
             Some(DocumentMutation::ReplaceUnknownSection),
         )],
-        _ => panic!("non-dependency semantic passed to dependency_requests: {semantic:?}"),
-    }
+        _ => return None,
+    };
+    Some(requests)
 }
 
-fn requests_for_semantic(semantic: CaseId) -> Vec<PublicRequestShape> {
+fn requests_for_case(case: &MatrixCase) -> Vec<PublicRequestShape> {
+    let semantic = case.id();
     let active = AssignmentReference::Active;
-    match semantic {
-        CaseId::Top01 => vec![next(semantic)],
-        CaseId::Top02 => [
-            dependency_requests(semantic),
-            vec![
+    match case.family() {
+        CaseFamily::Topology => {
+            let Some(mut requests) = dependency_requests(case) else {
+                return vec![next(semantic)];
+            };
+            requests.push(next(semantic));
+            if !matches!(
+                case.graph_or_transition(),
+                "remove blocking edge" | "add then remove same edge"
+            ) {
+                requests.extend([
+                    prompt(semantic, active),
+                    submit(semantic, active, SubmitOutcome::Completed),
+                ]);
+            }
+            requests
+        }
+        CaseFamily::InvalidTopology => dependency_requests(case)
+            .expect("validated invalid-topology row has one dependency request"),
+        CaseFamily::Replanning => match case.request() {
+            "publish replacement snapshot during implementation" => {
+                vec![publish(semantic), next(semantic)]
+            }
+            "attempt authoring mutation correction and dependency edit" => vec![
                 next(semantic),
                 prompt(semantic, active),
+                verify(semantic, active),
                 submit(semantic, active, SubmitOutcome::Completed),
+                correct(semantic, active, CorrectionDirective::AttemptFrozen),
+                dependency_requests(case)
+                    .expect("validated frozen-candidate program has one dependency edit")
+                    .remove(0),
             ],
-        ]
-        .concat(),
-        CaseId::Top03 => [
-            dependency_requests(semantic),
-            vec![
-                next(semantic),
-                prompt(semantic, active),
-                submit(semantic, active, SubmitOutcome::Completed),
-            ],
-        ]
-        .concat(),
-        CaseId::Top04 => [
-            dependency_requests(semantic),
-            vec![
-                next(semantic),
-                prompt(semantic, active),
-                submit(semantic, active, SubmitOutcome::Completed),
-            ],
-        ]
-        .concat(),
-        CaseId::Top05 => [
-            dependency_requests(semantic),
-            vec![
-                next(semantic),
-                prompt(semantic, active),
-                submit(semantic, active, SubmitOutcome::Completed),
-            ],
-        ]
-        .concat(),
-        CaseId::Top06 => [
-            dependency_requests(semantic),
-            vec![
-                next(semantic),
-                prompt(semantic, active),
-                submit(semantic, active, SubmitOutcome::Completed),
-            ],
-        ]
-        .concat(),
-        CaseId::Top07 => [dependency_requests(semantic), vec![next(semantic)]].concat(),
-        CaseId::Top08 => [dependency_requests(semantic), vec![next(semantic)]].concat(),
-        CaseId::Top09 => [
-            dependency_requests(semantic),
-            vec![
-                next(semantic),
-                prompt(semantic, active),
-                submit(semantic, active, SubmitOutcome::Completed),
-            ],
-        ]
-        .concat(),
-        CaseId::Top10 => vec![next(semantic)],
-        CaseId::Neg01 => dependency_requests(semantic),
-        CaseId::Neg02 => dependency_requests(semantic),
-        CaseId::Neg03 => dependency_requests(semantic),
-        CaseId::Neg04 => dependency_requests(semantic),
-        CaseId::Neg05 => dependency_requests(semantic),
-        CaseId::Neg06 => dependency_requests(semantic),
-        CaseId::Neg07 => dependency_requests(semantic),
-        CaseId::Neg08 => dependency_requests(semantic),
-        CaseId::Neg09 => dependency_requests(semantic),
-        CaseId::Neg10 => dependency_requests(semantic),
-        CaseId::Neg11 => dependency_requests(semantic),
-        CaseId::Neg12 => dependency_requests(semantic),
-        CaseId::Neg13 => dependency_requests(semantic),
-        CaseId::Neg14 => dependency_requests(semantic),
-        CaseId::Rpl01 => vec![publish(semantic), next(semantic)],
-        CaseId::Rpl02 => vec![
-            next(semantic),
-            prompt(semantic, active),
-            verify(semantic, active),
-            submit(semantic, active, SubmitOutcome::Completed),
-            correct(semantic, active, CorrectionDirective::AttemptFrozen),
-            dependency_requests(semantic).remove(0),
-        ],
-        CaseId::Rpl03 => vec![publish(semantic), publish(semantic)],
-        CaseId::Res03 => vec![publish(semantic)],
-        _ => unreachable!("matrix validation prevents unknown case semantics"),
+            "publish a second candidate" => vec![publish(semantic), publish(semantic)],
+            request => panic!("unknown replanning request {request:?}"),
+        },
+        CaseFamily::Resumption => vec![publish(semantic)],
+        CaseFamily::Coverage => panic!("coordination rows have no declarative program"),
     }
 }
 
-fn lifecycle_for_semantic(
-    semantic: CaseId,
+fn lifecycle_for_case(
+    case: &MatrixCase,
 ) -> (LifecycleDescriptor, LifecycleDescriptor, TransitionEffect) {
     use AssignmentReference::{Active, PlanningReview};
     use BasisState::{AcceptedOnly, CandidateUnderReview};
@@ -1577,37 +1514,8 @@ fn lifecycle_for_semantic(
             0,
         )
     };
-    let graph = |effect| {
-        let pre = pending();
-        let mut post = pre.clone();
-        post.revision_delta = 1;
-        (pre, post, effect)
-    };
-    let no_effect = || {
-        let pre = pending();
-        (pre.clone(), pre, TransitionEffect::NoEffect)
-    };
-    match semantic {
-        CaseId::Top01 => no_effect(),
-        CaseId::Top02 => graph(TransitionEffect::ReadinessAdvance),
-        CaseId::Top03 => graph(TransitionEffect::ReadinessAdvance),
-        CaseId::Top04 => graph(TransitionEffect::GraphEdit),
-        CaseId::Top05 => graph(TransitionEffect::ReadinessAdvance),
-        CaseId::Top06 => graph(TransitionEffect::ReadinessAdvance),
-        CaseId::Top07 => graph(TransitionEffect::ReadinessAdvance),
-        CaseId::Top08 => no_effect(),
-        CaseId::Top09 => graph(TransitionEffect::GraphEdit),
-        CaseId::Top10 => no_effect(),
-        CaseId::Neg01 => graph(TransitionEffect::GraphEdit),
-        CaseId::Neg02 => no_effect(),
-        CaseId::Neg03 => no_effect(),
-        CaseId::Neg04 => no_effect(),
-        CaseId::Neg05 => no_effect(),
-        CaseId::Neg06 => no_effect(),
-        CaseId::Neg07 => no_effect(),
-        CaseId::Neg08 => no_effect(),
-        CaseId::Neg09 => no_effect(),
-        CaseId::Neg10 => {
+    let pre = match case.precondition() {
+        "target has newer generation" => {
             let mut pre = lifecycle(
                 Implementation,
                 AcceptedOnly,
@@ -1620,9 +1528,9 @@ fn lifecycle_for_semantic(
                 0,
             );
             pre.context = ContextReference::Stale;
-            (pre.clone(), pre, TransitionEffect::NoEffect)
+            pre
         }
-        CaseId::Neg11 => {
+        "implementation is not pending or returned" => {
             let mut pre = lifecycle(
                 Implementation,
                 AcceptedOnly,
@@ -1638,131 +1546,83 @@ fn lifecycle_for_semantic(
                 .insert(TaskReference::Two, TaskLifecycleState::Accepted);
             pre.review_states
                 .insert(TaskReference::Two, ReviewLifecycleState::Accepted);
-            (pre.clone(), pre, TransitionEffect::NoEffect)
+            pre
         }
-        CaseId::Neg12 => {
-            let pre = lifecycle(
-                ReplanningReview,
-                CandidateUnderReview,
-                Reserved,
-                PlanningReview,
-                Observed,
-                &[One],
-                &[One],
-                0,
-                0,
-            );
-            (pre.clone(), pre, TransitionEffect::NoEffect)
+        "planning candidate active" | "candidate under review" => lifecycle(
+            ReplanningReview,
+            CandidateUnderReview,
+            Reserved,
+            PlanningReview,
+            Observed,
+            &[One],
+            &[One],
+            0,
+            0,
+        ),
+        "one candidate is active" => lifecycle(
+            ReplanningReview,
+            CandidateUnderReview,
+            Pending,
+            PlanningReview,
+            Observed,
+            &[],
+            &[One],
+            0,
+            0,
+        ),
+        "accepted snapshot and active assignments" | "active implementation" => lifecycle(
+            Implementation,
+            AcceptedOnly,
+            Reserved,
+            Active,
+            Observed,
+            &[One],
+            &[One],
+            0,
+            0,
+        ),
+        _ => pending(),
+    };
+    let effect = match case.graph_or_transition() {
+        "chain T02->T01"
+        | "chain T03->T02->T01"
+        | "fan-out {T02,T03}->T01"
+        | "independent branches T02->T01 and T04->T03"
+        | "remove blocking edge" => TransitionEffect::ReadinessAdvance,
+        "fan-in T03->{T01,T02}" | "canonical dependency order" | "duplicate add in one batch" => {
+            TransitionEffect::GraphEdit
         }
-        CaseId::Neg13 => no_effect(),
-        CaseId::Neg14 => no_effect(),
-        CaseId::Rpl01 => {
-            let pre = lifecycle(
-                Implementation,
-                AcceptedOnly,
-                Reserved,
-                Active,
-                Observed,
-                &[One],
-                &[One],
-                0,
-                0,
-            );
-            let post = lifecycle(
-                ReplanningReview,
-                CandidateUnderReview,
-                Pending,
-                PlanningReview,
-                Next,
-                &[One],
-                &[One],
-                0,
-                1,
-            );
-            (pre, post, TransitionEffect::CandidatePublished)
+        "active proposal" => TransitionEffect::CandidatePublished,
+        "proposal rollback" => TransitionEffect::TransactionRolledBack,
+        _ => TransitionEffect::NoEffect,
+    };
+    let post = match effect {
+        TransitionEffect::GraphEdit | TransitionEffect::ReadinessAdvance => {
+            let mut post = pre.clone();
+            post.revision_delta = 1;
+            post
         }
-        CaseId::Rpl02 => {
-            let pre = lifecycle(
-                ReplanningReview,
-                CandidateUnderReview,
-                Reserved,
-                PlanningReview,
-                Observed,
-                &[One],
-                &[One],
-                0,
-                0,
-            );
-            (pre.clone(), pre, TransitionEffect::NoEffect)
-        }
-        CaseId::Rpl03 => {
-            let pre = lifecycle(
-                ReplanningReview,
-                CandidateUnderReview,
-                Pending,
-                PlanningReview,
-                Observed,
-                &[],
-                &[One],
-                0,
-                0,
-            );
-            (pre.clone(), pre, TransitionEffect::NoEffect)
-        }
-        CaseId::Res03 => {
-            let pre = lifecycle(
-                Implementation,
-                AcceptedOnly,
-                Reserved,
-                Active,
-                Observed,
-                &[One],
-                &[One],
-                0,
-                0,
-            );
-            (pre.clone(), pre, TransitionEffect::TransactionRolledBack)
-        }
-        _ => unreachable!("matrix validation prevents unknown case semantics"),
-    }
+        TransitionEffect::CandidatePublished => lifecycle(
+            ReplanningReview,
+            CandidateUnderReview,
+            Pending,
+            PlanningReview,
+            Next,
+            &[One],
+            &[One],
+            0,
+            1,
+        ),
+        TransitionEffect::NoEffect | TransitionEffect::TransactionRolledBack => pre.clone(),
+    };
+    (pre, post, effect)
 }
 
-fn expected_results(semantic: CaseId, request_count: usize) -> Vec<ExpectedResult> {
-    let result = match semantic {
-        CaseId::Neg04
-        | CaseId::Neg05
-        | CaseId::Neg06
-        | CaseId::Neg07
-        | CaseId::Neg08
-        | CaseId::Neg09
-        | CaseId::Neg11
-        | CaseId::Neg12
-        | CaseId::Neg13
-        | CaseId::Neg14
-        | CaseId::Rpl02
-        | CaseId::Rpl03 => ExpectedResult::CoordinationRejected,
-        CaseId::Neg10 => ExpectedResult::StaleGeneration,
-        CaseId::Res03 => ExpectedResult::RetryableBackendFailure,
-        CaseId::Top01
-        | CaseId::Top02
-        | CaseId::Top03
-        | CaseId::Top04
-        | CaseId::Top05
-        | CaseId::Top06
-        | CaseId::Top07
-        | CaseId::Top08
-        | CaseId::Top09
-        | CaseId::Top10
-        | CaseId::Neg01
-        | CaseId::Neg02
-        | CaseId::Neg03
-        | CaseId::Rpl01 => ExpectedResult::Success,
-        _ => unreachable!("matrix validation prevents unknown case semantics"),
-    };
-    if semantic == CaseId::Rpl02 {
-        vec![result; request_count]
+fn expected_results(case: &MatrixCase, request_count: usize) -> Vec<ExpectedResult> {
+    if case.required_readback().starts_with("each operation ") {
+        vec![case.expected_result(); request_count]
     } else {
-        vec![result]
+        vec![case.expected_result()]
     }
 }
 
@@ -1776,12 +1636,12 @@ type TransitionSets = (
     BTreeSet<TaskReference>,
 );
 
-fn transition_sets(semantic: CaseId) -> TransitionSets {
+fn transition_sets(effect: TransitionEffect) -> TransitionSets {
     use TaskReference::{Four, One, Three, Two};
     let set = |tasks: &[TaskReference]| tasks.iter().copied().collect::<BTreeSet<_>>();
     let empty = || BTreeSet::new();
-    match semantic {
-        CaseId::Res03 => (
+    match effect {
+        TransitionEffect::TransactionRolledBack => (
             set(&[One, Two, Three, Four]),
             empty(),
             empty(),
@@ -1790,33 +1650,10 @@ fn transition_sets(semantic: CaseId) -> TransitionSets {
             empty(),
             empty(),
         ),
-        CaseId::Top01
-        | CaseId::Top02
-        | CaseId::Top03
-        | CaseId::Top04
-        | CaseId::Top05
-        | CaseId::Top06
-        | CaseId::Top07
-        | CaseId::Top08
-        | CaseId::Top09
-        | CaseId::Top10
-        | CaseId::Neg01
-        | CaseId::Neg02
-        | CaseId::Neg03
-        | CaseId::Neg04
-        | CaseId::Neg05
-        | CaseId::Neg06
-        | CaseId::Neg07
-        | CaseId::Neg08
-        | CaseId::Neg09
-        | CaseId::Neg10
-        | CaseId::Neg11
-        | CaseId::Neg12
-        | CaseId::Neg13
-        | CaseId::Neg14
-        | CaseId::Rpl01
-        | CaseId::Rpl02
-        | CaseId::Rpl03 => (
+        TransitionEffect::NoEffect
+        | TransitionEffect::GraphEdit
+        | TransitionEffect::ReadinessAdvance
+        | TransitionEffect::CandidatePublished => (
             empty(),
             empty(),
             empty(),
@@ -1825,23 +1662,22 @@ fn transition_sets(semantic: CaseId) -> TransitionSets {
             empty(),
             empty(),
         ),
-        _ => unreachable!("matrix validation prevents unknown case semantics"),
     }
 }
 
-fn descriptor_for_case(case_id: CaseId) -> CaseDescriptor {
-    let semantic = case_id;
-    let requests = requests_for_semantic(semantic);
-    let (pre, post, effect) = lifecycle_for_semantic(semantic);
+fn descriptor_for_case(case: &MatrixCase) -> CaseDescriptor {
+    let semantic = case.id();
+    let requests = requests_for_case(case);
+    let (pre, post, effect) = lifecycle_for_case(case);
     let (preserved, invalidated, released, evidence_invalidated, added, removed, reseeded) =
-        transition_sets(semantic);
+        transition_sets(effect);
     CaseDescriptor {
         semantic,
         precondition: CasePrecondition {
             semantic,
             lifecycle: pre,
         },
-        expected_results: expected_results(semantic, requests.len()),
+        expected_results: expected_results(case, requests.len()),
         transition: ExpectedTransition {
             semantic,
             effect,

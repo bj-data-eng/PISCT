@@ -26,7 +26,8 @@ use super::{
         execute_res03_with_actual_readback_divergence_for_test,
         execute_res03_without_prepared_intent_for_test,
         execute_topology_before_preparation_for_test, execute_topology_through_kernel,
-        execute_topology_with_divergence_for_test, probe_mutated_actual_evidence_for_kernel_report,
+        execute_topology_with_divergence_for_test, probe_fresh_legacy_claim_boundary,
+        probe_mutated_actual_evidence_for_kernel_report,
         probe_post_receipt_interruption_report_authority, prove_fresh_legacy_kernel_equivalence,
         register_c05_product_cases, render_equal_c05_kernel_reports,
     },
@@ -47,6 +48,8 @@ fn kernel_receipts_match_fresh_legacy_characterization_for_28_product_cases() {
         .expect("fresh legacy and independent kernel evidence must compare field-for-field");
 
     assert_eq!(equivalence.compared_cases(), 28);
+    assert_eq!(equivalence.characterization_cases(), 28);
+    assert_eq!(equivalence.admitted_kernel_receipts(), 28);
 }
 
 #[test]
@@ -371,12 +374,25 @@ fn coordination_rows_cannot_register_mint_report_or_earn_credit() {
 
 #[test]
 fn legacy_and_kernel_receipts_cannot_be_combined() {
-    let equivalence = prove_fresh_legacy_kernel_equivalence()
-        .expect("fresh characterization may compare with independently admitted kernel evidence");
+    let probe = probe_fresh_legacy_claim_boundary()
+        .expect("legacy evidence must be rejected before kernel receipts close coverage");
 
-    assert_eq!(equivalence.compared_cases(), 28);
-    assert_eq!(equivalence.characterization_cases(), 28);
-    assert_eq!(equivalence.admitted_kernel_receipts(), 28);
+    assert_eq!(probe.characterization_claims(), 28);
+    assert_eq!(
+        probe.rejection_kinds(),
+        vec![CoverageRejectionKind::NonAuthoritativeClaim; 28]
+    );
+    assert_eq!(probe.retained_diagnostic_claims(), 28);
+    assert_eq!(probe.rejected_claim_receipts(), 0);
+    assert_eq!(probe.unexecuted_after_legacy_claims(), 28);
+    assert_eq!(probe.credited_kernel_receipts(), 28);
+    assert_eq!(
+        std::str::from_utf8(probe.authoritative_report())
+            .expect("receipt-only report is UTF-8")
+            .lines()
+            .count(),
+        29,
+    );
 }
 
 #[test]

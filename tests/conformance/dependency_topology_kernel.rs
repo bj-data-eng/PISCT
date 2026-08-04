@@ -94,6 +94,49 @@ impl C05KernelEquivalence {
     }
 }
 
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct LegacyClaimBoundaryProbe {
+    characterization_claims: usize,
+    rejection_kinds: Vec<CoverageRejectionKind>,
+    retained_diagnostic_claims: usize,
+    rejected_claim_receipts: usize,
+    unexecuted_after_legacy_claims: usize,
+    credited_kernel_receipts: usize,
+    authoritative_report: Vec<u8>,
+}
+
+#[cfg(test)]
+impl LegacyClaimBoundaryProbe {
+    pub(super) const fn characterization_claims(&self) -> usize {
+        self.characterization_claims
+    }
+
+    pub(super) fn rejection_kinds(&self) -> &[CoverageRejectionKind] {
+        &self.rejection_kinds
+    }
+
+    pub(super) const fn retained_diagnostic_claims(&self) -> usize {
+        self.retained_diagnostic_claims
+    }
+
+    pub(super) const fn rejected_claim_receipts(&self) -> usize {
+        self.rejected_claim_receipts
+    }
+
+    pub(super) const fn unexecuted_after_legacy_claims(&self) -> usize {
+        self.unexecuted_after_legacy_claims
+    }
+
+    pub(super) const fn credited_kernel_receipts(&self) -> usize {
+        self.credited_kernel_receipts
+    }
+
+    pub(super) fn authoritative_report(&self) -> &[u8] {
+        &self.authoritative_report
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct C05KernelReportPair {
     canonical: Vec<u8>,
@@ -173,6 +216,74 @@ pub(super) fn prove_fresh_legacy_kernel_equivalence()
         compared_cases: legacy.len(),
         characterization_cases: legacy.len(),
         admitted_kernel_receipts: kernel.receipts.len(),
+    })
+}
+
+#[cfg(test)]
+pub(super) fn probe_fresh_legacy_claim_boundary()
+-> Result<LegacyClaimBoundaryProbe, TopologyKernelExecutionError> {
+    let legacy = execute_fresh_legacy_characterization()
+        .map_err(|error| TopologyKernelExecutionError::Runner(format!("{error:?}")))?;
+    let suite = register_c05_product_cases()
+        .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
+    let requirements = suite.all_product_coverage_requirements()?;
+    let mut audit = CoverageAudit::new(&suite.registry, requirements);
+    let mut rejection_kinds = Vec::with_capacity(legacy.len());
+    let mut retained_diagnostic_claims = 0;
+    let mut rejected_claim_receipts = 0;
+
+    for characterization in &legacy {
+        let rejection = match audit.admit(CoverageSubmission::Claim(CoverageClaim::new(
+            product_key(&characterization.case_id),
+            product_obligation_id(&characterization.case_id),
+        ))) {
+            Err(rejection) => rejection,
+            Ok(_) => {
+                return Err(TopologyKernelExecutionError::Coverage(
+                    "fresh legacy characterization earned kernel credit".into(),
+                ));
+            }
+        };
+        rejection_kinds.push(rejection.kind().clone());
+        retained_diagnostic_claims += usize::from(rejection.claim().is_some());
+        rejected_claim_receipts += usize::from(rejection.into_receipt().is_some());
+    }
+
+    let unexecuted_after_legacy_claims = audit
+        .finish()
+        .expect_err("legacy claims cannot close kernel obligations")
+        .unexecuted()
+        .len();
+    let kernel = execute_all_product_cases_through_kernel()?;
+    let mut authoritative_receipts = Vec::with_capacity(kernel.receipts.len());
+    for receipt in kernel.receipts {
+        let credit = audit
+            .admit(CoverageSubmission::Receipt(receipt))
+            .map_err(|rejection| {
+                TopologyKernelExecutionError::Coverage(format!("{:?}", rejection.kind()))
+            })?;
+        authoritative_receipts.push(credit.into_receipt().ok_or_else(|| {
+            TopologyKernelExecutionError::Coverage(
+                "kernel credit did not retain its authoritative receipt".into(),
+            )
+        })?);
+    }
+    audit.finish().map_err(|incomplete| {
+        TopologyKernelExecutionError::Coverage(format!(
+            "kernel receipts left {} product obligations open",
+            incomplete.unexecuted().len()
+        ))
+    })?;
+    let authoritative_report = render_c05_kernel_report(authoritative_receipts.iter())?;
+
+    Ok(LegacyClaimBoundaryProbe {
+        characterization_claims: legacy.len(),
+        rejection_kinds,
+        retained_diagnostic_claims,
+        rejected_claim_receipts,
+        unexecuted_after_legacy_claims,
+        credited_kernel_receipts: authoritative_receipts.len(),
+        authoritative_report,
     })
 }
 
@@ -1455,6 +1566,16 @@ impl DependencyTopologyKernel {
         )])
     }
 
+    fn all_product_coverage_requirements(
+        &self,
+    ) -> Result<Vec<CoverageRequirement>, TopologyKernelExecutionError> {
+        let mut requirements = self.topology_coverage_requirements()?;
+        requirements.extend(self.invalid_topology_coverage_requirements()?);
+        requirements.extend(self.replanning_coverage_requirements()?);
+        requirements.extend(self.res03_coverage_requirements()?);
+        Ok(requirements)
+    }
+
     fn execute_replanning_case(
         &mut self,
         case: &MatrixCase,
@@ -1967,7 +2088,7 @@ pub(super) fn register_c05_product_cases()
         ));
         let program = programs
             .program(&case_id)
-            .expect("validated product row has one legacy declarative program");
+            .expect("validated product row has one declarative program");
         let topology_expectation = (row.family() == MatrixCaseFamily::Topology)
             .then(|| prepare_topology_kernel_expectation(row, program))
             .transpose()?;

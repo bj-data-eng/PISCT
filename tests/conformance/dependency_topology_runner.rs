@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::{
     client::{ToolCallOutcome, ToolCallWireRecord},
     dependency_replanning_matrix::{
-        CaseFamily, CaseId, CoordinationIdentity, CycleIdentity, DependencyEdge, DependencyEdit,
+        CaseFamily, CoordinationIdentity, CycleIdentity, DependencyEdge, DependencyEdit,
         DependencyReplanningMatrix, ExpectedResult, MatrixCase, OracleDependencyGraph,
         ProjectIdentity, TaskIdentity, TaskReadiness,
     },
@@ -21,9 +21,9 @@ use super::{
     },
     dependency_replanning_program::{
         CaptureSlot, CapturedBindings, CapturedValue, DependencyMutation, DependencyMutationKind,
-        DependencyReplanningPrograms, DocumentMutation, ProgramToken, PublicOperation,
-        PublicRequestShape, ReviewLifecycleState, TaskLifecycleState, TaskReference,
-        ValidatedPublicProgram,
+        DependencyReplanningPrograms, DependencyRequestShape, DocumentMutation, ProgramToken,
+        PublicOperation, PublicRequestShape, ReviewLifecycleState, TaskLifecycleState,
+        TaskReference, ValidatedPublicProgram,
     },
     dependency_replanning_receipt::{
         CapturedAssignmentState, CapturedPlanningState, CapturedPublicReadback,
@@ -55,6 +55,83 @@ const MATRIX: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/plans/cycles/p04-server-owned-hierarchy-c05-topology-replanning-matrix.tsv"
 ));
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplanningExecutionMode {
+    PublishCandidate,
+    RejectFrozenMutations,
+    RejectNestedCandidate,
+}
+
+fn dependency_shape(program: &ValidatedPublicProgram) -> Option<DependencyRequestShape> {
+    program.requests().find_map(|request| match request {
+        PublicRequestShape::DependencyEdit(edit) => Some(edit.shape),
+        _ => None,
+    })
+}
+
+fn has_dependency_shape(program: &ValidatedPublicProgram, shape: DependencyRequestShape) -> bool {
+    dependency_shape(program) == Some(shape)
+}
+
+fn topology_acceptance_count(
+    program: &ValidatedPublicProgram,
+) -> Result<usize, TopologyExecutionError> {
+    let edit_count = program
+        .requests()
+        .filter(|request| matches!(request, PublicRequestShape::DependencyEdit(_)))
+        .count();
+    if edit_count > 1 {
+        return Ok(0);
+    }
+    match dependency_shape(program) {
+        None | Some(DependencyRequestShape::RemoveSingle) => Ok(0),
+        Some(DependencyRequestShape::AddChain) | Some(DependencyRequestShape::AddFanInReverse) => {
+            Ok(2)
+        }
+        Some(DependencyRequestShape::AddSingle)
+        | Some(DependencyRequestShape::AddFanOut)
+        | Some(DependencyRequestShape::AddIndependentBranches)
+        | Some(DependencyRequestShape::AddThreeReverseOrder) => Ok(1),
+        Some(other) => Err(TopologyExecutionError::Program(format!(
+            "non-topology dependency shape {other:?} reached topology execution"
+        ))),
+    }
+}
+
+fn replanning_execution_mode(
+    program: &ValidatedPublicProgram,
+) -> Result<ReplanningExecutionMode, TopologyExecutionError> {
+    use PublicOperation::{
+        AdminCorrect, CoordinatorEdit, CoordinatorNext, CoordinatorPrompt,
+        CoordinatorPublishPlanning, CoordinatorStatus, CoordinatorSubmit, CoordinatorVerify,
+    };
+    let operations = program.operations().collect::<Vec<_>>();
+    match operations.as_slice() {
+        [
+            CoordinatorPublishPlanning,
+            CoordinatorNext,
+            CoordinatorStatus,
+        ] => Ok(ReplanningExecutionMode::PublishCandidate),
+        [
+            CoordinatorNext,
+            CoordinatorPrompt,
+            CoordinatorVerify,
+            CoordinatorSubmit,
+            AdminCorrect,
+            CoordinatorEdit,
+            CoordinatorStatus,
+        ] => Ok(ReplanningExecutionMode::RejectFrozenMutations),
+        [
+            CoordinatorPublishPlanning,
+            CoordinatorPublishPlanning,
+            CoordinatorStatus,
+        ] => Ok(ReplanningExecutionMode::RejectNestedCandidate),
+        _ => Err(TopologyExecutionError::Program(format!(
+            "unsupported replanning operation sequence {operations:?}"
+        ))),
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RequiredNullable<T>(Option<T>);
 
@@ -864,7 +941,7 @@ pub(super) fn prepare_topology_kernel_expectation(
     let tasks = TopologyTasks::new();
     let mut pre_oracle = OracleDependencyGraph::try_new(tasks.project, tasks.identities)
         .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
-    if program.descriptor().semantic == CaseId::Top07 {
+    if has_dependency_shape(program, DependencyRequestShape::RemoveSingle) {
         pre_oracle
             .apply_proposed_batch(&[DependencyEdit::add(
                 CoordinationIdentity::Task(tasks.identities[1]),
@@ -975,7 +1052,10 @@ pub(super) fn prepare_invalid_topology_kernel_expectation(
         &post_oracle,
         &tasks,
         program,
-        u64::from(program.descriptor().semantic == CaseId::Neg01),
+        u64::from(has_dependency_shape(
+            program,
+            DependencyRequestShape::DuplicateAdd,
+        )),
     )?;
     let class = match case.expected_result() {
         ExpectedResult::Success => PublicResultClass::Success,
@@ -1072,20 +1152,19 @@ pub(super) fn execute_replanning_for_kernel(
     let label = format!("p04-c07-t05-{}", case.id().as_str().to_lowercase());
     let mut scenario = LifecycleScenario::new(&label, REPLANNING_RERUN).map_err(fixture)?;
     establish_four_task_project(&mut scenario, "P01")?;
-    let semantic = program.descriptor().semantic;
-    let active_worker = (semantic == CaseId::Rpl02)
+    let mode = replanning_execution_mode(program)?;
+    let active_worker = (mode == ReplanningExecutionMode::RejectFrozenMutations)
         .then(|| reserve_replanning_worker(&mut scenario))
         .transpose()?;
-    let prepared = prepare_and_execute_replanning_row(
-        &mut scenario,
-        &tasks,
-        semantic,
-        active_worker.as_ref(),
-    )?;
+    let prepared =
+        prepare_and_execute_replanning_row(&mut scenario, &tasks, mode, active_worker.as_ref())?;
     let pre_readback = captured_readback(&prepared.pre_status, &tasks, 0)?;
     let (transport_result, post_status) = prepared.execute(&mut scenario, &tasks)?;
-    let post_readback =
-        captured_readback(&post_status, &tasks, u64::from(semantic == CaseId::Rpl01))?;
+    let post_readback = captured_readback(
+        &post_status,
+        &tasks,
+        u64::from(mode == ReplanningExecutionMode::PublishCandidate),
+    )?;
     let repeated = scenario.status("P01").map_err(fixture)?;
     if repeated != post_status {
         return Err(TopologyExecutionError::PublicReadback(
@@ -1201,8 +1280,8 @@ pub(super) fn execute_res03_for_kernel(
 fn expected_replanning_kernel_readbacks(
     program: &ValidatedPublicProgram,
 ) -> Result<(String, String), TopologyExecutionError> {
-    let (pre, post) = match program.descriptor().semantic {
-        CaseId::Rpl01 => (
+    let (pre, post) = match replanning_execution_mode(program)? {
+        ReplanningExecutionMode::PublishCandidate => (
             ReplanningKernelReadback {
                 target: "P01".into(),
                 stage: "implementation".into(),
@@ -1228,7 +1307,7 @@ fn expected_replanning_kernel_readbacks(
                 task_one_state: "pending".into(),
             },
         ),
-        CaseId::Rpl02 => {
+        ReplanningExecutionMode::RejectFrozenMutations => {
             let state = ReplanningKernelReadback {
                 target: "P01".into(),
                 stage: "replanning_review".into(),
@@ -1243,7 +1322,7 @@ fn expected_replanning_kernel_readbacks(
             };
             (state.clone(), state)
         }
-        CaseId::Rpl03 => {
+        ReplanningExecutionMode::RejectNestedCandidate => {
             let state = ReplanningKernelReadback {
                 target: "P01".into(),
                 stage: "replanning_review".into(),
@@ -1257,11 +1336,6 @@ fn expected_replanning_kernel_readbacks(
                 task_one_state: "pending".into(),
             };
             (state.clone(), state)
-        }
-        other => {
-            return Err(TopologyExecutionError::Program(format!(
-                "non-RPL semantic {other:?} reached replanning expectation preparation"
-            )));
         }
     };
     Ok((
@@ -1315,7 +1389,7 @@ fn expected_invalid_topology_transport_trace(program: &ValidatedPublicProgram) -
         PublicOperation::CoordinatorStatus.tool().to_owned(),
         "document_read".to_owned(),
     ];
-    if program.descriptor().semantic == CaseId::Neg09 {
+    if has_dependency_shape(program, DependencyRequestShape::CrossProject) {
         trace.push(PublicOperation::CoordinatorStatus.tool().to_owned());
     }
     trace.extend([
@@ -1324,7 +1398,7 @@ fn expected_invalid_topology_transport_trace(program: &ValidatedPublicProgram) -
         PublicOperation::CoordinatorStatus.tool().to_owned(),
         "document_read".to_owned(),
     ]);
-    if program.descriptor().semantic == CaseId::Neg09 {
+    if has_dependency_shape(program, DependencyRequestShape::CrossProject) {
         trace.push(PublicOperation::CoordinatorStatus.tool().to_owned());
     }
     trace
@@ -1336,9 +1410,8 @@ fn expected_invalid_kernel_readback(
     program: &ValidatedPublicProgram,
     lifecycle_revision: u64,
 ) -> Result<String, TopologyExecutionError> {
-    let semantic = program.descriptor().semantic;
-    let accepted = semantic == CaseId::Neg11;
-    let checked_out = semantic == CaseId::Neg12;
+    let accepted = has_dependency_shape(program, DependencyRequestShape::IneligibleTarget);
+    let checked_out = has_dependency_shape(program, DependencyRequestShape::CandidateFrozen);
     let task_state = |task: TaskIdentity| {
         if accepted && matches!(task.task_number(), 1 | 2) {
             "accepted"
@@ -1362,7 +1435,11 @@ fn expected_invalid_kernel_readback(
         } else {
             "implementation"
         },
-        allocation_cursor: if semantic == CaseId::Neg09 { 16 } else { 8 },
+        allocation_cursor: if has_dependency_shape(program, DependencyRequestShape::CrossProject) {
+            16
+        } else {
+            8
+        },
         lifecycle_revision,
         dependencies: oracle
             .edges()
@@ -1548,7 +1625,7 @@ fn expected_topology_transport_trace(
     program: &ValidatedPublicProgram,
 ) -> Result<Vec<String>, TopologyExecutionError> {
     let mut trace = vec![PublicOperation::CoordinatorStatus.tool().to_owned()];
-    if program.descriptor().semantic == CaseId::Top07 {
+    if has_dependency_shape(program, DependencyRequestShape::RemoveSingle) {
         trace.extend([
             PublicOperation::CoordinatorStatus.tool().to_owned(),
             PublicOperation::CoordinatorEdit.tool().to_owned(),
@@ -1564,19 +1641,10 @@ fn expected_topology_transport_trace(
         }
     }
 
-    let accepted_count = match program.descriptor().semantic {
-        CaseId::Top01 | CaseId::Top07 | CaseId::Top08 | CaseId::Top10 => {
-            push_operation_with_readback(&mut trace, PublicOperation::CoordinatorNext);
-            0
-        }
-        CaseId::Top02 | CaseId::Top05 | CaseId::Top06 | CaseId::Top09 => 1,
-        CaseId::Top03 | CaseId::Top04 => 2,
-        semantic => {
-            return Err(TopologyExecutionError::Program(format!(
-                "non-T03 semantic {semantic:?} reached topology trace preparation"
-            )));
-        }
-    };
+    let accepted_count = topology_acceptance_count(program)?;
+    if accepted_count == 0 {
+        push_operation_with_readback(&mut trace, PublicOperation::CoordinatorNext);
+    }
     for _ in 0..accepted_count {
         for operation in [
             PublicOperation::CoordinatorNext,
@@ -3386,21 +3454,17 @@ fn execute_replanning_case(
         .map_err(fixture)?;
     establish_four_task_project(&mut scenario, "P01")?;
 
-    let semantic = program.descriptor().semantic;
-    let active_worker = (semantic == CaseId::Rpl02)
+    let mode = replanning_execution_mode(program)?;
+    let active_worker = (mode == ReplanningExecutionMode::RejectFrozenMutations)
         .then(|| reserve_replanning_worker(&mut scenario))
         .transpose()?;
-    let result = prepare_and_execute_replanning_row(
-        &mut scenario,
-        &tasks,
-        semantic,
-        active_worker.as_ref(),
-    )?;
+    let result =
+        prepare_and_execute_replanning_row(&mut scenario, &tasks, mode, active_worker.as_ref())?;
 
     let pre_status = result.pre_status.clone();
     let pre_readback = captured_readback(&pre_status, &tasks, 0)?;
     let bindings = captured_bindings(program, &pre_readback, &tasks, &label)?;
-    let expected_post = predicted_replanning_post(semantic, &pre_readback)?;
+    let expected_post = predicted_replanning_post(mode, &pre_readback)?;
     let relations = BTreeSet::from([
         ObservationRelation::Workspace,
         ObservationRelation::AcceptedSnapshotId,
@@ -3422,14 +3486,14 @@ fn execute_replanning_case(
     let post_readback = captured_readback(
         &post_status,
         &tasks,
-        u64::from(!matches!(semantic, CaseId::Rpl02 | CaseId::Rpl03)),
+        u64::from(mode == ReplanningExecutionMode::PublishCandidate),
     )?;
-    assert_replanning_relations(semantic, &pre_readback, &post_readback)?;
+    assert_replanning_relations(mode, &pre_readback, &post_readback)?;
     observation
         .materialize_relational_post(post_readback.clone(), relations)
         .map_err(|error| {
             TopologyExecutionError::Receipt(format!(
-                "{error:?}; semantic={semantic:?}; expected={expected_post:?}; actual={post_readback:?}"
+                "{error:?}; mode={mode:?}; expected={expected_post:?}; actual={post_readback:?}"
             ))
         })?;
 
@@ -3465,7 +3529,7 @@ fn execute_replanning_case(
 }
 
 struct PreparedReplanningRow {
-    semantic: CaseId,
+    mode: ReplanningExecutionMode,
     pre_status: Value,
     active_worker: Option<Action>,
     revisions: Option<Vec<String>>,
@@ -3489,36 +3553,31 @@ fn reserve_replanning_worker(
 fn prepare_and_execute_replanning_row(
     scenario: &mut LifecycleScenario,
     tasks: &TopologyTasks,
-    semantic: CaseId,
+    mode: ReplanningExecutionMode,
     active_worker: Option<&Action>,
 ) -> Result<PreparedReplanningRow, TopologyExecutionError> {
     let mut revisions = None;
-    match semantic {
-        CaseId::Rpl01 => {
+    match mode {
+        ReplanningExecutionMode::PublishCandidate => {
             revisions = Some(prepare_replanning_revisions(
                 scenario,
                 "Replacement candidate objective.",
             )?);
         }
-        CaseId::Rpl02 => {
+        ReplanningExecutionMode::RejectFrozenMutations => {
             let candidate = prepare_replanning_revisions(scenario, "Frozen candidate objective.")?;
             publish_planning_snapshot(scenario, &candidate)?;
         }
-        CaseId::Rpl03 => {
+        ReplanningExecutionMode::RejectNestedCandidate => {
             let candidate = prepare_replanning_revisions(scenario, "Nested-candidate objective.")?;
             publish_planning_snapshot(scenario, &candidate)?;
             revisions = Some(candidate);
-        }
-        other => {
-            return Err(TopologyExecutionError::Program(format!(
-                "non-T05 semantic {other:?} reached replanning execution"
-            )));
         }
     }
     let pre_status = scenario.status("P01").map_err(fixture)?;
     let _ = captured_readback(&pre_status, tasks, 0)?;
     Ok(PreparedReplanningRow {
-        semantic,
+        mode,
         pre_status,
         active_worker: active_worker.cloned(),
         revisions,
@@ -3531,13 +3590,10 @@ impl PreparedReplanningRow {
         scenario: &mut LifecycleScenario,
         tasks: &TopologyTasks,
     ) -> Result<(CapturedTransportResult, Value), TopologyExecutionError> {
-        match self.semantic {
-            CaseId::Rpl01 => self.execute_rpl01(scenario),
-            CaseId::Rpl02 => self.execute_rpl02(scenario, tasks),
-            CaseId::Rpl03 => self.execute_rpl03(scenario),
-            other => Err(TopologyExecutionError::Program(format!(
-                "non-T05 semantic {other:?} reached replanning row execution"
-            ))),
+        match self.mode {
+            ReplanningExecutionMode::PublishCandidate => self.execute_rpl01(scenario),
+            ReplanningExecutionMode::RejectFrozenMutations => self.execute_rpl02(scenario, tasks),
+            ReplanningExecutionMode::RejectNestedCandidate => self.execute_rpl03(scenario),
         }
     }
 
@@ -3812,13 +3868,13 @@ fn require_one_candidate_review(
 }
 
 fn predicted_replanning_post(
-    semantic: CaseId,
+    mode: ReplanningExecutionMode,
     pre: &CapturedPublicReadback,
 ) -> Result<CapturedPublicReadback, TopologyExecutionError> {
     let mut post = pre.clone();
-    post.state.lifecycle_revision = u64::from(!matches!(semantic, CaseId::Rpl02 | CaseId::Rpl03));
-    match semantic {
-        CaseId::Rpl01 => {
+    post.state.lifecycle_revision = u64::from(mode == ReplanningExecutionMode::PublishCandidate);
+    match mode {
+        ReplanningExecutionMode::PublishCandidate => {
             let generation = post
                 .state
                 .planning
@@ -3838,12 +3894,8 @@ fn predicted_replanning_post(
                 "relation:candidate-id",
             ));
         }
-        CaseId::Rpl02 | CaseId::Rpl03 => {}
-        other => {
-            return Err(TopologyExecutionError::Program(format!(
-                "non-T05 semantic {other:?} reached replanning prediction"
-            )));
-        }
+        ReplanningExecutionMode::RejectFrozenMutations
+        | ReplanningExecutionMode::RejectNestedCandidate => {}
     }
     Ok(post)
 }
@@ -3873,7 +3925,7 @@ fn predicted_planning_assignment(
 }
 
 fn assert_replanning_relations(
-    semantic: CaseId,
+    mode: ReplanningExecutionMode,
     pre: &CapturedPublicReadback,
     post: &CapturedPublicReadback,
 ) -> Result<(), TopologyExecutionError> {
@@ -3888,8 +3940,8 @@ fn assert_replanning_relations(
                 .into(),
         ));
     }
-    match semantic {
-        CaseId::Rpl01 => {
+    match mode {
+        ReplanningExecutionMode::PublishCandidate => {
             let candidate_id = post
                 .state
                 .planning
@@ -3910,17 +3962,13 @@ fn assert_replanning_relations(
                 ));
             }
         }
-        CaseId::Rpl02 | CaseId::Rpl03 => {
+        ReplanningExecutionMode::RejectFrozenMutations
+        | ReplanningExecutionMode::RejectNestedCandidate => {
             if post != pre {
                 return Err(TopologyExecutionError::Oracle(
                     "rejected replanning operation changed normalized state".into(),
                 ));
             }
-        }
-        other => {
-            return Err(TopologyExecutionError::Program(format!(
-                "non-T05 semantic {other:?} reached replanning relation validation"
-            )));
         }
     }
     Ok(())
@@ -3981,19 +4029,19 @@ fn execute_invalid_topology_case_with_evidence(
         .install_observation_phase_gate(observation.phase_gate())
         .map_err(fixture)?;
     establish_four_task_project(&mut scenario, "P01")?;
-    if program.descriptor().semantic == CaseId::Neg09 {
+    if has_dependency_shape(program, DependencyRequestShape::CrossProject) {
         establish_four_task_project(&mut scenario, "P02")?;
     }
-    for mutation in invalid_precondition_edits(program.descriptor().semantic) {
+    for mutation in invalid_precondition_edits(program) {
         apply_dependency_edit_direct(&mut scenario, &tasks, &[mutation], None, None)?;
     }
-    match program.descriptor().semantic {
-        CaseId::Neg11 => {
+    match dependency_shape(program) {
+        Some(DependencyRequestShape::IneligibleTarget) => {
             let case_id = case.id().as_str();
             accept_public_task(&mut scenario, &case_id)?;
             accept_public_task(&mut scenario, &case_id)?;
         }
-        CaseId::Neg12 => {
+        Some(DependencyRequestShape::CandidateFrozen) => {
             let worker = scenario.next("P01").map_err(fixture)?;
             scenario.prompt(&worker).map_err(fixture)?;
             publish_replacement_candidate(&mut scenario)?;
@@ -4024,7 +4072,7 @@ fn execute_invalid_topology_case_with_evidence(
             })?
             .dependencies = dependencies;
     }
-    if program.descriptor().semantic == CaseId::Neg01 {
+    if has_dependency_shape(program, DependencyRequestShape::DuplicateAdd) {
         expected_post.state.lifecycle_revision = 1;
     }
     observation
@@ -4038,7 +4086,7 @@ fn execute_invalid_topology_case_with_evidence(
 
     let target_path = invalid_target_path(program, &tasks)?;
     let pre_document = scenario.document(&target_path).map_err(fixture)?;
-    let foreign_pre = if program.descriptor().semantic == CaseId::Neg09 {
+    let foreign_pre = if has_dependency_shape(program, DependencyRequestShape::CrossProject) {
         Some(scenario.status("P02").map_err(fixture)?)
     } else {
         None
@@ -4161,7 +4209,7 @@ impl<'a> TopologyCaseExecution<'a> {
         let mut oracle = OracleDependencyGraph::try_new(tasks.project, tasks.identities)
             .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
         let authored_oracle = oracle.clone();
-        if program.descriptor().semantic == CaseId::Top07 {
+        if has_dependency_shape(program, DependencyRequestShape::RemoveSingle) {
             let seed = DependencyEdit::add(
                 CoordinationIdentity::Task(tasks.identities[1]),
                 CoordinationIdentity::Task(tasks.identities[0]),
@@ -4268,7 +4316,7 @@ impl<'a> TopologyCaseExecution<'a> {
             &initial_readback.state.git_evidence.status_digest,
         );
         observation_intent.bind_observation_pre(&bindings, expected_pre_readback.clone())?;
-        let pre_readback = if program.descriptor().semantic == CaseId::Top07 {
+        let pre_readback = if has_dependency_shape(program, DependencyRequestShape::RemoveSingle) {
             apply_public_edits(
                 &mut transport,
                 &observation_intent,
@@ -4372,25 +4420,12 @@ impl<'a> TopologyCaseExecution<'a> {
             }
         }
 
-        match self.program.descriptor().semantic {
-            CaseId::Top01 | CaseId::Top10 => {
-                self.reserve_expected_implementation()?;
-            }
-            CaseId::Top02 => self.accept_next_task()?,
-            CaseId::Top03 | CaseId::Top04 => {
+        let accepted_count = topology_acceptance_count(self.program)?;
+        if accepted_count == 0 {
+            self.reserve_expected_implementation()?;
+        } else {
+            for _ in 0..accepted_count {
                 self.accept_next_task()?;
-                self.accept_next_task()?;
-            }
-            CaseId::Top05 | CaseId::Top06 | CaseId::Top09 => {
-                self.accept_next_task()?;
-            }
-            CaseId::Top07 | CaseId::Top08 => {
-                self.reserve_expected_implementation()?;
-            }
-            semantic => {
-                return Err(TopologyExecutionError::Program(format!(
-                    "non-T03 semantic {semantic:?} reached topology execution"
-                )));
             }
         }
 
@@ -4877,16 +4912,7 @@ fn predicted_final_oracle(
                 .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
         }
     }
-    let accepted = match program.descriptor().semantic {
-        CaseId::Top01 | CaseId::Top10 | CaseId::Top07 | CaseId::Top08 => 0,
-        CaseId::Top02 | CaseId::Top05 | CaseId::Top06 | CaseId::Top09 => 1,
-        CaseId::Top03 | CaseId::Top04 => 2,
-        semantic => {
-            return Err(TopologyExecutionError::Program(format!(
-                "non-T03 semantic {semantic:?} reached topology prediction"
-            )));
-        }
-    };
+    let accepted = topology_acceptance_count(program)?;
     for _ in 0..accepted {
         let task =
             oracle.eligible_tasks().into_iter().next().ok_or_else(|| {
@@ -4921,16 +4947,7 @@ fn predicted_selected_tasks(
             }
         }
     }
-    let accepted_count = match program.descriptor().semantic {
-        CaseId::Top01 | CaseId::Top10 | CaseId::Top07 | CaseId::Top08 => 0,
-        CaseId::Top02 | CaseId::Top05 | CaseId::Top06 | CaseId::Top09 => 1,
-        CaseId::Top03 | CaseId::Top04 => 2,
-        semantic => {
-            return Err(TopologyExecutionError::Program(format!(
-                "non-T03 semantic {semantic:?} reached topology selection prediction"
-            )));
-        }
-    };
+    let accepted_count = topology_acceptance_count(program)?;
     let selection_count = accepted_count.max(1);
     let mut selected = Vec::with_capacity(selection_count);
     for ordinal in 0..selection_count {
@@ -5461,14 +5478,14 @@ fn invalid_oracle_expectation(
 ) -> Result<(OracleDependencyGraph, PreparedObservationExpectation), TopologyExecutionError> {
     let mut oracle = OracleDependencyGraph::try_new(tasks.project, tasks.identities)
         .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
-    let seed_edits = invalid_precondition_edits(program.descriptor().semantic)
+    let seed_edits = invalid_precondition_edits(program)
         .into_iter()
         .map(|mutation| oracle_edit_for_any(tasks, mutation))
         .collect::<Result<Vec<_>, _>>()?;
     oracle
         .apply_proposed_batch(&seed_edits)
         .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
-    if program.descriptor().semantic == CaseId::Neg11 {
+    if has_dependency_shape(program, DependencyRequestShape::IneligibleTarget) {
         for task in [tasks.identities[0], tasks.identities[1]] {
             oracle
                 .accept_implementation(task)
@@ -5487,11 +5504,14 @@ fn invalid_oracle_expectation(
         .flatten()
         .map(|mutation| oracle_edit_for_any(tasks, mutation))
         .collect::<Result<Vec<_>, _>>()?;
-    let expectation = match program.descriptor().semantic {
-        CaseId::Neg10 | CaseId::Neg11 | CaseId::Neg12 | CaseId::Neg14 => {
-            PreparedObservationExpectation::external_no_effect(case, &oracle)
-                .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?
-        }
+    let expectation = match dependency_shape(program) {
+        Some(
+            DependencyRequestShape::StaleGeneration
+            | DependencyRequestShape::IneligibleTarget
+            | DependencyRequestShape::CandidateFrozen
+            | DependencyRequestShape::InvalidDocumentWithValidDependency,
+        ) => PreparedObservationExpectation::external_no_effect(case, &oracle)
+            .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?,
         _ => PreparedObservationExpectation::from_batch(
             oracle
                 .prepare_batch_expectation(case, &request_edits)
@@ -5501,16 +5521,20 @@ fn invalid_oracle_expectation(
     Ok((oracle, expectation))
 }
 
-fn invalid_precondition_edits(semantic: CaseId) -> Vec<DependencyMutation> {
+fn invalid_precondition_edits(program: &ValidatedPublicProgram) -> Vec<DependencyMutation> {
     let add = |target, prerequisite| DependencyMutation {
         kind: DependencyMutationKind::Add,
         target,
         prerequisite,
     };
-    match semantic {
-        CaseId::Neg02 => vec![add(TaskReference::Two, TaskReference::One)],
-        CaseId::Neg05 => vec![add(TaskReference::One, TaskReference::Two)],
-        CaseId::Neg06 => vec![
+    match dependency_shape(program) {
+        Some(DependencyRequestShape::RepeatedAdd) => {
+            vec![add(TaskReference::Two, TaskReference::One)]
+        }
+        Some(DependencyRequestShape::TwoNodeCycle) => {
+            vec![add(TaskReference::One, TaskReference::Two)]
+        }
+        Some(DependencyRequestShape::LongCycle) => vec![
             add(TaskReference::One, TaskReference::Two),
             add(TaskReference::Two, TaskReference::Three),
         ],
@@ -5629,7 +5653,7 @@ fn execute_invalid_edit(
         .first()
         .ok_or_else(|| TopologyExecutionError::Program("invalid row has empty edit".into()))?
         .target;
-    let generation = if edit.semantic == CaseId::Neg10 {
+    let generation = if edit.shape == DependencyRequestShape::StaleGeneration {
         0
     } else {
         let identity = tasks.identity(target)?;
@@ -5842,7 +5866,7 @@ fn captured_bindings_for_target(
     target: &str,
 ) -> Result<CapturedBindings, TopologyExecutionError> {
     let (requested_generation, observed_generation) =
-        if program.descriptor().semantic == CaseId::Neg10 {
+        if has_dependency_shape(program, DependencyRequestShape::StaleGeneration) {
             (0, 1)
         } else {
             (1, 1)
@@ -5940,7 +5964,7 @@ fn schematic_bindings_for_target(
     target: &str,
 ) -> Result<CapturedBindings, TopologyExecutionError> {
     let (requested_generation, observed_generation) =
-        if program.descriptor().semantic == CaseId::Neg10 {
+        if has_dependency_shape(program, DependencyRequestShape::StaleGeneration) {
             (0, 1)
         } else {
             (1, 1)

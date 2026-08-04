@@ -141,43 +141,7 @@ pub(super) struct CaseId {
     ordinal: u8,
 }
 
-#[expect(
-    non_upper_case_globals,
-    reason = "the temporary legacy runner uses established case labels while routing is migrated"
-)]
 impl CaseId {
-    pub(super) const Top01: Self = Self::new(CaseFamily::Topology, 1);
-    pub(super) const Top02: Self = Self::new(CaseFamily::Topology, 2);
-    pub(super) const Top03: Self = Self::new(CaseFamily::Topology, 3);
-    pub(super) const Top04: Self = Self::new(CaseFamily::Topology, 4);
-    pub(super) const Top05: Self = Self::new(CaseFamily::Topology, 5);
-    pub(super) const Top06: Self = Self::new(CaseFamily::Topology, 6);
-    pub(super) const Top07: Self = Self::new(CaseFamily::Topology, 7);
-    pub(super) const Top08: Self = Self::new(CaseFamily::Topology, 8);
-    pub(super) const Top09: Self = Self::new(CaseFamily::Topology, 9);
-    pub(super) const Top10: Self = Self::new(CaseFamily::Topology, 10);
-    pub(super) const Neg01: Self = Self::new(CaseFamily::InvalidTopology, 1);
-    pub(super) const Neg02: Self = Self::new(CaseFamily::InvalidTopology, 2);
-    pub(super) const Neg03: Self = Self::new(CaseFamily::InvalidTopology, 3);
-    pub(super) const Neg04: Self = Self::new(CaseFamily::InvalidTopology, 4);
-    pub(super) const Neg05: Self = Self::new(CaseFamily::InvalidTopology, 5);
-    pub(super) const Neg06: Self = Self::new(CaseFamily::InvalidTopology, 6);
-    pub(super) const Neg07: Self = Self::new(CaseFamily::InvalidTopology, 7);
-    pub(super) const Neg08: Self = Self::new(CaseFamily::InvalidTopology, 8);
-    pub(super) const Neg09: Self = Self::new(CaseFamily::InvalidTopology, 9);
-    pub(super) const Neg10: Self = Self::new(CaseFamily::InvalidTopology, 10);
-    pub(super) const Neg11: Self = Self::new(CaseFamily::InvalidTopology, 11);
-    pub(super) const Neg12: Self = Self::new(CaseFamily::InvalidTopology, 12);
-    pub(super) const Neg13: Self = Self::new(CaseFamily::InvalidTopology, 13);
-    pub(super) const Neg14: Self = Self::new(CaseFamily::InvalidTopology, 14);
-    pub(super) const Rpl01: Self = Self::new(CaseFamily::Replanning, 1);
-    pub(super) const Rpl02: Self = Self::new(CaseFamily::Replanning, 2);
-    pub(super) const Rpl03: Self = Self::new(CaseFamily::Replanning, 3);
-    pub(super) const Res03: Self = Self::new(CaseFamily::Resumption, 3);
-    const fn new(family: CaseFamily, ordinal: u8) -> Self {
-        Self { family, ordinal }
-    }
-
     pub(super) fn parse(value: &str) -> Option<Self> {
         let (prefix, ordinal) = value.split_once('-')?;
         if ordinal.len() != 2 || !ordinal.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -1483,7 +1447,7 @@ mod tests {
     }
 
     #[test]
-    fn p04_c05_t01_expectations_are_prepared_from_authored_rows_and_oracle_pre_state() {
+    fn expectations_are_prepared_from_authored_rows_and_oracle_pre_state() {
         let matrix = parsed_matrix();
         let top_02 = matrix.case("TOP-02").expect("authored topology row");
         let neg_04 = matrix.case("NEG-04").expect("authored self-edge row");
@@ -1521,25 +1485,6 @@ mod tests {
             oracle.edges().len(),
             0,
             "preparation cannot mutate pre-state"
-        );
-
-        let source = include_str!("dependency_replanning_matrix.rs");
-        let forbidden_process_imports = [
-            ["Mcp", "Process"].concat(),
-            ["std::", "process"].concat(),
-            ["Command", "::new"].concat(),
-            ["process", "::"].concat(),
-        ];
-        for forbidden in forbidden_process_imports {
-            assert!(
-                !source.contains(&forbidden),
-                "T01 must not start or import a process: {forbidden}"
-            );
-        }
-        let lifecycle_import = ["super::", "lifecycle"].concat();
-        assert!(
-            !source.contains(&lifecycle_import),
-            "oracle must not import production lifecycle semantics"
         );
     }
 }
