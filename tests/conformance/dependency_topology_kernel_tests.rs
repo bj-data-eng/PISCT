@@ -9,7 +9,9 @@ use super::{
     dependency_replanning_matrix::{CaseFamily, DependencyReplanningMatrix},
     dependency_topology_kernel::{
         DriverEvidenceAuthority, ProductDriverRegistration, RES03_EXCEPTION_JUSTIFICATION,
-        SCENARIO_ID, register_c05_product_cases,
+        SCENARIO_ID, TopologyEvidenceDivergence, TopologyKernelExecutionError,
+        execute_topology_before_preparation_for_test, execute_topology_through_kernel,
+        execute_topology_with_divergence_for_test, register_c05_product_cases,
     },
 };
 
@@ -133,4 +135,98 @@ fn matrix_program_expectation_and_driver_keys_form_one_bijection() {
             .prepare(&key(&case_id), preparation_inputs(&case_id))
             .expect("independent expectation must prepare before transport");
     }
+}
+
+#[test]
+fn ten_topology_cases_close_through_kernel_with_zero_residue() {
+    let run = execute_topology_through_kernel()
+        .expect("the ten valid topology programs must close through the case kernel");
+    let expected_ids = [
+        "TOP-01", "TOP-02", "TOP-03", "TOP-04", "TOP-05", "TOP-06", "TOP-07", "TOP-08", "TOP-09",
+        "TOP-10",
+    ];
+    let actual_ids = run
+        .receipts()
+        .iter()
+        .map(|receipt| receipt.view().key().case_id().as_str())
+        .collect::<Vec<_>>();
+
+    assert_eq!(actual_ids, expected_ids);
+    assert_eq!(
+        actual_ids.iter().copied().collect::<BTreeSet<_>>().len(),
+        10
+    );
+    for receipt in run.receipts() {
+        let evidence = receipt.view();
+        let raw: serde_json::Value = serde_json::from_str(evidence.raw_result().as_str())
+            .expect("raw topology driver evidence must be compact JSON");
+        let operations = raw["operations"]
+            .as_array()
+            .expect("actual public operation trace");
+        let target = raw["target"].as_str().expect("actual public target");
+        let expected_raw = format!(
+            "{{\"operations\":{},\"target\":{},\"class\":{{\"kind\":\"success\"}}}}",
+            serde_json::to_string(operations).expect("operation trace JSON"),
+            serde_json::to_string(target).expect("target JSON"),
+        );
+
+        assert_eq!(evidence.raw_result().as_str(), expected_raw);
+        assert_eq!(target, "P01");
+        assert_eq!(raw["class"]["kind"], "success");
+        assert_eq!(
+            evidence
+                .operation_trace()
+                .operations()
+                .iter()
+                .map(|operation| operation.as_ref())
+                .collect::<Vec<_>>(),
+            operations
+                .iter()
+                .map(|operation| operation.as_str().expect("public tool name"))
+                .collect::<Vec<_>>()
+        );
+        let pre: serde_json::Value = serde_json::from_str(evidence.public_pre_state().as_str())
+            .expect("normalized public topology pre-readback");
+        let post: serde_json::Value =
+            serde_json::from_str(evidence.public_readback().normalized().as_str())
+                .expect("normalized public topology post-readback");
+        assert_eq!(pre["target"], "P01");
+        assert_eq!(post["target"], "P01");
+        assert!(pre["dependencies"].is_array());
+        assert!(post["dependencies"].is_array());
+        assert!(pre["eligible"].is_array());
+        assert!(post["eligible"].is_array());
+        assert!(pre["task_lifecycle"].is_array());
+        assert!(post["task_lifecycle"].is_array());
+        assert_eq!(
+            evidence.public_readback().request(),
+            evidence.driver_readback_request()
+        );
+        assert_eq!(
+            evidence.cleanup().closed_resources(),
+            evidence.registered_resources()
+        );
+        assert!(evidence.cleanup().residual_resources().is_empty());
+        assert!(!evidence.cleanup().retained_diagnostic_fixture());
+    }
+}
+
+#[test]
+fn topology_transport_before_preparation_produces_no_receipt() {
+    assert_eq!(
+        execute_topology_before_preparation_for_test(),
+        Err(TopologyKernelExecutionError::PreparationRequired)
+    );
+}
+
+#[test]
+fn topology_result_or_readback_divergence_blocks_kernel_credit() {
+    assert_eq!(
+        execute_topology_with_divergence_for_test(TopologyEvidenceDivergence::RawResult),
+        Err(TopologyKernelExecutionError::RawResultDivergence)
+    );
+    assert_eq!(
+        execute_topology_with_divergence_for_test(TopologyEvidenceDivergence::PublicReadback),
+        Err(TopologyKernelExecutionError::PublicReadbackDivergence)
+    );
 }

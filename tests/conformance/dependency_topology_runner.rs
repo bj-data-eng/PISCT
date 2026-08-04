@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use super::{
@@ -22,13 +22,14 @@ use super::{
     dependency_replanning_program::{
         CaptureSlot, CapturedBindings, CapturedValue, CaseSemantic, DependencyMutation,
         DependencyMutationKind, DependencyReplanningPrograms, DocumentMutation, PublicOperation,
-        PublicRequestShape, TaskReference, ValidatedPublicProgram,
+        PublicRequestShape, ReviewLifecycleState, TaskLifecycleState, TaskReference,
+        ValidatedPublicProgram,
     },
     dependency_replanning_receipt::{
         AuthoritativeTestReceipt, CapturedAssignmentState, CapturedPlanningState,
         CapturedPublicReadback, CapturedPublicState, CapturedReconciliationState,
-        CapturedTransportResult, CleanupReport, NormalizedGitEvidenceState, ObservationEvidence,
-        PublicResultClass,
+        CapturedTransportResult, CleanupReport, NormalizedGitEvidenceState,
+        NormalizedPublicReadback, ObservationEvidence, PublicResultClass,
     },
     fixture::ScenarioFixture,
     lifecycle::{Action, LifecycleScenario, revision_paths},
@@ -373,6 +374,418 @@ pub(super) enum TopologyExecutionError {
     },
     TransportGateProbe(TopologyTransportGateEvidence),
     UnboundRelationUncommitted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PreparedTopologyKernelExpectation {
+    raw_result: String,
+    operation_trace: Vec<String>,
+    public_pre_readback: String,
+    public_post_readback: String,
+    readback_request: String,
+}
+
+impl PreparedTopologyKernelExpectation {
+    pub(super) fn raw_result(&self) -> &str {
+        &self.raw_result
+    }
+
+    pub(super) fn operation_trace(&self) -> &[String] {
+        &self.operation_trace
+    }
+
+    pub(super) fn public_pre_readback(&self) -> &str {
+        &self.public_pre_readback
+    }
+
+    pub(super) fn public_post_readback(&self) -> &str {
+        &self.public_post_readback
+    }
+
+    pub(super) fn readback_request(&self) -> &str {
+        &self.readback_request
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TopologyKernelDriverEvidence {
+    raw_result: String,
+    operation_trace: Vec<String>,
+    public_pre_readback: String,
+    public_post_readback: String,
+    readback_request: String,
+    cleanup: CleanupReport,
+}
+
+impl TopologyKernelDriverEvidence {
+    pub(super) fn raw_result(&self) -> &str {
+        &self.raw_result
+    }
+
+    pub(super) fn operation_trace(&self) -> &[String] {
+        &self.operation_trace
+    }
+
+    pub(super) fn public_pre_readback(&self) -> &str {
+        &self.public_pre_readback
+    }
+
+    pub(super) fn public_post_readback(&self) -> &str {
+        &self.public_post_readback
+    }
+
+    pub(super) fn readback_request(&self) -> &str {
+        &self.readback_request
+    }
+
+    pub(super) const fn cleanup(&self) -> &CleanupReport {
+        &self.cleanup
+    }
+
+    #[cfg(test)]
+    pub(super) fn diverge_raw_target_for_test(&mut self) {
+        self.raw_result = self
+            .raw_result
+            .replace("\"target\":\"P01\"", "\"target\":\"P99\"");
+    }
+
+    #[cfg(test)]
+    pub(super) fn diverge_public_readback_target_for_test(&mut self) {
+        self.public_post_readback =
+            self.public_post_readback
+                .replacen("\"target\":\"P01\"", "\"target\":\"P99\"", 1);
+    }
+}
+
+#[derive(Serialize)]
+struct TopologyKernelReadback {
+    target: String,
+    stage: &'static str,
+    allocation_cursor: u64,
+    lifecycle_revision: u64,
+    dependencies: Vec<[u16; 2]>,
+    eligible: Vec<u16>,
+    task_lifecycle: Vec<[String; 2]>,
+    immediate_review_lifecycle: Vec<[String; 2]>,
+    reservations: Vec<u16>,
+}
+
+pub(super) fn prepare_topology_kernel_expectation(
+    case: &MatrixCase,
+    program: &ValidatedPublicProgram,
+) -> Result<PreparedTopologyKernelExpectation, TopologyExecutionError> {
+    if case.family() != CaseFamily::Topology || program.case_id() != case.id() {
+        return Err(TopologyExecutionError::Program(
+            "topology kernel expectation requires one matching TOP program".into(),
+        ));
+    }
+    let tasks = TopologyTasks::new();
+    let mut pre_oracle = OracleDependencyGraph::try_new(tasks.project, tasks.identities)
+        .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+    if program.descriptor().semantic == CaseSemantic::Top07 {
+        pre_oracle
+            .apply_proposed_batch(&[DependencyEdit::add(
+                CoordinationIdentity::Task(tasks.identities[1]),
+                CoordinationIdentity::Task(tasks.identities[0]),
+            )])
+            .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+    }
+    let final_oracle = predicted_final_oracle(program, &tasks, &pre_oracle)?;
+    let (selected_tasks, accepted_count) = predicted_selected_tasks(program, &tasks, &pre_oracle)?;
+    let operation_trace = program
+        .operations()
+        .map(|operation| operation.tool().to_owned())
+        .collect::<Vec<_>>();
+    let public_pre_readback = expected_kernel_readback(&pre_oracle, &tasks, &[], 0, 0, &[])?;
+    let edit_calls = program
+        .requests()
+        .filter_map(|request| match request {
+            PublicRequestShape::DependencyEdit(edit) => Some(emitted_edit_calls(&edit.edits)),
+            _ => None,
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .map(|calls| calls.len())
+        .sum::<usize>();
+    let lifecycle_revision =
+        u64::try_from(edit_calls + accepted_count * 7 + usize::from(accepted_count == 0))
+            .map_err(|_| TopologyExecutionError::Oracle("predicted revision overflow".into()))?;
+    let public_post_readback = expected_kernel_readback(
+        &final_oracle,
+        &tasks,
+        &selected_tasks,
+        accepted_count,
+        lifecycle_revision,
+        if accepted_count == 0 {
+            &selected_tasks[..1]
+        } else {
+            &[]
+        },
+    )?;
+    Ok(PreparedTopologyKernelExpectation {
+        raw_result: encode_raw_driver_result(
+            &operation_trace,
+            "P01",
+            expected_public_result_class(case.expected_result()),
+        )?,
+        operation_trace,
+        public_pre_readback,
+        public_post_readback,
+        readback_request: program.required_readback().to_owned(),
+    })
+}
+
+pub(super) fn execute_topology_for_kernel(
+    case: &MatrixCase,
+    program: &ValidatedPublicProgram,
+) -> Result<TopologyKernelDriverEvidence, TopologyExecutionError> {
+    let (receipt, transport_trace) =
+        TopologyCaseExecution::start(case, program, None)?.execute_with_transport_trace()?;
+    let operation_trace = lower_actual_program_trace(program, &transport_trace)?;
+    Ok(TopologyKernelDriverEvidence {
+        raw_result: encode_raw_driver_result(
+            &operation_trace,
+            &receipt.result().target,
+            receipt.result().class,
+        )?,
+        operation_trace,
+        public_pre_readback: actual_kernel_readback(receipt.pre_readback())?,
+        public_post_readback: actual_kernel_readback(receipt.post_readback())?,
+        readback_request: receipt.required_readback().to_owned(),
+        cleanup: receipt.cleanup().clone(),
+    })
+}
+
+fn lower_actual_program_trace(
+    program: &ValidatedPublicProgram,
+    transport_trace: &[String],
+) -> Result<Vec<String>, TopologyExecutionError> {
+    let mut remaining = transport_trace;
+    let mut actual = Vec::new();
+    for expected in program.operations().map(PublicOperation::tool) {
+        let index = remaining
+            .iter()
+            .position(|operation| operation == expected)
+            .ok_or(TopologyExecutionError::MissingExecutionEvidence)?;
+        actual.push(remaining[index].clone());
+        remaining = &remaining[index + 1..];
+    }
+    Ok(actual)
+}
+
+fn expected_public_result_class(result: ExpectedResult) -> PublicResultClass {
+    match result {
+        ExpectedResult::Success => PublicResultClass::Success,
+        ExpectedResult::CoordinationRejected => PublicResultClass::CoordinationRejected,
+        ExpectedResult::StaleGeneration => PublicResultClass::StaleGeneration {
+            expected: 0,
+            observed: 0,
+        },
+        ExpectedResult::AuthorizationDenied => PublicResultClass::AuthorizationDenied,
+        ExpectedResult::RetryableBackendFailure => PublicResultClass::RetryableBackendFailure,
+    }
+}
+
+fn encode_raw_driver_result(
+    operations: &[String],
+    target: &str,
+    class: PublicResultClass,
+) -> Result<String, TopologyExecutionError> {
+    let operations = serde_json::to_string(operations)
+        .map_err(|error| TopologyExecutionError::Receipt(error.to_string()))?;
+    let target = serde_json::to_string(target)
+        .map_err(|error| TopologyExecutionError::Receipt(error.to_string()))?;
+    let class = match class {
+        PublicResultClass::Success => "{\"kind\":\"success\"}".to_owned(),
+        PublicResultClass::CoordinationRejected => {
+            "{\"kind\":\"coordination_rejected\"}".to_owned()
+        }
+        PublicResultClass::StaleGeneration { expected, observed } => format!(
+            "{{\"kind\":\"stale_generation\",\"expected\":{expected},\"observed\":{observed}}}"
+        ),
+        PublicResultClass::RetryableBackendFailure => {
+            "{\"kind\":\"retryable_backend_failure\"}".to_owned()
+        }
+        PublicResultClass::AuthorizationDenied => {
+            return Err(TopologyExecutionError::Receipt(
+                "authorization_denied is outside RawDriverResult's closed class domain".into(),
+            ));
+        }
+    };
+    Ok(format!(
+        "{{\"operations\":{operations},\"target\":{target},\"class\":{class}}}"
+    ))
+}
+
+fn expected_kernel_readback(
+    oracle: &OracleDependencyGraph,
+    tasks: &TopologyTasks,
+    selected_tasks: &[TaskIdentity],
+    accepted_count: usize,
+    lifecycle_revision: u64,
+    reservations: &[TaskIdentity],
+) -> Result<String, TopologyExecutionError> {
+    let accepted = selected_tasks
+        .iter()
+        .take(accepted_count)
+        .copied()
+        .collect::<BTreeSet<_>>();
+    let reserved = reservations.iter().copied().collect::<BTreeSet<_>>();
+    let task_lifecycle = tasks
+        .identities
+        .iter()
+        .map(|task| {
+            let state = if accepted.contains(task) {
+                "accepted"
+            } else if reserved.contains(task) {
+                "checked_out"
+            } else {
+                "pending"
+            };
+            [task.task_number().to_string(), state.to_owned()]
+        })
+        .collect();
+    let immediate_review_lifecycle = tasks
+        .identities
+        .iter()
+        .map(|task| {
+            let state = if accepted.contains(task) {
+                "accepted"
+            } else {
+                "not_started"
+            };
+            [task.task_number().to_string(), state.to_owned()]
+        })
+        .collect();
+    serialize_kernel_readback(TopologyKernelReadback {
+        target: "P01".into(),
+        stage: "implementation",
+        allocation_cursor: 8,
+        lifecycle_revision,
+        dependencies: oracle
+            .edges()
+            .iter()
+            .map(|edge| {
+                [
+                    edge.target().task_number(),
+                    edge.prerequisite().task_number(),
+                ]
+            })
+            .collect(),
+        eligible: oracle
+            .eligible_tasks()
+            .into_iter()
+            .map(TaskIdentity::task_number)
+            .collect(),
+        task_lifecycle,
+        immediate_review_lifecycle,
+        reservations: reservations
+            .iter()
+            .copied()
+            .map(TaskIdentity::task_number)
+            .collect(),
+    })
+}
+
+fn actual_kernel_readback(
+    readback: &NormalizedPublicReadback,
+) -> Result<String, TopologyExecutionError> {
+    serialize_kernel_readback(TopologyKernelReadback {
+        target: readback.state.target.clone(),
+        stage: normalized_stage_name(readback.state.stage),
+        allocation_cursor: readback.state.allocation_cursor,
+        lifecycle_revision: readback.state.lifecycle_revision,
+        dependencies: readback
+            .state
+            .dependencies
+            .iter()
+            .map(|edge| {
+                [
+                    edge.target().task_number(),
+                    edge.prerequisite().task_number(),
+                ]
+            })
+            .collect(),
+        eligible: readback
+            .state
+            .eligible
+            .iter()
+            .copied()
+            .map(TaskIdentity::task_number)
+            .collect(),
+        task_lifecycle: readback
+            .state
+            .task_lifecycle
+            .iter()
+            .map(|(task, state)| {
+                [
+                    task.task_number().to_string(),
+                    task_lifecycle_name(*state).to_owned(),
+                ]
+            })
+            .collect(),
+        immediate_review_lifecycle: readback
+            .state
+            .immediate_review_lifecycle
+            .iter()
+            .map(|(task, state)| {
+                [
+                    task.task_number().to_string(),
+                    review_lifecycle_name(*state).to_owned(),
+                ]
+            })
+            .collect(),
+        reservations: readback
+            .state
+            .reservations
+            .iter()
+            .copied()
+            .map(TaskIdentity::task_number)
+            .collect(),
+    })
+}
+
+fn serialize_kernel_readback(
+    readback: TopologyKernelReadback,
+) -> Result<String, TopologyExecutionError> {
+    serde_json::to_string(&readback)
+        .map_err(|error| TopologyExecutionError::PublicReadback(error.to_string()))
+}
+
+fn normalized_stage_name(
+    stage: super::dependency_replanning_receipt::NormalizedStage,
+) -> &'static str {
+    use super::dependency_replanning_receipt::NormalizedStage;
+    match stage {
+        NormalizedStage::Planning => "planning",
+        NormalizedStage::Implementation => "implementation",
+        NormalizedStage::ImmediateReview => "immediate_review",
+        NormalizedStage::ReplanningReview => "replanning_review",
+        NormalizedStage::Interrupted => "interrupted",
+        NormalizedStage::Complete => "complete",
+    }
+}
+
+fn task_lifecycle_name(state: TaskLifecycleState) -> &'static str {
+    match state {
+        TaskLifecycleState::Pending => "pending",
+        TaskLifecycleState::CheckedOut => "checked_out",
+        TaskLifecycleState::Completed => "completed",
+        TaskLifecycleState::Accepted => "accepted",
+        TaskLifecycleState::Returned => "returned",
+        TaskLifecycleState::Invalidated => "invalidated",
+    }
+}
+
+fn review_lifecycle_name(state: ReviewLifecycleState) -> &'static str {
+    match state {
+        ReviewLifecycleState::NotStarted => "not_started",
+        ReviewLifecycleState::Pending => "pending",
+        ReviewLifecycleState::CheckedOut => "checked_out",
+        ReviewLifecycleState::Completed => "completed",
+        ReviewLifecycleState::Accepted => "accepted",
+        ReviewLifecycleState::Invalidated => "invalidated",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2952,7 +3365,14 @@ impl<'a> TopologyCaseExecution<'a> {
         })
     }
 
-    fn execute(mut self) -> Result<AuthoritativeTestReceipt, TopologyExecutionError> {
+    fn execute(self) -> Result<AuthoritativeTestReceipt, TopologyExecutionError> {
+        self.execute_with_transport_trace()
+            .map(|(receipt, _transport_trace)| receipt)
+    }
+
+    fn execute_with_transport_trace(
+        mut self,
+    ) -> Result<(AuthoritativeTestReceipt, Vec<String>), TopologyExecutionError> {
         let requests = self.program.requests().collect::<Vec<_>>();
         for request in requests {
             if let PublicRequestShape::DependencyEdit(edit) = request {
@@ -3136,7 +3556,13 @@ impl<'a> TopologyCaseExecution<'a> {
             ));
         }
         self.receipt_intent.commit(&receipt, &self.oracle)?;
-        Ok(receipt)
+        let transport_trace = self
+            .transport
+            .sequence
+            .iter()
+            .map(|operation| (*operation).to_owned())
+            .collect();
+        Ok((receipt, transport_trace))
     }
 
     fn oracle_edit(
