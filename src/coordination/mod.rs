@@ -19,6 +19,11 @@ mod mcp;
 mod mcp_support;
 mod path;
 mod planning_store;
+#[expect(
+    dead_code,
+    reason = "the bounded executor is introduced before its callers migrate in later cycle tasks"
+)]
+mod process;
 mod prompt;
 mod read_output;
 mod renderer;
