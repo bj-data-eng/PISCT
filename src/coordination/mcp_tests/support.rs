@@ -1,0 +1,765 @@
+use super::*;
+
+pub(super) fn caller_metadata(worktree_root: &Path) -> CallerMetadata {
+    CallerMetadata::for_worktree(worktree_root)
+}
+
+pub(super) async fn caller_workspace(worktree_root: &Path) -> CallerWorkspace {
+    CallerWorkspace::resolve(&caller_metadata(worktree_root))
+        .await
+        .expect("caller workspace")
+}
+
+pub(super) async fn provenance_bound_test_service() -> CoordinationService {
+    CoordinationService::open_memory(CoordinationServiceConfig {
+        dashboard: DashboardInfo {
+            dashboard_url: "http://127.0.0.1:1/dashboard".into(),
+            binding: "127.0.0.1:1".into(),
+            local_only: true,
+        },
+    })
+    .await
+    .expect("coordination service")
+}
+
+pub(super) async fn create_hierarchy_item(
+    service: &CoordinationService,
+    repository: &SubmitRepository,
+    parent: Option<&str>,
+    title: &str,
+    expected_workspace_cursor: u64,
+    authorization: Option<CoordinatorCreateReference>,
+) -> Result<CoordinatorCreateResult, ToolError> {
+    service
+        .coordinator_create(
+            Parameters(CoordinatorCreateRequest {
+                parent: parent.map(str::to_owned),
+                title: title.to_owned(),
+                expected_workspace_cursor,
+                authorization,
+            }),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+        .map(|result| result.0)
+}
+
+pub(super) fn tool_failure_json(error: ToolError) -> serde_json::Value {
+    match error {
+        ToolError::Domain(failure) => serde_json::to_value(failure).expect("domain failure JSON"),
+        ToolError::Authority(failure) => {
+            serde_json::to_value(failure).expect("authority failure JSON")
+        }
+        ToolError::Protocol(error) => panic!("unexpected protocol failure: {error:?}"),
+    }
+}
+
+pub(super) async fn authoring_context_for(
+    service: &CoordinationService,
+    repository: &SubmitRepository,
+    workspace_id: &WorkspaceId,
+    project: &HierarchyPath,
+) -> (AssignmentView, CoordinatorCreationContext) {
+    let caller = caller_workspace(&repository.canonical_path()).await;
+    let action =
+        return_imported_candidate_for_authoring(service, workspace_id, project, &caller).await;
+    let assignment = service
+        .checkout_action(action, &caller)
+        .await
+        .expect("coordinator authoring checkout");
+    let prompt = service
+        .coordinator_prompt(
+            Parameters(CoordinatorPromptRequest {
+                path: assignment.path.clone(),
+                format: Some(ReadFormat::Json),
+            }),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+        .expect("coordinator authoring prompt")
+        .structured_content
+        .expect("coordinator authoring prompt JSON");
+    let creation = prompt["creation_context"]
+        .as_object()
+        .expect("eligible creation context");
+    let authorization =
+        serde_json::from_value::<CoordinatorCreateReference>(creation["authorization"].clone())
+            .expect("typed creation authorization");
+    let target_workspace = WorkspaceProvenanceKey::parse(
+        creation["target_workspace"]
+            .as_str()
+            .expect("target workspace provenance"),
+    )
+    .expect("typed target workspace provenance");
+    let expected_workspace_cursor = creation["expected_workspace_cursor"]
+        .as_u64()
+        .expect("target allocation cursor");
+    (
+        assignment,
+        CoordinatorCreationContext {
+            authorization,
+            target_workspace,
+            expected_workspace_cursor,
+        },
+    )
+}
+
+pub(super) fn required_git_policy(ids: &[&str], roles: &[&str], stages: &[&str]) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "schema": 1,
+        "checks": ids
+            .iter()
+            .map(|id| serde_json::json!({
+                "id": id,
+                "provider": {
+                    "kind": "git_integrity",
+                    "operation": "ancestry"
+                },
+                "roles": roles,
+                "stages": stages,
+                "disposition": "required",
+                "working_directory": {
+                    "kind": "repository_root"
+                },
+                "timeout_ms": 1000,
+                "output_limit_bytes": 1024
+            }))
+            .collect::<Vec<_>>()
+    }))
+    .expect("required Git policy")
+}
+
+pub(super) struct AcceptedRecoveryFixture {
+    pub(super) repository: SubmitRepository,
+    pub(super) service: CoordinationService,
+    pub(super) workspace_id: WorkspaceId,
+    pub(super) assignment_id: AssignmentId,
+    pub(super) assignment: AssignmentView,
+    pub(super) finding_id: String,
+}
+
+pub(super) async fn accepted_recovery_fixture() -> AcceptedRecoveryFixture {
+    let policy = required_git_policy(
+        &["required-ancestry"],
+        &["worker", "reviewer"],
+        &["implementation", "task_review"],
+    );
+    let (repository, service, workspace_id, project, worker_assignment) =
+        stale_submit_fixture_with_policy(&policy).await;
+    repository.commit_source_change();
+    assert_eq!(
+        verify_outcome(&service, &worker_assignment, None).await["required_gate"],
+        "passed"
+    );
+    submit_outcome(&service, &worker_assignment, SubmissionOutcome::Completed)
+        .await
+        .expect("worker completion");
+
+    let reviewer = service
+        .store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("review action");
+    let assignment = service
+        .checkout_action(
+            reviewer,
+            &caller_workspace(&repository.canonical_path()).await,
+        )
+        .await
+        .expect("review checkout");
+    assert_eq!(
+        verify_outcome(&service, &assignment, None).await["required_gate"],
+        "passed"
+    );
+    submit_outcome(&service, &assignment, SubmissionOutcome::Completed)
+        .await
+        .expect("review completion");
+    submit_outcome(&service, &assignment, SubmissionOutcome::Accepted)
+        .await
+        .expect("review acceptance");
+
+    let path = HierarchyPath::parse(&assignment.path).expect("review path");
+    let context = ContextDigest::parse(assignment.context_digest.clone()).expect("review context");
+    let (_, frozen) = service
+        .store
+        .recovery_action_for_request(&workspace_id, &path, assignment.generation, &context)
+        .await
+        .expect("accepted recovery action");
+    let finding_id = format!("finding-{}", uuid::Uuid::now_v7());
+    insert_implementation_finding(&service.store, &workspace_id, &frozen, &finding_id).await;
+    AcceptedRecoveryFixture {
+        repository,
+        service,
+        workspace_id,
+        assignment_id: frozen.assignment_id,
+        assignment,
+        finding_id,
+    }
+}
+
+pub(super) async fn stale_submit_fixture() -> (
+    SubmitRepository,
+    CoordinationService,
+    WorkspaceId,
+    HierarchyPath,
+    AssignmentView,
+) {
+    stale_submit_fixture_with_policy(include_bytes!("../../../.surgeist/checks.json")).await
+}
+
+pub(super) async fn stale_submit_fixture_with_policy(
+    policy: &[u8],
+) -> (
+    SubmitRepository,
+    CoordinationService,
+    WorkspaceId,
+    HierarchyPath,
+    AssignmentView,
+) {
+    let (repository, service, workspace_id, project) = submit_project_fixture(policy).await;
+    let caller = caller_workspace(&repository.canonical_path()).await;
+    accept_planning_actions(&service, &workspace_id, &project, &caller).await;
+    let worker = service
+        .store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("worker action");
+    assert_eq!(worker.role, CoordinationRole::Worker);
+    let assignment = service
+        .checkout_action(worker, &caller)
+        .await
+        .expect("worker checkout");
+    (repository, service, workspace_id, project, assignment)
+}
+
+pub(super) async fn submit_project_fixture(
+    policy: &[u8],
+) -> (
+    SubmitRepository,
+    CoordinationService,
+    WorkspaceId,
+    HierarchyPath,
+) {
+    submit_project_fixture_with_entries(policy, bootstrap_entries()).await
+}
+
+pub(super) async fn submit_project_fixture_with_entries(
+    policy: &[u8],
+    entries: Vec<(String, Vec<u8>)>,
+) -> (
+    SubmitRepository,
+    CoordinationService,
+    WorkspaceId,
+    HierarchyPath,
+) {
+    let repository = SubmitRepository::new();
+    repository.write_policy(policy);
+    repository.commit_all("accepted policy");
+    let service = CoordinationService::open_memory(CoordinationServiceConfig {
+        dashboard: DashboardInfo {
+            dashboard_url: "http://127.0.0.1:1/dashboard".into(),
+            binding: "127.0.0.1:1".into(),
+            local_only: true,
+        },
+    })
+    .await
+    .expect("coordination service");
+    let project = HierarchyPath::parse("P02").expect("project");
+    let caller = caller_workspace(&repository.canonical_path()).await;
+    let workspace_id = service
+        .create_test_project(&caller)
+        .await
+        .expect("workspace");
+    super::workspace_admission::import_submit_project_with_entries(
+        &service,
+        &workspace_id,
+        &project,
+        entries,
+        &caller,
+    )
+    .await;
+    service
+        .store
+        .start_project_lifecycle(&workspace_id, &project)
+        .await
+        .expect("lifecycle");
+    (repository, service, workspace_id, project)
+}
+
+pub(super) async fn return_imported_candidate_for_authoring(
+    service: &CoordinationService,
+    workspace_id: &WorkspaceId,
+    project: &HierarchyPath,
+    caller: &CallerWorkspace,
+) -> ActionRecord {
+    let review = service
+        .store
+        .next_action(workspace_id, project)
+        .await
+        .expect("initial imported planning review");
+    assert_eq!(review.role, CoordinationRole::Reviewer);
+    assert_eq!(review.action, StoredActionKind::Review);
+    assert_eq!(review.stage, LifecycleStage::PlanningReview);
+    let assignment = service
+        .checkout_action(review, caller)
+        .await
+        .expect("initial imported planning review checkout");
+    let assignment_path =
+        HierarchyPath::parse(&assignment.path).expect("planning review assignment path");
+    let assignment_context =
+        ContextDigest::parse(&assignment.context_digest).expect("planning review context");
+    service
+        .store
+        .transition_assignment(
+            workspace_id,
+            &assignment_path,
+            assignment.generation,
+            &assignment_context,
+            SubmissionOutcome::Returned,
+        )
+        .await
+        .expect("return imported planning for authoring");
+    let author = service
+        .store
+        .next_action(workspace_id, project)
+        .await
+        .expect("replacement planning author");
+    assert_eq!(author.role, CoordinationRole::Coordinator);
+    assert_eq!(author.action, StoredActionKind::Author);
+    assert_eq!(author.stage, LifecycleStage::AuthoredPlanning);
+    author
+}
+
+pub(super) async fn prepare_revised_document_snapshot(
+    service: &CoordinationService,
+    caller: &CallerWorkspace,
+    workspace_id: &WorkspaceId,
+    project: &HierarchyPath,
+    path: &str,
+    objective: &str,
+) -> Vec<String> {
+    let boundary = CoordinationCommandBoundary::new(service.store.clone());
+    let document = boundary
+        .read_document(
+            caller.workspace_key(),
+            DocumentReadRequest {
+                path: path.into(),
+                offset: None,
+                limit: None,
+                body_limit_bytes: None,
+                format: Some(ReadFormat::Json),
+            },
+        )
+        .await
+        .expect("draft document");
+    let objective_section = document
+        .sections
+        .iter()
+        .find(|section| section.kind == SectionKindInput::Objective)
+        .expect("objective section");
+    let generation = document.generation.expect("draft generation");
+    boundary
+        .edit(
+            caller.workspace_key(),
+            CoordinatorEditRequest {
+                path: path.into(),
+                expected_generation: generation,
+                document_operations: vec![DocumentEditInput::Replace {
+                    section_id: objective_section.section_id.clone(),
+                    heading: objective_section.heading.clone(),
+                    body: objective.into(),
+                    section_kind: SectionKindInput::Objective,
+                }],
+                dependency_operations: Vec::new(),
+            },
+        )
+        .await
+        .expect("replace objective");
+    boundary
+        .publish_revision(
+            caller.workspace_key(),
+            PublishDocumentRevision::new(
+                path.into(),
+                generation.checked_add(1).expect("next draft generation"),
+            ),
+        )
+        .await
+        .expect("publish replacement revision");
+    let connection = service.store.database.connect().expect("connection");
+    let mut revision_rows = connection
+        .sql_query(
+            "SELECT revision_path
+             FROM coordination_document_revisions
+             WHERE workspace_id = ? AND entity_path = ?
+             ORDER BY revision_number DESC
+             LIMIT 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(path.to_owned()),
+            ],
+        )
+        .await
+        .expect("latest revision query");
+    let replacement_revision = RevisionPath::parse(
+        &revision_rows
+            .next()
+            .await
+            .expect("latest revision row")
+            .expect("published replacement revision")
+            .get::<String>(0)
+            .expect("replacement revision path"),
+    )
+    .expect("replacement revision");
+    let prior = service
+        .store
+        .latest_snapshot(workspace_id, project)
+        .await
+        .expect("prior planning snapshot");
+    let mut revisions = prior
+        .revisions()
+        .iter()
+        .map(|(entity, revision)| {
+            if entity.to_string() == path {
+                replacement_revision.clone()
+            } else {
+                revision.clone()
+            }
+        })
+        .collect::<Vec<_>>();
+    revisions.sort();
+    revisions.iter().map(ToString::to_string).collect()
+}
+
+pub(super) async fn active_action_exists(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    path: &str,
+    action_kind: &str,
+) -> bool {
+    let connection = store.database.connect().expect("connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT 1 FROM coordination_action_projection
+             WHERE workspace_id = ? AND target_path = ? AND action_kind = ?
+               AND invalidated_sequence IS NULL LIMIT 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(path.to_owned()),
+                Value::Text(action_kind.to_owned()),
+            ],
+        )
+        .await
+        .expect("active action existence query");
+    rows.next()
+        .await
+        .expect("active action existence row")
+        .is_some()
+}
+
+pub(super) async fn planning_basis(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    project: &HierarchyPath,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let connection = store.database.connect().expect("connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT accepted_snapshot_id, candidate_snapshot_id, interrupted_stage
+             FROM coordination_project_planning_projection
+             WHERE workspace_id = ? AND project_path = ? LIMIT 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project.to_string()),
+            ],
+        )
+        .await
+        .expect("planning basis query");
+    let row = rows
+        .next()
+        .await
+        .expect("planning basis row")
+        .expect("planning basis exists");
+    (
+        row.get::<Option<String>>(0).expect("accepted basis"),
+        row.get::<Option<String>>(1).expect("candidate basis"),
+        row.get::<Option<String>>(2).expect("interrupted stage"),
+    )
+}
+
+pub(super) async fn tamper_role_event_payload(
+    store: &CoordinationStore,
+    command_kind: &str,
+    mutate: impl FnOnce(&mut serde_json::Value),
+) {
+    let connection = store.database.connect().expect("connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT sequence, payload_json FROM coordination_role_events
+             WHERE command_kind = ? ORDER BY sequence DESC LIMIT 1",
+            vec![Value::Text(command_kind.to_owned())],
+        )
+        .await
+        .expect("role event query");
+    let row = rows
+        .next()
+        .await
+        .expect("role event row")
+        .expect("role event exists");
+    let sequence = row.get::<i64>(0).expect("role event sequence");
+    let mut payload =
+        serde_json::from_str::<serde_json::Value>(&row.get::<String>(1).expect("role payload"))
+            .expect("role payload JSON");
+    mutate(&mut payload);
+    let payload_json = serde_json::to_string(&payload).expect("tampered role payload JSON");
+    let command_digest = super::super::super::sha256::digest_hex(payload_json.as_bytes());
+    connection
+        .sql_execute_batch("DROP TRIGGER coordination_role_events_no_update;")
+        .await
+        .expect("drop role event update guard");
+    connection
+        .sql_execute(
+            "UPDATE coordination_role_events
+             SET command_json = ?, payload_json = ?, command_digest = ?
+             WHERE sequence = ?",
+            vec![
+                Value::Text(payload_json.clone()),
+                Value::Text(payload_json),
+                Value::Text(command_digest),
+                Value::Integer(sequence),
+            ],
+        )
+        .await
+        .expect("tamper role event");
+}
+
+pub(super) async fn submit_outcome(
+    service: &CoordinationService,
+    assignment: &AssignmentView,
+    outcome: SubmissionOutcome,
+) -> Result<OperationResult, ToolError> {
+    let caller = caller_workspace(Path::new(&assignment.repository.worktree_root)).await;
+    service
+        .submit(
+            CoordinatorSubmitRequest {
+                path: assignment.path.clone(),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
+                outcome,
+                summary: None,
+            },
+            &caller,
+        )
+        .await
+}
+
+pub(super) async fn table_count(store: &CoordinationStore, table: &str) -> u64 {
+    assert!(matches!(
+        table,
+        "coordination_git_events"
+            | "coordination_git_spans"
+            | "coordination_git_operations"
+            | "coordination_verification_runs"
+            | "coordination_workspace_runtime"
+    ));
+    let connection = store.database.connect().expect("connection");
+    let mut rows = connection
+        .sql_query(
+            &format!("SELECT COUNT(*) FROM {table}"),
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("count query");
+    u64::try_from(
+        rows.next()
+            .await
+            .expect("count row")
+            .expect("count exists")
+            .get::<i64>(0)
+            .expect("count value"),
+    )
+    .expect("nonnegative count")
+}
+
+pub(super) async fn finding_disposition(store: &CoordinationStore, finding_id: &str) -> String {
+    let connection = store.database.connect().expect("connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT disposition FROM coordination_findings WHERE finding_id = ? LIMIT 1",
+            vec![Value::Text(finding_id.to_owned())],
+        )
+        .await
+        .expect("finding query");
+    rows.next()
+        .await
+        .expect("finding row")
+        .expect("finding exists")
+        .get::<String>(0)
+        .expect("finding disposition")
+}
+
+pub(super) fn bootstrap_entries() -> Vec<(String, Vec<u8>)> {
+    [
+        (
+            "P02-coordination-plane-directive.md",
+            "P02",
+            "Coordination Plane",
+        ),
+        (
+            "initiatives/P02-I01-path-driven.md",
+            "P02/I01",
+            "Path Driven",
+        ),
+        (
+            "sequences/P02-I01-S01-replacement.md",
+            "P02/I01/S01",
+            "Replacement",
+        ),
+        (
+            "cycles/P02-I01-S01-C01-replacement.md",
+            "P02/I01/S01/C01",
+            "Replacement",
+        ),
+        (
+            "tasks/P02-I01-S01-C01-T01-role-operations.md",
+            "P02/I01/S01/C01/T01",
+            "Role Operations",
+        ),
+    ]
+    .into_iter()
+    .map(|(relative, path, title)| {
+        (
+            relative.into(),
+            format!("# {path} {title}\n\n## 01. Objective\n\nComplete {path}.\n").into_bytes(),
+        )
+    })
+    .collect()
+}
+
+pub(super) struct SubmitRepository {
+    pub(super) root: PathBuf,
+}
+
+impl SubmitRepository {
+    pub(super) fn new() -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "surgeist-agent-t04-submit-{}",
+            uuid::Uuid::now_v7()
+        ));
+        fs::create_dir_all(root.join(".surgeist")).expect("repository");
+        git(&root, &["init", "-b", "main"]);
+        git(&root, &["config", "user.name", "Surgeist Test"]);
+        git(&root, &["config", "user.email", "surgeist@example.invalid"]);
+        Self { root }
+    }
+
+    pub(super) fn canonical_path(&self) -> PathBuf {
+        self.root.canonicalize().expect("canonical repository")
+    }
+
+    pub(super) fn head(&self) -> String {
+        git(&self.root, &["rev-parse", "HEAD"])
+    }
+
+    pub(super) fn write_policy(&self, bytes: &[u8]) {
+        fs::write(self.root.join(".surgeist/checks.json"), bytes).expect("policy");
+    }
+
+    pub(super) fn write_project_entries(
+        &self,
+        project_folder: &str,
+        entries: Vec<(String, Vec<u8>)>,
+    ) {
+        let root = self.root.join("plans").join(project_folder);
+        for (relative, bytes) in entries {
+            let target = root.join(relative);
+            fs::create_dir_all(target.parent().expect("project entry parent"))
+                .expect("project entry directory");
+            fs::write(target, bytes).expect("project entry");
+        }
+    }
+
+    pub(super) fn commit_all(&self, message: &str) {
+        git(&self.root, &["add", "--all"]);
+        git(&self.root, &["commit", "-m", message]);
+    }
+
+    pub(super) fn commit_source_change(&self) {
+        fs::create_dir_all(self.root.join("src")).expect("source directory");
+        fs::write(self.root.join("src/lib.rs"), "pub fn implemented() {}\n")
+            .expect("source change");
+        self.commit_all("implement assignment");
+    }
+
+    pub(super) fn write_followup_source_change(&self) {
+        fs::write(
+            self.root.join("src/lib.rs"),
+            "pub fn implemented() {}\npub fn changed_after_verify() {}\n",
+        )
+        .expect("follow-up source change");
+    }
+
+    pub(super) fn commit_followup_source_change(&self) {
+        self.write_followup_source_change();
+        self.commit_all("change assignment after verification");
+    }
+
+    pub(super) fn add_worktree(&self) -> PathBuf {
+        let linked = std::env::temp_dir().join(format!(
+            "surgeist-agent-linked-submit-{}",
+            uuid::Uuid::now_v7()
+        ));
+        let output = Command::new("git")
+            .args(["worktree", "add", "-b"])
+            .arg(format!("linked-{}", uuid::Uuid::now_v7()))
+            .arg(&linked)
+            .current_dir(&self.root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("add linked worktree");
+        assert!(
+            output.status.success(),
+            "git worktree add: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        linked.canonicalize().expect("canonical linked worktree")
+    }
+
+    pub(super) fn remove_worktree(&self, linked: &Path) {
+        let output = Command::new("git")
+            .args(["worktree", "remove", "--force"])
+            .arg(linked)
+            .current_dir(&self.root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("remove linked worktree");
+        assert!(
+            output.status.success(),
+            "git worktree remove: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+impl Drop for SubmitRepository {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+pub(super) fn git(root: &Path, arguments: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(arguments)
+        .current_dir(root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("run Git");
+    assert!(
+        output.status.success(),
+        "git {arguments:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .expect("Git UTF-8")
+        .trim()
+        .into()
+}
