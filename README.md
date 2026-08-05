@@ -99,13 +99,18 @@ cargo test --offline --locked --all-targets
 cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
 cargo test --offline --locked --test mcp_conformance stress -- --ignored --exact --nocapture
-node --test tests/*.test.cjs tests/*.test.mjs
+checks/node-tests
 cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
 cargo build --offline --locked --release --bin surgeist-agent-mcp
 cargo run --offline --locked --bin surgeist-agent-mcp -- --help
 cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
 cargo doc --offline --locked --no-deps
 ```
+
+`checks/node-tests` performs the locked offline release build, verifies the
+current workspace executable, exports its absolute
+`SURGEIST_AGENT_MCP_BINARY` path, and then runs the Node suite. Direct Node test
+invocations must provide that variable explicitly.
 
 Surgeist-owned Rust forbids `unsafe` code.
 

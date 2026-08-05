@@ -7,9 +7,9 @@ import path from "node:path";
 import readline from "node:readline";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { mcpBinary } from "./mcp-binary-path.mjs";
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const binary = path.join(repository, "target", "release", "surgeist-agent-mcp");
 const deadlineMs = 30_000;
 
 function withTimeout(promise, message) {
@@ -22,7 +22,7 @@ function withTimeout(promise, message) {
 
 class Client {
   constructor(root, database, dashboardAddress = "127.0.0.1:0") {
-    this.child = spawn(binary, ["serve"], {
+    this.child = spawn(mcpBinary, ["serve"], {
       cwd: root,
       env: {
         ...process.env,

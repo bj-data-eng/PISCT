@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
+import { mcpBinary } from "./mcp-binary-path.mjs";
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const binary = path.join(repository, "target", "release", "surgeist-agent-mcp");
 const CLEANUP_TIMEOUT_MS = 30_000;
 
 function withTimeout(promise, milliseconds, message) {
@@ -153,7 +153,7 @@ async function main() {
     }
     throw error;
   }
-  const child = spawn(binary, ["serve"], {
+  const child = spawn(mcpBinary, ["serve"], {
     cwd: directory,
     env: {
       ...process.env,
