@@ -6,8 +6,8 @@
 - Owning repository: `surgeist-agent`
 - Reviewed specification: `plans/specs/p05-quality-remediation.md`
 - Specification revision:
-  `713801100d40a47167e1e0b1e76f2f25dc6e0e50b538a73ab9e427621714589b`
-- Specification commit: `82c8d7ebf3a2a9a417c7ee13baf0161b8104bc14`
+  `6d13e23586d55b166bce082bc0abd73c552eb66977747f2b7886cd783c7fd6df`
+- Specification commit: `dd2cd6837a9e2eec9f9cc5e36f239dc64e0ba58b`
 
 This sequence orders the complete quality-remediation initiative. Earlier plans
 are not inputs or compatibility authorities.
@@ -115,9 +115,34 @@ are not inputs or compatibility authorities.
   verification evidence, and breaking API inventory to the separately owned root
   follow-up.
 
+### P05/C06 Ownership Recovery And Search Integrity
+
+- Owning repository: `surgeist-agent`
+- Specification sections: QR-1, QR-2, QR-3.6, QR-4, QR-11, QR-12 decisions 7
+  through 11, and QR-14 through QR-20.
+- Bounded outcome: runtime lease acquisition is non-destructive within its stated
+  platform threat boundary; authenticated peers cannot outlive lease ownership;
+  ambiguous generated Git commits recover without removing their candidate;
+  repository-relative execution stays confined on Windows; incomplete process
+  cleanup is durable fail-stop verification evidence; and document search is
+  literal, byte-bounded, and numerically canonical before pagination.
+- Prerequisites: P05/C05 published and remotely verified; the extended P05
+  specification reviewed clean; existing offline Rust, Node, Git, and
+  plugin-validation tools.
+- Entry state: the seven QR-3.6 defects remain in current source, and Windows path
+  and lease evidence is provisional on the non-Windows coordinator host.
+- Exit evidence: focused real-boundary regressions prove each Unix/local defect;
+  exact provisional Windows commands and reopening rules are carried forward;
+  legacy and corrected verification bundles replay deterministically; all search
+  row and byte bounds fail explicitly; the complete initiative matrix and
+  testing-policy scans pass without unsafe or dependency acquisition.
+- Handoff: publish the final remediated leaf candidate, return its complete P05
+  evidence and C04 Rust API inventory to root, and pair the immutable leaf SHA
+  with both exact Windows verification commands.
+
 ## 3. Sequence completion
 
-The initiative is complete when P05/C01 through P05/C05 have each reached their
+The initiative is complete when P05/C01 through P05/C06 have each reached their
 observable exit state in order and the final handoff contains the complete leaf
 evidence and API delta. A later cycle plan is written only after its predecessor
 is published and remotely verified.
