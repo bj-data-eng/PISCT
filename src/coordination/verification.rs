@@ -1,10 +1,9 @@
 use std::{
     collections::BTreeSet,
     fmt, fs,
-    io::{Read, Write},
+    io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use super::sha256;
@@ -20,6 +19,7 @@ use super::{
     },
     git_adapter::{AcceptedRepositoryExecutable, accepted_repository_executable, inspect_worktree},
     lifecycle::{ActionRecord, FrozenAssignmentContext, LifecycleError},
+    process::{ProcessOutcome, ProcessOutput, ProcessRequest, StreamLimit, execute},
     role::{
         CheckDispositionInput, CheckResult, CheckResultClass, ProcessInvocation, PromptEnvelope,
         RequiredGateOutcome, VerificationBundle,
@@ -36,7 +36,6 @@ pub(super) enum VerificationError {
     DuplicateCheck(String),
     UnknownCheck(String),
     StalePolicy,
-    Join(tokio::task::JoinError),
     Internal(String),
 }
 
@@ -58,7 +57,6 @@ impl fmt::Display for VerificationError {
             Self::StalePolicy => {
                 formatter.write_str("accepted check policy no longer matches the frozen assignment")
             }
-            Self::Join(error) => write!(formatter, "blocking verification failed: {error}"),
             Self::Internal(error) => write!(formatter, "verification failed: {error}"),
         }
     }
@@ -617,21 +615,9 @@ async fn run_process_check(
     let timeout = Duration::from_millis(definition.timeout_ms());
     let limit = usize::try_from(definition.output_limit_bytes())
         .map_err(|_| VerificationError::Internal("output bound overflow".into()))?;
-    let definition = definition.clone();
-    tokio::task::spawn_blocking(move || run_process_blocking(&spec, &definition, timeout, limit))
-        .await
-        .map_err(VerificationError::Join)
-}
-
-fn run_process_blocking(
-    spec: &ProcessSpec,
-    definition: &CheckDefinition,
-    timeout: Duration,
-    limit: usize,
-) -> CheckResult {
     let invocation = spec.invocation();
     if !spec.working_directory.is_dir() {
-        return check_result(
+        return Ok(check_result(
             definition,
             CheckResultClass::InvalidWorkingDirectory,
             None,
@@ -640,89 +626,126 @@ fn run_process_blocking(
             String::new(),
             "working directory is not a directory".into(),
             invocation,
-        );
+        ));
     }
-    let (executable, _materialized) = match executable_for_run(spec) {
+    let (executable, _materialized) = match executable_for_run(&spec) {
         Ok(executable) => executable,
         Err(error) => {
-            return check_result(
+            let (error, truncated) = bounded_diagnostic(error, limit);
+            return Ok(check_result(
                 definition,
                 CheckResultClass::RejectedExecutable,
                 None,
                 false,
-                false,
+                truncated,
                 String::new(),
                 error,
                 invocation,
-            );
+            ));
         }
     };
-    let mut child = match Command::new(&executable)
-        .args(&spec.arguments)
-        .current_dir(&spec.working_directory)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(error) => {
-            return check_result(
+    let request = ProcessRequest::new(
+        executable.into_os_string(),
+        spec.arguments.into_iter().map(Into::into).collect(),
+        spec.working_directory,
+        timeout,
+        StreamLimit::new(limit),
+        StreamLimit::new(limit),
+        format!("verification check '{}'", definition.id()),
+    );
+    let outcome = execute(request).await;
+    Ok(map_process_outcome(definition, invocation, outcome, limit))
+}
+
+fn map_process_outcome(
+    definition: &CheckDefinition,
+    invocation: ProcessInvocation,
+    outcome: ProcessOutcome,
+    limit: usize,
+) -> CheckResult {
+    match outcome {
+        ProcessOutcome::Success { status, output, .. } => process_output_result(
+            definition,
+            CheckResultClass::Passed,
+            status.code(),
+            false,
+            output,
+            invocation,
+        ),
+        ProcessOutcome::NonZeroExit { status, output, .. } => process_output_result(
+            definition,
+            CheckResultClass::Failed,
+            status.code(),
+            false,
+            output,
+            invocation,
+        ),
+        ProcessOutcome::SpawnFailure { error, .. } => {
+            let (stderr, truncated) = bounded_diagnostic(error.to_string(), limit);
+            check_result(
                 definition,
                 CheckResultClass::SpawnFailed,
                 None,
                 false,
-                false,
+                truncated,
                 String::new(),
-                error.to_string(),
+                stderr,
                 invocation,
-            );
+            )
         }
-    };
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let stdout_reader = std::thread::spawn(move || read_bounded(stdout, limit));
-    let stderr_reader = std::thread::spawn(move || read_bounded(stderr, limit));
-    let started = Instant::now();
-    let (status, timed_out) = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break (Some(status), false),
-            Ok(None) if started.elapsed() < timeout => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                break (child.wait().ok(), true);
-            }
-            Err(_) => break (None, false),
-        }
-    };
-    let (stdout, stdout_truncated) = stdout_reader
-        .join()
-        .unwrap_or_else(|_| (b"stdout reader failed".to_vec(), true));
-    let (stderr, stderr_truncated) = stderr_reader
-        .join()
-        .unwrap_or_else(|_| (b"stderr reader failed".to_vec(), true));
-    let class = if timed_out {
-        CheckResultClass::TimedOut
-    } else if status
-        .as_ref()
-        .is_some_and(std::process::ExitStatus::success)
-    {
-        CheckResultClass::Passed
-    } else {
-        CheckResultClass::Failed
-    };
+        ProcessOutcome::WaitFailure { output, .. }
+        | ProcessOutcome::OutputFailure { output, .. } => process_output_result(
+            definition,
+            CheckResultClass::Failed,
+            None,
+            false,
+            output,
+            invocation,
+        ),
+        ProcessOutcome::TimedOut { output, .. } => process_output_result(
+            definition,
+            CheckResultClass::TimedOut,
+            None,
+            true,
+            output,
+            invocation,
+        ),
+    }
+}
+
+fn process_output_result(
+    definition: &CheckDefinition,
+    class: CheckResultClass,
+    exit_code: Option<i32>,
+    timed_out: bool,
+    output: ProcessOutput,
+    invocation: ProcessInvocation,
+) -> CheckResult {
+    let output_truncated = output.stdout().truncated() || output.stderr().truncated();
+    let stdout = String::from_utf8_lossy(output.stdout().bytes()).into_owned();
+    let stderr = String::from_utf8_lossy(output.stderr().bytes()).into_owned();
     check_result(
         definition,
         class,
-        status.and_then(|status| status.code()),
+        exit_code,
         timed_out,
-        stdout_truncated || stderr_truncated,
-        String::from_utf8_lossy(&stdout).into_owned(),
-        String::from_utf8_lossy(&stderr).into_owned(),
+        output_truncated,
+        stdout,
+        stderr,
         invocation,
     )
+}
+
+fn bounded_diagnostic(mut diagnostic: String, limit: usize) -> (String, bool) {
+    if diagnostic.len() <= limit {
+        return (diagnostic, false);
+    }
+    let mut end = limit;
+    while !diagnostic.is_char_boundary(end) {
+        end -= 1;
+    }
+    diagnostic.truncate(end);
+    (diagnostic, true)
 }
 
 struct MaterializedExecutable {
@@ -835,18 +858,6 @@ fn validate_worktree_executable(
     Ok(())
 }
 
-fn read_bounded<R: Read>(reader: Option<R>, limit: usize) -> (Vec<u8>, bool) {
-    let Some(reader) = reader else {
-        return (Vec::new(), false);
-    };
-    let take_limit = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
-    let mut bytes = Vec::with_capacity(limit.min(64 * 1024));
-    let _ = reader.take(take_limit).read_to_end(&mut bytes);
-    let truncated = bytes.len() > limit;
-    bytes.truncate(limit);
-    (bytes, truncated)
-}
-
 #[expect(
     clippy::too_many_arguments,
     reason = "one complete bounded check result is normalized at this boundary"
@@ -896,7 +907,11 @@ pub(super) fn mapped_process(
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{
+        fs,
+        process::{Command, Stdio},
+        time::Instant,
+    };
 
     use super::super::{
         check_policy::CheckPolicy,
@@ -912,84 +927,145 @@ mod tests {
     };
     use super::*;
 
-    fn definition() -> CheckDefinition {
-        super::super::check_policy::CheckPolicy::parse(include_bytes!(
-            "../../.surgeist/checks.json"
-        ))
-        .expect("repository policy")
-        .checks()
-        .first()
-        .expect("format definition")
-        .clone()
+    #[tokio::test]
+    async fn zero_exit_is_classified_as_passed() {
+        let result = run_process_check(
+            process_fixture("cargo", &["--version"], fixture_root()),
+            &process_definition(2_000, 1_024),
+        )
+        .await
+        .expect("successful verification result");
+
+        assert_eq!(result.class, CheckResultClass::Passed);
     }
 
-    #[test]
-    fn process_capture_is_bounded_and_timeout_kills_the_child() {
-        let cwd = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let noisy = run_process_blocking(
-            &ProcessSpec {
-                provider: "test",
-                executable: PathBuf::from("yes"),
-                arguments: Vec::new(),
-                working_directory: cwd.clone(),
-                repository_root: cwd.clone(),
-                accepted_executable: None,
-            },
-            &definition(),
-            Duration::from_secs(2),
-            256,
-        );
-        assert!(noisy.output_truncated);
-        assert!(noisy.stdout.len() <= 256);
+    #[tokio::test]
+    async fn non_zero_exit_is_classified_as_failed() {
+        let result = run_process_check(
+            process_fixture("git", &["surgeist-no-such-subcommand"], fixture_root()),
+            &process_definition(2_000, 1_024),
+        )
+        .await
+        .expect("non-zero verification result");
 
-        let timed = run_process_blocking(
-            &ProcessSpec {
-                provider: "test",
-                executable: PathBuf::from("sleep"),
-                arguments: vec!["2".into()],
-                working_directory: cwd.clone(),
-                repository_root: cwd,
-                accepted_executable: None,
-            },
-            &definition(),
-            Duration::from_millis(100),
-            256,
-        );
-        assert_eq!(timed.class, CheckResultClass::TimedOut);
-        assert!(timed.timed_out);
+        assert_eq!(result.class, CheckResultClass::Failed);
+        assert!(result.exit_code.is_some_and(|code| code != 0));
     }
 
-    #[test]
-    fn process_outcomes_distinguish_spawn_and_working_directory_failures() {
-        let missing_cwd = run_process_blocking(
-            &ProcessSpec {
-                provider: "test",
-                executable: PathBuf::from("cargo"),
-                arguments: vec!["--version".into()],
-                working_directory: PathBuf::from("/definitely/not/a/p02/directory"),
-                repository_root: PathBuf::from("/definitely/not/a/p02/directory"),
-                accepted_executable: None,
-            },
-            &definition(),
-            Duration::from_secs(1),
-            256,
-        );
-        assert_eq!(missing_cwd.class, CheckResultClass::InvalidWorkingDirectory);
+    #[tokio::test]
+    async fn missing_working_directory_is_classified_as_invalid() {
+        let result = run_process_check(
+            process_fixture(
+                "cargo",
+                &["--version"],
+                PathBuf::from("/definitely/not/a/p05/c02/t03/directory"),
+            ),
+            &process_definition(1_000, 256),
+        )
+        .await
+        .expect("invalid-directory verification result");
 
-        let missing_program = run_process_blocking(
-            &ProcessSpec {
-                provider: "test",
-                executable: PathBuf::from("surgeist-t04-no-such-program"),
-                arguments: Vec::new(),
-                working_directory: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-                repository_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-                accepted_executable: None,
-            },
-            &definition(),
-            Duration::from_secs(1),
-            256,
-        );
-        assert_eq!(missing_program.class, CheckResultClass::SpawnFailed);
+        assert_eq!(result.class, CheckResultClass::InvalidWorkingDirectory);
+    }
+
+    #[tokio::test]
+    async fn absent_executable_is_classified_as_spawn_failed() {
+        let result = run_process_check(
+            process_fixture("surgeist-t03-no-such-program", &[], fixture_root()),
+            &process_definition(1_000, 256),
+        )
+        .await
+        .expect("spawn-failure verification result");
+
+        assert_eq!(result.class, CheckResultClass::SpawnFailed);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wall_deadline_is_classified_as_timed_out() {
+        let result = run_process_check(
+            process_fixture("sh", &["-c", "while :; do :; done"], fixture_root()),
+            &process_definition(100, 256),
+        )
+        .await
+        .expect("timeout verification result");
+
+        assert_eq!(result.class, CheckResultClass::TimedOut);
+        assert!(result.timed_out);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdout_over_limit_sets_combined_truncation_without_changing_stderr() {
+        let result = run_process_check(
+            process_fixture(
+                "sh",
+                &["-c", "printf '%0300d' 0; printf ok >&2"],
+                fixture_root(),
+            ),
+            &process_definition(1_000, 256),
+        )
+        .await
+        .expect("truncated verification result");
+
+        assert!(result.output_truncated);
+        assert_eq!(result.stdout.len(), 256);
+        assert_eq!(result.stderr, "ok");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn descendant_held_pipe_finishes_within_cleanup_watchdog() {
+        use std::os::unix::process::CommandExt as _;
+
+        const WATCHDOG: Duration = Duration::from_secs(7);
+        let executable = std::env::current_exe().expect("current test executable");
+        let mut helper = Command::new(executable);
+        helper
+            .args([
+                "--ignored",
+                "--exact",
+                "coordination::verification::tests::descendant_held_pipe_helper",
+                "--nocapture",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let mut helper = helper.spawn().expect("spawn descendant-pipe helper");
+        let helper_pid = helper.id();
+        let started = Instant::now();
+        loop {
+            match helper.try_wait().expect("observe descendant-pipe helper") {
+                Some(status) => {
+                    assert!(status.success(), "descendant-pipe helper failed: {status}");
+                    break;
+                }
+                None if started.elapsed() < WATCHDOG => std::thread::yield_now(),
+                None => {
+                    terminate_process_group(helper_pid);
+                    let _ = helper.wait();
+                    panic!("descendant-held verification pipes did not finish within {WATCHDOG:?}");
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "executed by the bounded diagnostic watchdog"]
+    async fn descendant_held_pipe_helper() {
+        let result = run_process_check(
+            process_fixture(
+                "sh",
+                &["-c", "(while :; do :; done) & while :; do :; done"],
+                fixture_root(),
+            ),
+            &process_definition(100, 256),
+        )
+        .await
+        .expect("descendant-held-pipe verification result");
+        assert_eq!(result.class, CheckResultClass::TimedOut);
     }
 
     #[tokio::test]
@@ -1198,8 +1274,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn repository_task_executes_the_exact_accepted_executable_blob() {
+    #[tokio::test]
+    async fn repository_task_executes_the_exact_accepted_executable_blob() {
         use std::os::unix::fs::PermissionsExt;
 
         let repository = VerificationRepository::new();
@@ -1216,12 +1292,9 @@ mod tests {
             .invocation()
             .accepted_blob_id
             .expect("accepted blob binding");
-        let result = run_process_blocking(
-            &spec,
-            &repository_task_definition(),
-            Duration::from_secs(2),
-            1024,
-        );
+        let result = run_process_check(spec, &repository_task_definition())
+            .await
+            .expect("accepted repository task result");
 
         assert_eq!(result.class, CheckResultClass::Passed);
         assert_eq!(result.stdout, "accepted");
@@ -1229,12 +1302,12 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn repository_task_rejects_committed_and_worktree_symlinks() {
+    #[tokio::test]
+    async fn committed_repository_task_symlink_is_rejected_before_specification() {
         use std::os::unix::fs::{PermissionsExt, symlink};
 
         let outside = std::env::temp_dir().join(format!(
-            "surgeist-agent-t04-outside-{}",
+            "surgeist-agent-t03-committed-symlink-{}",
             uuid::Uuid::now_v7()
         ));
         fs::write(&outside, "#!/bin/sh\nprintf escaped\n").expect("outside executable");
@@ -1246,6 +1319,22 @@ mod tests {
         symlink(&outside, committed_link.path().join("checks/run")).expect("committed link");
         committed_link.commit_all("committed link");
         assert!(repository_task_spec_for(&committed_link, "checks/run").is_err());
+
+        fs::remove_file(outside).expect("remove outside executable");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn worktree_repository_task_symlink_is_classified_as_rejected_executable() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let outside = std::env::temp_dir().join(format!(
+            "surgeist-agent-t03-worktree-symlink-{}",
+            uuid::Uuid::now_v7()
+        ));
+        fs::write(&outside, "#!/bin/sh\nprintf escaped\n").expect("outside executable");
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o755))
+            .expect("outside executable mode");
 
         let replacement = VerificationRepository::new();
         replacement.write("checks/run", "#!/bin/sh\nprintf accepted\n");
@@ -1259,20 +1348,17 @@ mod tests {
             repository_task_spec_for(&replacement, "checks/run").expect("accepted repository task");
         fs::remove_file(replacement.path().join("checks/run")).expect("remove worktree task");
         symlink(&outside, replacement.path().join("checks/run")).expect("replacement link");
-        let result = run_process_blocking(
-            &spec,
-            &repository_task_definition(),
-            Duration::from_secs(2),
-            1024,
-        );
+        let result = run_process_check(spec, &repository_task_definition())
+            .await
+            .expect("symlink rejection result");
         assert_eq!(result.class, CheckResultClass::RejectedExecutable);
         assert!(!result.stdout.contains("escaped"));
         fs::remove_file(outside).expect("remove outside executable");
     }
 
     #[cfg(unix)]
-    #[test]
-    fn repository_task_rejects_changed_worktree_executable() {
+    #[tokio::test]
+    async fn repository_task_rejects_changed_worktree_executable() {
         use std::os::unix::fs::PermissionsExt;
 
         let repository = VerificationRepository::new();
@@ -1302,23 +1388,28 @@ mod tests {
             base.as_str(),
         )
         .expect("repository task process");
-        let result = run_process_blocking(
-            &spec,
-            &repository_task_definition(),
-            Duration::from_secs(2),
-            1024,
-        );
+        let result = run_process_check(spec, &repository_task_definition())
+            .await
+            .expect("changed worktree executable result");
 
-        assert_ne!(result.class, CheckResultClass::Passed);
+        assert_eq!(result.class, CheckResultClass::RejectedExecutable);
     }
 
     #[cfg(unix)]
     #[test]
-    fn repository_task_rejects_non_executable_and_absent_blobs() {
+    fn non_executable_repository_task_blob_is_rejected_before_specification() {
         let repository = VerificationRepository::new();
         repository.write("checks/run", "#!/bin/sh\nprintf inactive\n");
         repository.commit_all("non executable task");
         assert!(repository_task_spec_for(&repository, "checks/run").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn absent_repository_task_blob_is_rejected_before_specification() {
+        let repository = VerificationRepository::new();
+        repository.write("README.md", "repository without task\n");
+        repository.commit_all("repository without task");
         assert!(repository_task_spec_for(&repository, "checks/missing").is_err());
     }
 
@@ -1437,6 +1528,65 @@ mod tests {
         .first()
         .expect("repository task definition")
         .clone()
+    }
+
+    fn process_definition(timeout_ms: u64, output_limit_bytes: u64) -> CheckDefinition {
+        CheckPolicy::parse(
+            format!(
+                r#"{{
+                  "schema": 1,
+                  "checks": [{{
+                    "id": "process-fixture",
+                    "provider": {{
+                      "kind": "git_integrity",
+                      "operation": "object_connectivity"
+                    }},
+                    "roles": ["worker"],
+                    "stages": ["implementation"],
+                    "disposition": "required",
+                    "working_directory": {{"kind": "repository_root"}},
+                    "timeout_ms": {timeout_ms},
+                    "output_limit_bytes": {output_limit_bytes}
+                  }}]
+                }}"#
+            )
+            .as_bytes(),
+        )
+        .expect("process fixture policy")
+        .checks()
+        .first()
+        .expect("process fixture definition")
+        .clone()
+    }
+
+    fn fixture_root() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    }
+
+    fn process_fixture(executable: &str, arguments: &[&str], cwd: PathBuf) -> ProcessSpec {
+        ProcessSpec {
+            provider: "test",
+            executable: PathBuf::from(executable),
+            arguments: arguments
+                .iter()
+                .map(|argument| (*argument).into())
+                .collect(),
+            working_directory: cwd.clone(),
+            repository_root: cwd,
+            accepted_executable: None,
+        }
+    }
+
+    #[cfg(unix)]
+    fn terminate_process_group(process_id: u32) {
+        let status = Command::new("kill")
+            .args(["-KILL", &format!("-{process_id}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("terminate descendant-pipe helper group");
+        assert!(status.success(), "could not terminate helper process group");
     }
 
     fn repository_task_spec_for(
