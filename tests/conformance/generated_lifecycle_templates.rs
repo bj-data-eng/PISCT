@@ -664,7 +664,6 @@ fn scenario(id: &str, repositories: Value, clients: Value, steps: Vec<Value>) ->
         "platform": "any",
         "database_fixture": "exact_v5",
         "lifecycle_oracle": "canonical",
-        "coverage": [{"kind": "invariant", "id": "closed-language"}],
         "repositories": repositories,
         "clients": clients,
         "steps": steps

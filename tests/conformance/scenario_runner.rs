@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     ffi::{OsStr, OsString},
     fs,
     path::{Component, Path, PathBuf},
@@ -25,8 +25,8 @@ use super::{
     process::McpProcess,
     scenario_assertion::{AssertionContext, StateObservation, apply_assertion},
     scenario_capture::{
-        BarrierResultId, CaptureSource, CaptureStore, NormalizedReadbackResult,
-        OrderedBarrierResult, ReadbackResultId, fixture_capture_ids,
+        BarrierResultId, CaptureStore, NormalizedReadbackResult, OrderedBarrierResult,
+        ReadbackResultId, fixture_capture_ids,
     },
     scenario_loader::{discover_scenario_files, load_scenario_file},
     scenario_model::{
@@ -98,11 +98,7 @@ pub(crate) fn classify_expected_result(
 #[derive(Debug)]
 pub(crate) struct ScenarioRunReport {
     fixture_root: PathBuf,
-    controls: Vec<&'static str>,
-    state_effects: Vec<&'static str>,
     process_live_after_cleanup: u64,
-    retained_readbacks: BTreeMap<String, NormalizedReadbackResult>,
-    ordered_barrier_results: BTreeMap<String, OrderedBarrierResult>,
     generated_lifecycle_receipts: Vec<ExecutedLifecycleReceipt>,
 }
 
@@ -111,26 +107,8 @@ impl ScenarioRunReport {
         &self.fixture_root
     }
 
-    pub(crate) fn executed_controls(&self) -> Vec<&'static str> {
-        self.controls.clone()
-    }
-
-    pub(crate) fn observed_state_effects(&self) -> Vec<&'static str> {
-        self.state_effects.clone()
-    }
-
     pub(crate) fn process_live_after_cleanup(&self) -> u64 {
         self.process_live_after_cleanup
-    }
-
-    pub(crate) fn retained_readback(&self, id: &str) -> Option<&NormalizedReadbackResult> {
-        self.retained_readbacks
-            .get(ReadbackResultId::for_step(id).capture_id())
-    }
-
-    pub(crate) fn ordered_barrier_result(&self, group: &str) -> Option<&OrderedBarrierResult> {
-        self.ordered_barrier_results
-            .get(BarrierResultId::for_group(group).capture_id())
     }
 
     pub(crate) fn generated_lifecycle_receipts(&self) -> &[ExecutedLifecycleReceipt] {
@@ -198,12 +176,6 @@ struct CompletedRuntimeCall {
     publications: Vec<(String, Value)>,
 }
 
-#[derive(Debug, Clone, Copy)]
-enum ParallelFinishOrder {
-    Declared,
-    ReverseForTest,
-}
-
 struct CallFailureEvidence<'a> {
     observed: Option<&'a Value>,
     oracle_state: Option<&'a Value>,
@@ -231,10 +203,7 @@ struct ScenarioRuntime<'a> {
     transport_client: McpClient,
     captures: CaptureStore,
     groups: BTreeMap<String, PendingGroup>,
-    controls: BTreeSet<&'static str>,
-    state_effects: BTreeSet<&'static str>,
     metrics: ScenarioMetrics,
-    parallel_finish_order: ParallelFinishOrder,
     oracle_adapter: Option<LifecycleObservationAdapter>,
     generated_receipt_capture: Option<GeneratedReceiptCapture>,
     public_workspaces: RefCell<BTreeMap<String, String>>,
@@ -244,37 +213,20 @@ pub(super) fn run_checked_in_scenario_by_id(
     _authority: &super::scenarios::ValidatedDispatch,
     scenario_id: &str,
 ) -> Result<ScenarioRunReport, String> {
-    run_checked_in_scenario_by_id_with_order(scenario_id, ParallelFinishOrder::Declared)
-}
-
-pub(super) fn run_checked_in_scenario_reversing_parallel_for_test(
-    _authority: &super::scenarios::ValidatedDispatch,
-    scenario_id: &str,
-) -> Result<ScenarioRunReport, String> {
-    run_checked_in_scenario_by_id_with_order(scenario_id, ParallelFinishOrder::ReverseForTest)
-}
-
-fn run_checked_in_scenario_by_id_with_order(
-    scenario_id: &str,
-    parallel_finish_order: ParallelFinishOrder,
-) -> Result<ScenarioRunReport, String> {
     let root =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/conformance/scenario_cases/schema-v1");
     let paths = discover_scenario_files(&root).map_err(|error| error.to_string())?;
     for path in paths {
         let scenario = load_scenario_file(&path).map_err(|error| error.to_string())?;
         if scenario.document().id() == scenario_id {
-            return run_validated_scenario(&scenario, parallel_finish_order);
+            return run_validated_scenario(&scenario);
         }
     }
     Err(format!("checked-in scenario {scenario_id:?} was not found"))
 }
 
-fn run_validated_scenario(
-    validated: &ValidatedScenario,
-    parallel_finish_order: ParallelFinishOrder,
-) -> Result<ScenarioRunReport, String> {
-    let mut runtime = ScenarioRuntime::new(validated, parallel_finish_order)?;
+fn run_validated_scenario(validated: &ValidatedScenario) -> Result<ScenarioRunReport, String> {
+    let mut runtime = ScenarioRuntime::new(validated)?;
     if let Err(error) = runtime.execute() {
         runtime.fixture.retain_on_failure();
         let _ = runtime.stop_gracefully();
@@ -283,25 +235,11 @@ fn run_validated_scenario(
     runtime.finish()
 }
 
-pub(super) fn run_failing_validated_scenario_for_test(
-    _authority: &super::scenarios::ValidatedDispatch,
-    validated: &ValidatedScenario,
-) -> Result<(String, PathBuf), String> {
-    let mut runtime = ScenarioRuntime::new(validated, ParallelFinishOrder::Declared)?;
-    let fixture_root = runtime.fixture.root().to_owned();
-    let error = runtime
-        .execute()
-        .expect_err("diagnostic regression scenario must fail");
-    runtime.fixture.retain_on_failure();
-    runtime.stop_gracefully()?;
-    Ok((error, fixture_root))
-}
-
 pub(super) fn run_validated_scenario_for_generated_receipt(
     validated: &ValidatedScenario,
     selection: GeneratedReceiptSelection,
 ) -> Result<ScenarioRunReport, String> {
-    let mut runtime = ScenarioRuntime::new(validated, ParallelFinishOrder::Declared)?;
+    let mut runtime = ScenarioRuntime::new(validated)?;
     runtime.generated_receipt_capture = Some(GeneratedReceiptCapture::new(selection));
     if let Err(error) = runtime.execute() {
         runtime.fixture.retain_on_failure();
@@ -312,10 +250,7 @@ pub(super) fn run_validated_scenario_for_generated_receipt(
 }
 
 impl<'a> ScenarioRuntime<'a> {
-    fn new(
-        validated: &'a ValidatedScenario,
-        parallel_finish_order: ParallelFinishOrder,
-    ) -> Result<Self, String> {
+    fn new(validated: &'a ValidatedScenario) -> Result<Self, String> {
         let document = validated.document();
         let metrics = ScenarioMetrics::new();
         let fixture = ScenarioFixture::new(document.id(), metrics.clone())?;
@@ -353,14 +288,12 @@ impl<'a> ScenarioRuntime<'a> {
                 .publish(
                     automatic[0].capture_id(),
                     Value::String(root.to_string_lossy().into_owned()),
-                    CaptureSource::FixturePath,
                 )
                 .map_err(|error| error.to_string())?;
             captures
                 .publish(
                     automatic[1].capture_id(),
                     Value::String(head.trim().to_owned()),
-                    CaptureSource::FixtureHead,
                 )
                 .map_err(|error| error.to_string())?;
             for (capture, worktree) in automatic.iter().skip(2).zip(declaration.linked_worktrees())
@@ -372,7 +305,6 @@ impl<'a> ScenarioRuntime<'a> {
                     .publish(
                         capture.capture_id(),
                         Value::String(path.to_string_lossy().into_owned()),
-                        CaptureSource::FixturePath,
                     )
                     .map_err(|error| error.to_string())?;
             }
@@ -413,10 +345,7 @@ impl<'a> ScenarioRuntime<'a> {
             transport_client,
             captures,
             groups: BTreeMap::new(),
-            controls: BTreeSet::new(),
-            state_effects: BTreeSet::new(),
             metrics,
-            parallel_finish_order,
             oracle_adapter,
             generated_receipt_capture: None,
             public_workspaces: RefCell::new(BTreeMap::new()),
@@ -436,7 +365,6 @@ impl<'a> ScenarioRuntime<'a> {
                     captures,
                     state_effect,
                 } => {
-                    self.controls.insert("mcp_call");
                     self.execute_call(
                         index,
                         RuntimeCall {
@@ -449,7 +377,6 @@ impl<'a> ScenarioRuntime<'a> {
                             captures: captures.clone(),
                             state_effect: state_effect.clone(),
                         },
-                        CaptureSource::Response,
                     )?;
                 }
                 Step::Readback {
@@ -462,7 +389,6 @@ impl<'a> ScenarioRuntime<'a> {
                     captures,
                     state_effect,
                 } => {
-                    self.controls.insert("readback");
                     let completed = self.execute_call(
                         index,
                         RuntimeCall {
@@ -475,7 +401,6 @@ impl<'a> ScenarioRuntime<'a> {
                             captures: captures.clone(),
                             state_effect: state_effect.clone(),
                         },
-                        CaptureSource::Response,
                     )?;
                     self.captures
                         .publish_readback(
@@ -495,7 +420,6 @@ impl<'a> ScenarioRuntime<'a> {
                     message,
                     capture,
                 } => {
-                    self.controls.insert("git_commit");
                     let root = self.repository_root(repository)?.to_owned();
                     apply_file_changes(&root, changes).map_err(|error| {
                         self.control_failure(
@@ -518,7 +442,7 @@ impl<'a> ScenarioRuntime<'a> {
                                 )
                             })?;
                     self.captures
-                        .publish(capture, Value::String(commit), CaptureSource::GitCommit)
+                        .publish(capture, Value::String(commit))
                         .map_err(|error| {
                             self.control_failure(
                                 index,
@@ -534,7 +458,6 @@ impl<'a> ScenarioRuntime<'a> {
                     repository,
                     changes,
                 } => {
-                    self.controls.insert("git_dirty");
                     let root = self.repository_root(repository)?.to_owned();
                     apply_file_changes(&root, changes).map_err(|error| {
                         self.control_failure(
@@ -551,14 +474,12 @@ impl<'a> ScenarioRuntime<'a> {
                     repository,
                     paths,
                 } => {
-                    self.controls.insert("git_clean");
                     let root = self.repository_root(repository)?.to_owned();
                     clean_declared_paths(&root, paths).map_err(|error| {
                         self.control_failure(index, id, repository, json!({"paths":paths}), error)
                     })?;
                 }
                 Step::ServerRestart { id } => {
-                    self.controls.insert("server_restart");
                     self.stop_gracefully().map_err(|error| {
                         self.control_failure(index, id, "-", Value::Null, error)
                     })?;
@@ -569,17 +490,14 @@ impl<'a> ScenarioRuntime<'a> {
                     self.process = Some(process);
                 }
                 Step::LeaderKill { id } => {
-                    self.controls.insert("leader_kill");
                     self.kill_leader().map_err(|error| {
                         self.control_failure(index, id, "-", Value::Null, error)
                     })?;
                 }
                 Step::Parallel { id, group, calls } => {
-                    self.controls.insert("parallel");
                     self.begin_parallel(index, id, group, calls)?;
                 }
                 Step::Barrier { id, group } => {
-                    self.controls.insert("barrier");
                     self.finish_parallel(index, id, group)?;
                 }
             }
@@ -591,7 +509,6 @@ impl<'a> ScenarioRuntime<'a> {
         &mut self,
         index: usize,
         call: RuntimeCall,
-        source: CaptureSource,
     ) -> Result<CompletedRuntimeCall, String> {
         let arguments = self
             .captures
@@ -769,9 +686,8 @@ impl<'a> ScenarioRuntime<'a> {
         } else {
             client.call_tool(&call.tool, arguments, Some(metadata))
         };
-        let completed = self.complete_call(
-            index, call, request, repository, before, result, source, false,
-        )?;
+        let completed =
+            self.complete_call(index, call, request, repository, before, result, false)?;
         if generated_target {
             self.oracle_adapter = None;
         }
@@ -878,13 +794,7 @@ impl<'a> ScenarioRuntime<'a> {
                 "parallel group is not active",
             )
         })?;
-        let mut pending_calls = pending.calls.into_iter().enumerate().collect::<Vec<_>>();
-        if matches!(
-            self.parallel_finish_order,
-            ParallelFinishOrder::ReverseForTest
-        ) {
-            pending_calls.reverse();
-        }
+        let pending_calls = pending.calls.into_iter().enumerate().collect::<Vec<_>>();
         let mut completions = Vec::with_capacity(pending_calls.len());
         for (declared_index, pending_call) in pending_calls {
             let (_, _, repository) = self.client_context(&pending_call.call.client)?;
@@ -900,7 +810,6 @@ impl<'a> ScenarioRuntime<'a> {
                 repository,
                 pending_call.before,
                 result,
-                CaptureSource::ParallelResponse,
                 true,
             )?;
             completions.push((declared_index, completed));
@@ -909,7 +818,7 @@ impl<'a> ScenarioRuntime<'a> {
         for (_, completed) in &completions {
             for (capture, value) in &completed.publications {
                 self.captures
-                    .publish_parallel(capture, value.clone(), CaptureSource::ParallelResponse)
+                    .publish_parallel(capture, value.clone())
                     .map_err(|error| {
                         self.control_failure(
                             index,
@@ -943,7 +852,6 @@ impl<'a> ScenarioRuntime<'a> {
         repository: String,
         before: Option<Value>,
         result: Result<Value, HarnessError>,
-        source: CaptureSource,
         defer_publication: bool,
     ) -> Result<CompletedRuntimeCall, String> {
         let observed_class = classify_expected_result(&result);
@@ -1046,7 +954,7 @@ impl<'a> ScenarioRuntime<'a> {
                 publications.push((capture.id().to_owned(), value));
             } else {
                 self.captures
-                    .publish(capture.id(), value, source)
+                    .publish(capture.id(), value)
                     .map_err(|error| {
                         self.call_failure(
                             index,
@@ -1080,8 +988,6 @@ impl<'a> ScenarioRuntime<'a> {
     }
 
     fn capture_before_state(&mut self, call: &RuntimeCall) -> Result<Option<Value>, String> {
-        self.state_effects
-            .insert(state_effect_label(&call.state_effect));
         if matches!(call.state_effect, StateEffect::None) {
             return Ok(None);
         }
@@ -1319,10 +1225,6 @@ impl<'a> ScenarioRuntime<'a> {
             ));
         }
         self.stop_gracefully()?;
-        let controls = self.controls.iter().copied().collect();
-        let state_effects = self.state_effects.iter().copied().collect();
-        let retained_readbacks = self.captures.retained_readbacks();
-        let ordered_barrier_results = self.captures.ordered_barrier_results();
         let generated_lifecycle_receipts = self
             .generated_receipt_capture
             .take()
@@ -1334,11 +1236,7 @@ impl<'a> ScenarioRuntime<'a> {
         let process_live_after_cleanup = self.metrics.snapshot().process_live;
         Ok(ScenarioRunReport {
             fixture_root: root,
-            controls,
-            state_effects,
             process_live_after_cleanup,
-            retained_readbacks,
-            ordered_barrier_results,
             generated_lifecycle_receipts,
         })
     }
@@ -1892,13 +1790,4 @@ fn public_workspace_key(value: &Value) -> Option<&str> {
     value
         .pointer("/structuredContent/workspace/workspace_key")
         .and_then(Value::as_str)
-}
-
-fn state_effect_label(effect: &StateEffect) -> &'static str {
-    match effect {
-        StateEffect::None => "none",
-        StateEffect::Unchanged => "unchanged",
-        StateEffect::CursorDelta { .. } => "cursor_delta",
-        StateEffect::Readback { .. } => "readback",
-    }
 }

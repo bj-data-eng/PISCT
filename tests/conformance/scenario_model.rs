@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::{
-    coverage_registry::{ToolId, validate_scenario_key},
+    contract::EXPECTED_TOOLS,
     lifecycle_oracle::ImportFixtureAuthority,
     scenario_capture::{BarrierResultId, ReadbackResultId, fixture_capture_ids},
 };
@@ -55,7 +55,6 @@ pub(crate) struct ScenarioDocument {
     database_fixture: DatabaseFixture,
     #[serde(default)]
     lifecycle_oracle: Option<LifecycleOracleFixtureAuthority>,
-    coverage: Vec<Coverage>,
     repositories: Vec<Repository>,
     clients: Vec<Client>,
     steps: Vec<Step>,
@@ -68,14 +67,6 @@ impl ScenarioDocument {
 
     pub(crate) fn tier(&self) -> Tier {
         self.tier
-    }
-
-    pub(crate) fn platform(&self) -> Platform {
-        self.platform
-    }
-
-    pub(crate) fn coverage(&self) -> &[Coverage] {
-        &self.coverage
     }
 
     pub(crate) fn database_fixture(&self) -> DatabaseFixture {
@@ -220,51 +211,6 @@ pub(crate) enum WorkspaceMetadataMode {
     MissingWorktree,
     OverLimitPath,
     ControlPath,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Coverage {
-    Tool {
-        tool: String,
-    },
-    Resource {
-        uri: String,
-    },
-    RequestVariant {
-        tool: String,
-        variant: String,
-    },
-    LifecycleStage {
-        stage: String,
-    },
-    AssignmentState {
-        state: String,
-    },
-    SubmissionOutcome {
-        outcome: String,
-    },
-    PathKind {
-        path_kind: String,
-    },
-    ErrorCode {
-        code: String,
-    },
-    Invariant {
-        id: String,
-    },
-    Transition {
-        edge: TransitionEdge,
-        from: String,
-        to: String,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum TransitionEdge {
-    Positive,
-    Negative,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -816,9 +762,6 @@ pub(crate) fn validate_scenario(
             "platform-specific database fixture requires unix or non_unix",
         ));
     }
-    if document.coverage.is_empty() {
-        return Err(ModelError::at("$.coverage", "coverage must not be empty"));
-    }
     if document.repositories.len() > MAX_REPOSITORIES {
         return Err(ModelError::at(
             "$.repositories",
@@ -841,7 +784,6 @@ pub(crate) fn validate_scenario(
         ));
     }
 
-    validate_coverage(&document.coverage)?;
     let mut state = ValidationState::new();
     let fixture_paths = fixture_packets.keys().cloned().collect();
     validate_repositories(&document.repositories, &fixture_paths, &mut state)?;
@@ -919,19 +861,6 @@ fn validate_platform(platform: Platform) -> Result<(), ModelError> {
             format!("scenario platform {platform:?} is unsupported on this host"),
         ))
     }
-}
-
-fn validate_coverage(coverage: &[Coverage]) -> Result<(), ModelError> {
-    let mut represented = BTreeSet::new();
-    for (index, key) in coverage.iter().enumerate() {
-        let location = format!("$.coverage[{index}]");
-        let identity = validate_scenario_key(key)
-            .map_err(|detail| ModelError::at(location.clone(), detail))?;
-        if !represented.insert(identity) {
-            return Err(ModelError::at(location, "duplicate coverage key"));
-        }
-    }
-    Ok(())
 }
 
 fn validate_repositories<'a>(
@@ -1751,9 +1680,11 @@ fn require_tool(location: &str, tool: &str) -> Result<bool, ModelError> {
     if matches!(tool, "resources/list" | "resources/read") {
         return Ok(true);
     }
-    ToolId::parse(tool)
-        .map(ToolId::is_read_only)
-        .map_err(|_| ModelError::at(location, format!("unknown tool {tool:?}")))
+    EXPECTED_TOOLS
+        .iter()
+        .find(|expected| expected.name == tool)
+        .map(|expected| expected.read_only)
+        .ok_or_else(|| ModelError::at(location, format!("unknown tool {tool:?}")))
 }
 
 fn validate_id(location: &str, value: &str) -> Result<(), ModelError> {

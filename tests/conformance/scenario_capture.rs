@@ -87,17 +87,6 @@ impl BarrierResultId {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CaptureSource {
-    FixturePath,
-    FixtureHead,
-    Response,
-    GitCommit,
-    ParallelResponse,
-    ReadbackResult,
-    BarrierResult,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct NormalizedReadbackResult {
     value: Value,
@@ -108,10 +97,6 @@ impl NormalizedReadbackResult {
         Self {
             value: normalize_public_value(value),
         }
-    }
-
-    pub(crate) fn value(&self) -> &Value {
-        &self.value
     }
 }
 
@@ -125,10 +110,6 @@ impl OrderedBarrierResult {
         Self {
             values: values.into_iter().map(normalize_public_value).collect(),
         }
-    }
-
-    pub(crate) fn values(&self) -> &[Value] {
-        &self.values
     }
 }
 
@@ -158,7 +139,6 @@ impl fmt::Display for CaptureError {
 #[derive(Debug, Clone)]
 struct CapturedValue {
     value: Value,
-    source: CaptureSource,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -172,17 +152,11 @@ impl CaptureStore {
         Self::default()
     }
 
-    pub(crate) fn publish(
-        &mut self,
-        id: &str,
-        value: Value,
-        source: CaptureSource,
-    ) -> Result<(), CaptureError> {
+    pub(crate) fn publish(&mut self, id: &str, value: Value) -> Result<(), CaptureError> {
         if self.values.contains_key(id) || self.pending_parallel.contains_key(id) {
             return Err(CaptureError::Duplicate { id: id.to_owned() });
         }
-        self.values
-            .insert(id.to_owned(), CapturedValue { value, source });
+        self.values.insert(id.to_owned(), CapturedValue { value });
         Ok(())
     }
 
@@ -199,17 +173,11 @@ impl CaptureStore {
         Ok(())
     }
 
-    pub(crate) fn publish_parallel(
-        &mut self,
-        id: &str,
-        value: Value,
-        source: CaptureSource,
-    ) -> Result<(), CaptureError> {
+    pub(crate) fn publish_parallel(&mut self, id: &str, value: Value) -> Result<(), CaptureError> {
         if self.pending_parallel.remove(id).is_none() {
             return Err(CaptureError::Unknown { id: id.to_owned() });
         }
-        self.values
-            .insert(id.to_owned(), CapturedValue { value, source });
+        self.values.insert(id.to_owned(), CapturedValue { value });
         Ok(())
     }
 
@@ -218,7 +186,7 @@ impl CaptureStore {
         id: ReadbackResultId,
         result: NormalizedReadbackResult,
     ) -> Result<(), CaptureError> {
-        self.publish(id.capture_id(), result.value, CaptureSource::ReadbackResult)
+        self.publish(id.capture_id(), result.value)
     }
 
     pub(crate) fn reserve_barrier(&mut self, id: BarrierResultId) -> Result<(), CaptureError> {
@@ -230,11 +198,7 @@ impl CaptureStore {
         id: BarrierResultId,
         result: OrderedBarrierResult,
     ) -> Result<(), CaptureError> {
-        self.publish_parallel(
-            id.capture_id(),
-            Value::Array(result.values),
-            CaptureSource::BarrierResult,
-        )
+        self.publish_parallel(id.capture_id(), Value::Array(result.values))
     }
 
     pub(crate) fn get(&self, id: &str) -> Result<&Value, CaptureError> {
@@ -245,36 +209,6 @@ impl CaptureStore {
             return Err(CaptureError::IncompleteParallel { id: id.to_owned() });
         }
         Err(CaptureError::Unknown { id: id.to_owned() })
-    }
-
-    pub(crate) fn retained_readbacks(&self) -> BTreeMap<String, NormalizedReadbackResult> {
-        self.values
-            .iter()
-            .filter(|(_, captured)| captured.source == CaptureSource::ReadbackResult)
-            .map(|(id, captured)| {
-                (
-                    id.clone(),
-                    NormalizedReadbackResult {
-                        value: captured.value.clone(),
-                    },
-                )
-            })
-            .collect()
-    }
-
-    pub(crate) fn ordered_barrier_results(&self) -> BTreeMap<String, OrderedBarrierResult> {
-        self.values
-            .iter()
-            .filter(|(_, captured)| captured.source == CaptureSource::BarrierResult)
-            .map(|(id, captured)| {
-                let values = captured
-                    .value
-                    .as_array()
-                    .expect("barrier publication stores one ordered array")
-                    .clone();
-                (id.clone(), OrderedBarrierResult { values })
-            })
-            .collect()
     }
 
     pub(crate) fn substitute(&self, authored: &Value) -> Result<Value, CaptureError> {

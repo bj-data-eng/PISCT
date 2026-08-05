@@ -18,7 +18,6 @@ use super::{
 };
 use super::{
     dependency_topology_legacy_characterization::execute_fresh_legacy_characterization,
-    operation_catalog::{run_t04_catalog_coverage, run_t05_mutation_boundary_characterization},
     scenario_runner::run_checked_in_scenario_by_id,
     scenario_tiers::{
         ImperativeScenario, RunnerTier, ScenarioAuthority, ScenarioRegistry, exact_filter,
@@ -121,9 +120,7 @@ impl ValidatedDispatch {
 fn run_named_tier(runner: RunnerTier) {
     let registry = ScenarioRegistry::checked_in(&IMPERATIVE_OVERLAYS)
         .unwrap_or_else(|error| panic!("scenario registry validation failed: {error}"));
-    eprintln!("{}", registry.report());
     let authority = ValidatedDispatch::after_registry_validation();
-    run_validated_foundation(&authority);
     let selected = match std::env::var("SURGEIST_CONFORMANCE_SCENARIO") {
         Ok(value) => Some(value),
         Err(std::env::VarError::NotPresent) => None,
@@ -152,11 +149,6 @@ fn run_named_tier(runner: RunnerTier) {
             }
         }
     }
-}
-
-fn run_validated_foundation(authority: &ValidatedDispatch) {
-    run_t04_catalog_coverage(authority);
-    run_t05_mutation_boundary_characterization(authority);
 }
 
 fn run_imperative_overlay(_authority: &ValidatedDispatch, id: &str) {

@@ -99,7 +99,7 @@ impl NormalCutoverCase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ExpectedTool {
     pub(crate) name: &'static str,
-    read_only: bool,
+    pub(crate) read_only: bool,
     destructive: bool,
     idempotent: bool,
     open_world: bool,

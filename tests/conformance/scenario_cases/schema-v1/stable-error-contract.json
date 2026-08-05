@@ -5,26 +5,6 @@
   "tier": "fast",
   "platform": "any",
   "database_fixture": "exact_v5",
-  "coverage": [
-    {"kind": "tool", "tool": "coordinator_create"},
-    {"kind": "tool", "tool": "coordinator_prompt"},
-    {"kind": "tool", "tool": "coordinator_start"},
-    {"kind": "request_variant", "tool": "coordinator_create", "variant": "coordinator_create"},
-    {"kind": "request_variant", "tool": "coordinator_prompt", "variant": "coordinator_prompt"},
-    {"kind": "request_variant", "tool": "coordinator_start", "variant": "coordinator_start"},
-    {"kind": "error_code", "code": "authorization_denied"},
-    {"kind": "error_code", "code": "backend_error"},
-    {"kind": "error_code", "code": "code_exhausted"},
-    {"kind": "error_code", "code": "coordination_rejected"},
-    {"kind": "error_code", "code": "cursor_exhausted"},
-    {"kind": "error_code", "code": "invalid_input"},
-    {"kind": "error_code", "code": "protocol_error"},
-    {"kind": "error_code", "code": "stale_generation"},
-    {"kind": "error_code", "code": "stale_workspace"},
-    {"kind": "error_code", "code": "workspace_ambiguous"},
-    {"kind": "error_code", "code": "workspace_unavailable"},
-    {"kind": "error_code", "code": "workspace_untrusted"}
-  ],
   "repositories": [
     {
       "id": "main",

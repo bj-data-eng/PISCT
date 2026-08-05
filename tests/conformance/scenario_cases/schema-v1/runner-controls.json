@@ -5,30 +5,6 @@
   "tier": "fast",
   "platform": "any",
   "database_fixture": "exact_v5",
-  "coverage": [
-    {
-      "kind": "tool",
-      "tool": "coordinator_status"
-    },
-    {
-      "kind": "tool",
-      "tool": "coordinator_create"
-    },
-    {
-      "kind": "request_variant",
-      "tool": "coordinator_status",
-      "variant": "coordinator_status"
-    },
-    {
-      "kind": "request_variant",
-      "tool": "coordinator_create",
-      "variant": "coordinator_create"
-    },
-    {
-      "kind": "invariant",
-      "id": "typed-runner-controls"
-    }
-  ],
   "repositories": [
     {
       "id": "main",

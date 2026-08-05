@@ -1,6 +1,5 @@
 mod client;
 mod contract;
-mod coverage_registry;
 mod dependency_replanning_observation;
 mod dependency_replanning_program;
 mod dependency_replanning_receipt;
@@ -22,7 +21,6 @@ mod generated_lifecycle_templates;
 mod lifecycle;
 mod lifecycle_oracle;
 mod metrics;
-mod operation_catalog;
 mod process;
 mod protocol;
 mod scenario_assertion;

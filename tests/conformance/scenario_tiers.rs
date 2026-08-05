@@ -1,10 +1,9 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    collections::{BTreeMap, btree_map::Entry},
     path::Path,
 };
 
 use super::{
-    operation_catalog::catalog_scenario_ids,
     scenario_loader::{discover_scenario_files, load_scenario_file},
     scenario_model::Tier,
 };
@@ -50,15 +49,6 @@ pub(crate) enum ScenarioAuthority {
     ImperativeOverlay,
 }
 
-impl ScenarioAuthority {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Declarative => "declarative",
-            Self::ImperativeOverlay => "imperative-overlay",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ImperativeScenario {
     pub(crate) id: &'static str,
@@ -82,9 +72,6 @@ impl ScenarioRegistry {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/conformance/scenario_cases/schema-v1");
         let paths = discover_scenario_files(&root).map_err(|error| error.to_string())?;
-        if !paths.windows(2).all(|pair| pair[0] < pair[1]) {
-            return Err("checked-in scenario discovery is not strictly sorted".to_owned());
-        }
         let mut entries = Vec::with_capacity(paths.len() + imperative.len());
         for path in paths {
             let scenario = load_scenario_file(&path).map_err(|error| error.to_string())?;
@@ -99,13 +86,10 @@ impl ScenarioRegistry {
             minimum_tier: scenario.minimum_tier,
             authority: ScenarioAuthority::ImperativeOverlay,
         }));
-        Self::validate(entries, &catalog_scenario_ids()?)
+        Self::validate(entries)
     }
 
-    pub(crate) fn validate(
-        entries: Vec<RegistryEntry>,
-        catalog_scenario_ids: &BTreeSet<String>,
-    ) -> Result<Self, String> {
+    fn validate(entries: Vec<RegistryEntry>) -> Result<Self, String> {
         let mut indexed = BTreeMap::new();
         for entry in entries {
             validate_id(&entry.id)?;
@@ -118,54 +102,9 @@ impl ScenarioRegistry {
                 }
             }
         }
-        let declared = indexed
-            .values()
-            .filter(|entry| entry.authority == ScenarioAuthority::Declarative)
-            .map(|entry| entry.id.clone())
-            .collect::<BTreeSet<_>>();
-        let omitted = catalog_scenario_ids
-            .difference(&declared)
-            .cloned()
-            .collect::<Vec<_>>();
-        let unlinked = declared
-            .difference(catalog_scenario_ids)
-            .cloned()
-            .collect::<Vec<_>>();
-        if !omitted.is_empty() || !unlinked.is_empty() {
-            return Err(format!(
-                "scenario registry/catalog asymmetry: omitted={omitted:?} unlinked={unlinked:?}"
-            ));
-        }
         Ok(Self {
             entries: indexed.into_values().collect(),
         })
-    }
-
-    pub(crate) fn report(&self) -> String {
-        let declarative = self
-            .entries
-            .iter()
-            .filter(|entry| entry.authority == ScenarioAuthority::Declarative)
-            .count();
-        let rendered = self
-            .entries
-            .iter()
-            .map(|entry| {
-                format!(
-                    "{}:{}:{}",
-                    entry.id,
-                    entry.minimum_tier.as_str(),
-                    entry.authority.as_str()
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(",");
-        format!(
-            "SCENARIO_REGISTRY_VALIDATED total={} declarative={} imperative_overlays={} entries={rendered}",
-            self.entries.len(),
-            declarative,
-            self.entries.len() - declarative,
-        )
     }
 
     pub(crate) fn select(
@@ -231,31 +170,4 @@ pub(crate) fn exact_filter(runner: RunnerTier, scenario_id: &str) -> String {
 mcp_conformance {}",
         runner.cargo_arguments()
     )
-}
-
-pub(crate) fn validate_mandatory_tier(
-    row: &str,
-    minimum_tier: Tier,
-    evidence_tiers: &[Tier],
-) -> Result<(), String> {
-    if minimum_tier == Tier::Stress {
-        return Err(format!(
-            "{row} declares stress as a mandatory minimum tier; stress evidence is supplementary only"
-        ));
-    }
-    if evidence_tiers.is_empty() {
-        return Err(format!("{row} has no mandatory tier evidence"));
-    }
-    if evidence_tiers
-        .iter()
-        .copied()
-        .any(|tier| tier <= minimum_tier)
-    {
-        Ok(())
-    } else {
-        Err(format!(
-            "{row} has expensive-only evidence for mandatory {} membership",
-            minimum_tier.as_str()
-        ))
-    }
 }

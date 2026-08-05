@@ -6,65 +6,6 @@
   "platform": "any",
   "database_fixture": "exact_v5",
   "lifecycle_oracle": "canonical",
-  "coverage": [
-    {
-      "kind": "tool",
-      "tool": "admin_import"
-    },
-    {
-      "kind": "request_variant",
-      "tool": "admin_import",
-      "variant": "admin_import"
-    },
-    {
-      "kind": "tool",
-      "tool": "coordinator_start"
-    },
-    {
-      "kind": "request_variant",
-      "tool": "coordinator_start",
-      "variant": "coordinator_start"
-    },
-    {
-      "kind": "tool",
-      "tool": "coordinator_next"
-    },
-    {
-      "kind": "request_variant",
-      "tool": "coordinator_next",
-      "variant": "coordinator_next"
-    },
-    {
-      "kind": "tool",
-      "tool": "coordinator_status"
-    },
-    {
-      "kind": "request_variant",
-      "tool": "coordinator_status",
-      "variant": "coordinator_status"
-    },
-    {
-      "kind": "tool",
-      "tool": "admin_purge"
-    },
-    {
-      "kind": "request_variant",
-      "tool": "admin_purge",
-      "variant": "admin_purge"
-    },
-    {
-      "kind": "lifecycle_stage",
-      "stage": "planning_review"
-    },
-    {
-      "kind": "assignment_state",
-      "state": "eligible"
-    },
-    {
-      "kind": "assignment_state",
-      "state": "checked_out"
-    }
-  ],
   "repositories": [
     {
       "id": "main",
