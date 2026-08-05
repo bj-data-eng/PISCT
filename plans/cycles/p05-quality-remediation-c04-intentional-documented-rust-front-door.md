@@ -243,16 +243,21 @@
 - `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`
 - `RUSTFLAGS='-Funsafe-code' cargo check --offline --locked --all-targets`
 - `RUSTDOCFLAGS='-D missing-docs' cargo doc --offline --locked --no-deps`
-- tracked owned-Rust scan for executable unsafe constructs
+- `sh -c 'pattern='\''#\s*\[\s*(?:unsafe\s*\(|no_mangle\b|export_name\b)|\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)|\bstatic\s+mut\b|\bextern\s*(?:"[^\"]*")?\s*\{'\''; export pattern; { git ls-files -z -- "*.rs"; git ls-files -z --others --exclude-standard -- "*.rs"; } | sort -zu | xargs -0 -n 1 sh -c '\''rg -n --pcre2 "$pattern" "$1"; status=$?; test "$status" -eq 1'\'' sh'`
 - `cargo build --offline --locked --release --bin surgeist-agent-mcp`
 - `cargo run --offline --locked --bin surgeist-agent-mcp -- --help`
 - `cargo run --offline --locked --bin surgeist-agent-mcp -- print-path`
 - `checks/node-tests`
 - `checks/plugin-validation`
 - `git fsck --no-progress`
-- repository prohibition scans for catalog/proxy tests, planning-identity test
-  names, and plan/TSV/raw-source parsing under `src` and `tests`
-- exact reviewed-head assertion, `git diff --check`, and clean-status assertion
+- `sh -c 'rg -n "interruption_catalog|focused_test_id|InterruptionCatalogRow|every_catalog_row_invokes_its_real_owning_operation|catalog_classification_lookup_is_unique|each_point_owns_atomic_and_replay_predicates" src tests; test "$?" -eq 1'`
+- `sh -c 'rg -n "[A-Za-z_][A-Za-z0-9_]*p[0-9]{2}_c[0-9]{2}_t[0-9]{2}_[A-Za-z0-9_]*|\\bp[0-9]{2}_c[0-9]{2}_t[0-9]{2}_[A-Za-z0-9_]*" src tests; test "$?" -eq 1'`
+- `sh -c 'rg -n -U --pcre2 "(?:read_to_string|read|include_str!|include_bytes!)\\([\\s\\S]{0,240}?plans/|include_str!\\([^)]*\\.rs|include_bytes!\\([^)]*\\.rs|\\.tsv" src tests; test "$?" -eq 1'`
+- `test "$(git branch --show-current)" = main`
+- `test "$(git rev-parse HEAD)" = "$(git rev-parse refs/heads/main)"`
+- `git rev-parse HEAD`
+- `git diff --check`
+- `test "$(git status --short)" = "?? tmp/"`
 
 ### 5.3 Handoff and blockers
 
