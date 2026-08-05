@@ -3,6 +3,7 @@ mod check_policy;
 mod command_boundary;
 mod commit_message;
 mod dashboard;
+mod dashboard_transport;
 mod database_family;
 mod document;
 mod domain;
