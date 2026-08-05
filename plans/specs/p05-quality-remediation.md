@@ -6,8 +6,10 @@ This project brings `surgeist-agent` to a maintainable, resource-bounded, and
 behaviorally tested baseline before further product work proceeds. Completion
 means that production paths have explicit resource and failure bounds, dashboard
 reads are consistent and bounded, public Rust surfaces preserve actionable
-diagnostics and are documented, and every retained test supplies behavioral evidence
-or exercises an exact declared artifact contract.
+diagnostics and are documented, runtime and Git ownership transitions are
+non-destructive and recoverable, repository-relative execution cannot escape its
+root, document search is literal and canonically ordered, and every retained test
+supplies behavioral evidence or exercises an exact declared artifact contract.
 
 The owning repository is `surgeist-agent`. The implementation may change Rust
 source, Rust and Node tests, existing check configuration and check executables,
@@ -16,8 +18,10 @@ split existing modules and test modules along responsibility boundaries.
 
 ## QR-2. Non-goals
 
-- No new product feature, coordination operation, dashboard capability, protocol
-  field, persistence concept, or workflow policy is introduced.
+- No new product feature, coordination operation, dashboard capability,
+  persistence concept, or workflow policy is introduced. The closed verification
+  cleanup field required by QR-17 is a corrective evidence field, not a new
+  operation or capability; no other protocol field is added.
 - Compatibility with any earlier plan or execution sequence is not required.
 - Source compatibility for the current public Rust API is not required. The
   resulting public API must be intentional and documented.
@@ -80,6 +84,26 @@ wrappers, but their current `to_string()` conversions discard underlying source
 chains. Large modules mix unrelated responsibilities: lifecycle event reduction is concentrated in one
 multi-thousand-line file, dashboard projection lives beside command mutation
 boundaries, and most of `src/coordination/mcp.rs` is an embedded test corpus.
+
+### QR-3.6 Post-C05 integrity findings
+
+Seven additional current-code defects were confirmed before initiative
+completion:
+
+- runtime lease acquisition follows a pre-existing symbolic or hard-link alias
+  and truncates the opened file after locking it;
+- shared-runtime shutdown aborts only admission while detached authenticated
+  sessions can survive lease release;
+- a Git commit that updates `HEAD` and then reports an error causes the candidate
+  tree to be restored away, making the prepared operation unrecoverable;
+- Windows drive-relative paths carry a prefix without being absolute and pass the
+  repository-relative path constructor before replacing the join base;
+- verification discards process cleanup completeness and continues later checks
+  even when descendants may still be alive;
+- document-search queries treat `%` and `_` as SQL wildcards instead of literal
+  user text; and
+- search applies its result limit under lexical SQL path order before reordering
+  the truncated rows by typed numeric path order.
 
 ## QR-4. Global constraints and invariants
 
@@ -581,6 +605,26 @@ never represented as a local pass, and does not block P05 publication.
    ignored conformance tier was selected because the current Cargo-check schema
    cannot express integration-test filters or `--ignored`; a general test runner,
    schema expansion, and CI workflow were rejected as broader mechanisms.
+7. **Validate the lease object before mutation.** Descriptor/path identity,
+   single-link, content, and lock checks preserve the existing file-lock election
+   model without following aliases. Blind recreation was rejected because
+   unlinking a live locked lease can elect two leaders.
+8. **Own peer tasks through shutdown.** One structured task set keeps session
+   lifetime subordinate to lease lifetime. Detached peers and lease-generation
+   checks on every MCP request were rejected because the former is the defect and
+   the latter duplicates ownership policy throughout the service.
+9. **Inspect `HEAD` before restoring a failed commit.** Exact effect recognition
+   recovers a post-commit failure without repeating Git. Always restoring or
+   always accepting a changed `HEAD` was rejected because each destroys evidence
+   in one ambiguous branch.
+10. **Preserve cleanup as structured verification state.** A closed field retains
+    the executor result while existing result classes keep their meaning. A prose
+    suffix alone was rejected because policy and replay could not branch on it;
+    silently continuing was rejected because descendants may overlap later work.
+11. **Sort a bounded complete candidate set.** Typed in-memory ordering under an
+    explicit candidate cap preserves canonical path semantics without a schema
+    migration. Lexical pre-limit ordering and unbounded materialization were
+    rejected because they are respectively incorrect and resource-unsafe.
 
 ## QR-13. Initiative acceptance criteria
 
@@ -609,3 +653,157 @@ never represented as a local pass, and does not block P05 publication.
 11. The handoff identifies the provisionally closed Windows cleanup test, its
     exact owning-platform command, and the rule that a later Windows failure
     reopens the finding.
+
+## QR-14. Shared-runtime ownership integrity
+
+### QR-14.1 Non-destructive lease acquisition
+
+Lease acquisition must never truncate an unvalidated filesystem object. A new
+lease is opened only with exclusive creation. An existing lease is inspected
+with `symlink_metadata` before opening and must be an owner-only regular file
+with exactly one hard link. After opening without truncation, platform-owned
+metadata identifies the descriptor and the pathname as the same file and again
+proves a single link before locking. After the lock is acquired, the identity
+and link checks repeat before any write.
+
+Existing non-empty lease bytes must parse as one canonical runtime generation.
+Invalid or oversized content is rejected without mutation. An empty lease may be
+claimed only after the same path, descriptor, permission, link, and lock checks;
+it contains no user bytes to lose. The acquired descriptor is truncated and
+rewritten only after all checks pass. A failed check leaves the lease path,
+alias target, runtime record, and database unchanged.
+
+Unix and Windows implementations use their existing standard-library metadata
+extensions and the already-declared `winapi-util` target dependency; no new
+dependency, `unsafe`, platform command, or public API is introduced. Focused
+tests create symbolic-link, hard-link, invalid-content, and path-replacement
+cases and assert byte preservation for both ordinary and database-family
+recovery election paths.
+
+### QR-14.2 Session lifetime is bounded by the lease
+
+The leader owns the admission loop and every authenticated peer task as one
+structured task set. Ending the stdio owner closes admission, requests shutdown
+of all peers, and awaits their termination before dropping the coordination
+runtime, runtime record, or lease. No peer task is detached and no service clone
+survives the owning leader task set.
+
+A focused real-loopback test authenticates a peer, ends the leader owner, and
+proves the peer is closed before a replacement leader can acquire the lease and
+serve requests. Saturation, invalid-handshake, and normal follower behavior keep
+their existing bounds and diagnostics.
+
+## QR-15. Ambiguity-safe generated Git commits
+
+The generated-plan operation treats every commit-command error as potentially
+ambiguous until it inspects `HEAD` while the prepared candidate tree and backup
+are still intact.
+
+- If `HEAD` remains the expected parent, the Git effect did not occur; restore
+  the prior tree and return the bounded Git error.
+- If `HEAD` is the exact generated candidate commit, with the expected parent,
+  canonical message, candidate tree, and derived assignment span, retain the
+  candidate tree and continue the durable `git_committed` checkpoint as a
+  successful recovered effect.
+- If `HEAD` moved to any other commit, retain both the observed worktree and
+  backup evidence, return a typed ambiguous-state error, and perform no
+  destructive restore. Retry remains fail-closed under the repository mutation
+  guard and may not create a second commit.
+
+The ordinary prepared-state retry continues to recover an exact candidate
+already at `HEAD`. A focused Unix test installs a post-commit hook that terminates
+its parent Git process after `HEAD` changes, then proves the operation records one
+commit, preserves the generated tree, aligns the caller index, and reconciles
+idempotently. The unchanged-`HEAD` failure test continues to prove restoration of
+the prior tree and unrelated work.
+
+## QR-16. Cross-platform repository-relative confinement
+
+`RepositoryRelativePath` rejects every `Component::Prefix` in addition to root,
+parent, and current-directory components. `WorkingDirectory::resolve` returns a
+fallible confined path and independently verifies that the joined result remains
+under the supplied canonical repository root before process construction.
+
+On Windows, drive-relative (`C:child`), drive-only, UNC, device, and rooted forms
+are rejected before any check executable or working directory is resolved. On
+Unix, names that are ordinary components under Unix path semantics remain
+confined by the resolved-root check. Serialization cannot bypass construction.
+
+A Windows-owned focused test covers drive-relative replacement of the join base
+and the other prefixed forms. The final handoff names its exact command and does
+not claim a local Windows pass; failure on the owning Windows machine reopens
+this finding.
+
+## QR-17. Verification preserves incomplete cleanup
+
+Every process-backed `CheckResult` carries one closed cleanup state:
+`not_applicable`, `complete`, or `incomplete`. Success, non-zero exit, spawn
+failure, and invalid/rejected execution use `not_applicable`; timeout, wait
+failure, and output failure preserve the cleanup report returned by the shared
+executor. Deserialization of a pre-remediation bundle defaults an absent field
+to `not_applicable`, while new bundle digests include the cleanup state.
+
+An incomplete cleanup result remains failed or timed out according to its
+existing result class, includes bounded diagnostic detail, and stops execution of
+the remaining selected checks. The bundle records the completed prefix, marks a
+required gate failed when the incomplete result is required, and never presents
+unrun later checks as passed. Compact and structured readback expose cleanup
+state without exposing platform process internals.
+
+A focused test injects a failing terminator into a two-check verification run,
+observes `cleanup=incomplete`, and proves the second check has no process or file
+effect. Complete cleanup retains the existing timeout classification and permits
+the existing sequential policy behavior.
+
+## QR-18. Literal document search
+
+The search query is user text, not a SQL pattern. Before binding it to `LIKE`, the
+implementation escapes the escape character, `%`, and `_`, surrounds the escaped
+value with the two intended containment wildcards, and declares the same explicit
+SQL escape character in both draft and revision predicates. Source selection and
+excerpt construction use the same normalized literal query and cannot return a
+heading or body that lacks that literal text under the existing case-insensitive
+contract.
+
+Focused real-store tests search separately for `%`, `_`, the escape character,
+and mixed ordinary text. Each result contains the requested literal and unrelated
+sections that match only wildcard expansion are absent.
+
+## QR-19. Canonically ordered bounded document search
+
+SQL no longer applies the caller's page limit under lexical path order. It loads
+at most 4,097 literal candidate rows for the selected workspace and scope. The
+first row beyond the private 4,096-candidate budget returns a typed
+`SearchCandidateLimitExceeded` error rather than a partial or misordered page.
+
+Within the budget, rows are decoded into typed hierarchy, revision, and section
+identities, sorted by the existing canonical numeric comparator, and only then
+evaluated for the caller's `limit + 1`. The returned page is the canonical prefix
+and `truncated` means at least one additional canonically ordered result exists.
+Database insertion order and lexical spellings such as `I100` before `I99` have
+no effect.
+
+Focused real-store tests create two- and three-digit sibling and revision paths
+in opposing insertion orders, request a page boundary that distinguishes lexical
+from numeric order, and assert the identical canonical prefix. A first-over-budget
+fixture proves the typed failure without asserting source shape or inventory.
+
+## QR-20. Extended initiative acceptance
+
+1. A symbolic link, hard link, invalid existing lease, or lease path replacement
+   cannot modify its target or publish a runtime record.
+2. No authenticated shared-runtime session survives leader shutdown or overlaps a
+   replacement lease owner.
+3. A commit whose command result is ambiguous after `HEAD` changes is recovered
+   exactly once without removing its candidate tree; an unexpected `HEAD` move is
+   non-destructive and fail-closed.
+4. No repository-relative path can replace or escape its canonical root on any
+   supported platform.
+5. Incomplete process cleanup is structured verification evidence and prevents
+   every later selected check from starting.
+6. `%`, `_`, and the escape character are literal search text.
+7. Bounded search returns the numeric canonical prefix or a typed candidate-budget
+   error, never a lexically truncated subset.
+8. The complete QR-11 matrix, all focused regression tests, strict documentation,
+   the unsafe gates, and the testing-policy prohibition scans pass with only the
+   user-owned `tmp/` untracked.
