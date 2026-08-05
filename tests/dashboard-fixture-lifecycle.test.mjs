@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { access, mkdtemp, readdir, rm } from "node:fs/promises";
+import { access, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -10,9 +10,21 @@ import { fileURLToPath } from "node:url";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE = path.join(SCRIPT_DIR, "coordination-dashboard-fixture.mjs");
+const WINDOWS_TREE_FIXTURE = path.join(SCRIPT_DIR, "windows-process-tree-fixture.mjs");
 const DATABASE = "coordination.db";
 const DEADLINE_MS = 120_000;
 const SHUTDOWN_DEADLINE_MS = 30_000;
+const TERMINATOR_DEADLINE_MS = 1_000;
+const CLEANUP_DEADLINE_MS = 5_000;
+
+function fixtureEnvironment(temporaryRoot) {
+  const environment = { ...process.env, TMPDIR: temporaryRoot };
+  if (process.platform === "win32") {
+    environment.TEMP = temporaryRoot;
+    environment.TMP = temporaryRoot;
+  }
+  return environment;
+}
 
 function withTimeout(promise, milliseconds, message) {
   let timer;
@@ -49,6 +61,193 @@ function childState(child, stdout, stderr) {
     stderr,
     stdout
   });
+}
+
+function processExists(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if (error.code === "ESRCH") return false;
+    throw error;
+  }
+}
+
+async function waitForProcessExit(pid, milliseconds, label) {
+  const deadline = Date.now() + milliseconds;
+  while (Date.now() < deadline) {
+    if (!processExists(pid)) return;
+    await delay(10);
+  }
+  throw new Error(`${label} ${pid} remained after ${milliseconds}ms`);
+}
+
+async function waitForMcpPid(child, output) {
+  const deadline = Date.now() + DEADLINE_MS;
+  while (Date.now() < deadline) {
+    const match = /^MCP_PID=(\d+)$/mu.exec(output.stdout);
+    if (match) return Number(match[1]);
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(
+        `fixture exited before reporting its MCP child; ${childState(
+          child,
+          output.stdout,
+          output.stderr
+        )}`
+      );
+    }
+    await delay(10);
+  }
+  throw new Error(
+    `fixture did not report its MCP child within ${DEADLINE_MS}ms; ${childState(
+      child,
+      output.stdout,
+      output.stderr
+    )}`
+  );
+}
+
+function collectOutput(child) {
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => {
+    stdout += chunk;
+  });
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
+  return {
+    get stderr() { return stderr; },
+    get stdout() { return stdout; }
+  };
+}
+
+function spawnWindowsTerminator(pid, executable = "taskkill.exe") {
+  return spawn(executable, ["/PID", String(pid), "/T", "/F"], {
+    stdio: "ignore",
+    windowsHide: true
+  });
+}
+
+async function runTerminator(pid, executable, terminatorDeadline, cleanupDeadline) {
+  let terminator;
+  try {
+    terminator = spawnWindowsTerminator(pid, executable);
+  } catch (error) {
+    return { complete: false, detail: `terminator spawn threw: ${error.message}` };
+  }
+
+  const exitEvent = new Promise((resolve) => {
+    terminator.once("error", (error) => resolve({ error }));
+    terminator.once("exit", (code, signal) => resolve({ code, signal }));
+  });
+  let result;
+  try {
+    result = await withTimeout(
+      exitEvent,
+      Math.max(0, terminatorDeadline - Date.now()),
+      `Windows tree terminator exceeded ${TERMINATOR_DEADLINE_MS}ms`
+    );
+  } catch (error) {
+    terminator.kill("SIGKILL");
+    let terminatorReaped = false;
+    try {
+      await withTimeout(
+        exitEvent,
+        Math.max(0, cleanupDeadline - Date.now()),
+        `timed-out Windows tree terminator was not reaped within ${CLEANUP_DEADLINE_MS}ms`
+      );
+      terminatorReaped = true;
+    } catch {
+      // The outer result remains explicitly incomplete at the absolute deadline.
+    }
+    return { complete: false, detail: error.message, terminatorReaped };
+  }
+  if (result.error) {
+    return { complete: false, detail: `terminator spawn failed: ${result.error.message}` };
+  }
+  if (result.code !== 0 || result.signal !== null) {
+    return {
+      complete: false,
+      detail: `terminator exited with code=${result.code} signal=${result.signal}`
+    };
+  }
+  return { complete: true };
+}
+
+async function waitForDirectChildExit(child, deadline) {
+  if (child.exitCode !== null || child.signalCode !== null) return true;
+  try {
+    await withTimeout(
+      once(child, "exit"),
+      Math.max(0, deadline - Date.now()),
+      `direct child did not exit within ${CLEANUP_DEADLINE_MS}ms`
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function drainChildOutput(child, deadline) {
+  const streams = [child.stdout, child.stderr].filter(Boolean);
+  const drains = streams.map((stream) => {
+    if (stream.destroyed || stream.readableEnded) return Promise.resolve();
+    return once(stream, "close");
+  });
+  try {
+    await withTimeout(
+      Promise.all(drains),
+      Math.max(0, deadline - Date.now()),
+      `child output did not drain within ${CLEANUP_DEADLINE_MS}ms`
+    );
+    return true;
+  } catch {
+    for (const stream of streams) stream.destroy();
+    return false;
+  }
+}
+
+async function terminateWindowsOwnedTree(child, executable = "taskkill.exe") {
+  const deadline = Date.now() + CLEANUP_DEADLINE_MS;
+  const terminatorDeadline = Math.min(deadline, Date.now() + TERMINATOR_DEADLINE_MS);
+  const termination = await runTerminator(
+    child.pid,
+    executable,
+    terminatorDeadline,
+    deadline
+  );
+  if (!termination.complete && child.exitCode === null && child.signalCode === null) {
+    child.kill("SIGKILL");
+  }
+  const directChildReaped = await waitForDirectChildExit(child, deadline);
+  const outputDrained = await drainChildOutput(child, deadline);
+  return {
+    completion:
+      termination.complete && directChildReaped && outputDrained ? "complete" : "incomplete",
+    directChildReaped,
+    outputDrained,
+    termination
+  };
+}
+
+async function removeReleasedResources(root, milliseconds = SHUTDOWN_DEADLINE_MS) {
+  const deadline = Date.now() + milliseconds;
+  let lastError;
+  while (Date.now() < deadline) {
+    try {
+      await rm(root, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      lastError = error;
+      await delay(10);
+    }
+  }
+  throw new Error(
+    `fixture resources remained locked after ${milliseconds}ms: ${lastError?.message}`
+  );
 }
 
 async function waitForDatabase(root, child, output) {
@@ -107,7 +306,7 @@ test("verify mode executes dashboard assertions and removes its disposable resou
 
   const child = spawn(process.execPath, [FIXTURE, "verify"], {
     detached: process.platform !== "win32",
-    env: { ...process.env, TMPDIR: temporaryRoot },
+    env: fixtureEnvironment(temporaryRoot),
     stdio: ["ignore", "pipe", "pipe"]
   });
   let stdout = "";
@@ -164,7 +363,7 @@ test("verify mode executes dashboard assertions and removes its disposable resou
 
 test(
   "SIGTERM during dashboard setup removes its process group and resources exactly once",
-  { skip: process.platform === "win32" },
+  { skip: process.platform === "win32" ? "requires Unix signal and process-group behavior" : false },
   async (t) => {
     const temporaryRoot = await mkdtemp(
       path.join(tmpdir(), "surgeist-coordination-dashboard-lifecycle-test-")
@@ -173,7 +372,7 @@ test(
 
     const child = spawn(process.execPath, [FIXTURE, "serve"], {
       detached: true,
-      env: { ...process.env, TMPDIR: temporaryRoot },
+      env: fixtureEnvironment(temporaryRoot),
       stdio: ["ignore", "pipe", "pipe"]
     });
     let stdout = "";
@@ -240,5 +439,134 @@ test(
     await assert.rejects(access(databasePath), { code: "ENOENT" });
     assert.deepEqual(await readdir(temporaryRoot), []);
     await waitForProcessGroupExit(child.pid);
+  }
+);
+
+test(
+  "taskkill terminates the Windows dashboard child tree and releases its resources",
+  { skip: process.platform !== "win32" ? "requires Windows taskkill.exe lifecycle behavior" : false },
+  async (t) => {
+    const temporaryRoot = await mkdtemp(
+      path.join(tmpdir(), "surgeist-coordination-dashboard-windows-tree-test-")
+    );
+    const child = spawn(process.execPath, [FIXTURE, "serve"], {
+      detached: true,
+      env: fixtureEnvironment(temporaryRoot),
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    const output = collectOutput(child);
+    let mcpPid;
+
+    t.after(async () => {
+      if (mcpPid && processExists(mcpPid)) {
+        const cleanup = await runTerminator(
+          mcpPid,
+          "taskkill.exe",
+          Date.now() + TERMINATOR_DEADLINE_MS,
+          Date.now() + CLEANUP_DEADLINE_MS
+        );
+        assert.equal(cleanup.complete, true, cleanup.detail);
+      }
+      if (processExists(child.pid)) {
+        await terminateWindowsOwnedTree(child);
+      }
+      await removeReleasedResources(temporaryRoot);
+    });
+
+    const fixture = await waitForDatabase(temporaryRoot, child, output);
+    mcpPid = await waitForMcpPid(child, output);
+    assert.equal(processExists(child.pid), true);
+    assert.equal(processExists(mcpPid), true);
+    assert.notEqual(child.pid, mcpPid);
+
+    const cleanup = await terminateWindowsOwnedTree(child);
+
+    assert.deepEqual(cleanup, {
+      completion: "complete",
+      directChildReaped: true,
+      outputDrained: true,
+      termination: { complete: true }
+    });
+    await waitForProcessExit(child.pid, SHUTDOWN_DEADLINE_MS, "dashboard fixture");
+    await waitForProcessExit(mcpPid, SHUTDOWN_DEADLINE_MS, "dashboard MCP child");
+    await removeReleasedResources(fixture.fixtureDirectory);
+    await assert.rejects(access(fixture.databasePath), { code: "ENOENT" });
+    assert.deepEqual(await readdir(temporaryRoot), []);
+  }
+);
+
+test(
+  "a missing Windows termination utility boundedly reaps the direct child and reports incomplete cleanup",
+  { skip: process.platform !== "win32" ? "requires Windows process lifecycle behavior" : false },
+  async (t) => {
+    const temporaryRoot = await mkdtemp(
+      path.join(tmpdir(), "surgeist-coordination-dashboard-windows-failure-test-")
+    );
+    const marker = path.join(temporaryRoot, "descendant-ready");
+    const child = spawn(process.execPath, [WINDOWS_TREE_FIXTURE, "parent", marker], {
+      detached: true,
+      cwd: temporaryRoot,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    const output = collectOutput(child);
+    let descendantPid;
+
+    t.after(async () => {
+      if (descendantPid && processExists(descendantPid)) {
+        const cleanup = await runTerminator(
+          descendantPid,
+          "taskkill.exe",
+          Date.now() + TERMINATOR_DEADLINE_MS,
+          Date.now() + CLEANUP_DEADLINE_MS
+        );
+        assert.equal(cleanup.complete, true, cleanup.detail);
+      }
+      if (processExists(child.pid)) child.kill("SIGKILL");
+      await removeReleasedResources(temporaryRoot);
+    });
+
+    const markerDeadline = Date.now() + DEADLINE_MS;
+    while (Date.now() < markerDeadline) {
+      try {
+        descendantPid = Number(await readFile(marker, "utf8"));
+        break;
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+        if (child.exitCode !== null || child.signalCode !== null) {
+          throw new Error(`process-tree fixture exited before readiness; ${childState(
+            child,
+            output.stdout,
+            output.stderr
+          )}`);
+        }
+        await delay(10);
+      }
+    }
+    assert.ok(descendantPid, `descendant was not ready; ${childState(
+      child,
+      output.stdout,
+      output.stderr
+    )}`);
+    assert.equal(processExists(child.pid), true);
+    assert.equal(processExists(descendantPid), true);
+    assert.notEqual(child.pid, descendantPid);
+    const started = Date.now();
+
+    const cleanup = await terminateWindowsOwnedTree(
+      child,
+      "surgeist-test-missing-taskkill.exe"
+    );
+
+    assert.equal(cleanup.completion, "incomplete");
+    assert.equal(cleanup.termination.complete, false);
+    assert.match(cleanup.termination.detail, /terminator spawn failed/u);
+    assert.equal(cleanup.directChildReaped, true);
+    assert.equal(cleanup.outputDrained, false);
+    assert.ok(
+      Date.now() - started <= CLEANUP_DEADLINE_MS + 1_000,
+      `incomplete cleanup exceeded its bounded deadline: ${Date.now() - started}ms`
+    );
+    assert.equal(processExists(child.pid), false);
+    assert.equal(processExists(descendantPid), true);
   }
 );

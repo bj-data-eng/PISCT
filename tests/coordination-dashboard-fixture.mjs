@@ -163,6 +163,9 @@ async function main() {
     stdio: ["pipe", "pipe", "inherit"]
   });
   const client = new Client(child, fixtureRepository);
+  if (mode === "serve") {
+    process.stdout.write(`MCP_PID=${child.pid}\n`);
+  }
   let cleanupPromise;
   const cleanResources = async () => {
     const failures = [];
