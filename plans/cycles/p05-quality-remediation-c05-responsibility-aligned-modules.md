@@ -4,7 +4,7 @@
 
 - Cycle ID: `P05/C05`
 - Owning repository: `surgeist-agent`
-- Status: `reviewed`
+- Status: `in_progress`
 - Cycle base: `2c9dd3dd4f043923643a60b0dd06d5700c6dacab`
 - Reviewed specification: `plans/specs/p05-quality-remediation.md`
 - Specification revision:
