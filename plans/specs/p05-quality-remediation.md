@@ -1,0 +1,529 @@
+# P05 Quality Remediation Specification
+
+## QR-1. Outcome
+
+This project brings `surgeist-agent` to a maintainable, resource-bounded, and
+behaviorally tested baseline before further product work proceeds. Completion
+means that production paths have explicit resource and failure bounds, dashboard
+reads are consistent and bounded, public Rust surfaces preserve actionable
+diagnostics and are documented, and every retained test supplies behavioral evidence
+or exercises an exact declared artifact contract.
+
+The owning repository is `surgeist-agent`. The implementation may change Rust
+source, Rust and Node tests, existing check configuration and check executables,
+and crate-owned documentation needed to describe the corrected behavior. It may
+split existing modules and test modules along responsibility boundaries.
+
+## QR-2. Non-goals
+
+- No new product feature, coordination operation, dashboard capability, protocol
+  field, persistence concept, or workflow policy is introduced.
+- Compatibility with any earlier plan or execution sequence is not required.
+- Source compatibility for the current public Rust API is not required. The
+  resulting public API must be intentional and documented.
+- Existing repository layout and naming conventions are not compatibility
+  constraints when they conflict with clear ownership or behavioral tests.
+- MCP wire compatibility and stored-data migration are not initiative goals.
+  Existing externally observable behavior remains unchanged unless a requirement
+  below gives an operation a new bounded failure result.
+- Root-facade changes, generated product API artifacts, dependency acquisition,
+  CI creation, and unrelated cleanup are excluded.
+
+## QR-3. Current evidence
+
+### QR-3.1 External processes
+
+`src/coordination/git_operation.rs` and
+`src/coordination/git_publication.rs` invoke Git with unbounded
+`std::process::Command::output`. Some invocations occur while a coordination
+writer guard or database mutation transaction remains live. A hung child can
+therefore retain global write capacity indefinitely, and captured output can
+grow without a repository-owned limit. `src/coordination/verification.rs`
+already demonstrates bounded child execution, but its implementation is local
+to verification checks.
+
+### QR-3.2 Dashboard transport
+
+`src/coordination/dashboard.rs` spawns one task per accepted connection without
+an admission bound. Request reading applies a fresh timeout to each read rather
+than one request deadline, response writes have no deadline, and the header-size
+check can accept bytes beyond the declared 16 KiB limit when the delimiter is
+found in the read that crosses the limit.
+
+### QR-3.3 Dashboard projection
+
+`src/coordination/command_boundary.rs` constructs a dashboard snapshot through
+multiple independent queries on a plain connection. The result can combine
+different database moments. It loads unbounded workspace, project, entity, and
+revision collections and performs a dependency query for each assignment. The
+HTTP response-size check occurs only after the complete snapshot has been loaded
+and serialized.
+
+### QR-3.4 Test evidence and gates
+
+The ordinary locked all-target Cargo test command leaves comprehensive and
+stress conformance tests ignored. Node tests bind implicitly to
+`target/release/surgeist-agent-mcp`, so a missing or stale build artifact changes
+their evidence. Several integration tests assert Rust source strings, function
+placement, test inventory, or generated-test source shape instead of behavior.
+Many test names begin with historical planning identifiers rather than the
+triggering condition and observable outcome. A Windows process-cleanup path has
+no platform-executing counterpart to the Unix lifecycle test.
+
+### QR-3.5 Public surface and module ownership
+
+Strict documentation compilation reports hundreds of undocumented public items.
+Runtime and service open failures intentionally use private message-oriented
+wrappers, but their current `to_string()` conversions discard underlying source
+chains. Large modules mix unrelated responsibilities: lifecycle event reduction is concentrated in one
+multi-thousand-line file, dashboard projection lives beside command mutation
+boundaries, and most of `src/coordination/mcp.rs` is an embedded test corpus.
+
+## QR-4. Global constraints and invariants
+
+1. All repository-authored Rust remains free of `unsafe`; the crate continues to
+   forbid unsafe code.
+2. No dependency is added and no software is downloaded or installed. All Cargo
+   commands use `--offline --locked`.
+3. Persistent state remains append-only through the existing ledger and
+   rebuildable projection model. Remediation may not bypass event validation,
+   idempotency, or transaction classification.
+4. No production-visible API is added only to make testing easier.
+5. External commands, sockets, tasks, buffers, collections, and waits introduced
+   or retained in affected paths have named finite bounds and diagnostic failure
+   behavior.
+6. Refactoring preserves the real command, validation, transition, event,
+   cancellation, recovery, and cleanup paths; a fake may not replace the owned
+   behavior under test.
+7. Tests name one triggering condition and one observable outcome. Source shape,
+   planning state, task inventory, and incidental call order are not behavioral
+   evidence.
+8. Existing check files may be extended to make already-owned test tiers
+   deterministic. No general-purpose task runner, CI workflow, generator, or new
+   policy mechanism is created.
+9. Rust 1.97 remains the minimum supported compiler. Existing dependency and
+   feature declarations remain unchanged.
+
+## QR-5. Bounded process execution
+
+### QR-5.1 Shared internal executor
+
+Create a private coordination process module that owns child-process execution
+for verification and Git operations. Its input model contains:
+
+- executable and arguments;
+- working directory;
+- total wall-clock deadline;
+- independent stdout and stderr byte limits; and
+- an operation label used in diagnostics.
+
+Its outcome distinguishes successful exit, non-zero exit, spawn failure, wait
+failure, timeout, and output truncation. Output is drained concurrently so a
+child cannot block on a full pipe. When the deadline expires, the executor kills
+and reaps the child before returning. Captured bytes never exceed the configured
+limit plus fixed truncation metadata. Non-UTF-8 output is converted lossily only
+at an error-display boundary; raw bounded bytes remain available internally.
+
+Verification checks retain their existing result classification by translating
+the shared outcome. Git callers translate the same outcome into semantic Git
+operation or publication errors that identify timeout and truncated diagnostic
+output without exposing an unbounded child message.
+
+### QR-5.2 Transaction and writer isolation
+
+No Git subprocess may run while a database transaction is open. External work is
+split into three phases:
+
+1. under the repository mutation guard and coordination writer, validate durable
+   state and record the operation's executable phase or attempt marker, then
+   commit;
+2. retain only the repository-specific mutation guard while executing the bounded
+   Git command or command sequence; and
+3. reacquire the coordination writer, re-read and validate the durable operation
+   identity and observed Git state, then record the result in a new transaction.
+
+The durable state machine must make interruption after phase 1 or phase 2
+reconcilable by the existing operation identifier. A retry may observe and record
+an already-applied Git result, but it may not repeat a non-idempotent effect when
+the expected result is already present. Unrelated database writers are not held
+for the duration of Git execution.
+
+The repository mutation guard remains held across the external phase so two Git
+mutations cannot race within one Git directory. Read-only inspection commands
+use the same executor bounds but do not require a database writer.
+
+### QR-5.3 Process defaults
+
+Bounds are private typed constants or validated private value types, not magic
+numbers at call sites. Read-only Git inspection has a 30-second deadline, local
+Git mutation has a 120-second deadline, and remote publication has a 300-second
+deadline. Every invocation captures at most 64 KiB of stdout and 64 KiB of
+stderr. These budgets separate local inspection, hook-capable mutation, and
+network-capable publication while remaining below the existing repository check
+deadlines that invoke them. Tests use shorter injected bounds through
+crate-private configuration; production does not expose deadline controls
+through the MCP API.
+
+### QR-5.4 Process tests
+
+Focused tests must prove:
+
+- a child exceeding its deadline is killed, reaped, and classified as timed out;
+- stdout and stderr capture are independently bounded and truncation is reported;
+- a non-zero Git exit preserves bounded diagnostic context;
+- another coordination writer can complete while a deliberately blocked Git
+  subprocess owns only its repository mutation guard;
+- interruption after the durable attempt marker and after the external effect is
+  reconciled without duplicate mutation; and
+- verification result classification remains behaviorally unchanged after the
+  executor extraction.
+
+## QR-6. Dashboard transport limits
+
+### QR-6.1 Connection admission
+
+The dashboard service admits at most 32 concurrent connections, matching the
+existing shared-runtime connection budget. Admission uses a Tokio semaphore
+acquired before spawning request work. When capacity is exhausted, the listener
+returns a bounded `503 Service Unavailable` response when possible and closes the
+connection; it does not spawn unbounded waiting tasks. A permit is released on
+every completion, parse error, timeout, write failure, shutdown, or panic unwind
+boundary represented by task drop.
+
+### QR-6.2 Request and response deadlines
+
+One two-second absolute deadline covers the complete header read from accept
+through the terminating delimiter. Progress does not reset it. One two-second
+absolute deadline covers writing the complete response. These values preserve
+the transport's existing per-operation read budget while correcting its reset
+semantics and applying the same bound to writes. Timeout paths close the socket
+and release the permit. Error responses use bounded fixed bodies.
+
+The accepted header section, including its delimiter, must be no larger than
+16 KiB. The parser checks the discovered delimiter position before accepting a
+request and limits each next read to the remaining allowance. A request whose
+delimiter ends one byte beyond the bound receives `431 Request Header Fields Too
+Large`; exactly-at-limit input proceeds to normal parsing. Request bodies retain
+the existing 64 KiB limit and serialized responses retain the existing 1 MiB
+limit.
+
+### QR-6.3 Dashboard transport tests
+
+Tests use real loopback sockets and observable responses or connection closure to
+prove:
+
+- an exactly-at-limit header is accepted by the size gate and an over-limit
+  header is rejected;
+- trickled input cannot extend the total request deadline;
+- stalled response consumption reaches the write deadline and releases capacity;
+- no more than the configured number of requests enter the handler concurrently;
+- saturation produces the bounded overload behavior; and
+- capacity is reusable after success, parse failure, timeout, and shutdown.
+
+## QR-7. Consistent and bounded dashboard snapshots
+
+### QR-7.1 Projection module
+
+Move dashboard projection models and queries out of the command-mutation boundary
+into a private `dashboard_projection` module owned by the coordination store.
+The command boundary calls one projection entry point and contains no dashboard
+SQL.
+
+### QR-7.2 Read snapshot
+
+The projection entry point opens one deferred read transaction before its first
+query and performs every query needed for one response through that transaction.
+It commits or rolls back only after the complete in-memory snapshot has been
+constructed. Concurrent mutations therefore appear entirely before or entirely
+after a response, never partially in it.
+
+One five-second absolute deadline covers transaction start, byte-budget
+preflight, all projection queries, row decoding, and snapshot construction.
+Progress does not reset it. Expiry returns a typed `SnapshotDeadlineExceeded`
+error, drops the read transaction, and becomes a fixed bounded `503 Service
+Unavailable` response.
+
+### QR-7.3 Bounds and query shape
+
+The current dashboard remains a status summary rather than gaining pagination.
+One response is limited to 32 workspaces, 128 projects per workspace and 512
+projects total, 4,096 entities total, 64 document revisions per entity and 8,192
+revisions total, 2,048 assignments per project and 4,096 assignments total, 64
+dependencies per assignment and 16,384 dependencies total, 100 findings per
+project and 1,024 findings total, 20 verification records per project and 1,024
+total, 20 Git bases plus 20 Git spans per project and 2,048 Git records total,
+and 20 generation records per project and 1,024 total. The per-project history
+limits preserve the existing SQL limits; aggregate limits bound multi-project
+materialization, and the 32-workspace budget matches runtime admission capacity.
+
+Each collection query requests at most `limit + 1`; observing the extra row
+returns a typed `SnapshotLimitExceeded` error naming the collection and limit.
+The server converts that error to a bounded `503` response. It must not silently
+truncate state and imply completeness.
+
+Before selecting variable-width payload columns, length-only aggregate queries in
+the same deferred transaction sum the UTF-8 bytes that the selected snapshot rows
+would materialize. The cumulative field-data budget is 768 KiB and includes
+identifiers, paths, titles, messages, document revisions, and stored JSON. A sum
+above that budget returns `SnapshotByteBudgetExceeded` before payload rows are
+loaded. Count limits bound per-row and collection allocation overhead; the field
+budget bounds repository-provided bytes.
+
+Snapshot JSON is written through a private `std::io::Write` implementation that
+accepts at most the existing 1 MiB output limit. Serialization stops on the first
+byte beyond the limit, retains no bytes beyond the cap, and returns
+`SnapshotOutputLimitExceeded`; it never calls `serde_json::to_vec` for the whole
+snapshot. The dashboard maps byte-budget, output-limit, and deadline errors to
+distinct internal diagnostics but the same fixed bounded `503` response.
+
+Assignment dependencies are loaded in one bounded query for the selected
+assignments and grouped in memory. Revision paths are bounded per entity rather
+than loading the entire revision table. Query-count tests use a narrow
+crate-private recorder around the projection query interface only when query
+count is the owned bound; behavioral consistency tests use the real Turso store.
+
+### QR-7.4 Snapshot tests
+
+Tests must prove:
+
+- a writer committing between projection reads cannot produce a mixed snapshot;
+- each collection's first over-limit record returns the named limit error;
+- a projection exceeding the absolute deadline returns the deadline error and
+  releases its read transaction;
+- one within-row-count record whose payload exceeds 768 KiB fails during the
+  length preflight without loading the payload;
+- JSON escaping or structural overhead that crosses 1 MiB stops the serializer at
+  the cap and returns the output-limit error without a larger allocation;
+- assignment dependency loading has a fixed query count independent of assignment
+  count within the bound; and
+- ordinary fixture data produces the same JSON meaning after module extraction.
+
+## QR-8. Test evidence remediation
+
+### QR-8.1 Inventory disposition
+
+Every retained test is classified as one of:
+
+- behavioral unit test through a crate-private owning boundary;
+- behavioral integration test through the public Rust or MCP/HTTP/CLI front door;
+- exact-artifact contract test whose authority is a manifest, JSON schema,
+  generated artifact, or protocol descriptor consumed as data; or
+- unsupported evidence to delete or replace.
+
+Tests that inspect Rust source text, require a function or module to exist at a
+particular line or file, count scenarios/tests/registrations, or assert a planning
+identifier are unsupported unless the source file itself is the declared product
+artifact. Such tests are deleted when another behavioral test already covers the
+contract and replaced with a focused behavior test when a gap would otherwise
+remain.
+
+Historical planning prefixes are removed from test function and helper names.
+The remaining name states the triggering condition and observable outcome. A
+mechanical rename must not alter the test body or its oracle.
+
+### QR-8.2 Conformance tiers
+
+The existing required-check configuration must execute:
+
+1. the ordinary all-target Rust suite;
+2. the comprehensive conformance tier; and
+3. the stress conformance tier.
+
+The comprehensive and stress cases may remain `#[ignore]` for ordinary developer
+latency only if existing check executables invoke them explicitly during holistic
+and publication verification. The check configuration must make their execution
+visible and separately diagnosable. No test is considered covered merely because
+its binary compiled.
+
+### QR-8.3 Hermetic Node tests
+
+Node fixtures receive the exact MCP binary path through one explicit environment
+variable owned by the test harness. The existing Node check executable first runs
+an offline locked release build, resolves the resulting binary, verifies that it
+is an executable file produced from the current workspace, exports its absolute
+path, and then starts Node tests. Individual tests do not fall back to an implicit
+`target/release` path.
+
+A missing variable or missing binary fails with a direct harness diagnostic.
+Tests prove the harness rejects a missing and a deliberately invalid binary path.
+
+### QR-8.4 Cross-platform process cleanup
+
+Process-tree cleanup behavior is factored behind the existing platform-specific
+runtime implementation. Unix tests retain real process-group evidence. Windows
+tests compile and execute a Windows-specific lifecycle fixture that observes the
+owned child termination and handle cleanup behavior without relying on Unix
+signals. Platform-specific tests use conditional compilation only for behavior
+that genuinely differs; neither platform records a skipped success for its own
+path.
+
+### QR-8.5 Test determinism
+
+All process, socket, file, and environment fixtures are isolated. Asynchronous
+tests subscribe before triggering or poll fresh state with a bounded diagnostic
+deadline. Arbitrary sleeps are removed unless elapsed time is itself the tested
+contract, in which case the interval, tolerance, and reason are explicit.
+
+## QR-9. Public Rust surface and diagnostic errors
+
+### QR-9.1 Front door
+
+The intentional public front door contains exactly these items:
+
+- runtime ownership: `CoordinationRuntime`, `CoordinationRuntimeConfig`,
+  `CoordinationRuntimeOpenError`, `DEFAULT_DASHBOARD_ADDRESS`, and
+  `default_database_path`;
+- MCP service access used by the runtime and development CLI:
+  `CoordinationService` and `CoordinationServiceOpenError`; and
+- compiled operation discovery used by the development CLI: `ToolName`,
+  `ToolNameParseError`, and `ToolHelpView`.
+
+`CoordinationRuntimeConfig::from_environment`,
+`CoordinationRuntime::serve_stdio`, `CoordinationRuntime::service`,
+`CoordinationRuntime::dashboard_url`, `CoordinationService::declared_tool_names`,
+`CoordinationService::describe_tool`, `ToolName::ALL`, its string conversion and
+parse implementation, and `ToolHelpView` accessors remain public. Service
+construction, dashboard metadata, MCP request/response wire models, commit
+validation models, workspace identity models, and every other current reexport
+become crate-private or private. In-memory service construction remains a
+crate-private test facility.
+
+Every retained item receives complete rustdoc, including error conditions and
+invariants. No item is made public to preserve an old source path.
+
+### QR-9.2 Open errors
+
+Retain `CoordinationRuntimeOpenError` and `CoordinationServiceOpenError` as opaque
+public structs with private fields. Their public contract is concise,
+agent-readable `Display` output plus `std::error::Error`; callers do not branch on
+internal construction categories. This preserves the usability of failures
+shown directly through Codex, the MCP host, and the development CLI.
+
+Each wrapper stores its final display message and an optional boxed
+`dyn Error + Send + Sync + 'static` source. `Error::source` returns that cause
+when present. Errors originating at the dashboard-address parser, storage,
+dashboard server, service construction, or shared runtime retain their original
+cause through one owned conversion instead of flattening it with `to_string()` at
+each branch. Locally constructed validation failures retain a message and have no
+source. Neither error type exposes a public kind enum, variant, constructor,
+field, or compatibility alias.
+
+### QR-9.3 Documentation evidence
+
+`RUSTDOCFLAGS='-D missing-docs' cargo doc --offline --locked --no-deps` must pass.
+Documentation describes behavior and invariants rather than repeating field
+names. Error tests assert source-chain availability for wrapped failures and
+agent-readable display text at the CLI or MCP boundary. They do not assert the
+private field layout.
+
+### QR-9.4 Root-owned follow-up
+
+After the leaf source is published, the leaf handoff identifies the removed and
+retained Rust symbols and the final leaf commit. Root `surgeist` separately owns
+any product API generation, artifact refresh, facade adaptation, and pointer
+promotion required by that delta. Those root changes are required follow-up but
+remain outside this repository and project implementation range.
+
+## QR-10. Responsibility decomposition
+
+### QR-10.1 Lifecycle reduction
+
+Keep one exhaustive dispatch over the closed event payload enum. Move each event
+family's state transition logic into private sibling modules grouped by owned
+projection responsibility: hierarchy/documents, assignments/dependencies,
+findings/reviews, verification/Git/publication, and lifecycle/generation. Each
+family exposes a narrow applicator accepting the transaction, decoded payload,
+and required event metadata. Shared validation helpers remain in a small common
+module only when used by multiple families.
+
+No module may match only a subset and silently ignore another event family. The
+central dispatch remains compiler-exhaustive, and replay/idempotency behavior is
+covered through real ledger reconstruction tests.
+
+### QR-10.2 MCP tests
+
+Move the `#[cfg(test)]` corpus out of `src/coordination/mcp.rs` into private test
+submodules organized by contract: router/schema, workspace admission, hierarchy
+lifecycle, assignment/review, verification/Git, and dashboard/runtime. Production
+MCP routing, request conversion, and result conversion remain in bounded source
+modules. Test modules may use crate-private helpers but do not make production
+items public.
+
+### QR-10.3 Boundary rule
+
+A source module owns one primary reason to change: protocol routing, command
+mutation, projection read, event-family reduction, process execution, transport,
+or test contract. Files are split when two of those responsibilities coexist.
+Facade modules may reexport private siblings but may not accumulate their
+implementations again.
+
+## QR-11. Verification matrix
+
+The completed initiative must pass, from a clean working tree based on local
+`main`:
+
+- `cargo fmt --check`
+- `cargo test --offline --locked --all-targets`
+- explicit comprehensive conformance execution
+- explicit stress conformance execution
+- `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`
+- `RUSTDOCFLAGS='-D missing-docs' cargo doc --offline --locked --no-deps`
+- `cargo build --offline --locked --release --bin surgeist-agent-mcp`
+- the existing Node check with its explicit current-workspace binary binding
+- the existing plugin-validation check
+- `cargo run --offline --locked --bin surgeist-agent-mcp -- --help`
+- `cargo run --offline --locked --bin surgeist-agent-mcp -- print-path`
+- `git fsck --no-progress`
+- a repository scan proving no executable unsafe construct exists in owned Rust
+
+Focused RED and GREEN commands are additionally required for every behavior
+correction. Platform-specific tests that cannot execute on the coordinator host
+must compile here and execute on their owning platform before claiming that
+platform's behavioral evidence; absence of that external run is reported as a
+coverage gap, not a local pass.
+
+## QR-12. Resolved design decisions
+
+1. **One shared bounded process executor.** Reusing a private executor preserves
+   identical kill, reap, deadline, and output semantics. Separate Git wrappers
+   were rejected because they would duplicate the highest-risk behavior.
+2. **Durable external-attempt phases.** Committing intent before external work
+   preserves recovery while releasing the database writer. Keeping a transaction
+   open with only a timeout was rejected because it would still serialize all
+   writers for the full external deadline.
+3. **Fail on snapshot overflow.** Silent truncation was rejected because the
+   dashboard presents authoritative current state; pagination was rejected as a
+   new product capability.
+4. **Replace structural tests with behavior.** Maintaining source-shape exceptions
+   was rejected because Rust layout is not a declared product artifact.
+5. **Narrow the Rust API while retaining agent-readable errors.** Compatibility
+   shims were rejected because API compatibility is outside the project outcome;
+   public semantic error enums were rejected because Codex agents consume the
+   display diagnostic and do not benefit from internal construction categories.
+6. **Extend existing checks only.** A new general test runner or CI workflow was
+   rejected; the existing check inventory and executables are sufficient owners
+   for hermetic tier execution.
+
+## QR-13. Initiative acceptance criteria
+
+1. Every process, transport, snapshot, API/error, test-evidence, and module
+   ownership requirement in QR-5 through QR-10 has focused observable evidence.
+2. No retained test uses Rust source shape, planning identity, test inventory, or
+   incidental private layout as a proxy for behavior.
+3. Comprehensive and stress conformance tests execute in the repository's
+   holistic and publication check matrix.
+4. Git execution cannot hold the global coordination writer or a database
+   transaction while a child process runs, and all affected children are bounded,
+   killed, and reaped on timeout.
+5. Dashboard connections, reads, writes, headers, queries, collections, and
+   responses have enforced finite limits with tested failure behavior.
+6. One dashboard response is derived from one deferred database snapshot and has
+   no assignment-dependency N+1 query pattern.
+7. The intentional public Rust API has agent-readable, source-preserving opaque
+   open errors and passes strict missing-documentation compilation.
+8. Lifecycle reduction, dashboard projection, process execution, MCP production
+   routing, and MCP tests reside in modules with one primary reason to change.
+9. The complete QR-11 matrix passes with no dependency acquisition and no unsafe
+   code.
+10. The leaf handoff enumerates the breaking Rust API delta and final source
+    revision so the separately owned root API-artifact work can proceed.
