@@ -458,6 +458,13 @@ QR-5 executor contract: creation of a child tree in a new process group,
 `taskkill.exe /T /F` termination, bounded direct-child reap, bounded output-drain
 completion, and the incomplete-cleanup result when the termination utility fails.
 
+The exact later Windows command is:
+
+`powershell.exe -NoProfile -Command "cargo test --offline --locked coordination::process::tests::windows_tree_timeout_reaps_child_and_drains_pipes -- --exact --nocapture; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; cargo test --offline --locked coordination::process::tests::windows_failed_terminator_reaps_direct_child_and_reports_incomplete -- --exact --nocapture; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; cargo test --offline --locked coordination::dashboard_transport::tests:: -- --nocapture"`
+
+A process-test failure reopens the executor finding; a dashboard-transport
+failure reopens the dashboard finding.
+
 ### QR-8.5 Test determinism
 
 All process, socket, file, and environment fixtures are isolated. Asynchronous
@@ -664,7 +671,8 @@ with `symlink_metadata` before opening and must be an owner-only regular file
 with exactly one hard link. After opening without truncation, platform-owned
 metadata identifies the descriptor and the pathname as the same file and again
 proves a single link before locking. After the lock is acquired, the identity
-and link checks repeat before any write.
+and link checks repeat immediately before any write and once more before runtime
+record publication.
 
 Existing non-empty lease bytes must parse as one canonical runtime generation.
 Invalid or oversized content is rejected without mutation. An empty lease may be
@@ -680,18 +688,39 @@ tests create symbolic-link, hard-link, invalid-content, and path-replacement
 cases and assert byte preservation for both ordinary and database-family
 recovery election paths.
 
+This local same-user coordination mechanism protects against pre-existing
+aliases, accidental replacement, and stable namespace changes observable at its
+validation boundaries. Hostile same-user code that races a pathname or creates a
+hard link after the final descriptor/path check is outside the security boundary:
+portable safe `std` plus the existing dependencies expose no atomic
+lock-link-write-publish primitive, and the absolute no-`unsafe`/no-acquisition
+constraints prohibit adding one. The runtime directory must therefore be owned
+and writable only by the invoking user and not concurrently mutated except by
+cooperating Surgeist processes. Tests inject replacement before each final
+validation boundary; the specification does not claim resistance to an
+unobservable mutation after that boundary.
+
 ### QR-14.2 Session lifetime is bounded by the lease
 
 The leader owns the admission loop and every authenticated peer task as one
-structured task set. Ending the stdio owner closes admission, requests shutdown
-of all peers, and awaits their termination before dropping the coordination
-runtime, runtime record, or lease. No peer task is detached and no service clone
-survives the owning leader task set.
+structured task set. Ending the stdio owner first closes admission, then signals
+every peer, and gives the task set four seconds to finish cooperatively. At four
+seconds it aborts every remaining peer and awaits their cancelled joins under the
+same absolute five-second shutdown deadline. No peer task is detached and no
+service clone survives the owning task set.
 
-A focused real-loopback test authenticates a peer, ends the leader owner, and
-proves the peer is closed before a replacement leader can acquire the lease and
-serve requests. Saturation, invalid-handshake, and normal follower behavior keep
-their existing bounds and diagnostics.
+The runtime record and lease drop only after the task set is empty. If cancelled
+joins have not completed at the five-second boundary, shutdown returns a typed
+incomplete-shutdown error while retaining the record and locked lease in a
+process-lifetime fail-closed owner; a replacement cannot overlap the unresolved
+peer. Normal process exit releases that retained operating-system lock.
+
+Focused real-loopback tests authenticate a normal and a deliberately
+non-responsive peer, end the leader owner, and prove the normal peer closes
+cooperatively while the non-responsive peer is aborted within five seconds;
+only then can a replacement leader acquire the lease and serve requests.
+Saturation, invalid-handshake, and normal follower behavior keep their existing
+bounds and diagnostics.
 
 ## QR-15. Ambiguity-safe generated Git commits
 
@@ -734,64 +763,119 @@ and the other prefixed forms. The final handoff names its exact command and does
 not claim a local Windows pass; failure on the owning Windows machine reopens
 this finding.
 
+The exact later Windows command is:
+
+`powershell.exe -NoProfile -Command "cargo test --offline --locked coordination::tests::windows_repository_relative_paths_reject_drive_prefixes_and_escape -- --exact --nocapture; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; cargo test --offline --locked coordination::shared_runtime::tests::windows_lease_aliases_preserve_target_bytes -- --exact --nocapture"`
+
+The first test failing reopens repository-relative confinement; the second test
+failing reopens lease-object safety.
+
 ## QR-17. Verification preserves incomplete cleanup
 
-Every process-backed `CheckResult` carries one closed cleanup state:
-`not_applicable`, `complete`, or `incomplete`. Success, non-zero exit, spawn
-failure, and invalid/rejected execution use `not_applicable`; timeout, wait
-failure, and output failure preserve the cleanup report returned by the shared
-executor. Deserialization of a pre-remediation bundle defaults an absent field
-to `not_applicable`, while new bundle digests include the cleanup state.
+Private `VerificationCleanupState` owns one closed serialized value:
+`not_applicable`, `complete`, or `incomplete`. `CheckResult` carries it in a
+`cleanup` field that defaults to `not_applicable` and is omitted from serialized
+legacy-compatible results only in that default state. Mapping from the executor
+is exhaustive:
+
+| Process outcome | Result class | Cleanup state |
+| --- | --- | --- |
+| `Success` | `passed` | `not_applicable` |
+| `NonZeroExit` | `failed` | `not_applicable` |
+| `SpawnFailure` | `spawn_failed` | `not_applicable` |
+| `WaitFailure` | `failed` | `complete` only when termination, direct-child reap, and both drains completed; otherwise `incomplete` |
+| `OutputFailure` | `failed` | `complete` only under the same four cleanup predicates; otherwise `incomplete` |
+| `TimedOut(Complete)` | `timed_out` | `complete` |
+| `TimedOut(Incomplete)` | `timed_out` | `incomplete` |
+
+Generated-plan, invalid-working-directory, and rejected-executable results did
+not start a process through this boundary and use `not_applicable`.
 
 An incomplete cleanup result remains failed or timed out according to its
 existing result class, includes bounded diagnostic detail, and stops execution of
-the remaining selected checks. The bundle records the completed prefix, marks a
-required gate failed when the incomplete result is required, and never presents
-unrun later checks as passed. Compact and structured readback expose cleanup
-state without exposing platform process internals.
+the remaining selected checks regardless of disposition. `VerificationBundle`
+adds `omitted_checks`, an ordered list of the remaining check IDs and their
+required/advisory dispositions. It is empty and omitted in legacy serialization
+when execution completes. `results` remains the completed prefix only; omitted
+checks are never synthesized as executions.
 
-A focused test injects a failing terminator into a two-check verification run,
-observes `cleanup=incomplete`, and proves the second check has no process or file
-effect. Complete cleanup retains the existing timeout classification and permits
-the existing sequential policy behavior.
+Any incomplete cleanup makes `selected_passed=false` and
+`required_gate=failed`, including an advisory check after otherwise-passing
+required checks. Without incomplete cleanup, an executed required failure remains
+`failed`, an omitted required check makes the gate `incomplete`, and the existing
+complete-selection rules are unchanged. Compact and structured readback expose
+cleanup and omitted checks without platform process internals.
+
+Bundle digests use the legacy framing when every result omits the default cleanup
+field and `omitted_checks` is empty. A domain-separated v2 framing includes every
+cleanup value and ordered omitted-check pair otherwise. Ledger replay accepts and
+recomputes both framings deterministically; it never silently rewrites a stored
+legacy bundle.
+
+Focused tests inject a failing terminator into required-then-required and
+advisory-then-required verification runs, observe `cleanup=incomplete`, exact
+ordered `omitted_checks`, and `required_gate=failed`, and prove the second check
+has no process or file effect. Complete cleanup retains the existing timeout
+classification and permits the existing sequential policy behavior. A legacy
+bundle without either new field deserializes, preserves its original digest, and
+rebuilds byte-identically; a v2 bundle persists and replays its cleanup and
+omission evidence.
 
 ## QR-18. Literal document search
 
-The search query is user text, not a SQL pattern. Before binding it to `LIKE`, the
-implementation escapes the escape character, `%`, and `_`, surrounds the escaped
-value with the two intended containment wildcards, and declares the same explicit
-SQL escape character in both draft and revision predicates. Source selection and
-excerpt construction use the same normalized literal query and cannot return a
-heading or body that lacks that literal text under the existing case-insensitive
-contract.
+The search query is user text, not a SQL pattern. Backslash (`\`) is the one SQL
+escape character. Transformation first replaces each backslash with two
+backslashes, then prefixes `%` and `_` with one backslash, and finally surrounds
+the value with the two intended containment wildcards. Both draft and revision
+predicates use `LIKE ? ESCAPE '\'`.
 
-Focused real-store tests search separately for `%`, `_`, the escape character,
-and mixed ordinary text. Each result contains the requested literal and unrelated
-sections that match only wildcard expansion are absent.
+Search is ASCII-case-insensitive and non-ASCII-codepoint-exact. One private ASCII
+lowercasing helper changes only `A` through `Z`; it produces the SQL-bound query
+and performs heading/body literal containment for excerpt selection. SQLite
+`lower(...)` therefore agrees for ASCII while non-ASCII bytes remain exact. A
+result cannot select a heading or body that lacks the normalized literal under
+that contract.
+
+Focused real-store tests search separately for `%`, `_`, backslash, mixed ordinary
+text, ASCII case variants, and distinct non-ASCII case variants. Each result
+contains the requested literal and unrelated sections that match only wildcard
+expansion or unsupported Unicode folding are absent.
 
 ## QR-19. Canonically ordered bounded document search
 
-SQL no longer applies the caller's page limit under lexical path order. It loads
-at most 4,097 literal candidate rows for the selected workspace and scope. The
-first row beyond the private 4,096-candidate budget returns a typed
-`SearchCandidateLimitExceeded` error rather than a partial or misordered page.
+SQL no longer applies the caller's page limit under lexical path order. Search is
+a two-stage bounded read. A length-only aggregate first computes candidate count
+and identity-byte total without returning text. More than 4,096 matches returns
+typed `SearchCandidateLimitExceeded`; more than 512 KiB of entity path, revision
+path, and section-ID bytes returns typed `SearchCandidateByteLimitExceeded`.
+Only after that preflight does stage one select matching identity rows,
+match-source flags, and heading/body byte lengths for the selected workspace and
+scope; it does not return heading or body text.
 
-Within the budget, rows are decoded into typed hierarchy, revision, and section
-identities, sorted by the existing canonical numeric comparator, and only then
-evaluated for the caller's `limit + 1`. The returned page is the canonical prefix
-and `truncated` means at least one additional canonically ordered result exists.
-Database insertion order and lexical spellings such as `I100` before `I99` have
-no effect.
+Within the candidate budgets, rows are decoded into typed hierarchy, revision,
+and section identities, sorted by the existing canonical numeric comparator, and
+only then evaluated for the caller's `limit + 1`. Stage two fetches heading/body
+text only for that at-most-101-row canonical prefix. A length-only preflight caps
+that selected payload at 1 MiB and returns typed
+`SearchPayloadByteLimitExceeded` before loading text when exceeded.
+
+The returned page is the canonical prefix and `truncated` means at least one
+additional canonically ordered result exists. Database insertion order and
+lexical spellings such as `I100` before `I99` have no effect.
 
 Focused real-store tests create two- and three-digit sibling and revision paths
 in opposing insertion orders, request a page boundary that distinguishes lexical
 from numeric order, and assert the identical canonical prefix. A first-over-budget
-fixture proves the typed failure without asserting source shape or inventory.
+fixture proves each candidate row/identity-byte/payload-byte failure without
+asserting source shape or inventory. An oversized body proves stage-two preflight
+fails before text materialization.
 
 ## QR-20. Extended initiative acceptance
 
-1. A symbolic link, hard link, invalid existing lease, or lease path replacement
-   cannot modify its target or publish a runtime record.
+1. A pre-existing symbolic link, hard link, invalid existing lease, or stable
+   path replacement observable at a validation boundary cannot modify its target
+   or publish a runtime record; QR-14.1's same-user hostile-race exclusion is
+   explicit and unchanged.
 2. No authenticated shared-runtime session survives leader shutdown or overlaps a
    replacement lease owner.
 3. A commit whose command result is ambiguous after `HEAD` changes is recovered
