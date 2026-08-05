@@ -9,60 +9,47 @@
 - Reviewed specification: `plans/specs/p05-quality-remediation.md`
 - Specification revision:
   `713801100d40a47167e1e0b1e76f2f25dc6e0e50b538a73ab9e427621714589b`
-- Specification sections: QR-4, QR-5, QR-6, QR-11, QR-13.1, QR-13.4,
-  QR-13.5, and QR-13.9
+- Specification sections: QR-4, QR-5, QR-6, QR-11, QR-13.1, QR-13.4, QR-13.5,
+  and QR-13.9
 - Reviewed sequence: `plans/sequences/p05-quality-remediation.md`
 - Sequence revision:
   `1fd0f09ee3f94bd6e4bdbd8339a0a5c733bc8f7e62e3fd9c01deffed94cbb84d`
 - Sequence entry: `P05/C02 Bounded Runtime Resources`
 - Bounded outcome: Git children have finite deadlines and bounded output without
-  retaining database write serialization, and dashboard connection admission,
-  request reads, response writes, headers, and cleanup enforce their specified
-  finite limits.
+  retaining database write serialization; dashboard transport enforces all
+  specified admission, read, write, header, and cleanup limits.
 
 ## 2. Boundary
 
 ### 2.1 Included current evidence
 
-- `src/coordination/verification.rs` owns a verification-only blocking child
-  runner. It stops draining after `limit + 1`, kills only the direct child, and
-  can block indefinitely when a descendant retains an output pipe.
-- `src/coordination/git_operation.rs` and
-  `src/coordination/git_publication.rs` use unbounded
-  `std::process::Command::output` for Git mutation, inspection, remote
-  observation, and publication. Generated-operation and publication advancement
-  can retain the coordination writer or an open transaction while Git runs.
-- Existing generated-operation `prepared` records and publication
-  `attestation_consuming` plus `external_before` records are durable before the
-  external effect and already support reconciliation after interruption.
+- `src/coordination/verification.rs` stops draining after `limit + 1`, kills only
+  the direct child, and can block when a descendant retains an output pipe.
+- `git_operation.rs` and `git_publication.rs` use unbounded `Command::output` for
+  Git work while advancement can retain the writer or an open transaction.
+- Generated-operation `prepared` and publication `attestation_consuming` plus
+  `external_before` records are durable before their external effects.
 - Some current paths acquire the coordination writer before awaiting a
   repository mutation guard. A three-phase external operation that retains the
   repository guard while reacquiring the writer would deadlock unless the order
   is made uniform.
-- `src/coordination/dashboard.rs` spawns an untracked task for every accepted
-  loopback connection. Its two-second timeout restarts for each header and body
-  read, its 16 KiB header check can admit the delimiter beyond the limit, and
-  response writes and accepted tasks have no deadline or shutdown owner.
+- `dashboard.rs` spawns untracked connections, resets its timeout for each read,
+  can admit a delimiter beyond 16 KiB, and has no write deadline or task owner.
 - The request body limit is 64 KiB and JSON response limit is 1 MiB. C02 preserves
   those limits and their product behavior; C03 owns pre-materialization snapshot
   and serialization resource work.
-- The published C01 audit left test-only interruption catalogs and
-  `focused_test_id` linkage in `transaction_boundary.rs`, with tests that iterate
-  that inventory. Those proxies cannot be retained or used as C02 evidence under
-  QR-4.7 and the user's absolute testing prohibitions.
+- C01 left interruption catalogs and `focused_test_id` test linkage, raw
+  repository-plan Markdown reads, and one tracked plan-path bootstrap fixture.
+  They violate QR-4.7 and the user's absolute prohibitions.
 
 ### 2.2 Constraints and resolved decisions
 
-- One private `coordination::process` module owns all affected production child
-  execution. Verification translates its outcome; Git callers select private
-  typed defaults for 30-second inspection, 120-second local mutation, 300-second
-  remote publication, 64 KiB per output stream, a one-second terminator budget,
-  and one five-second absolute cleanup budget.
-- The executor uses Tokio child and pipe tasks. On Unix it creates a process group
-  with safe `CommandExt::process_group` and invokes a fixed platform `kill`
-  utility for group termination. On Windows it uses safe
-  `CommandExt::creation_flags` with a private `CREATE_NEW_PROCESS_GROUP` flag and
-  invokes fixed `taskkill.exe /T /F`. Callers cannot choose either terminator.
+- One private `coordination::process` module owns child execution. Git uses typed
+  30/120/300-second inspection/local/remote deadlines, 64 KiB per stream, a
+  one-second terminator budget, and a five-second absolute cleanup budget.
+- The Tokio executor uses safe `process_group` plus fixed `kill` on Unix and safe
+  `creation_flags` plus private `CREATE_NEW_PROCESS_GROUP` and fixed
+  `taskkill.exe /T /F` on Windows. Callers cannot choose a terminator.
 - A timeout outcome distinguishes complete from incomplete cleanup. The outer
   cleanup deadline includes terminator launch/wait, direct-child kill and reap,
   and output-task drain or abort; no descendant-held pipe can extend it.
@@ -78,6 +65,9 @@
   accepted tasks. A permit is held through complete request/response cleanup and
   released by normal completion, parse error, timeout, write failure,
   cancellation, or task drop.
+- C02 extracts listener, connection, request parsing, and response writing into a
+  private `dashboard_transport` module. `dashboard` retains product routes and
+  handlers behind one narrow private callback; route behavior remains unchanged.
 - One request deadline begins at accept and covers the terminating header
   delimiter plus the declared body. One separate write deadline covers response
   headers, body, and socket shutdown. Overload and request failures remain small,
@@ -122,15 +112,16 @@
 
 ### P05/C02/T01 Remove Remaining Catalog-Linked Test Proxies
 
-- Files/area: test-only catalog models in
-  `src/coordination/transaction_boundary.rs`, catalog consumers in
-  `src/coordination/interruption_tests.rs`,
-  `src/coordination/transaction_boundary_tests.rs`, direct interruption tests in
-  `src/coordination/tests.rs`, and orphaned proof helpers in test modules.
+- Files/area: test-only catalogs and consumers in `transaction_boundary.rs`,
+  `interruption_tests.rs`, `transaction_boundary_tests.rs`, and `tests.rs`; raw
+  repository-plan reads in `git_tests.rs` and `bootstrap_tests.rs`; orphaned
+  proxy-only test helpers.
 - Intended outcome: delete `focused_test_id`, interruption inventory rows, and
   tests whose oracle is catalog completeness or metadata. Retain direct named
   behavioral tests of rollback, committed retry, replay, and external recovery;
-  remove orphaned catalog-only helpers without manufacturing replacement tests.
+  replace plan-path fixtures with synthetic non-repository inputs where product
+  behavior needs evidence, and remove raw Markdown assertions where Git tree,
+  status, commit, or restoration evidence proves the outcome.
 - RED evidence: record the current catalog-linked symbols and focused test names
   as the failing before-state predicate. No product RED is created for proxy-only
   deletion.
@@ -138,11 +129,13 @@
   - no test iterates an interruption or focused-test inventory;
   - direct interruption tests stimulate real owning operations and assert state,
     retry, replay, cleanup, or externally visible recovery rather than metadata;
-  - catalog-only helpers and imports are absent; and
+  - no test opens tracked repository plans or asserts raw generated Markdown;
+  - catalog/proxy-only helpers and imports are absent; and
   - the retained library suite passes without reducing direct behavior coverage
     needed by later C02 tasks.
 - Commands:
   - `sh -c 'rg -n "interruption_catalog|focused_test_id|InterruptionCatalogRow|every_catalog_row_invokes_its_real_owning_operation|catalog_classification_lookup_is_unique|each_point_owns_atomic_and_replay_predicates" src tests; test "$?" -eq 1'`
+  - `sh -c 'rg -n -U --pcre2 "(?:read_to_string|read|include_str!|include_bytes!)\\([\\s\\S]{0,240}?plans/" src tests; test "$?" -eq 1'`
   - `cargo test --offline --locked --lib`
   - `cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture`
 - Dependencies: none.
@@ -264,19 +257,21 @@
 - Dependencies: P05/C02/T02 and P05/C02/T04.
 - Intended commit: `fix(publication): bound Git execution outside the writer`
 
-### P05/C02/T06 Admit And Own A Bounded Dashboard Connection Set
+### P05/C02/T06 Isolate And Bound Dashboard Connection Ownership
 
-- Files/area: dashboard listener, connection ownership, shutdown, and real-socket
-  tests in `src/coordination/dashboard.rs`.
-- Intended behavior: at most 32 loopback connection workers exist; the 33rd
-  connection receives a bounded `503 Service Unavailable` when writable and is
-  closed without creating a waiting worker. Server shutdown cancels and drains
-  every accepted task.
+- Files/area: route-only `dashboard.rs`, new private `dashboard_transport.rs`,
+  module/runtime wiring, and focused real-socket tests.
+- Intended behavior: transport is isolated from product routing; at most 32
+  loopback workers exist, the 33rd receives bounded `503 Service Unavailable`
+  when writable and closes without a waiting worker, and shutdown drains all
+  accepted tasks.
 - RED evidence: hold 32 partial real requests, show a 33rd worker is currently
   admitted, and show dropping the server leaves detached connection work.
 - Acceptance criteria:
   - admission obtains an owned permit before spawning and never queues for one;
   - overload response and closure use the response-write budget;
+  - routing remains in `dashboard`, while listener, connection, parse, write, and
+    shutdown ownership reside only in `dashboard_transport`;
   - accepted tasks have one supervisor/shutdown owner and cannot outlive server
     cleanup;
   - permits release after success, parse error, cancellation, and shutdown; and
@@ -287,12 +282,12 @@
   - `cargo test --offline --locked coordination::dashboard::tests::shutdown_closes_workers_and_releases_capacity -- --exact --nocapture`
   - `cargo test --offline --locked --lib`
 - Dependencies: none.
-- Intended commit: `fix(dashboard): bound and own connection tasks`
+- Intended commit: `refactor(dashboard): isolate bounded transport ownership`
 
 ### P05/C02/T07 Enforce One Absolute Dashboard Request Deadline
 
-- Files/area: dashboard header/body reading and real-socket tests in
-  `src/coordination/dashboard.rs`.
+- Files/area: header/body reading and real-socket tests in the private
+  `src/coordination/dashboard_transport.rs`.
 - Intended behavior: one two-second deadline begins at accept and covers all
   header and declared-body bytes. The inclusive header delimiter ends at or
   before 16 KiB, and body admission remains exact at 64 KiB.
@@ -317,18 +312,23 @@
 
 ### P05/C02/T08 Bound Dashboard Response Writes And Reuse Capacity
 
-- Files/area: dashboard response/error writing, connection completion, and
-  real-socket tests in `src/coordination/dashboard.rs`.
+- Files/area: response/error writing, connection completion, and real-socket tests
+  in private `src/coordination/dashboard_transport.rs`.
 - Intended behavior: one separate two-second absolute deadline covers response
   headers, body, and shutdown. A non-reading peer cannot retain a worker or
   permit, and all transport failure paths leave capacity reusable.
-- RED evidence: issue a real maximum-size response to a client that does not read
-  and show the current write can exceed the deadline and retain its slot.
+- RED evidence: use safe Tokio `TcpSocket` configuration to set and read back a
+  4 KiB listener send buffer and client receive buffer, then issue a real 1 MiB
+  response after an explicit writer-start notification to a client that does not
+  read; show the current write exceeds its deadline and retains its slot.
 - Acceptance criteria:
   - success, request failures, and overload writes use the same absolute write
     budget and bounded error bodies;
   - stalled response consumption reaches the deadline, closes the socket, and
     releases its permit without waiting on peer progress;
+  - the stalled-write fixture runs on Unix and Windows loopback, verifies both
+    effective socket buffers remain below the response size, and exercises the
+    real parser, worker, writer, timer, and permit rather than a mock writer;
   - capacity is reusable after success, parse failure, request timeout, write
     timeout, and shutdown;
   - the existing 1 MiB JSON response behavior remains exact; and
@@ -379,7 +379,7 @@
 - `git fsck --no-progress`
 - `sh -c 'rg -n "interruption_catalog|focused_test_id|InterruptionCatalogRow|every_catalog_row_invokes_its_real_owning_operation|catalog_classification_lookup_is_unique|each_point_owns_atomic_and_replay_predicates" src tests; test "$?" -eq 1'`
 - `sh -c 'rg -n "[A-Za-z_][A-Za-z0-9_]*p[0-9]{2}_c[0-9]{2}_t[0-9]{2}_[A-Za-z0-9_]*|\\bp[0-9]{2}_c[0-9]{2}_t[0-9]{2}_[A-Za-z0-9_]*" src tests; test "$?" -eq 1'`
-- `sh -c 'rg -n "include_str!\\([^)]*\\.rs|include_bytes!\\([^)]*\\.rs|plans/.*include|\\.tsv" src tests; test "$?" -eq 1'`
+- `sh -c 'rg -n -U --pcre2 "(?:read_to_string|read|include_str!|include_bytes!)\\([\\s\\S]{0,240}?plans/|include_str!\\([^)]*\\.rs|include_bytes!\\([^)]*\\.rs|\\.tsv" src tests; test "$?" -eq 1'`
 
 ### 5.3 Handoff and blockers
 
