@@ -278,8 +278,8 @@
   - tests use real loopback sockets with readiness events rather than arbitrary
     sleeps or a fake handler.
 - Commands:
-  - `cargo test --offline --locked coordination::dashboard::tests::saturation_returns_bounded_overload_without_spawning -- --exact --nocapture`
-  - `cargo test --offline --locked coordination::dashboard::tests::shutdown_closes_workers_and_releases_capacity -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::dashboard_transport::tests::saturation_returns_bounded_overload_without_spawning -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::dashboard_transport::tests::shutdown_closes_workers_and_releases_capacity -- --exact --nocapture`
   - `cargo test --offline --locked --lib`
 - Dependencies: none.
 - Intended commit: `refactor(dashboard): isolate bounded transport ownership`
@@ -303,9 +303,9 @@
   - request timeout closes the connection, releases its permit, and allows a
     subsequent healthy request.
 - Commands:
-  - `cargo test --offline --locked coordination::dashboard::tests::header_limit_accepts_exact_boundary_and_rejects_next_byte -- --exact --nocapture`
-  - `cargo test --offline --locked coordination::dashboard::tests::header_and_body_trickle_share_one_request_deadline -- --exact --nocapture`
-  - `cargo test --offline --locked coordination::dashboard::tests::body_limit_accepts_exact_boundary_and_rejects_next_byte -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::dashboard_transport::tests::header_limit_accepts_exact_boundary_and_rejects_next_byte -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::dashboard_transport::tests::header_and_body_trickle_share_one_request_deadline -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::dashboard_transport::tests::body_limit_accepts_exact_boundary_and_rejects_next_byte -- --exact --nocapture`
   - `cargo test --offline --locked --lib`
 - Dependencies: P05/C02/T06.
 - Intended commit: `fix(dashboard): enforce absolute request limits`
@@ -336,8 +336,8 @@
     connection worker, writer, and permit lifetime rather than a product route or
     fake transport.
 - Commands:
-  - `cargo test --offline --locked coordination::dashboard::tests::stalled_response_write_times_out_and_releases_capacity -- --exact --nocapture`
-  - `cargo test --offline --locked coordination::dashboard::tests::capacity_is_reusable_after_every_transport_outcome -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::dashboard_transport::tests::stalled_response_write_times_out_and_releases_capacity -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::dashboard_transport::tests::capacity_is_reusable_after_every_transport_outcome -- --exact --nocapture`
   - `cargo test --offline --locked --lib`
   - `cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture`
 - Dependencies: P05/C02/T06 and P05/C02/T07.
@@ -358,9 +358,9 @@
   completion or failure path releases capacity and shuts down owned work.
 - No catalog/test-inventory proxy remains, no production-visible test surface is
   added, and no P05/C03-or-later work is included.
-- Unix process-group behavior passes locally. Windows executor behavior is
-  implemented and reviewed, recorded as provisional rather than passed, and a
-  later owning-platform failure reopens the finding.
+- Unix process-group behavior passes locally. Windows executor and dashboard
+  transport behavior are implemented and reviewed, recorded as provisional rather
+  than passed, and a later owning-platform failure reopens the affected finding.
 
 ### 5.2 Final commands
 
@@ -385,11 +385,13 @@
 
 Publish P05/C02 and hand the bounded process and dashboard transport substrate to
 P05/C03. The handoff records the final leaf commit, the locally executed Unix
-process behavior, and this exact provisional Windows executor command:
+process behavior, and this exact provisional Windows executor and dashboard
+transport command:
 
-`powershell.exe -NoProfile -Command "cargo test --offline --locked coordination::process::tests::windows_tree_timeout_reaps_child_and_drains_pipes -- --exact --nocapture; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; cargo test --offline --locked coordination::process::tests::windows_failed_terminator_reaps_direct_child_and_reports_incomplete -- --exact --nocapture"`
+`powershell.exe -NoProfile -Command "cargo test --offline --locked coordination::process::tests::windows_tree_timeout_reaps_child_and_drains_pipes -- --exact --nocapture; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; cargo test --offline --locked coordination::process::tests::windows_failed_terminator_reaps_direct_child_and_reports_incomplete -- --exact --nocapture; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; cargo test --offline --locked coordination::dashboard_transport::tests:: -- --nocapture"`
 
-The Windows command is later run from the handed-off commit; any failure reopens
-the Windows executor finding. Missing already-installed offline Rust, Node, Git,
-or plugin-validation tooling is a blocker; software is not acquired. No other
-unresolved blocker is known.
+The Windows command is later run from the handed-off commit; a process-test failure
+reopens the Windows executor finding and a dashboard-transport failure reopens the
+corresponding dashboard finding. Missing already-installed offline Rust, Node,
+Git, or plugin-validation tooling is a blocker; software is not acquired. No
+other unresolved blocker is known.
