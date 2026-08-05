@@ -6,8 +6,14 @@ use tokio::{
     net::{TcpListener, TcpStream},
     sync::Semaphore,
     task::{JoinHandle, JoinSet},
-    time::{Instant, timeout, timeout_at},
+    time::{Instant, timeout_at},
 };
+
+#[cfg(test)]
+use tokio::sync::Notify;
+
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_CONNECTION_WORKERS: usize = 32;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -15,6 +21,13 @@ const MAX_BODY_BYTES: usize = 64 * 1024;
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 const REQUEST_DEADLINE: Duration = Duration::from_secs(2);
 const RESPONSE_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[cfg(test)]
+#[derive(Debug, Default)]
+struct ResponseWriteProbe {
+    started: Notify,
+    started_flag: AtomicBool,
+}
 
 #[derive(Debug)]
 pub(super) struct DashboardTransport {
@@ -144,6 +157,8 @@ pub(super) struct HttpResponse {
     reason: &'static str,
     content_type: &'static str,
     body: Vec<u8>,
+    #[cfg(test)]
+    writer_probe: Option<Arc<ResponseWriteProbe>>,
 }
 
 impl HttpResponse {
@@ -158,6 +173,8 @@ impl HttpResponse {
             reason,
             content_type,
             body: body.as_bytes().to_vec(),
+            #[cfg(test)]
+            writer_probe: None,
         }
     }
 
@@ -170,6 +187,8 @@ impl HttpResponse {
                 reason: "Insufficient Storage",
                 content_type: "application/json; charset=utf-8",
                 body: br#"{"code":"output_limit","message":"response exceeds the dashboard output limit","retryable":false}"#.to_vec(),
+                #[cfg(test)]
+                writer_probe: None,
             };
         }
         Self {
@@ -177,6 +196,8 @@ impl HttpResponse {
             reason,
             content_type: "application/json; charset=utf-8",
             body,
+            #[cfg(test)]
+            writer_probe: None,
         }
     }
 }
@@ -547,12 +568,7 @@ async fn write_overload(stream: &mut TcpStream) -> Result<(), std::io::Error> {
             retryable: true,
         },
     );
-    timeout(
-        RESPONSE_WRITE_TIMEOUT,
-        write_response(stream, response, false),
-    )
-    .await
-    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "response write timed out"))?
+    write_response(stream, response, false).await
 }
 
 async fn write_response(
@@ -560,18 +576,28 @@ async fn write_response(
     response: HttpResponse,
     is_head: bool,
 ) -> Result<(), std::io::Error> {
-    let headers = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store, max-age=0\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'\r\nCross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Resource-Policy: same-origin\r\nPermissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nAllow: GET, HEAD, POST\r\nConnection: close\r\n\r\n",
-        response.status,
-        response.reason,
-        response.content_type,
-        response.body.len()
-    );
-    stream.write_all(headers.as_bytes()).await?;
-    if !is_head {
-        stream.write_all(&response.body).await?;
+    let deadline = Instant::now() + RESPONSE_WRITE_TIMEOUT;
+    #[cfg(test)]
+    if let Some(writer_probe) = &response.writer_probe {
+        writer_probe.started_flag.store(true, Ordering::Release);
+        writer_probe.started.notify_one();
     }
-    stream.shutdown().await
+    timeout_at(deadline, async {
+        let headers = format!(
+            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store, max-age=0\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'\r\nCross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Resource-Policy: same-origin\r\nPermissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nAllow: GET, HEAD, POST\r\nConnection: close\r\n\r\n",
+            response.status,
+            response.reason,
+            response.content_type,
+            response.body.len()
+        );
+        stream.write_all(headers.as_bytes()).await?;
+        if !is_head {
+            stream.write_all(&response.body).await?;
+        }
+        stream.shutdown().await
+    })
+    .await
+    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "response write timed out"))?
 }
 
 #[derive(Debug)]
@@ -615,22 +641,27 @@ impl std::error::Error for DashboardServerError {}
 mod tests {
     use std::{
         net::{IpAddr, Ipv4Addr, SocketAddr},
+        sync::Arc,
         time::{Duration, Instant},
     };
 
     use tokio::{
         io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
-        net::TcpStream,
-        sync::mpsc,
+        net::{TcpSocket, TcpStream},
+        sync::{Notify, Semaphore, mpsc},
         time::timeout,
     };
 
     use super::{
         super::{dashboard::DashboardServer, store::CoordinationStore},
-        MAX_BODY_BYTES, MAX_CONNECTION_WORKERS, MAX_HEADER_BYTES, REQUEST_DEADLINE,
+        DashboardTransport, HttpResponse, MAX_BODY_BYTES, MAX_CONNECTION_WORKERS, MAX_HEADER_BYTES,
+        MAX_OUTPUT_BYTES, REQUEST_DEADLINE, RESPONSE_WRITE_TIMEOUT, supervise_connections,
     };
 
     const TEST_WATCHDOG: Duration = REQUEST_DEADLINE.saturating_mul(3);
+    const SOCKET_BUFFER_REQUEST: u32 = 4 * 1024;
+    const WRITE_RELEASE_WATCHDOG_MARGIN: Duration = Duration::from_secs(1);
+    const WRITE_FIXTURE_WATCHDOG_MARGIN: Duration = Duration::from_secs(3);
 
     async fn connect_partial(address: SocketAddr) -> TcpStream {
         let mut stream = TcpStream::connect(address)
@@ -951,7 +982,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn successful_response_releases_connection_capacity() {
+    async fn successful_response_releases_capacity() {
         timeout(TEST_WATCHDOG, async {
             let (_server, address, mut partial_requests) = saturated_server().await;
             let mut completing = partial_requests.swap_remove(0);
@@ -973,7 +1004,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn parse_failure_releases_connection_capacity() {
+    async fn parse_failure_releases_capacity() {
         timeout(TEST_WATCHDOG, async {
             let (_server, address, mut partial_requests) = saturated_server().await;
             let mut failing = partial_requests.swap_remove(0);
@@ -1014,5 +1045,164 @@ mod tests {
         })
         .await
         .expect("cancellation-release watchdog expired before capacity became reusable");
+    }
+
+    #[tokio::test]
+    async fn stalled_response_write_times_out_and_releases_capacity() {
+        let listener_socket = TcpSocket::new_v4().expect("IPv4 listener socket");
+        listener_socket
+            .set_send_buffer_size(SOCKET_BUFFER_REQUEST)
+            .expect("listener send buffer");
+        let listener_send_buffer = listener_socket
+            .send_buffer_size()
+            .expect("listener send-buffer readback");
+        listener_socket
+            .bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .expect("loopback listener bind");
+        let listener = listener_socket.listen(128).expect("loopback listener");
+        let address = listener.local_addr().expect("listener address");
+
+        let writer_probe = Arc::new(super::ResponseWriteProbe::default());
+        let blocker_release = Arc::new(Notify::new());
+        let (blocker_entered_tx, mut blocker_entered_rx) = mpsc::unbounded_channel();
+        let large_json_value = Arc::new("x".repeat(MAX_OUTPUT_BYTES - 2));
+        let permits = Arc::new(Semaphore::new(MAX_CONNECTION_WORKERS));
+        let supervisor_permits = permits.clone();
+        let route_writer_probe = writer_probe.clone();
+        let route_blocker_release = blocker_release.clone();
+        let route = move |request: super::HttpRequest| {
+            let writer_probe = route_writer_probe.clone();
+            let blocker_release = route_blocker_release.clone();
+            let blocker_entered_tx = blocker_entered_tx.clone();
+            let large_json_value = large_json_value.clone();
+            async move {
+                if request.path == "/stalled-write" {
+                    let mut response = HttpResponse::json(200, "OK", &*large_json_value);
+                    assert_eq!(response.body.len(), MAX_OUTPUT_BYTES);
+                    response.writer_probe = Some(writer_probe);
+                    response
+                } else if request.path == "/block" {
+                    blocker_entered_tx
+                        .send(())
+                        .expect("blocker-entry receiver remains live");
+                    blocker_release.notified().await;
+                    HttpResponse::text(200, "OK", "text/plain; charset=utf-8", "released")
+                } else {
+                    HttpResponse::text(200, "OK", "text/plain; charset=utf-8", "ok")
+                }
+            }
+        };
+        let supervisor = tokio::spawn(async move {
+            supervise_connections(listener, route, supervisor_permits).await;
+        });
+        let server = DashboardTransport {
+            local_address: address,
+            permits: permits.clone(),
+            supervisor: Some(supervisor),
+        };
+
+        let client_socket = TcpSocket::new_v4().expect("IPv4 client socket");
+        client_socket
+            .set_recv_buffer_size(SOCKET_BUFFER_REQUEST)
+            .expect("client receive buffer");
+        let client_receive_buffer = client_socket
+            .recv_buffer_size()
+            .expect("client receive-buffer readback");
+        assert!(
+            listener_send_buffer < MAX_OUTPUT_BYTES as u32,
+            "effective listener send buffer {listener_send_buffer} must remain below the real {MAX_OUTPUT_BYTES}-byte response"
+        );
+        assert!(
+            client_receive_buffer < MAX_OUTPUT_BYTES as u32,
+            "effective client receive buffer {client_receive_buffer} must remain below the real {MAX_OUTPUT_BYTES}-byte response"
+        );
+        eprintln!(
+            "stalled-write socket buffers: listener_send={listener_send_buffer}, client_receive={client_receive_buffer}, response={MAX_OUTPUT_BYTES}"
+        );
+
+        timeout(
+            RESPONSE_WRITE_TIMEOUT + WRITE_FIXTURE_WATCHDOG_MARGIN,
+            async {
+                let mut blockers = Vec::with_capacity(MAX_CONNECTION_WORKERS - 1);
+                for _ in 0..MAX_CONNECTION_WORKERS - 1 {
+                    let mut blocker = TcpStream::connect(address)
+                        .await
+                        .expect("blocking connection");
+                    blocker
+                        .write_all(
+                            b"GET /block HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                        )
+                        .await
+                        .expect("blocking request");
+                    blocker_entered_rx
+                        .recv()
+                        .await
+                        .expect("blocking request entered handler");
+                    blockers.push(blocker);
+                }
+
+                let mut stalled_client = client_socket
+                    .connect(address)
+                    .await
+                    .expect("stalled client connection");
+                stalled_client
+                    .write_all(
+                        b"GET /stalled-write HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .expect("stalled response request");
+                writer_probe.started.notified().await;
+                let writer_started_at = Instant::now();
+
+                let saturation = complete_health_request(address).await;
+                assert!(
+                    saturation.starts_with(b"HTTP/1.1 503 Service Unavailable\r\n"),
+                    "the stalled writer and partial requests did not occupy every permit"
+                );
+
+                let released = timeout(
+                    RESPONSE_WRITE_TIMEOUT + WRITE_RELEASE_WATCHDOG_MARGIN,
+                    permits.acquire(),
+                )
+                .await
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "stalled-write watchdog expired: socket_peer={:?}, socket_error={:?}, listener_send_buffer={listener_send_buffer}, client_receive_buffer={client_receive_buffer}, writer_started=true, available_permits={}, blockers={} ",
+                        stalled_client.peer_addr(),
+                        stalled_client.take_error(),
+                        permits.available_permits(),
+                        blockers.len()
+                    )
+                })
+                .expect("transport semaphore remains open");
+                let released_at = Instant::now();
+                assert!(
+                    released_at.duration_since(writer_started_at)
+                        >= RESPONSE_WRITE_TIMEOUT.saturating_sub(Duration::from_millis(100)),
+                    "the constrained response write ended before reaching its write deadline"
+                );
+                drop(released);
+
+                let admitted = complete_health_request(address).await;
+                assert!(
+                    admitted.starts_with(b"HTTP/1.1 200 OK\r\n"),
+                    "write-timeout cleanup did not make its permit reusable"
+                );
+
+                drop(stalled_client);
+                blocker_release.notify_waiters();
+                drop(blockers);
+            },
+        )
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "stalled-write fixture watchdog expired: socket=loopback:{address}, listener_send_buffer={listener_send_buffer}, client_receive_buffer={client_receive_buffer}, writer_started={}, available_permits={}",
+                writer_probe.started_flag.load(super::Ordering::Acquire),
+                permits.available_permits()
+            )
+        });
+
+        drop(server);
     }
 }
