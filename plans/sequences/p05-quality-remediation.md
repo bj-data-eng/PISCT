@@ -118,8 +118,8 @@ are not inputs or compatibility authorities.
 ### P05/C06 Ownership Recovery And Search Integrity
 
 - Owning repository: `surgeist-agent`
-- Specification sections: QR-1, QR-2, QR-3.6, QR-4, QR-11, QR-12 decisions 7
-  through 11, and QR-14 through QR-20.
+- Specification sections: QR-1, QR-2, QR-3.6, QR-4, QR-8.4, QR-11, QR-12
+  decisions 7 through 11, and QR-14 through QR-20.
 - Bounded outcome: runtime lease acquisition is non-destructive within its stated
   platform threat boundary; authenticated peers cannot outlive lease ownership;
   ambiguous generated Git commits recover without removing their candidate;
@@ -138,7 +138,8 @@ are not inputs or compatibility authorities.
   testing-policy scans pass without unsafe or dependency acquisition.
 - Handoff: publish the final remediated leaf candidate, return its complete P05
   evidence and C04 Rust API inventory to root, and pair the immutable leaf SHA
-  with both exact Windows verification commands.
+  with both exact Windows verification commands and each command's named
+  executor, dashboard, path-confinement, or lease-safety reopening rule.
 
 ## 3. Sequence completion
 
