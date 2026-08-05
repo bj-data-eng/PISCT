@@ -140,7 +140,14 @@ impl DocumentMutationDecision {
                 ordinal,
             },
             DocumentEditInput::Archive { section_id } => Self::Archive { section_id },
-            DocumentEditInput::Restore { section_id, .. } => Self::Restore { section_id },
+            DocumentEditInput::Restore {
+                section_id,
+                parent_section_id,
+                ordinal,
+            } => {
+                let _ = (parent_section_id, ordinal);
+                Self::Restore { section_id }
+            }
         }
     }
 

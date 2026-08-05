@@ -26,7 +26,9 @@ use super::{
     bootstrap::{BootstrapError, BootstrapPacket, NormalizedBootstrapImport},
     check_policy::load_accepted_policy,
     command_boundary::{CoordinationCommandBoundary, PublishDocumentRevision},
-    commit_message::validate_commit_message,
+    commit_message::{
+        CommitMessageValidationResult, ValidateCommitMessageRequest, validate_commit_message,
+    },
     document::NormalizedPublishSnapshot,
     domain::{
         AssignmentId, AuthoredCreateIntent, CommandId, ContentDigest, ContextDigest,
@@ -52,16 +54,15 @@ use super::{
     request_workspace::{CallerMetadata, CallerWorkspace, CallerWorkspaceError},
     role::{
         AdminCorrectionOperation, AdminCorrectionRequest, AdminImportRequest, AdminPurgeRequest,
-        AssignmentView, CommitMessageValidationResult, CoordinatorCreateReference,
-        CoordinatorCreateRequest, CoordinatorCreateResult, CoordinatorCreationContext,
-        CoordinatorEditRequest, CoordinatorGenerateRequest, CoordinatorPromptRequest,
-        CoordinatorPromptResult, CoordinatorPublishOperation, CoordinatorPublishRequest,
-        CoordinatorStartRequest, CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult,
-        DocumentReadRequest, DocumentSearchInput, DocumentSearchView, DocumentSectionView,
-        DocumentView, GenerationMode, GenerationResult, GitEvidenceRequest, GitEvidenceView,
-        ImportResult, OpenDashboardRequest, OperationResult, PathRequest, PromptEnvelope,
-        PromptRequest, PublicationPreparationView, PublicationTargetInput, PurgePreview,
-        StatusRequest, StatusView, SubmissionOutcome, ValidateCommitMessageRequest,
+        AssignmentView, CoordinatorCreateReference, CoordinatorCreateRequest,
+        CoordinatorCreateResult, CoordinatorCreationContext, CoordinatorEditRequest,
+        CoordinatorGenerateRequest, CoordinatorPromptRequest, CoordinatorPromptResult,
+        CoordinatorPublishOperation, CoordinatorPublishRequest, CoordinatorStartRequest,
+        CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult, DocumentReadRequest,
+        DocumentSearchInput, DocumentSearchView, DocumentSectionView, DocumentView, GenerationMode,
+        GenerationResult, GitEvidenceRequest, GitEvidenceView, ImportResult, OpenDashboardRequest,
+        OperationResult, PathRequest, PromptEnvelope, PromptRequest, PublicationPreparationView,
+        PublicationTargetInput, PurgePreview, StatusRequest, StatusView, SubmissionOutcome,
         VerificationBundle, VerifyRequest,
     },
     store::{CoordinationStore, CoordinationStoreError},
@@ -81,8 +82,8 @@ const SERVER_INSTRUCTIONS: &str = concat!(
 );
 
 #[derive(Debug, Clone)]
-pub struct CoordinationServiceConfig {
-    pub dashboard: DashboardInfo,
+pub(super) struct CoordinationServiceConfig {
+    pub(super) dashboard: DashboardInfo,
 }
 
 #[derive(Debug)]
@@ -642,7 +643,8 @@ impl CoordinationService {
     /// # Errors
     ///
     /// Returns an error when the dashboard configuration is invalid.
-    pub async fn open_memory(
+    #[cfg(test)]
+    async fn open_memory(
         config: CoordinationServiceConfig,
     ) -> Result<Self, CoordinationServiceOpenError> {
         let store = CoordinationStore::open_memory()
@@ -688,7 +690,8 @@ impl CoordinationService {
     }
 
     #[must_use]
-    pub fn routed_tool_names(&self) -> Vec<String> {
+    #[cfg(test)]
+    pub(super) fn routed_tool_names(&self) -> Vec<String> {
         let mut names = self
             .tool_router
             .map
@@ -3692,8 +3695,8 @@ mod tests {
     use crate::coordination::git_store::GitStoreError;
     use crate::coordination::lifecycle::StoredActionKind;
     use crate::coordination::role::{
-        CoordinatorCreateKind, DocumentEditInput, LifecycleStageInput, ReadFormat, RoleInput,
-        SectionKindInput,
+        AssignmentStateInput, CoordinatorCreateKind, DocumentEditInput, LifecycleStageInput,
+        ReadFormat, RoleInput, SectionKindInput,
     };
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -4981,9 +4984,6 @@ mod tests {
             }))
             .is_err()
         );
-        fn public_type<T>() {}
-        public_type::<crate::AdminImportRequest>();
-        public_type::<crate::ImportResult>();
     }
 
     #[test]
@@ -6258,7 +6258,7 @@ mod tests {
             .coordinator_prompt(
                 Parameters(CoordinatorPromptRequest {
                     path: assignment.path,
-                    format: Some(crate::ReadFormat::Json),
+                    format: Some(ReadFormat::Json),
                 }),
                 caller_metadata(&repository.canonical_path()),
             )
@@ -6308,7 +6308,7 @@ mod tests {
             .coordinator_status(
                 Parameters(StatusRequest {
                     path: None,
-                    format: Some(crate::ReadFormat::Json),
+                    format: Some(ReadFormat::Json),
                 }),
                 caller_metadata(&repository.canonical_path()),
             )
@@ -7002,8 +7002,7 @@ mod tests {
     }
 
     #[test]
-    fn public_reexports_help_and_inline_closed_schemas_are_final() {
-        fn assert_public_type<T>() {}
+    fn help_and_inline_closed_schemas_are_final() {
         fn has_cursor_bounds(schema: &serde_json::Value) -> bool {
             match schema {
                 serde_json::Value::Object(object) => {
@@ -7041,18 +7040,10 @@ mod tests {
             }
         }
 
-        assert_public_type::<crate::CoordinatorPromptRequest>();
-        assert_public_type::<crate::CoordinatorPromptResult>();
-        assert_public_type::<crate::CoordinatorCreationContext>();
-        assert_public_type::<crate::CoordinatorCreateReference>();
-        assert_public_type::<crate::WorkspaceProvenanceKey>();
-        assert_public_type::<crate::WorkspaceDisplayLabel>();
-
-        let provenance =
-            crate::WorkspaceProvenanceKey::parse(format!("repo-sha256:{}", "a".repeat(64)))
-                .expect("public provenance parser");
+        let provenance = WorkspaceProvenanceKey::parse(format!("repo-sha256:{}", "a".repeat(64)))
+            .expect("provenance parser");
         assert_eq!(provenance.as_str().len(), 76);
-        assert!(crate::WorkspaceProvenanceKey::parse("example-123456789abc").is_err());
+        assert!(WorkspaceProvenanceKey::parse("example-123456789abc").is_err());
 
         let prompt_help = CoordinationService::describe_tool(ToolName::CoordinatorPrompt)
             .expect("coordinator prompt descriptor");
@@ -7372,7 +7363,7 @@ mod tests {
             .dashboard_open(
                 Parameters(OpenDashboardRequest {
                     path: None,
-                    format: Some(crate::ReadFormat::Json),
+                    format: Some(ReadFormat::Json),
                 }),
                 caller_metadata(&worktree_root),
             )
@@ -7395,7 +7386,7 @@ mod tests {
             .dashboard_open(
                 Parameters(OpenDashboardRequest {
                     path: None,
-                    format: Some(crate::ReadFormat::Summary),
+                    format: Some(ReadFormat::Summary),
                 }),
                 caller_metadata(&worktree_root),
             )
@@ -7542,7 +7533,7 @@ mod tests {
             .dashboard_open(
                 Parameters(OpenDashboardRequest {
                     path: None,
-                    format: Some(crate::ReadFormat::Json),
+                    format: Some(ReadFormat::Json),
                 }),
                 caller_metadata(Path::new(env!("CARGO_MANIFEST_DIR"))),
             )
@@ -8169,7 +8160,7 @@ mod tests {
             .worker_prompt(
                 Parameters(PromptRequest {
                     path: second_assignment.path.clone(),
-                    format: Some(crate::ReadFormat::Json),
+                    format: Some(ReadFormat::Json),
                 }),
                 caller_metadata(&repository.canonical_path()),
             )
@@ -8227,7 +8218,7 @@ mod tests {
                 .worker_prompt(
                     Parameters(PromptRequest {
                         path: second_assignment.path,
-                        format: Some(crate::ReadFormat::Json),
+                        format: Some(ReadFormat::Json),
                     }),
                     CallerMetadata::without_turn_metadata(),
                 )
@@ -8506,7 +8497,7 @@ mod tests {
                 .worker_prompt(
                     Parameters(PromptRequest {
                         path: assignment.path,
-                        format: Some(crate::ReadFormat::Json),
+                        format: Some(ReadFormat::Json),
                     }),
                     CallerMetadata::without_turn_metadata(),
                 )
@@ -8947,7 +8938,7 @@ mod tests {
                     generation: worker_assignment.generation,
                     context_digest: worker_assignment.context_digest.clone(),
                     check_ids: None,
-                    format: Some(crate::ReadFormat::Json),
+                    format: Some(ReadFormat::Json),
                 }),
                 caller_metadata(&repository.canonical_path()),
             )
@@ -9273,7 +9264,7 @@ mod tests {
             .worker_prompt(
                 Parameters(PromptRequest {
                     path: worker_assignment.path,
-                    format: Some(crate::ReadFormat::Json),
+                    format: Some(ReadFormat::Json),
                 }),
                 caller_metadata(&repository.canonical_path()),
             )
@@ -9473,7 +9464,7 @@ mod tests {
             .worker_prompt(
                 Parameters(PromptRequest {
                     path: worker_assignment.path,
-                    format: Some(crate::ReadFormat::Json),
+                    format: Some(ReadFormat::Json),
                 }),
                 caller_metadata(&repository.canonical_path()),
             )
@@ -10166,7 +10157,7 @@ mod tests {
             .reviewer_prompt(
                 Parameters(PromptRequest {
                     path: replacement_assignment.path,
-                    format: Some(crate::ReadFormat::Json),
+                    format: Some(ReadFormat::Json),
                 }),
                 caller_metadata(&repository.canonical_path()),
             )
@@ -10213,7 +10204,7 @@ mod tests {
             .worker_prompt(
                 Parameters(PromptRequest {
                     path: assignment.path,
-                    format: Some(crate::ReadFormat::Json),
+                    format: Some(ReadFormat::Json),
                 }),
                 caller_metadata(&repository.canonical_path()),
             )
@@ -10236,7 +10227,7 @@ mod tests {
             .worker_prompt(
                 Parameters(PromptRequest {
                     path: assignment.path,
-                    format: Some(crate::ReadFormat::Json),
+                    format: Some(ReadFormat::Json),
                 }),
                 caller_metadata(&linked),
             )
@@ -10267,7 +10258,7 @@ mod tests {
             .worker_prompt(
                 Parameters(PromptRequest {
                     path: assignment.path.clone(),
-                    format: Some(crate::ReadFormat::Json),
+                    format: Some(ReadFormat::Json),
                 }),
                 role_metadata_without_workspace(),
             )
@@ -10284,7 +10275,7 @@ mod tests {
                     generation: assignment.generation,
                     context_digest: assignment.context_digest,
                     check_ids: None,
-                    format: Some(crate::ReadFormat::Json),
+                    format: Some(ReadFormat::Json),
                 }),
                 role_metadata_without_workspace(),
             )
@@ -10336,7 +10327,7 @@ mod tests {
             .worker_prompt(
                 Parameters(PromptRequest {
                     path: path.clone(),
-                    format: Some(crate::ReadFormat::Json),
+                    format: Some(ReadFormat::Json),
                 }),
                 role_metadata_without_workspace(),
             )
@@ -12228,7 +12219,7 @@ mod tests {
             .0;
         assert_eq!(retry.generation, assignment.generation + 1);
         assert_ne!(retry.context_digest, assignment.context_digest);
-        assert_eq!(retry.state, crate::AssignmentStateInput::CheckedOut);
+        assert_eq!(retry.state, AssignmentStateInput::CheckedOut);
     }
 
     #[tokio::test]
@@ -12470,7 +12461,7 @@ mod tests {
                     generation: assignment.generation,
                     context_digest: assignment.context_digest.clone(),
                     check_ids: None,
-                    format: Some(crate::ReadFormat::Json),
+                    format: Some(ReadFormat::Json),
                 }),
                 caller_metadata(caller.worktree_root()),
             )
@@ -12627,7 +12618,7 @@ mod tests {
                     offset: None,
                     limit: None,
                     body_limit_bytes: None,
-                    format: Some(crate::ReadFormat::Json),
+                    format: Some(ReadFormat::Json),
                 },
             )
             .await
@@ -13301,7 +13292,7 @@ mod tests {
             .worker_prompt(
                 Parameters(PromptRequest {
                     path: assignment.path.clone(),
-                    format: Some(crate::ReadFormat::Json),
+                    format: Some(ReadFormat::Json),
                 }),
                 caller_metadata(Path::new(&assignment.repository.worktree_root)),
             )
@@ -13331,7 +13322,7 @@ mod tests {
             .worker_prompt(
                 Parameters(PromptRequest {
                     path: assignment.path.clone(),
-                    format: Some(crate::ReadFormat::Json),
+                    format: Some(ReadFormat::Json),
                 }),
                 caller_metadata(Path::new(&assignment.repository.worktree_root)),
             )
@@ -13477,7 +13468,7 @@ mod tests {
                     generation: assignment.generation,
                     context_digest: assignment.context_digest.clone(),
                     check_ids,
-                    format: Some(crate::ReadFormat::Json),
+                    format: Some(ReadFormat::Json),
                 }),
                 caller_metadata(Path::new(&assignment.repository.worktree_root)),
             )

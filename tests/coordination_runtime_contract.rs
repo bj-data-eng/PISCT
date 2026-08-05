@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
-use std::process::Command;
+use std::{process::Command, str::FromStr as _};
 
-use surgeist_agent::CoordinationService;
+use surgeist_agent::{CoordinationService, ToolName};
 
 const EXPECTED_TOOLS: [&str; 23] = [
     "coordinator_start",
@@ -114,4 +114,23 @@ fn mcp_operation_names_cannot_start_a_cli_runtime() {
 #[test]
 fn production_tool_inventory_is_exactly_the_coordination_contract() {
     assert_eq!(CoordinationService::declared_tool_names(), EXPECTED_TOOLS);
+}
+
+#[test]
+fn operation_discovery_exposes_names_descriptors_and_help() {
+    assert_eq!(ToolName::ALL.len(), EXPECTED_TOOLS.len());
+    for (tool, expected_name) in ToolName::ALL.into_iter().zip(EXPECTED_TOOLS) {
+        assert_eq!(tool.to_string(), expected_name);
+        assert_eq!(ToolName::from_str(expected_name), Ok(tool));
+
+        let help = CoordinationService::describe_tool(tool).expect("operation descriptor");
+        assert_eq!(help.tool().name.as_ref(), expected_name);
+        assert!(help.compact().starts_with(expected_name));
+    }
+
+    let error = ToolName::from_str("missing_operation").expect_err("unknown operation");
+    assert_eq!(
+        error.to_string(),
+        "unknown MCP operation 'missing_operation'"
+    );
 }

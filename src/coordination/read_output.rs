@@ -4,12 +4,15 @@ use rmcp::{
 };
 use serde::Serialize;
 
-use super::role::{
-    AssignmentView, CommitMessageValidationResult, CoordinatorPromptResult, DocumentSearchView,
-    DocumentView, GitEvidenceSetView, GitEvidenceView, PromptEnvelope, ReadFormat, StatusView,
-    VerificationBundle,
-};
 use super::tool_registry::ToolHelpView;
+use super::{
+    commit_message::CommitMessageValidationResult,
+    role::{
+        AssignmentView, CoordinatorPromptResult, DocumentSearchView, DocumentView,
+        GitEvidenceSetView, GitEvidenceView, PromptEnvelope, ReadFormat, StatusView,
+        VerificationBundle,
+    },
+};
 
 pub(super) trait CompactRead {
     fn compact(&self) -> String;

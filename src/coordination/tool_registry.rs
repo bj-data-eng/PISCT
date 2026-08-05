@@ -64,7 +64,7 @@ impl ToolName {
     ];
 
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
+    pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::CoordinatorStart => "coordinator_start",
             Self::CoordinatorNext => "coordinator_next",
@@ -123,11 +123,11 @@ impl FromStr for ToolName {
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ToolHelpRequest {
+pub(super) struct ToolHelpRequest {
     /// Exact MCP operation name.
-    pub tool: ToolName,
+    pub(super) tool: ToolName,
     /// Omit for concise text. Use `json` for the exact finalized MCP tool descriptor.
-    pub format: Option<ReadFormat>,
+    pub(super) format: Option<ReadFormat>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -141,7 +141,7 @@ pub struct ToolHelpView {
 
 impl ToolHelpView {
     #[must_use]
-    pub const fn new(name: ToolName, tool: Tool) -> Self {
+    pub(super) const fn new(name: ToolName, tool: Tool) -> Self {
         Self { tool, name }
     }
 

@@ -1,10 +1,6 @@
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub use super::commit_message::{
-    CommitMessageTrailer, CommitMessageValidationResult, CommitMessageViolation,
-    CommitMessageViolationCode, CommitTrailerKind, CommitType, ValidateCommitMessageRequest,
-};
 use super::{domain::WorkspaceProvenanceKey, path::EntityKind};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

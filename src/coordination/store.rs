@@ -663,6 +663,7 @@ impl CoordinationStore {
         Ok(Self::from_open_database(database))
     }
 
+    #[cfg(test)]
     pub async fn open_memory() -> Result<Self, CoordinationStoreError> {
         let database = Builder::new_local(":memory:").build().await?;
         Self::initialize_fresh(database).await

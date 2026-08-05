@@ -28,7 +28,6 @@ pub enum ModelError {
     WorkspaceCursorExhausted,
     InvalidRelativePath,
     InvalidGitReference,
-    InvalidHierarchyParent { path: HierarchyPath },
     InvalidCreateIntent,
     EmptyCollection { field: &'static str },
     Path(PathError),
@@ -65,12 +64,6 @@ impl fmt::Display for ModelError {
                 formatter.write_str("Git path must be a normalized repository-relative UTF-8 path")
             }
             Self::InvalidGitReference => formatter.write_str("Git reference is not canonical"),
-            Self::InvalidHierarchyParent { path } => {
-                write!(
-                    formatter,
-                    "path '{path}' does not have its exact typed parent"
-                )
-            }
             Self::InvalidCreateIntent => {
                 formatter.write_str("create intent has inconsistent authority or ownership")
             }

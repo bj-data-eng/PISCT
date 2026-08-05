@@ -41,38 +41,12 @@ mod tool_registry;
 mod transaction_boundary;
 mod verification;
 
-pub use commit_message::validate_commit_message;
-pub use domain::{WorkspaceDisplayLabel, WorkspaceProvenanceKey};
-pub use mcp::{CoordinationService, CoordinationServiceConfig, CoordinationServiceOpenError};
-pub use role::{
-    ActionInput, ActionStatusView, AdminCorrectionOperation, AdminCorrectionRequest,
-    AdminImportRequest, AdminPurgeRequest, AssignmentStateInput, AssignmentView,
-    CheckDispositionInput, CheckResult, CheckResultClass, CommitMessageTrailer,
-    CommitMessageValidationResult, CommitMessageViolation, CommitMessageViolationCode,
-    CommitTrailerKind, CommitType, CoordinatorCreateKind, CoordinatorCreateReference,
-    CoordinatorCreateRequest, CoordinatorCreateResult, CoordinatorCreationContext,
-    CoordinatorEditRequest, CoordinatorGenerateRequest, CoordinatorPromptRequest,
-    CoordinatorPromptResult, CoordinatorPublishOperation, CoordinatorPublishRequest,
-    CoordinatorStartRequest, CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult,
-    DependencyEdgeView, DependencyEditInput, DocumentEditInput, DocumentReadRequest,
-    DocumentSearchInput, DocumentSearchMatchView, DocumentSearchView, DocumentSectionView,
-    DocumentView, FindingDispositionInput, FindingKindInput, FindingSeverityInput,
-    FindingStatusView, GenerationMode, GenerationResult, GitCommitView, GitEvidenceAggregation,
-    GitEvidenceRequest, GitEvidenceSetView, GitEvidenceView, GitOperationKindInput,
-    GitOperationStateInput, GitOperationStatusView, GitSpanView, ImportResult, LifecycleStageInput,
-    OpenDashboardRequest, OperationResult, PathRequest, PersistedGateView, PlanningReadbackView,
-    PlanningStatusView, ProcessInvocation, PromptCheck, PromptEnvelope, PromptRequest,
-    PromptSection, PublicationAttestationStateInput, PublicationPreparationView,
-    PublicationTargetInput, PurgePreview, ReadFormat, RecoveryStateInput, RepositoryBasisView,
-    RequiredGateOutcome, ReservationStatusView, ReturnContract, RoleInput, ScopedStatusView,
-    SectionKindInput, SnapshotBasisView, StatusRequest, StatusView, SubmissionOutcome,
-    ValidateCommitMessageRequest, VerificationBundle, VerifyRequest, WorkspaceStatusView,
-};
+pub use mcp::{CoordinationService, CoordinationServiceOpenError};
 pub use runtime::{
     CoordinationRuntime, CoordinationRuntimeConfig, CoordinationRuntimeOpenError,
     DEFAULT_DASHBOARD_ADDRESS, default_database_path,
 };
-pub use tool_registry::{ToolHelpRequest, ToolHelpView, ToolName, ToolNameParseError};
+pub use tool_registry::{ToolHelpView, ToolName, ToolNameParseError};
 
 #[cfg(test)]
 mod bootstrap_tests;
