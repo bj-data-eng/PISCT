@@ -13,9 +13,106 @@ use super::{
 
 const SNAPSHOT_DEADLINE: Duration = Duration::from_secs(5);
 
+#[derive(Clone, Copy)]
+struct SnapshotLimit {
+    collection: &'static str,
+    maximum: usize,
+}
+
+impl SnapshotLimit {
+    const fn new(collection: &'static str, maximum: usize) -> Self {
+        Self {
+            collection,
+            maximum,
+        }
+    }
+
+    const fn exceeded(self) -> DashboardSnapshotError {
+        DashboardSnapshotError::SnapshotLimitExceeded {
+            collection: self.collection,
+            limit: self.maximum,
+        }
+    }
+}
+
+const WORKSPACES: SnapshotLimit = SnapshotLimit::new("workspaces", 32);
+const PROJECTS_PER_WORKSPACE: SnapshotLimit = SnapshotLimit::new("projects per workspace", 128);
+const PROJECTS_TOTAL: SnapshotLimit = SnapshotLimit::new("projects total", 512);
+const ENTITIES_TOTAL: SnapshotLimit = SnapshotLimit::new("entities total", 4_096);
+const REVISIONS_PER_ENTITY: SnapshotLimit = SnapshotLimit::new("revisions per entity", 64);
+const REVISIONS_TOTAL: SnapshotLimit = SnapshotLimit::new("revisions total", 8_192);
+const ASSIGNMENTS_PER_PROJECT: SnapshotLimit = SnapshotLimit::new("assignments per project", 2_048);
+const ASSIGNMENTS_TOTAL: SnapshotLimit = SnapshotLimit::new("assignments total", 4_096);
+const DEPENDENCIES_PER_ASSIGNMENT: SnapshotLimit =
+    SnapshotLimit::new("dependencies per assignment", 64);
+const DEPENDENCIES_TOTAL: SnapshotLimit = SnapshotLimit::new("dependencies total", 16_384);
+const FINDINGS_PER_PROJECT: SnapshotLimit = SnapshotLimit::new("findings per project", 100);
+const FINDINGS_TOTAL: SnapshotLimit = SnapshotLimit::new("findings total", 1_024);
+const VERIFICATION_PER_PROJECT: SnapshotLimit =
+    SnapshotLimit::new("verification records per project", 20);
+const VERIFICATION_TOTAL: SnapshotLimit = SnapshotLimit::new("verification records total", 1_024);
+const GIT_BASES_PER_PROJECT: SnapshotLimit = SnapshotLimit::new("Git bases per project", 20);
+const GIT_SPANS_PER_PROJECT: SnapshotLimit = SnapshotLimit::new("Git spans per project", 20);
+const GIT_TOTAL: SnapshotLimit = SnapshotLimit::new("Git records total", 2_048);
+const GENERATION_PER_PROJECT: SnapshotLimit =
+    SnapshotLimit::new("generation records per project", 20);
+const GENERATION_TOTAL: SnapshotLimit = SnapshotLimit::new("generation records total", 1_024);
+
+#[derive(Clone, Copy)]
+struct SelectionLimit {
+    maximum: usize,
+    excess: SnapshotLimit,
+}
+
+impl SelectionLimit {
+    fn total(total: SnapshotLimit, used: usize) -> Self {
+        Self {
+            maximum: total.maximum.saturating_sub(used),
+            excess: total,
+        }
+    }
+
+    fn per_parent_and_total(per_parent: SnapshotLimit, total: SnapshotLimit, used: usize) -> Self {
+        let remaining_total = total.maximum.saturating_sub(used);
+        if remaining_total < per_parent.maximum {
+            Self {
+                maximum: remaining_total,
+                excess: total,
+            }
+        } else {
+            Self {
+                maximum: per_parent.maximum,
+                excess: per_parent,
+            }
+        }
+    }
+
+    fn query_parameter(self) -> Value {
+        Value::Integer(
+            i64::try_from(self.maximum + 1).expect("snapshot limits fit SQLite integers"),
+        )
+    }
+}
+
+#[derive(Default)]
+struct SnapshotCounts {
+    projects: usize,
+    entities: usize,
+    assignments: usize,
+    dependencies: usize,
+    findings: usize,
+    verification: usize,
+    git: usize,
+    generation: usize,
+}
+
 #[derive(Debug)]
 pub(super) enum DashboardSnapshotError {
     SnapshotDeadlineExceeded,
+    SnapshotLimitExceeded {
+        collection: &'static str,
+        limit: usize,
+    },
     Store(CoordinationStoreError),
 }
 
@@ -25,6 +122,10 @@ impl fmt::Display for DashboardSnapshotError {
             Self::SnapshotDeadlineExceeded => {
                 formatter.write_str("dashboard snapshot exceeded its five-second deadline")
             }
+            Self::SnapshotLimitExceeded { collection, limit } => write!(
+                formatter,
+                "dashboard snapshot {collection} exceeded its limit of {limit}"
+            ),
             Self::Store(error) => error.fmt(formatter),
         }
     }
@@ -221,20 +322,50 @@ async fn build_snapshot(
     #[cfg(test)] mut control: Option<SnapshotTestControl>,
 ) -> Result<DashboardSnapshot, DashboardSnapshotError> {
     deadline.check()?;
+    let mut counts = SnapshotCounts::default();
     let mut revisions = BTreeMap::<(String, String), Vec<String>>::new();
+    let mut revision_count = 0;
     let mut revision_rows = connection
         .sql_query(
-            "SELECT workspace_id, entity_path, revision_path FROM coordination_document_revisions
-             ORDER BY workspace_id, entity_path, revision_number DESC",
-            Vec::<Value>::new(),
+            "SELECT workspace_id, entity_path, revision_path, collection_row
+             FROM (
+                 SELECT workspace_id, entity_path, revision_path,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY workspace_id, entity_path
+                            ORDER BY revision_number DESC
+                        ) AS collection_row
+                 FROM coordination_document_revisions
+             ) bounded_revisions
+             WHERE collection_row <= ?
+             ORDER BY workspace_id, entity_path, collection_row
+             LIMIT ?",
+            vec![
+                Value::Integer(
+                    i64::try_from(REVISIONS_PER_ENTITY.maximum + 1)
+                        .expect("snapshot limits fit SQLite integers"),
+                ),
+                SelectionLimit::total(REVISIONS_TOTAL, 0).query_parameter(),
+            ],
         )
         .await?;
     while let Some(row) = revision_rows.next().await? {
         deadline.check()?;
+        if revision_count == REVISIONS_TOTAL.maximum {
+            return Err(REVISIONS_TOTAL.exceeded());
+        }
+        if usize::try_from(row.get::<i64>(3)?).map_err(|_| {
+            CoordinationStoreError::CorruptPlanningData(
+                "dashboard revision collection position is negative".to_owned(),
+            )
+        })? > REVISIONS_PER_ENTITY.maximum
+        {
+            return Err(REVISIONS_PER_ENTITY.exceeded());
+        }
         revisions
             .entry((row.get::<String>(0)?, row.get::<String>(1)?))
             .or_default()
             .push(row.get::<String>(2)?);
+        revision_count += 1;
     }
     deadline.check()?;
     #[cfg(test)]
@@ -256,8 +387,9 @@ async fn build_snapshot(
              LEFT JOIN coordination_workspace_cursor cursor USING (workspace_id)
              GROUP BY workspace.workspace_id, runtime.provenance_key,
                       runtime.canonical_repository, workspace.title, cursor.cursor
-             ORDER BY COALESCE(runtime.provenance_key, workspace.workspace_id)",
-            Vec::<Value>::new(),
+             ORDER BY COALESCE(runtime.provenance_key, workspace.workspace_id)
+             LIMIT ?",
+            vec![SelectionLimit::total(WORKSPACES, 0).query_parameter()],
         )
         .await?;
     #[cfg(test)]
@@ -269,6 +401,9 @@ async fn build_snapshot(
     let mut workspaces = Vec::new();
     while let Some(workspace_row) = workspace_rows.next().await? {
         deadline.check()?;
+        if workspaces.len() == WORKSPACES.maximum {
+            return Err(WORKSPACES.exceeded());
+        }
         let workspace_id = workspace_row.get::<String>(0)?;
         let provenance_key = workspace_row.get::<Option<String>>(1)?;
         let canonical_repository = workspace_row.get::<Option<String>>(2)?;
@@ -277,6 +412,11 @@ async fn build_snapshot(
             canonical_repository.as_deref(),
             &workspace_id,
         )?;
+        let project_selection = SelectionLimit::per_parent_and_total(
+            PROJECTS_PER_WORKSPACE,
+            PROJECTS_TOTAL,
+            counts.projects,
+        );
         let mut project_rows = connection
             .sql_query(
                 "SELECT entity.canonical_path, entity.title, repository.canonical_root
@@ -286,13 +426,21 @@ async fn build_snapshot(
                  JOIN coordination_repository_projection repository
                    ON repository.repository_id = link.repository_id
                  WHERE entity.workspace_id = ? AND entity.kind = 'project'
-                 ORDER BY entity.numeric_code",
-                vec![Value::Text(workspace_id.clone())],
+                 ORDER BY entity.numeric_code
+                 LIMIT ?",
+                vec![
+                    Value::Text(workspace_id.clone()),
+                    project_selection.query_parameter(),
+                ],
             )
             .await?;
         let mut projects = Vec::new();
         while let Some(project_row) = project_rows.next().await? {
             deadline.check()?;
+            if projects.len() == project_selection.maximum {
+                return Err(project_selection.excess.exceeded());
+            }
+            counts.projects += 1;
             let project_path = project_row.get::<String>(0)?;
             projects.push(
                 load_dashboard_project(
@@ -302,6 +450,7 @@ async fn build_snapshot(
                     project_row.get::<String>(1)?,
                     project_row.get::<String>(2)?,
                     &revisions,
+                    &mut counts,
                 )
                 .await?,
             );
@@ -375,10 +524,16 @@ async fn load_dashboard_project(
     title: String,
     repository_root: String,
     revisions: &BTreeMap<(String, String), Vec<String>>,
-) -> Result<DashboardProject, CoordinationStoreError> {
-    let entities = load_entities(connection, workspace_id, &path, revisions).await?;
-    let assignments = load_assignments(connection, workspace_id, &path).await?;
-    let findings = load_findings(connection, workspace_id, &path).await?;
+    counts: &mut SnapshotCounts,
+) -> Result<DashboardProject, DashboardSnapshotError> {
+    let entities = load_entities(connection, workspace_id, &path, revisions, counts).await?;
+    let assignments = load_assignments(connection, workspace_id, &path, counts).await?;
+    let findings = load_findings(connection, workspace_id, &path, counts).await?;
+    let verification_selection = SelectionLimit::per_parent_and_total(
+        VERIFICATION_PER_PROJECT,
+        VERIFICATION_TOTAL,
+        counts.verification,
+    );
     let verification = json_rows(
         connection,
         "SELECT verification.bundle_json
@@ -390,16 +545,19 @@ async fn load_dashboard_project(
            ON action.assignment_id = assignment.assignment_id
           AND action.workspace_id = assignment.workspace_id
          WHERE verification.workspace_id = ? AND action.project_path = ?
-         ORDER BY verification.recorded_sequence DESC LIMIT 20",
+         ORDER BY verification.recorded_sequence DESC LIMIT ?",
         vec![
             Value::Text(workspace_id.to_owned()),
             Value::Text(path.clone()),
+            verification_selection.query_parameter(),
         ],
         "verification bundle",
+        verification_selection,
     )
     .await?;
-    let git = load_git(connection, workspace_id, &path).await?;
-    let generation = load_generation(connection, workspace_id, &path).await?;
+    counts.verification += verification.len();
+    let git = load_git(connection, workspace_id, &path, counts).await?;
+    let generation = load_generation(connection, workspace_id, &path, counts).await?;
     let lifecycle_stage = load_stage(connection, workspace_id, &path).await?;
     Ok(DashboardProject {
         path,
@@ -420,7 +578,9 @@ async fn load_entities(
     workspace_id: &str,
     path: &str,
     revisions: &BTreeMap<(String, String), Vec<String>>,
-) -> Result<Vec<DashboardEntity>, CoordinationStoreError> {
+    counts: &mut SnapshotCounts,
+) -> Result<Vec<DashboardEntity>, DashboardSnapshotError> {
+    let selection = SelectionLimit::total(ENTITIES_TOTAL, counts.entities);
     let mut entity_rows = connection
         .sql_query(
             "SELECT entity.canonical_path, parent.canonical_path, entity.kind, entity.title,
@@ -430,16 +590,21 @@ async fn load_entities(
              JOIN coordination_document_projection document ON document.entity_id = entity.entity_id
              WHERE entity.workspace_id = ?
                AND (entity.canonical_path = ? OR entity.canonical_path LIKE ?)
-             ORDER BY entity.canonical_path",
+             ORDER BY entity.canonical_path
+             LIMIT ?",
             vec![
                 Value::Text(workspace_id.to_owned()),
                 Value::Text(path.to_owned()),
                 Value::Text(format!("{path}/%")),
+                selection.query_parameter(),
             ],
         )
         .await?;
     let mut entities = Vec::new();
     while let Some(row) = entity_rows.next().await? {
+        if entities.len() == selection.maximum {
+            return Err(selection.excess.exceeded());
+        }
         let entity_path = row.get::<String>(0)?;
         entities.push(DashboardEntity {
             revisions: revisions
@@ -453,6 +618,7 @@ async fn load_entities(
             archived: row.get::<i64>(4)? != 0,
             generation: dashboard_u64(row.get::<i64>(5)?, "document generation")?,
         });
+        counts.entities += 1;
     }
     Ok(entities)
 }
@@ -461,33 +627,56 @@ async fn load_assignments(
     connection: &turso::Connection,
     workspace_id: &str,
     path: &str,
-) -> Result<Vec<DashboardAssignment>, CoordinationStoreError> {
+    counts: &mut SnapshotCounts,
+) -> Result<Vec<DashboardAssignment>, DashboardSnapshotError> {
+    let assignment_selection = SelectionLimit::per_parent_and_total(
+        ASSIGNMENTS_PER_PROJECT,
+        ASSIGNMENTS_TOTAL,
+        counts.assignments,
+    );
     let mut assignment_rows = connection
         .sql_query(
             "SELECT action.action_id, action.target_path, action.generation, action.role,
                     action.action_kind, action.lifecycle_stage, action.state
              FROM coordination_action_projection action
              WHERE action.workspace_id = ? AND action.project_path = ?
-             ORDER BY action.target_path, action.generation DESC",
+             ORDER BY action.target_path, action.generation DESC
+             LIMIT ?",
             vec![
                 Value::Text(workspace_id.to_owned()),
                 Value::Text(path.to_owned()),
+                assignment_selection.query_parameter(),
             ],
         )
         .await?;
     let mut assignments = Vec::new();
     while let Some(row) = assignment_rows.next().await? {
+        if assignments.len() == assignment_selection.maximum {
+            return Err(assignment_selection.excess.exceeded());
+        }
         let action_id = row.get::<String>(0)?;
+        let dependency_selection = SelectionLimit::per_parent_and_total(
+            DEPENDENCIES_PER_ASSIGNMENT,
+            DEPENDENCIES_TOTAL,
+            counts.dependencies,
+        );
         let mut dependency_rows = connection
             .sql_query(
                 "SELECT dependency_path FROM coordination_action_dependencies
-                 WHERE action_id = ? ORDER BY dependency_path",
-                vec![Value::Text(action_id)],
+                 WHERE action_id = ? ORDER BY dependency_path LIMIT ?",
+                vec![
+                    Value::Text(action_id),
+                    dependency_selection.query_parameter(),
+                ],
             )
             .await?;
         let mut dependencies = Vec::new();
         while let Some(dependency) = dependency_rows.next().await? {
+            if dependencies.len() == dependency_selection.maximum {
+                return Err(dependency_selection.excess.exceeded());
+            }
             dependencies.push(dependency.get::<String>(0)?);
+            counts.dependencies += 1;
         }
         assignments.push(DashboardAssignment {
             path: row.get::<String>(1)?,
@@ -498,6 +687,7 @@ async fn load_assignments(
             state: row.get::<String>(6)?,
             dependencies,
         });
+        counts.assignments += 1;
     }
     Ok(assignments)
 }
@@ -506,7 +696,10 @@ async fn load_findings(
     connection: &turso::Connection,
     workspace_id: &str,
     path: &str,
-) -> Result<Vec<DashboardFinding>, CoordinationStoreError> {
+    counts: &mut SnapshotCounts,
+) -> Result<Vec<DashboardFinding>, DashboardSnapshotError> {
+    let selection =
+        SelectionLimit::per_parent_and_total(FINDINGS_PER_PROJECT, FINDINGS_TOTAL, counts.findings);
     let mut finding_rows = connection
         .sql_query(
             "SELECT finding.finding_id, finding.finding_kind, finding.section_id,
@@ -556,7 +749,7 @@ async fn load_findings(
                        )
                    )
                )
-             ORDER BY finding.recorded_sequence DESC LIMIT 100",
+             ORDER BY finding.recorded_sequence DESC LIMIT ?",
             vec![
                 Value::Text(workspace_id.to_owned()),
                 Value::Text(path.to_owned()),
@@ -564,11 +757,15 @@ async fn load_findings(
                 Value::Text(path.to_owned()),
                 Value::Text(format!("{path}/%")),
                 Value::Text(path.to_owned()),
+                selection.query_parameter(),
             ],
         )
         .await?;
     let mut findings = Vec::new();
     while let Some(row) = finding_rows.next().await? {
+        if findings.len() == selection.maximum {
+            return Err(selection.excess.exceeded());
+        }
         findings.push(DashboardFinding {
             finding_id: row.get::<String>(0)?,
             kind: row.get::<String>(1)?,
@@ -579,6 +776,7 @@ async fn load_findings(
             disposition: row.get::<String>(6)?,
             stale: row.get::<Option<i64>>(7)?.is_some(),
         });
+        counts.findings += 1;
     }
     Ok(findings)
 }
@@ -587,7 +785,10 @@ async fn load_git(
     connection: &turso::Connection,
     workspace_id: &str,
     path: &str,
-) -> Result<DashboardGit, CoordinationStoreError> {
+    counts: &mut SnapshotCounts,
+) -> Result<DashboardGit, DashboardSnapshotError> {
+    let basis_selection =
+        SelectionLimit::per_parent_and_total(GIT_BASES_PER_PROJECT, GIT_TOTAL, counts.git);
     let bases = json_rows(
         connection,
         "SELECT basis.basis_json
@@ -599,14 +800,19 @@ async fn load_git(
            ON action.assignment_id = assignment.assignment_id
           AND action.workspace_id = assignment.workspace_id
          WHERE basis.workspace_id = ? AND action.project_path = ?
-         ORDER BY basis.rowid DESC LIMIT 20",
+         ORDER BY basis.rowid DESC LIMIT ?",
         vec![
             Value::Text(workspace_id.to_owned()),
             Value::Text(path.to_owned()),
+            basis_selection.query_parameter(),
         ],
         "Git basis",
+        basis_selection,
     )
     .await?;
+    counts.git += bases.len();
+    let span_selection =
+        SelectionLimit::per_parent_and_total(GIT_SPANS_PER_PROJECT, GIT_TOTAL, counts.git);
     let mut span_rows = connection
         .sql_query(
             "SELECT span.target_path, span.head_commit
@@ -618,19 +824,24 @@ async fn load_git(
                ON action.assignment_id = assignment.assignment_id
               AND action.workspace_id = assignment.workspace_id
              WHERE span.workspace_id = ? AND action.project_path = ?
-             ORDER BY span.rowid DESC LIMIT 20",
+             ORDER BY span.rowid DESC LIMIT ?",
             vec![
                 Value::Text(workspace_id.to_owned()),
                 Value::Text(path.to_owned()),
+                span_selection.query_parameter(),
             ],
         )
         .await?;
     let mut spans = Vec::new();
     while let Some(row) = span_rows.next().await? {
+        if spans.len() == span_selection.maximum {
+            return Err(span_selection.excess.exceeded());
+        }
         spans.push(serde_json::json!({
             "target_path": row.get::<String>(0)?,
             "head_commit": row.get::<String>(1)?,
         }));
+        counts.git += 1;
     }
     Ok(DashboardGit { bases, spans })
 }
@@ -639,21 +850,31 @@ async fn load_generation(
     connection: &turso::Connection,
     workspace_id: &str,
     path: &str,
-) -> Result<Vec<DashboardGeneration>, CoordinationStoreError> {
+    counts: &mut SnapshotCounts,
+) -> Result<Vec<DashboardGeneration>, DashboardSnapshotError> {
+    let selection = SelectionLimit::per_parent_and_total(
+        GENERATION_PER_PROJECT,
+        GENERATION_TOTAL,
+        counts.generation,
+    );
     let mut generation_rows = connection
         .sql_query(
             "SELECT state, snapshot_digest, resulting_commit, project_folder, failure
              FROM coordination_git_operations
              WHERE workspace_id = ? AND project_path = ? AND operation_kind = 'generated_plans'
-             ORDER BY rowid DESC LIMIT 20",
+             ORDER BY rowid DESC LIMIT ?",
             vec![
                 Value::Text(workspace_id.to_owned()),
                 Value::Text(path.to_owned()),
+                selection.query_parameter(),
             ],
         )
         .await?;
     let mut generation = Vec::new();
     while let Some(row) = generation_rows.next().await? {
+        if generation.len() == selection.maximum {
+            return Err(selection.excess.exceeded());
+        }
         generation.push(DashboardGeneration {
             state: row.get::<String>(0)?,
             snapshot_digest: row.get::<String>(1)?,
@@ -661,6 +882,7 @@ async fn load_generation(
             project_folder: row.get::<Option<String>>(3)?,
             failure: row.get::<Option<String>>(4)?,
         });
+        counts.generation += 1;
     }
     Ok(generation)
 }
@@ -693,10 +915,14 @@ async fn json_rows(
     sql: &str,
     parameters: Vec<Value>,
     evidence_kind: &str,
-) -> Result<Vec<JsonValue>, CoordinationStoreError> {
+    selection: SelectionLimit,
+) -> Result<Vec<JsonValue>, DashboardSnapshotError> {
     let mut rows = connection.sql_query(sql, parameters).await?;
     let mut values = Vec::new();
     while let Some(row) = rows.next().await? {
+        if values.len() == selection.maximum {
+            return Err(selection.excess.exceeded());
+        }
         let text = row.get::<String>(0)?;
         values.push(serde_json::from_str(&text).map_err(|error| {
             CoordinationStoreError::CorruptPlanningData(format!(
@@ -737,6 +963,518 @@ mod tests {
 
     const TEST_SNAPSHOT_DEADLINE: Duration = Duration::from_millis(150);
     const DIAGNOSTIC_DEADLINE: Duration = Duration::from_secs(2);
+
+    fn workspace_id(index: usize) -> String {
+        format!("workspace-{index:04}")
+    }
+
+    fn workspace_repository(index: usize) -> CanonicalRepositoryRoot {
+        CanonicalRepositoryRoot::normalize(format!("/workspace/dashboard-limit-{index:04}"))
+            .expect("canonical fixture repository")
+    }
+
+    fn fixture_rows(rows: impl Iterator<Item = String>) -> String {
+        rows.collect::<Vec<_>>().join(",")
+    }
+
+    async fn insert_workspaces(store: &CoordinationStore, start: usize, count: usize) {
+        let connection = store.database.connect().expect("fixture connection");
+        for index in start..start + count {
+            let workspace_id = workspace_id(index);
+            let repository = workspace_repository(index);
+            let provenance_key = WorkspaceProvenanceKey::for_repository(&repository).to_string();
+            connection
+                .sql_execute(
+                    "INSERT INTO coordination_workspace_projection (workspace_id, title)
+                     VALUES (?, ?)",
+                    vec![
+                        Value::Text(workspace_id.clone()),
+                        Value::Text(format!("Workspace {index}")),
+                    ],
+                )
+                .await
+                .expect("workspace projection fixture");
+            connection
+                .sql_execute(
+                    "INSERT INTO coordination_workspace_runtime (
+                         workspace_id, provenance_key, incarnation,
+                         canonical_repository, display_label
+                     ) VALUES (?, ?, ?, ?, ?)",
+                    vec![
+                        Value::Text(workspace_id.clone()),
+                        Value::Text(provenance_key),
+                        Value::Text(format!("incarnation-{index:04}")),
+                        Value::Text(repository.as_str().to_owned()),
+                        Value::Text(format!("Workspace {index}")),
+                    ],
+                )
+                .await
+                .expect("workspace runtime fixture");
+            connection
+                .sql_execute(
+                    "INSERT INTO coordination_workspace_cursor (
+                         workspace_id, incarnation, cursor, last_event_id
+                     ) VALUES (?, ?, 0, ?)",
+                    vec![
+                        Value::Text(workspace_id),
+                        Value::Text(format!("incarnation-{index:04}")),
+                        Value::Text(format!("event-{index:04}")),
+                    ],
+                )
+                .await
+                .expect("workspace cursor fixture");
+        }
+    }
+
+    async fn insert_projects(
+        store: &CoordinationStore,
+        workspace_index: usize,
+        start: usize,
+        count: usize,
+    ) {
+        if count == 0 {
+            return;
+        }
+        let workspace_id = workspace_id(workspace_index);
+        let provenance_key =
+            WorkspaceProvenanceKey::for_repository(&workspace_repository(workspace_index));
+        let numbers = start..start + count;
+        let repositories = fixture_rows(numbers.clone().map(|value| {
+            format!(
+                "('repository-w{workspace_index:04}-p{value:04}', '{workspace_id}', \
+                 '/workspace/dashboard-limit-{workspace_index:04}/project-{value:04}', \
+                 NULL, NULL)"
+            )
+        }));
+        let entities = fixture_rows(numbers.clone().map(|value| {
+            format!(
+                "('project-w{workspace_index:04}-p{value:04}', '{workspace_id}', 'project', \
+                 NULL, 'workspace', 'P{:04}', {}, 'Project {value}', 0, 0)",
+                value + 1,
+                value + 1
+            )
+        }));
+        let documents = fixture_rows(numbers.clone().map(|value| {
+            format!(
+                "('document-w{workspace_index:04}-p{value:04}', '{workspace_id}', \
+                 'project-w{workspace_index:04}-p{value:04}', 0, 'Project {value}', 0)"
+            )
+        }));
+        let links = fixture_rows(numbers.map(|value| {
+            format!(
+                "('project-w{workspace_index:04}-p{value:04}', \
+                 'repository-w{workspace_index:04}-p{value:04}', '{workspace_id}', \
+                 'fixture-incarnation', '{provenance_key}')"
+            )
+        }));
+        let sql = format!(
+            "INSERT INTO coordination_repository_projection (
+                 repository_id, workspace_id, canonical_root, object_format, common_directory
+             ) VALUES {repositories};
+             INSERT INTO coordination_entity_projection (
+                 entity_id, workspace_id, kind, parent_entity_id, owner_key,
+                 canonical_path, numeric_code, title, archived, last_sequence
+             ) VALUES {entities};
+             INSERT INTO coordination_document_projection (
+                 document_id, workspace_id, entity_id, generation, title, last_sequence
+             ) VALUES {documents};
+             INSERT INTO coordination_project_repository_projection (
+                 project_entity_id, repository_id, execution_workspace_id,
+                 execution_incarnation, execution_provenance_key
+             ) VALUES {links};"
+        );
+        store
+            .database
+            .connect()
+            .expect("fixture connection")
+            .sql_execute_batch(sql)
+            .await
+            .expect("project fixtures");
+    }
+
+    async fn insert_child_entities(store: &CoordinationStore, start: usize, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let numbers = start..start + count;
+        let entities = fixture_rows(numbers.clone().map(|value| {
+            format!(
+                "('child-{value:05}', 'workspace-0000', 'initiative', \
+                 'project-w0000-p0000', 'project-w0000-p0000', 'P0001/I{:05}', {}, \
+                 'Initiative {value}', 0, 0)",
+                value + 1,
+                value + 1
+            )
+        }));
+        let documents = fixture_rows(numbers.map(|value| {
+            format!(
+                "('child-document-{value:05}', 'workspace-0000', 'child-{value:05}', 0, \
+                 'Initiative {value}', 0)"
+            )
+        }));
+        let sql = format!(
+            "INSERT INTO coordination_entity_projection (
+                 entity_id, workspace_id, kind, parent_entity_id, owner_key,
+                 canonical_path, numeric_code, title, archived, last_sequence
+             ) VALUES {entities};
+             INSERT INTO coordination_document_projection (
+                 document_id, workspace_id, entity_id, generation, title, last_sequence
+             ) VALUES {documents};"
+        );
+        store
+            .database
+            .connect()
+            .expect("fixture connection")
+            .sql_execute_batch(sql)
+            .await
+            .expect("child entity fixtures");
+    }
+
+    async fn insert_revisions(
+        store: &CoordinationStore,
+        entity_start: usize,
+        entity_count: usize,
+        revision_start: usize,
+        revision_count: usize,
+    ) {
+        if entity_count == 0 || revision_count == 0 {
+            return;
+        }
+        let rows = fixture_rows(
+            (entity_start..entity_start + entity_count).flat_map(|entity| {
+                (revision_start..revision_start + revision_count).map(move |revision| {
+                    let (document_id, entity_path) = if entity == 0 {
+                        ("document-w0000-p0000".to_owned(), "P0001".to_owned())
+                    } else {
+                        (
+                            format!("child-document-{:05}", entity - 1),
+                            format!("P0001/I{entity:05}"),
+                        )
+                    };
+                    format!(
+                        "('revision-e{entity:05}-v{revision:05}', 'workspace-0000', \
+                     '{document_id}', {revision}, '{entity_path}/V{revision:05}', \
+                     '{entity_path}', 'Fixture revision', \
+                     'digest-e{entity:05}-v{revision:05}', {revision})"
+                    )
+                })
+            }),
+        );
+        let sql = format!(
+            "INSERT INTO coordination_document_revisions (
+                 revision_id, workspace_id, document_id, revision_number, revision_path,
+                 entity_path, title, content_digest, published_sequence
+             ) VALUES {rows};"
+        );
+        store
+            .database
+            .connect()
+            .expect("fixture connection")
+            .sql_execute_batch(sql)
+            .await
+            .expect("revision fixtures");
+    }
+
+    async fn insert_actions(
+        store: &CoordinationStore,
+        project_index: usize,
+        start: usize,
+        count: usize,
+    ) {
+        if count == 0 {
+            return;
+        }
+        let project_code = project_index + 1;
+        let rows = fixture_rows((start..start + count).map(|value| {
+            format!(
+                "('action-p{project_index:04}-a{value:05}', 'workspace-0000', \
+                 'P{project_code:04}', 'P{project_code:04}/T{:05}', 1, 'worker', \
+                 'implement', 'execution', 'pending', {}, NULL, NULL, NULL, NULL, 0)",
+                value + 1,
+                value + 1
+            )
+        }));
+        let sql = format!(
+            "INSERT INTO coordination_action_projection (
+                 action_id, workspace_id, project_path, target_path, generation, role,
+                 action_kind, lifecycle_stage, state, precedence, assignment_id,
+                 planning_snapshot_id, planning_snapshot_digest, invalidated_sequence,
+                 last_sequence
+             ) VALUES {rows};"
+        );
+        store
+            .database
+            .connect()
+            .expect("fixture connection")
+            .sql_execute_batch(sql)
+            .await
+            .expect("action fixtures");
+    }
+
+    async fn insert_dependencies(
+        store: &CoordinationStore,
+        project_index: usize,
+        action_start: usize,
+        action_count: usize,
+        dependency_start: usize,
+        dependency_count: usize,
+    ) {
+        if action_count == 0 || dependency_count == 0 {
+            return;
+        }
+        let rows = fixture_rows(
+            (action_start..action_start + action_count).flat_map(|action| {
+                (dependency_start..dependency_start + dependency_count).map(move |dependency| {
+                    format!(
+                        "('action-p{project_index:04}-a{action:05}', \
+                     'dependency-a{action:05}-d{dependency:05}')"
+                    )
+                })
+            }),
+        );
+        let sql = format!(
+            "INSERT INTO coordination_action_dependencies (action_id, dependency_path)
+             VALUES {rows};"
+        );
+        store
+            .database
+            .connect()
+            .expect("fixture connection")
+            .sql_execute_batch(sql)
+            .await
+            .expect("dependency fixtures");
+    }
+
+    async fn insert_linked_assignments(
+        store: &CoordinationStore,
+        project_index: usize,
+        count: usize,
+    ) {
+        if count == 0 {
+            return;
+        }
+        let project_code = project_index + 1;
+        let assignments = fixture_rows((0..count).map(|value| {
+            format!(
+                "('assignment-p{project_index:04}-a{value:05}', 'workspace-0000', \
+                 'P{project_code:04}/T{:05}', 1, 'worker', 'implement', 'pending', \
+                 'context-{value}', 'snapshot-fixture', \
+                 'basis-p{project_index:04}-a{value:05}', 0)",
+                value + 1
+            )
+        }));
+        let actions = fixture_rows((0..count).map(|value| {
+            format!(
+                "('action-p{project_index:04}-a{value:05}', 'workspace-0000', \
+                 'P{project_code:04}', 'P{project_code:04}/T{:05}', 1, 'worker', \
+                 'implement', 'execution', 'pending', {}, \
+                 'assignment-p{project_index:04}-a{value:05}', NULL, NULL, NULL, 0)",
+                value + 1,
+                value + 1
+            )
+        }));
+        let sql = format!(
+            "INSERT INTO coordination_assignments (
+                 assignment_id, workspace_id, target_path, generation, role, action_kind,
+                 state, context_digest, planning_snapshot_id, git_basis_id, last_sequence
+             ) VALUES {assignments};
+             INSERT INTO coordination_action_projection (
+                 action_id, workspace_id, project_path, target_path, generation, role,
+                 action_kind, lifecycle_stage, state, precedence, assignment_id,
+                 planning_snapshot_id, planning_snapshot_digest, invalidated_sequence,
+                 last_sequence
+             ) VALUES {actions};"
+        );
+        store
+            .database
+            .connect()
+            .expect("fixture connection")
+            .sql_execute_batch(sql)
+            .await
+            .expect("linked assignment fixtures");
+    }
+
+    async fn insert_findings(
+        store: &CoordinationStore,
+        project_index: usize,
+        start: usize,
+        count: usize,
+    ) {
+        if count == 0 {
+            return;
+        }
+        let rows = fixture_rows((start..start + count).map(|value| {
+            format!(
+                "('finding-p{project_index:04}-f{value:05}', 'workspace-0000', \
+                 'implementation', NULL, NULL, NULL, \
+                 'assignment-p{project_index:04}-a00000', 'low', 'Finding {value}', \
+                 'Fixture detail', 'open', {}, NULL)",
+                value + 1
+            )
+        }));
+        let sql = format!(
+            "INSERT INTO coordination_findings (
+                 finding_id, workspace_id, finding_kind, snapshot_id, revision_id,
+                 section_id, assignment_id, severity, summary, detail, disposition,
+                 recorded_sequence, invalidated_sequence
+             ) VALUES {rows};"
+        );
+        store
+            .database
+            .connect()
+            .expect("fixture connection")
+            .sql_execute_batch(sql)
+            .await
+            .expect("finding fixtures");
+    }
+
+    async fn insert_verification(
+        store: &CoordinationStore,
+        project_index: usize,
+        start: usize,
+        count: usize,
+    ) {
+        if count == 0 {
+            return;
+        }
+        let rows = fixture_rows((start..start + count).map(|value| {
+            format!(
+                "('run-p{project_index:04}-r{value:05}', 'workspace-0000', \
+                 'assignment-p{project_index:04}-a00000', 'context', 'policy-blob', \
+                 'policy', 'bundle-p{project_index:04}-{value:05}', \
+                 '{{\"run\":{value}}}', 'observation-p{project_index:04}-{value:05}', \
+                 '{{}}', {})",
+                value + 1
+            )
+        }));
+        let sql = format!(
+            "INSERT INTO coordination_verification_runs (
+                 run_id, workspace_id, assignment_id, context_digest, policy_blob_id,
+                 policy_digest, bundle_digest, bundle_json, git_observation_digest,
+                 git_observation_json, recorded_sequence
+             ) VALUES {rows};"
+        );
+        store
+            .database
+            .connect()
+            .expect("fixture connection")
+            .sql_execute_batch(sql)
+            .await
+            .expect("verification fixtures");
+    }
+
+    async fn insert_git_records(
+        store: &CoordinationStore,
+        project_index: usize,
+        basis_start: usize,
+        bases: usize,
+        span_start: usize,
+        spans: usize,
+    ) {
+        let connection = store.database.connect().expect("fixture connection");
+        if bases > 0 {
+            let rows = fixture_rows((basis_start..basis_start + bases).map(|value| {
+                format!(
+                    "('git-basis-p{project_index:04}-a{value:05}', 'workspace-0000', \
+                     'assignment-p{project_index:04}-a{value:05}', 'repository-fixture', \
+                     'worktree-{value}', 'refs/heads/main', 'base-{value}', 'tree-{value}', \
+                     'status', '{{}}', 'checks', '[]', '{{\"basis\":{value}}}')"
+                )
+            }));
+            connection
+                .sql_execute_batch(format!(
+                    "INSERT INTO coordination_git_bases (
+                         git_basis_id, workspace_id, assignment_id, repository_id, worktree_id,
+                         head_reference, base_commit, base_tree, status_digest, status_json,
+                         check_set_digest, authorized_paths_json, basis_json
+                     ) VALUES {rows};"
+                ))
+                .await
+                .expect("Git basis fixtures");
+        }
+        if spans > 0 {
+            let rows = fixture_rows((span_start..span_start + spans).map(|value| {
+                format!(
+                    "('git-span-p{project_index:04}-a{value:05}', 'workspace-0000', \
+                     'git-basis-p{project_index:04}-a{value:05}', \
+                     'assignment-p{project_index:04}-a{value:05}', \
+                     'P{:04}/T{:05}', 'head-{value}')",
+                    project_index + 1,
+                    value + 1
+                )
+            }));
+            connection
+                .sql_execute_batch(format!(
+                    "INSERT INTO coordination_git_spans (
+                         git_span_id, workspace_id, git_basis_id, assignment_id,
+                         target_path, head_commit
+                     ) VALUES {rows};"
+                ))
+                .await
+                .expect("Git span fixtures");
+        }
+    }
+
+    async fn insert_generations(
+        store: &CoordinationStore,
+        project_index: usize,
+        start: usize,
+        count: usize,
+    ) {
+        if count == 0 {
+            return;
+        }
+        let project_code = project_index + 1;
+        let rows = fixture_rows((start..start + count).map(|value| {
+            format!(
+                "('generation-p{project_index:04}-g{value:05}', 'workspace-0000', \
+                 'generation-assignment-p{project_index:04}-g{value:05}', 'P{project_code:04}', \
+                 'generated_plans', 'prepared', 'prepared-{value}', 'head', NULL, \
+                 '/workspace', '/git', 'refs/heads/main', 'snapshot-{value}', \
+                 'plans/P{project_code:04}', NULL, NULL, NULL)"
+            )
+        }));
+        let sql = format!(
+            "INSERT INTO coordination_git_operations (
+                 operation_id, workspace_id, assignment_id, project_path, operation_kind,
+                 state, prepared_digest, expected_head, resulting_commit, worktree_root,
+                 git_directory, head_reference, snapshot_digest, project_folder,
+                 target_json, external_before, failure
+             ) VALUES {rows};"
+        );
+        store
+            .database
+            .connect()
+            .expect("fixture connection")
+            .sql_execute_batch(sql)
+            .await
+            .expect("generation fixtures");
+    }
+
+    async fn empty_store_with_projects(project_count: usize) -> CoordinationStore {
+        let store = CoordinationStore::open_memory().await.expect("store");
+        insert_workspaces(&store, 0, 1).await;
+        insert_projects(&store, 0, 0, project_count).await;
+        store
+    }
+
+    async fn expect_snapshot(store: &CoordinationStore) -> DashboardSnapshot {
+        snapshot(store).await.expect("exact-limit snapshot")
+    }
+
+    async fn expect_limit(store: &CoordinationStore, collection: &str, limit: usize) {
+        match snapshot(store).await {
+            Ok(_) => panic!("dashboard accepted the first excess {collection} row"),
+            Err(DashboardSnapshotError::SnapshotLimitExceeded {
+                collection: observed_collection,
+                limit: observed_limit,
+            }) => {
+                assert_eq!(observed_collection, collection);
+                assert_eq!(observed_limit, limit);
+            }
+            Err(error) => panic!("dashboard returned the wrong limit error: {error}"),
+        }
+    }
 
     async fn import_workspace(store: &CoordinationStore) {
         let canonical_repository =
@@ -924,5 +1662,306 @@ mod tests {
             Instant::now() < started + Duration::from_millis(300),
             "progress extended the absolute snapshot deadline"
         );
+    }
+
+    #[tokio::test]
+    async fn workspace_first_excess_row_names_limit() {
+        let store = CoordinationStore::open_memory().await.expect("store");
+        insert_workspaces(&store, 0, 32).await;
+        assert_eq!(expect_snapshot(&store).await.workspaces.len(), 32);
+
+        insert_workspaces(&store, 32, 1).await;
+        expect_limit(&store, "workspaces", 32).await;
+
+        timeout(DIAGNOSTIC_DEADLINE, insert_workspaces(&store, 33, 1))
+            .await
+            .expect("limit failure must release its read transaction");
+    }
+
+    #[tokio::test]
+    async fn project_limits_reject_first_per_workspace_and_total_excess() {
+        let per_workspace = empty_store_with_projects(128).await;
+        assert_eq!(
+            expect_snapshot(&per_workspace).await.workspaces[0]
+                .projects
+                .len(),
+            128
+        );
+        insert_projects(&per_workspace, 0, 128, 1).await;
+        expect_limit(&per_workspace, "projects per workspace", 128).await;
+
+        let total = CoordinationStore::open_memory().await.expect("store");
+        insert_workspaces(&total, 0, 5).await;
+        insert_projects(&total, 0, 0, 128).await;
+        insert_projects(&total, 1, 0, 128).await;
+        insert_projects(&total, 2, 0, 128).await;
+        insert_projects(&total, 3, 0, 128).await;
+        let exact = expect_snapshot(&total).await;
+        assert_eq!(
+            exact
+                .workspaces
+                .iter()
+                .map(|workspace| workspace.projects.len())
+                .sum::<usize>(),
+            512
+        );
+        insert_projects(&total, 4, 0, 1).await;
+        expect_limit(&total, "projects total", 512).await;
+    }
+
+    #[tokio::test]
+    async fn entity_and_revision_limits_reject_first_excess_row() {
+        let entities = empty_store_with_projects(1).await;
+        insert_child_entities(&entities, 0, 4_095).await;
+        assert_eq!(
+            expect_snapshot(&entities).await.workspaces[0].projects[0]
+                .entities
+                .len(),
+            4_096
+        );
+        insert_child_entities(&entities, 4_095, 1).await;
+        expect_limit(&entities, "entities total", 4_096).await;
+
+        let per_entity = empty_store_with_projects(1).await;
+        insert_revisions(&per_entity, 0, 1, 1, 64).await;
+        assert_eq!(
+            expect_snapshot(&per_entity).await.workspaces[0].projects[0].entities[0]
+                .revisions
+                .len(),
+            64
+        );
+        insert_revisions(&per_entity, 0, 1, 65, 1).await;
+        expect_limit(&per_entity, "revisions per entity", 64).await;
+
+        let total_revisions = empty_store_with_projects(1).await;
+        insert_child_entities(&total_revisions, 0, 128).await;
+        insert_revisions(&total_revisions, 0, 128, 1, 64).await;
+        let exact = expect_snapshot(&total_revisions).await;
+        assert_eq!(
+            exact.workspaces[0].projects[0]
+                .entities
+                .iter()
+                .map(|entity| entity.revisions.len())
+                .sum::<usize>(),
+            8_192
+        );
+        insert_revisions(&total_revisions, 128, 1, 1, 1).await;
+        expect_limit(&total_revisions, "revisions total", 8_192).await;
+    }
+
+    #[tokio::test]
+    async fn assignment_and_dependency_limits_reject_first_excess_row() {
+        let per_project = empty_store_with_projects(1).await;
+        insert_actions(&per_project, 0, 0, 2_048).await;
+        assert_eq!(
+            expect_snapshot(&per_project).await.workspaces[0].projects[0]
+                .assignments
+                .len(),
+            2_048
+        );
+        insert_actions(&per_project, 0, 2_048, 1).await;
+        expect_limit(&per_project, "assignments per project", 2_048).await;
+
+        let total_assignments = empty_store_with_projects(3).await;
+        insert_actions(&total_assignments, 0, 0, 2_048).await;
+        insert_actions(&total_assignments, 1, 0, 2_048).await;
+        let exact = expect_snapshot(&total_assignments).await;
+        assert_eq!(
+            exact.workspaces[0]
+                .projects
+                .iter()
+                .map(|project| project.assignments.len())
+                .sum::<usize>(),
+            4_096
+        );
+        insert_actions(&total_assignments, 2, 0, 1).await;
+        expect_limit(&total_assignments, "assignments total", 4_096).await;
+
+        let per_assignment = empty_store_with_projects(1).await;
+        insert_actions(&per_assignment, 0, 0, 1).await;
+        insert_dependencies(&per_assignment, 0, 0, 1, 0, 64).await;
+        assert_eq!(
+            expect_snapshot(&per_assignment).await.workspaces[0].projects[0].assignments[0]
+                .dependencies
+                .len(),
+            64
+        );
+        insert_dependencies(&per_assignment, 0, 0, 1, 64, 1).await;
+        expect_limit(&per_assignment, "dependencies per assignment", 64).await;
+
+        let total_dependencies = empty_store_with_projects(1).await;
+        insert_actions(&total_dependencies, 0, 0, 257).await;
+        insert_dependencies(&total_dependencies, 0, 0, 256, 0, 64).await;
+        let exact = expect_snapshot(&total_dependencies).await;
+        assert_eq!(
+            exact.workspaces[0].projects[0]
+                .assignments
+                .iter()
+                .map(|assignment| assignment.dependencies.len())
+                .sum::<usize>(),
+            16_384
+        );
+        insert_dependencies(&total_dependencies, 0, 256, 1, 0, 1).await;
+        expect_limit(&total_dependencies, "dependencies total", 16_384).await;
+    }
+
+    #[tokio::test]
+    async fn history_limits_reject_first_finding_verification_git_and_generation_excess() {
+        let findings_per_project = empty_store_with_projects(1).await;
+        insert_linked_assignments(&findings_per_project, 0, 1).await;
+        insert_findings(&findings_per_project, 0, 0, 100).await;
+        assert_eq!(
+            expect_snapshot(&findings_per_project).await.workspaces[0].projects[0]
+                .findings
+                .len(),
+            100
+        );
+        insert_findings(&findings_per_project, 0, 100, 1).await;
+        expect_limit(&findings_per_project, "findings per project", 100).await;
+
+        let findings_total = empty_store_with_projects(11).await;
+        for project in 0..11 {
+            insert_linked_assignments(&findings_total, project, 1).await;
+            insert_findings(
+                &findings_total,
+                project,
+                0,
+                if project < 10 { 100 } else { 24 },
+            )
+            .await;
+        }
+        let exact = expect_snapshot(&findings_total).await;
+        assert_eq!(
+            exact.workspaces[0]
+                .projects
+                .iter()
+                .map(|project| project.findings.len())
+                .sum::<usize>(),
+            1_024
+        );
+        insert_findings(&findings_total, 10, 24, 1).await;
+        expect_limit(&findings_total, "findings total", 1_024).await;
+
+        let verification_per_project = empty_store_with_projects(1).await;
+        insert_linked_assignments(&verification_per_project, 0, 1).await;
+        insert_verification(&verification_per_project, 0, 0, 20).await;
+        assert_eq!(
+            expect_snapshot(&verification_per_project).await.workspaces[0].projects[0]
+                .verification
+                .len(),
+            20
+        );
+        insert_verification(&verification_per_project, 0, 20, 1).await;
+        expect_limit(
+            &verification_per_project,
+            "verification records per project",
+            20,
+        )
+        .await;
+
+        let verification_total = empty_store_with_projects(52).await;
+        for project in 0..52 {
+            insert_linked_assignments(&verification_total, project, 1).await;
+            insert_verification(
+                &verification_total,
+                project,
+                0,
+                if project < 51 { 20 } else { 4 },
+            )
+            .await;
+        }
+        let exact = expect_snapshot(&verification_total).await;
+        assert_eq!(
+            exact.workspaces[0]
+                .projects
+                .iter()
+                .map(|project| project.verification.len())
+                .sum::<usize>(),
+            1_024
+        );
+        insert_verification(&verification_total, 51, 4, 1).await;
+        expect_limit(&verification_total, "verification records total", 1_024).await;
+
+        let git_bases = empty_store_with_projects(1).await;
+        insert_linked_assignments(&git_bases, 0, 21).await;
+        insert_git_records(&git_bases, 0, 0, 20, 0, 0).await;
+        assert_eq!(
+            expect_snapshot(&git_bases).await.workspaces[0].projects[0]
+                .git
+                .bases
+                .len(),
+            20
+        );
+        insert_git_records(&git_bases, 0, 20, 1, 0, 0).await;
+        expect_limit(&git_bases, "Git bases per project", 20).await;
+
+        let git_spans = empty_store_with_projects(1).await;
+        insert_linked_assignments(&git_spans, 0, 21).await;
+        insert_git_records(&git_spans, 0, 0, 0, 0, 20).await;
+        assert_eq!(
+            expect_snapshot(&git_spans).await.workspaces[0].projects[0]
+                .git
+                .spans
+                .len(),
+            20
+        );
+        insert_git_records(&git_spans, 0, 0, 0, 20, 1).await;
+        expect_limit(&git_spans, "Git spans per project", 20).await;
+
+        let git_total = empty_store_with_projects(52).await;
+        for project in 0..52 {
+            insert_linked_assignments(&git_total, project, 20).await;
+            let records = if project < 51 { 20 } else { 4 };
+            insert_git_records(&git_total, project, 0, records, 0, records).await;
+        }
+        let exact = expect_snapshot(&git_total).await;
+        assert_eq!(
+            exact.workspaces[0]
+                .projects
+                .iter()
+                .map(|project| project.git.bases.len() + project.git.spans.len())
+                .sum::<usize>(),
+            2_048
+        );
+        insert_git_records(&git_total, 51, 4, 1, 0, 0).await;
+        expect_limit(&git_total, "Git records total", 2_048).await;
+
+        let generation_per_project = empty_store_with_projects(1).await;
+        insert_generations(&generation_per_project, 0, 0, 20).await;
+        assert_eq!(
+            expect_snapshot(&generation_per_project).await.workspaces[0].projects[0]
+                .generation
+                .len(),
+            20
+        );
+        insert_generations(&generation_per_project, 0, 20, 1).await;
+        expect_limit(
+            &generation_per_project,
+            "generation records per project",
+            20,
+        )
+        .await;
+
+        let generation_total = empty_store_with_projects(52).await;
+        for project in 0..52 {
+            insert_generations(
+                &generation_total,
+                project,
+                0,
+                if project < 51 { 20 } else { 4 },
+            )
+            .await;
+        }
+        let exact = expect_snapshot(&generation_total).await;
+        assert_eq!(
+            exact.workspaces[0]
+                .projects
+                .iter()
+                .map(|project| project.generation.len())
+                .sum::<usize>(),
+            1_024
+        );
+        insert_generations(&generation_total, 51, 4, 1).await;
+        expect_limit(&generation_total, "generation records total", 1_024).await;
     }
 }
