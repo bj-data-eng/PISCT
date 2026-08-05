@@ -15,9 +15,11 @@ use super::{
 };
 
 const SNAPSHOT_DEADLINE: Duration = Duration::from_secs(5);
+const SNAPSHOT_FIELD_BYTE_BUDGET: usize = 768 * 1024;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum ProjectionQueryKind {
+    FieldLengthPreflight,
     AssignmentDependencies,
     Other,
 }
@@ -51,6 +53,7 @@ impl<'connection> ProjectionQueries<'connection> {
 #[derive(Default)]
 struct ProjectionQueryRecorder {
     dependency_queries: Cell<usize>,
+    payload_queries: Cell<usize>,
 }
 
 #[cfg(test)]
@@ -60,7 +63,17 @@ impl ProjectionQueryRecorder {
             self.dependency_queries
                 .set(self.dependency_queries.get() + 1);
         }
+        if kind != ProjectionQueryKind::FieldLengthPreflight {
+            self.payload_queries.set(self.payload_queries.get() + 1);
+        }
     }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy)]
+struct RecordedProjectionQueries {
+    dependency_queries: usize,
+    payload_queries: usize,
 }
 
 #[cfg(test)]
@@ -69,16 +82,18 @@ tokio::task_local! {
 }
 
 #[cfg(test)]
-async fn record_projection_queries<F>(future: F) -> (F::Output, usize)
+async fn record_projection_queries<F>(future: F) -> (F::Output, RecordedProjectionQueries)
 where
     F: std::future::Future,
 {
     PROJECTION_QUERY_RECORDER
         .scope(ProjectionQueryRecorder::default(), async move {
             let output = future.await;
-            let dependency_queries =
-                PROJECTION_QUERY_RECORDER.with(|recorder| recorder.dependency_queries.get());
-            (output, dependency_queries)
+            let counts = PROJECTION_QUERY_RECORDER.with(|recorder| RecordedProjectionQueries {
+                dependency_queries: recorder.dependency_queries.get(),
+                payload_queries: recorder.payload_queries.get(),
+            });
+            (output, counts)
         })
         .await
 }
@@ -193,6 +208,7 @@ struct SelectedAssignmentIdentity {
 #[derive(Debug)]
 pub(super) enum DashboardSnapshotError {
     SnapshotDeadlineExceeded,
+    SnapshotByteBudgetExceeded,
     SnapshotLimitExceeded {
         collection: &'static str,
         limit: usize,
@@ -205,6 +221,9 @@ impl fmt::Display for DashboardSnapshotError {
         match self {
             Self::SnapshotDeadlineExceeded => {
                 formatter.write_str("dashboard snapshot exceeded its five-second deadline")
+            }
+            Self::SnapshotByteBudgetExceeded => {
+                formatter.write_str("dashboard snapshot exceeded its field-data byte budget")
             }
             Self::SnapshotLimitExceeded { collection, limit } => write!(
                 formatter,
@@ -407,6 +426,7 @@ async fn build_snapshot(
 ) -> Result<DashboardSnapshot, DashboardSnapshotError> {
     deadline.check()?;
     let queries = ProjectionQueries::new(connection);
+    preflight_field_bytes(&queries, deadline).await?;
     let mut counts = SnapshotCounts::default();
     let mut workspace_rows = queries
         .query(
@@ -548,6 +568,468 @@ async fn build_snapshot(
     };
     deadline.check()?;
     Ok(snapshot)
+}
+
+fn add_field_byte_subtotal(
+    current: usize,
+    subtotal: usize,
+) -> Result<usize, DashboardSnapshotError> {
+    let total = current
+        .checked_add(subtotal)
+        .ok_or(DashboardSnapshotError::SnapshotByteBudgetExceeded)?;
+    if total > SNAPSHOT_FIELD_BYTE_BUDGET {
+        Err(DashboardSnapshotError::SnapshotByteBudgetExceeded)
+    } else {
+        Ok(total)
+    }
+}
+
+async fn preflight_field_bytes(
+    queries: &ProjectionQueries<'_>,
+    deadline: SnapshotDeadline,
+) -> Result<(), DashboardSnapshotError> {
+    let sql = format!(
+        r#"
+        WITH selected_workspaces AS MATERIALIZED (
+            SELECT workspace_id, provenance_key, canonical_repository, title, workspace_order
+            FROM (
+                SELECT workspace.workspace_id,
+                       runtime.provenance_key,
+                       runtime.canonical_repository,
+                       workspace.title,
+                       ROW_NUMBER() OVER (
+                           ORDER BY COALESCE(runtime.provenance_key, workspace.workspace_id)
+                       ) AS workspace_order
+                FROM coordination_workspace_projection workspace
+                LEFT JOIN coordination_workspace_runtime runtime USING (workspace_id)
+                LEFT JOIN coordination_workspace_cursor cursor USING (workspace_id)
+                GROUP BY workspace.workspace_id, runtime.provenance_key,
+                         runtime.canonical_repository, workspace.title, cursor.cursor
+            ) ranked_workspaces
+            WHERE workspace_order <= {workspace_limit}
+        ),
+        project_candidates AS (
+            SELECT workspace.workspace_id,
+                   workspace.workspace_order,
+                   entity.numeric_code AS project_code,
+                   entity.canonical_path AS project_path,
+                   entity.title AS project_title,
+                   repository.canonical_root AS repository_root,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY workspace.workspace_id ORDER BY entity.numeric_code
+                   ) AS collection_row
+            FROM selected_workspaces workspace
+            JOIN coordination_entity_projection entity
+              ON entity.workspace_id = workspace.workspace_id
+             AND entity.kind = 'project'
+            JOIN coordination_project_repository_projection link
+              ON link.project_entity_id = entity.entity_id
+            JOIN coordination_repository_projection repository
+              ON repository.repository_id = link.repository_id
+        ),
+        selected_projects AS MATERIALIZED (
+            SELECT *
+            FROM project_candidates
+            WHERE collection_row <= {projects_per_workspace}
+            ORDER BY workspace_order, project_code
+            LIMIT {projects_total}
+        ),
+        selected_project_stages AS (
+            SELECT project.workspace_id,
+                   project.project_path,
+                   (
+                       SELECT action.lifecycle_stage
+                       FROM coordination_action_projection action
+                       WHERE action.workspace_id = project.workspace_id
+                         AND action.project_path = project.project_path
+                       ORDER BY action.last_sequence DESC
+                       LIMIT 1
+                   ) AS lifecycle_stage
+            FROM selected_projects project
+        ),
+        selected_entities AS MATERIALIZED (
+            SELECT project.workspace_id,
+                   project.workspace_order,
+                   project.project_code,
+                   entity.canonical_path AS entity_path,
+                   parent.canonical_path AS parent_path,
+                   entity.kind AS entity_kind,
+                   entity.title AS entity_title,
+                   document.document_id
+            FROM selected_projects project
+            JOIN coordination_entity_projection entity
+              ON entity.workspace_id = project.workspace_id
+             AND (
+                 entity.canonical_path = project.project_path
+                 OR entity.canonical_path LIKE project.project_path || '/%'
+             )
+            LEFT JOIN coordination_entity_projection parent
+              ON parent.entity_id = entity.parent_entity_id
+            JOIN coordination_document_projection document
+              ON document.entity_id = entity.entity_id
+            ORDER BY project.workspace_order, project.project_code, entity.canonical_path
+            LIMIT {entities_total}
+        ),
+        revision_candidates AS (
+            SELECT entity.workspace_id,
+                   entity.workspace_order,
+                   entity.project_code,
+                   entity.entity_path,
+                   revision.revision_path,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY entity.workspace_id, entity.document_id
+                       ORDER BY revision.revision_number DESC
+                   ) AS collection_row
+            FROM selected_entities entity
+            JOIN coordination_document_revisions revision
+              ON revision.workspace_id = entity.workspace_id
+             AND revision.document_id = entity.document_id
+        ),
+        selected_revisions AS (
+            SELECT *
+            FROM revision_candidates
+            WHERE collection_row <= {revisions_per_entity}
+            ORDER BY workspace_order, project_code, entity_path, collection_row
+            LIMIT {revisions_total}
+        ),
+        assignment_candidates AS (
+            SELECT project.workspace_id,
+                   project.workspace_order,
+                   project.project_code,
+                   action.assignment_id,
+                   action.action_id,
+                   action.target_path,
+                   action.role,
+                   action.action_kind,
+                   action.lifecycle_stage,
+                   action.state,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY project.workspace_id, project.project_path
+                       ORDER BY action.target_path, action.generation DESC
+                   ) AS collection_row
+            FROM selected_projects project
+            JOIN coordination_action_projection action
+              ON action.workspace_id = project.workspace_id
+             AND action.project_path = project.project_path
+        ),
+        selected_assignments AS MATERIALIZED (
+            SELECT *
+            FROM assignment_candidates
+            WHERE collection_row <= {assignments_per_project}
+            ORDER BY workspace_order, project_code, collection_row
+            LIMIT {assignments_total}
+        ),
+        dependency_candidates AS (
+            SELECT assignment.workspace_id,
+                   assignment.workspace_order,
+                   assignment.project_code,
+                   assignment.collection_row AS assignment_row,
+                   dependency.dependency_path,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY dependency.action_id ORDER BY dependency.dependency_path
+                   ) AS dependency_row
+            FROM selected_assignments assignment
+            JOIN coordination_action_dependencies dependency
+              ON dependency.action_id = assignment.action_id
+        ),
+        selected_dependencies AS (
+            SELECT *
+            FROM dependency_candidates
+            WHERE dependency_row <= {dependencies_per_assignment}
+            ORDER BY workspace_order, project_code, assignment_row, dependency_row
+            LIMIT {dependencies_total}
+        ),
+        finding_matches AS (
+            SELECT DISTINCT project.workspace_id,
+                   project.workspace_order,
+                   project.project_code,
+                   project.project_path,
+                   finding.finding_id,
+                   finding.finding_kind,
+                   finding.section_id,
+                   finding.severity,
+                   finding.summary,
+                   finding.detail,
+                   finding.disposition,
+                   finding.recorded_sequence
+            FROM selected_projects project
+            JOIN coordination_action_projection action
+              ON action.workspace_id = project.workspace_id
+             AND action.project_path = project.project_path
+            JOIN coordination_assignments assignment
+              ON assignment.assignment_id = action.assignment_id
+             AND assignment.workspace_id = action.workspace_id
+            JOIN coordination_findings finding
+              ON finding.assignment_id = assignment.assignment_id
+             AND finding.workspace_id = assignment.workspace_id
+             AND finding.finding_kind = 'implementation'
+            UNION ALL
+            SELECT DISTINCT project.workspace_id,
+                   project.workspace_order,
+                   project.project_code,
+                   project.project_path,
+                   finding.finding_id,
+                   finding.finding_kind,
+                   finding.section_id,
+                   finding.severity,
+                   finding.summary,
+                   finding.detail,
+                   finding.disposition,
+                   finding.recorded_sequence
+            FROM coordination_findings finding
+            JOIN coordination_planning_snapshots snapshot
+              ON snapshot.snapshot_id = finding.snapshot_id
+             AND snapshot.workspace_id = finding.workspace_id
+            JOIN coordination_snapshot_revisions selection
+              ON selection.snapshot_id = snapshot.snapshot_id
+             AND selection.revision_id = finding.revision_id
+            JOIN coordination_document_revisions revision
+              ON revision.revision_id = selection.revision_id
+             AND revision.entity_path = selection.entity_path
+             AND revision.workspace_id = finding.workspace_id
+            JOIN coordination_entity_projection entity
+              ON entity.workspace_id = revision.workspace_id
+             AND entity.canonical_path = revision.entity_path
+            JOIN selected_projects project
+              ON project.workspace_id = finding.workspace_id
+             AND (
+                 snapshot.scope_path = project.project_path
+                 OR snapshot.scope_path LIKE project.project_path || '/%'
+             )
+             AND (
+                 entity.canonical_path = project.project_path
+                 OR entity.canonical_path LIKE project.project_path || '/%'
+             )
+            WHERE finding.finding_kind = 'planning'
+        ),
+        finding_candidates AS (
+            SELECT finding.*,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY finding.workspace_id, finding.project_path
+                       ORDER BY finding.recorded_sequence DESC
+                   ) AS collection_row
+            FROM finding_matches finding
+        ),
+        selected_findings AS (
+            SELECT *
+            FROM finding_candidates
+            WHERE collection_row <= {findings_per_project}
+            ORDER BY workspace_order, project_code, collection_row
+            LIMIT {findings_total}
+        ),
+        verification_candidates AS (
+            SELECT project.workspace_order,
+                   project.project_code,
+                   verification.bundle_json,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY project.workspace_id, project.project_path
+                       ORDER BY verification.recorded_sequence DESC
+                   ) AS collection_row
+            FROM selected_projects project
+            JOIN coordination_action_projection action
+              ON action.workspace_id = project.workspace_id
+             AND action.project_path = project.project_path
+            JOIN coordination_assignments assignment
+              ON assignment.assignment_id = action.assignment_id
+             AND assignment.workspace_id = action.workspace_id
+            JOIN coordination_verification_runs verification
+              ON verification.assignment_id = assignment.assignment_id
+             AND verification.workspace_id = assignment.workspace_id
+        ),
+        selected_verification AS (
+            SELECT *
+            FROM verification_candidates
+            WHERE collection_row <= {verification_per_project}
+            ORDER BY workspace_order, project_code, collection_row
+            LIMIT {verification_total}
+        ),
+        git_basis_candidates AS (
+            SELECT project.workspace_order,
+                   project.project_code,
+                   basis.basis_json,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY project.workspace_id, project.project_path
+                       ORDER BY basis.rowid DESC
+                   ) AS collection_row
+            FROM selected_projects project
+            JOIN coordination_action_projection action
+              ON action.workspace_id = project.workspace_id
+             AND action.project_path = project.project_path
+            JOIN coordination_assignments assignment
+              ON assignment.assignment_id = action.assignment_id
+             AND assignment.workspace_id = action.workspace_id
+            JOIN coordination_git_bases basis
+              ON basis.assignment_id = assignment.assignment_id
+             AND basis.workspace_id = assignment.workspace_id
+        ),
+        selected_git_bases AS (
+            SELECT workspace_order, project_code, basis_json, collection_row
+            FROM git_basis_candidates
+            WHERE collection_row <= {git_bases_per_project}
+        ),
+        git_span_candidates AS (
+            SELECT project.workspace_order,
+                   project.project_code,
+                   span.target_path,
+                   span.head_commit,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY project.workspace_id, project.project_path
+                       ORDER BY span.rowid DESC
+                   ) AS collection_row
+            FROM selected_projects project
+            JOIN coordination_action_projection action
+              ON action.workspace_id = project.workspace_id
+             AND action.project_path = project.project_path
+            JOIN coordination_assignments assignment
+              ON assignment.assignment_id = action.assignment_id
+             AND assignment.workspace_id = action.workspace_id
+            JOIN coordination_git_spans span
+              ON span.assignment_id = assignment.assignment_id
+             AND span.workspace_id = assignment.workspace_id
+        ),
+        selected_git_spans AS (
+            SELECT workspace_order, project_code, target_path, head_commit, collection_row
+            FROM git_span_candidates
+            WHERE collection_row <= {git_spans_per_project}
+        ),
+        git_records AS (
+            SELECT workspace_order, project_code, 0 AS kind_order, collection_row,
+                   basis_json AS first_field, NULL AS second_field
+            FROM selected_git_bases
+            UNION ALL
+            SELECT workspace_order, project_code, 1 AS kind_order, collection_row,
+                   target_path AS first_field, head_commit AS second_field
+            FROM selected_git_spans
+        ),
+        selected_git_records AS (
+            SELECT *
+            FROM git_records
+            ORDER BY workspace_order, project_code, kind_order, collection_row
+            LIMIT {git_total}
+        ),
+        generation_candidates AS (
+            SELECT project.workspace_order,
+                   project.project_code,
+                   generation.state,
+                   generation.snapshot_digest,
+                   generation.resulting_commit,
+                   generation.project_folder,
+                   generation.failure,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY project.workspace_id, project.project_path
+                       ORDER BY generation.rowid DESC
+                   ) AS collection_row
+            FROM selected_projects project
+            JOIN coordination_git_operations generation
+              ON generation.workspace_id = project.workspace_id
+             AND generation.project_path = project.project_path
+             AND generation.operation_kind = 'generated_plans'
+        ),
+        selected_generations AS (
+            SELECT *
+            FROM generation_candidates
+            WHERE collection_row <= {generation_per_project}
+            ORDER BY workspace_order, project_code, collection_row
+            LIMIT {generation_total}
+        ),
+        field_subtotals(bytes) AS (
+            SELECT COALESCE(SUM(
+                       COALESCE(length(CAST(workspace_id AS BLOB)), 0)
+                       + COALESCE(length(CAST(provenance_key AS BLOB)), 0)
+                       + COALESCE(length(CAST(canonical_repository AS BLOB)), 0)
+                       + COALESCE(length(CAST(title AS BLOB)), 0)
+                   ), 0)
+              FROM selected_workspaces
+            UNION ALL SELECT COALESCE(SUM(
+                       COALESCE(length(CAST(project_path AS BLOB)), 0)
+                       + COALESCE(length(CAST(project_title AS BLOB)), 0)
+                       + COALESCE(length(CAST(repository_root AS BLOB)), 0)
+                   ), 0)
+              FROM selected_projects
+            UNION ALL SELECT COALESCE(SUM(
+                       COALESCE(length(CAST(lifecycle_stage AS BLOB)), 0)
+                   ), 0)
+              FROM selected_project_stages
+            UNION ALL SELECT COALESCE(SUM(
+                       COALESCE(length(CAST(entity_path AS BLOB)), 0)
+                       + COALESCE(length(CAST(parent_path AS BLOB)), 0)
+                       + COALESCE(length(CAST(entity_kind AS BLOB)), 0)
+                       + COALESCE(length(CAST(entity_title AS BLOB)), 0)
+                   ), 0)
+              FROM selected_entities
+            UNION ALL SELECT COALESCE(SUM(length(CAST(revision_path AS BLOB))), 0)
+              FROM selected_revisions
+            UNION ALL SELECT COALESCE(SUM(
+                       COALESCE(length(CAST(assignment_id AS BLOB)), 0)
+                       + COALESCE(length(CAST(action_id AS BLOB)), 0)
+                       + COALESCE(length(CAST(target_path AS BLOB)), 0)
+                       + COALESCE(length(CAST(role AS BLOB)), 0)
+                       + COALESCE(length(CAST(action_kind AS BLOB)), 0)
+                       + COALESCE(length(CAST(lifecycle_stage AS BLOB)), 0)
+                       + COALESCE(length(CAST(state AS BLOB)), 0)
+                   ), 0)
+              FROM selected_assignments
+            UNION ALL SELECT COALESCE(SUM(length(CAST(dependency_path AS BLOB))), 0)
+              FROM selected_dependencies
+            UNION ALL SELECT COALESCE(SUM(
+                       COALESCE(length(CAST(finding_id AS BLOB)), 0)
+                       + COALESCE(length(CAST(finding_kind AS BLOB)), 0)
+                       + COALESCE(length(CAST(section_id AS BLOB)), 0)
+                       + COALESCE(length(CAST(severity AS BLOB)), 0)
+                       + COALESCE(length(CAST(summary AS BLOB)), 0)
+                       + COALESCE(length(CAST(detail AS BLOB)), 0)
+                       + COALESCE(length(CAST(disposition AS BLOB)), 0)
+                   ), 0)
+              FROM selected_findings
+            UNION ALL SELECT COALESCE(SUM(length(CAST(bundle_json AS BLOB))), 0)
+              FROM selected_verification
+            UNION ALL SELECT COALESCE(SUM(
+                       COALESCE(length(CAST(first_field AS BLOB)), 0)
+                       + COALESCE(length(CAST(second_field AS BLOB)), 0)
+                   ), 0)
+              FROM selected_git_records
+            UNION ALL SELECT COALESCE(SUM(
+                       COALESCE(length(CAST(state AS BLOB)), 0)
+                       + COALESCE(length(CAST(snapshot_digest AS BLOB)), 0)
+                       + COALESCE(length(CAST(resulting_commit AS BLOB)), 0)
+                       + COALESCE(length(CAST(project_folder AS BLOB)), 0)
+                       + COALESCE(length(CAST(failure AS BLOB)), 0)
+                   ), 0)
+              FROM selected_generations
+        )
+        SELECT bytes FROM field_subtotals
+        "#,
+        workspace_limit = WORKSPACES.maximum,
+        projects_per_workspace = PROJECTS_PER_WORKSPACE.maximum,
+        projects_total = PROJECTS_TOTAL.maximum,
+        entities_total = ENTITIES_TOTAL.maximum,
+        revisions_per_entity = REVISIONS_PER_ENTITY.maximum,
+        revisions_total = REVISIONS_TOTAL.maximum,
+        assignments_per_project = ASSIGNMENTS_PER_PROJECT.maximum,
+        assignments_total = ASSIGNMENTS_TOTAL.maximum,
+        dependencies_per_assignment = DEPENDENCIES_PER_ASSIGNMENT.maximum,
+        dependencies_total = DEPENDENCIES_TOTAL.maximum,
+        findings_per_project = FINDINGS_PER_PROJECT.maximum,
+        findings_total = FINDINGS_TOTAL.maximum,
+        verification_per_project = VERIFICATION_PER_PROJECT.maximum,
+        verification_total = VERIFICATION_TOTAL.maximum,
+        git_bases_per_project = GIT_BASES_PER_PROJECT.maximum,
+        git_spans_per_project = GIT_SPANS_PER_PROJECT.maximum,
+        git_total = GIT_TOTAL.maximum,
+        generation_per_project = GENERATION_PER_PROJECT.maximum,
+        generation_total = GENERATION_TOTAL.maximum,
+    );
+    let mut rows = queries
+        .query(ProjectionQueryKind::FieldLengthPreflight, &sql, Vec::new())
+        .await?;
+    let mut total = 0;
+    while let Some(row) = rows.next().await? {
+        deadline.check()?;
+        let subtotal = usize::try_from(row.get::<i64>(0)?)
+            .map_err(|_| DashboardSnapshotError::SnapshotByteBudgetExceeded)?;
+        total = add_field_byte_subtotal(total, subtotal)?;
+    }
+    Ok(())
 }
 
 fn dashboard_workspace_key(
@@ -1744,6 +2226,40 @@ mod tests {
         store
     }
 
+    fn workspace_title_byte_allowance() -> usize {
+        let repository = workspace_repository(0);
+        let provenance_key = WorkspaceProvenanceKey::for_repository(&repository).to_string();
+        SNAPSHOT_FIELD_BYTE_BUDGET
+            - workspace_id(0).len()
+            - provenance_key.len()
+            - repository.as_str().len()
+    }
+
+    fn multibyte_title_with_encoded_len(encoded_len: usize) -> String {
+        let mut title = "é".repeat(encoded_len / 2);
+        if encoded_len % 2 == 1 {
+            title.push('x');
+        }
+        assert_eq!(title.len(), encoded_len);
+        title
+    }
+
+    async fn store_with_workspace_title(title: String) -> CoordinationStore {
+        let store = CoordinationStore::open_memory().await.expect("store");
+        insert_workspaces(&store, 0, 1).await;
+        store
+            .database
+            .connect()
+            .expect("fixture connection")
+            .sql_execute(
+                "UPDATE coordination_workspace_projection SET title = ? WHERE workspace_id = ?",
+                vec![Value::Text(title), Value::Text(workspace_id(0))],
+            )
+            .await
+            .expect("workspace title fixture");
+        store
+    }
+
     async fn expect_snapshot(store: &CoordinationStore) -> DashboardSnapshot {
         snapshot(store).await.expect("exact-limit snapshot")
     }
@@ -1872,9 +2388,9 @@ mod tests {
 
         let mut counts = Vec::new();
         for store in [&zero, &one, &many] {
-            let (result, dependency_queries) = record_projection_queries(snapshot(store)).await;
+            let (result, query_counts) = record_projection_queries(snapshot(store)).await;
             result.expect("recorded projection");
-            counts.push(dependency_queries);
+            counts.push(query_counts.dependency_queries);
         }
 
         assert_eq!(counts, vec![1, 1, 1]);
@@ -2340,5 +2856,88 @@ mod tests {
         );
         insert_generations(&generation_total, 51, 4, 1).await;
         expect_limit(&generation_total, "generation records total", 1_024).await;
+    }
+
+    #[tokio::test]
+    async fn field_budget_accepts_exact_limit_and_rejects_first_excess_byte() {
+        assert!(matches!(
+            add_field_byte_subtotal(usize::MAX, 1),
+            Err(DashboardSnapshotError::SnapshotByteBudgetExceeded)
+        ));
+        let exact_title = "a".repeat(workspace_title_byte_allowance());
+        let exact = store_with_workspace_title(exact_title.clone()).await;
+        assert_eq!(
+            expect_snapshot(&exact).await.workspaces[0].title,
+            exact_title
+        );
+
+        let excess = store_with_workspace_title(format!("{exact_title}x")).await;
+        assert!(matches!(
+            snapshot(&excess).await,
+            Err(DashboardSnapshotError::SnapshotByteBudgetExceeded)
+        ));
+    }
+
+    #[tokio::test]
+    async fn multibyte_utf8_field_budget_counts_encoded_bytes() {
+        let exact_title = multibyte_title_with_encoded_len(workspace_title_byte_allowance());
+        assert!(exact_title.chars().count() < exact_title.len());
+        let exact = store_with_workspace_title(exact_title.clone()).await;
+        assert_eq!(
+            expect_snapshot(&exact).await.workspaces[0].title,
+            exact_title
+        );
+
+        let excess = store_with_workspace_title(format!("{exact_title}x")).await;
+        assert!(matches!(
+            snapshot(&excess).await,
+            Err(DashboardSnapshotError::SnapshotByteBudgetExceeded)
+        ));
+    }
+
+    #[tokio::test]
+    async fn field_budget_failure_precedes_payload_loading() {
+        let title = "a".repeat(workspace_title_byte_allowance() + 1);
+        let store = store_with_workspace_title(title).await;
+
+        let (result, query_counts) = record_projection_queries(snapshot(&store)).await;
+
+        assert!(matches!(
+            result,
+            Err(DashboardSnapshotError::SnapshotByteBudgetExceeded)
+        ));
+        assert_eq!(query_counts.payload_queries, 0);
+    }
+
+    #[tokio::test]
+    async fn field_budget_failure_releases_read_transaction() {
+        let title = "a".repeat(workspace_title_byte_allowance() + 1);
+        let store = store_with_workspace_title(title).await;
+        assert!(matches!(
+            snapshot(&store).await,
+            Err(DashboardSnapshotError::SnapshotByteBudgetExceeded)
+        ));
+
+        timeout(
+            DIAGNOSTIC_DEADLINE,
+            store
+                .database
+                .connect()
+                .expect("fixture writer connection")
+                .sql_execute(
+                    "UPDATE coordination_workspace_projection SET title = ? WHERE workspace_id = ?",
+                    vec![
+                        Value::Text("released".to_owned()),
+                        Value::Text(workspace_id(0)),
+                    ],
+                ),
+        )
+        .await
+        .expect("byte-budget failure must release its read transaction")
+        .expect("post-failure writer");
+        assert_eq!(
+            expect_snapshot(&store).await.workspaces[0].title,
+            "released"
+        );
     }
 }
