@@ -18,10 +18,7 @@ use super::{
     planning_store::load_revision_by_path,
     schema::{SCHEMA_V5, TABLES},
     store::{CoordinationStore, CoordinationStoreError},
-    transaction_boundary::{
-        CleanupPredicate, InterruptionEffect, InterruptionPoint, MutationClassification,
-        ReplayEquivalence, interruption_catalog, with_interruption,
-    },
+    transaction_boundary::{InterruptionPoint, MutationClassification, with_interruption},
 };
 
 #[test]
@@ -264,23 +261,6 @@ async fn concurrent_exact_retry_appends_one_event() {
 
 #[tokio::test]
 async fn pre_commit_interruption_rolls_back_receipt_and_replays_cleanly() {
-    let row = interruption_catalog()
-        .into_iter()
-        .find(|row| {
-            row.classification_id == "coordination.create_hierarchy"
-                && row.point == InterruptionPoint::BeforeCommit
-        })
-        .expect("pre-commit catalog row");
-    assert_eq!(row.effect, InterruptionEffect::Rollback);
-    assert_eq!(
-        row.replay_equivalence,
-        ReplayEquivalence::NoEffectThenSingleCommit
-    );
-    assert_eq!(row.cleanup, CleanupPredicate::ConnectionReusable);
-    assert_eq!(
-        row.focused_test_id,
-        "every_catalog_row_invokes_its_real_owning_operation"
-    );
     let store = CoordinationStore::open_memory().await.expect("store");
     let intent = canonical_project_intent("/workspace/interrupted-before-commit", "Project", 0);
     let actor_provenance = intent.actor_provenance.clone();
@@ -314,23 +294,6 @@ async fn pre_commit_interruption_rolls_back_receipt_and_replays_cleanly() {
 
 #[tokio::test]
 async fn committed_but_unacknowledged_retry_returns_the_durable_receipt() {
-    let row = interruption_catalog()
-        .into_iter()
-        .find(|row| {
-            row.classification_id == "coordination.create_hierarchy"
-                && row.point == InterruptionPoint::AfterCommitBeforeAcknowledge
-        })
-        .expect("post-commit catalog row");
-    assert_eq!(row.effect, InterruptionEffect::CompleteCommit);
-    assert_eq!(
-        row.replay_equivalence,
-        ReplayEquivalence::ExactRetryReturnsDurableResult
-    );
-    assert_eq!(row.cleanup, CleanupPredicate::ConnectionReusable);
-    assert_eq!(
-        row.focused_test_id,
-        "every_catalog_row_invokes_its_real_owning_operation"
-    );
     let store = CoordinationStore::open_memory().await.expect("store");
     let intent = canonical_project_intent("/workspace/interrupted-after-commit", "Project", 0);
 

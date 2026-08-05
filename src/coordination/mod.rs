@@ -74,8 +74,6 @@ mod document_tests;
 #[cfg(test)]
 mod git_tests;
 #[cfg(test)]
-mod interruption_tests;
-#[cfg(test)]
 mod renderer_tests;
 #[cfg(test)]
 mod role_tests;

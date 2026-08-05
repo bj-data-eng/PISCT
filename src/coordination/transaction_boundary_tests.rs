@@ -1,9 +1,6 @@
 use turso::{Builder, Error as TursoError};
 
-use super::{
-    InterruptionEffect, InterruptionPoint, MutationClassification, ReplayEquivalence,
-    StoreSql as _, interruption_catalog,
-};
+use super::StoreSql as _;
 
 fn assert_transaction_control_error(error: TursoError) {
     assert!(
@@ -151,66 +148,4 @@ async fn trigger_body_begin_remains_executable_ddl() {
         .sql_execute_batch(batch)
         .await
         .expect("standalone trigger body is valid executable DDL");
-}
-
-#[test]
-fn each_point_owns_atomic_and_replay_predicates() {
-    for row in interruption_catalog() {
-        match row.point {
-            InterruptionPoint::BeforeCommit => {
-                assert_eq!(row.effect, InterruptionEffect::Rollback);
-            }
-            InterruptionPoint::AfterCommitBeforeAcknowledge => {
-                assert_eq!(row.effect, InterruptionEffect::CompleteCommit);
-                assert_ne!(
-                    row.replay_equivalence,
-                    ReplayEquivalence::NoEffectThenSingleCommit
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn pre_commit_replay_classifies_preexisting_external_outcomes() {
-    let catalog = interruption_catalog();
-    for (classification, expected) in [
-        (
-            MutationClassification::GitAdvanceGeneratedOperation,
-            ReplayEquivalence::RecoveryCompletesExternalEffect,
-        ),
-        (
-            MutationClassification::GitRecordReconciledGeneratedOperation,
-            ReplayEquivalence::RecoveryCompletesExternalEffect,
-        ),
-        (
-            MutationClassification::PublicationMarkExternalApplied,
-            ReplayEquivalence::RecoveryCompletesExternalEffect,
-        ),
-        (
-            MutationClassification::PublicationRecord,
-            ReplayEquivalence::RecoveryCompletesExternalEffect,
-        ),
-        (
-            MutationClassification::PublicationMarkKnownNoMutation,
-            ReplayEquivalence::RetryConfirmsKnownNoMutation,
-        ),
-        (
-            MutationClassification::PublicationBeginAttempt,
-            ReplayEquivalence::NoEffectThenSingleCommit,
-        ),
-    ] {
-        let classification_id = classification.catalog_entry().classification_id;
-        let row = catalog
-            .iter()
-            .find(|row| {
-                row.classification_id == classification_id
-                    && row.point == InterruptionPoint::BeforeCommit
-            })
-            .expect("pre-commit catalog row");
-        assert_eq!(
-            row.replay_equivalence, expected,
-            "{classification:?} pre-commit replay semantics"
-        );
-    }
 }

@@ -550,13 +550,21 @@ fn bootstrap_markdown_rejects_noncanonical_line_endings_and_padding() {
 }
 
 #[test]
-fn coordination_core_correction_packet_is_canonical() {
-    assert!(matches!(
-        BootstrapPacket::read(std::path::Path::new(
-            "plans/P03-coordination-core-correction",
-        )),
-        Err(BootstrapError::MissingManifest)
+fn missing_manifest_is_reported_for_a_synthetic_folder() {
+    let temporary_root = std::env::temp_dir().join(format!(
+        "surgeist-agent-missing-bootstrap-{}",
+        uuid::Uuid::now_v7()
     ));
+    let folder = temporary_root.join("P02-coordination-plane");
+    fs::create_dir_all(&folder).expect("synthetic bootstrap folder");
+    fs::write(
+        folder.join("P02-coordination-plane-directive.md"),
+        canonical_entries()[0].1.clone(),
+    )
+    .expect("synthetic project document");
+    let result = BootstrapPacket::read(&folder);
+    fs::remove_dir_all(&temporary_root).expect("remove synthetic bootstrap folder");
+    assert!(matches!(result, Err(BootstrapError::MissingManifest)));
 }
 
 #[test]
