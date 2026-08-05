@@ -396,7 +396,7 @@ async fn manifest_is_typed_path_ordered_and_excludes_internal_identity_and_runti
 }
 
 #[tokio::test]
-async fn p04_c01_t04_renderer_emits_exact_v2_with_sorted_retired_allocations() {
+async fn renderer_emits_exact_v2_with_sorted_retired_allocations() {
     let packet = super::bootstrap_tests::strict_packet(
         "P04",
         vec![super::bootstrap_tests::project_entry("P04")],

@@ -39,18 +39,18 @@ use super::{
 };
 
 const RERUN: &str =
-    "cargo test --offline --locked --test mcp_conformance p04_c05_t03_ -- --nocapture";
+    "cargo test --offline --locked --test mcp_conformance fresh_checkout_ -- --nocapture";
 const INVALID_RERUN: &str =
-    "cargo test --offline --locked --test mcp_conformance p04_c05_t04_ -- --nocapture";
+    "cargo test --offline --locked --test mcp_conformance dependency_ -- --nocapture";
 const REPLANNING_RERUN: &str =
-    "cargo test --offline --locked --test mcp_conformance p04_c05_t05_ -- --nocapture";
+    "cargo test --offline --locked --test mcp_conformance replanning_ -- --nocapture";
 const RES03_REQUEST_SCHEMA: &str = "surgeist-agent:test:res03-request:v1";
 const RES03_PRE_SCHEMA: &str = "surgeist-agent:test:res03-pre:v1";
 const RES03_OBSERVATION_SCHEMA: &str = "surgeist-agent:test:res03-observation:v1";
 const RES03_COLD_READINESS_TIMEOUT: Duration = Duration::from_secs(300);
 const RES03_EXECUTION_TIMEOUT: Duration = Duration::from_secs(10);
 const RES03_PRIVATE_TEST: &str =
-    "coordination::role_tests::p04_c05_t06_res03_private_execution_emits_observation_artifact";
+    "coordination::role_tests::res03_private_execution_emits_observation_artifact";
 const CLIENT: &str = "stdio:primary";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReplanningExecutionMode {

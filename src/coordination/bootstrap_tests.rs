@@ -19,7 +19,7 @@ use super::{
 };
 
 #[test]
-fn p04_c01_t04_v1_manifest_is_rejected_without_a_compatibility_path() {
+fn v1_manifest_is_rejected_without_a_compatibility_path() {
     let mut entries = strict_entries("P01", vec![project_entry("P01")], Vec::new());
     mutate_manifest(&mut entries, |manifest| {
         manifest["schema_version"] =
@@ -33,7 +33,7 @@ fn p04_c01_t04_v1_manifest_is_rejected_without_a_compatibility_path() {
 }
 
 #[test]
-fn p04_c01_t04_retired_allocations_are_required_sorted_and_closed() {
+fn retired_allocations_are_required_sorted_and_closed() {
     let base = strict_entries(
         "P04",
         vec![project_entry("P04")],
@@ -88,7 +88,7 @@ fn p04_c01_t04_retired_allocations_are_required_sorted_and_closed() {
 }
 
 #[tokio::test]
-async fn p04_c01_t04_fresh_p04_packet_rejects_unproven_workspace_prefix() {
+async fn fresh_p04_packet_rejects_unproven_workspace_prefix() {
     let store = CoordinationStore::open_memory().await.expect("store");
     let packet = strict_packet("P04", vec![project_entry("P04")], vec![("P01", "archived")]);
     let (_, command) = initial_import_command(packet, "/test/repositories/fresh-p04");
@@ -105,7 +105,7 @@ async fn p04_c01_t04_fresh_p04_packet_rejects_unproven_workspace_prefix() {
 }
 
 #[tokio::test]
-async fn p04_c01_t04_retired_p01_through_p03_prove_fresh_p04_continuity() {
+async fn retired_p01_through_p03_prove_fresh_p04_continuity() {
     let store = CoordinationStore::open_memory().await.expect("store");
     let packet = strict_packet(
         "P04",
@@ -137,7 +137,7 @@ async fn p04_c01_t04_retired_p01_through_p03_prove_fresh_p04_continuity() {
 }
 
 #[tokio::test]
-async fn p04_c01_t04_existing_ancestors_are_valid_but_active_collisions_are_rejected() {
+async fn existing_ancestors_are_valid_but_active_collisions_are_rejected() {
     let store = CoordinationStore::open_memory().await.expect("store");
     let repository =
         CanonicalRepositoryRoot::normalize("/test/repositories/ancestor").expect("repository");
@@ -202,7 +202,7 @@ async fn p04_c01_t04_existing_ancestors_are_valid_but_active_collisions_are_reje
 }
 
 #[tokio::test]
-async fn p04_c01_t04_retired_packet_ancestor_projects_before_an_active_descendant() {
+async fn retired_packet_ancestor_projects_before_an_active_descendant() {
     let store = CoordinationStore::open_memory().await.expect("store");
     let workspace_id = store
         .import_test_packet(
@@ -248,7 +248,7 @@ async fn p04_c01_t04_retired_packet_ancestor_projects_before_an_active_descendan
 }
 
 #[tokio::test]
-async fn p04_c01_t04_each_nested_parent_requires_its_own_complete_prefix() {
+async fn each_nested_parent_requires_its_own_complete_prefix() {
     let store = CoordinationStore::open_memory().await.expect("store");
     let packet = strict_packet(
         "P01",
@@ -271,7 +271,7 @@ async fn p04_c01_t04_each_nested_parent_requires_its_own_complete_prefix() {
 }
 
 #[tokio::test]
-async fn p04_c01_t04_duplicate_retired_packet_collision_and_missing_ancestor_are_rejected() {
+async fn duplicate_retired_packet_collision_and_missing_ancestor_are_rejected() {
     let duplicate = strict_entries(
         "P03",
         vec![project_entry("P03")],
@@ -313,7 +313,7 @@ async fn p04_c01_t04_duplicate_retired_packet_collision_and_missing_ancestor_are
 }
 
 #[tokio::test]
-async fn p04_c01_t04_exact_retry_precedes_later_state_and_changed_packets_are_new_intents() {
+async fn exact_retry_precedes_later_state_and_changed_packets_are_new_intents() {
     let store = CoordinationStore::open_memory().await.expect("store");
     let repository =
         CanonicalRepositoryRoot::normalize("/test/repositories/retry").expect("repository");
@@ -366,7 +366,7 @@ async fn p04_c01_t04_exact_retry_precedes_later_state_and_changed_packets_are_ne
 }
 
 #[tokio::test]
-async fn p04_c01_t04_active_import_advances_once_writes_v01_candidate_without_actions() {
+async fn active_import_advances_once_writes_v01_candidate_without_actions() {
     let (store, workspace_id) = workspace_store().await;
     let before_cursor = allocation_cursor(&store, &workspace_id).await;
     let repository =
@@ -429,7 +429,7 @@ async fn p04_c01_t04_active_import_advances_once_writes_v01_candidate_without_ac
 }
 
 #[tokio::test]
-async fn p04_c01_t04_second_project_import_preserves_prior_immutable_state() {
+async fn second_project_import_preserves_prior_immutable_state() {
     let store = CoordinationStore::open_memory().await.expect("store");
     let repository =
         CanonicalRepositoryRoot::normalize("/test/repositories/two-imports").expect("repository");

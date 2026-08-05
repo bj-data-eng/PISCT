@@ -350,7 +350,7 @@ async fn prove_store_interruption(
 }
 
 #[tokio::test]
-async fn p04_c02_t07_every_catalog_row_invokes_its_real_owning_operation() {
+async fn every_catalog_row_invokes_its_real_owning_operation() {
     for row in interruption_catalog() {
         assert!(matches!(row.cleanup, CleanupPredicate::ConnectionReusable));
         match row.point {
@@ -433,7 +433,7 @@ async fn p04_c02_t07_every_catalog_row_invokes_its_real_owning_operation() {
 }
 
 #[test]
-fn p04_c02_t07_catalog_classification_lookup_is_unique() {
+fn catalog_classification_lookup_is_unique() {
     for row in interruption_catalog() {
         assert_eq!(
             MutationClassification::ALL

@@ -508,8 +508,7 @@ pub(super) fn interruption_catalog() -> Vec<InterruptionCatalogRow> {
                     procedure: entry.classification.procedure(),
                     point: *point,
                     effect,
-                    focused_test_id:
-                        "p04_c02_t07_every_catalog_row_invokes_its_real_owning_operation",
+                    focused_test_id: "every_catalog_row_invokes_its_real_owning_operation",
                     replay_equivalence: classification.replay_equivalence(*point),
                     cleanup: CleanupPredicate::ConnectionReusable,
                 }

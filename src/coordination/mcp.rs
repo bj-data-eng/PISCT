@@ -3586,12 +3586,12 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn p04_c02_t05_start_decisions_preserve_wire_result_and_execution_binding() {
+    async fn start_decisions_preserve_wire_result_and_execution_binding() {
         for explicit in [false, true] {
             let owner_repository = SubmitRepository::new();
             owner_repository.write_policy(include_bytes!("../../.surgeist/checks.json"));
             owner_repository.commit_all("owner workspace");
-            let service = p04_c01_t03_service().await;
+            let service = provenance_bound_test_service().await;
             let owner = caller_workspace(&owner_repository.canonical_path()).await;
             let owner_workspace = service
                 .create_test_project(&owner)
@@ -3631,7 +3631,7 @@ mod tests {
                     Ok(_) => panic!("malformed explicit execution workspace was accepted"),
                     Err(error) => error,
                 };
-                let failure = p04_c01_t06_failure_json(rejected);
+                let failure = tool_failure_json(rejected);
                 assert_eq!(failure["code"], "invalid_input");
                 assert_eq!(failure["retryable"], false);
                 assert_eq!(
@@ -3727,7 +3727,7 @@ mod tests {
             .expect("caller workspace")
     }
 
-    async fn p04_c01_t03_service() -> CoordinationService {
+    async fn provenance_bound_test_service() -> CoordinationService {
         CoordinationService::open_memory(CoordinationServiceConfig {
             dashboard: DashboardInfo {
                 dashboard_url: "http://127.0.0.1:1/dashboard".into(),
@@ -3740,8 +3740,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t06_router_inventory_exposes_only_the_canonical_creation_tool() {
-        let service = p04_c01_t03_service().await;
+    async fn router_inventory_exposes_only_the_canonical_creation_tool() {
+        let service = provenance_bound_test_service().await;
         let expected = BTreeSet::from([
             "admin_correct",
             "admin_import",
@@ -3785,8 +3785,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t06_create_schema_result_annotations_and_help_are_exact() {
-        let service = p04_c01_t03_service().await;
+    async fn create_schema_result_annotations_and_help_are_exact() {
+        let service = provenance_bound_test_service().await;
         let route = service
             .tool_router
             .map
@@ -3913,8 +3913,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t08_start_schema_exposes_optional_execution_workspace() {
-        let service = p04_c01_t03_service().await;
+    async fn start_schema_exposes_optional_execution_workspace() {
+        let service = provenance_bound_test_service().await;
         let start = service
             .tool_router
             .map
@@ -3945,8 +3945,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t06_edit_schema_removes_the_create_entity_alias() {
-        let service = p04_c01_t03_service().await;
+    async fn edit_schema_removes_the_create_entity_alias() {
+        let service = provenance_bound_test_service().await;
         let edit = service
             .tool_router
             .map
@@ -3967,7 +3967,7 @@ mod tests {
         assert!(!format!("{edit:?}").contains(&removed_type));
     }
 
-    async fn p04_c01_t06_create(
+    async fn create_hierarchy_item(
         service: &CoordinationService,
         repository: &SubmitRepository,
         parent: Option<&str>,
@@ -3989,7 +3989,7 @@ mod tests {
             .map(|result| result.0)
     }
 
-    fn p04_c01_t06_failure_json(error: ToolError) -> serde_json::Value {
+    fn tool_failure_json(error: ToolError) -> serde_json::Value {
         match error {
             ToolError::Domain(failure) => {
                 serde_json::to_value(failure).expect("domain failure JSON")
@@ -4001,7 +4001,7 @@ mod tests {
         }
     }
 
-    async fn p04_c01_t06_authoring_context(
+    async fn authoring_context_for(
         service: &CoordinationService,
         repository: &SubmitRepository,
         workspace_id: &WorkspaceId,
@@ -4052,13 +4052,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t06_parentless_p01_p02_retry_and_changed_intent_are_atomic() {
+    async fn parentless_p01_p02_retry_and_changed_intent_are_atomic() {
         let repository = SubmitRepository::new();
         repository.write_policy(include_bytes!("../../.surgeist/checks.json"));
         repository.commit_all("canonical parentless create");
-        let service = p04_c01_t03_service().await;
+        let service = provenance_bound_test_service().await;
 
-        let first = p04_c01_t06_create(&service, &repository, None, "First", 0, None)
+        let first = create_hierarchy_item(&service, &repository, None, "First", 0, None)
             .await
             .expect("P01 create");
         assert_eq!(
@@ -4072,7 +4072,7 @@ mod tests {
             })
         );
 
-        let second = p04_c01_t06_create(&service, &repository, None, "Second", 1, None)
+        let second = create_hierarchy_item(&service, &repository, None, "Second", 1, None)
             .await
             .expect("P02 create");
         assert_eq!(second.kind, CoordinatorCreateKind::Project);
@@ -4081,7 +4081,7 @@ mod tests {
         assert_eq!(second.actor_workspace, first.actor_workspace);
         assert_eq!(second.target_workspace, first.target_workspace);
 
-        let retry = p04_c01_t06_create(&service, &repository, None, "First", 0, None)
+        let retry = create_hierarchy_item(&service, &repository, None, "First", 0, None)
             .await
             .expect("exact P01 retry after assignment advance");
         assert_eq!(
@@ -4089,10 +4089,10 @@ mod tests {
             serde_json::to_vec(&first).expect("original bytes")
         );
 
-        let changed = p04_c01_t06_create(&service, &repository, None, "Changed", 0, None)
+        let changed = create_hierarchy_item(&service, &repository, None, "Changed", 0, None)
             .await
             .expect_err("changed stale intent");
-        let changed = p04_c01_t06_failure_json(changed);
+        let changed = tool_failure_json(changed);
         assert_eq!(changed["code"], "stale_generation");
         assert_eq!(changed["retryable"], true);
         assert_eq!(changed["expected_generation"], 0);
@@ -4126,16 +4126,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t06_child_kind_contiguous_allocation_and_authorization_errors_are_exact() {
+    async fn child_kind_contiguous_allocation_and_authorization_errors_are_exact() {
         let (repository, service, workspace_id, project) =
             submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
         let caller = caller_workspace(&repository.canonical_path()).await;
         let (_assignment, creation) =
-            p04_c01_t06_authoring_context(&service, &repository, &workspace_id, &project).await;
+            authoring_context_for(&service, &repository, &workspace_id, &project).await;
         let authorization = creation.authorization;
         let cursor = creation.expected_workspace_cursor;
 
-        let missing = p04_c01_t06_create(
+        let missing = create_hierarchy_item(
             &service,
             &repository,
             Some("P02"),
@@ -4145,12 +4145,12 @@ mod tests {
         )
         .await
         .expect_err("child authorization is required");
-        let missing = p04_c01_t06_failure_json(missing);
+        let missing = tool_failure_json(missing);
         assert_eq!(missing["code"], "invalid_input");
         assert_eq!(missing["path"], "P02");
         assert_eq!(missing["actor_workspace"], caller.workspace_key());
 
-        let forbidden = p04_c01_t06_create(
+        let forbidden = create_hierarchy_item(
             &service,
             &repository,
             None,
@@ -4160,12 +4160,12 @@ mod tests {
         )
         .await
         .expect_err("parentless authorization is forbidden");
-        let forbidden = p04_c01_t06_failure_json(forbidden);
+        let forbidden = tool_failure_json(forbidden);
         assert_eq!(forbidden["code"], "invalid_input");
         assert!(forbidden.get("path").is_none());
         assert_eq!(forbidden["actor_workspace"], caller.workspace_key());
 
-        let malformed = p04_c01_t06_create(
+        let malformed = create_hierarchy_item(
             &service,
             &repository,
             Some("P02"),
@@ -4179,10 +4179,10 @@ mod tests {
         )
         .await
         .expect_err("malformed authorization");
-        assert_eq!(p04_c01_t06_failure_json(malformed)["code"], "invalid_input");
+        assert_eq!(tool_failure_json(malformed)["code"], "invalid_input");
 
         let denied =
-            p04_c01_t06_create(
+            create_hierarchy_item(
                 &service,
                 &repository,
                 Some("P02"),
@@ -4198,12 +4198,9 @@ mod tests {
             )
             .await
             .expect_err("well-formed unauthorized reference");
-        assert_eq!(
-            p04_c01_t06_failure_json(denied)["code"],
-            "authorization_denied"
-        );
+        assert_eq!(tool_failure_json(denied)["code"], "authorization_denied");
 
-        let stale = p04_c01_t06_create(
+        let stale = create_hierarchy_item(
             &service,
             &repository,
             Some("P02"),
@@ -4213,14 +4210,14 @@ mod tests {
         )
         .await
         .expect_err("stale target cursor");
-        let stale = p04_c01_t06_failure_json(stale);
+        let stale = tool_failure_json(stale);
         assert_eq!(stale["code"], "stale_generation");
         assert_eq!(stale["expected_generation"], cursor - 1);
         assert_eq!(stale["observed_generation"], cursor);
         assert_eq!(stale["actor_workspace"], caller.workspace_key());
         assert_eq!(stale["target_workspace"], caller.workspace_key());
 
-        let unknown_parent = p04_c01_t06_create(
+        let unknown_parent = create_hierarchy_item(
             &service,
             &repository,
             Some("P02/I99"),
@@ -4230,13 +4227,13 @@ mod tests {
         )
         .await
         .expect_err("unknown in-scope parent");
-        let unknown_parent = p04_c01_t06_failure_json(unknown_parent);
+        let unknown_parent = tool_failure_json(unknown_parent);
         assert_eq!(unknown_parent["code"], "coordination_rejected");
         assert_eq!(unknown_parent["retryable"], false);
         assert_eq!(unknown_parent["path"], "P02/I99");
         assert_eq!(unknown_parent["actor_workspace"], caller.workspace_key());
 
-        let initiative = p04_c01_t06_create(
+        let initiative = create_hierarchy_item(
             &service,
             &repository,
             Some("P02"),
@@ -4249,7 +4246,7 @@ mod tests {
         assert_eq!(initiative.kind, CoordinatorCreateKind::Initiative);
         assert_eq!(initiative.path, "P02/I02");
 
-        let next_initiative = p04_c01_t06_create(
+        let next_initiative = create_hierarchy_item(
             &service,
             &repository,
             Some("P02"),
@@ -4261,7 +4258,7 @@ mod tests {
         .expect("I03 allocation");
         assert_eq!(next_initiative.path, "P02/I03");
 
-        let sequence = p04_c01_t06_create(
+        let sequence = create_hierarchy_item(
             &service,
             &repository,
             Some("P02/I02"),
@@ -4274,7 +4271,7 @@ mod tests {
         assert_eq!(sequence.kind, CoordinatorCreateKind::Sequence);
         assert_eq!(sequence.path, "P02/I02/S01");
 
-        let cycle = p04_c01_t06_create(
+        let cycle = create_hierarchy_item(
             &service,
             &repository,
             Some("P02/I02/S01"),
@@ -4287,7 +4284,7 @@ mod tests {
         assert_eq!(cycle.kind, CoordinatorCreateKind::Cycle);
         assert_eq!(cycle.path, "P02/I02/S01/C01");
 
-        let task = p04_c01_t06_create(
+        let task = create_hierarchy_item(
             &service,
             &repository,
             Some("P02/I02/S01/C01"),
@@ -4300,7 +4297,7 @@ mod tests {
         assert_eq!(task.kind, CoordinatorCreateKind::Task);
         assert_eq!(task.path, "P02/I02/S01/C01/T01");
 
-        let invalid_parent = p04_c01_t06_create(
+        let invalid_parent = create_hierarchy_item(
             &service,
             &repository,
             Some("P02/I02/S01/C01/T01"),
@@ -4310,14 +4307,11 @@ mod tests {
         )
         .await
         .expect_err("task cannot own a child");
-        assert_eq!(
-            p04_c01_t06_failure_json(invalid_parent)["code"],
-            "invalid_input"
-        );
+        assert_eq!(tool_failure_json(invalid_parent)["code"], "invalid_input");
     }
 
     #[tokio::test]
-    async fn p04_c01_t06_cross_workspace_result_and_retry_survive_assignment_advancement() {
+    async fn cross_workspace_result_and_retry_survive_assignment_advancement() {
         let (actor_repository, service, _actor_workspace_id, project) =
             submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
         let actor_worktree = actor_repository.add_worktree();
@@ -4422,10 +4416,7 @@ mod tests {
             Ok(_) => panic!("changed intent must revalidate current assignment"),
             Err(error) => error,
         };
-        assert_eq!(
-            p04_c01_t06_failure_json(changed)["code"],
-            "authorization_denied"
-        );
+        assert_eq!(tool_failure_json(changed)["code"], "authorization_denied");
         assert_eq!(
             service.store.event_count().await.expect("event count"),
             events_after_original
@@ -4446,12 +4437,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t06_rollback_code_and_cursor_exhaustion_have_no_effect() {
+    async fn rollback_code_and_cursor_exhaustion_have_no_effect() {
         let repository = SubmitRepository::new();
         repository.write_policy(include_bytes!("../../.surgeist/checks.json"));
         repository.commit_all("creation failure atomicity");
-        let service = p04_c01_t03_service().await;
-        let first = p04_c01_t06_create(&service, &repository, None, "First", 0, None)
+        let service = provenance_bound_test_service().await;
+        let first = create_hierarchy_item(&service, &repository, None, "First", 0, None)
             .await
             .expect("P01 create");
         let before = service
@@ -4466,7 +4457,7 @@ mod tests {
         service
             .store
             .execute_test_sql(
-                "CREATE TRIGGER p04_c01_t06_fail_create_receipt
+                "CREATE TRIGGER fail_create_receipt
                  BEFORE INSERT ON coordination_create_receipts
                  BEGIN
                      SELECT RAISE(ABORT, 'forced create receipt failure');
@@ -4474,10 +4465,10 @@ mod tests {
             )
             .await
             .expect("failure trigger");
-        let rollback = p04_c01_t06_create(&service, &repository, None, "Second", 1, None)
+        let rollback = create_hierarchy_item(&service, &repository, None, "Second", 1, None)
             .await
             .expect_err("forced receipt rollback");
-        assert_eq!(p04_c01_t06_failure_json(rollback)["code"], "backend_error");
+        assert_eq!(tool_failure_json(rollback)["code"], "backend_error");
         assert_eq!(
             service
                 .store
@@ -4498,10 +4489,10 @@ mod tests {
         );
         service
             .store
-            .execute_test_sql("DROP TRIGGER p04_c01_t06_fail_create_receipt;")
+            .execute_test_sql("DROP TRIGGER fail_create_receipt;")
             .await
             .expect("drop failure trigger");
-        let second = p04_c01_t06_create(&service, &repository, None, "Second", 1, None)
+        let second = create_hierarchy_item(&service, &repository, None, "Second", 1, None)
             .await
             .expect("retry after rollback");
         assert_eq!(second.path, "P02");
@@ -4538,10 +4529,11 @@ mod tests {
             .structured_content
             .expect("public status JSON before code exhaustion");
         assert_eq!(code_status_before["workspace"]["cursor"], 2);
-        let code_exhausted = p04_c01_t06_create(&service, &repository, None, "Exhausted", 2, None)
-            .await
-            .expect_err("project code exhaustion");
-        let code_exhausted = p04_c01_t06_failure_json(code_exhausted);
+        let code_exhausted =
+            create_hierarchy_item(&service, &repository, None, "Exhausted", 2, None)
+                .await
+                .expect_err("project code exhaustion");
+        let code_exhausted = tool_failure_json(code_exhausted);
         assert_eq!(
             code_exhausted
                 .as_object()
@@ -4644,7 +4636,7 @@ mod tests {
             cursor_status_before["workspace"]["cursor"],
             WorkspaceAllocationCursor::MAX
         );
-        let cursor_exhausted = p04_c01_t06_create(
+        let cursor_exhausted = create_hierarchy_item(
             &service,
             &repository,
             None,
@@ -4654,7 +4646,7 @@ mod tests {
         )
         .await
         .expect_err("cursor exhaustion");
-        let cursor_exhausted = p04_c01_t06_failure_json(cursor_exhausted);
+        let cursor_exhausted = tool_failure_json(cursor_exhausted);
         assert_eq!(
             cursor_exhausted
                 .as_object()
@@ -4731,7 +4723,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t06_request_bounds_and_start_existing_only_are_enforced() {
+    async fn request_bounds_and_start_existing_only_are_enforced() {
         assert!(
             serde_json::from_value::<CoordinatorCreateRequest>(serde_json::json!({
                 "parent": null,
@@ -4772,8 +4764,8 @@ mod tests {
         let repository = SubmitRepository::new();
         repository.write_policy(include_bytes!("../../.surgeist/checks.json"));
         repository.commit_all("start existing only");
-        let service = p04_c01_t03_service().await;
-        let stale_workspace = p04_c01_t06_create(
+        let service = provenance_bound_test_service().await;
+        let stale_workspace = create_hierarchy_item(
             &service,
             &repository,
             None,
@@ -4783,7 +4775,7 @@ mod tests {
         )
         .await
         .expect_err("missing workspace requires bootstrap cursor zero");
-        let stale_workspace = p04_c01_t06_failure_json(stale_workspace);
+        let stale_workspace = tool_failure_json(stale_workspace);
         assert_eq!(stale_workspace["code"], "stale_workspace");
         assert_eq!(stale_workspace["retryable"], true);
         assert!(stale_workspace.get("expected_generation").is_none());
@@ -4818,7 +4810,7 @@ mod tests {
             before
         );
 
-        p04_c01_t06_create(&service, &repository, None, "Existing Project", 0, None)
+        create_hierarchy_item(&service, &repository, None, "Existing Project", 0, None)
             .await
             .expect("create existing project");
         let started = service
@@ -4872,8 +4864,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t04_public_admin_import_contract_is_exact_closed_and_inlined() {
-        let service = p04_c01_t03_service().await;
+    async fn public_admin_import_contract_is_exact_closed_and_inlined() {
+        let service = provenance_bound_test_service().await;
         let request = serde_json::from_value::<AdminImportRequest>(serde_json::json!({
             "project_folder": "plans/P01-strict-import",
             "expected_workspace_cursor": 0
@@ -4995,11 +4987,11 @@ mod tests {
     }
 
     #[test]
-    fn p04_c01_t06_missing_workspace_import_error_omits_unpaired_generation_fields() {
+    fn missing_workspace_import_error_omits_unpaired_generation_fields() {
         let repository =
             CanonicalRepositoryRoot::normalize("/tmp/import-error-contract").expect("repository");
         let provenance = WorkspaceProvenanceKey::for_repository(&repository);
-        let missing = p04_c01_t06_failure_json(import_store_error(
+        let missing = tool_failure_json(import_store_error(
             CoordinationStoreError::ImportWorkspaceMissing {
                 provenance_key: provenance.clone(),
                 expected: WorkspaceAllocationCursor::new(1).expect("cursor one"),
@@ -5019,7 +5011,7 @@ mod tests {
     }
 
     #[test]
-    fn p04_c01_t04_public_import_error_classes_are_exact_and_closed() {
+    fn public_import_error_classes_are_exact_and_closed() {
         let repository =
             CanonicalRepositoryRoot::normalize("/tmp/import-error-contract").expect("repository");
         let provenance = WorkspaceProvenanceKey::for_repository(&repository);
@@ -5087,7 +5079,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t04_invalid_packet_does_not_register_a_missing_workspace() {
+    async fn invalid_packet_does_not_register_a_missing_workspace() {
         let repository = SubmitRepository::new();
         repository.write_project_entries(
             "P01-strict-import",
@@ -5097,7 +5089,7 @@ mod tests {
             ],
         );
         repository.commit_all("invalid strict packet");
-        let service = p04_c01_t03_service().await;
+        let service = provenance_bound_test_service().await;
 
         let result = service
             .admin_import(
@@ -5134,7 +5126,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t04_missing_workspace_gap_rolls_back_every_private_bootstrap_effect() {
+    async fn missing_workspace_gap_rolls_back_every_private_bootstrap_effect() {
         let repository = SubmitRepository::new();
         repository.write_project_entries(
             "P02-strict-import",
@@ -5145,7 +5137,7 @@ mod tests {
             ),
         );
         repository.commit_all("normalized packet with an allocation gap");
-        let service = p04_c01_t03_service().await;
+        let service = provenance_bound_test_service().await;
         let caller = caller_workspace(&repository.canonical_path()).await;
 
         let failure = match service
@@ -5203,7 +5195,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t04_missing_workspace_import_is_one_atomic_cursor_one_effect() {
+    async fn missing_workspace_import_is_one_atomic_cursor_one_effect() {
         let repository = SubmitRepository::new();
         repository.write_project_entries(
             "P01-strict-import",
@@ -5214,7 +5206,7 @@ mod tests {
             ),
         );
         repository.commit_all("strict import packet");
-        let service = p04_c01_t03_service().await;
+        let service = provenance_bound_test_service().await;
         let caller = caller_workspace(&repository.canonical_path()).await;
 
         let result = service
@@ -5358,7 +5350,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t05_imported_candidate_start_seeds_only_review_and_replays_stably() {
+    async fn imported_candidate_start_seeds_only_review_and_replays_stably() {
         let repository = SubmitRepository::new();
         repository.write_policy(include_bytes!("../../.surgeist/checks.json"));
         repository.write_project_entries(
@@ -5370,7 +5362,7 @@ mod tests {
             ),
         );
         repository.commit_all("strict import candidate");
-        let service = p04_c01_t03_service().await;
+        let service = provenance_bound_test_service().await;
         let caller = caller_workspace(&repository.canonical_path()).await;
 
         service
@@ -5464,7 +5456,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t05_rejected_imported_planning_preserves_paths_and_allocation_history() {
+    async fn rejected_imported_planning_preserves_paths_and_allocation_history() {
         let (repository, service, workspace_id, project) =
             submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
         let caller = caller_workspace(&repository.canonical_path()).await;
@@ -5580,7 +5572,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t04_projection_backend_failure_rolls_back_every_import_effect() {
+    async fn projection_backend_failure_rolls_back_every_import_effect() {
         let repository = SubmitRepository::new();
         repository.write_project_entries(
             "P01-strict-import",
@@ -5591,11 +5583,11 @@ mod tests {
             ),
         );
         repository.commit_all("strict import rollback packet");
-        let service = p04_c01_t03_service().await;
+        let service = provenance_bound_test_service().await;
         let connection = service.store.database.connect().expect("connection");
         connection
             .sql_execute_batch(
-                "CREATE TRIGGER p04_c01_t04_force_import_projection_failure
+                "CREATE TRIGGER force_import_projection_failure
                  BEFORE INSERT ON coordination_entity_projection
                  BEGIN
                      SELECT RAISE(ABORT, 'forced import projection failure');
@@ -5618,7 +5610,7 @@ mod tests {
             Ok(_) => panic!("forced projection failure must reject the import"),
         };
         connection
-            .sql_execute_batch("DROP TRIGGER p04_c01_t04_force_import_projection_failure;")
+            .sql_execute_batch("DROP TRIGGER force_import_projection_failure;")
             .await
             .expect("remove forced projection failure trigger");
         assert_eq!((failure.code, failure.retryable), ("backend_error", true));
@@ -5657,7 +5649,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t04_concurrent_identical_imports_share_one_receipt_event_and_result() {
+    async fn concurrent_identical_imports_share_one_receipt_event_and_result() {
         let repository = SubmitRepository::new();
         repository.write_project_entries(
             "P01-strict-import",
@@ -5668,7 +5660,7 @@ mod tests {
             ),
         );
         repository.commit_all("concurrent strict import packet");
-        let service = p04_c01_t03_service().await;
+        let service = provenance_bound_test_service().await;
         let repository_path = repository.canonical_path();
         let barrier = Arc::new(Barrier::new(2));
         let first_service = service.clone();
@@ -5764,7 +5756,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t04_purge_invalidates_old_import_receipt_and_preserves_other_workspace() {
+    async fn purge_invalidates_old_import_receipt_and_preserves_other_workspace() {
         let first_repository = SubmitRepository::new();
         first_repository.write_project_entries(
             "P01-strict-import",
@@ -5785,7 +5777,7 @@ mod tests {
             ),
         );
         second_repository.commit_all("second isolated strict import packet");
-        let service = p04_c01_t03_service().await;
+        let service = provenance_bound_test_service().await;
 
         let first_result = service
             .admin_import(
@@ -5960,7 +5952,7 @@ mod tests {
         );
     }
 
-    async fn p04_c01_t03_prompt(
+    async fn coordinator_prompt_for(
         service: &CoordinationService,
         repository: &SubmitRepository,
         path: &str,
@@ -5978,7 +5970,7 @@ mod tests {
             .expect("coordinator prompt")
     }
 
-    async fn p04_c01_t03_caller_failure(
+    async fn caller_failure_for(
         service: &CoordinationService,
         metadata: CallerMetadata,
     ) -> ToolFailure {
@@ -6005,7 +5997,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t03_linked_worktrees_share_full_provenance_and_repositories_do_not() {
+    async fn linked_worktrees_share_full_provenance_and_repositories_do_not() {
         let first = SubmitRepository::new();
         first.write_policy(include_bytes!("../../.surgeist/checks.json"));
         first.commit_all("first repository");
@@ -6035,7 +6027,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t03_full_key_collision_is_corrupt_and_display_label_is_not_authority() {
+    async fn full_key_collision_is_corrupt_and_display_label_is_not_authority() {
         let (repository, service, _workspace_id, _project) =
             submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
         let caller = caller_workspace(&repository.canonical_path()).await;
@@ -6101,23 +6093,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t03_caller_failures_are_stable_and_have_no_state_effect() {
-        let service = p04_c01_t03_service().await;
-        let missing =
-            p04_c01_t03_caller_failure(&service, CallerMetadata::without_turn_metadata()).await;
+    async fn caller_failures_are_stable_and_have_no_state_effect() {
+        let service = provenance_bound_test_service().await;
+        let missing = caller_failure_for(&service, CallerMetadata::without_turn_metadata()).await;
         assert_eq!(
             (missing.code, missing.retryable),
             ("workspace_unavailable", true)
         );
 
-        let empty =
-            p04_c01_t03_caller_failure(&service, CallerMetadata::with_workspaces(json!({}))).await;
+        let empty = caller_failure_for(&service, CallerMetadata::with_workspaces(json!({}))).await;
         assert_eq!(
             (empty.code, empty.retryable),
             ("workspace_unavailable", true)
         );
 
-        let ambiguous = p04_c01_t03_caller_failure(
+        let ambiguous = caller_failure_for(
             &service,
             CallerMetadata::with_workspaces(json!({
                 "/tmp/one": {},
@@ -6130,7 +6120,7 @@ mod tests {
             ("workspace_ambiguous", true)
         );
 
-        let malformed = p04_c01_t03_caller_failure(
+        let malformed = caller_failure_for(
             &service,
             CallerMetadata::with_workspaces(json!({
                 "/tmp/not-details": false
@@ -6142,7 +6132,7 @@ mod tests {
             ("workspace_untrusted", false)
         );
 
-        let relative = p04_c01_t03_caller_failure(
+        let relative = caller_failure_for(
             &service,
             CallerMetadata::with_workspaces(json!({
                 "relative/worktree": {}
@@ -6159,7 +6149,7 @@ mod tests {
             uuid::Uuid::now_v7()
         ));
         fs::create_dir(&non_git).expect("non-Git worktree");
-        let non_git_failure = p04_c01_t03_caller_failure(
+        let non_git_failure = caller_failure_for(
             &service,
             CallerMetadata::for_worktree(
                 &non_git.canonicalize().expect("canonical non-Git worktree"),
@@ -6183,7 +6173,7 @@ mod tests {
             .output()
             .expect("initialize bare repository");
         assert!(bare_output.status.success());
-        let bare_failure = p04_c01_t03_caller_failure(
+        let bare_failure = caller_failure_for(
             &service,
             CallerMetadata::for_worktree(&bare.canonicalize().expect("canonical bare repository")),
         )
@@ -6198,7 +6188,7 @@ mod tests {
         detached_repository.write_policy(include_bytes!("../../.surgeist/checks.json"));
         detached_repository.commit_all("detached caller");
         git(&detached_repository.root, &["checkout", "--detach"]);
-        let detached = p04_c01_t03_caller_failure(
+        let detached = caller_failure_for(
             &service,
             CallerMetadata::for_worktree(&detached_repository.canonical_path()),
         )
@@ -6209,7 +6199,7 @@ mod tests {
         );
 
         let missing_head_repository = SubmitRepository::new();
-        let missing_head = p04_c01_t03_caller_failure(
+        let missing_head = caller_failure_for(
             &service,
             CallerMetadata::for_worktree(&missing_head_repository.canonical_path()),
         )
@@ -6224,8 +6214,7 @@ mod tests {
             uuid::Uuid::now_v7()
         ));
         let transient =
-            p04_c01_t03_caller_failure(&service, CallerMetadata::for_worktree(&unavailable_path))
-                .await;
+            caller_failure_for(&service, CallerMetadata::for_worktree(&unavailable_path)).await;
         assert_eq!(
             (transient.code, transient.retryable),
             ("backend_error", true)
@@ -6253,7 +6242,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t03_coordinator_prompt_wraps_creation_context_and_status_cursor() {
+    async fn coordinator_prompt_wraps_creation_context_and_status_cursor() {
         let (repository, service, workspace_id, project) =
             submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
         let caller = caller_workspace(&repository.canonical_path()).await;
@@ -6332,7 +6321,7 @@ mod tests {
         assert!(status["workspace"].get("workspace_id").is_none());
         assert!(status["workspace"].get("incarnation").is_none());
 
-        let unmapped = p04_c01_t03_service().await;
+        let unmapped = provenance_bound_test_service().await;
         let unmapped_json = unmapped
             .coordinator_status(
                 Parameters(StatusRequest {
@@ -6375,8 +6364,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t03_high_cardinality_prompt_filters_unrelated_authorities_before_bound() {
-        let service = p04_c01_t03_service().await;
+    async fn high_cardinality_prompt_filters_unrelated_authorities_before_bound() {
+        let service = provenance_bound_test_service().await;
         let project = HierarchyPath::parse("P02").expect("project");
         let mut repositories = Vec::with_capacity(257);
         let mut authority_keys = BTreeSet::new();
@@ -6507,7 +6496,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t03_live_cursor_refresh_preserves_authorization_and_stale_prompt_fails() {
+    async fn live_cursor_refresh_preserves_authorization_and_stale_prompt_fails() {
         let (repository, service, workspace_id, project) =
             submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
         let caller = caller_workspace(&repository.canonical_path()).await;
@@ -6520,10 +6509,11 @@ mod tests {
             .await
             .expect("coordinator checkout");
 
-        let first = p04_c01_t03_prompt(&service, &repository, &assignment.path, ReadFormat::Json)
-            .await
-            .structured_content
-            .expect("first prompt JSON");
+        let first =
+            coordinator_prompt_for(&service, &repository, &assignment.path, ReadFormat::Json)
+                .await
+                .structured_content
+                .expect("first prompt JSON");
         let first_context = first["creation_context"].clone();
         let authorization = first_context["authorization"].clone();
         let first_cursor = first_context["expected_workspace_cursor"]
@@ -6569,7 +6559,7 @@ mod tests {
             resolved.target().workspace_id
         );
 
-        p04_c01_t06_create(
+        create_hierarchy_item(
             &service,
             &repository,
             Some("P02"),
@@ -6617,10 +6607,11 @@ mod tests {
             }) if expected == first_cursor && observed == first_cursor + 1
         ));
 
-        let second = p04_c01_t03_prompt(&service, &repository, &assignment.path, ReadFormat::Json)
-            .await
-            .structured_content
-            .expect("second prompt JSON");
+        let second =
+            coordinator_prompt_for(&service, &repository, &assignment.path, ReadFormat::Json)
+                .await
+                .structured_content
+                .expect("second prompt JSON");
         assert_eq!(second["creation_context"]["authorization"], authorization);
         assert_eq!(
             second["prompt"]["context_digest"],
@@ -6632,7 +6623,7 @@ mod tests {
         );
 
         let compact =
-            p04_c01_t03_prompt(&service, &repository, &assignment.path, ReadFormat::Summary)
+            coordinator_prompt_for(&service, &repository, &assignment.path, ReadFormat::Summary)
                 .await
                 .content[0]
                 .as_text()
@@ -6668,10 +6659,11 @@ mod tests {
             )
             .await
             .expect("block coordinator assignment");
-        let blocked = p04_c01_t03_prompt(&service, &repository, &assignment.path, ReadFormat::Json)
-            .await
-            .structured_content
-            .expect("blocked prompt JSON");
+        let blocked =
+            coordinator_prompt_for(&service, &repository, &assignment.path, ReadFormat::Json)
+                .await
+                .structured_content
+                .expect("blocked prompt JSON");
         assert!(blocked["creation_context"].is_null());
 
         let connection = service.store.database.connect().expect("stale connection");
@@ -6725,7 +6717,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t03_same_and_cross_workspace_authority_are_exact_and_ambiguity_is_denied() {
+    async fn same_and_cross_workspace_authority_are_exact_and_ambiguity_is_denied() {
         let (actor_repository, service, actor_workspace_id, project) =
             submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
         let actor = caller_workspace(&actor_repository.canonical_path()).await;
@@ -6939,7 +6931,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t03_frozen_authority_digest_mismatch_is_corrupt_ledger() {
+    async fn frozen_authority_digest_mismatch_is_corrupt_ledger() {
         let (repository, service, workspace_id, project) =
             submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
         let caller = caller_workspace(&repository.canonical_path()).await;
@@ -7010,7 +7002,7 @@ mod tests {
     }
 
     #[test]
-    fn p04_c01_t03_public_reexports_help_and_inline_closed_schemas_are_final() {
+    fn public_reexports_help_and_inline_closed_schemas_are_final() {
         fn assert_public_type<T>() {}
         fn has_cursor_bounds(schema: &serde_json::Value) -> bool {
             match schema {
@@ -7739,7 +7731,7 @@ mod tests {
         .await
         .expect("service");
         let created =
-            p04_c01_t06_create(&service, &repository, None, "Unpublished project", 0, None)
+            create_hierarchy_item(&service, &repository, None, "Unpublished project", 0, None)
                 .await
                 .expect("project creation");
         assert_eq!(created.path, "P01");
@@ -8052,7 +8044,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t05_promotion_restarts_only_changed_assignment_and_dependency_closure() {
+    async fn promotion_restarts_only_changed_assignment_and_dependency_closure() {
         let policy = required_git_policy(
             &["later-holistic-check"],
             &["reviewer"],
@@ -8290,7 +8282,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t05_new_candidate_child_waits_for_clean_replacement_promotion() {
+    async fn new_candidate_child_waits_for_clean_replacement_promotion() {
         let policy = required_git_policy(
             &["later-holistic-check"],
             &["reviewer"],
@@ -8300,7 +8292,7 @@ mod tests {
             submit_project_fixture_with_entries(&policy, bootstrap_entries()).await;
         let caller = caller_workspace(&repository.canonical_path()).await;
         let (author, creation) =
-            p04_c01_t06_authoring_context(&service, &repository, &workspace_id, &project).await;
+            authoring_context_for(&service, &repository, &workspace_id, &project).await;
 
         let snapshot = create_task_and_publish_snapshot(
             &service,
@@ -9680,7 +9672,7 @@ mod tests {
         let expected_cursor = prompt["creation_context"]["expected_workspace_cursor"]
             .as_u64()
             .expect("authoring target cursor");
-        let created = p04_c01_t06_create(
+        let created = create_hierarchy_item(
             &service,
             &repository,
             Some("P02"),
@@ -9969,7 +9961,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c05_t03_fresh_checkout_accepts_publicly_edited_dependency_basis() {
+    async fn fresh_checkout_accepts_publicly_edited_dependency_basis() {
         let policy = required_git_policy(&["future-review"], &["worker"], &["task_review"]);
         let (repository, service, workspace_id, project) =
             submit_project_fixture_with_entries(&policy, independent_task_entries()).await;
@@ -11104,7 +11096,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c04_t02_resolving_reserved_planning_finding_requests_authored_correction() {
+    async fn resolving_reserved_planning_finding_requests_authored_correction() {
         let (repository, service, workspace_id, project) =
             submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
         let caller = caller_workspace(&repository.canonical_path()).await;

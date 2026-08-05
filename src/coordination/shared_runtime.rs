@@ -999,8 +999,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_live_initialization_defers_transient_family_but_unowned_zero_length_rejects()
-     {
+    async fn live_initialization_defers_transient_family_but_unowned_zero_length_rejects() {
         let live_root = temporary_root("p04-t02-live-initialization");
         fs::create_dir(&live_root).expect("live initialization root");
         let live_config = test_config(&live_root);
@@ -1133,8 +1132,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_failed_leader_initialization_releases_its_owned_record_and_lease_before_returning()
-     {
+    async fn failed_leader_initialization_releases_its_owned_record_and_lease_before_returning() {
         let root = temporary_root("shared-runtime-rollback");
         fs::create_dir(&root).expect("runtime root");
         let database = root.join("database-is-a-directory");

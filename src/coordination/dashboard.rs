@@ -1363,7 +1363,7 @@ mod tests {
     }
 
     #[test]
-    fn p04_c01_t07_dashboard_scope_requires_full_provenance_and_project_path() {
+    fn dashboard_scope_requires_full_provenance_and_project_path() {
         let display_label_request = HttpRequest {
             method: "GET".into(),
             path: "/api/status".into(),
@@ -1399,7 +1399,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t07_equal_project_paths_route_to_exact_workspace() {
+    async fn equal_project_paths_route_to_exact_workspace() {
         let store = CoordinationStore::open_memory().await.expect("store");
         let (_alpha, alpha_key) =
             add_workspace_project(&store, "alpha-route", "Shared project").await;
@@ -1459,7 +1459,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t03_dashboard_snapshot_and_edit_require_full_provenance_selector() {
+    async fn dashboard_snapshot_and_edit_require_full_provenance_selector() {
         let (store, provenance_key) = same_repository_fixture().await;
         let boundary = CoordinationCommandBoundary::new(store);
         let snapshot = boundary.snapshot().await.expect("dashboard snapshot");

@@ -89,7 +89,7 @@ fn role_router_exposes_only_the_final_inventory() {
 }
 
 #[test]
-fn p04_c01_t06_role_inventory_grants_the_canonical_create_operation() {
+fn role_inventory_grants_the_canonical_create_operation() {
     let expected = BTreeSet::from([
         "admin_correct",
         "admin_import",
@@ -140,7 +140,7 @@ fn status_stage(status: &StatusView) -> LifecycleStageInput {
 }
 
 #[tokio::test]
-async fn p04_c05_t04_dependency_validation_is_order_independent_and_has_no_rejected_effect() {
+async fn dependency_validation_is_order_independent_and_has_no_rejected_effect() {
     let task = |index: u8| {
         HierarchyPath::parse(&format!("P02/I01/S01/C01/T{index:02}")).expect("canonical task path")
     };
@@ -184,7 +184,7 @@ async fn p04_c05_t04_dependency_validation_is_order_independent_and_has_no_rejec
 }
 
 #[tokio::test]
-async fn p04_c05_t04_dependency_replay_accepts_valid_events_and_rejects_corrupt_graphs() {
+async fn dependency_replay_accepts_valid_events_and_rejects_corrupt_graphs() {
     let (store, workspace_id, project, repository) = lifecycle_store_with_task_count(3).await;
     accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
     let target = HierarchyPath::parse("P02/I01/S01/C01/T03").expect("target task");
@@ -738,7 +738,7 @@ async fn lifecycle_stage_table_advances_once_and_replays_identically() {
 }
 
 #[tokio::test]
-async fn p04_c01_t05_completed_tasks_review_immediately_before_dependencies_or_holistic_review() {
+async fn completed_implementation_selects_task_review_before_next_task_or_holistic_stage() {
     let (store, workspace_id, project, repository) = lifecycle_store_with_task_count(2).await;
     accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
     for index in 0..2 {
@@ -1706,7 +1706,7 @@ async fn prove_returned_retried(point: InterruptionPoint) -> ReplayEquivalence {
 }
 
 #[tokio::test]
-async fn p04_c04_t02_current_context_with_stale_generation_is_typed_and_preserves_state() {
+async fn current_context_with_stale_generation_is_typed_and_preserves_state() {
     let (store, workspace_id, project, repository) = lifecycle_store().await;
     accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
     let original = store
@@ -2303,7 +2303,7 @@ async fn prove_res03_proposal_rollback() -> (Res03ObservationArtifact, PathBuf) 
 }
 
 #[tokio::test]
-async fn p04_c05_t06_res03_private_execution_emits_observation_artifact() {
+async fn res03_private_execution_emits_observation_artifact() {
     let (artifact, fixture_root) = prove_res03_proposal_rollback().await;
 
     assert_eq!(artifact.schema, RES03_OBSERVATION_SCHEMA);

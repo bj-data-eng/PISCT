@@ -52,7 +52,7 @@ async fn aliased_pragma_update_compile_probe(connection: &TursoConnectionAlias) 
 }
 
 #[test]
-fn p04_c02_t06_compiler_resolves_direct_and_aliased_pragma_calls() {
+fn compiler_resolves_direct_and_aliased_pragma_calls() {
     let _ = direct_pragma_query_compile_probe;
     let _ = direct_pragma_update_compile_probe;
     let _ = aliased_pragma_query_compile_probe;
@@ -60,7 +60,7 @@ fn p04_c02_t06_compiler_resolves_direct_and_aliased_pragma_calls() {
 }
 
 #[tokio::test]
-async fn p04_c02_t06_formatted_and_line_continuation_begin_are_rejected() {
+async fn formatted_and_line_continuation_begin_are_rejected() {
     let database = Builder::new_local(":memory:")
         .build()
         .await
@@ -84,7 +84,7 @@ async fn p04_c02_t06_formatted_and_line_continuation_begin_are_rejected() {
 }
 
 #[tokio::test]
-async fn p04_c02_t06_every_executable_sql_path_rejects_transaction_control() {
+async fn every_executable_sql_path_rejects_transaction_control() {
     let database = Builder::new_local(":memory:")
         .build()
         .await
@@ -129,7 +129,7 @@ async fn p04_c02_t06_every_executable_sql_path_rejects_transaction_control() {
 }
 
 #[tokio::test]
-async fn p04_c02_t06_trigger_body_begin_remains_executable_ddl() {
+async fn trigger_body_begin_remains_executable_ddl() {
     let database = Builder::new_local(":memory:")
         .build()
         .await
@@ -154,7 +154,7 @@ async fn p04_c02_t06_trigger_body_begin_remains_executable_ddl() {
 }
 
 #[test]
-fn p04_c02_t07_each_point_owns_atomic_and_replay_predicates() {
+fn each_point_owns_atomic_and_replay_predicates() {
     for row in interruption_catalog() {
         match row.point {
             InterruptionPoint::BeforeCommit => {
@@ -172,7 +172,7 @@ fn p04_c02_t07_each_point_owns_atomic_and_replay_predicates() {
 }
 
 #[test]
-fn p04_c02_t07_pre_commit_replay_classifies_preexisting_external_outcomes() {
+fn pre_commit_replay_classifies_preexisting_external_outcomes() {
     let catalog = interruption_catalog();
     for (classification, expected) in [
         (

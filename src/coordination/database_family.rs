@@ -1505,7 +1505,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_family_absent_initializes_atomically_as_exact_v5() {
+    async fn family_absent_initializes_atomically_as_exact_v5() {
         let root = TestRoot::new("p04-t02-family-absent");
         let database = root.database();
         assert!(tree_snapshot(&root.path).is_empty());
@@ -1523,7 +1523,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_family_unavailable_has_retryable_backend_diagnostic() {
+    async fn family_unavailable_has_retryable_backend_diagnostic() {
         let root = TestRoot::new("p04-t02-family-unavailable");
         let blocker = root.path.join("not-a-directory");
         fs::write(&blocker, b"preserve unavailable ancestor").expect("path blocker");
@@ -1532,7 +1532,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_family_unsafe_rejects_non_regular_family_entry() {
+    async fn family_unsafe_rejects_non_regular_family_entry() {
         let root = TestRoot::new("p04-t02-family-unsafe");
         let database = root.database();
         fs::create_dir(&database).expect("unsafe primary directory");
@@ -1540,7 +1540,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_orphan_sidecar_is_not_initialized() {
+    async fn orphan_sidecar_is_not_initialized() {
         let root = TestRoot::new("p04-t02-orphan-sidecar");
         let database = root.database();
         fs::write(family_sidecar(&database, "-wal"), b"orphan wal").expect("orphan WAL fixture");
@@ -1548,7 +1548,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_zero_length_primary_is_not_initialized() {
+    async fn zero_length_primary_is_not_initialized() {
         let root = TestRoot::new("p04-t02-zero-length");
         let database = root.database();
         fs::write(&database, []).expect("zero-length primary");
@@ -1556,7 +1556,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_malformed_family_is_byte_preserved() {
+    async fn malformed_family_is_byte_preserved() {
         let root = TestRoot::new("p04-t02-malformed");
         let database = root.database();
         fs::write(&database, b"not a local Turso database").expect("malformed primary");
@@ -1564,7 +1564,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_empty_schema_database_is_not_initialized() {
+    async fn empty_schema_database_is_not_initialized() {
         let root = TestRoot::new("p04-t02-empty-schema");
         let database = root.database();
         let fixture = create_schema_family(&database, "PRAGMA user_version = 1;").await;
@@ -1573,7 +1573,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_missing_identity_is_not_treated_as_empty() {
+    async fn missing_identity_is_not_treated_as_empty() {
         let root = TestRoot::new("p04-t02-missing-identity");
         let database = root.database();
         create_identity_fixture(&database, None).await;
@@ -1581,7 +1581,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_identity_mismatch_reports_exact_stored_identity() {
+    async fn identity_mismatch_reports_exact_stored_identity() {
         let root = TestRoot::new("p04-t02-identity-mismatch");
         let database = root.database();
         create_identity_fixture(&database, Some(V4_IDENTITY)).await;
@@ -1589,7 +1589,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_identity_at_observed_schema_bound_is_reported_exactly() {
+    async fn identity_at_observed_schema_bound_is_reported_exactly() {
         for (label, identity) in [
             (
                 "p04-t02-bounded-ascii",
@@ -1608,19 +1608,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_oversized_ascii_identity_has_bounded_startup_diagnostic() {
+    async fn oversized_ascii_identity_has_bounded_startup_diagnostic() {
         let identity = "x".repeat(1024 * 1024);
         assert_oversized_identity_rejection("p04-t02-oversized-ascii", &identity).await;
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_oversized_multibyte_identity_has_utf8_bounded_startup_diagnostic() {
+    async fn oversized_multibyte_identity_has_utf8_bounded_startup_diagnostic() {
         let identity = "\u{00e9}".repeat(200_000);
         assert_oversized_identity_rejection("p04-t02-oversized-multibyte", &identity).await;
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_structure_mismatch_reports_v5_identity() {
+    async fn structure_mismatch_reports_v5_identity() {
         let root = TestRoot::new("p04-t02-structure-mismatch");
         let database = root.database();
         create_exact_v5(&database).await;
@@ -1645,7 +1645,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_exact_v5_opens_without_initialization_effect() {
+    async fn exact_v5_opens_without_initialization_effect() {
         let root = TestRoot::new("p04-t02-exact-v5");
         let database = root.database();
         create_exact_v5(&database).await;
@@ -1656,7 +1656,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t04_import_receipt_request_key_corruption_rejects_startup_without_mutation() {
+    async fn import_receipt_request_key_corruption_rejects_startup_without_mutation() {
         let root = TestRoot::new("p04-t04-corrupt-import-request-key");
         let database = root.database();
         let store = create_import_receipt_ledger(&database).await;
@@ -1678,8 +1678,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t04_import_receipt_packet_identity_corruption_rejects_startup_without_mutation()
-     {
+    async fn import_receipt_packet_identity_corruption_rejects_startup_without_mutation() {
         let root = TestRoot::new("p04-t04-corrupt-import-packet");
         let database = root.database();
         let store = create_import_receipt_ledger(&database).await;
@@ -1701,8 +1700,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t04_import_receipt_cursor_identity_corruption_rejects_startup_without_mutation()
-     {
+    async fn import_receipt_cursor_identity_corruption_rejects_startup_without_mutation() {
         let root = TestRoot::new("p04-t04-corrupt-import-cursor");
         let database = root.database();
         let store = create_import_receipt_ledger(&database).await;
@@ -1724,8 +1722,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t04_import_receipt_noncanonical_result_bytes_reject_startup_without_mutation()
-    {
+    async fn import_receipt_noncanonical_result_bytes_reject_startup_without_mutation() {
         let root = TestRoot::new("p04-t04-corrupt-import-result-bytes");
         let database = root.database();
         let store = create_import_receipt_ledger(&database).await;
@@ -1748,8 +1745,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_project_payload_command_title_mismatch_is_corrupt_before_open_without_artifacts()
-     {
+    async fn project_payload_command_title_mismatch_is_corrupt_before_open_without_artifacts() {
         let root = TestRoot::new("p04-t02-project-command-payload-mismatch");
         let database = root.database();
         let store = create_hierarchy_ledger(&database).await;
@@ -1776,7 +1772,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_malformed_event_payload_is_corrupt_before_open_without_artifacts() {
+    async fn malformed_event_payload_is_corrupt_before_open_without_artifacts() {
         let root = TestRoot::new("p04-t02-malformed-event-payload");
         let database = root.database();
         let store = create_hierarchy_ledger(&database).await;
@@ -1787,7 +1783,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_parent_path_uuid_mismatch_is_corrupt_before_open_without_artifacts() {
+    async fn parent_path_uuid_mismatch_is_corrupt_before_open_without_artifacts() {
         let root = TestRoot::new("p04-t02-parent-identity-mismatch");
         let database = root.database();
         let store = CoordinationStore::open(&database)
@@ -1831,7 +1827,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_changed_column_is_structure_mismatch_without_mutation() {
+    async fn changed_column_is_structure_mismatch_without_mutation() {
         let root = TestRoot::new("p04-t02-changed-column");
         let database = root.database();
         let altered_schema = SCHEMA_V5.replace(
@@ -1859,7 +1855,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_changed_index_is_structure_mismatch_without_mutation() {
+    async fn changed_index_is_structure_mismatch_without_mutation() {
         let root = TestRoot::new("p04-t02-changed-index");
         let database = root.database();
         create_exact_v5(&database).await;
@@ -1888,7 +1884,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_changed_trigger_is_structure_mismatch_without_mutation() {
+    async fn changed_trigger_is_structure_mismatch_without_mutation() {
         let root = TestRoot::new("p04-t02-changed-trigger");
         let database = root.database();
         create_exact_v5(&database).await;
@@ -1920,7 +1916,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_unexpected_metadata_is_structure_mismatch_without_mutation() {
+    async fn unexpected_metadata_is_structure_mismatch_without_mutation() {
         let root = TestRoot::new("p04-t02-extra-metadata");
         let database = root.database();
         create_exact_v5(&database).await;
@@ -1948,7 +1944,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_digest_metadata_mismatch_is_structure_mismatch_without_mutation() {
+    async fn digest_metadata_mismatch_is_structure_mismatch_without_mutation() {
         let root = TestRoot::new("p04-t02-digest-metadata");
         let database = root.database();
         create_exact_v5(&database).await;
@@ -1978,7 +1974,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_print_path_does_not_open_or_change_family() {
+    async fn print_path_does_not_open_or_change_family() {
         let root = TestRoot::new("p04-t02-print-path");
         let database = root.database();
         fs::write(&database, b"preserve malformed primary").expect("print-path primary");
@@ -2001,7 +1997,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t02_stopped_v4_deletion_recreates_clean_exact_v5() {
+    async fn stopped_v4_deletion_recreates_clean_exact_v5() {
         let root = TestRoot::new("p04-t02-v4-recreation");
         let database = root.database();
         let v4 = create_schema_family(
@@ -2046,7 +2042,7 @@ mod tests {
     }
 
     #[test]
-    fn p04_c01_t02_configured_dashboard_fixture_is_loopback() {
+    fn configured_dashboard_fixture_is_loopback() {
         let address: SocketAddr = DEFAULT_DASHBOARD_ADDRESS
             .parse()
             .expect("dashboard fixture address");
@@ -2054,7 +2050,7 @@ mod tests {
     }
 
     #[test]
-    fn p04_c01_t02_sidecars_append_to_exact_filename() {
+    fn sidecars_append_to_exact_filename() {
         let database = Path::new("/tmp/archive.data/coordination.db");
         assert_eq!(
             family_sidecar(database, "-wal"),

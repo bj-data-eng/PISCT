@@ -213,7 +213,7 @@ async fn equivalent_repository_root_spellings_share_store_identity() {
 }
 
 #[tokio::test]
-async fn p04_c02_t06_stale_canonical_create_rolls_back_event_and_receipt() {
+async fn stale_canonical_create_rolls_back_event_and_receipt() {
     let store = CoordinationStore::open_memory().await.expect("store");
     canonical_project(&store, "/workspace/one", "First", 0).await;
     let stale = canonical_project_intent("/workspace/one", "Stale", 0);
@@ -228,7 +228,7 @@ async fn p04_c02_t06_stale_canonical_create_rolls_back_event_and_receipt() {
 }
 
 #[tokio::test]
-async fn p04_c02_t06_canonical_create_retry_is_semantic_and_payload_exact() {
+async fn canonical_create_retry_is_semantic_and_payload_exact() {
     let store = CoordinationStore::open_memory().await.expect("store");
     let intent = canonical_project_intent("/workspace/idempotency", "Project", 0);
     let first = store.create(intent.clone()).await.expect("first command");
@@ -254,7 +254,7 @@ async fn p04_c02_t06_canonical_create_retry_is_semantic_and_payload_exact() {
 }
 
 #[tokio::test]
-async fn p04_c02_t06_concurrent_exact_retry_appends_one_event() {
+async fn concurrent_exact_retry_appends_one_event() {
     let store = CoordinationStore::open_memory().await.expect("store");
     let intent = canonical_project_intent("/workspace/concurrent", "Project", 0);
     let (left, right) = tokio::join!(store.create(intent.clone()), store.create(intent));
@@ -263,7 +263,7 @@ async fn p04_c02_t06_concurrent_exact_retry_appends_one_event() {
 }
 
 #[tokio::test]
-async fn p04_c02_t07_pre_commit_interruption_rolls_back_receipt_and_replays_cleanly() {
+async fn pre_commit_interruption_rolls_back_receipt_and_replays_cleanly() {
     let row = interruption_catalog()
         .into_iter()
         .find(|row| {
@@ -279,7 +279,7 @@ async fn p04_c02_t07_pre_commit_interruption_rolls_back_receipt_and_replays_clea
     assert_eq!(row.cleanup, CleanupPredicate::ConnectionReusable);
     assert_eq!(
         row.focused_test_id,
-        "p04_c02_t07_every_catalog_row_invokes_its_real_owning_operation"
+        "every_catalog_row_invokes_its_real_owning_operation"
     );
     let store = CoordinationStore::open_memory().await.expect("store");
     let intent = canonical_project_intent("/workspace/interrupted-before-commit", "Project", 0);
@@ -313,7 +313,7 @@ async fn p04_c02_t07_pre_commit_interruption_rolls_back_receipt_and_replays_clea
 }
 
 #[tokio::test]
-async fn p04_c02_t07_committed_but_unacknowledged_retry_returns_the_durable_receipt() {
+async fn committed_but_unacknowledged_retry_returns_the_durable_receipt() {
     let row = interruption_catalog()
         .into_iter()
         .find(|row| {
@@ -329,7 +329,7 @@ async fn p04_c02_t07_committed_but_unacknowledged_retry_returns_the_durable_rece
     assert_eq!(row.cleanup, CleanupPredicate::ConnectionReusable);
     assert_eq!(
         row.focused_test_id,
-        "p04_c02_t07_every_catalog_row_invokes_its_real_owning_operation"
+        "every_catalog_row_invokes_its_real_owning_operation"
     );
     let store = CoordinationStore::open_memory().await.expect("store");
     let intent = canonical_project_intent("/workspace/interrupted-after-commit", "Project", 0);
@@ -375,7 +375,7 @@ async fn repeated_repository_creation_reuses_one_workspace() {
 }
 
 #[tokio::test]
-async fn p04_c02_t06_projection_rebuild_is_byte_equivalent_without_external_state() {
+async fn projection_rebuild_is_byte_equivalent_without_external_state() {
     let store = CoordinationStore::open_memory().await.expect("store");
     canonical_projects(
         &store,
@@ -651,7 +651,7 @@ async fn replay_rejects_each_valid_command_and_payload_mismatch_before_mutation(
 }
 
 #[tokio::test]
-async fn p04_c01_t01_exact_v5_catalog_and_storage_contract() {
+async fn exact_v5_catalog_and_storage_contract() {
     let store = CoordinationStore::open_memory().await.expect("v5 store");
     let connection = store.database.connect().expect("catalog connection");
     let metadata = text_pairs(
@@ -761,7 +761,7 @@ async fn p04_c01_t01_exact_v5_catalog_and_storage_contract() {
 }
 
 #[tokio::test]
-async fn p04_c01_t08_v5_project_projection_freezes_complete_execution_binding() {
+async fn v5_project_projection_freezes_complete_execution_binding() {
     let store = CoordinationStore::open_memory().await.expect("v5 store");
     let connection = store.database.connect().expect("catalog connection");
     let mut rows = connection
@@ -791,7 +791,7 @@ async fn p04_c01_t08_v5_project_projection_freezes_complete_execution_binding() 
 }
 
 #[tokio::test]
-async fn p04_c01_t01_canonical_v5_payloads_replay_without_legacy_variants() {
+async fn canonical_v5_payloads_replay_without_legacy_variants() {
     let store = CoordinationStore::open_memory().await.expect("store");
     let workspace_id = canonical_projects(
         &store,
@@ -871,7 +871,7 @@ async fn p04_c01_t01_canonical_v5_payloads_replay_without_legacy_variants() {
 }
 
 #[tokio::test]
-async fn p04_c01_t01_owner_scoped_allocation_history_never_reuses_codes() {
+async fn owner_scoped_allocation_history_never_reuses_codes() {
     let store = CoordinationStore::open_memory().await.expect("store");
     let repository = CanonicalRepositoryRoot::normalize("/workspace/projects").expect("repository");
     let workspace_id = store
@@ -979,7 +979,7 @@ async fn p04_c01_t01_owner_scoped_allocation_history_never_reuses_codes() {
 }
 
 #[tokio::test]
-async fn p04_c01_t01_only_allocation_events_advance_workspace_cursor() {
+async fn only_allocation_events_advance_workspace_cursor() {
     let store = CoordinationStore::open_memory().await.expect("store");
     let repository = CanonicalRepositoryRoot::normalize("/workspace/project").expect("repository");
     let workspace_id = canonical_projects(&store, repository.as_str(), &["Reserved project"]).await;
@@ -1124,7 +1124,7 @@ async fn p04_c01_t01_only_allocation_events_advance_workspace_cursor() {
 }
 
 #[tokio::test]
-async fn p04_c01_t01_revision_paths_are_scoped_by_workspace() {
+async fn revision_paths_are_scoped_by_workspace() {
     let store = CoordinationStore::open_memory().await.expect("store");
     let mut workspaces = Vec::new();
     for suffix in ["one", "two"] {
@@ -1177,7 +1177,7 @@ async fn p04_c01_t01_revision_paths_are_scoped_by_workspace() {
 }
 
 #[tokio::test]
-async fn p04_c01_t01_valid_replay_preserves_parent_path_and_uuid() {
+async fn valid_replay_preserves_parent_path_and_uuid() {
     let store = CoordinationStore::open_memory().await.expect("store");
     let repository = CanonicalRepositoryRoot::normalize("/workspace/project").expect("repository");
     let workspace_id = store
@@ -1222,7 +1222,7 @@ async fn p04_c01_t01_valid_replay_preserves_parent_path_and_uuid() {
 }
 
 #[test]
-fn p04_c01_t01_checked_paths_cover_full_u32_code_domain() {
+fn checked_paths_cover_full_u32_code_domain() {
     for path in [
         "P4294967295",
         "P4294967295/I4294967295",
@@ -1264,7 +1264,7 @@ fn p04_c01_t01_checked_paths_cover_full_u32_code_domain() {
 }
 
 #[tokio::test]
-async fn p04_c01_t01_runtime_sql_uses_exact_catalog_without_workspace_key() {
+async fn runtime_sql_uses_exact_catalog_without_workspace_key() {
     let store = CoordinationStore::open_memory().await.expect("store");
     let repository = "/test/repositories/runtime";
     let workspace_id = canonical_project(&store, repository, "Runtime project", 0).await;
@@ -1317,7 +1317,7 @@ async fn p04_c01_t01_runtime_sql_uses_exact_catalog_without_workspace_key() {
 }
 
 #[tokio::test]
-async fn p04_c01_t01_purge_removes_v5_allocation_state_before_workspace_recreation() {
+async fn purge_removes_v5_allocation_state_before_workspace_recreation() {
     let store = CoordinationStore::open_memory().await.expect("store");
     let repository =
         CanonicalRepositoryRoot::normalize("/workspace/allocated").expect("repository");
