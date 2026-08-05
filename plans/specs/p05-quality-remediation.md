@@ -24,8 +24,10 @@ split existing modules and test modules along responsibility boundaries.
 - Existing repository layout and naming conventions are not compatibility
   constraints when they conflict with clear ownership or behavioral tests.
 - MCP wire compatibility and stored-data migration are not initiative goals.
-  Existing externally observable behavior remains unchanged unless a requirement
-  below gives an operation a new bounded failure result.
+  Existing MCP operation meaning, CLI behavior, and persisted-state semantics
+  remain unchanged unless a requirement below gives an operation a new bounded
+  failure result. The public Rust symbol removals enumerated by QR-9 are
+  intentionally breaking and are excluded from this preservation rule.
 - Root-facade changes, generated product API artifacts, dependency acquisition,
   CI creation, and unrelated cleanup are excluded.
 
@@ -83,8 +85,10 @@ boundaries, and most of `src/coordination/mcp.rs` is an embedded test corpus.
 
 1. All repository-authored Rust remains free of `unsafe`; the crate continues to
    forbid unsafe code.
-2. No dependency is added and no software is downloaded or installed. All Cargo
-   commands use `--offline --locked`.
+2. No dependency package is added and no software is downloaded or installed.
+   The existing Tokio dependency may enable its `process` feature solely for the
+   bounded executor in QR-5. All Cargo commands use `--offline --locked`; a cache
+   miss is a tooling blocker rather than permission to fetch.
 3. Persistent state remains append-only through the existing ledger and
    rebuildable projection model. Remediation may not bypass event validation,
    idempotency, or transaction classification.
@@ -95,14 +99,16 @@ boundaries, and most of `src/coordination/mcp.rs` is an embedded test corpus.
 6. Refactoring preserves the real command, validation, transition, event,
    cancellation, recovery, and cleanup paths; a fake may not replace the owned
    behavior under test.
-7. Tests name one triggering condition and one observable outcome. Source shape,
-   planning state, task inventory, and incidental call order are not behavioral
-   evidence.
-8. Existing check files may be extended to make already-owned test tiers
-   deterministic. No general-purpose task runner, CI workflow, generator, or new
-   policy mechanism is created.
-9. Rust 1.97 remains the minimum supported compiler. Existing dependency and
-   feature declarations remain unchanged.
+7. Tests name one triggering condition and one observable product outcome.
+   Source shape, plan/cycle/test completion, planning state, task inventory,
+   TSV contents, and incidental call order are not behavioral evidence.
+8. The existing check inventory may add narrowly owned repository-check
+   executables for already-owned test tiers and may update the existing Node
+   check. No general-purpose task runner, CI workflow, generator, or new policy
+   mechanism is created.
+9. Rust 1.97 remains the minimum supported compiler. Dependency and feature
+   declarations remain unchanged except for adding `process` to the existing
+   Tokio feature list; no crate feature or other dependency feature changes.
 
 ## QR-5. Bounded process execution
 
@@ -118,11 +124,34 @@ for verification and Git operations. Its input model contains:
 - an operation label used in diagnostics.
 
 Its outcome distinguishes successful exit, non-zero exit, spawn failure, wait
-failure, timeout, and output truncation. Output is drained concurrently so a
-child cannot block on a full pipe. When the deadline expires, the executor kills
-and reaps the child before returning. Captured bytes never exceed the configured
-limit plus fixed truncation metadata. Non-UTF-8 output is converted lossily only
-at an error-display boundary; raw bounded bytes remain available internally.
+failure, timeout with complete cleanup, timeout with incomplete cleanup, and
+output truncation. Output is drained by cancellable Tokio tasks so a child cannot
+block on a full pipe. The tasks retain only the configured byte limit while
+continuing to discard excess bytes until exit or cleanup.
+
+On Unix, the executor starts the command in a new process group through the safe
+standard-library `CommandExt::process_group` API. Timeout terminates the complete
+group through the platform `kill` utility. On Windows, it starts a new process
+group through the safe standard-library `CommandExt::creation_flags` API and
+terminates the child tree with the platform `taskkill.exe /T /F` utility. These
+platform utilities are fixed internal commands with null standard streams and
+cannot be selected or parameterized by callers.
+
+One five-second absolute cleanup deadline begins immediately when the execution
+deadline expires. Launching and awaiting the fixed platform terminator consumes
+at most the first one second of that same budget. If the terminator fails to
+spawn, exits unsuccessfully, or does not finish within one second, its direct
+child is killed and reaped within the outer cleanup deadline and the outcome is
+marked incomplete. The remainder of the five-second budget covers target-child
+reap and stdout/stderr drain completion.
+
+At the outer deadline the executor aborts both drain tasks, which drops the local
+read pipe handles, kills and reaps any still-running direct child it owns, and
+returns timeout with incomplete-cleanup diagnostics; it never waits indefinitely
+for a terminator or descendant-held pipe. Captured bytes never exceed the
+configured limit plus fixed truncation metadata. Non-UTF-8 output is converted
+lossily only at an error-display boundary; raw bounded bytes remain available
+internally.
 
 Verification checks retain their existing result classification by translating
 the shared outcome. Git callers translate the same outcome into semantic Git
@@ -158,7 +187,8 @@ Bounds are private typed constants or validated private value types, not magic
 numbers at call sites. Read-only Git inspection has a 30-second deadline, local
 Git mutation has a 120-second deadline, and remote publication has a 300-second
 deadline. Every invocation captures at most 64 KiB of stdout and 64 KiB of
-stderr. These budgets separate local inspection, hook-capable mutation, and
+stderr. Cleanup after any of those execution deadlines has the separate fixed
+five-second limit from QR-5.1. These budgets separate local inspection, hook-capable mutation, and
 network-capable publication while remaining below the existing repository check
 deadlines that invoke them. Tests use shorter injected bounds through
 crate-private configuration; production does not expose deadline controls
@@ -169,6 +199,13 @@ through the MCP API.
 Focused tests must prove:
 
 - a child exceeding its deadline is killed, reaped, and classified as timed out;
+- a child that starts a descendant retaining both output pipes times out with the
+  process group/tree terminated and both drain tasks completed within the cleanup
+  deadline;
+- forced platform-termination failure cannot extend cleanup beyond five seconds
+  and returns the incomplete-cleanup classification after dropping pipe readers;
+- an injected non-completing terminator is killed at its one-second subdeadline,
+  cannot extend the outer cleanup deadline, and returns incomplete cleanup;
 - stdout and stderr capture are independently bounded and truncation is reported;
 - a non-zero Git exit preserves bounded diagnostic context;
 - another coordination writer can complete while a deliberately blocked Git
@@ -192,12 +229,14 @@ boundary represented by task drop.
 
 ### QR-6.2 Request and response deadlines
 
-One two-second absolute deadline covers the complete header read from accept
-through the terminating delimiter. Progress does not reset it. One two-second
-absolute deadline covers writing the complete response. These values preserve
-the transport's existing per-operation read budget while correcting its reset
-semantics and applying the same bound to writes. Timeout paths close the socket
-and release the permit. Error responses use bounded fixed bodies.
+One two-second absolute deadline covers the complete request read from accept
+through the terminating header delimiter and, for POST, the final declared body
+byte. Header completion does not reset or extend it, and progress does not reset
+it. One separate two-second absolute deadline covers writing the complete
+response. These values preserve the transport's existing per-operation read
+budget while correcting its reset semantics and applying the same bound to
+writes. Timeout paths close the socket and release the permit. Error responses
+use bounded fixed bodies.
 
 The accepted header section, including its delimiter, must be no larger than
 16 KiB. The parser checks the discovered delimiter position before accepting a
@@ -215,6 +254,8 @@ prove:
 - an exactly-at-limit header is accepted by the size gate and an over-limit
   header is rejected;
 - trickled input cannot extend the total request deadline;
+- a POST client that completes headers but trickles its declared body cannot
+  extend the same request deadline, and its permit is reusable after timeout;
 - stalled response consumption reaches the write deadline and releases capacity;
 - no more than the configured number of requests enter the handler concurrently;
 - saturation produces the bounded overload behavior; and
@@ -310,12 +351,22 @@ Every retained test is classified as one of:
   generated artifact, or protocol descriptor consumed as data; or
 - unsupported evidence to delete or replace.
 
+No test may parse or inspect a plan, cycle artifact, TSV file, or raw Rust source,
+even when that file was previously treated as an exact artifact. No test may
+assert that a plan, cycle, task, scenario, test, review, or publication state is
+complete, registered, counted, or represented. Exact-artifact tests remain
+permitted only for non-plan product manifests, JSON schemas, generated product
+artifacts, and protocol descriptors exercised through their consumer.
+
 Tests that inspect Rust source text, require a function or module to exist at a
-particular line or file, count scenarios/tests/registrations, or assert a planning
-identifier are unsupported unless the source file itself is the declared product
-artifact. Such tests are deleted when another behavioral test already covers the
-contract and replaced with a focused behavior test when a gap would otherwise
-remain.
+particular line or file, count scenarios/tests/registrations, parse plan or TSV
+fixtures, or assert a planning identifier are unsupported without exception.
+They are deleted when another behavioral test already covers the product contract
+and replaced with a focused product-boundary behavior test when a gap would
+otherwise remain. Production test-fixture loading may retain a non-TSV data format
+only when the fixture drives product behavior and the test asserts the resulting
+product value, error, state, event, protocol response, or externally visible
+effect rather than fixture shape or coverage inventory.
 
 Historical planning prefixes are removed from test function and helper names.
 The remaining name states the triggering condition and observable outcome. A
@@ -323,17 +374,33 @@ mechanical rename must not alter the test body or its oracle.
 
 ### QR-8.2 Conformance tiers
 
-The existing required-check configuration must execute:
+The existing required-check configuration must execute three separately named
+Rust test checks:
 
-1. the ordinary all-target Rust suite;
-2. the comprehensive conformance tier; and
-3. the stress conformance tier.
+1. existing `rust-test-all-targets` runs
+   `cargo test --offline --locked --all-targets` and therefore executes the fast
+   conformance tier with the ordinary Rust suite;
+2. new `rust-conformance-comprehensive` invokes the narrowly owned executable
+   `checks/conformance-comprehensive`, whose complete command is
+   `cargo test --offline --locked --test mcp_conformance comprehensive --
+   --ignored --exact --nocapture`; and
+3. new `rust-conformance-stress` invokes the narrowly owned executable
+   `checks/conformance-stress`, whose complete command is
+   `cargo test --offline --locked --test mcp_conformance stress -- --ignored
+   --exact --nocapture`.
+
+Both new repository-task checks apply to reviewer and coordinator roles at
+`holistic_cycle_review` and `authorized_publication`. Comprehensive has a
+600,000 ms timeout, stress has a 300,000 ms timeout, and each has a 1 MiB output
+limit. Their distinct check IDs and process results make omission, timeout, and
+failure separately observable. Each executable is a fixed two-line shell gate
+(`set -eu` plus the exact Cargo command), accepts no caller arguments, and cannot
+run an arbitrary command.
 
 The comprehensive and stress cases may remain `#[ignore]` for ordinary developer
-latency only if existing check executables invoke them explicitly during holistic
-and publication verification. The check configuration must make their execution
-visible and separately diagnosable. No test is considered covered merely because
-its binary compiled.
+latency because the two dedicated check executables invoke them explicitly
+during holistic and publication verification. No test is considered covered
+merely because its binary compiled.
 
 ### QR-8.3 Hermetic Node tests
 
@@ -351,11 +418,21 @@ Tests prove the harness rejects a missing and a deliberately invalid binary path
 
 Process-tree cleanup behavior is factored behind the existing platform-specific
 runtime implementation. Unix tests retain real process-group evidence. Windows
-tests compile and execute a Windows-specific lifecycle fixture that observes the
-owned child termination and handle cleanup behavior without relying on Unix
-signals. Platform-specific tests use conditional compilation only for behavior
-that genuinely differs; neither platform records a skipped success for its own
-path.
+tests define a Windows-specific lifecycle fixture that observes the owned child
+termination and handle cleanup behavior without relying on Unix signals.
+Platform-specific tests use conditional compilation only for behavior that
+genuinely differs; neither platform records a skipped success for its own path.
+
+The user authorizes provisional closure on the current non-Windows host after the
+Windows test contract and implementation receive task and holistic review. This
+provisional state is not Windows behavioral evidence. The final leaf handoff must
+name the exact Windows test command and final commit for later execution on a
+Windows machine; a failure there reopens the finding for correction.
+
+The Windows fixture covers both dashboard/shared-runtime child cleanup and the
+QR-5 executor contract: creation of a child tree in a new process group,
+`taskkill.exe /T /F` termination, bounded direct-child reap, bounded output-drain
+completion, and the incomplete-cleanup result when the termination utility fails.
 
 ### QR-8.5 Test determinism
 
@@ -477,10 +554,10 @@ The completed initiative must pass, from a clean working tree based on local
 - a repository scan proving no executable unsafe construct exists in owned Rust
 
 Focused RED and GREEN commands are additionally required for every behavior
-correction. Platform-specific tests that cannot execute on the coordinator host
-must compile here and execute on their owning platform before claiming that
-platform's behavioral evidence; absence of that external run is reported as a
-coverage gap, not a local pass.
+correction. Platform-specific tests execute on the coordinator host when that
+platform is available. The Windows cleanup test follows the explicit provisional
+exception in QR-8.4: its absence from the local run is reported in the handoff,
+never represented as a local pass, and does not block P05 publication.
 
 ## QR-12. Resolved design decisions
 
@@ -500,16 +577,18 @@ coverage gap, not a local pass.
    shims were rejected because API compatibility is outside the project outcome;
    public semantic error enums were rejected because Codex agents consume the
    display diagnostic and do not benefit from internal construction categories.
-6. **Extend existing checks only.** A new general test runner or CI workflow was
-   rejected; the existing check inventory and executables are sufficient owners
-   for hermetic tier execution.
+6. **Extend the existing check inventory narrowly.** One fixed executable per
+   ignored conformance tier was selected because the current Cargo-check schema
+   cannot express integration-test filters or `--ignored`; a general test runner,
+   schema expansion, and CI workflow were rejected as broader mechanisms.
 
 ## QR-13. Initiative acceptance criteria
 
 1. Every process, transport, snapshot, API/error, test-evidence, and module
    ownership requirement in QR-5 through QR-10 has focused observable evidence.
-2. No retained test uses Rust source shape, planning identity, test inventory, or
-   incidental private layout as a proxy for behavior.
+2. No retained test parses a plan, TSV file, or raw source; asserts
+   plan/cycle/task/test/review/publication completion; or uses planning identity,
+   test inventory, or incidental private layout as a proxy for product behavior.
 3. Comprehensive and stress conformance tests execute in the repository's
    holistic and publication check matrix.
 4. Git execution cannot hold the global coordination writer or a database
@@ -527,3 +606,6 @@ coverage gap, not a local pass.
    code.
 10. The leaf handoff enumerates the breaking Rust API delta and final source
     revision so the separately owned root API-artifact work can proceed.
+11. The handoff identifies the provisionally closed Windows cleanup test, its
+    exact owning-platform command, and the rule that a later Windows failure
+    reopens the finding.
