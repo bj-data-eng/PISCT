@@ -660,6 +660,8 @@ mod tests {
     const TERMINATOR_DEADLINE: Duration = Duration::from_millis(100);
     const CLEANUP_DEADLINE: Duration = Duration::from_millis(800);
     const DIAGNOSTIC_MARGIN: Duration = Duration::from_secs(2);
+    #[cfg(unix)]
+    const PROCESS_OBSERVATION_DEADLINE: Duration = Duration::from_secs(1);
 
     fn request(
         executable: &str,
@@ -727,6 +729,63 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[derive(Debug)]
+    struct ProcessObservation {
+        state: char,
+        process_group: String,
+    }
+
+    #[cfg(unix)]
+    async fn observe_process(pid: &str) -> Option<ProcessObservation> {
+        let mut command = tokio::process::Command::new("ps");
+        command
+            .args(["-o", "state=,pgid=", "-p", pid])
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(PROCESS_OBSERVATION_DEADLINE, command.output())
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "process {pid} state/group observation exceeded {PROCESS_OBSERVATION_DEADLINE:?}"
+                )
+            })
+            .expect("process state/group observation must start");
+        if !output.status.success() {
+            assert_eq!(
+                output.status.code(),
+                Some(1),
+                "process {pid} observation failed: {:?}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                output.stdout.is_empty() && output.stderr.is_empty(),
+                "missing process {pid} observation returned output: stdout={:?}, stderr={:?}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return None;
+        }
+
+        let observed = String::from_utf8(output.stdout).expect("process observation is UTF-8");
+        let mut fields = observed.split_whitespace();
+        let state = fields.next()?;
+        let process_group = fields
+            .next()
+            .unwrap_or_else(|| panic!("process {pid} observation omitted its process group"));
+        assert!(
+            fields.next().is_none(),
+            "process {pid} observation returned unexpected fields: {observed:?}"
+        );
+
+        Some(ProcessObservation {
+            state: state
+                .chars()
+                .next()
+                .unwrap_or_else(|| panic!("process {pid} observation omitted its state")),
+            process_group: process_group.to_owned(),
+        })
+    }
+
+    #[cfg(unix)]
     fn timeout_details(outcome: ProcessOutcome) -> (TimeoutCleanup, String) {
         let ProcessOutcome::TimedOut {
             cleanup, output, ..
@@ -765,7 +824,7 @@ mod tests {
                 "sh",
                 &[
                     "-c",
-                    "(while :; do :; done) & printf '%s\\n' $!; while :; do :; done",
+                    "(while :; do :; done) & printf '%s %s\\n' $$ $!; while :; do :; done",
                 ],
                 128,
                 128,
@@ -774,17 +833,39 @@ mod tests {
             "descendant-held-pipes fixture: descendant termination and stdout/stderr drain",
         )
         .await;
-        let (cleanup, descendant_pid) = timeout_details(outcome);
+        let executor_elapsed = started.elapsed();
+        let ProcessOutcome::TimedOut {
+            cleanup, output, ..
+        } = outcome
+        else {
+            panic!("expected timeout outcome, received {outcome:?}");
+        };
+        let fixture_details =
+            String::from_utf8(output.stdout().bytes().to_vec()).expect("fixture details are UTF-8");
+        let mut fixture_fields = fixture_details.split_whitespace();
+        let owned_process_group = fixture_fields
+            .next()
+            .expect("fixture prints the direct-child process group");
+        let descendant_pid = fixture_fields
+            .next()
+            .expect("fixture prints the descendant pid");
+        assert!(
+            fixture_fields.next().is_none(),
+            "fixture returned unexpected fields: {fixture_details:?}"
+        );
 
         assert!(matches!(cleanup, TimeoutCleanup::Complete(_)));
+        if let Some(observation) = observe_process(descendant_pid).await {
+            assert!(
+                observation.state == 'Z' || observation.process_group != owned_process_group,
+                "timed-out descendant {descendant_pid} remains live in owned process group \
+                 {owned_process_group}: {observation:?}"
+            );
+        }
         assert!(
-            !process_exists(&descendant_pid),
-            "timed-out descendant {descendant_pid} still exists"
-        );
-        assert!(
-            started.elapsed() <= EXECUTION_DEADLINE + CLEANUP_DEADLINE + DIAGNOSTIC_MARGIN,
+            executor_elapsed <= EXECUTION_DEADLINE + CLEANUP_DEADLINE + DIAGNOSTIC_MARGIN,
             "descendant-held pipes exceeded the diagnostic deadline: {:?}",
-            started.elapsed()
+            executor_elapsed
         );
     }
 
