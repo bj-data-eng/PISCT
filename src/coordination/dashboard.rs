@@ -47,11 +47,30 @@ impl DashboardServer {
         Self::bind_inner(store, address).await
     }
 
+    #[cfg(test)]
+    async fn bind_with_snapshot_resource_error(
+        store: CoordinationStore,
+        address: SocketAddr,
+        error: super::dashboard_projection::DashboardSnapshotError,
+    ) -> Result<Self, DashboardServerError> {
+        Self::bind_boundary(
+            CoordinationCommandBoundary::with_snapshot_resource_error(store, error),
+            address,
+        )
+        .await
+    }
+
     async fn bind_inner(
         store: CoordinationStore,
         address: SocketAddr,
     ) -> Result<Self, DashboardServerError> {
-        let boundary = CoordinationCommandBoundary::new(store);
+        Self::bind_boundary(CoordinationCommandBoundary::new(store), address).await
+    }
+
+    async fn bind_boundary(
+        boundary: CoordinationCommandBoundary,
+        address: SocketAddr,
+    ) -> Result<Self, DashboardServerError> {
         let transport = DashboardTransport::bind(address, move |request| {
             let boundary = boundary.clone();
             async move { route_request(&boundary, &request).await }
@@ -443,8 +462,8 @@ mod tests {
         String::from_utf8(response).expect("UTF-8 response")
     }
 
-    #[test]
-    fn snapshot_resource_failures_return_fixed_service_unavailable() {
+    #[tokio::test]
+    async fn snapshot_resource_failures_return_fixed_service_unavailable() {
         let errors = [
             DashboardSnapshotError::SnapshotDeadlineExceeded,
             DashboardSnapshotError::SnapshotLimitExceeded {
@@ -460,14 +479,55 @@ mod tests {
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(diagnostics.len(), errors.len());
 
+        let mut canonical_response = None;
         for error in errors {
-            let response = snapshot_response(Err(error.into()));
-            let (status, reason, body) = response.test_status_reason_body();
-            assert_eq!(status, 503);
-            assert_eq!(reason, "Service Unavailable");
-            assert_eq!(body, SNAPSHOT_UNAVAILABLE_JSON);
+            let store = CoordinationStore::open_memory().await.expect("store");
+            let server = DashboardServer::bind_with_snapshot_resource_error(
+                store,
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+                error,
+            )
+            .await
+            .expect("dashboard");
+
+            let response = request(
+                &server,
+                b"GET /api/snapshot HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+
+            if let Some(canonical_response) = &canonical_response {
+                assert_eq!(&response, canonical_response);
+            } else {
+                canonical_response = Some(response.clone());
+            }
+            let (headers, body) = response.split_once("\r\n\r\n").expect("HTTP response");
+            let headers = headers.lines().collect::<std::collections::BTreeSet<_>>();
+            let expected_content_length =
+                format!("Content-Length: {}", SNAPSHOT_UNAVAILABLE_JSON.len());
+            assert!(headers.contains("HTTP/1.1 503 Service Unavailable"));
+            assert!(headers.contains("Content-Type: application/json; charset=utf-8"));
+            assert!(headers.contains(expected_content_length.as_str()));
+            assert!(headers.contains("Cache-Control: no-store, max-age=0"));
+            assert!(headers.contains("Cross-Origin-Opener-Policy: same-origin"));
+            assert!(headers.contains("Cross-Origin-Resource-Policy: same-origin"));
+            assert!(headers.contains("Referrer-Policy: no-referrer"));
+            assert!(headers.contains("X-Content-Type-Options: nosniff"));
+            assert!(headers.contains("X-Frame-Options: DENY"));
+            assert!(headers.contains("Connection: close"));
+            assert!(
+                headers
+                    .iter()
+                    .any(|header| header.starts_with("Content-Security-Policy: "))
+            );
+            assert!(
+                headers
+                    .iter()
+                    .any(|header| header.starts_with("Permissions-Policy: "))
+            );
+            assert_eq!(body.as_bytes(), SNAPSHOT_UNAVAILABLE_JSON);
             assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(body).expect("failure JSON"),
+                serde_json::from_str::<serde_json::Value>(body).expect("failure JSON"),
                 serde_json::json!({
                     "code": "snapshot_unavailable",
                     "message": "dashboard snapshot is temporarily unavailable",

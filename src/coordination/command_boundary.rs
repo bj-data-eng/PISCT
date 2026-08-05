@@ -31,6 +31,9 @@ use super::{
 #[derive(Debug, Clone)]
 pub(super) struct CoordinationCommandBoundary {
     store: CoordinationStore,
+    #[cfg(test)]
+    snapshot_resource_error:
+        Option<std::sync::Arc<tokio::sync::Mutex<Option<DashboardSnapshotError>>>>,
 }
 
 #[derive(Debug)]
@@ -237,7 +240,34 @@ impl PublishDocumentRevision {
 
 impl CoordinationCommandBoundary {
     pub(super) fn new(store: CoordinationStore) -> Self {
-        Self { store }
+        Self {
+            store,
+            #[cfg(test)]
+            snapshot_resource_error: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_snapshot_resource_error(
+        store: CoordinationStore,
+        error: DashboardSnapshotError,
+    ) -> Self {
+        assert!(
+            matches!(
+                &error,
+                DashboardSnapshotError::SnapshotDeadlineExceeded
+                    | DashboardSnapshotError::SnapshotByteBudgetExceeded
+                    | DashboardSnapshotError::SnapshotOutputLimitExceeded
+                    | DashboardSnapshotError::SnapshotLimitExceeded { .. }
+            ),
+            "dashboard snapshot test injection accepts resource errors only"
+        );
+        Self {
+            store,
+            snapshot_resource_error: Some(std::sync::Arc::new(tokio::sync::Mutex::new(Some(
+                error,
+            )))),
+        }
     }
 
     pub(super) async fn edit(
@@ -562,6 +592,12 @@ impl CoordinationCommandBoundary {
     pub(super) async fn snapshot(
         &self,
     ) -> Result<SerializedDashboardSnapshot, SnapshotCommandError> {
+        #[cfg(test)]
+        if let Some(error) = &self.snapshot_resource_error
+            && let Some(error) = error.lock().await.take()
+        {
+            return Err(error.into());
+        }
         dashboard_projection::serialized_snapshot(&self.store)
             .await
             .map_err(Into::into)

@@ -204,11 +204,6 @@ impl HttpResponse {
             writer_probe: None,
         }
     }
-
-    #[cfg(test)]
-    pub(super) fn test_status_reason_body(&self) -> (u16, &'static str, &[u8]) {
-        (self.status, self.reason, &self.body)
-    }
 }
 
 #[derive(Debug)]
