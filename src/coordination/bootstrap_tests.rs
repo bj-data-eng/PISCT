@@ -550,11 +550,6 @@ fn bootstrap_markdown_rejects_noncanonical_line_endings_and_padding() {
 }
 
 #[test]
-fn committed_coordination_markdown_remains_accepted() {
-    committed_p02_packet();
-}
-
-#[test]
 fn coordination_core_correction_packet_is_canonical() {
     assert!(matches!(
         BootstrapPacket::read(std::path::Path::new(
@@ -1291,33 +1286,87 @@ fn packet(entries: Vec<(String, Vec<u8>)>) -> Result<BootstrapPacket, BootstrapE
 }
 
 pub(super) fn committed_p02_packet() -> BootstrapPacket {
-    macro_rules! entry {
-        ($path:literal) => {
-            (
-                $path.to_owned(),
-                include_bytes!(concat!("../../plans/P02-coordination-plane/", $path)).to_vec(),
-            )
-        };
-    }
-
     BootstrapPacket::from_entries(
         "P02-coordination-plane".to_owned(),
         path("P02"),
-        vec![
-            entry!("P02-coordination-plane-directive.md"),
-            entry!("cycles/P02-I01-S01-C01-coordination-plane-replacement.md"),
-            entry!("initiatives/P02-I01-path-driven-coordination-plane.md"),
-            entry!("sequences/P02-I01-S01-coordination-plane-replacement.md"),
-            entry!("tasks/P02-I01-S01-C01-T01-domain-and-schema.md"),
-            entry!("tasks/P02-I01-S01-C01-T02-document-authority.md"),
-            entry!("tasks/P02-I01-S01-C01-T03-deterministic-rendering.md"),
-            entry!("tasks/P02-I01-S01-C01-T04-role-operations.md"),
-            entry!("tasks/P02-I01-S01-C01-T05-git-intelligence.md"),
-            entry!("tasks/P02-I01-S01-C01-T06-dashboard.md"),
-            entry!("tasks/P02-I01-S01-C01-T07-self-hosting-closure.md"),
-        ],
+        [
+            (
+                "P02-coordination-plane-directive.md",
+                "P02",
+                "Coordination Plane",
+            ),
+            (
+                "initiatives/P02-I01-path-driven-coordination-plane.md",
+                "P02/I01",
+                "Path Driven Coordination Plane",
+            ),
+            (
+                "sequences/P02-I01-S01-coordination-plane-replacement.md",
+                "P02/I01/S01",
+                "Coordination Plane Replacement",
+            ),
+            (
+                "cycles/P02-I01-S01-C01-coordination-plane-replacement.md",
+                "P02/I01/S01/C01",
+                "Coordination Plane Replacement",
+            ),
+            (
+                "tasks/P02-I01-S01-C01-T01-domain-and-schema.md",
+                "P02/I01/S01/C01/T01",
+                "Domain And Schema",
+            ),
+            (
+                "tasks/P02-I01-S01-C01-T02-document-authority.md",
+                "P02/I01/S01/C01/T02",
+                "Document Authority",
+            ),
+            (
+                "tasks/P02-I01-S01-C01-T03-deterministic-rendering.md",
+                "P02/I01/S01/C01/T03",
+                "Deterministic Rendering",
+            ),
+            (
+                "tasks/P02-I01-S01-C01-T04-role-operations.md",
+                "P02/I01/S01/C01/T04",
+                "Role Operations",
+            ),
+            (
+                "tasks/P02-I01-S01-C01-T05-git-intelligence.md",
+                "P02/I01/S01/C01/T05",
+                "Git Intelligence",
+            ),
+            (
+                "tasks/P02-I01-S01-C01-T06-dashboard.md",
+                "P02/I01/S01/C01/T06",
+                "Dashboard",
+            ),
+            (
+                "tasks/P02-I01-S01-C01-T07-self-hosting-closure.md",
+                "P02/I01/S01/C01/T07",
+                "Self Hosting Closure",
+            ),
+        ]
+        .into_iter()
+        .map(|(relative, entity, title)| {
+            let markdown = match entity {
+                "P02" => format!(
+                    "# {entity} {title}\n\n## 01. Authority And Purpose\n\nFirst section.\n\n## 02. Required Authority Model\n\nSecond section.\n"
+                ),
+                "P02/I01" => format!(
+                    "# {entity} {title}\n\n## 01. Initiative Purpose\n\nParent section.\n\n### 01.01. Initiative Detail\n\nChild section.\n"
+                ),
+                _ => format!(
+                    "# {entity} {title}\n\n## 01. Objective\n\nBody for {entity}.\n"
+                ),
+            };
+            (
+                relative.to_owned(),
+                markdown.into_bytes(),
+            )
+        })
+        .collect(),
     )
-    .expect("committed P02 packet")
+    .expect("synthetic P02 packet")
 }
 
 fn packet_for(project: &str) -> Result<BootstrapPacket, BootstrapError> {

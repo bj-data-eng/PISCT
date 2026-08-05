@@ -112,12 +112,6 @@ impl C05ProductCatalog {
         })
     }
 
-    pub(super) fn kernel_view(&self) -> KernelProductCatalog<'_> {
-        KernelProductCatalog {
-            cases: &self.kernel_cases,
-        }
-    }
-
     pub(super) fn legacy_characterization_view(&self) -> LegacyCharacterizationCatalog<'_> {
         LegacyCharacterizationCatalog {
             cases: &self.legacy_cases,
@@ -137,44 +131,6 @@ impl From<ProductDefinition> for KernelProductCase {
             program: definition.program(),
             expectation: definition.expectation(),
         }
-    }
-}
-
-impl KernelProductCase {
-    pub(super) const fn program(&self) -> &ProductProgramDefinition {
-        &self.program
-    }
-
-    pub(super) const fn expectation(&self) -> &ProductExpectationDefinition {
-        &self.expectation
-    }
-
-    pub(super) const fn id(&self) -> CaseId {
-        self.program.id()
-    }
-
-    pub(super) const fn family(&self) -> CaseFamily {
-        self.program.family()
-    }
-
-    pub(super) fn graph_or_transition(&self) -> &str {
-        self.program.graph_or_transition()
-    }
-
-    pub(super) fn request(&self) -> &str {
-        self.program.request()
-    }
-
-    pub(super) fn precondition(&self) -> &str {
-        self.program.precondition()
-    }
-
-    pub(super) const fn expected_result(&self) -> ExpectedResult {
-        self.expectation.expected_result()
-    }
-
-    pub(super) fn required_readback(&self) -> &str {
-        self.expectation.required_readback()
     }
 }
 
@@ -212,21 +168,6 @@ impl LegacyCharacterizationCase {
 
     pub(super) fn required_readback(&self) -> &str {
         self.expectation.required_readback()
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(super) struct KernelProductCatalog<'a> {
-    cases: &'a [KernelProductCase],
-}
-
-impl<'a> KernelProductCatalog<'a> {
-    pub(super) const fn cases(self) -> &'a [KernelProductCase] {
-        self.cases
-    }
-
-    pub(super) fn case(self, case_id: &str) -> Option<&'a KernelProductCase> {
-        self.cases.iter().find(|case| case.id().as_str() == case_id)
     }
 }
 

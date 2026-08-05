@@ -39,10 +39,6 @@ impl SelectedCoverageCase {
     pub(super) const fn case(&self) -> &CompatibleLifecycleCase {
         &self.case
     }
-
-    pub(super) fn newly_covered_pairs(&self) -> &[CrossAxisPair] {
-        &self.newly_covered_pairs
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,10 +57,6 @@ impl GeneratedCovering {
 
     pub(super) fn selected(&self) -> &[SelectedCoverageCase] {
         &self.selected
-    }
-
-    pub(super) fn covered_pairs(&self) -> &[CrossAxisPair] {
-        &self.covered_pairs
     }
 
     pub(super) const fn bounds(&self) -> CoverageBounds {
@@ -110,21 +102,6 @@ pub(super) fn derive_generated_covering() -> Result<GeneratedCovering, CoveringB
         inventory.compatible_cases().to_vec(),
         inventory.required_pairs().to_vec(),
         templates.validated_max_steps(),
-    )
-}
-
-#[cfg(test)]
-pub(super) fn derive_generated_covering_from_parts_for_test(
-    inventory: &PairInventories,
-    compatible_cases: Vec<CompatibleLifecycleCase>,
-    required_pairs: Vec<CrossAxisPair>,
-    validated_max_template_length: usize,
-) -> Result<GeneratedCovering, CoveringBuildError> {
-    derive_generated_covering_from_parts(
-        inventory,
-        compatible_cases,
-        required_pairs,
-        validated_max_template_length,
     )
 }
 

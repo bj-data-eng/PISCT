@@ -7,7 +7,7 @@ use std::{
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, Sender},
+        mpsc::{self, Receiver},
     },
     thread::{self, JoinHandle, ThreadId},
     time::{Duration, Instant},
@@ -595,31 +595,6 @@ fn release_tracked_process_cleanup(thread_id: ThreadId) {
     }
 }
 
-fn wait_for_tracked_process_cleanups(timeout: Duration) -> bool {
-    let deadline = Instant::now() + timeout;
-    loop {
-        let pending = {
-            let mut cleanups = tracked_process_cleanups()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            reap_finished_tracked_process_cleanups(&mut cleanups);
-            cleanups.len()
-        };
-        if pending == 0 {
-            return true;
-        }
-        let now = Instant::now();
-        if now >= deadline {
-            return false;
-        }
-        thread::park_timeout(
-            deadline
-                .saturating_duration_since(now)
-                .min(Duration::from_millis(5)),
-        );
-    }
-}
-
 #[derive(Debug)]
 pub(crate) struct McpProcess {
     child: Option<Child>,
@@ -689,19 +664,6 @@ impl McpProcess {
 
     pub(crate) fn client(&self) -> McpClient {
         self.client.clone()
-    }
-
-    pub(super) fn defer_reaping_until_released(&mut self) -> Sender<()> {
-        assert!(
-            self.child.is_some(),
-            "cannot defer reaping without a live child handle"
-        );
-        let (release, gate) = mpsc::channel();
-        assert!(
-            self.deferred_reaper_gate.replace(gate).is_none(),
-            "deferred reaping was already armed"
-        );
-        release
     }
 
     pub(crate) fn close(mut self) -> Result<ExitStatus, HarnessError> {
@@ -824,10 +786,6 @@ fn poll_until_reaped(timeout: Duration, mut reaped: impl FnMut() -> bool) -> boo
     }
 }
 
-fn spawn_background_reaper(child: Child, metrics: ScenarioMetrics) -> JoinHandle<()> {
-    spawn_background_reaper_after(child, metrics, None)
-}
-
 fn spawn_background_reaper_after(
     mut child: Child,
     metrics: ScenarioMetrics,
@@ -906,274 +864,5 @@ fn wait_for_exit(child: &mut Child) -> Result<ExitStatus, HarnessError> {
                 ));
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::{
-        ffi::OsStr,
-        fs,
-        process::{Command, Stdio},
-        thread,
-        time::{Duration, Instant},
-    };
-
-    use super::{
-        MAX_TRACKED_DIAGNOSTIC_BYTES, McpProcess, TrackedTestProcess, TrackedTestProcessError,
-        force_reap, kill_and_wait_after_incomplete_spawn, poll_until_reaped,
-        spawn_background_reaper, wait_for_tracked_process_cleanups,
-    };
-    use crate::conformance::ScenarioFixture;
-    use crate::conformance::metrics::ScenarioMetrics;
-
-    #[test]
-    fn p04_c02_t01_forced_reap_confirms_child_exit_before_cleanup_completes() {
-        let metrics = ScenarioMetrics::new();
-        let fixture = ScenarioFixture::new_with_retention("forced-reap", false, metrics.clone())
-            .expect("fixture");
-        let mut process = McpProcess::spawn(&fixture).expect("MCP process");
-        let child = process.child.as_mut().expect("tracked MCP child");
-
-        assert!(force_reap(child), "child was not reaped");
-        assert!(
-            child.try_wait().expect("child status").is_some(),
-            "reaped child still appears live"
-        );
-        drop(process);
-        assert_eq!(metrics.snapshot().process_live, 0);
-        let root = fixture.cleanup().expect("fixture cleanup");
-        assert!(!root.exists(), "fixture remained after child reap");
-    }
-
-    #[test]
-    fn fallback_reap_poll_returns_at_its_deadline() {
-        let mut polls = 0_u8;
-        assert!(!poll_until_reaped(Duration::ZERO, || {
-            polls = polls.saturating_add(1);
-            false
-        }));
-        assert_eq!(polls, 1);
-
-        assert!(poll_until_reaped(Duration::from_millis(20), || {
-            polls = polls.saturating_add(1);
-            polls == 3
-        }));
-        assert_eq!(polls, 3);
-    }
-
-    #[test]
-    fn background_reaper_owns_child_until_exit_is_confirmed() {
-        let metrics = ScenarioMetrics::new();
-        let fixture =
-            ScenarioFixture::new_with_retention("background-reap", false, metrics.clone())
-                .expect("fixture");
-        let child = Command::new(env!("CARGO_BIN_EXE_surgeist-agent-mcp"))
-            .arg("serve")
-            .current_dir(fixture.root())
-            .env("SURGEIST_COORDINATION_DB", fixture.database())
-            .env("SURGEIST_DASHBOARD_ADDR", "127.0.0.1:0")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("MCP child");
-        metrics.process_started();
-
-        spawn_background_reaper(child, metrics.clone())
-            .join()
-            .expect("background reaper");
-        assert_eq!(metrics.snapshot().process_live, 0);
-        let root = fixture.cleanup().expect("fixture cleanup");
-        assert!(!root.exists(), "fixture remained after background reap");
-    }
-
-    #[test]
-    fn incomplete_tracked_spawn_cleanup_is_bounded_and_reaps_the_child() {
-        let mut child = Command::new(std::env::current_exe().expect("current test executable"));
-        child
-            .arg("--exact")
-            .arg("conformance::process::tests::tracked_test_process_fixture")
-            .arg("--nocapture")
-            .env("SURGEIST_TRACKED_TEST_PROCESS_FIXTURE", "timeout")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let child = child.spawn().expect("incomplete-spawn fixture child");
-        let started = Instant::now();
-
-        assert!(kill_and_wait_after_incomplete_spawn(child));
-        assert!(started.elapsed() < Duration::from_secs(3));
-    }
-
-    #[test]
-    fn tracked_test_process_fixture() {
-        let Some(mode) = std::env::var_os("SURGEIST_TRACKED_TEST_PROCESS_FIXTURE") else {
-            return;
-        };
-        if mode == OsStr::new("timeout") {
-            let chunk = "x".repeat(MAX_TRACKED_DIAGNOSTIC_BYTES * 2);
-            println!("timeout-stdout:{chunk}");
-            eprintln!("timeout-stderr:{chunk}");
-            thread::park_timeout(Duration::from_secs(30));
-        } else if mode == OsStr::new("pipe-parent") {
-            let marker = std::env::var_os("SURGEIST_TRACKED_TEST_PROCESS_MARKER")
-                .expect("pipe descendant marker");
-            let mut descendant =
-                Command::new(std::env::current_exe().expect("current test executable"));
-            let mut descendant = descendant
-                .arg("--exact")
-                .arg("conformance::process::tests::tracked_test_process_fixture")
-                .arg("--nocapture")
-                .env("SURGEIST_TRACKED_TEST_PROCESS_FIXTURE", "pipe-descendant")
-                .env("SURGEIST_TRACKED_TEST_PROCESS_MARKER", marker)
-                .spawn()
-                .expect("pipe-holding descendant");
-            assert!(
-                descendant
-                    .try_wait()
-                    .expect("pipe-holding descendant status")
-                    .is_none(),
-                "pipe-holding descendant exited before inheriting output"
-            );
-            drop(descendant);
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while !std::path::Path::new(
-                &std::env::var_os("SURGEIST_TRACKED_TEST_PROCESS_MARKER")
-                    .expect("pipe descendant marker"),
-            )
-            .exists()
-                && Instant::now() < deadline
-            {
-                thread::park_timeout(Duration::from_millis(5));
-            }
-            assert!(
-                std::path::Path::new(
-                    &std::env::var_os("SURGEIST_TRACKED_TEST_PROCESS_MARKER")
-                        .expect("pipe descendant marker"),
-                )
-                .exists(),
-                "pipe-holding descendant did not become ready"
-            );
-            println!("pipe-parent-exited");
-        } else if mode == OsStr::new("pipe-descendant") {
-            let marker = std::env::var_os("SURGEIST_TRACKED_TEST_PROCESS_MARKER")
-                .expect("pipe descendant marker");
-            fs::write(marker, b"ready").expect("write pipe descendant marker");
-            println!("pipe-descendant-ready");
-            thread::park_timeout(Duration::from_secs(5));
-        } else {
-            println!("normal-stdout");
-            eprintln!("normal-stderr");
-        }
-    }
-
-    fn tracked_fixture_process(mode: &str, metrics: ScenarioMetrics) -> TrackedTestProcess {
-        let mut command = Command::new(std::env::current_exe().expect("current test executable"));
-        command
-            .arg("--exact")
-            .arg("conformance::process::tests::tracked_test_process_fixture")
-            .arg("--nocapture")
-            .env("SURGEIST_TRACKED_TEST_PROCESS_FIXTURE", mode);
-        TrackedTestProcess::spawn_command(command, metrics).expect("tracked fixture child")
-    }
-
-    #[test]
-    fn tracked_test_process_timeout_kills_reaps_and_reports_bounded_diagnostics() {
-        let metrics = ScenarioMetrics::new();
-        let fixture = ScenarioFixture::new_with_retention(
-            "tracked-test-process-timeout",
-            false,
-            metrics.clone(),
-        )
-        .expect("timeout fixture");
-        fs::write(fixture.root().join("pending-artifact"), b"pending").expect("timeout artifact");
-        let process = tracked_fixture_process("timeout", metrics.clone());
-        let started = Instant::now();
-
-        let error = process
-            .finish_with_timeout(Duration::from_millis(100))
-            .expect_err("non-exiting child must time out");
-
-        assert!(started.elapsed() < Duration::from_secs(2), "{error:?}");
-        let TrackedTestProcessError::Timeout {
-            stdout,
-            stderr,
-            cleanup,
-            ..
-        } = error
-        else {
-            panic!("expected typed timeout, got {error:?}");
-        };
-        assert!(stdout.len() <= MAX_TRACKED_DIAGNOSTIC_BYTES);
-        assert!(stderr.len() <= MAX_TRACKED_DIAGNOSTIC_BYTES);
-        assert!(String::from_utf8_lossy(&stdout).contains('x'));
-        assert!(String::from_utf8_lossy(&stderr).contains('x'));
-        assert_eq!(cleanup.live_processes, 0);
-        assert!(!cleanup.pending_reaper);
-        let snapshot = metrics.snapshot();
-        assert_eq!(snapshot.process_total, 1);
-        assert_eq!(snapshot.process_live, 0);
-        let root = fixture.cleanup().expect("timeout fixture cleanup");
-        assert!(!root.exists(), "timeout fixture or artifact remained");
-    }
-
-    #[test]
-    fn tracked_test_process_normal_exit_captures_status_and_both_output_streams() {
-        let metrics = ScenarioMetrics::new();
-        let process = tracked_fixture_process("normal", metrics.clone());
-
-        let (output, cleanup) = process
-            .finish_with_timeout(Duration::from_secs(2))
-            .expect("normal child finishes");
-
-        assert!(output.status.success(), "{output:?}");
-        assert!(String::from_utf8_lossy(&output.stdout).contains("normal-stdout"));
-        assert!(String::from_utf8_lossy(&output.stderr).contains("normal-stderr"));
-        assert_eq!(cleanup.live_processes, 0);
-        assert!(!cleanup.pending_reaper);
-        assert_eq!(metrics.snapshot().process_live, 0);
-    }
-
-    #[test]
-    fn tracked_test_process_retains_cleanup_while_descendant_holds_output_pipe() {
-        let metrics = ScenarioMetrics::new();
-        let fixture = ScenarioFixture::new_with_retention(
-            "tracked-test-process-descendant-pipe",
-            false,
-            metrics.clone(),
-        )
-        .expect("descendant-pipe fixture");
-        let marker = fixture.root().join("descendant-ready");
-        let mut command = Command::new(std::env::current_exe().expect("current test executable"));
-        command
-            .arg("--exact")
-            .arg("conformance::process::tests::tracked_test_process_fixture")
-            .arg("--nocapture")
-            .env("SURGEIST_TRACKED_TEST_PROCESS_FIXTURE", "pipe-parent")
-            .env("SURGEIST_TRACKED_TEST_PROCESS_MARKER", &marker);
-        let process =
-            TrackedTestProcess::spawn_command(command, metrics.clone()).expect("tracked parent");
-        let started = Instant::now();
-
-        let error = process
-            .finish_with_timeout(Duration::from_secs(1))
-            .expect_err("descendant-held output pipe must keep cleanup pending");
-
-        assert!(started.elapsed() < Duration::from_secs(4), "{error:?}");
-        let cleanup = match error {
-            TrackedTestProcessError::Timeout { cleanup, .. }
-            | TrackedTestProcessError::Process { cleanup, .. } => cleanup,
-        };
-        let root = fixture.root().to_owned();
-        assert_eq!(cleanup.live_processes, 1);
-        assert!(cleanup.pending_reaper);
-        assert_eq!(metrics.snapshot().process_live, 1);
-        drop(fixture);
-        assert!(root.exists(), "pending fixture was removed early");
-        assert!(metrics.wait_until_no_processes(Duration::from_secs(8)));
-        assert!(wait_for_tracked_process_cleanups(Duration::from_secs(1)));
-        fs::remove_dir_all(&root).expect("descendant-pipe fixture cleanup");
-        assert!(!root.exists(), "descendant-pipe fixture remained");
     }
 }

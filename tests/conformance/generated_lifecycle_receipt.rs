@@ -1,4 +1,4 @@
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::{
     generated_lifecycle_model::{AuthorityMode, FrozenSeed, TemplateFamily},
@@ -26,19 +26,6 @@ pub(super) struct ReceiptDiagnostics {
     label: Option<String>,
 }
 
-impl ReceiptDiagnostics {
-    fn value(&self) -> Value {
-        json!({
-            "seed": self.seed,
-            "ordinal": self.ordinal,
-            "family": self.family,
-            "case": self.case,
-            "step": self.step,
-            "label": self.label,
-        })
-    }
-}
-
 impl ExecutedLifecycleReceipt {
     fn from_closed_evidence(
         observation: ReceiptObservationProjection,
@@ -50,73 +37,9 @@ impl ExecutedLifecycleReceipt {
         }
     }
 
-    pub(super) fn semantic_value(&self) -> Value {
-        self.observation.semantic_value()
-    }
-
-    pub(super) fn diagnostic_value(&self) -> Value {
-        self.diagnostics.value()
-    }
-
     pub(super) const fn observation_projection(&self) -> &ReceiptObservationProjection {
         &self.observation
     }
-
-    #[cfg(test)]
-    pub(super) fn with_semantic_mutation_for_test(
-        &self,
-        pointer: &str,
-        value: Value,
-    ) -> Option<Self> {
-        Some(Self {
-            observation: self
-                .observation
-                .with_semantic_mutation_for_test(pointer, value)?,
-            diagnostics: self.diagnostics.clone(),
-        })
-    }
-
-    #[cfg(test)]
-    pub(super) fn with_diagnostics_for_test(&self, diagnostics: Value) -> Option<Self> {
-        receipt_from_values_for_test(self.semantic_value(), diagnostics)
-    }
-
-    #[cfg(test)]
-    pub(super) fn with_diagnostic_labels_for_test(
-        &self,
-        family: &str,
-        case: &str,
-        step: &str,
-    ) -> Self {
-        let mut receipt = self.clone();
-        receipt.diagnostics.family = family.to_owned();
-        receipt.diagnostics.case = case.to_owned();
-        receipt.diagnostics.step = step.to_owned();
-        receipt
-    }
-}
-
-#[cfg(test)]
-pub(super) fn receipt_from_values_for_test(
-    semantic: Value,
-    diagnostics: Value,
-) -> Option<ExecutedLifecycleReceipt> {
-    let diagnostics = diagnostics.as_object()?;
-    let observation = ReceiptObservationProjection::from_values_for_test(semantic)?;
-    Some(ExecutedLifecycleReceipt::from_closed_evidence(
-        observation,
-        ReceiptDiagnostics {
-            seed: diagnostics.get("seed")?.as_str()?.to_owned(),
-            ordinal: usize::try_from(diagnostics.get("ordinal")?.as_u64()?).ok()?,
-            family: diagnostics.get("family")?.as_str()?.to_owned(),
-            case: diagnostics.get("case")?.as_str()?.to_owned(),
-            step: diagnostics.get("step")?.as_str()?.to_owned(),
-            label: diagnostics
-                .get("label")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-        },
-    ))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -407,120 +330,4 @@ pub(super) fn request_target(arguments: &Value) -> Value {
         .or_else(|| arguments.pointer("/correction/path"))
         .cloned()
         .unwrap_or(Value::Null)
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, Copy)]
-pub(super) enum EvidenceMutation {
-    PreExecution,
-    AbsentPreparedIntent,
-    RawResultDivergence,
-    OmittedReadback,
-    NoEffectReadbackDivergence,
-    PendingOracleExpectation,
-    AssertionFailure,
-    CaptureFailure,
-    SubstitutedWorkspace,
-    SubstitutedTarget,
-    GeneratorAuthoredFingerprint,
-}
-
-#[cfg(test)]
-impl ReceiptEvidence {
-    pub(super) fn mutated(mut self, mutation: EvidenceMutation) -> Self {
-        match mutation {
-            EvidenceMutation::PreExecution => self.execution_observed = false,
-            EvidenceMutation::AbsentPreparedIntent => self.prepared_intent = None,
-            EvidenceMutation::RawResultDivergence => self.raw_result_compared = false,
-            EvidenceMutation::OmittedReadback => self.explicit_readback = None,
-            EvidenceMutation::NoEffectReadbackDivergence => {
-                self.explicit_readback = Some(json!({"state":"changed"}));
-            }
-            EvidenceMutation::PendingOracleExpectation => self.oracle_closure = None,
-            EvidenceMutation::AssertionFailure => self.assertions_closed = false,
-            EvidenceMutation::CaptureFailure => self.captures_closed = false,
-            EvidenceMutation::SubstitutedWorkspace => {
-                self.client_workspace = "repo-sha256:substituted".to_owned();
-            }
-            EvidenceMutation::SubstitutedTarget => {
-                self.target = Value::String("P02".to_owned());
-            }
-            EvidenceMutation::GeneratorAuthoredFingerprint => {
-                self.generator_fingerprint_present = true;
-            }
-        }
-        self
-    }
-}
-
-#[cfg(test)]
-pub(super) fn valid_evidence_for_test() -> ReceiptEvidence {
-    let prepared = PreparedLifecycleReceiptIntent::for_test(
-        "fresh-start-call",
-        "coordinator_start",
-        json!({"path":"P01"}),
-        0,
-        json!({"stage":"not_started"}),
-    );
-    let oracle =
-        ClosedLifecycleObservation::for_test(json!({"outcome":"accepted"}), json!([]), true, true);
-    ReceiptEvidence {
-        diagnostics: ReceiptDiagnostics {
-            seed: "5040342d47454e31".to_owned(),
-            ordinal: 1,
-            family: "fresh lifecycle".to_owned(),
-            case: "fresh-case".to_owned(),
-            step: "fresh-start-call".to_owned(),
-            label: None,
-        },
-        actual_tool: "coordinator_start".to_owned(),
-        normalized_request_arguments: json!({"path":"P01"}),
-        expected_workspace: "repo-sha256:fixture".to_owned(),
-        client_workspace: "repo-sha256:fixture".to_owned(),
-        expected_target: Value::String("P01".to_owned()),
-        target: Value::String("P01".to_owned()),
-        normalized_public_pre_state: json!({"stage":"not_started"}),
-        prepared_intent: Some(prepared),
-        execution_observed: true,
-        raw_result: json!({"isError":false,"structuredContent":{"path":"P01"}}),
-        raw_result_compared: true,
-        normalized_public_post_state: json!({"stage":"authored_planning"}),
-        explicit_readback: Some(json!({"stage":"authored_planning"})),
-        oracle_closure: Some(oracle),
-        assertions_closed: true,
-        captures_closed: true,
-        generator_fingerprint_present: false,
-    }
-}
-
-#[cfg(test)]
-pub(super) fn rejected_evidence_for_test() -> ReceiptEvidence {
-    let mut evidence = valid_evidence_for_test();
-    evidence.raw_result = json!({
-        "isError": true,
-        "structuredContent": {
-            "code": "coordination_rejected",
-            "message": "the exact assignment key is no longer current",
-            "retryable": false,
-            "path": "P01",
-            "actor_workspace": "repo-sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "target_workspace": "repo-sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        }
-    });
-    evidence.normalized_public_pre_state = json!({"stage":"authored_planning"});
-    evidence
-        .prepared_intent
-        .as_mut()
-        .expect("prepared rejection intent")
-        .set_oracle_public_pre_state_for_test(evidence.normalized_public_pre_state.clone());
-    evidence.normalized_public_post_state = evidence.normalized_public_pre_state.clone();
-    evidence.explicit_readback = Some(evidence.normalized_public_pre_state.clone());
-    evidence
-}
-
-#[cfg(test)]
-pub(super) fn finalize_evidence_for_test(
-    evidence: ReceiptEvidence,
-) -> Result<ExecutedLifecycleReceipt, ReceiptCaptureError> {
-    finalize_evidence(evidence)
 }

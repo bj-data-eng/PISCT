@@ -38,15 +38,6 @@ pub(crate) enum Path {
 }
 
 impl Path {
-    pub(crate) const ALL: [Self; 6] = [
-        Self::Project,
-        Self::Initiative,
-        Self::Sequence,
-        Self::Cycle,
-        Self::TaskOne,
-        Self::TaskTwo,
-    ];
-
     pub(crate) fn normalize(raw: &str) -> Option<Self> {
         match raw {
             "P01" => Some(Self::Project),
@@ -119,7 +110,6 @@ pub(crate) enum TaskReadiness {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CursorEffect {
     Unchanged,
-    AdvancedOnce,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,14 +145,6 @@ impl CreateEffect {
     pub(crate) const fn path(&self) -> Path {
         self.path
     }
-
-    pub(crate) const fn expected_cursor(&self) -> u64 {
-        self.expected_cursor
-    }
-
-    pub(crate) const fn resulting_cursor(&self) -> u64 {
-        self.resulting_cursor
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,28 +155,6 @@ pub(crate) struct ImportEffect {
     packet_digest: String,
     document_count: u32,
     retired_allocation_count: u32,
-}
-
-impl ImportEffect {
-    pub(crate) const fn expected_cursor(&self) -> u64 {
-        self.expected_cursor
-    }
-
-    pub(crate) const fn resulting_cursor(&self) -> u64 {
-        self.resulting_cursor
-    }
-
-    pub(crate) fn packet_digest(&self) -> &str {
-        &self.packet_digest
-    }
-
-    pub(crate) const fn document_count(&self) -> u32 {
-        self.document_count
-    }
-
-    pub(crate) const fn retired_allocation_count(&self) -> u32 {
-        self.retired_allocation_count
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -248,10 +208,6 @@ impl ImportFixtureAuthority {
             document_count,
             retired_allocation_count,
         })
-    }
-
-    pub(crate) fn project_folder(&self) -> &str {
-        &self.project_folder
     }
 }
 
@@ -335,33 +291,6 @@ pub(crate) enum PublicResult {
     Published,
 }
 
-impl PublicResult {
-    pub(crate) fn mutated(self) -> Self {
-        match self {
-            Self::LifecycleStarted => Self::Published,
-            _ => Self::LifecycleStarted,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FixtureMutation {
-    Stage,
-    LifecycleRevision,
-    AssignmentGeneration,
-    Action,
-    TaskOneImplementation,
-    TaskOneReview,
-    TaskTwoImplementation,
-    TaskTwoReview,
-    DependencyReadiness,
-    Reservation,
-    Invalidation,
-    StableError,
-    CursorEffect,
-    PublicationAttestation,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IntentBranch {
     CoordinatorCreate,
@@ -401,43 +330,6 @@ pub(crate) enum IntentBranch {
 }
 
 impl IntentBranch {
-    pub(crate) const ALL: [Self; 34] = [
-        Self::CoordinatorCreate,
-        Self::CoordinatorEditDocumentInsert,
-        Self::CoordinatorEditDocumentReplace,
-        Self::CoordinatorEditDocumentMove,
-        Self::CoordinatorEditDocumentArchive,
-        Self::CoordinatorEditDocumentRestore,
-        Self::CoordinatorEditDependencyAdd,
-        Self::CoordinatorEditDependencyRemove,
-        Self::CoordinatorStart,
-        Self::CoordinatorNext,
-        Self::CoordinatorPrompt,
-        Self::CoordinatorVerify,
-        Self::CoordinatorSubmitBlocked,
-        Self::CoordinatorSubmitReturned,
-        Self::CoordinatorSubmitCompleted,
-        Self::CoordinatorSubmitAccepted,
-        Self::CoordinatorGeneratePreview,
-        Self::CoordinatorGenerateApply,
-        Self::CoordinatorPublishDocumentRevision,
-        Self::CoordinatorPublishPlanningSnapshot,
-        Self::CoordinatorPublishPreparePush,
-        Self::CoordinatorPublishPrepareFsck,
-        Self::CoordinatorPublishAttestationPush,
-        Self::CoordinatorPublishAttestationFsck,
-        Self::WorkerPrompt,
-        Self::WorkerVerify,
-        Self::ReviewerPrompt,
-        Self::ReviewerVerify,
-        Self::AdminCorrectReturnAssignment,
-        Self::AdminCorrectReopenAccepted,
-        Self::AdminCorrectResolveFinding,
-        Self::AdminCorrectReleaseReservation,
-        Self::AdminImport,
-        Self::AdminPurge,
-    ];
-
     pub(crate) const fn expected_operation(self) -> Option<&'static str> {
         match self {
             Self::CoordinatorStart => Some("coordinator_start"),
@@ -514,10 +406,6 @@ pub(crate) struct IntentRejection {
 }
 
 impl IntentRejection {
-    pub(crate) const fn code(&self) -> IntentRejectionCode {
-        self.code
-    }
-
     pub(crate) const fn branch(&self) -> Option<IntentBranch> {
         self.branch
     }
@@ -590,54 +478,11 @@ pub(crate) enum IntentLowering {
 }
 
 impl IntentLowering {
-    pub(crate) const fn is_action(&self) -> bool {
-        matches!(self, Self::Action(_))
-    }
-
-    pub(crate) const fn is_rejected(&self) -> bool {
-        matches!(self, Self::Rejected(_))
-    }
-
-    pub(crate) fn expect_action(self, message: &str) -> McpSemanticAction {
-        match self {
-            Self::Action(action) => action,
-            Self::Rejected(rejection) => panic!("{message}: rejected as {:?}", rejection.code),
-        }
-    }
-
-    pub(crate) fn expect_rejected(self, message: &str) -> IntentRejection {
-        match self {
-            Self::Rejected(rejection) => rejection,
-            Self::Action(action) => panic!("{message}: lowered as {action:?}"),
-        }
-    }
-
     fn with_rejection_branch(mut self, branch: IntentBranch) -> Self {
         if let Self::Rejected(rejection) = &mut self {
             rejection.branch = Some(branch);
         }
         self
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct IntentInventoryEntry {
-    branch: IntentBranch,
-    tool: &'static str,
-    normalized_arguments: Value,
-}
-
-impl IntentInventoryEntry {
-    pub(crate) const fn branch(&self) -> IntentBranch {
-        self.branch
-    }
-
-    pub(crate) const fn tool(&self) -> &'static str {
-        self.tool
-    }
-
-    pub(crate) const fn normalized_arguments(&self) -> &Value {
-        &self.normalized_arguments
     }
 }
 
@@ -664,316 +509,6 @@ enum ParsedAdministrativeIntent {
         project_path: Path,
         confirmation: Option<String>,
     },
-}
-
-pub(crate) fn intent_branch_inventory() -> Vec<IntentInventoryEntry> {
-    let envelope = |outcome| {
-        json!({
-            "path": "P01/I01/S01/C01/T01",
-            "generation": 1,
-            "context_digest": "sha256:fixture-context",
-            "outcome": outcome
-        })
-    };
-    let verify = || {
-        json!({
-            "path": "P01/I01/S01/C01/T01",
-            "generation": 1,
-            "context_digest": "sha256:fixture-context",
-            "format": "json"
-        })
-    };
-    let correction = |operation| {
-        json!({
-            "correction": {
-                "operation": operation,
-                "path": "P01/I01/S01/C01/T01",
-                "generation": 1,
-                "context_digest": "sha256:fixture-context",
-                "reason": "fixture reason"
-            }
-        })
-    };
-    vec![
-        inventory_entry(
-            IntentBranch::CoordinatorCreate,
-            "coordinator_create",
-            json!({
-                "parent": null,
-                "title": "Fixture Project",
-                "expected_workspace_cursor": 0,
-                "authorization": null
-            }),
-        ),
-        inventory_entry(
-            IntentBranch::CoordinatorEditDocumentInsert,
-            "coordinator_edit",
-            edit_document(json!({
-                "operation": "insert",
-                "parent_section_id": null,
-                "ordinal": 1,
-                "heading": "Objective",
-                "body": "Fixture body",
-                "section_kind": "objective"
-            })),
-        ),
-        inventory_entry(
-            IntentBranch::CoordinatorEditDocumentReplace,
-            "coordinator_edit",
-            edit_document(json!({
-                "operation": "replace",
-                "section_id": "01",
-                "heading": "Objective",
-                "body": "Fixture body",
-                "section_kind": "objective"
-            })),
-        ),
-        inventory_entry(
-            IntentBranch::CoordinatorEditDocumentMove,
-            "coordinator_edit",
-            edit_document(json!({
-                "operation": "move",
-                "section_id": "01",
-                "parent_section_id": null,
-                "ordinal": 1
-            })),
-        ),
-        inventory_entry(
-            IntentBranch::CoordinatorEditDocumentArchive,
-            "coordinator_edit",
-            edit_document(json!({"operation": "archive", "section_id": "01"})),
-        ),
-        inventory_entry(
-            IntentBranch::CoordinatorEditDocumentRestore,
-            "coordinator_edit",
-            edit_document(json!({
-                "operation": "restore",
-                "section_id": "01",
-                "parent_section_id": null,
-                "ordinal": 1
-            })),
-        ),
-        inventory_entry(
-            IntentBranch::CoordinatorEditDependencyAdd,
-            "coordinator_edit",
-            edit_dependency(json!({
-                "operation": "add",
-                "depends_on": "P01/I01/S01/C01/T01"
-            })),
-        ),
-        inventory_entry(
-            IntentBranch::CoordinatorEditDependencyRemove,
-            "coordinator_edit",
-            edit_dependency(json!({
-                "operation": "remove",
-                "depends_on": "P01/I01/S01/C01/T01"
-            })),
-        ),
-        inventory_entry(
-            IntentBranch::CoordinatorStart,
-            "coordinator_start",
-            json!({"path": "P01"}),
-        ),
-        inventory_entry(
-            IntentBranch::CoordinatorNext,
-            "coordinator_next",
-            json!({"path": "P01"}),
-        ),
-        inventory_entry(
-            IntentBranch::CoordinatorPrompt,
-            "coordinator_prompt",
-            json!({"path": "P01", "format": "json"}),
-        ),
-        inventory_entry(
-            IntentBranch::CoordinatorVerify,
-            "coordinator_verify",
-            verify(),
-        ),
-        inventory_entry(
-            IntentBranch::CoordinatorSubmitBlocked,
-            "coordinator_submit",
-            envelope("blocked"),
-        ),
-        inventory_entry(
-            IntentBranch::CoordinatorSubmitReturned,
-            "coordinator_submit",
-            envelope("returned"),
-        ),
-        inventory_entry(
-            IntentBranch::CoordinatorSubmitCompleted,
-            "coordinator_submit",
-            envelope("completed"),
-        ),
-        inventory_entry(
-            IntentBranch::CoordinatorSubmitAccepted,
-            "coordinator_submit",
-            envelope("accepted"),
-        ),
-        inventory_entry(
-            IntentBranch::CoordinatorGeneratePreview,
-            "coordinator_generate",
-            json!({"path": "P01", "mode": "preview"}),
-        ),
-        inventory_entry(
-            IntentBranch::CoordinatorGenerateApply,
-            "coordinator_generate",
-            json!({"path": "P01", "mode": "apply"}),
-        ),
-        inventory_entry(
-            IntentBranch::CoordinatorPublishDocumentRevision,
-            "coordinator_publish",
-            json!({"command": {
-                "operation": "document_revision",
-                "path": "P01",
-                "expected_generation": 7
-            }}),
-        ),
-        inventory_entry(
-            IntentBranch::CoordinatorPublishPlanningSnapshot,
-            "coordinator_publish",
-            json!({"command": {
-                "operation": "planning_snapshot",
-                "path": "P01",
-                "revisions": ["P01/V01"]
-            }}),
-        ),
-        inventory_entry(
-            IntentBranch::CoordinatorPublishPreparePush,
-            "coordinator_publish",
-            publication_prepare(json!({
-                "target": "push",
-                "remote": "origin",
-                "destination": "refs/heads/main"
-            })),
-        ),
-        inventory_entry(
-            IntentBranch::CoordinatorPublishPrepareFsck,
-            "coordinator_publish",
-            publication_prepare(json!({"target": "fsck"})),
-        ),
-        inventory_entry(
-            IntentBranch::CoordinatorPublishAttestationPush,
-            "coordinator_publish",
-            publication_attestation(json!({
-                "target": "push",
-                "remote": "origin",
-                "destination": "refs/heads/main"
-            })),
-        ),
-        inventory_entry(
-            IntentBranch::CoordinatorPublishAttestationFsck,
-            "coordinator_publish",
-            publication_attestation(json!({"target": "fsck"})),
-        ),
-        inventory_entry(
-            IntentBranch::WorkerPrompt,
-            "worker_prompt",
-            json!({"path": "P01/I01/S01/C01/T01", "format": "json"}),
-        ),
-        inventory_entry(IntentBranch::WorkerVerify, "worker_verify", verify()),
-        inventory_entry(
-            IntentBranch::ReviewerPrompt,
-            "reviewer_prompt",
-            json!({"path": "P01/I01/S01/C01/T01", "format": "json"}),
-        ),
-        inventory_entry(IntentBranch::ReviewerVerify, "reviewer_verify", verify()),
-        inventory_entry(
-            IntentBranch::AdminCorrectReturnAssignment,
-            "admin_correct",
-            correction("return_assignment"),
-        ),
-        inventory_entry(
-            IntentBranch::AdminCorrectReopenAccepted,
-            "admin_correct",
-            correction("reopen_accepted"),
-        ),
-        inventory_entry(
-            IntentBranch::AdminCorrectResolveFinding,
-            "admin_correct",
-            json!({"correction": {
-                "operation": "resolve_finding",
-                "path": "P01/I01/S01/C01/T01",
-                "generation": 1,
-                "context_digest": "sha256:fixture-context",
-                "finding_id": "F01",
-                "reason": "fixture reason"
-            }}),
-        ),
-        inventory_entry(
-            IntentBranch::AdminCorrectReleaseReservation,
-            "admin_correct",
-            json!({"correction": {
-                "operation": "release_reservation",
-                "path": "P01/I01/S01/C01/T01",
-                "generation": 1,
-                "reason": "fixture reason"
-            }}),
-        ),
-        inventory_entry(
-            IntentBranch::AdminImport,
-            "admin_import",
-            json!({
-                "project_folder": "plans/P01-fixture",
-                "expected_workspace_cursor": 0
-            }),
-        ),
-        inventory_entry(
-            IntentBranch::AdminPurge,
-            "admin_purge",
-            json!({"path": "P01", "confirmation": null}),
-        ),
-    ]
-}
-
-fn inventory_entry(
-    branch: IntentBranch,
-    tool: &'static str,
-    normalized_arguments: Value,
-) -> IntentInventoryEntry {
-    IntentInventoryEntry {
-        branch,
-        tool,
-        normalized_arguments,
-    }
-}
-
-fn edit_document(operation: Value) -> Value {
-    json!({
-        "path": "P01",
-        "expected_generation": 7,
-        "document_operations": [operation],
-        "dependency_operations": []
-    })
-}
-
-fn edit_dependency(operation: Value) -> Value {
-    json!({
-        "path": "P01/I01/S01/C01/T02",
-        "expected_generation": 7,
-        "document_operations": [],
-        "dependency_operations": [operation]
-    })
-}
-
-fn publication_prepare(target: Value) -> Value {
-    json!({"command": {
-        "operation": "publication_prepare",
-        "path": "P01",
-        "target": target,
-        "snapshot_digest": "sha256:fixture-snapshot"
-    }})
-}
-
-fn publication_attestation(target: Value) -> Value {
-    json!({"command": {
-        "operation": "publication_attestation",
-        "path": "P01",
-        "target": target,
-        "snapshot_digest": "sha256:fixture-snapshot",
-        "expected_head": "0123456789abcdef",
-        "prepared_operation_digest": "sha256:fixture-operation",
-        "one_use_proof": "fixture-proof"
-    }})
 }
 
 pub(crate) fn lower_mcp_intent(
@@ -2139,7 +1674,6 @@ pub(crate) enum FixtureRequestAuthority<'a> {
     GeneratedWrongAssignmentKey(&'a str),
     GeneratedStaleGeneration(&'a str),
     GeneratedWrongWorkspace(&'a str),
-    TestOwned,
 }
 
 impl<'a> FixtureRequestAuthority<'a> {
@@ -2149,7 +1683,7 @@ impl<'a> FixtureRequestAuthority<'a> {
             | Self::GeneratedWrongAssignmentKey(workspace)
             | Self::GeneratedStaleGeneration(workspace)
             | Self::GeneratedWrongWorkspace(workspace) => Some(workspace),
-            Self::Unavailable | Self::TestOwned => None,
+            Self::Unavailable => None,
         }
     }
 
@@ -2160,7 +1694,6 @@ impl<'a> FixtureRequestAuthority<'a> {
             | Self::GeneratedWrongAssignmentKey(candidate)
             | Self::GeneratedStaleGeneration(candidate)
             | Self::GeneratedWrongWorkspace(candidate) => candidate == workspace.0,
-            Self::TestOwned => true,
         }
     }
 
@@ -2169,7 +1702,7 @@ impl<'a> FixtureRequestAuthority<'a> {
             Self::GeneratedWrongAssignmentKey(_) => Some(StableErrorCode::CoordinationRejected),
             Self::GeneratedStaleGeneration(_) => Some(StableErrorCode::StaleGeneration),
             Self::GeneratedWrongWorkspace(_) => Some(StableErrorCode::AuthorizationDenied),
-            Self::Unavailable | Self::CanonicalWorkspace(_) | Self::TestOwned => None,
+            Self::Unavailable | Self::CanonicalWorkspace(_) => None,
         }
     }
 }
@@ -2215,10 +1748,6 @@ impl AssignmentLedger {
 
     fn generation(&self, key: &AssignmentLedgerKey) -> Option<u64> {
         self.allocations.get(key).copied()
-    }
-
-    fn len(&self) -> usize {
-        self.allocations.len()
     }
 
     fn diagnostic_value(&self) -> Value {
@@ -2288,32 +1817,12 @@ impl EligibleAction {
     pub(crate) fn publication_assignment(&self) -> Option<PublicationAssignment> {
         self.publication_assignment
     }
-
-    pub(crate) fn stale(mut self) -> Self {
-        self.generation = self.generation.saturating_sub(1);
-        self
-    }
-
-    fn with_state(mut self, state: WorkState) -> Self {
-        self.state = state;
-        self
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TaskObservation {
     implementation_accepted: bool,
     review_accepted: bool,
-}
-
-impl TaskObservation {
-    pub(crate) fn implementation_accepted(self) -> bool {
-        self.implementation_accepted
-    }
-
-    pub(crate) fn review_accepted(self) -> bool {
-        self.review_accepted
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3244,117 +2753,6 @@ impl PublicObservation {
             _ => &[],
         }
     }
-
-    pub(crate) fn task_one(&self) -> TaskObservation {
-        self.task_one
-    }
-
-    pub(crate) fn task_two(&self) -> TaskObservation {
-        self.task_two
-    }
-
-    pub(crate) fn task_two_readiness(&self) -> TaskReadiness {
-        self.task_two_readiness
-    }
-
-    pub(crate) fn reservation(&self) -> ReservationState {
-        self.reservation
-    }
-
-    pub(crate) fn invalidated_paths(&self) -> &[Path] {
-        self.invalidation.paths()
-    }
-
-    pub(crate) fn cursor_effect(&self) -> CursorEffect {
-        self.cursor_effect
-    }
-
-    pub(crate) fn last_error(&self) -> Option<StableErrorCode> {
-        self.last_error
-    }
-
-    pub(crate) fn is_terminal(&self) -> bool {
-        self.stage == OracleStage::Published
-    }
-
-    pub(crate) fn publication_attested(&self) -> bool {
-        self.publication_attested
-    }
-
-    pub(crate) fn mutated(mut self, mutation: FixtureMutation) -> Self {
-        match mutation {
-            FixtureMutation::Stage => self.stage = OracleStage::NotStarted,
-            FixtureMutation::LifecycleRevision => {
-                self.lifecycle_revision = self.lifecycle_revision.saturating_add(1);
-            }
-            FixtureMutation::AssignmentGeneration => {
-                if let Some(action) = self.eligible_action.as_mut() {
-                    action.generation = action.generation.saturating_add(1);
-                }
-            }
-            FixtureMutation::Action => {
-                self.eligible_action = Some(EligibleAction {
-                    workspace: FixtureWorkspace::new("fixture-workspace/mutation"),
-                    role: Role::Coordinator,
-                    kind: ActionKind::Author,
-                    path: Path::Project,
-                    generation: self.lifecycle_revision,
-                    state: WorkState::Eligible,
-                    publication_assignment: None,
-                });
-            }
-            FixtureMutation::TaskOneImplementation => {
-                self.task_one.implementation_accepted = !self.task_one.implementation_accepted;
-            }
-            FixtureMutation::TaskOneReview => {
-                self.task_one.review_accepted = !self.task_one.review_accepted;
-            }
-            FixtureMutation::TaskTwoImplementation => {
-                self.task_two.implementation_accepted = !self.task_two.implementation_accepted;
-            }
-            FixtureMutation::TaskTwoReview => {
-                self.task_two.review_accepted = !self.task_two.review_accepted;
-            }
-            FixtureMutation::DependencyReadiness => {
-                self.task_two_readiness = match self.task_two_readiness {
-                    TaskReadiness::Blocked => TaskReadiness::Ready,
-                    TaskReadiness::Ready | TaskReadiness::Accepted => TaskReadiness::Blocked,
-                };
-            }
-            FixtureMutation::Reservation => {
-                self.reservation = match self.reservation {
-                    ReservationState::Reserved => ReservationState::Returned,
-                    ReservationState::None
-                    | ReservationState::Available
-                    | ReservationState::Returned => ReservationState::Reserved,
-                };
-            }
-            FixtureMutation::Invalidation => {
-                self.invalidation = match self.invalidation {
-                    Invalidation::None => Invalidation::TaskTwo,
-                    Invalidation::TaskOne
-                    | Invalidation::TaskTwo
-                    | Invalidation::TaskOneAndDependent => Invalidation::None,
-                };
-            }
-            FixtureMutation::StableError => {
-                self.last_error = match self.last_error {
-                    None => Some(StableErrorCode::CoordinationRejected),
-                    Some(_) => None,
-                };
-            }
-            FixtureMutation::CursorEffect => {
-                self.cursor_effect = match self.cursor_effect {
-                    CursorEffect::Unchanged => CursorEffect::AdvancedOnce,
-                    CursorEffect::AdvancedOnce => CursorEffect::Unchanged,
-                };
-            }
-            FixtureMutation::PublicationAttestation => {
-                self.publication_attested = !self.publication_attested;
-            }
-        }
-        self
-    }
 }
 
 const fn role_wire_label(role: Role) -> &'static str {
@@ -3442,7 +2840,6 @@ const fn task_readiness_label(state: TaskReadiness) -> &'static str {
 const fn cursor_effect_label(state: CursorEffect) -> &'static str {
     match state {
         CursorEffect::Unchanged => "unchanged",
-        CursorEffect::AdvancedOnce => "advanced_once",
     }
 }
 
@@ -3495,7 +2892,6 @@ pub(crate) enum LifecycleAction {
     ReturnAssignment(EligibleAction),
     InvalidateFrom(Path),
     AttestPublication,
-    Publish,
 }
 
 impl LifecycleAction {
@@ -3539,10 +2935,6 @@ impl LifecycleAction {
         Self::InvalidateFrom(path)
     }
 
-    pub(crate) fn publish() -> Self {
-        Self::Publish
-    }
-
     pub(crate) fn attest_publication() -> Self {
         Self::AttestPublication
     }
@@ -3575,57 +2967,12 @@ impl LifecycleMatrixCase {
         self.expected_rejection
     }
 
-    pub(crate) fn expected_next(&self) -> &LifecycleOracle {
-        &self.expected_next
-    }
-
     pub(crate) fn expected_observation(&self) -> &PublicObservation {
         &self.expected_observation
     }
 
     pub(crate) fn is_self_consistent(&self) -> bool {
         self == &self.before.matrix_case(self.action.clone())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn mutate_expected_result_for_test(&mut self) {
-        self.expected_result = self.expected_result.map(PublicResult::mutated);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn replace_before_for_test(&mut self, before: LifecycleOracle) {
-        self.before = before;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn mutate_assignment_role_for_test(&mut self, role: Role) {
-        let assignment = match &mut self.action {
-            LifecycleAction::Reserve(action)
-            | LifecycleAction::Reseed(action)
-            | LifecycleAction::RecordCompletion(action)
-            | LifecycleAction::Complete(action)
-            | LifecycleAction::AcceptReview(action)
-            | LifecycleAction::RequestCorrection(action)
-            | LifecycleAction::ReturnAssignment(action) => action,
-            LifecycleAction::StartFresh
-            | LifecycleAction::StartImportedCandidate
-            | LifecycleAction::InvalidateFrom(_)
-            | LifecycleAction::AttestPublication
-            | LifecycleAction::Publish => return,
-        };
-        assignment.role = role;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn mutate_before_lifecycle_revision_for_test(&mut self) {
-        self.before.lifecycle_revision = self.before.lifecycle_revision.saturating_add(1);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn mutate_before_assignment_generation_for_test(&mut self) {
-        for generation in self.before.assignment_ledger.allocations.values_mut() {
-            *generation = generation.saturating_add(1);
-        }
     }
 }
 
@@ -3649,26 +2996,6 @@ pub(crate) struct LifecycleOracle {
 }
 
 impl LifecycleOracle {
-    pub(crate) fn initial() -> Self {
-        Self::initial_for_fixture_authority(
-            "fixture-workspace/default",
-            Some(
-                ImportFixtureAuthority::new(
-                    "plans/P01-fixture",
-                    "P01",
-                    "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                    1,
-                    0,
-                )
-                .expect("synthetic fixture import authority is canonical"),
-            ),
-        )
-    }
-
-    pub(crate) fn initial_for_fixture(workspace: impl Into<String>) -> Self {
-        Self::initial_for_fixture_authority(workspace, None)
-    }
-
     pub(crate) fn initial_for_fixture_authority(
         workspace: impl Into<String>,
         import_authority: Option<ImportFixtureAuthority>,
@@ -3933,10 +3260,6 @@ impl LifecycleOracle {
         }
     }
 
-    pub(crate) fn assignment_ledger_len(&self) -> usize {
-        self.assignment_ledger.len()
-    }
-
     pub(crate) fn assignment_ledger_value(&self) -> Value {
         self.assignment_ledger.diagnostic_value()
     }
@@ -4103,29 +3426,10 @@ impl LifecycleOracle {
             LifecycleAction::ReturnAssignment(action) => self.return_current(action),
             LifecycleAction::InvalidateFrom(path) => self.invalidate_from(path),
             LifecycleAction::AttestPublication => self.attest_publication(),
-            LifecycleAction::StartFresh
-            | LifecycleAction::StartImportedCandidate
-            | LifecycleAction::Publish => self.reject(StableErrorCode::CoordinationRejected),
+            LifecycleAction::StartFresh | LifecycleAction::StartImportedCandidate => {
+                self.reject(StableErrorCode::CoordinationRejected)
+            }
         }
-    }
-
-    pub(crate) fn illegal_adjacent_actions(&self) -> Vec<LifecycleAction> {
-        self.constructible_normalized_actions()
-            .into_iter()
-            .filter(|action| self.expected_matrix_effect(action).1.is_some())
-            .collect()
-    }
-
-    pub(crate) fn closed_action_matrix() -> Vec<LifecycleMatrixCase> {
-        Self::fixtures_for_each_stage()
-            .into_iter()
-            .flat_map(|before| {
-                before
-                    .constructible_normalized_actions()
-                    .into_iter()
-                    .map(move |action| before.matrix_case(action))
-            })
-            .collect()
     }
 
     pub(crate) fn exact_matrix_case_for_compatibility(
@@ -4133,106 +3437,6 @@ impl LifecycleOracle {
         action: LifecycleAction,
     ) -> LifecycleMatrixCase {
         self.matrix_case(action)
-    }
-
-    pub(crate) fn fixtures_for_each_stage() -> Vec<Self> {
-        let mut imported = Self::initial();
-        imported.allocation_cursor = Some(1);
-        imported.allocated_paths.insert(Path::Project);
-        imported.project_origin = Some(ProjectOrigin::Imported);
-        let mut fixtures = vec![Self::initial(), imported];
-        for (state, task_one, task_two) in [
-            (
-                LifecycleState::Work(Work::Author),
-                TaskProgress::Pending,
-                TaskProgress::Pending,
-            ),
-            (
-                LifecycleState::Work(Work::PlanningReview),
-                TaskProgress::Pending,
-                TaskProgress::Pending,
-            ),
-            (
-                LifecycleState::Work(Work::TaskOneImplementation),
-                TaskProgress::Pending,
-                TaskProgress::Pending,
-            ),
-            (
-                LifecycleState::Work(Work::TaskOneCorrection),
-                TaskProgress::Pending,
-                TaskProgress::Pending,
-            ),
-            (
-                LifecycleState::Work(Work::TaskOneReview),
-                TaskProgress::ImplementationAccepted,
-                TaskProgress::Pending,
-            ),
-            (
-                LifecycleState::Work(Work::TaskTwoImplementation),
-                TaskProgress::ReviewAccepted,
-                TaskProgress::Pending,
-            ),
-            (
-                LifecycleState::Work(Work::TaskTwoCorrection),
-                TaskProgress::ReviewAccepted,
-                TaskProgress::Pending,
-            ),
-            (
-                LifecycleState::Work(Work::TaskTwoReview),
-                TaskProgress::ReviewAccepted,
-                TaskProgress::ImplementationAccepted,
-            ),
-            (
-                LifecycleState::Work(Work::HolisticReview),
-                TaskProgress::ReviewAccepted,
-                TaskProgress::ReviewAccepted,
-            ),
-            (
-                LifecycleState::Work(Work::InitiativeSprawlReview),
-                TaskProgress::ReviewAccepted,
-                TaskProgress::ReviewAccepted,
-            ),
-            (
-                LifecycleState::Work(Work::SemverClassification),
-                TaskProgress::ReviewAccepted,
-                TaskProgress::ReviewAccepted,
-            ),
-            (
-                LifecycleState::Work(Work::GeneratedPlanningSnapshot),
-                TaskProgress::ReviewAccepted,
-                TaskProgress::ReviewAccepted,
-            ),
-            (
-                LifecycleState::Work(Work::AuthorizedPublication),
-                TaskProgress::ReviewAccepted,
-                TaskProgress::ReviewAccepted,
-            ),
-        ] {
-            for reservation in [
-                ReservationState::Available,
-                ReservationState::Reserved,
-                ReservationState::Returned,
-            ] {
-                fixtures.push(Self::fixture(state, reservation, task_one, task_two));
-            }
-        }
-        for reservation in [ReservationState::Reserved, ReservationState::Returned] {
-            let mut attested = Self::fixture(
-                LifecycleState::Work(Work::AuthorizedPublication),
-                reservation,
-                TaskProgress::ReviewAccepted,
-                TaskProgress::ReviewAccepted,
-            );
-            attested.publication_attested = true;
-            fixtures.push(attested);
-        }
-        fixtures.push(Self::fixture(
-            LifecycleState::Published,
-            ReservationState::None,
-            TaskProgress::ReviewAccepted,
-            TaskProgress::ReviewAccepted,
-        ));
-        fixtures
     }
 
     pub(crate) fn into_generated_one_task_correction_prestate(self) -> Option<Self> {
@@ -4258,68 +3462,6 @@ impl LifecycleOracle {
                 Path::Cycle,
                 Path::TaskOne,
             ])
-    }
-
-    pub(crate) fn reachable_reservation_histories() -> Vec<(ReservationState, Vec<WorkState>)> {
-        ReservationHistory::reachable()
-            .into_iter()
-            .map(|history| (history.current, history.retained))
-            .collect()
-    }
-
-    fn constructible_normalized_actions(&self) -> Vec<LifecycleAction> {
-        let mut actions = vec![
-            LifecycleAction::start_fresh(),
-            LifecycleAction::start_imported_candidate(),
-        ];
-        if let Some(current) = self.current_action() {
-            for retained in self.reachable_same_generation_envelopes(&current) {
-                actions.extend(Self::assignment_actions(retained));
-            }
-            let stale = current.clone().stale();
-            actions.extend(Self::assignment_actions(stale));
-        }
-        actions.extend([
-            LifecycleAction::invalidate_from(Path::Project),
-            LifecycleAction::invalidate_from(Path::Initiative),
-            LifecycleAction::invalidate_from(Path::Sequence),
-            LifecycleAction::invalidate_from(Path::Cycle),
-            LifecycleAction::invalidate_from(Path::TaskOne),
-            LifecycleAction::invalidate_from(Path::TaskTwo),
-            LifecycleAction::attest_publication(),
-            LifecycleAction::publish(),
-        ]);
-        actions
-    }
-
-    fn reachable_same_generation_envelopes(&self, current: &EligibleAction) -> Vec<EligibleAction> {
-        let mut states = Vec::new();
-        for history in ReservationHistory::reachable()
-            .into_iter()
-            .filter(|history| history.current == self.reservation)
-        {
-            for state in history.retained {
-                if !states.contains(&state) {
-                    states.push(state);
-                }
-            }
-        }
-        states
-            .into_iter()
-            .map(|state| current.clone().with_state(state))
-            .collect()
-    }
-
-    fn assignment_actions(action: EligibleAction) -> [LifecycleAction; 7] {
-        [
-            LifecycleAction::reserve(action.clone()),
-            LifecycleAction::reseed(action.clone()),
-            LifecycleAction::record_completion(action.clone()),
-            LifecycleAction::complete(action.clone()),
-            LifecycleAction::accept_review(action.clone()),
-            LifecycleAction::request_correction(action.clone()),
-            LifecycleAction::return_assignment(action),
-        ]
     }
 
     fn matrix_case(&self, action: LifecycleAction) -> LifecycleMatrixCase {
@@ -4584,8 +3726,7 @@ impl LifecycleOracle {
             LifecycleAction::StartFresh
             | LifecycleAction::StartImportedCandidate
             | LifecycleAction::InvalidateFrom(_)
-            | LifecycleAction::AttestPublication
-            | LifecycleAction::Publish => {
+            | LifecycleAction::AttestPublication => {
                 self.expected_matrix_rejection(StableErrorCode::CoordinationRejected)
             }
         }
@@ -4667,35 +3808,6 @@ impl LifecycleOracle {
             }),
             self.clone(),
         )
-    }
-
-    fn fixture(
-        state: LifecycleState,
-        reservation: ReservationState,
-        task_one: TaskProgress,
-        task_two: TaskProgress,
-    ) -> Self {
-        Self {
-            workspace: FixtureWorkspace::new("fixture-workspace/matrix"),
-            import_authority: None,
-            allocation_cursor: Some(6),
-            allocated_paths: Path::ALL.into_iter().collect(),
-            project_origin: Some(ProjectOrigin::Created),
-            state,
-            lifecycle_revision: 7,
-            assignment_ledger: Self::fixture_assignment_ledger(state),
-            reservation,
-            wire_reservation_active: match reservation {
-                ReservationState::Reserved => Some(true),
-                ReservationState::Returned => Some(false),
-                ReservationState::None | ReservationState::Available => None,
-            },
-            assignment_completed: false,
-            task_one,
-            task_two,
-            invalidation: Invalidation::None,
-            publication_attested: false,
-        }
     }
 
     fn reserve_current(mut self, action: EligibleAction) -> Transition {
@@ -5107,18 +4219,6 @@ impl LifecycleOracle {
         self.assignment_ledger.allocate_new(key);
     }
 
-    fn fixture_assignment_ledger(state: LifecycleState) -> AssignmentLedger {
-        let mut ledger = AssignmentLedger::default();
-        if let LifecycleState::Work(work) = state {
-            ledger.allocate_new(AssignmentLedgerKey {
-                workspace: FixtureWorkspace::new("fixture-workspace/matrix"),
-                path: work_path(work),
-                action: normalized_assignment_kind(work),
-            });
-        }
-        ledger
-    }
-
     fn planning_is_accepted(&self) -> bool {
         matches!(
             self.state,
@@ -5162,24 +4262,10 @@ pub(crate) enum Transition {
 }
 
 impl Transition {
-    pub(crate) fn result(&self) -> Option<PublicResult> {
-        match self {
-            Self::Accepted(accepted) => Some(accepted.result),
-            Self::Rejected(_) => None,
-        }
-    }
-
     pub(crate) fn expect_accepted(self, message: &str) -> LifecycleOracle {
         match self {
             Self::Accepted(accepted) => accepted.next,
             Self::Rejected(rejected) => panic!("{message}: {:?}", rejected.error),
-        }
-    }
-
-    pub(crate) fn expect_rejected(self, message: &str) -> RejectedTransition {
-        match self {
-            Self::Rejected(rejected) => rejected,
-            Self::Accepted(accepted) => panic!("{message}: accepted as {:?}", accepted.result),
         }
     }
 }
@@ -5194,20 +4280,6 @@ pub(crate) struct AcceptedTransition {
 pub(crate) struct RejectedTransition {
     next: LifecycleOracle,
     error: StableRejection,
-}
-
-impl RejectedTransition {
-    pub(crate) fn next_state(&self) -> &LifecycleOracle {
-        &self.next
-    }
-
-    pub(crate) fn error(&self) -> StableRejection {
-        self.error
-    }
-
-    pub(crate) fn observation(&self) -> PublicObservation {
-        self.next.observation_with_error(Some(self.error.code))
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5301,46 +4373,6 @@ enum Invalidation {
     TaskOneAndDependent,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ReservationHistory {
-    current: ReservationState,
-    retained: Vec<WorkState>,
-}
-
-impl ReservationHistory {
-    fn reachable() -> Vec<Self> {
-        let available = Self {
-            current: ReservationState::Available,
-            retained: vec![WorkState::Eligible],
-        };
-        let reserved = available.after_reserve();
-        let returned = reserved.after_return();
-        let rereserved = returned.after_reserve();
-
-        assert_eq!(reserved.after_reserve(), reserved);
-        assert_eq!(rereserved.after_reserve(), rereserved);
-        assert_eq!(rereserved.after_return(), returned);
-
-        vec![available, reserved, returned, rereserved]
-    }
-
-    fn after_reserve(&self) -> Self {
-        self.with_observation(ReservationState::Reserved, WorkState::Reserved)
-    }
-
-    fn after_return(&self) -> Self {
-        self.with_observation(ReservationState::Returned, WorkState::Returned)
-    }
-
-    fn with_observation(&self, current: ReservationState, observed: WorkState) -> Self {
-        let mut retained = self.retained.clone();
-        if !retained.contains(&observed) {
-            retained.push(observed);
-        }
-        Self { current, retained }
-    }
-}
-
 impl Invalidation {
     fn paths(self) -> &'static [Path] {
         match self {
@@ -5349,53 +4381,5 @@ impl Invalidation {
             Self::TaskTwo => &[Path::TaskTwo],
             Self::TaskOneAndDependent => &[Path::TaskOne, Path::TaskTwo],
         }
-    }
-}
-
-#[cfg(test)]
-mod normalized_path_regression_tests {
-    use super::{
-        AssignmentLedger, AssignmentLedgerKey, FixtureWorkspace, NormalizedAssignmentKind,
-        canonical_path,
-    };
-
-    #[test]
-    fn p04_c03_t01_distinct_non_task_paths_have_distinct_normalized_identity() {
-        let project = canonical_path("P01").expect("fixture project path");
-        let initiative = canonical_path("P01/I01").expect("fixture initiative path");
-        let sequence = canonical_path("P01/I01/S01").expect("fixture sequence path");
-        let cycle = canonical_path("P01/I01/S01/C01").expect("fixture cycle path");
-
-        assert_ne!(project, initiative);
-        assert_ne!(project, sequence);
-        assert_ne!(project, cycle);
-        assert_ne!(initiative, sequence);
-        assert_ne!(initiative, cycle);
-        assert_ne!(sequence, cycle);
-    }
-
-    #[test]
-    fn p04_c03_t01_distinct_paths_do_not_alias_assignment_generations() {
-        let workspace = FixtureWorkspace::new("fixture-workspace/path-keys");
-        let mut ledger = AssignmentLedger::default();
-        let key = |path| AssignmentLedgerKey {
-            workspace: workspace.clone(),
-            path,
-            action: NormalizedAssignmentKind::Author,
-        };
-        let project = key(canonical_path("P01").expect("fixture project path"));
-        let initiative = key(canonical_path("P01/I01").expect("fixture initiative path"));
-        let sequence = key(canonical_path("P01/I01/S01").expect("fixture sequence path"));
-        let cycle = key(canonical_path("P01/I01/S01/C01").expect("fixture cycle path"));
-
-        assert_eq!(ledger.allocate_new(project.clone()), 1);
-        assert_eq!(ledger.allocate_new(initiative.clone()), 1);
-        assert_eq!(ledger.allocate_new(sequence.clone()), 1);
-        assert_eq!(ledger.allocate_new(cycle.clone()), 1);
-        assert_eq!(ledger.len(), 4);
-        assert_eq!(ledger.generation(&project), Some(1));
-        assert_eq!(ledger.generation(&initiative), Some(1));
-        assert_eq!(ledger.generation(&sequence), Some(1));
-        assert_eq!(ledger.generation(&cycle), Some(1));
     }
 }

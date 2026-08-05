@@ -124,18 +124,6 @@ impl ProductProgramDefinition {
     pub(super) const fn family(&self) -> CaseFamily {
         self.family
     }
-
-    pub(super) fn graph_or_transition(&self) -> &str {
-        &self.graph_or_transition
-    }
-
-    pub(super) fn request(&self) -> &str {
-        &self.request
-    }
-
-    pub(super) fn precondition(&self) -> &str {
-        &self.precondition
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,10 +152,6 @@ impl ProductExpectationDefinition {
 
     pub(super) const fn id(&self) -> CaseId {
         self.id
-    }
-
-    pub(super) const fn family(&self) -> CaseFamily {
-        self.family
     }
 
     pub(super) const fn expected_result(&self) -> ExpectedResult {
@@ -240,7 +224,6 @@ impl TaskIdentity {
         self.cycle.project
     }
 
-    #[cfg(test)]
     pub(super) const fn task_number(self) -> u16 {
         self.task
     }
@@ -288,12 +271,10 @@ impl DependencyEdge {
         }
     }
 
-    #[cfg(test)]
     pub(super) const fn target(self) -> TaskIdentity {
         self.target
     }
 
-    #[cfg(test)]
     pub(super) const fn prerequisite(self) -> TaskIdentity {
         self.prerequisite
     }

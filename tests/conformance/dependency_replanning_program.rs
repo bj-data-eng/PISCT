@@ -638,14 +638,6 @@ impl ValidatedPublicProgram {
         }
     }
 
-    pub(super) fn readback_operation(&self) -> PublicOperation {
-        self.steps
-            .iter()
-            .find(|step| step.owns_readback)
-            .expect("validated readback owner")
-            .operation
-    }
-
     pub(super) fn operations(&self) -> impl Iterator<Item = PublicOperation> + '_ {
         self.steps.iter().map(|step| step.operation)
     }
@@ -693,53 +685,6 @@ impl ValidatedPublicProgram {
             workspace: bindings.text(self.cleanup.workspace).to_owned(),
             expected_spawned_processes: self.cleanup.expected_spawned_processes,
             expected_database_residue: self.cleanup.expected_database_residue,
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn with_execution_from_for_test(&self, divergent: &Self) -> Self {
-        let mut swapped = divergent.clone();
-        swapped.case_id = self.case_id;
-        swapped.id = self.id.clone();
-        swapped.fixture_definition = self.fixture_definition.clone();
-        swapped.descriptor.semantic = self.case_id;
-        swapped.descriptor.precondition.semantic = self.case_id;
-        swapped.descriptor.transition.semantic = self.case_id;
-        swapped.descriptor.readback.semantic = self.case_id;
-        for request in &mut swapped.descriptor.requests {
-            request.replace_semantic_for_test(self.case_id);
-        }
-        for step in &mut swapped.steps {
-            step.request.replace_semantic_for_test(self.case_id);
-        }
-        swapped
-    }
-}
-
-#[cfg(test)]
-impl PublicRequestShape {
-    fn replace_semantic_for_test(&mut self, semantic: CaseId) {
-        match self {
-            Self::DependencyEdit(request) => request.semantic = semantic,
-            Self::PlanningPublication {
-                semantic: value, ..
-            }
-            | Self::NextAction {
-                semantic: value, ..
-            }
-            | Self::RolePrompt {
-                semantic: value, ..
-            }
-            | Self::RoleVerification {
-                semantic: value, ..
-            }
-            | Self::RoleSubmission {
-                semantic: value, ..
-            }
-            | Self::AssignmentCorrection {
-                semantic: value, ..
-            }
-            | Self::FullStatusReadback { semantic: value } => *value = semantic,
         }
     }
 }

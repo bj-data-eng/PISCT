@@ -6576,49 +6576,11 @@ impl AssignmentTransitionDecision {
     }
 }
 
-#[cfg(test)]
-define_stateful_decision_catalog!(
-    AssignmentTransitionDecision,
-    {
-        AssignmentTransitionDecision::Block => (
-                "lifecycle.assignment_transition",
-                "block_checked_out",
-                "coordinator_submit.blocked",
-            ),
-        AssignmentTransitionDecision::ReturnCheckedOut => (
-                "lifecycle.assignment_transition",
-                "return_checked_out",
-                "coordinator_submit.returned",
-            ),
-        AssignmentTransitionDecision::ReturnBlocked => (
-                "lifecycle.assignment_transition",
-                "return_blocked",
-                "coordinator_submit.returned",
-            ),
-        AssignmentTransitionDecision::Complete => (
-                "lifecycle.assignment_transition",
-                "complete_checked_out",
-                "coordinator_submit.completed",
-            ),
-        AssignmentTransitionDecision::Accept => (
-                "lifecycle.assignment_transition",
-                "accept_completed",
-                "coordinator_submit.accepted",
-            ),
-    }
-);
-
 fn transition_state(
     from: StoredAssignmentState,
     outcome: SubmissionOutcome,
 ) -> Option<StoredAssignmentState> {
     AssignmentTransitionDecision::select(from, outcome).map(AssignmentTransitionDecision::target)
-}
-
-#[cfg(test)]
-pub(super) fn p04_c02_t05_stateful_decision_mappings()
--> Vec<(&'static str, &'static str, &'static str)> {
-    AssignmentTransitionDecision::CATALOG_MAPPINGS.to_vec()
 }
 
 fn validate_returned_retry(

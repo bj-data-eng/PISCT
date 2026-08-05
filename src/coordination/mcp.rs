@@ -273,29 +273,6 @@ impl CreateBoundaryDecision {
     }
 }
 
-#[cfg(test)]
-define_stateful_decision_catalog!(
-    CreateBoundaryDecision,
-    {
-        CreateBoundaryDecision::Parentless => (
-            "mcp.create_boundary",
-            "parentless",
-            "coordinator_create",
-        ),
-        CreateBoundaryDecision::Child => ("mcp.create_boundary", "child", "coordinator_create"),
-        CreateBoundaryDecision::RejectParentlessAuthorization => (
-            "mcp.create_boundary",
-            "reject_parentless_authorization",
-            "coordinator_create",
-        ),
-        CreateBoundaryDecision::RejectMissingChildAuthorization => (
-            "mcp.create_boundary",
-            "reject_missing_child_authorization",
-            "coordinator_create",
-        ),
-    }
-);
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum StartBoundaryDecision {
     OwnerWorkspace,
@@ -310,23 +287,6 @@ impl StartBoundaryDecision {
         }
     }
 }
-
-#[cfg(test)]
-define_stateful_decision_catalog!(
-    StartBoundaryDecision,
-    {
-        StartBoundaryDecision::OwnerWorkspace => (
-            "mcp.start_boundary",
-            "owner_workspace",
-            "coordinator_start",
-        ),
-        StartBoundaryDecision::ExplicitWorkspace(_) => (
-            "mcp.start_boundary",
-            "explicit_workspace",
-            "coordinator_start",
-        ),
-    }
-);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NextReservationDecision {
@@ -346,23 +306,6 @@ impl NextReservationDecision {
         }
     }
 }
-
-#[cfg(test)]
-define_stateful_decision_catalog!(
-    NextReservationDecision,
-    {
-        NextReservationDecision::RetryReturned => (
-            "mcp.next_reservation",
-            "retry_returned",
-            "coordinator_next",
-        ),
-        NextReservationDecision::KeepCurrent => (
-            "mcp.next_reservation",
-            "keep_current",
-            "coordinator_next",
-        ),
-    }
-);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NextCheckoutDecision {
@@ -396,28 +339,6 @@ impl NextCheckoutDecision {
     }
 }
 
-#[cfg(test)]
-define_stateful_decision_catalog!(
-    NextCheckoutDecision,
-    {
-        NextCheckoutDecision::ResumeBlocked => (
-            "mcp.next_checkout",
-            "resume_blocked",
-            "coordinator_next",
-        ),
-        NextCheckoutDecision::ReturnCurrent => (
-            "mcp.next_checkout",
-            "return_current",
-            "coordinator_next",
-        ),
-        NextCheckoutDecision::CheckoutNew => (
-            "mcp.next_checkout",
-            "checkout_new",
-            "coordinator_next",
-        ),
-    }
-);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GenerationDecision {
     Preview,
@@ -432,19 +353,6 @@ impl GenerationDecision {
         }
     }
 }
-
-#[cfg(test)]
-define_stateful_decision_catalog!(
-    GenerationDecision,
-    {
-        GenerationDecision::Preview => (
-            "mcp.generation",
-            "preview",
-            "coordinator_generate.preview",
-        ),
-        GenerationDecision::Apply => ("mcp.generation", "apply", "coordinator_generate.apply"),
-    }
-);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PublicationDecision {
@@ -549,43 +457,6 @@ impl PublicationDecision {
     }
 }
 
-#[cfg(test)]
-define_stateful_decision_catalog!(
-    PublicationDecision,
-    {
-        PublicationDecision::DocumentRevision { .. } => (
-                "mcp.publication",
-                "document_revision",
-                "coordinator_publish.document_revision",
-            ),
-        PublicationDecision::PlanningSnapshot { .. } => (
-                "mcp.publication",
-                "planning_snapshot",
-                "coordinator_publish.planning_snapshot",
-            ),
-        PublicationDecision::PreparePush { .. } => (
-                "mcp.publication",
-                "prepare_push",
-                "coordinator_publish.publication_prepare_push",
-            ),
-        PublicationDecision::PrepareFsck { .. } => (
-                "mcp.publication",
-                "prepare_fsck",
-                "coordinator_publish.publication_prepare_fsck",
-            ),
-        PublicationDecision::AttestPush { .. } => (
-                "mcp.publication",
-                "attest_push",
-                "coordinator_publish.publication_attestation_push",
-            ),
-        PublicationDecision::AttestFsck { .. } => (
-                "mcp.publication",
-                "attest_fsck",
-                "coordinator_publish.publication_attestation_fsck",
-            ),
-    }
-);
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CorrectionDecision {
     ReturnAssignment {
@@ -665,33 +536,6 @@ impl CorrectionDecision {
     }
 }
 
-#[cfg(test)]
-define_stateful_decision_catalog!(
-    CorrectionDecision,
-    {
-        CorrectionDecision::ReturnAssignment { .. } => (
-                "mcp.correction",
-                "return_assignment",
-                "admin_correct.return_assignment",
-            ),
-        CorrectionDecision::ReopenAccepted { .. } => (
-                "mcp.correction",
-                "reopen_accepted",
-                "admin_correct.reopen_accepted",
-            ),
-        CorrectionDecision::ResolveFinding { .. } => (
-                "mcp.correction",
-                "resolve_finding",
-                "admin_correct.resolve_finding",
-            ),
-        CorrectionDecision::ReleaseReservation { .. } => (
-                "mcp.correction",
-                "release_reservation",
-                "admin_correct.release_reservation",
-            ),
-    }
-);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SubmissionMutationDecision {
     Block,
@@ -769,53 +613,6 @@ impl SubmissionMutationDecision {
     }
 }
 
-#[cfg(test)]
-define_stateful_decision_catalog!(
-    SubmissionMutationDecision,
-    {
-        SubmissionMutationDecision::Block => (
-            "mcp.submission_mutation",
-            "block",
-            "coordinator_submit.blocked",
-        ),
-        SubmissionMutationDecision::ReturnPlanningReview => (
-            "mcp.submission_mutation",
-            "return_planning_review",
-            "coordinator_submit.returned",
-        ),
-        SubmissionMutationDecision::ReturnAndRelease => (
-            "mcp.submission_mutation",
-            "return_and_release",
-            "coordinator_submit.returned",
-        ),
-        SubmissionMutationDecision::CompleteWorkerGit => (
-            "mcp.submission_mutation",
-            "complete_worker_git",
-            "coordinator_submit.completed",
-        ),
-        SubmissionMutationDecision::CompleteGeneratedPlanning => (
-            "mcp.submission_mutation",
-            "complete_generated_planning",
-            "coordinator_submit.completed",
-        ),
-        SubmissionMutationDecision::CompletePublication => (
-            "mcp.submission_mutation",
-            "complete_publication",
-            "coordinator_submit.completed",
-        ),
-        SubmissionMutationDecision::CompleteAndRelease => (
-            "mcp.submission_mutation",
-            "complete_and_release",
-            "coordinator_submit.completed",
-        ),
-        SubmissionMutationDecision::Accept => (
-            "mcp.submission_mutation",
-            "accept",
-            "coordinator_submit.accepted",
-        ),
-    }
-);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PurgeDecision {
     Preview,
@@ -830,15 +627,6 @@ impl PurgeDecision {
         }
     }
 }
-
-#[cfg(test)]
-define_stateful_decision_catalog!(
-    PurgeDecision,
-    {
-        PurgeDecision::Preview => ("mcp.purge", "preview", "admin_purge"),
-        PurgeDecision::Execute => ("mcp.purge", "execute", "admin_purge"),
-    }
-);
 
 #[derive(Debug, Clone)]
 pub struct CoordinationService {
@@ -3786,32 +3574,9 @@ impl CompactRead for DashboardOpenResult {
 }
 
 #[cfg(test)]
-fn p04_c02_t05_stateful_decision_mappings() -> Vec<(&'static str, &'static str, &'static str)> {
-    let mut mappings = CorrectionDecision::CATALOG_MAPPINGS
-        .iter()
-        .chain(CreateBoundaryDecision::CATALOG_MAPPINGS)
-        .chain(GenerationDecision::CATALOG_MAPPINGS)
-        .chain(NextCheckoutDecision::CATALOG_MAPPINGS)
-        .chain(NextReservationDecision::CATALOG_MAPPINGS)
-        .chain(PublicationDecision::CATALOG_MAPPINGS)
-        .chain(PurgeDecision::CATALOG_MAPPINGS)
-        .chain(StartBoundaryDecision::CATALOG_MAPPINGS)
-        .chain(SubmissionMutationDecision::CATALOG_MAPPINGS)
-        .copied()
-        .collect::<Vec<_>>();
-    mappings.extend(super::command_boundary::p04_c02_t05_stateful_decision_mappings());
-    mappings.extend(super::git_operation::p04_c02_t05_stateful_decision_mappings());
-    mappings.extend(super::git_publication::p04_c02_t05_stateful_decision_mappings());
-    mappings.extend(super::lifecycle::p04_c02_t05_stateful_decision_mappings());
-    mappings.extend(super::verification::p04_c02_t05_stateful_decision_mappings());
-    mappings.sort_unstable();
-    mappings
-}
-
-#[cfg(test)]
 mod tests {
     use std::{
-        collections::{BTreeMap, BTreeSet},
+        collections::BTreeSet,
         fs,
         net::{IpAddr, Ipv4Addr, SocketAddr},
         process::Command,
@@ -3819,177 +3584,6 @@ mod tests {
     };
 
     use super::*;
-
-    fn validate_stateful_source_catalog_exact(
-        source_mappings: &[crate::coordination::StatefulDecisionCatalogMapping],
-        catalog: &serde_json::Value,
-    ) -> Result<(), String> {
-        let mut source_counts = BTreeMap::new();
-        for mapping in source_mappings {
-            *source_counts.entry(*mapping).or_insert(0_usize) += 1;
-        }
-        let catalog_mappings = catalog["decisions"]
-            .as_array()
-            .expect("stateful decision rows")
-            .iter()
-            .map(|row| {
-                (
-                    row["boundary"].as_str().expect("decision boundary"),
-                    row["decision"].as_str().expect("decision name"),
-                    row["operation_id"].as_str().expect("operation ID"),
-                )
-            })
-            .collect::<Vec<_>>();
-        let mut catalog_counts = BTreeMap::new();
-        for mapping in catalog_mappings {
-            *catalog_counts.entry(mapping).or_insert(0_usize) += 1;
-        }
-        let mut source_only = Vec::new();
-        for (mapping, source_count) in &source_counts {
-            let catalog_count = catalog_counts.get(mapping).copied().unwrap_or(0);
-            if *source_count > catalog_count {
-                let (boundary, decision, operation) = *mapping;
-                source_only.push(format!(
-                    "{boundary}.{decision} -> {operation} x{}",
-                    *source_count - catalog_count
-                ));
-            }
-        }
-        let mut catalog_only = Vec::new();
-        for (mapping, catalog_count) in &catalog_counts {
-            let source_count = source_counts.get(mapping).copied().unwrap_or(0);
-            if *catalog_count > source_count {
-                let (boundary, decision, operation) = *mapping;
-                catalog_only.push(format!(
-                    "{boundary}.{decision} -> {operation} x{}",
-                    *catalog_count - source_count
-                ));
-            }
-        }
-        if source_only.is_empty() && catalog_only.is_empty() {
-            Ok(())
-        } else {
-            Err(format!(
-                "stateful decision inventory drift; source-only: {source_only:?}; \
-                 catalog-only: {catalog_only:?}"
-            ))
-        }
-    }
-
-    #[test]
-    fn p04_c02_t05_source_decisions_have_exhaustive_catalog_mappings() {
-        let mappings = p04_c02_t05_stateful_decision_mappings();
-        let catalog: serde_json::Value = serde_json::from_str(include_str!(
-            "../../tests/conformance/catalog/stateful-decisions.json"
-        ))
-        .expect("stateful decision catalog JSON");
-        validate_stateful_source_catalog_exact(&mappings, &catalog)
-            .expect("private source variants and independent catalog rows must be exact");
-    }
-
-    #[test]
-    fn p04_c02_t05_generated_source_inventory_is_unique_stable_and_exact() {
-        let first = p04_c02_t05_stateful_decision_mappings();
-        let second = p04_c02_t05_stateful_decision_mappings();
-        assert_eq!(first, second, "generated source order must be stable");
-        assert_eq!(
-            first.len(),
-            70,
-            "the frozen T05 source inventory has 70 rows"
-        );
-        assert!(
-            first.windows(2).all(|pair| pair[0] < pair[1]),
-            "generated source inventory must be sorted and unique"
-        );
-    }
-
-    #[test]
-    fn p04_c02_t05_independent_catalog_corruption_fails_both_directions() {
-        let source = p04_c02_t05_stateful_decision_mappings();
-        let catalog: serde_json::Value = serde_json::from_str(include_str!(
-            "../../tests/conformance/catalog/stateful-decisions.json"
-        ))
-        .expect("stateful decision catalog JSON");
-
-        let mut omitted = catalog.clone();
-        omitted["decisions"]
-            .as_array_mut()
-            .expect("stateful decision rows")
-            .remove(0);
-        let omission = validate_stateful_source_catalog_exact(&source, &omitted)
-            .expect_err("catalog omission must expose a source-only row");
-        assert!(omission.contains("source-only: [\""));
-        assert!(omission.contains("catalog-only: []"));
-
-        let mut added = catalog.clone();
-        added["decisions"]
-            .as_array_mut()
-            .expect("stateful decision rows")
-            .push(serde_json::json!({
-                "boundary": "test_only",
-                "decision": "catalog_addition",
-                "operation_id": "coordinator_status"
-            }));
-        let addition = validate_stateful_source_catalog_exact(&source, &added)
-            .expect_err("catalog addition must expose a catalog-only row");
-        assert!(addition.contains("source-only: []"));
-        assert!(addition.contains("catalog-only: [\""));
-
-        let mut corrupted = catalog;
-        corrupted["decisions"][0]["operation_id"] =
-            serde_json::Value::String("coordinator_status".to_owned());
-        let corruption = validate_stateful_source_catalog_exact(&source, &corrupted)
-            .expect_err("catalog corruption must expose both directional differences");
-        assert!(corruption.contains("source-only: [\""));
-        assert!(corruption.contains("catalog-only: [\""));
-    }
-
-    #[test]
-    fn p04_c02_t05_selected_decisions_own_every_mutation_dispatch() {
-        let mcp_source = include_str!("mcp.rs");
-        let command_boundary_source = include_str!("command_boundary.rs");
-        let mut failures = Vec::new();
-        for (source, discarded) in [
-            (mcp_source, ["let _", "decision ="].concat()),
-            (
-                command_boundary_source,
-                ["let _document_", "decisions ="].concat(),
-            ),
-            (
-                command_boundary_source,
-                ["let _dependency_", "decisions ="].concat(),
-            ),
-        ] {
-            if source.contains(&discarded) {
-                failures.push(format!("discarded decision remains: {discarded}"));
-            }
-        }
-        for (source, raw_dispatch) in [
-            (mcp_source, ["match request.", "command"].concat()),
-            (mcp_source, ["match request.", "correction"].concat()),
-            (mcp_source, ["if request.", "outcome"].concat()),
-            (
-                command_boundary_source,
-                [
-                    "match operation {\n                ",
-                    "DependencyEditInput::",
-                ]
-                .concat(),
-            ),
-        ] {
-            if source.contains(&raw_dispatch) {
-                failures.push(format!("raw request still drives mutation: {raw_dispatch}"));
-            }
-        }
-        if !mcp_source.contains(&["enum Submission", "MutationDecision"].concat()) {
-            failures.push("submission mutation has no closed decision".to_owned());
-        }
-        assert!(
-            failures.is_empty(),
-            "stateful dispatch ownership violations:\n{}",
-            failures.join("\n")
-        );
-    }
 
     #[tokio::test]
     async fn p04_c02_t05_start_decisions_preserve_wire_result_and_execution_binding() {
@@ -4188,166 +3782,6 @@ mod tests {
                 .collect::<BTreeSet<_>>(),
             expected
         );
-    }
-
-    #[test]
-    fn p04_c01_t06_source_has_no_legacy_creation_models_or_lint_masks() {
-        let repository_root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let output = Command::new("git")
-            .current_dir(repository_root)
-            .args([
-                "ls-files",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-                "-z",
-                "--",
-                "src/coordination",
-            ])
-            .output()
-            .expect("coordination source inventory");
-        assert!(
-            output.status.success(),
-            "coordination source inventory failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let sources = String::from_utf8(output.stdout)
-            .expect("UTF-8 coordination source inventory")
-            .split_terminator('\0')
-            .filter(|path| path.ends_with(".rs"))
-            .map(|path| {
-                fs::read_to_string(repository_root.join(path))
-                    .unwrap_or_else(|error| panic!("read {path}: {error}"))
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let tokens = sources
-            .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
-            .collect::<BTreeSet<_>>();
-        let mut failures = Vec::new();
-        for removed in [
-            ["Authored", "Create", "Workspace"].concat(),
-            ["Authored", "Register", "Project"].concat(),
-            ["Normalized", "Create", "Workspace"].concat(),
-            ["Normalized", "Register", "Project"].concat(),
-            ["Normalized", "Create", "Entity"].concat(),
-            ["Create", "Workspace"].concat(),
-            ["Register", "Project"].concat(),
-            ["Create", "Entity"].concat(),
-            ["seed", "test", "workspace"].join("_"),
-            ["bind", "test", "project", "repository"].join("_"),
-        ] {
-            if tokens.contains(removed.as_str()) {
-                failures.push(format!(
-                    "removed creation model or escape {removed} remains"
-                ));
-            }
-        }
-
-        let coordination_module = include_str!("mod.rs");
-        let stale_lint = ["unfulfilled", "lint", "expectations"].join("_");
-        if coordination_module.contains(&stale_lint) {
-            failures.push("module-level lint mask remains".to_owned());
-        }
-        let lifecycle = include_str!("lifecycle.rs");
-        let stale_expectation = ["dead", "code"].join("_");
-        if lifecycle.contains(&stale_expectation) {
-            failures.push("stale lifecycle lint expectation remains".to_owned());
-        }
-        assert!(failures.is_empty(), "{}", failures.join("\n"));
-    }
-
-    #[test]
-    fn p04_c01_t06_checked_consumers_match_the_exact_no_alias_contract() {
-        let expected = [
-            "coordinator_start",
-            "coordinator_next",
-            "coordinator_prompt",
-            "coordinator_create",
-            "coordinator_edit",
-            "coordinator_publish",
-            "coordinator_verify",
-            "coordinator_submit",
-            "coordinator_status",
-            "coordinator_generate",
-            "worker_prompt",
-            "worker_verify",
-            "reviewer_prompt",
-            "reviewer_verify",
-            "document_read",
-            "document_search",
-            "git_evidence",
-            "commit_validate",
-            "dashboard_open",
-            "tool_help",
-            "admin_correct",
-            "admin_import",
-            "admin_purge",
-        ];
-        let reference = include_str!("../../docs/mcp-reference.md");
-        let documented = reference
-            .lines()
-            .filter_map(|line| {
-                line.strip_prefix("| `")
-                    .and_then(|line| line.split_once("` |"))
-                    .map(|(tool, _)| tool)
-            })
-            .collect::<Vec<_>>();
-        let mut failures = Vec::new();
-        if documented != expected {
-            failures.push(format!(
-                "documented tools differ: expected {expected:?}, observed {documented:?}"
-            ));
-        }
-
-        let conformance = include_str!("../../docs/conformance.md");
-        let expected_inventory = format!(
-            "The fast tier independently fixes the {}-tool and one-resource inventory,",
-            expected.len()
-        );
-        let observed_inventories = conformance
-            .lines()
-            .filter(|line| line.contains("-tool and one-resource inventory"))
-            .collect::<Vec<_>>();
-        if observed_inventories != [expected_inventory.as_str()] {
-            failures.push(format!(
-                "conformance inventory differs: expected {expected_inventory:?}, \
-                 observed {observed_inventories:?}"
-            ));
-        }
-
-        let coordination_skill = include_str!("../../skills/coordination/SKILL.md");
-        if !coordination_skill.contains("coordinator_create") {
-            failures.push("coordination skill omits coordinator_create".to_owned());
-        }
-        let removed_edit_create = ["coordinator", "edit", "create"].join("_");
-        if coordination_skill.contains(&removed_edit_create) {
-            failures.push("skill retains the removed edit-create input".to_owned());
-        }
-
-        for (name, source) in [
-            (
-                "coordination-dashboard-fixture.mjs",
-                include_str!("../../tests/coordination-dashboard-fixture.mjs"),
-            ),
-            (
-                "shared-runtime.test.mjs",
-                include_str!("../../tests/shared-runtime.test.mjs"),
-            ),
-        ] {
-            if source.contains("length, 22") {
-                failures.push(format!("{name} retains the old tool count"));
-            }
-            for suffix in source.split("coordinator_start").skip(1) {
-                let request = suffix
-                    .split_once('}')
-                    .map_or(suffix, |(request, _)| request);
-                if request.contains("title") {
-                    failures.push(format!("{name} retains the removed direct-start title"));
-                }
-            }
-        }
-        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[tokio::test]

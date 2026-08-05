@@ -11,20 +11,6 @@ const FIXTURE_REPOSITORY_HEAD_PREFIX: &str = "fixture-repository-head-";
 const FIXTURE_WORKTREE_PATH_PREFIX: &str = "fixture-worktree-path-";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum FixtureCaptureKey {
-    RepositoryPath {
-        repository: String,
-    },
-    RepositoryHead {
-        repository: String,
-    },
-    WorktreePath {
-        repository: String,
-        worktree: String,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FixtureCaptureId(String);
 
 impl FixtureCaptureId {
@@ -53,10 +39,6 @@ impl FixtureCaptureId {
     pub(crate) fn capture_id(&self) -> &str {
         &self.0
     }
-
-    pub(crate) fn decode(&self) -> Option<FixtureCaptureKey> {
-        decode_fixture_capture_id(&self.0)
-    }
 }
 
 pub(crate) fn fixture_capture_ids<'a>(
@@ -77,42 +59,6 @@ pub(crate) fn fixture_capture_ids<'a>(
 
 fn encode_component(component: &str) -> String {
     format!("{}-{component}", component.len())
-}
-
-fn decode_fixture_capture_id(id: &str) -> Option<FixtureCaptureKey> {
-    if let Some(encoded) = id.strip_prefix(FIXTURE_REPOSITORY_PATH_PREFIX) {
-        let (repository, remainder) = decode_component(encoded)?;
-        return remainder
-            .is_empty()
-            .then_some(FixtureCaptureKey::RepositoryPath {
-                repository: repository.to_owned(),
-            });
-    }
-    if let Some(encoded) = id.strip_prefix(FIXTURE_REPOSITORY_HEAD_PREFIX) {
-        let (repository, remainder) = decode_component(encoded)?;
-        return remainder
-            .is_empty()
-            .then_some(FixtureCaptureKey::RepositoryHead {
-                repository: repository.to_owned(),
-            });
-    }
-    let encoded = id.strip_prefix(FIXTURE_WORKTREE_PATH_PREFIX)?;
-    let (repository, remainder) = decode_component(encoded)?;
-    let (worktree, remainder) = decode_component(remainder.strip_prefix('-')?)?;
-    remainder
-        .is_empty()
-        .then_some(FixtureCaptureKey::WorktreePath {
-            repository: repository.to_owned(),
-            worktree: worktree.to_owned(),
-        })
-}
-
-fn decode_component(encoded: &str) -> Option<(&str, &str)> {
-    let separator = encoded.find('-')?;
-    let length = encoded[..separator].parse::<usize>().ok()?;
-    let value_and_remainder = &encoded[separator + 1..];
-    let value = value_and_remainder.get(..length)?;
-    Some((value, &value_and_remainder[length..]))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,7 +138,6 @@ pub(crate) enum CaptureError {
     Unknown { id: String },
     IncompleteParallel { id: String },
     InvalidReference,
-    MissingPointer { id: String, pointer: String },
 }
 
 impl fmt::Display for CaptureError {
@@ -205,12 +150,6 @@ impl fmt::Display for CaptureError {
             }
             Self::InvalidReference => {
                 formatter.write_str("reference object must contain only one string $ref")
-            }
-            Self::MissingPointer { id, pointer } => {
-                write!(
-                    formatter,
-                    "capture {id:?} pointer {pointer:?} did not resolve"
-                )
             }
         }
     }
@@ -245,24 +184,6 @@ impl CaptureStore {
         self.values
             .insert(id.to_owned(), CapturedValue { value, source });
         Ok(())
-    }
-
-    pub(crate) fn capture_pointer(
-        &mut self,
-        id: &str,
-        pointer: &str,
-        observed: &Value,
-        source: CaptureSource,
-    ) -> Result<(), CaptureError> {
-        let value =
-            observed
-                .pointer(pointer)
-                .cloned()
-                .ok_or_else(|| CaptureError::MissingPointer {
-                    id: id.to_owned(),
-                    pointer: pointer.to_owned(),
-                })?;
-        self.publish(id, value, source)
     }
 
     pub(crate) fn reserve_parallel<'a>(
@@ -324,10 +245,6 @@ impl CaptureStore {
             return Err(CaptureError::IncompleteParallel { id: id.to_owned() });
         }
         Err(CaptureError::Unknown { id: id.to_owned() })
-    }
-
-    pub(crate) fn source(&self, id: &str) -> Option<CaptureSource> {
-        self.values.get(id).map(|capture| capture.source)
     }
 
     pub(crate) fn retained_readbacks(&self) -> BTreeMap<String, NormalizedReadbackResult> {

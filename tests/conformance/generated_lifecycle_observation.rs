@@ -389,11 +389,6 @@ fn derive_action(semantic: &Value) -> Result<LifecycleAction, ReceiptMismatch> {
     Ok(action)
 }
 
-#[cfg(test)]
-pub(super) fn derive_action_for_test(semantic: &Value) -> Result<LifecycleAction, ReceiptMismatch> {
-    derive_action(semantic)
-}
-
 fn derive_role(semantic: &Value, action: LifecycleAction) -> Result<Role, ReceiptMismatch> {
     let role = if matches!(
         action,
@@ -3019,14 +3014,6 @@ fn canonical_semantic_json(
     }
     output.push('}');
     output
-}
-
-#[cfg(test)]
-pub(super) fn canonical_semantic_json_for_test(
-    receipt: &ReceiptObservationProjection,
-    tuple: &ObservedLifecycleTuple,
-) -> String {
-    canonical_semantic_json(receipt, tuple)
 }
 
 fn tuple_value(tuple: &ObservedLifecycleTuple) -> Value {

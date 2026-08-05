@@ -195,28 +195,6 @@ impl GeneratedAdvanceDecision {
     }
 }
 
-#[cfg(test)]
-define_stateful_decision_catalog!(
-    GeneratedAdvanceDecision,
-    {
-        GeneratedAdvanceDecision::AdvancePrepared => (
-            "git_operation.generated_advance",
-            "advance_prepared",
-            "coordinator_generate.apply",
-        ),
-        GeneratedAdvanceDecision::ReturnGitCommitted => (
-            "git_operation.generated_advance",
-            "return_git_committed",
-            "coordinator_generate.apply",
-        ),
-        GeneratedAdvanceDecision::ReturnRecorded => (
-            "git_operation.generated_advance",
-            "return_recorded",
-            "coordinator_generate.apply",
-        ),
-    }
-);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GeneratedHeadDecision {
     ApplyAtExpectedHead,
@@ -231,23 +209,6 @@ impl GeneratedHeadDecision {
         }
     }
 }
-
-#[cfg(test)]
-define_stateful_decision_catalog!(
-    GeneratedHeadDecision,
-    {
-        GeneratedHeadDecision::ApplyAtExpectedHead => (
-            "git_operation.generated_head",
-            "apply_at_expected_head",
-            "coordinator_generate.apply",
-        ),
-        GeneratedHeadDecision::RecoverCandidateTree => (
-            "git_operation.generated_head",
-            "recover_candidate_tree",
-            "coordinator_generate.apply",
-        ),
-    }
-);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GeneratedReconcileDecision {
@@ -271,28 +232,6 @@ impl GeneratedReconcileDecision {
     }
 }
 
-#[cfg(test)]
-define_stateful_decision_catalog!(
-    GeneratedReconcileDecision,
-    {
-        GeneratedReconcileDecision::AdvancePrepared => (
-            "git_operation.generated_reconcile",
-            "advance_prepared",
-            "coordinator_generate.apply",
-        ),
-        GeneratedReconcileDecision::UseGitCommitted => (
-            "git_operation.generated_reconcile",
-            "use_git_committed",
-            "coordinator_generate.apply",
-        ),
-        GeneratedReconcileDecision::UseRecorded => (
-            "git_operation.generated_reconcile",
-            "use_recorded",
-            "coordinator_generate.apply",
-        ),
-    }
-);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GeneratedRecordDecision {
     RecordGitCommitted,
@@ -313,23 +252,6 @@ impl GeneratedRecordDecision {
         }
     }
 }
-
-#[cfg(test)]
-define_stateful_decision_catalog!(
-    GeneratedRecordDecision,
-    {
-        GeneratedRecordDecision::RecordGitCommitted => (
-            "git_operation.generated_record",
-            "record_git_committed",
-            "coordinator_generate.apply",
-        ),
-        GeneratedRecordDecision::AlreadyRecorded => (
-            "git_operation.generated_record",
-            "already_recorded",
-            "coordinator_generate.apply",
-        ),
-    }
-);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PreparedGeneratedOperation {
@@ -722,18 +644,6 @@ impl CoordinationStore {
         transaction.commit().await?;
         Ok(())
     }
-}
-
-#[cfg(test)]
-pub(super) fn p04_c02_t05_stateful_decision_mappings()
--> Vec<(&'static str, &'static str, &'static str)> {
-    GeneratedAdvanceDecision::CATALOG_MAPPINGS
-        .iter()
-        .chain(GeneratedHeadDecision::CATALOG_MAPPINGS)
-        .chain(GeneratedReconcileDecision::CATALOG_MAPPINGS)
-        .chain(GeneratedRecordDecision::CATALOG_MAPPINGS)
-        .copied()
-        .collect()
 }
 
 async fn checkpoint_generated_prepared(

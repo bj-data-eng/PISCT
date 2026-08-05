@@ -42,11 +42,6 @@ impl ValidatedScenario {
     pub(crate) fn import_authority(&self, repository: &str) -> Option<&ImportFixtureAuthority> {
         self.import_authorities.get(repository)
     }
-
-    #[cfg(test)]
-    pub(crate) fn document_mut_for_test(&mut self) -> &mut ScenarioDocument {
-        &mut self.document
-    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -101,11 +96,6 @@ impl ScenarioDocument {
 
     pub(crate) fn steps(&self) -> &[Step] {
         &self.steps
-    }
-
-    #[cfg(test)]
-    pub(crate) fn steps_mut_for_test(&mut self) -> &mut [Step] {
-        &mut self.steps
     }
 }
 
@@ -337,32 +327,6 @@ pub(crate) enum Step {
 }
 
 impl Step {
-    pub(crate) const SPEC_AUTHORIZED_KINDS: [&'static str; 9] = [
-        "mcp_call",
-        "git_commit",
-        "git_dirty",
-        "git_clean",
-        "server_restart",
-        "leader_kill",
-        "parallel",
-        "barrier",
-        "readback",
-    ];
-
-    pub(crate) const fn kind(&self) -> &'static str {
-        match self {
-            Self::McpCall { .. } => "mcp_call",
-            Self::GitCommit { .. } => "git_commit",
-            Self::GitDirty { .. } => "git_dirty",
-            Self::GitClean { .. } => "git_clean",
-            Self::ServerRestart { .. } => "server_restart",
-            Self::LeaderKill { .. } => "leader_kill",
-            Self::Parallel { .. } => "parallel",
-            Self::Barrier { .. } => "barrier",
-            Self::Readback { .. } => "readback",
-        }
-    }
-
     pub(crate) fn id(&self) -> &str {
         match self {
             Self::McpCall { id, .. }
@@ -426,65 +390,6 @@ impl Step {
             | Self::Barrier { .. } => None,
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn public_call_parts_mut_for_test(
-        &mut self,
-    ) -> Option<PublicCallPartsMutForTest<'_>> {
-        match self {
-            Self::McpCall {
-                tool,
-                arguments,
-                assertions,
-                state_effect,
-                ..
-            }
-            | Self::Readback {
-                tool,
-                arguments,
-                assertions,
-                state_effect,
-                ..
-            } => Some(PublicCallPartsMutForTest {
-                tool,
-                arguments,
-                assertions,
-                state_effect,
-            }),
-            Self::GitCommit { .. }
-            | Self::GitDirty { .. }
-            | Self::GitClean { .. }
-            | Self::ServerRestart { .. }
-            | Self::LeaderKill { .. }
-            | Self::Parallel { .. }
-            | Self::Barrier { .. } => None,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn remove_capture_for_test(&mut self, capture_id: &str) -> bool {
-        let captures = match self {
-            Self::McpCall { captures, .. } | Self::Readback { captures, .. } => captures,
-            Self::GitCommit { .. }
-            | Self::GitDirty { .. }
-            | Self::GitClean { .. }
-            | Self::ServerRestart { .. }
-            | Self::LeaderKill { .. }
-            | Self::Parallel { .. }
-            | Self::Barrier { .. } => return false,
-        };
-        let original_len = captures.len();
-        captures.retain(|capture| capture.id() != capture_id);
-        captures.len() != original_len
-    }
-}
-
-#[cfg(test)]
-pub(crate) struct PublicCallPartsMutForTest<'a> {
-    pub(crate) tool: &'a mut String,
-    pub(crate) arguments: &'a mut Map<String, Value>,
-    pub(crate) assertions: &'a mut Vec<Assertion>,
-    pub(crate) state_effect: &'a mut StateEffect,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -759,25 +664,6 @@ impl Assertion {
             self,
             Self::PointerPresent { pointer } if pointer == expected_pointer
         )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn replace_pointer_equals_value_for_test(
-        &mut self,
-        expected_pointer: &str,
-        replacement: Value,
-    ) -> bool {
-        match self {
-            Self::PointerEquals {
-                pointer,
-                value: Some(value),
-                capture: None,
-            } if pointer == expected_pointer => {
-                *value = replacement;
-                true
-            }
-            _ => false,
-        }
     }
 }
 

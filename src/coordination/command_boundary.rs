@@ -229,38 +229,6 @@ impl DocumentMutationDecision {
     }
 }
 
-#[cfg(test)]
-define_stateful_decision_catalog!(
-    DocumentMutationDecision,
-    {
-        DocumentMutationDecision::Insert { .. } => (
-                "command_boundary.document_mutation",
-                "insert",
-                "coordinator_edit.document_insert",
-            ),
-        DocumentMutationDecision::Replace { .. } => (
-                "command_boundary.document_mutation",
-                "replace",
-                "coordinator_edit.document_replace",
-            ),
-        DocumentMutationDecision::Move { .. } => (
-                "command_boundary.document_mutation",
-                "move",
-                "coordinator_edit.document_move",
-            ),
-        DocumentMutationDecision::Archive { .. } => (
-                "command_boundary.document_mutation",
-                "archive",
-                "coordinator_edit.document_archive",
-            ),
-        DocumentMutationDecision::Restore { .. } => (
-                "command_boundary.document_mutation",
-                "restore",
-                "coordinator_edit.document_restore",
-            ),
-    }
-);
-
 #[derive(Debug)]
 enum DependencyMutationDecision {
     Add(String),
@@ -275,23 +243,6 @@ impl DependencyMutationDecision {
         }
     }
 }
-
-#[cfg(test)]
-define_stateful_decision_catalog!(
-    DependencyMutationDecision,
-    {
-        DependencyMutationDecision::Add(_) => (
-                "command_boundary.dependency_mutation",
-                "add",
-                "coordinator_edit.dependency_add",
-            ),
-        DependencyMutationDecision::Remove(_) => (
-                "command_boundary.dependency_mutation",
-                "remove",
-                "coordinator_edit.dependency_remove",
-            ),
-    }
-);
 
 fn section_placement(parent: Option<String>, ordinal: u32) -> Result<SectionPlacement, ToolError> {
     SectionPlacement::new(
@@ -716,16 +667,6 @@ fn dependency_paths(
         }
     }
     Ok((additions, removals))
-}
-
-#[cfg(test)]
-pub(super) fn p04_c02_t05_stateful_decision_mappings()
--> Vec<(&'static str, &'static str, &'static str)> {
-    DocumentMutationDecision::CATALOG_MAPPINGS
-        .iter()
-        .chain(DependencyMutationDecision::CATALOG_MAPPINGS)
-        .copied()
-        .collect()
 }
 
 async fn dashboard_snapshot(

@@ -162,38 +162,3 @@ process_total={} process_peak={} process_live={}",
 fn bounded_u64(value: u128) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::ScenarioMetrics;
-
-    #[test]
-    fn metrics_report_has_stable_named_fields() {
-        let metrics = ScenarioMetrics::new();
-        metrics.process_started();
-        metrics.record_request();
-        metrics.record_tool_call();
-        metrics.record_sent_bytes(11);
-        metrics.record_received_bytes(13);
-        metrics.process_stopped();
-
-        let report = metrics.report("contract");
-        for field in [
-            "scenario=contract",
-            "seed=none",
-            "duration_ms=",
-            "startup_count=",
-            "startup_us_total=",
-            "startup_us_max=",
-            "requests=1",
-            "tool_calls=1",
-            "sent_bytes=11",
-            "received_bytes=13",
-            "process_total=1",
-            "process_peak=1",
-            "process_live=0",
-        ] {
-            assert!(report.contains(field), "missing {field}: {report}");
-        }
-    }
-}

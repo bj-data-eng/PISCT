@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const binary = path.join(repository, "target", "release", "surgeist-agent-mcp");
-const packet = "plans/P02-coordination-plane";
 const CLEANUP_TIMEOUT_MS = 30_000;
 
 function withTimeout(promise, milliseconds, message) {
@@ -64,7 +63,7 @@ class Client {
     await this.request("initialize", {
       protocolVersion: "2025-06-18",
       capabilities: {},
-      clientInfo: { name: "p02-dashboard-fixture", version: "1.0.0" }
+      clientInfo: { name: "dashboard-fixture", version: "1.0.0" }
     });
     this.child.stdin.write(`${JSON.stringify({
       jsonrpc: "2.0", method: "notifications/initialized", params: {}
@@ -98,14 +97,14 @@ class Client {
       if (this.child.exitCode !== null || this.child.signalCode !== null) return;
       this.child.stdin.end();
       try {
-        await waitForExit(this.child, "P02 fixture MCP");
+        await waitForExit(this.child, "dashboard fixture MCP");
       } catch (error) {
         this.child.kill("SIGTERM");
         try {
-          await waitForExit(this.child, "terminated P02 fixture MCP");
+          await waitForExit(this.child, "terminated dashboard fixture MCP");
         } catch {
           this.child.kill("SIGKILL");
-          await waitForExit(this.child, "killed P02 fixture MCP");
+          await waitForExit(this.child, "killed dashboard fixture MCP");
         }
         throw error;
       }
@@ -127,24 +126,6 @@ async function prepareFixtureRepository(fixtureRepository) {
     0,
     `fixture repository clone failed\nstdout: ${clone.stdout}\nstderr: ${clone.stderr}`
   );
-  const manifestPath = path.join(fixtureRepository, packet, "manifest.json");
-  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-  await writeFile(
-    manifestPath,
-    JSON.stringify({
-      schema_version:
-        "surgeist-agent:coordination:generated-plans-manifest:v2",
-      renderer_version: manifest.renderer_version,
-      project_path: manifest.project_path,
-      project_folder: manifest.project_folder,
-      snapshot_content_digest: manifest.snapshot_content_digest,
-      retired_allocations: [
-        { path: "P01", disposition: "archived" }
-      ],
-      documents: manifest.documents,
-      files: manifest.files
-    })
-  );
 }
 
 async function main() {
@@ -162,12 +143,12 @@ async function main() {
       await withTimeout(
         rm(directory, { recursive: true, force: true }),
         CLEANUP_TIMEOUT_MS,
-        `P02 fixture setup cleanup timed out after ${CLEANUP_TIMEOUT_MS}ms`
+        `dashboard fixture setup cleanup timed out after ${CLEANUP_TIMEOUT_MS}ms`
       );
     } catch (cleanupError) {
       throw new AggregateError(
         [error, cleanupError],
-        "P02 fixture repository setup and cleanup failed"
+        "dashboard fixture repository setup and cleanup failed"
       );
     }
     throw error;
@@ -194,14 +175,14 @@ async function main() {
       await withTimeout(
         rm(directory, { recursive: true, force: true }),
         CLEANUP_TIMEOUT_MS,
-        `P02 fixture directory cleanup timed out after ${CLEANUP_TIMEOUT_MS}ms`
+        `dashboard fixture directory cleanup timed out after ${CLEANUP_TIMEOUT_MS}ms`
       );
     } catch (error) {
       failures.push(error);
     }
     process.stdout.write("CLEANED\n");
     if (failures.length > 0) {
-      throw new AggregateError(failures, "P02 fixture cleanup failed");
+      throw new AggregateError(failures, "dashboard fixture cleanup failed");
     }
   };
   const cleanup = () => {
@@ -230,22 +211,22 @@ async function main() {
     const emptySnapshot = await fetch(new URL("/api/snapshot", emptyUrl));
     assert.deepEqual((await emptySnapshot.json()).workspaces, []);
 
-    const importRequest = {
-      project_folder: packet,
+    const createRequest = {
+      title: "Dashboard fixture",
       expected_workspace_cursor: 0
     };
     await assert.rejects(
-      client.tool("admin_import", importRequest, null),
+      client.tool("coordinator_create", createRequest, null),
       /missing Codex turn workspace metadata/u
     );
     await assert.rejects(
-      client.tool("admin_import", importRequest, { [directory]: {} }),
+      client.tool("coordinator_create", createRequest, { [directory]: {} }),
       /not a trusted Git worktree/u
     );
     await assert.rejects(
       client.tool(
-        "admin_import",
-        importRequest,
+        "coordinator_create",
+        createRequest,
         { [fixtureRepository]: {}, [directory]: {} }
       ),
       /more than one active Codex workspace/u
@@ -253,16 +234,17 @@ async function main() {
     const rejectedSnapshot = await fetch(new URL("/api/snapshot", emptyUrl));
     assert.deepEqual((await rejectedSnapshot.json()).workspaces, []);
 
-    await client.tool("admin_import", importRequest);
-    await client.tool("coordinator_start", { path: "P02" });
+    const created = await client.tool("coordinator_create", createRequest);
+    assert.equal(created.path, "P01");
+    await client.tool("coordinator_start", { path: "P01" });
     const opened = await client.tool("dashboard_open", { format: "json" });
     const url = opened.dashboard.dashboard_url;
     const dashboardUrl = new URL(url);
     assert.match(dashboardUrl.origin, /^http:\/\/127\.0\.0\.1:\d+$/u);
     assert.equal(dashboardUrl.pathname, "/dashboard");
     assert.match(dashboardUrl.searchParams.get("workspace"), /^repo-sha256:[0-9a-f]{64}$/u);
-    assert.equal(dashboardUrl.searchParams.get("project"), "P02");
-    assert.equal(dashboardUrl.searchParams.get("path"), "P02");
+    assert.equal(dashboardUrl.searchParams.get("project"), "P01");
+    assert.equal(dashboardUrl.searchParams.get("path"), "P01");
     if (mode === "serve") {
       process.stdout.write(`${url}\n`);
       await new Promise(() => {});
@@ -276,7 +258,7 @@ async function main() {
       dashboardUrl.searchParams.get("workspace")
     );
     assert.equal(body.workspaces[0].title, "surgeist-agent");
-    assert.equal(body.workspaces[0].projects[0].path, "P02");
+    assert.equal(body.workspaces[0].projects[0].path, "P01");
     process.stdout.write(`${url}\n`);
   } finally {
     await cleanup();

@@ -98,15 +98,6 @@ impl CapabilityCell {
     pub(super) const fn readback_id(self) -> &'static str {
         self.readback_id
     }
-
-    pub(super) const fn prefix_len(self) -> usize {
-        self.prefix_len
-    }
-
-    #[cfg(test)]
-    pub(super) fn set_role_for_test(&mut self, role: Role) {
-        self.role = role;
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -116,66 +107,21 @@ pub(super) struct AuthoredTemplate {
     capabilities: Vec<CapabilityCell>,
 }
 
-impl AuthoredTemplate {
-    #[cfg(test)]
-    pub(super) fn document_mut(&mut self) -> &mut Value {
-        &mut self.document
-    }
-
-    #[cfg(test)]
-    pub(super) fn capabilities_mut(&mut self) -> &mut Vec<CapabilityCell> {
-        &mut self.capabilities
-    }
-}
-
 #[derive(Debug, Clone)]
 pub(super) struct AuthoredTemplates {
     templates: Vec<AuthoredTemplate>,
 }
 
-impl AuthoredTemplates {
-    #[cfg(test)]
-    pub(super) fn remove(&mut self, family: TemplateFamily) {
-        self.templates.retain(|template| template.family != family);
-    }
-
-    #[cfg(test)]
-    pub(super) fn template_mut(&mut self, family: TemplateFamily) -> &mut AuthoredTemplate {
-        self.templates
-            .iter_mut()
-            .find(|template| template.family == family)
-            .expect("authored template family")
-    }
-
-    #[cfg(test)]
-    pub(super) fn replace_document_from(&mut self, target: TemplateFamily, source: TemplateFamily) {
-        let replacement = self
-            .templates
-            .iter()
-            .find(|template| template.family == source)
-            .expect("source template family")
-            .document
-            .clone();
-        self.template_mut(target).document = replacement;
-    }
-}
-
 #[derive(Debug)]
 pub(super) struct GeneratedTemplate {
     family: TemplateFamily,
-    scenario: ValidatedScenario,
     prefixes: Vec<ValidatedScenario>,
     capabilities: Vec<CapabilityCell>,
-    max_steps: usize,
 }
 
 impl GeneratedTemplate {
     pub(super) const fn family(&self) -> TemplateFamily {
         self.family
-    }
-
-    pub(super) const fn scenario(&self) -> &ValidatedScenario {
-        &self.scenario
     }
 
     pub(super) fn prefixes(&self) -> &[ValidatedScenario] {
@@ -184,10 +130,6 @@ impl GeneratedTemplate {
 
     pub(super) fn capabilities(&self) -> &[CapabilityCell] {
         &self.capabilities
-    }
-
-    pub(super) const fn max_steps(&self) -> usize {
-        self.max_steps
     }
 }
 
@@ -204,30 +146,6 @@ impl GeneratedTemplates {
 
     pub(super) const fn validated_max_steps(&self) -> usize {
         self.validated_max_steps
-    }
-
-    #[cfg(test)]
-    pub(super) fn prefix_mut_for_test(
-        &mut self,
-        family: TemplateFamily,
-        call_id: &str,
-    ) -> &mut ValidatedScenario {
-        let template = self
-            .families
-            .iter_mut()
-            .find(|template| template.family == family)
-            .expect("generated template family");
-        template
-            .prefixes
-            .iter_mut()
-            .find(|prefix| {
-                prefix
-                    .document()
-                    .steps()
-                    .iter()
-                    .any(|step| step.id() == call_id)
-            })
-            .expect("generated template prefix containing call")
     }
 }
 
@@ -277,11 +195,6 @@ pub(super) fn generated_templates() -> Result<GeneratedTemplates, GenerationErro
     build_templates(authored_templates())
 }
 
-#[cfg(test)]
-pub(super) fn authored_templates_for_test() -> AuthoredTemplates {
-    authored_templates()
-}
-
 pub(super) fn build_templates(
     authored: AuthoredTemplates,
 ) -> Result<GeneratedTemplates, GenerationError> {
@@ -324,10 +237,8 @@ pub(super) fn build_templates(
         validated_max_steps = validated_max_steps.max(max_steps);
         families.push(GeneratedTemplate {
             family,
-            scenario,
             prefixes,
             capabilities: authored_template.capabilities,
-            max_steps,
         });
     }
     Ok(GeneratedTemplates {

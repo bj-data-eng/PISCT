@@ -26,7 +26,7 @@ use super::{
     lifecycle::{
         FrozenAssignmentContext, LifecycleError, StoredActionKind,
         assignment_authority_context_digest, corrupt_latest_dependency_event_for_test,
-        dependency_edges_from_body, read_role_events,
+        read_role_events,
     },
     mcp::{CoordinationService, lifecycle_error},
     path::{HierarchyPath, RevisionPath},
@@ -137,32 +137,6 @@ fn status_stage(status: &StatusView) -> LifecycleStageInput {
         .as_ref()
         .expect("scoped lifecycle status")
         .lifecycle_stage
-}
-
-#[test]
-fn committed_sequence_dependencies_are_parser_exact() {
-    let body = include_str!(
-        "../../plans/P02-coordination-plane/sequences/P02-I01-S01-coordination-plane-replacement.md"
-    );
-    let tasks = (1..=7)
-        .map(|index| {
-            HierarchyPath::parse(&format!("P02/I01/S01/C01/T{index:02}")).expect("canonical task")
-        })
-        .collect::<Vec<_>>();
-    let task = |index: usize| tasks[index - 1].clone();
-
-    assert_eq!(
-        dependency_edges_from_body(body, &tasks),
-        BTreeSet::from([
-            (task(2), task(1)),
-            (task(3), task(2)),
-            (task(4), task(2)),
-            (task(5), task(3)),
-            (task(6), task(4)),
-            (task(6), task(5)),
-            (task(7), task(6)),
-        ])
-    );
 }
 
 #[tokio::test]

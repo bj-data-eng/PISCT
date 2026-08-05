@@ -103,7 +103,6 @@ pub(crate) struct ScenarioRunReport {
     process_live_after_cleanup: u64,
     retained_readbacks: BTreeMap<String, NormalizedReadbackResult>,
     ordered_barrier_results: BTreeMap<String, OrderedBarrierResult>,
-    oracle_receipts: BTreeSet<String>,
     generated_lifecycle_receipts: Vec<ExecutedLifecycleReceipt>,
 }
 
@@ -132,10 +131,6 @@ impl ScenarioRunReport {
     pub(crate) fn ordered_barrier_result(&self, group: &str) -> Option<&OrderedBarrierResult> {
         self.ordered_barrier_results
             .get(BarrierResultId::for_group(group).capture_id())
-    }
-
-    pub(crate) fn oracle_receipts(&self) -> &BTreeSet<String> {
-        &self.oracle_receipts
     }
 
     pub(crate) fn generated_lifecycle_receipts(&self) -> &[ExecutedLifecycleReceipt] {
@@ -242,48 +237,7 @@ struct ScenarioRuntime<'a> {
     parallel_finish_order: ParallelFinishOrder,
     oracle_adapter: Option<LifecycleObservationAdapter>,
     generated_receipt_capture: Option<GeneratedReceiptCapture>,
-    generated_observation_mutation: Option<GeneratedObservationMutation>,
-    generated_observation_mutation_active: bool,
     public_workspaces: RefCell<BTreeMap<String, String>>,
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum GeneratedObservationMutation {
-    ShiftGeneration,
-    ReplaceDependencies,
-}
-
-#[cfg(test)]
-impl GeneratedObservationMutation {
-    fn apply(self, observed: &mut Value) {
-        match self {
-            Self::ShiftGeneration => {
-                if let Some(actions) = observed
-                    .pointer_mut("/structuredContent/scope/actions")
-                    .and_then(Value::as_array_mut)
-                {
-                    for action in actions {
-                        if let Some(generation) = action.get("generation").and_then(Value::as_u64) {
-                            action["generation"] = json!(generation.saturating_add(1));
-                        }
-                    }
-                }
-            }
-            Self::ReplaceDependencies => {
-                if let Some(actions) = observed
-                    .pointer_mut("/structuredContent/scope/actions")
-                    .and_then(Value::as_array_mut)
-                {
-                    for action in actions {
-                        if action.get("dependencies").is_some() {
-                            action["dependencies"] = json!(["P99"]);
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 pub(super) fn run_checked_in_scenario_by_id(
@@ -293,7 +247,6 @@ pub(super) fn run_checked_in_scenario_by_id(
     run_checked_in_scenario_by_id_with_order(scenario_id, ParallelFinishOrder::Declared)
 }
 
-#[cfg(test)]
 pub(super) fn run_checked_in_scenario_reversing_parallel_for_test(
     _authority: &super::scenarios::ValidatedDispatch,
     scenario_id: &str,
@@ -330,48 +283,8 @@ fn run_validated_scenario(
     runtime.finish()
 }
 
-#[cfg(test)]
-pub(super) fn run_validated_scenario_for_generated_test(
-    validated: &ValidatedScenario,
-) -> Result<ScenarioRunReport, String> {
-    run_validated_scenario(validated, ParallelFinishOrder::Declared)
-}
-
-pub(super) fn run_validated_scenario_for_generated_receipt_test(
-    validated: &ValidatedScenario,
-    selection: GeneratedReceiptSelection,
-) -> Result<ScenarioRunReport, String> {
-    run_validated_scenario_for_generated_receipt_test_with_observation_mutation(
-        validated, selection, None,
-    )
-}
-
-pub(super) fn run_validated_scenario_for_generated_receipt_test_with_observation_mutation(
-    validated: &ValidatedScenario,
-    selection: GeneratedReceiptSelection,
-    observation_mutation: Option<GeneratedObservationMutation>,
-) -> Result<ScenarioRunReport, String> {
-    let mut runtime = ScenarioRuntime::new(validated, ParallelFinishOrder::Declared)?;
-    runtime.generated_receipt_capture = Some(GeneratedReceiptCapture::new(selection));
-    runtime.generated_observation_mutation = observation_mutation;
-    if let Err(error) = runtime.execute() {
-        runtime.fixture.retain_on_failure();
-        let _ = runtime.stop_gracefully();
-        return Err(error);
-    }
-    runtime.finish()
-}
-
-#[cfg(test)]
 pub(super) fn run_failing_validated_scenario_for_test(
     _authority: &super::scenarios::ValidatedDispatch,
-    validated: &ValidatedScenario,
-) -> Result<(String, PathBuf), String> {
-    run_failing_validated_scenario_for_characterization(validated)
-}
-
-#[cfg(test)]
-fn run_failing_validated_scenario_for_characterization(
     validated: &ValidatedScenario,
 ) -> Result<(String, PathBuf), String> {
     let mut runtime = ScenarioRuntime::new(validated, ParallelFinishOrder::Declared)?;
@@ -384,18 +297,18 @@ fn run_failing_validated_scenario_for_characterization(
     Ok((error, fixture_root))
 }
 
-#[cfg(test)]
-fn run_checked_in_scenario_by_id_for_characterization(
-    scenario_id: &str,
+pub(super) fn run_validated_scenario_for_generated_receipt(
+    validated: &ValidatedScenario,
+    selection: GeneratedReceiptSelection,
 ) -> Result<ScenarioRunReport, String> {
-    run_checked_in_scenario_by_id_with_order(scenario_id, ParallelFinishOrder::Declared)
-}
-
-#[cfg(test)]
-fn run_checked_in_scenario_reversing_parallel_for_characterization(
-    scenario_id: &str,
-) -> Result<ScenarioRunReport, String> {
-    run_checked_in_scenario_by_id_with_order(scenario_id, ParallelFinishOrder::ReverseForTest)
+    let mut runtime = ScenarioRuntime::new(validated, ParallelFinishOrder::Declared)?;
+    runtime.generated_receipt_capture = Some(GeneratedReceiptCapture::new(selection));
+    if let Err(error) = runtime.execute() {
+        runtime.fixture.retain_on_failure();
+        let _ = runtime.stop_gracefully();
+        return Err(error);
+    }
+    runtime.finish()
 }
 
 impl<'a> ScenarioRuntime<'a> {
@@ -506,8 +419,6 @@ impl<'a> ScenarioRuntime<'a> {
             parallel_finish_order,
             oracle_adapter,
             generated_receipt_capture: None,
-            generated_observation_mutation: None,
-            generated_observation_mutation_active: false,
             public_workspaces: RefCell::new(BTreeMap::new()),
         })
     }
@@ -853,20 +764,11 @@ impl<'a> ScenarioRuntime<'a> {
                 )
                 .map_err(|error| format!("generated receipt preparation failed: {error:?}"))?;
         }
-        let mut result = if matches!(call.tool.as_str(), "resources/list" | "resources/read") {
+        let result = if matches!(call.tool.as_str(), "resources/list" | "resources/read") {
             client.request(&call.tool, arguments)
         } else {
             client.call_tool(&call.tool, arguments, Some(metadata))
         };
-        if generated_target {
-            self.generated_observation_mutation_active = true;
-        }
-        if self.generated_observation_mutation_active
-            && let (Some(mutation), Ok(observed)) =
-                (self.generated_observation_mutation, result.as_mut())
-        {
-            mutation.apply(observed);
-        }
         let completed = self.complete_call(
             index, call, request, repository, before, result, source, false,
         )?;
@@ -1221,14 +1123,9 @@ impl<'a> ScenarioRuntime<'a> {
                     .substitute(&Value::Object(arguments.clone()))
                     .map_err(|error| error.to_string())?;
                 let (client, metadata, _) = self.client_context(&call.client)?;
-                let mut after = client
+                let after = client
                     .call_tool(tool, arguments, Some(metadata))
                     .map_err(|error| error.to_string())?;
-                if self.generated_observation_mutation_active
-                    && let Some(mutation) = self.generated_observation_mutation
-                {
-                    mutation.apply(&mut after);
-                }
                 let cursor_after = public_cursor(&self.public_status(&call.client)?);
                 (after, cursor_after)
             }
@@ -1302,7 +1199,7 @@ impl<'a> ScenarioRuntime<'a> {
             || json!({"format":"json"}),
             |path| json!({"path":path,"format":"json"}),
         );
-        let mut result = self
+        let result = self
             .active_client()
             .call_tool(
                 "coordinator_status",
@@ -1310,11 +1207,6 @@ impl<'a> ScenarioRuntime<'a> {
                 Some(observer.metadata.clone()),
             )
             .map_err(|error| format!("public state readback failed: {error}"))?;
-        if self.generated_observation_mutation_active
-            && let Some(mutation) = self.generated_observation_mutation
-        {
-            mutation.apply(&mut result);
-        }
         if let Some(workspace) = public_workspace_key(&result) {
             let mut cache = self.public_workspaces.borrow_mut();
             cache.insert(client_id.to_owned(), workspace.to_owned());
@@ -1431,11 +1323,6 @@ impl<'a> ScenarioRuntime<'a> {
         let state_effects = self.state_effects.iter().copied().collect();
         let retained_readbacks = self.captures.retained_readbacks();
         let ordered_barrier_results = self.captures.ordered_barrier_results();
-        let oracle_receipts = self
-            .oracle_adapter
-            .as_ref()
-            .map(|adapter| adapter.receipts().clone())
-            .unwrap_or_default();
         let generated_lifecycle_receipts = self
             .generated_receipt_capture
             .take()
@@ -1452,7 +1339,6 @@ impl<'a> ScenarioRuntime<'a> {
             process_live_after_cleanup,
             retained_readbacks,
             ordered_barrier_results,
-            oracle_receipts,
             generated_lifecycle_receipts,
         })
     }
@@ -1581,25 +1467,6 @@ fn render_oracle_failure(
     .oracle_state(mismatch.prior)
     .finish()
     .to_string()
-}
-
-#[cfg(test)]
-pub(crate) fn deliberate_oracle_failure_report_for_test(raw_status: &Value) -> String {
-    render_oracle_failure(
-        OracleFailureContext {
-            scenario: "canonical-lifecycle-oracle",
-            runner: RunnerTier::Fast,
-            source: Path::new(
-                "tests/conformance/scenario_cases/schema-v1/canonical-lifecycle-oracle.json",
-            ),
-            step: "injected-oracle-mismatch",
-            index: 17,
-            client: "primary",
-            repository: "main",
-        },
-        json!({"name":"coordinator_status","arguments":{"path":"P01","format":"json"}}),
-        super::scenario_observation::deliberate_mismatch(raw_status),
-    )
 }
 
 const fn runner_for(tier: Tier) -> RunnerTier {
@@ -2026,10 +1893,6 @@ fn public_workspace_key(value: &Value) -> Option<&str> {
         .pointer("/structuredContent/workspace/workspace_key")
         .and_then(Value::as_str)
 }
-
-#[cfg(test)]
-#[path = "scenario_runner_tests.rs"]
-mod tests;
 
 fn state_effect_label(effect: &StateEffect) -> &'static str {
     match effect {

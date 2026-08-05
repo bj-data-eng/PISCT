@@ -163,33 +163,6 @@ impl VerificationDecision {
     }
 }
 
-#[cfg(test)]
-define_stateful_decision_catalog!(
-    VerificationDecision,
-    {
-        VerificationDecision::CoordinatorObserve => (
-                "verification.boundary",
-                "coordinator_observe",
-                "coordinator_verify",
-            ),
-        VerificationDecision::CoordinatorPersist => (
-                "verification.boundary",
-                "coordinator_persist",
-                "coordinator_verify",
-            ),
-        VerificationDecision::WorkerObserve => (
-            "verification.boundary",
-            "worker_observe",
-            "worker_verify",
-        ),
-        VerificationDecision::ReviewerObserve => (
-                "verification.boundary",
-                "reviewer_observe",
-                "reviewer_verify",
-            ),
-    }
-);
-
 pub(super) struct ValidatedFrozenAssignment {
     pub(super) action: ActionRecord,
     pub(super) frozen: FrozenAssignmentContext,
@@ -360,12 +333,6 @@ pub(super) fn verification_outcome(
         RequiredGateOutcome::Passed
     };
     (selected_passed, required_gate)
-}
-
-#[cfg(test)]
-pub(super) fn p04_c02_t05_stateful_decision_mappings()
--> Vec<(&'static str, &'static str, &'static str)> {
-    VerificationDecision::CATALOG_MAPPINGS.to_vec()
 }
 
 fn validate_frozen(

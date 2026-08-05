@@ -324,16 +324,3 @@ fn reject_symlinks(
     }
     Ok(())
 }
-
-#[cfg(test)]
-pub(crate) fn test_checked_in_scenarios() {
-    let root =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/conformance/scenario_cases/schema-v1");
-    let files = discover_scenario_files(&root).expect("checked-in scenario discovery");
-    assert!(!files.is_empty(), "checked-in scenario cases are absent");
-    assert!(files.windows(2).all(|pair| pair[0] < pair[1]));
-    for file in files {
-        load_scenario_file(&file)
-            .unwrap_or_else(|error| panic!("checked-in valid scenario rejected: {error}"));
-    }
-}

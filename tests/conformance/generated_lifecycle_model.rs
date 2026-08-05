@@ -38,21 +38,6 @@ pub(super) enum LifecycleAction {
 }
 
 impl LifecycleAction {
-    pub(super) const ALL: [Self; 12] = [
-        Self::FreshStart,
-        Self::ImportedCandidateStart,
-        Self::Reserve,
-        Self::Reseed,
-        Self::RecordCompletion,
-        Self::Complete,
-        Self::AcceptReview,
-        Self::RequestCorrection,
-        Self::ReturnAssignment,
-        Self::Invalidate,
-        Self::AttestPublication,
-        Self::Publish,
-    ];
-
     pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::FreshStart => "fresh start",
@@ -79,8 +64,6 @@ pub(super) enum Role {
 }
 
 impl Role {
-    pub(super) const ALL: [Self; 3] = [Self::Coordinator, Self::Worker, Self::Reviewer];
-
     pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::Coordinator => "coordinator",
@@ -103,17 +86,6 @@ pub(super) enum Stage {
 }
 
 impl Stage {
-    pub(super) const ALL: [Self; 8] = [
-        Self::NotStarted,
-        Self::AuthoredPlanning,
-        Self::PlanningReview,
-        Self::Implementation,
-        Self::TaskReview,
-        Self::HolisticReview,
-        Self::PublicationEligible,
-        Self::Published,
-    ];
-
     pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::NotStarted => "not started",
@@ -139,15 +111,6 @@ pub(super) enum PathKind {
 }
 
 impl PathKind {
-    pub(super) const ALL: [Self; 6] = [
-        Self::Project,
-        Self::Initiative,
-        Self::Sequence,
-        Self::Cycle,
-        Self::FirstTask,
-        Self::SecondTask,
-    ];
-
     pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::Project => "project",
@@ -169,13 +132,6 @@ pub(super) enum AuthorityMode {
 }
 
 impl AuthorityMode {
-    pub(super) const ALL: [Self; 4] = [
-        Self::Authorized,
-        Self::StaleGeneration,
-        Self::WrongWorkspace,
-        Self::WrongAssignmentKey,
-    ];
-
     pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::Authorized => "authorized",
@@ -195,13 +151,6 @@ pub(super) enum ResultClass {
 }
 
 impl ResultClass {
-    pub(super) const ALL: [Self; 4] = [
-        Self::Success,
-        Self::CoordinationRejected,
-        Self::StaleGeneration,
-        Self::AuthorizationDenied,
-    ];
-
     pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::Success => "success",
@@ -336,10 +285,6 @@ impl GeneratedLifecycleAxes {
         Self { seed }
     }
 
-    pub(super) const fn seed(self) -> FrozenSeed {
-        self.seed
-    }
-
     pub(super) fn author(
         self,
         values: [AxisValue; 6],
@@ -367,20 +312,6 @@ pub(super) struct AuthoredTupleError {
     position: usize,
     expected: Axis,
     actual: Axis,
-}
-
-impl AuthoredTupleError {
-    pub(super) const fn position(self) -> usize {
-        self.position
-    }
-
-    pub(super) const fn expected(self) -> Axis {
-        self.expected
-    }
-
-    pub(super) const fn actual(self) -> Axis {
-        self.actual
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -512,16 +443,6 @@ pub(super) enum Incompatibility {
 }
 
 impl Incompatibility {
-    pub(super) const ALL: [Self; 7] = [
-        Self::UnreachablePreState,
-        Self::ActionMismatch,
-        Self::RoleMismatch,
-        Self::TargetUnavailable,
-        Self::AuthorityUnconstructible,
-        Self::ResultMismatch,
-        Self::MissingReadbackClosure,
-    ];
-
     pub(super) const fn predicate(self) -> u8 {
         match self {
             Self::UnreachablePreState => 1,
@@ -666,12 +587,5 @@ impl ObservedLifecycleTuple {
 
     pub(super) const fn values(&self) -> &[AxisValue; 6] {
         &self.values
-    }
-
-    pub(super) const fn authority_mode(&self) -> AuthorityMode {
-        let AxisValue::AuthorityMode(value) = self.values[4] else {
-            unreachable!()
-        };
-        value
     }
 }

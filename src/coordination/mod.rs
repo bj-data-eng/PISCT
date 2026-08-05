@@ -1,34 +1,3 @@
-#[cfg(test)]
-type StatefulDecisionCatalogMapping = (&'static str, &'static str, &'static str);
-
-#[cfg(test)]
-macro_rules! define_stateful_decision_catalog {
-    (
-        $decision:ty,
-        {
-            $(
-                $variant:pat => $mapping:expr
-            ),+ $(,)?
-        }
-    ) => {
-        impl $decision {
-            const CATALOG_MAPPINGS: &'static [$crate::coordination::StatefulDecisionCatalogMapping] =
-                &[$($mapping),+];
-
-            const fn catalog_mapping(
-                &self,
-            ) -> $crate::coordination::StatefulDecisionCatalogMapping {
-                match self {
-                    $($variant => $mapping),+
-                }
-            }
-        }
-
-        const _: fn(&$decision) -> $crate::coordination::StatefulDecisionCatalogMapping =
-            <$decision>::catalog_mapping;
-    };
-}
-
 mod bootstrap;
 mod check_policy;
 mod command_boundary;

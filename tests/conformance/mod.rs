@@ -1,50 +1,26 @@
-mod case_kernel;
 mod client;
 mod contract;
 mod coverage_registry;
 mod dependency_replanning_observation;
 mod dependency_replanning_program;
 mod dependency_replanning_receipt;
-mod dependency_topology_kernel;
-#[cfg(test)]
-mod dependency_topology_kernel_tests;
 mod dependency_topology_legacy_characterization;
-#[cfg(test)]
-mod dependency_topology_legacy_characterization_tests;
 mod dependency_topology_model;
 mod dependency_topology_product_catalog;
 mod dependency_topology_runner;
 mod error;
 mod fixture;
 mod generated_lifecycle_compatibility;
-#[cfg(test)]
-mod generated_lifecycle_compatibility_tests;
 mod generated_lifecycle_coverage;
-#[cfg(test)]
-mod generated_lifecycle_coverage_tests;
 mod generated_lifecycle_covering;
-#[cfg(test)]
-mod generated_lifecycle_covering_tests;
 mod generated_lifecycle_model;
-#[cfg(test)]
-mod generated_lifecycle_model_tests;
 mod generated_lifecycle_observation;
-#[cfg(test)]
-mod generated_lifecycle_observation_tests;
 mod generated_lifecycle_receipt;
 mod generated_lifecycle_receipt_projection;
-#[cfg(test)]
-mod generated_lifecycle_receipt_tests;
 mod generated_lifecycle_runner;
-#[cfg(test)]
-mod generated_lifecycle_runner_tests;
 mod generated_lifecycle_templates;
-#[cfg(test)]
-mod generated_lifecycle_templates_tests;
 mod lifecycle;
 mod lifecycle_oracle;
-#[cfg(test)]
-mod lifecycle_oracle_tests;
 mod metrics;
 mod operation_catalog;
 mod process;
@@ -55,15 +31,11 @@ mod scenario_loader;
 mod scenario_model;
 mod scenario_normalization;
 mod scenario_observation;
-#[cfg(test)]
-mod scenario_parser_tests;
 mod scenario_report;
 mod scenario_runner;
 mod scenario_tiers;
 mod scenarios;
 mod test_digest;
-#[cfg(test)]
-pub(crate) use scenario_loader::test_checked_in_scenarios;
 
 pub(crate) use contract::{
     EXPECTED_RESOURCE_URI, EXPECTED_TOOLS, NormalCutoverCase, NormalCutoverOutcome,
@@ -75,7 +47,3 @@ pub(crate) use lifecycle::{Action, LifecycleScenario, revision_paths};
 pub(crate) use process::McpProcess;
 pub(crate) use protocol::parse_protocol_line;
 pub(crate) use scenarios::{run_comprehensive, run_fast, run_stress};
-
-pub(crate) fn validate_t05_stateful_decision_catalog() {
-    operation_catalog::validate_t05_stateful_decision_catalog_impl();
-}

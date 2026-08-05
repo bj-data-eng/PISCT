@@ -7,9 +7,7 @@ use std::{
 use super::{
     generated_lifecycle_compatibility::derive_pair_inventories,
     generated_lifecycle_covering::derive_generated_covering,
-    generated_lifecycle_model::{
-        Axis, AxisValue, CompatibleLifecycleCase, CrossAxisPair, FrozenSeed,
-    },
+    generated_lifecycle_model::{AxisValue, CompatibleLifecycleCase, CrossAxisPair, FrozenSeed},
     generated_lifecycle_observation::{DerivedCoverage, ReceiptAudit, ReceiptMismatch, sha256_hex},
     generated_lifecycle_receipt_projection::ReceiptObservationProjection,
 };
@@ -122,63 +120,6 @@ impl GeneratedCoverageAudit {
     pub(super) fn close(self) -> Result<GeneratedCoverageReport, CoverageClosureError> {
         close_coverage(self)
     }
-
-    #[cfg(test)]
-    pub(super) fn remove_first_required_pair_claim_for_test(&mut self) -> CrossAxisPair {
-        let pair = self.inventory.required_pairs()[0];
-        self.pair_witnesses.remove(&pair);
-        pair
-    }
-
-    #[cfg(test)]
-    pub(super) fn remove_first_transition_claim_for_test(&mut self) -> String {
-        let transition = self
-            .transition_witnesses
-            .keys()
-            .next()
-            .expect("generated transition")
-            .clone();
-        self.transition_witnesses.remove(&transition);
-        transition
-    }
-
-    #[cfg(test)]
-    pub(super) fn credit_first_excluded_pair_for_test(&mut self) -> CrossAxisPair {
-        let pair = self.inventory.excluded_pairs()[0].pair();
-        self.pair_witnesses
-            .insert(pair, BTreeSet::from([self.receipts[0].ordinal]));
-        pair
-    }
-
-    #[cfg(test)]
-    pub(super) fn replace_first_pair_witness_with_missing_receipt_for_test(
-        &mut self,
-    ) -> (CrossAxisPair, usize) {
-        let pair = *self.pair_witnesses.keys().next().expect("required pair");
-        let ordinal = self.receipts.len() + 1;
-        self.pair_witnesses.insert(pair, BTreeSet::from([ordinal]));
-        (pair, ordinal)
-    }
-
-    #[cfg(test)]
-    pub(super) fn replace_first_digest_with_label_digest_for_test(&mut self) -> usize {
-        let ordinal = self.receipts[0].ordinal;
-        self.semantic_digests
-            .insert(ordinal, format!("sha256:{}", sha256_hex(b"authored-label")));
-        ordinal
-    }
-
-    #[cfg(test)]
-    pub(super) fn remove_first_axis_value_claim_for_test(&mut self, axis: Axis) -> AxisValue {
-        let value = self
-            .axis_witnesses
-            .keys()
-            .find(|value| value.axis() == axis)
-            .copied()
-            .expect("observed axis value");
-        self.axis_witnesses.remove(&value);
-        value
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -214,26 +155,11 @@ pub(super) enum CoverageClosureError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct GeneratedCoverageReport {
     bytes: Vec<u8>,
-    selected_cases: usize,
-    executed_receipts: usize,
-    cleanup_closed: bool,
 }
 
 impl GeneratedCoverageReport {
     pub(super) fn report_bytes(&self) -> &[u8] {
         &self.bytes
-    }
-
-    pub(super) const fn selected_cases(&self) -> usize {
-        self.selected_cases
-    }
-
-    pub(super) const fn executed_receipts(&self) -> usize {
-        self.executed_receipts
-    }
-
-    pub(super) const fn cleanup_closed(&self) -> bool {
-        self.cleanup_closed
     }
 }
 
@@ -378,12 +304,7 @@ fn close_coverage(
     }
 
     let bytes = render_report(&audit, inventory, covering);
-    Ok(GeneratedCoverageReport {
-        bytes,
-        selected_cases: covering.selected().len(),
-        executed_receipts: audit.receipts.len(),
-        cleanup_closed: true,
-    })
+    Ok(GeneratedCoverageReport { bytes })
 }
 
 fn first_map_difference<K: Ord + Clone, V: PartialEq>(

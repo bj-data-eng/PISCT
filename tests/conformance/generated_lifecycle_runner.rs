@@ -9,19 +9,12 @@ use super::{
     generated_lifecycle_observation::ReceiptMismatch,
     generated_lifecycle_receipt::{ExecutedLifecycleReceipt, GeneratedReceiptSelection},
     generated_lifecycle_templates::{GeneratedTemplates, generated_templates},
-    scenario_runner::{
-        GeneratedObservationMutation,
-        run_validated_scenario_for_generated_receipt_test_with_observation_mutation,
-    },
+    scenario_runner::run_validated_scenario_for_generated_receipt,
 };
 
 pub(super) const GENERATED_SCENARIO_ID: &str = "generated-lifecycle-model";
 const SEED_VARIABLE: &str = "SURGEIST_CONFORMANCE_GENERATED_SEED";
 const PREFIX_VARIABLE: &str = "SURGEIST_CONFORMANCE_GENERATED_PREFIX";
-
-pub(super) const fn generated_filter_variables() -> (&'static str, &'static str) {
-    (SEED_VARIABLE, PREFIX_VARIABLE)
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum GeneratedFilter {
@@ -206,36 +199,6 @@ pub(super) struct FailureDiagnostic {
     evaluations: usize,
     predecessor_passed: bool,
     failure: ReceiptFailure,
-}
-
-impl FailureDiagnostic {
-    pub(super) const fn original_length(&self) -> usize {
-        self.original_length
-    }
-
-    pub(super) const fn minimal_prefix(&self) -> usize {
-        self.minimal_prefix
-    }
-
-    pub(super) const fn evaluations(&self) -> usize {
-        self.evaluations
-    }
-
-    pub(super) const fn predecessor_passed(&self) -> bool {
-        self.predecessor_passed
-    }
-
-    pub(super) fn failing_case(&self) -> &str {
-        &self.failure.case
-    }
-
-    pub(super) fn failing_step(&self) -> &str {
-        &self.failure.step
-    }
-
-    pub(super) const fn receipt_mismatch(&self) -> ReceiptMismatch {
-        self.failure.mismatch
-    }
 }
 
 impl fmt::Display for FailureDiagnostic {
@@ -425,7 +388,6 @@ pub(super) fn run_from_environment() -> Result<GeneratedRunSuccess, GeneratedRun
     run_with_observer(
         env::var_os(SEED_VARIABLE).as_deref(),
         env::var_os(PREFIX_VARIABLE).as_deref(),
-        None,
         |receipt| receipt,
     )
 }
@@ -433,7 +395,6 @@ pub(super) fn run_from_environment() -> Result<GeneratedRunSuccess, GeneratedRun
 fn run_with_observer<F>(
     seed: Option<&OsStr>,
     prefix: Option<&OsStr>,
-    observation_mutation: Option<GeneratedObservationMutation>,
     mut observe: F,
 ) -> Result<GeneratedRunSuccess, GeneratedRunError>
 where
@@ -450,48 +411,14 @@ where
         seed,
         prefix,
         |requested, mode| {
-            execute_production_prefix(
-                &covering,
-                &templates,
-                requested,
-                mode,
-                observation_mutation,
-                &mut observe,
-            )
-            .map(|execution| execution.evidence)
+            execute_production_prefix(&covering, &templates, requested, mode, &mut observe)
+                .map(|execution| execution.evidence)
         },
-    )
-}
-
-#[cfg(test)]
-pub(super) fn run_with_corrupted_production_observation_for_test<F>(
-    seed: Option<&OsStr>,
-    prefix: Option<&OsStr>,
-    mut corrupt: F,
-) -> Result<GeneratedRunSuccess, GeneratedRunError>
-where
-    F: FnMut(&ExecutedLifecycleReceipt) -> ExecutedLifecycleReceipt,
-{
-    run_with_observer(seed, prefix, None, |receipt| corrupt(&receipt))
-}
-
-#[cfg(test)]
-pub(super) fn run_with_production_observation_mutation_for_test(
-    prefix: usize,
-    mutation: GeneratedObservationMutation,
-) -> Result<GeneratedRunSuccess, GeneratedRunError> {
-    let prefix = prefix.to_string();
-    run_with_observer(
-        Some(OsStr::new(FrozenSeed::from_compatibility().as_str())),
-        Some(OsStr::new(&prefix)),
-        Some(mutation),
-        |receipt| receipt,
     )
 }
 
 struct ProductionPrefixExecution {
     evidence: PrefixEvidence,
-    audit: Option<GeneratedCoverageAudit>,
 }
 
 fn execute_production_prefix<F>(
@@ -499,7 +426,6 @@ fn execute_production_prefix<F>(
     templates: &GeneratedTemplates,
     requested: usize,
     _mode: ExecutionMode,
-    observation_mutation: Option<GeneratedObservationMutation>,
     observe: &mut F,
 ) -> Result<ProductionPrefixExecution, String>
 where
@@ -540,19 +466,15 @@ where
             scenario.document().id(),
             capability,
         );
-        let report = run_validated_scenario_for_generated_receipt_test_with_observation_mutation(
-            scenario,
-            selection,
-            observation_mutation,
-        )
-        .map_err(|error| {
-            format!(
-                "selected case {case_ordinal} family={} prefix={} step={}: {error}",
-                template.family().as_str(),
-                scenario.document().id(),
-                capability.call_id(),
-            )
-        })?;
+        let report =
+            run_validated_scenario_for_generated_receipt(scenario, selection).map_err(|error| {
+                format!(
+                    "selected case {case_ordinal} family={} prefix={} step={}: {error}",
+                    template.family().as_str(),
+                    scenario.document().id(),
+                    capability.call_id(),
+                )
+            })?;
         fixture_roots.push(report.fixture_root().to_string_lossy().into_owned());
         let [receipt] = report.generated_lifecycle_receipts() else {
             return Err(format!(
@@ -584,7 +506,6 @@ where
                         ),
                         requested,
                     ),
-                    audit: None,
                 });
             }
             Err(ReceiptObservationError::CleanupOpen) => {
@@ -605,26 +526,5 @@ where
     }
     Ok(ProductionPrefixExecution {
         evidence: PrefixEvidence::passing(requested, requested, requested, fixture_roots),
-        audit: Some(audit),
     })
-}
-
-#[cfg(test)]
-pub(super) fn run_full_coverage_audit_for_test() -> Result<GeneratedCoverageAudit, String> {
-    let covering = derive_generated_covering().map_err(|error| format!("covering: {error:?}"))?;
-    let templates = generated_templates().map_err(|error| format!("templates: {error:?}"))?;
-    let execution = execute_production_prefix(
-        &covering,
-        &templates,
-        covering.selected().len(),
-        ExecutionMode::Normal,
-        None,
-        &mut |receipt| receipt,
-    )?;
-    if execution.evidence.failure.is_some() {
-        return Err("full generated execution produced a receipt mismatch".to_owned());
-    }
-    execution
-        .audit
-        .ok_or_else(|| "full generated execution omitted its coverage audit".to_owned())
 }

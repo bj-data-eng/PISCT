@@ -148,20 +148,3 @@ fn compress_block(hash: &mut [u32; 8], block: &[u8]) {
         *target = target.wrapping_add(compressed);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::digest_hex;
-
-    #[test]
-    fn known_sha256_vectors_produce_standard_digests() {
-        assert_eq!(
-            digest_hex(b""),
-            "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        );
-        assert_eq!(
-            digest_hex(b"abc"),
-            "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-    }
-}

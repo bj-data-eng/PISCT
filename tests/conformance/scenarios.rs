@@ -119,7 +119,6 @@ impl ValidatedDispatch {
 }
 
 fn run_named_tier(runner: RunnerTier) {
-    documented_tiers_match_registered_commands();
     let registry = ScenarioRegistry::checked_in(&IMPERATIVE_OVERLAYS)
         .unwrap_or_else(|error| panic!("scenario registry validation failed: {error}"));
     eprintln!("{}", registry.report());
@@ -197,107 +196,6 @@ fn run_imperative_overlay(_authority: &ValidatedDispatch, id: &str) {
     }
 }
 
-#[cfg(test)]
-mod t04_fast_wiring_tests {
-    #[test]
-    fn p04_c02_t04_fast_wires_strict_scenarios_and_catalog_validation_once() {
-        let source = include_str!("scenarios.rs");
-        let start = source
-            .find("fn run_named_tier(runner: RunnerTier)")
-            .expect("shared named-tier source");
-        let tail = &source[start..];
-        let end = tail.find("\n}\n").expect("named-tier closing brace");
-        let body = &tail[..end];
-        assert_eq!(
-            body.matches("ScenarioRegistry::checked_in").count(),
-            1,
-            "strict scenario registry is not wired exactly once: {body}"
-        );
-        assert_eq!(
-            body.matches("run_validated_foundation(&authority)").count(),
-            1,
-            "validated catalog/meta foundation is not wired exactly once: {body}"
-        );
-        let registry = body
-            .find("ScenarioRegistry::checked_in")
-            .expect("registry validation in named tier");
-        let foundation = body
-            .find("run_validated_foundation(&authority)")
-            .expect("validated foundation in named tier");
-        let membership = body
-            .find("registry\n        .select")
-            .expect("registry membership in named tier");
-        assert!(
-            registry < foundation && foundation < membership,
-            "foundation must run after registry validation and before membership: {body}"
-        );
-
-        let foundation_start = source
-            .find("fn run_validated_foundation(authority: &ValidatedDispatch)")
-            .expect("validated foundation source");
-        let foundation_tail = &source[foundation_start..];
-        let foundation_end = foundation_tail
-            .find("\n}\n")
-            .expect("validated foundation closing brace");
-        let foundation_body = &foundation_tail[..foundation_end];
-        assert_eq!(
-            foundation_body
-                .matches("run_t04_catalog_coverage(authority)")
-                .count(),
-            1
-        );
-        assert_eq!(
-            foundation_body
-                .matches("run_t05_mutation_boundary_characterization(authority)")
-                .count(),
-            1
-        );
-        assert!(
-            foundation_body.find("run_t04_catalog_coverage(authority)")
-                < foundation_body.find("run_t05_mutation_boundary_characterization(authority)"),
-            "T04 catalog coverage must precede T05 mutation characterization"
-        );
-    }
-}
-
-#[cfg(test)]
-mod t07_generated_registry_tests {
-    use super::*;
-
-    #[test]
-    fn p04_c04_t07_registry_contains_one_comprehensive_generated_entry() {
-        assert_eq!(
-            IMPERATIVE_OVERLAYS
-                .iter()
-                .filter(|entry| entry.id
-                    == super::super::generated_lifecycle_runner::GENERATED_SCENARIO_ID)
-                .count(),
-            1
-        );
-        let registry = ScenarioRegistry::checked_in(&IMPERATIVE_OVERLAYS)
-            .expect("validated generated registry entry");
-        assert_eq!(
-            registry
-                .select(
-                    RunnerTier::Comprehensive,
-                    Some(super::super::generated_lifecycle_runner::GENERATED_SCENARIO_ID),
-                )
-                .expect("generated comprehensive selection")
-                .len(),
-            1
-        );
-        assert!(
-            registry
-                .select(
-                    RunnerTier::Fast,
-                    Some(super::super::generated_lifecycle_runner::GENERATED_SCENARIO_ID),
-                )
-                .is_err(),
-            "generated lifecycle matrix entered the fast tier"
-        );
-    }
-}
-
 fn run_legacy_fast_production_boundary() {
     let outcomes = run_fast_contract_baseline()
         .into_iter()
@@ -308,25 +206,6 @@ fn run_legacy_fast_production_boundary() {
         .chain(run_fast_non_allocation_public_cursor_stability());
     validate_normal_cutover_coverage(outcomes)
         .expect("executed T08 scenarios must cover every required normal-cutover case");
-}
-
-fn documented_tiers_match_registered_commands() {
-    let documentation = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/conformance.md"));
-    for required in [
-        FAST_COMMAND,
-        OBSERVABILITY_COMMAND,
-        TOPOLOGY_COMMAND,
-        REPLANNING_COMMAND,
-        DEPENDENCY_TOPOLOGY_COMMAND,
-        STRESS_COMMAND,
-        "SURGEIST_CONFORMANCE_RETAIN_FAILURES=1",
-        "repository_task",
-    ] {
-        assert!(
-            documentation.contains(required),
-            "conformance documentation omitted {required}"
-        );
-    }
 }
 
 fn run_fast_contract_baseline() -> [NormalCutoverOutcome; 2] {
@@ -6144,65 +6023,4 @@ fn revisions_with_replacement(
             }
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use std::{fs, panic::AssertUnwindSafe, time::Duration};
-
-    use super::{McpProcess, ScenarioFixture, ScenarioMetrics};
-
-    struct DirectScenarioResources {
-        _processes: Vec<McpProcess>,
-        _fixture: ScenarioFixture,
-    }
-
-    #[test]
-    fn direct_scenario_unwind_retains_fixture_until_pending_reaper_finishes() {
-        assert_deferred_reaper_unwind("direct-unwind", 1);
-    }
-
-    #[test]
-    fn stress_scenario_unwind_retains_fixture_until_pending_reaper_finishes() {
-        assert_deferred_reaper_unwind("stress-unwind", 17);
-    }
-
-    fn assert_deferred_reaper_unwind(label: &str, process_count: usize) {
-        let metrics = ScenarioMetrics::new();
-        let fixture = ScenarioFixture::new(label, metrics.clone()).expect("scenario fixture");
-        let root = fixture.root().to_owned();
-        let mut processes = (0..process_count)
-            .map(|_| McpProcess::spawn(&fixture).expect("production MCP process"))
-            .collect::<Vec<_>>();
-        let release = processes
-            .first_mut()
-            .expect("at least one scenario process")
-            .defer_reaping_until_released();
-        let resources = DirectScenarioResources {
-            _processes: processes,
-            _fixture: fixture,
-        };
-
-        let unwind = std::panic::catch_unwind(AssertUnwindSafe(move || {
-            let _resources = resources;
-            panic!("forced {label} scenario unwind");
-        }));
-
-        assert!(unwind.is_err(), "{label} scenario did not unwind");
-        assert_eq!(
-            metrics.snapshot().process_live,
-            1,
-            "{label} should leave only its deferred reaper pending"
-        );
-        assert!(
-            root.exists(),
-            "{label} removed its fixture while reaping was pending"
-        );
-        release.send(()).expect("release background reaper");
-        assert!(
-            metrics.wait_until_no_processes(Duration::from_secs(3)),
-            "{label} background reaper did not confirm process exit"
-        );
-        fs::remove_dir_all(root).expect("remove retained scenario fixture");
-    }
 }

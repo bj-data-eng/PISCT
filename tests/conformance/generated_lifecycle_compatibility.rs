@@ -131,85 +131,6 @@ pub(super) struct CompatibilityInputs {
     authored_capabilities: Vec<AuthoredLifecycleCapability>,
 }
 
-#[cfg(test)]
-impl CompatibilityInputs {
-    pub(super) fn retain_family_for_test(&mut self, family: TemplateFamily) {
-        self.cells.retain(|cell| cell.family == family);
-    }
-
-    pub(super) fn mutate_matrix_expected_result_for_test(
-        &mut self,
-        family: TemplateFamily,
-        action: LifecycleAction,
-    ) -> usize {
-        self.mutate_matrix_cases_for_test(family, action, |case| {
-            case.mutate_expected_result_for_test();
-        })
-    }
-
-    pub(super) fn replace_matrix_before_for_test(
-        &mut self,
-        family: TemplateFamily,
-        action: LifecycleAction,
-        before: LifecycleOracle,
-    ) -> usize {
-        self.mutate_matrix_cases_for_test(family, action, |case| {
-            case.replace_before_for_test(before.clone());
-        })
-    }
-
-    pub(super) fn mutate_matrix_lifecycle_revision_for_test(
-        &mut self,
-        family: TemplateFamily,
-        action: LifecycleAction,
-    ) -> usize {
-        self.mutate_matrix_cases_for_test(family, action, |case| {
-            case.mutate_before_lifecycle_revision_for_test();
-        })
-    }
-
-    pub(super) fn mutate_matrix_assignment_generation_for_test(
-        &mut self,
-        family: TemplateFamily,
-        action: LifecycleAction,
-    ) -> usize {
-        self.mutate_matrix_cases_for_test(family, action, |case| {
-            case.mutate_before_assignment_generation_for_test();
-        })
-    }
-
-    pub(super) fn mutate_matrix_role_for_test(
-        &mut self,
-        family: TemplateFamily,
-        action: LifecycleAction,
-        role: super::lifecycle_oracle::Role,
-    ) -> usize {
-        self.mutate_matrix_cases_for_test(family, action, |case| {
-            case.mutate_assignment_role_for_test(role);
-        })
-    }
-
-    fn mutate_matrix_cases_for_test(
-        &mut self,
-        family: TemplateFamily,
-        action: LifecycleAction,
-        mut mutate: impl FnMut(&mut LifecycleMatrixCase),
-    ) -> usize {
-        let mut mutations = 0;
-        for cell in self
-            .cells
-            .iter_mut()
-            .filter(|cell| cell.family == family && cell.lowered_action == Some(action))
-        {
-            if let Some(case) = cell.matrix_transition.as_mut() {
-                mutate(case);
-                mutations += 1;
-            }
-        }
-        mutations
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ExcludedPair {
     pair: CrossAxisPair,
@@ -222,22 +143,6 @@ pub(super) struct ExcludedPair {
 impl ExcludedPair {
     pub(super) const fn pair(&self) -> CrossAxisPair {
         self.pair
-    }
-
-    pub(super) const fn reason(&self) -> Incompatibility {
-        self.reason
-    }
-
-    pub(super) const fn reason_witness(&self) -> &AuthoredLifecycleTuple {
-        &self.reason_witness
-    }
-
-    pub(super) const fn completion_count(&self) -> usize {
-        self.completion_count
-    }
-
-    pub(super) const fn compatible_completion(&self) -> Option<&AuthoredLifecycleTuple> {
-        self.compatible_completion.as_ref()
     }
 }
 
@@ -258,16 +163,8 @@ impl PairInventories {
         &self.compatible_cases
     }
 
-    pub(super) fn authored_capabilities(&self) -> &[AuthoredLifecycleCapability] {
-        &self.authored_capabilities
-    }
-
     pub(super) fn available_capabilities(&self) -> &[AuthoredLifecycleCapability] {
         &self.available_capabilities
-    }
-
-    pub(super) fn deferred_capabilities(&self) -> &[AuthoredLifecycleCapability] {
-        &self.deferred_capabilities
     }
 
     pub(super) fn required_pairs(&self) -> &[CrossAxisPair] {
@@ -281,54 +178,10 @@ impl PairInventories {
     pub(super) fn report_bytes(&self) -> &[u8] {
         &self.report_bytes
     }
-
-    #[cfg(test)]
-    pub(super) fn remove_first_classification_for_test(&mut self) -> CrossAxisPair {
-        if let Some(pair) = self.required_pairs.first().copied() {
-            self.required_pairs.remove(0);
-            self.required_witnesses.remove(0);
-            pair
-        } else {
-            self.excluded_pairs.remove(0).pair
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn double_classify_first_required_for_test(&mut self) -> CrossAxisPair {
-        let pair = self.required_pairs[0];
-        let reason_witness = self.required_witnesses[0].1;
-        self.excluded_pairs.push(ExcludedPair {
-            pair,
-            reason: Incompatibility::MissingReadbackClosure,
-            reason_witness,
-            completion_count: 1,
-            compatible_completion: Some(reason_witness),
-        });
-        self.excluded_pairs.sort_by_key(|excluded| excluded.pair);
-        pair
-    }
-
-    #[cfg(test)]
-    pub(super) fn validate_for_test(&self) -> Result<(), CompatibilityBuildError> {
-        validate_inventories(self)
-    }
 }
 
 pub(super) fn derive_pair_inventories() -> Result<PairInventories, CompatibilityBuildError> {
     derive_pair_inventories_from(build_compatibility_inputs(generated_templates()?)?)
-}
-
-#[cfg(test)]
-pub(super) fn compatibility_inputs_for_test() -> Result<CompatibilityInputs, CompatibilityBuildError>
-{
-    build_compatibility_inputs(generated_templates()?)
-}
-
-#[cfg(test)]
-pub(super) fn compatibility_inputs_from_templates_for_test(
-    templates: GeneratedTemplates,
-) -> Result<CompatibilityInputs, CompatibilityBuildError> {
-    build_compatibility_inputs(templates)
 }
 
 pub(super) fn derive_pair_inventories_from(
@@ -1148,8 +1001,7 @@ fn assignment_action(action: &OracleAction) -> Option<&EligibleAction> {
         OracleAction::StartFresh
         | OracleAction::StartImportedCandidate
         | OracleAction::InvalidateFrom(_)
-        | OracleAction::AttestPublication
-        | OracleAction::Publish => None,
+        | OracleAction::AttestPublication => None,
     }
 }
 
@@ -1502,11 +1354,6 @@ fn oracle_action(action: &OracleAction) -> Option<(LifecycleAction, Role, PathKi
             Role::Coordinator,
             PathKind::Project,
         ),
-        OracleAction::Publish => fixed(
-            LifecycleAction::Publish,
-            Role::Coordinator,
-            PathKind::Project,
-        ),
     }
 }
 
@@ -1557,20 +1404,6 @@ fn authored_completions(
         .into_iter()
         .filter(|tuple| {
             tuple.values().contains(&pair.left()) && tuple.values().contains(&pair.right())
-        })
-        .collect()
-}
-
-#[cfg(test)]
-pub(super) fn completion_evaluations_for_test(
-    pair: CrossAxisPair,
-    inputs: &CompatibilityInputs,
-) -> Vec<(AuthoredLifecycleTuple, CompatibilityResult)> {
-    authored_completions(GeneratedLifecycleAxes::new(inputs.seed), pair)
-        .into_iter()
-        .map(|authored| {
-            let result = evaluate_authored_tuple(&authored, inputs);
-            (authored, result)
         })
         .collect()
 }
@@ -1717,17 +1550,4 @@ const fn action_from_values(values: [AxisValue; 6]) -> LifecycleAction {
         unreachable!()
     };
     action
-}
-
-#[cfg(test)]
-impl CompatibilityInputs {
-    pub(super) fn remove_axis_value_for_test(&mut self, value: AxisValue) {
-        self.cells.retain(|cell| !cell.values.contains(&value));
-        self.authored_capabilities
-            .retain(|capability| !capability.authored().values().contains(&value));
-    }
-
-    pub(super) fn reverse_for_test(&mut self) {
-        self.cells.reverse();
-    }
 }
