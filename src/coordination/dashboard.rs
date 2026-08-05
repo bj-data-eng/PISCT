@@ -4,7 +4,10 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use super::{
-    command_boundary::{CoordinationCommandBoundary, PublishDocumentRevision},
+    command_boundary::{
+        CoordinationCommandBoundary, PublishDocumentRevision, SnapshotCommandError,
+    },
+    dashboard_projection::SerializedDashboardSnapshot,
     dashboard_transport::{DashboardTransport, HttpRequest, HttpResponse},
     domain::WorkspaceProvenanceKey,
     mcp::{ToolError, ToolFailure, invalid},
@@ -17,6 +20,7 @@ use super::{
 
 const DASHBOARD_HTML: &str = include_str!("../../assets/dashboard.html");
 const DASHBOARD_ROUTING_JS: &str = include_str!("../../assets/dashboard-routing.js");
+const SNAPSHOT_UNAVAILABLE_JSON: &[u8] = br#"{"code":"snapshot_unavailable","message":"dashboard snapshot is temporarily unavailable","retryable":true}"#;
 
 pub(super) use super::dashboard_transport::DashboardServerError;
 
@@ -137,7 +141,21 @@ async fn snapshot_route(
     if request.method == "POST" {
         method_not_allowed()
     } else {
-        command_response(boundary.snapshot().await)
+        snapshot_response(boundary.snapshot().await)
+    }
+}
+
+fn snapshot_response(
+    result: Result<SerializedDashboardSnapshot, SnapshotCommandError>,
+) -> HttpResponse {
+    match result {
+        Ok(snapshot) => HttpResponse::owned_json(200, "OK", snapshot.into_json()),
+        Err(SnapshotCommandError::Resource(_error)) => HttpResponse::owned_json(
+            503,
+            "Service Unavailable",
+            SNAPSHOT_UNAVAILABLE_JSON.to_vec(),
+        ),
+        Err(SnapshotCommandError::Tool(error)) => command_response::<()>(Err(error)),
     }
 }
 
@@ -404,6 +422,7 @@ mod tests {
     use super::*;
     use crate::coordination::{
         bootstrap::NormalizedBootstrapImport,
+        dashboard_projection::DashboardSnapshotError,
         domain::{CanonicalRepositoryRoot, CommandId, NormalizedCommand, WorkspaceId},
         path::HierarchyPath,
         role::{DocumentEditInput, SectionKindInput},
@@ -422,6 +441,65 @@ mod tests {
         let mut response = Vec::new();
         stream.read_to_end(&mut response).await.expect("response");
         String::from_utf8(response).expect("UTF-8 response")
+    }
+
+    #[test]
+    fn snapshot_resource_failures_return_fixed_service_unavailable() {
+        let errors = [
+            DashboardSnapshotError::SnapshotDeadlineExceeded,
+            DashboardSnapshotError::SnapshotLimitExceeded {
+                collection: "workspaces",
+                limit: 32,
+            },
+            DashboardSnapshotError::SnapshotByteBudgetExceeded,
+            DashboardSnapshotError::SnapshotOutputLimitExceeded,
+        ];
+        let diagnostics = errors
+            .iter()
+            .map(ToString::to_string)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(diagnostics.len(), errors.len());
+
+        for error in errors {
+            let response = snapshot_response(Err(error.into()));
+            let (status, reason, body) = response.test_status_reason_body();
+            assert_eq!(status, 503);
+            assert_eq!(reason, "Service Unavailable");
+            assert_eq!(body, SNAPSHOT_UNAVAILABLE_JSON);
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(body).expect("failure JSON"),
+                serde_json::json!({
+                    "code": "snapshot_unavailable",
+                    "message": "dashboard snapshot is temporarily unavailable",
+                    "retryable": true,
+                })
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn ordinary_snapshot_route_preserves_json_meaning() {
+        let store = CoordinationStore::open_memory().await.expect("store");
+        let server =
+            DashboardServer::bind(store, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+                .await
+                .expect("dashboard");
+
+        let response = request(
+            &server,
+            b"GET /api/snapshot HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+        let body = response.split_once("\r\n\r\n").expect("response body").1;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).expect("snapshot JSON"),
+            serde_json::json!({
+                "schema": "surgeist-agent:coordination:dashboard:v1",
+                "workspaces": [],
+            })
+        );
     }
 
     #[tokio::test]

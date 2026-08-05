@@ -181,6 +181,10 @@ impl HttpResponse {
     pub(super) fn json<T: Serialize>(status: u16, reason: &'static str, value: &T) -> Self {
         let body = serde_json::to_vec(value)
             .unwrap_or_else(|_| br#"{"code":"serialization_error","message":"response serialization failed","retryable":false}"#.to_vec());
+        Self::owned_json(status, reason, body)
+    }
+
+    pub(super) fn owned_json(status: u16, reason: &'static str, body: Vec<u8>) -> Self {
         if body.len() > MAX_OUTPUT_BYTES {
             return Self {
                 status: 507,
@@ -199,6 +203,11 @@ impl HttpResponse {
             #[cfg(test)]
             writer_probe: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_status_reason_body(&self) -> (u16, &'static str, &[u8]) {
+        (self.status, self.reason, &self.body)
     }
 }
 

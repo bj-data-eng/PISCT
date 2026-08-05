@@ -1,6 +1,6 @@
 use super::transaction_boundary::{StoreSql as _, begin_deferred_read};
 
-use std::{collections::BTreeMap, fmt, time::Duration};
+use std::{collections::BTreeMap, fmt, io, ops::Deref, time::Duration};
 
 #[cfg(test)]
 use std::cell::Cell;
@@ -16,6 +16,7 @@ use super::{
 
 const SNAPSHOT_DEADLINE: Duration = Duration::from_secs(5);
 const SNAPSHOT_FIELD_BYTE_BUDGET: usize = 768 * 1024;
+const SNAPSHOT_OUTPUT_BYTE_LIMIT: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum ProjectionQueryKind {
@@ -209,10 +210,12 @@ struct SelectedAssignmentIdentity {
 pub(super) enum DashboardSnapshotError {
     SnapshotDeadlineExceeded,
     SnapshotByteBudgetExceeded,
+    SnapshotOutputLimitExceeded,
     SnapshotLimitExceeded {
         collection: &'static str,
         limit: usize,
     },
+    SnapshotSerializationFailed(String),
     Store(CoordinationStoreError),
 }
 
@@ -225,10 +228,19 @@ impl fmt::Display for DashboardSnapshotError {
             Self::SnapshotByteBudgetExceeded => {
                 formatter.write_str("dashboard snapshot exceeded its field-data byte budget")
             }
+            Self::SnapshotOutputLimitExceeded => {
+                formatter.write_str("dashboard snapshot exceeded its JSON output limit")
+            }
             Self::SnapshotLimitExceeded { collection, limit } => write!(
                 formatter,
                 "dashboard snapshot {collection} exceeded its limit of {limit}"
             ),
+            Self::SnapshotSerializationFailed(error) => {
+                write!(
+                    formatter,
+                    "dashboard snapshot serialization failed: {error}"
+                )
+            }
             Self::Store(error) => error.fmt(formatter),
         }
     }
@@ -289,6 +301,102 @@ impl SnapshotTestControl {
 pub(super) struct DashboardSnapshot {
     pub schema: &'static str,
     pub workspaces: Vec<DashboardWorkspace>,
+}
+
+#[derive(Debug)]
+pub(super) struct SerializedDashboardSnapshot {
+    snapshot: DashboardSnapshot,
+    json: Vec<u8>,
+}
+
+impl SerializedDashboardSnapshot {
+    pub(super) fn into_json(self) -> Vec<u8> {
+        self.json
+    }
+}
+
+impl Deref for SerializedDashboardSnapshot {
+    type Target = DashboardSnapshot;
+
+    fn deref(&self) -> &Self::Target {
+        &self.snapshot
+    }
+}
+
+struct CappedSnapshotWriter {
+    bytes: Vec<u8>,
+    limit: usize,
+    output_limit_exceeded: bool,
+}
+
+impl CappedSnapshotWriter {
+    fn new(limit: usize) -> Self {
+        Self {
+            bytes: Vec::new(),
+            limit,
+            output_limit_exceeded: false,
+        }
+    }
+
+    fn serialize<T: Serialize + ?Sized>(
+        &mut self,
+        value: &T,
+    ) -> Result<(), DashboardSnapshotError> {
+        match serde_json::to_writer(&mut *self, value) {
+            Ok(()) => Ok(()),
+            Err(_) if self.output_limit_exceeded => {
+                Err(DashboardSnapshotError::SnapshotOutputLimitExceeded)
+            }
+            Err(error) => Err(DashboardSnapshotError::SnapshotSerializationFailed(
+                error.to_string(),
+            )),
+        }
+    }
+
+    #[cfg(test)]
+    fn retained_len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+}
+
+impl io::Write for CappedSnapshotWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        let remaining = self.limit - self.bytes.len();
+        if remaining == 0 {
+            self.output_limit_exceeded = true;
+            return Err(io::Error::other("dashboard snapshot output limit exceeded"));
+        }
+        let accepted = remaining.min(bytes.len());
+        self.bytes.extend_from_slice(&bytes[..accepted]);
+        Ok(accepted)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn serialize_json_with_output_cap<T: Serialize + ?Sized>(
+    value: &T,
+) -> Result<Vec<u8>, DashboardSnapshotError> {
+    let mut sink = CappedSnapshotWriter::new(SNAPSHOT_OUTPUT_BYTE_LIMIT);
+    sink.serialize(value)?;
+    Ok(sink.into_bytes())
+}
+
+pub(super) async fn serialized_snapshot(
+    store: &CoordinationStore,
+) -> Result<SerializedDashboardSnapshot, DashboardSnapshotError> {
+    let snapshot = snapshot(store).await?;
+    let json = serialize_json_with_output_cap(&snapshot)?;
+    Ok(SerializedDashboardSnapshot { snapshot, json })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1673,6 +1781,50 @@ mod tests {
 
     const TEST_SNAPSHOT_DEADLINE: Duration = Duration::from_millis(150);
     const DIAGNOSTIC_DEADLINE: Duration = Duration::from_secs(2);
+
+    fn escaped_snapshot_at_output_cap() -> DashboardSnapshot {
+        const JSON_STRUCTURE_BYTES: usize = r#"{"schema":"","workspaces":[{"workspace_id":"","workspace_key":"","title":"","cursor":0,"projects":[]}]}"#.len();
+        let escaped_bytes = SNAPSHOT_OUTPUT_BYTE_LIMIT - JSON_STRUCTURE_BYTES;
+        let mut title = "\n".repeat(escaped_bytes / 2);
+        if escaped_bytes % 2 == 1 {
+            title.push('x');
+        }
+        assert!(title.len() < SNAPSHOT_FIELD_BYTE_BUDGET);
+        DashboardSnapshot {
+            schema: "",
+            workspaces: vec![DashboardWorkspace {
+                workspace_id: String::new(),
+                workspace_key: String::new(),
+                title,
+                cursor: 0,
+                projects: Vec::new(),
+            }],
+        }
+    }
+
+    #[test]
+    fn snapshot_serializer_stops_at_first_byte_beyond_cap() {
+        let mut snapshot = escaped_snapshot_at_output_cap();
+        snapshot.workspaces[0].title.push('x');
+        let mut sink = CappedSnapshotWriter::new(SNAPSHOT_OUTPUT_BYTE_LIMIT);
+
+        let result = sink.serialize(&snapshot);
+
+        assert!(matches!(
+            result,
+            Err(DashboardSnapshotError::SnapshotOutputLimitExceeded)
+        ));
+        assert_eq!(sink.retained_len(), SNAPSHOT_OUTPUT_BYTE_LIMIT);
+    }
+
+    #[test]
+    fn snapshot_serializer_accepts_exact_output_cap() {
+        let snapshot = escaped_snapshot_at_output_cap();
+
+        let serialized = serialize_json_with_output_cap(&snapshot).expect("exact output cap");
+
+        assert_eq!(serialized.len(), SNAPSHOT_OUTPUT_BYTE_LIMIT);
+    }
 
     fn workspace_id(index: usize) -> String {
         format!("workspace-{index:04}")

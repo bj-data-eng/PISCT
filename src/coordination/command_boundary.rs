@@ -3,7 +3,7 @@ use super::transaction_boundary::StoreSql as _;
 use turso::Value;
 
 use super::{
-    dashboard_projection::{self, DashboardSnapshot},
+    dashboard_projection::{self, DashboardSnapshotError, SerializedDashboardSnapshot},
     document::{
         DocumentEditBatch, DocumentEditOperation, NormalizedEditDocument,
         NormalizedPublishRevision, SectionContent, SectionPlacement,
@@ -31,6 +31,39 @@ use super::{
 #[derive(Debug, Clone)]
 pub(super) struct CoordinationCommandBoundary {
     store: CoordinationStore,
+}
+
+#[derive(Debug)]
+pub(super) enum SnapshotCommandError {
+    Resource(DashboardSnapshotError),
+    Tool(ToolError),
+}
+
+impl From<DashboardSnapshotError> for SnapshotCommandError {
+    fn from(error: DashboardSnapshotError) -> Self {
+        match error {
+            resource_error @ (DashboardSnapshotError::SnapshotDeadlineExceeded
+            | DashboardSnapshotError::SnapshotByteBudgetExceeded
+            | DashboardSnapshotError::SnapshotOutputLimitExceeded
+            | DashboardSnapshotError::SnapshotLimitExceeded { .. }) => {
+                Self::Resource(resource_error)
+            }
+            DashboardSnapshotError::SnapshotSerializationFailed(error) => {
+                Self::Tool(tool_error(error))
+            }
+            DashboardSnapshotError::Store(error) => Self::Tool(tool_error(error)),
+        }
+    }
+}
+
+impl SnapshotCommandError {
+    #[cfg(test)]
+    pub(super) fn into_failure(self) -> super::mcp::ToolFailure {
+        match self {
+            Self::Resource(error) => tool_error(error).into_failure(),
+            Self::Tool(error) => error.into_failure(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -526,10 +559,12 @@ impl CoordinationCommandBoundary {
             .map_err(tool_error)
     }
 
-    pub(super) async fn snapshot(&self) -> Result<DashboardSnapshot, ToolError> {
-        dashboard_projection::snapshot(&self.store)
+    pub(super) async fn snapshot(
+        &self,
+    ) -> Result<SerializedDashboardSnapshot, SnapshotCommandError> {
+        dashboard_projection::serialized_snapshot(&self.store)
             .await
-            .map_err(tool_error)
+            .map_err(Into::into)
     }
 
     async fn resolve_workspace(
