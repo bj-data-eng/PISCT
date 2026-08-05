@@ -6,14 +6,14 @@ use tokio::{
     net::{TcpListener, TcpStream},
     sync::Semaphore,
     task::{JoinHandle, JoinSet},
-    time::timeout,
+    time::{Instant, timeout, timeout_at},
 };
 
 const MAX_CONNECTION_WORKERS: usize = 32;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
-const READ_TIMEOUT: Duration = Duration::from_secs(2);
+const REQUEST_DEADLINE: Duration = Duration::from_secs(2);
 const RESPONSE_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug)]
@@ -92,6 +92,7 @@ where
                 let Ok((mut stream, peer)) = accepted else {
                     break;
                 };
+                let request_deadline = Instant::now() + REQUEST_DEADLINE;
                 if !peer.ip().is_loopback() {
                     continue;
                 }
@@ -102,7 +103,7 @@ where
                 let route = route.clone();
                 workers.spawn(async move {
                     let _permit = permit;
-                    let _ = serve_connection(stream, route).await;
+                    let _ = serve_connection(stream, route, request_deadline).await;
                 });
             }
         }
@@ -110,12 +111,16 @@ where
     workers.shutdown().await;
 }
 
-async fn serve_connection<F, Fut>(mut stream: TcpStream, route: F) -> Result<(), std::io::Error>
+async fn serve_connection<F, Fut>(
+    mut stream: TcpStream,
+    route: F,
+    request_deadline: Instant,
+) -> Result<(), std::io::Error>
 where
     F: Fn(HttpRequest) -> Fut,
     Fut: Future<Output = HttpResponse>,
 {
-    let request = match read_request(&mut stream).await {
+    let request = match read_request(&mut stream, request_deadline).await {
         Ok(request) => request,
         Err(failure) => return write_failure(&mut stream, failure).await,
     };
@@ -184,10 +189,20 @@ struct RequestFailure {
     message: String,
 }
 
-async fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, RequestFailure> {
-    let (mut bytes, header_end) = read_headers(stream).await?;
+async fn read_request(
+    stream: &mut TcpStream,
+    deadline: Instant,
+) -> Result<HttpRequest, RequestFailure> {
+    let (mut bytes, header_end) = read_headers(stream, deadline).await?;
     let parsed = parse_headers(&bytes[..header_end])?;
-    read_body(stream, &mut bytes, header_end, parsed.content_length).await?;
+    read_body(
+        stream,
+        &mut bytes,
+        header_end,
+        parsed.content_length,
+        deadline,
+    )
+    .await?;
     let (path, raw_query) = parsed
         .target
         .split_once('?')
@@ -201,11 +216,21 @@ async fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, RequestFail
     })
 }
 
-async fn read_headers(stream: &mut TcpStream) -> Result<(Vec<u8>, usize), RequestFailure> {
+async fn read_headers(
+    stream: &mut TcpStream,
+    deadline: Instant,
+) -> Result<(Vec<u8>, usize), RequestFailure> {
     let mut bytes = Vec::new();
     let mut chunk = [0_u8; 4096];
     loop {
-        if bytes.len() > MAX_HEADER_BYTES {
+        if let Some(position) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+            let header_end = position + 4;
+            if header_end <= MAX_HEADER_BYTES {
+                return Ok((bytes, header_end));
+            }
+        }
+        let remaining = MAX_HEADER_BYTES - bytes.len();
+        if remaining == 0 {
             return Err(request_failure(
                 431,
                 "Request Header Fields Too Large",
@@ -213,7 +238,8 @@ async fn read_headers(stream: &mut TcpStream) -> Result<(Vec<u8>, usize), Reques
                 "request headers exceed the dashboard limit",
             ));
         }
-        let read = timeout(READ_TIMEOUT, stream.read(&mut chunk))
+        let read_limit = remaining.min(chunk.len());
+        let read = timeout_at(deadline, stream.read(&mut chunk[..read_limit]))
             .await
             .map_err(|_| request_failure(408, "Request Timeout", "timeout", "request timed out"))?
             .map_err(|_| {
@@ -233,9 +259,6 @@ async fn read_headers(stream: &mut TcpStream) -> Result<(Vec<u8>, usize), Reques
             ));
         }
         bytes.extend_from_slice(&chunk[..read]);
-        if let Some(position) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
-            return Ok((bytes, position + 4));
-        }
     }
 }
 
@@ -370,10 +393,21 @@ async fn read_body(
     bytes: &mut Vec<u8>,
     header_end: usize,
     content_length: usize,
+    deadline: Instant,
 ) -> Result<(), RequestFailure> {
     let mut chunk = [0_u8; 4096];
+    if bytes.len() - header_end > content_length {
+        return Err(request_failure(
+            400,
+            "Bad Request",
+            "body_length_mismatch",
+            "request body length does not match content-length",
+        ));
+    }
     while bytes.len() - header_end < content_length {
-        let read = timeout(READ_TIMEOUT, stream.read(&mut chunk))
+        let remaining = content_length - (bytes.len() - header_end);
+        let read_limit = remaining.min(chunk.len());
+        let read = timeout_at(deadline, stream.read(&mut chunk[..read_limit]))
             .await
             .map_err(|_| request_failure(408, "Request Timeout", "timeout", "request timed out"))?
             .map_err(|_| {
@@ -393,14 +427,6 @@ async fn read_body(
             ));
         }
         bytes.extend_from_slice(&chunk[..read]);
-    }
-    if bytes.len() - header_end != content_length {
-        return Err(request_failure(
-            400,
-            "Bad Request",
-            "body_length_mismatch",
-            "request body length does not match content-length",
-        ));
     }
     Ok(())
 }
@@ -589,21 +615,22 @@ impl std::error::Error for DashboardServerError {}
 mod tests {
     use std::{
         net::{IpAddr, Ipv4Addr, SocketAddr},
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     use tokio::{
-        io::{AsyncReadExt, AsyncWriteExt},
+        io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
         net::TcpStream,
+        sync::mpsc,
         time::timeout,
     };
 
     use super::{
         super::{dashboard::DashboardServer, store::CoordinationStore},
-        MAX_CONNECTION_WORKERS,
+        MAX_BODY_BYTES, MAX_CONNECTION_WORKERS, MAX_HEADER_BYTES, REQUEST_DEADLINE,
     };
 
-    const TEST_WATCHDOG: Duration = Duration::from_secs(5);
+    const TEST_WATCHDOG: Duration = REQUEST_DEADLINE.saturating_mul(3);
 
     async fn connect_partial(address: SocketAddr) -> TcpStream {
         let mut stream = TcpStream::connect(address)
@@ -627,7 +654,7 @@ mod tests {
         read_closed_response(&mut stream).await
     }
 
-    async fn read_closed_response(stream: &mut TcpStream) -> Vec<u8> {
+    async fn read_closed_response(stream: &mut (impl AsyncRead + Unpin)) -> Vec<u8> {
         let mut response = Vec::new();
         let mut chunk = [0_u8; 2048];
         loop {
@@ -644,6 +671,26 @@ mod tests {
             }
         }
         response
+    }
+
+    fn header_request(total_header_bytes: usize) -> Vec<u8> {
+        let prefix = b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nX-Fill: ";
+        let suffix = b"\r\n\r\n";
+        let fill = total_header_bytes
+            .checked_sub(prefix.len() + suffix.len())
+            .expect("header boundary can contain the fixed request fields");
+        let mut request = Vec::with_capacity(total_header_bytes);
+        request.extend_from_slice(prefix);
+        request.resize(request.len() + fill, b'a');
+        request.extend_from_slice(suffix);
+        assert_eq!(request.len(), total_header_bytes);
+        request
+    }
+
+    async fn complete_request(address: SocketAddr, request: &[u8]) -> Vec<u8> {
+        let mut stream = TcpStream::connect(address).await.expect("connection");
+        stream.write_all(request).await.expect("complete request");
+        read_closed_response(&mut stream).await
     }
 
     async fn saturated_server() -> (DashboardServer, SocketAddr, Vec<TcpStream>) {
@@ -751,6 +798,156 @@ mod tests {
         })
         .await
         .expect("drop watchdog expired while an owned connection worker remained alive");
+    }
+
+    #[tokio::test]
+    async fn header_limit_accepts_exact_boundary_and_rejects_next_byte() {
+        timeout(TEST_WATCHDOG, async {
+            let store = CoordinationStore::open_memory().await.expect("store");
+            let server =
+                DashboardServer::bind(store, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+                    .await
+                    .expect("dashboard");
+            let address = server.info().binding.parse().expect("dashboard address");
+
+            let exact = complete_request(address, &header_request(MAX_HEADER_BYTES)).await;
+            assert!(
+                exact.starts_with(b"HTTP/1.1 200 OK\r\n"),
+                "a delimiter ending at byte {MAX_HEADER_BYTES} did not reach the health route"
+            );
+
+            let over = complete_request(address, &header_request(MAX_HEADER_BYTES + 1)).await;
+            assert!(
+                over.starts_with(b"HTTP/1.1 431 Request Header Fields Too Large\r\n"),
+                "a delimiter ending at byte {} passed the header admission bound: {}",
+                MAX_HEADER_BYTES + 1,
+                String::from_utf8_lossy(&over)
+            );
+        })
+        .await
+        .expect("header-boundary watchdog expired before both connections closed");
+    }
+
+    #[tokio::test]
+    async fn header_and_body_trickle_share_one_request_deadline() {
+        timeout(TEST_WATCHDOG, async {
+            let store = CoordinationStore::open_memory().await.expect("store");
+            let server =
+                DashboardServer::bind(store, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+                    .await
+                    .expect("dashboard");
+            let address = server.info().binding.parse().expect("dashboard address");
+            let stream = TcpStream::connect(address).await.expect("trickle connection");
+            let started = Instant::now();
+            let (mut reader, mut writer) = stream.into_split();
+            let (phase_tx, mut phase_rx) = mpsc::unbounded_channel();
+            let writer_task = tokio::spawn(async move {
+                writer
+                    .write_all(b"POST /healthz HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\nX-Phase: ")
+                    .await
+                    .expect("initial trickled header");
+                phase_tx
+                    .send(("header-started", Instant::now()))
+                    .expect("header phase signal");
+                tokio::time::sleep(REQUEST_DEADLINE / 2).await;
+                writer
+                    .write_all(b"complete\r\n\r\na")
+                    .await
+                    .expect("header completion and first body byte");
+                phase_tx
+                    .send(("body-started", Instant::now()))
+                    .expect("body phase signal");
+                tokio::time::sleep_until(
+                    (started + REQUEST_DEADLINE + REQUEST_DEADLINE / 4).into(),
+                )
+                .await;
+                let final_attempt = Instant::now();
+                phase_tx
+                    .send(("body-final-attempt", final_attempt))
+                    .expect("final body phase signal");
+                let _ = writer.write_all(b"b").await;
+            });
+
+            let (phase, _) = phase_rx.recv().await.expect("header phase");
+            assert_eq!(phase, "header-started");
+            let (phase, _) = phase_rx.recv().await.expect("body phase");
+            assert_eq!(phase, "body-started");
+
+            let mut blockers = Vec::with_capacity(MAX_CONNECTION_WORKERS - 1);
+            for _ in 0..MAX_CONNECTION_WORKERS - 1 {
+                blockers.push(connect_partial(address).await);
+            }
+            let saturation = complete_health_request(address).await;
+            assert!(
+                saturation.starts_with(b"HTTP/1.1 503 Service Unavailable\r\n"),
+                "the trickled request and blockers did not occupy every permit"
+            );
+
+            let response = read_closed_response(&mut reader).await;
+            let response_at = Instant::now();
+            let (phase, final_attempt_at) = phase_rx.recv().await.expect("final body phase");
+            assert_eq!(phase, "body-final-attempt");
+            assert!(
+                response.starts_with(b"HTTP/1.1 408 Request Timeout\r\n"),
+                "header/body progress extended the request deadline: {}",
+                String::from_utf8_lossy(&response)
+            );
+            assert!(
+                response_at <= started + REQUEST_DEADLINE + REQUEST_DEADLINE / 8,
+                "request closure exceeded its accept-time deadline tolerance"
+            );
+            assert!(
+                response_at < final_attempt_at,
+                "the response waited for body progress beyond the shared deadline"
+            );
+
+            let admitted = complete_health_request(address).await;
+            assert!(
+                admitted.starts_with(b"HTTP/1.1 200 OK\r\n"),
+                "request timeout did not make the released permit reusable"
+            );
+
+            drop(blockers);
+            writer_task.await.expect("trickle writer task");
+        })
+        .await
+        .expect("trickle watchdog expired before deadline closure and permit reuse");
+    }
+
+    #[tokio::test]
+    async fn body_limit_accepts_exact_boundary_and_rejects_next_byte() {
+        timeout(TEST_WATCHDOG, async {
+            let store = CoordinationStore::open_memory().await.expect("store");
+            let server =
+                DashboardServer::bind(store, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+                    .await
+                    .expect("dashboard");
+            let address = server.info().binding.parse().expect("dashboard address");
+
+            let mut exact = format!(
+                "POST /healthz HTTP/1.1\r\nHost: localhost\r\nContent-Length: {MAX_BODY_BYTES}\r\n\r\n"
+            )
+            .into_bytes();
+            exact.resize(exact.len() + MAX_BODY_BYTES, b'a');
+            let exact = complete_request(address, &exact).await;
+            assert!(
+                exact.starts_with(b"HTTP/1.1 405 Method Not Allowed\r\n"),
+                "an exact-limit body did not reach normal route handling"
+            );
+
+            let over = format!(
+                "POST /healthz HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n",
+                MAX_BODY_BYTES + 1
+            );
+            let over = complete_request(address, over.as_bytes()).await;
+            assert!(
+                over.starts_with(b"HTTP/1.1 413 Content Too Large\r\n"),
+                "an over-limit declared body was not rejected: {}",
+                String::from_utf8_lossy(&over)
+            );
+        })
+        .await
+        .expect("body-boundary watchdog expired before both connections closed");
     }
 
     #[tokio::test]
