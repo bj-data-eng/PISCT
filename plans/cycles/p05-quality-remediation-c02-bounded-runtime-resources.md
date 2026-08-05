@@ -361,8 +361,8 @@
   completion or failure path releases capacity and shuts down owned work.
 - No catalog/test-inventory proxy remains, no production-visible test surface is
   added, and no P05/C03-or-later work is included.
-- Unix process-group behavior passes locally. Windows executor and dashboard
-  transport behavior are implemented and reviewed, recorded as provisional rather
+- Task and holistic review follow the canonical installed `surgeist-agent` review protocol; landing and publication follow its publication gate.
+- Unix process-group behavior passes locally. Windows executor and dashboard transport behavior are implemented and reviewed, recorded as provisional rather
   than passed, and a later owning-platform failure reopens the affected finding.
 
 ### 5.2 Final commands
