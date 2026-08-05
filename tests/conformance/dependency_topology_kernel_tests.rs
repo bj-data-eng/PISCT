@@ -8,15 +8,14 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     case_kernel::{
-        CaseId as KernelCaseId, CaseKey, CoverageRejectionKind, ExceptionalCapability, KernelError,
-        RegistryError, ScenarioId,
+        CaseId as KernelCaseId, CaseKey, CoverageRejectionKind, DriverBindingEvidence,
+        ExceptionalCapability, KernelError, RegistryError, ScenarioId,
     },
     dependency_topology_kernel::{
-        C05KernelReportMutationOutcome, DriverEvidenceAuthority, InvalidTopologyEvidenceDivergence,
+        C05KernelReportMutationOutcome, InvalidTopologyEvidenceDivergence,
         P04_C07_C05_KERNEL_REPORT_SHA256, PartialBatchMutationBoundary, PartialBatchMutationHalf,
-        ProductDriverRegistration, ProductRegistrationError, RES03_EXCEPTION_JUSTIFICATION,
-        ReplanningReadbackDivergence, Res03ReadbackDivergence, SCENARIO_ID,
-        TopologyEvidenceDivergence, TopologyKernelExecutionError,
+        ProductRegistrationError, ReplanningReadbackDivergence, Res03ReadbackDivergence,
+        SCENARIO_ID, TopologyEvidenceDivergence, TopologyKernelExecutionError,
         execute_invalid_topology_through_kernel, execute_invalid_topology_with_divergence_for_test,
         execute_partial_batch_evidence_mutation_for_test,
         execute_partial_batch_half_evidence_mutation_for_test, execute_replanning_through_kernel,
@@ -80,9 +79,23 @@ fn ordinary_driver_divergence_cannot_change_prepared_product_expectation() {
 fn equal_kernel_receipts_render_byte_identical_28_case_report() {
     let catalog = product_catalog();
     let matrix = catalog.kernel_view();
-    let suite = register_c05_product_cases().expect("C05 product registry must validate");
+    let topology = execute_topology_through_kernel()
+        .expect("topology receipts must close through the authoritative registry");
+    let invalid = execute_invalid_topology_through_kernel()
+        .expect("invalid-topology receipts must close through the authoritative registry");
+    let replanning = execute_replanning_through_kernel()
+        .expect("replanning receipts must close through the authoritative registry");
+    let resumption = execute_res03_through_kernel()
+        .expect("RES-03 must close through the authoritative registry");
+    let authoritative_receipts = topology
+        .receipts()
+        .iter()
+        .chain(invalid.receipts())
+        .chain(replanning.receipts())
+        .chain(resumption.receipts())
+        .collect::<Vec<_>>();
     let product_rows = matrix.cases().iter().collect::<Vec<_>>();
-    assert_eq!(product_rows.len(), suite.product_registrations().len());
+    assert_eq!(product_rows.len(), authoritative_receipts.len());
 
     let reports = render_equal_c05_kernel_reports()
         .expect("admitted cleanup-closed receipts must render the successor report");
@@ -99,10 +112,10 @@ fn equal_kernel_receipts_render_byte_identical_28_case_report() {
     assert_eq!(lines.len(), 29);
 
     let mut observed_keys = BTreeSet::new();
-    for ((line, matrix_row), registration) in lines[1..]
+    for ((line, matrix_row), receipt) in lines[1..]
         .iter()
         .zip(product_rows)
-        .zip(suite.product_registrations())
+        .zip(authoritative_receipts)
     {
         let row: ParsedKernelReportRow =
             serde_json::from_str(line).expect("each successor row is one compact JSON object");
@@ -111,11 +124,16 @@ fn equal_kernel_receipts_render_byte_identical_28_case_report() {
             *line,
             "row key order and compact escaping are exact"
         );
+        let evidence = receipt.view();
         let expected_id = matrix_row.id().as_str();
-        assert_eq!(registration.case_id(), expected_id);
+        assert_eq!(evidence.key().case_id().as_str(), expected_id);
         assert_eq!(
             row.case_key,
-            format!("replanning-dependency-topology/{expected_id}")
+            format!(
+                "{}/{}",
+                evidence.key().scenario_id().as_str(),
+                evidence.key().case_id().as_str()
+            )
         );
         assert!(observed_keys.insert(row.case_key.clone()));
         let family = match matrix_row.family() {
@@ -125,6 +143,7 @@ fn equal_kernel_receipts_render_byte_identical_28_case_report() {
             CaseFamily::Resumption => "resumption",
         };
         assert_eq!(row.family, family);
+        assert_eq!(row.family, evidence.family().as_str());
         let expected_result_class = match matrix_row.expected_result() {
             ExpectedResult::Success => "success",
             ExpectedResult::CoordinationRejected => "coordination_rejected",
@@ -135,26 +154,37 @@ fn equal_kernel_receipts_render_byte_identical_28_case_report() {
             }
         };
         assert_eq!(row.result_class, expected_result_class);
-        assert!(!row.operations.is_empty());
-        assert!(row.operations.iter().all(|operation| !operation.is_empty()));
-        serde_json::from_str::<serde_json::Value>(&row.pre_readback)
-            .expect("pre_readback is the normalized receipt string");
-        serde_json::from_str::<serde_json::Value>(&row.post_readback)
-            .expect("post_readback is the normalized receipt string");
+        let actual_raw: serde_json::Value = serde_json::from_str(evidence.raw_result().as_str())
+            .expect("receipt raw result is JSON");
+        assert_eq!(row.result_class, actual_raw["class"]["kind"]);
+        assert_eq!(
+            row.operations,
+            evidence
+                .operation_trace()
+                .operations()
+                .iter()
+                .map(|operation| operation.as_ref().to_owned())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(row.pre_readback, evidence.public_pre_state().as_str());
+        assert_eq!(
+            row.post_readback,
+            evidence.public_readback().normalized().as_str()
+        );
         assert_eq!(row.required_readback, matrix_row.required_readback());
-        let (binding, interruption) = match registration.driver() {
-            ProductDriverRegistration::Declarative => ("declarative", None),
-            ProductDriverRegistration::Exceptional {
-                capability: ExceptionalCapability::PrivateInterruption,
-                ..
-            } => (
+        assert_eq!(row.required_readback, evidence.required_readback().as_str());
+        let (binding, interruption) = match evidence.binding() {
+            DriverBindingEvidence::Declarative => ("declarative", None),
+            DriverBindingEvidence::Exceptional(ExceptionalCapability::PrivateInterruption) => (
                 "private-interruption",
-                Some(ParsedKernelReportInterruption {
-                    classification: "lifecycle.planning_snapshot_proposed".into(),
-                    point: "before_commit".into(),
-                }),
+                evidence
+                    .interruption()
+                    .map(|interruption| ParsedKernelReportInterruption {
+                        classification: interruption.classification().to_owned(),
+                        point: interruption.point().to_owned(),
+                    }),
             ),
-            ProductDriverRegistration::Exceptional { capability, .. } => {
+            DriverBindingEvidence::Exceptional(capability) => {
                 panic!("unsupported C05 report capability: {capability:?}")
             }
         };
@@ -162,8 +192,9 @@ fn equal_kernel_receipts_render_byte_identical_28_case_report() {
         assert_eq!(row.interruption, interruption);
         assert_eq!(
             row.cleanup.closed_resources,
-            registration
-                .registered_cleanup_resources()
+            evidence
+                .cleanup()
+                .closed_resources()
                 .iter()
                 .map(|resource| resource.as_str().to_owned())
                 .collect::<Vec<_>>()
@@ -175,8 +206,25 @@ fn equal_kernel_receipts_render_byte_identical_28_case_report() {
                 .all(|pair| pair[0] < pair[1]),
             "closed resources are lexically sorted and unique"
         );
-        assert!(row.cleanup.residual_resources.is_empty());
-        assert!(!row.cleanup.retained_diagnostic_fixture);
+        assert_eq!(
+            row.cleanup.residual_resources,
+            evidence
+                .cleanup()
+                .residual_resources()
+                .iter()
+                .map(|resource| resource.as_str().to_owned())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            row.cleanup.retained_diagnostic_fixture,
+            evidence.cleanup().retained_diagnostic_fixture()
+        );
+        assert_eq!(
+            evidence.cleanup().closed_resources(),
+            evidence.registered_resources()
+        );
+        assert!(evidence.cleanup().residual_resources().is_empty());
+        assert!(!evidence.cleanup().retained_diagnostic_fixture());
     }
     assert_eq!(observed_keys.len(), 28);
     assert_eq!(canonical.len(), 61_931);
@@ -311,22 +359,6 @@ fn key(case_id: &str) -> CaseKey {
 }
 
 #[test]
-fn product_definitions_register_once_in_stable_order() {
-    let suite = register_c05_product_cases().expect("C05 product registry must validate");
-    let catalog = product_catalog();
-
-    for row in catalog.kernel_view().cases() {
-        let case_id = row.id().as_str();
-        let admission = suite.try_admit_execution(&key(&case_id));
-        assert!(
-            matches!(admission, Err(KernelError::PreparationRequired(_))),
-            "product definition {case_id} must be registered exactly once"
-        );
-        assert!(suite.registration(&case_id).is_some());
-    }
-}
-
-#[test]
 fn coordination_rows_cannot_register_mint_report_or_earn_credit() {
     let suite = register_c05_product_cases().expect("C05 product registry must validate");
     let report = render_equal_c05_kernel_reports()
@@ -376,19 +408,31 @@ fn legacy_and_kernel_receipts_cannot_be_combined() {
 
 #[test]
 fn res03_requires_private_interruption_without_driver_owned_evidence() {
-    let suite = register_c05_product_cases().expect("C05 product registry must validate");
-    let registration = suite
-        .registration("RES-03")
-        .expect("RES-03 product registration");
+    let run = execute_res03_through_kernel()
+        .expect("RES-03 must execute through its authoritative exceptional binding");
+    let [receipt] = run.receipts() else {
+        panic!("RES-03 must mint one authoritative receipt");
+    };
+    let evidence = receipt.view();
 
     assert_eq!(
-        registration.driver(),
-        &ProductDriverRegistration::Exceptional {
-            capability: ExceptionalCapability::PrivateInterruption,
-            justification: RES03_EXCEPTION_JUSTIFICATION.into(),
-            evidence_authority: DriverEvidenceAuthority::ActualTransportAndReadbackOnly,
-        }
+        evidence.binding(),
+        &DriverBindingEvidence::Exceptional(ExceptionalCapability::PrivateInterruption)
     );
+    let interruption = evidence
+        .interruption()
+        .expect("the minted receipt must retain actual interruption evidence");
+    assert_eq!(
+        interruption.classification(),
+        "lifecycle.planning_snapshot_proposed"
+    );
+    assert_eq!(interruption.point(), "before_commit");
+    assert_eq!(run.interruption().failure_interruption(), "before_commit");
+    assert_eq!(
+        evidence.cleanup().closed_resources(),
+        evidence.registered_resources()
+    );
+    assert!(evidence.cleanup().residual_resources().is_empty());
 }
 
 #[test]

@@ -1451,48 +1451,11 @@ pub(super) fn probe_divergent_program_after_expectation_selection_for_test()
 pub(super) const SCENARIO_ID: &str = "replanning-dependency-topology";
 pub(super) const P04_C07_C05_KERNEL_REPORT_SHA256: &str =
     "sha256:e3ab2ec013174d6b4d7dd3f35dd936c977c76d318b6452ce737b7f02498a038f";
-pub(super) const RES03_EXCEPTION_JUSTIFICATION: &str =
+const RES03_EXCEPTION_JUSTIFICATION: &str =
     "force a private before-commit interruption and capture its failure artifact";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DriverEvidenceAuthority {
-    ActualTransportAndReadbackOnly,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ProductDriverRegistration {
-    Declarative,
-    Exceptional {
-        capability: ExceptionalCapability,
-        justification: Box<str>,
-        evidence_authority: DriverEvidenceAuthority,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ProductRegistration {
-    case_id: Box<str>,
-    driver: ProductDriverRegistration,
-    registered_cleanup_resources: BTreeSet<FixtureResource>,
-}
-
-impl ProductRegistration {
-    pub(super) fn case_id(&self) -> &str {
-        &self.case_id
-    }
-
-    pub(super) fn driver(&self) -> &ProductDriverRegistration {
-        &self.driver
-    }
-
-    pub(super) fn registered_cleanup_resources(&self) -> &BTreeSet<FixtureResource> {
-        &self.registered_cleanup_resources
-    }
-}
 
 pub(super) struct DependencyTopologyKernel {
     registry: CaseRegistry,
-    registrations: Vec<ProductRegistration>,
     topology_expectations: BTreeMap<CaseKey, PreparedTopologyKernelExpectation>,
     invalid_topology_expectations: BTreeMap<CaseKey, PreparedInvalidTopologyKernelExpectation>,
     replanning_expectations: BTreeMap<CaseKey, PreparedReplanningKernelExpectation>,
@@ -1558,16 +1521,6 @@ impl From<TopologyExecutionError> for ProductRegistrationError {
 }
 
 impl DependencyTopologyKernel {
-    pub(super) fn product_registrations(&self) -> &[ProductRegistration] {
-        &self.registrations
-    }
-
-    pub(super) fn registration(&self, case_id: &str) -> Option<&ProductRegistration> {
-        self.registrations
-            .iter()
-            .find(|registration| registration.case_id() == case_id)
-    }
-
     pub(super) fn try_admit_execution(&self, key: &CaseKey) -> Result<(), KernelError> {
         self.registry.try_admit_execution(key).map(|_| ())
     }
@@ -2179,7 +2132,6 @@ fn register_c05_product_cases_from_catalog(
     let mut case_registrations = Vec::new();
     let mut expectation_bindings = Vec::new();
     let mut driver_bindings = Vec::new();
-    let mut registrations = Vec::new();
     let mut topology_expectations = BTreeMap::new();
     let mut invalid_topology_expectations = BTreeMap::new();
     let mut replanning_expectations = BTreeMap::new();
@@ -2271,7 +2223,7 @@ fn register_c05_product_cases_from_catalog(
         if let Some(expectation) = row_res03_expectation {
             res03_expectation = Some(expectation);
         }
-        let driver = if row.family() == ProductCaseFamily::Resumption {
+        if row.family() == ProductCaseFamily::Resumption {
             driver_bindings.push(DriverBindingDraft::exceptional(
                 key,
                 Some(ExceptionalCapability::PrivateInterruption),
@@ -2281,11 +2233,6 @@ fn register_c05_product_cases_from_catalog(
                     Res03PrivateControl::new(program.token(), program.readback_operation().tool()),
                 ))),
             ));
-            ProductDriverRegistration::Exceptional {
-                capability: ExceptionalCapability::PrivateInterruption,
-                justification: RES03_EXCEPTION_JUSTIFICATION.into(),
-                evidence_authority: DriverEvidenceAuthority::ActualTransportAndReadbackOnly,
-            }
         } else {
             let operations = program
                 .operations()
@@ -2295,30 +2242,7 @@ fn register_c05_product_cases_from_catalog(
                 key,
                 DeclarativeProgram::new(&operations),
             ));
-            ProductDriverRegistration::Declarative
-        };
-        registrations.push(ProductRegistration {
-            case_id: case_id.into(),
-            registered_cleanup_resources: match &driver {
-                ProductDriverRegistration::Declarative => BTreeSet::from([
-                    FixtureResource::new("stdio-runtime"),
-                    FixtureResource::new("turso-database"),
-                ]),
-                ProductDriverRegistration::Exceptional {
-                    capability: ExceptionalCapability::PrivateInterruption,
-                    ..
-                } => BTreeSet::from([
-                    FixtureResource::new("private-process"),
-                    FixtureResource::new("process-reaper"),
-                    FixtureResource::new("fixture-root"),
-                    FixtureResource::new("turso-database"),
-                ]),
-                ProductDriverRegistration::Exceptional { capability, .. } => {
-                    unreachable!("unsupported C05 exceptional capability: {capability:?}")
-                }
-            },
-            driver,
-        });
+        }
     }
 
     if binding_fault == Some(ProductBindingFault::MissingDriver) {
@@ -2333,7 +2257,6 @@ fn register_c05_product_cases_from_catalog(
     )?;
     Ok(DependencyTopologyKernel {
         registry,
-        registrations,
         topology_expectations,
         invalid_topology_expectations,
         replanning_expectations,
