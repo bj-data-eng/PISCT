@@ -1,7 +1,7 @@
 use std::{fmt, net::SocketAddr, path::PathBuf};
 
 use super::{
-    dashboard::{DashboardServer, DashboardServerError},
+    dashboard::DashboardServer,
     mcp::{CoordinationService, CoordinationServiceConfig},
     store::CoordinationStore,
 };
@@ -26,9 +26,10 @@ impl CoordinationRuntimeConfig {
         let configured_address = std::env::var("SURGEIST_DASHBOARD_ADDR")
             .unwrap_or_else(|_| DEFAULT_DASHBOARD_ADDRESS.into());
         let dashboard_address = configured_address.parse().map_err(|source| {
-            CoordinationRuntimeOpenError::new(format!(
-                "invalid SURGEIST_DASHBOARD_ADDR '{configured_address}': {source}"
-            ))
+            CoordinationRuntimeOpenError::with_source(
+                format!("invalid SURGEIST_DASHBOARD_ADDR '{configured_address}': {source}"),
+                source,
+            )
         })?;
         Ok(Self {
             database_path: default_database_path()?,
@@ -55,7 +56,7 @@ impl CoordinationRuntime {
     ) -> Result<(), CoordinationRuntimeOpenError> {
         super::shared_runtime::serve(config)
             .await
-            .map_err(|error| CoordinationRuntimeOpenError::new(error.to_string()))
+            .map_err(CoordinationRuntimeOpenError::from_source)
     }
 
     /// Open one fresh-schema coordination store, bind its loopback dashboard, and construct the
@@ -70,11 +71,11 @@ impl CoordinationRuntime {
     ) -> Result<Self, CoordinationRuntimeOpenError> {
         let store = CoordinationStore::open(&config.database_path)
             .await
-            .map_err(|error| CoordinationRuntimeOpenError::new(error.to_string()))?;
+            .map_err(CoordinationRuntimeOpenError::from_source)?;
         Self::validate_dashboard_address(config.dashboard_address)?;
         let dashboard = DashboardServer::bind_owned(store.clone(), config.dashboard_address, owner)
             .await
-            .map_err(|error| CoordinationRuntimeOpenError::new(error.to_string()))?;
+            .map_err(CoordinationRuntimeOpenError::from_source)?;
         Self::from_store_and_dashboard(store, dashboard)
     }
 
@@ -85,19 +86,19 @@ impl CoordinationRuntime {
         config.database_path = PathBuf::from(":memory:");
         let store = CoordinationStore::open_memory()
             .await
-            .map_err(|error| CoordinationRuntimeOpenError::new(error.to_string()))?;
+            .map_err(CoordinationRuntimeOpenError::from_source)?;
         Self::validate_dashboard_address(config.dashboard_address)?;
         let dashboard = DashboardServer::bind(store.clone(), config.dashboard_address)
             .await
-            .map_err(|error| CoordinationRuntimeOpenError::new(error.to_string()))?;
+            .map_err(CoordinationRuntimeOpenError::from_source)?;
         Self::from_store_and_dashboard(store, dashboard)
     }
 
     fn validate_dashboard_address(address: SocketAddr) -> Result<(), CoordinationRuntimeOpenError> {
         if !address.ip().is_loopback() {
-            return Err(CoordinationRuntimeOpenError::new(
-                DashboardServerError::NonLoopback(address).to_string(),
-            ));
+            return Err(CoordinationRuntimeOpenError::new(format!(
+                "coordination dashboard address {address} is not loopback"
+            )));
         }
         Ok(())
     }
@@ -112,7 +113,7 @@ impl CoordinationRuntime {
                 dashboard: dashboard.info(),
             },
         )
-        .map_err(|error| CoordinationRuntimeOpenError::new(error.to_string()))?;
+        .map_err(CoordinationRuntimeOpenError::from_source)?;
         Ok(Self { service, dashboard })
     }
 
@@ -180,12 +181,31 @@ pub fn default_database_path() -> Result<PathBuf, CoordinationRuntimeOpenError> 
 #[derive(Debug)]
 pub struct CoordinationRuntimeOpenError {
     message: String,
+    source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
 }
 
 impl CoordinationRuntimeOpenError {
     pub(super) fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            source: None,
+        }
+    }
+
+    fn from_source(source: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self {
+            message: source.to_string(),
+            source: Some(Box::new(source)),
+        }
+    }
+
+    fn with_source(
+        message: impl Into<String>,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            message: message.into(),
+            source: Some(Box::new(source)),
         }
     }
 }
@@ -196,11 +216,20 @@ impl fmt::Display for CoordinationRuntimeOpenError {
     }
 }
 
-impl std::error::Error for CoordinationRuntimeOpenError {}
+impl std::error::Error for CoordinationRuntimeOpenError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.source
+            .as_deref()
+            .map(|source| source as &(dyn std::error::Error + 'static))
+    }
+}
 
 #[cfg(test)]
 mod tests {
-    use std::net::{IpAddr, Ipv4Addr};
+    use std::{
+        error::Error as _,
+        net::{IpAddr, Ipv4Addr},
+    };
 
     use super::*;
     use crate::coordination::tool_registry::ToolName;
@@ -242,5 +271,43 @@ mod tests {
         .await
         .expect_err("non-loopback runtime");
         assert!(error.to_string().contains("is not loopback"));
+    }
+
+    #[tokio::test]
+    async fn runtime_dependency_failures_preserve_sources_and_readable_display() {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("reserved dashboard address");
+        let address = listener.local_addr().expect("reserved local address");
+        let error = CoordinationRuntime::open_memory(CoordinationRuntimeConfig {
+            database_path: PathBuf::new(),
+            dashboard_address: address,
+        })
+        .await
+        .expect_err("dashboard address is already bound");
+
+        assert!(error.to_string().starts_with(&format!(
+            "failed to bind coordination dashboard at {address}:"
+        )));
+        let source = error.source().expect("dashboard server source");
+        assert!(
+            source
+                .downcast_ref::<crate::coordination::dashboard::DashboardServerError>()
+                .is_some()
+        );
+        assert_eq!(source.to_string(), error.to_string());
+    }
+
+    #[test]
+    fn local_runtime_validation_error_has_no_source_and_readable_display() {
+        let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
+        let error = CoordinationRuntime::validate_dashboard_address(address)
+            .expect_err("non-loopback dashboard address");
+
+        assert_eq!(
+            error.to_string(),
+            format!("coordination dashboard address {address} is not loopback")
+        );
+        assert!(error.source().is_none());
     }
 }

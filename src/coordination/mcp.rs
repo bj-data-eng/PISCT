@@ -87,21 +87,56 @@ pub(super) struct CoordinationServiceConfig {
 }
 
 #[derive(Debug)]
-pub struct CoordinationServiceOpenError(String);
+pub struct CoordinationServiceOpenError {
+    message: String,
+    source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
+}
 
-impl fmt::Display for CoordinationServiceOpenError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
+impl CoordinationServiceOpenError {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            source: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn from_source(source: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self {
+            message: source.to_string(),
+            source: Some(Box::new(source)),
+        }
+    }
+
+    fn with_source(
+        message: impl Into<String>,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            message: message.into(),
+            source: Some(Box::new(source)),
+        }
     }
 }
 
-impl std::error::Error for CoordinationServiceOpenError {}
+impl fmt::Display for CoordinationServiceOpenError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CoordinationServiceOpenError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.source
+            .as_deref()
+            .map(|source| source as &(dyn std::error::Error + 'static))
+    }
+}
 
 fn validate_dashboard_info(dashboard: &DashboardInfo) -> Result<(), CoordinationServiceOpenError> {
-    let address = dashboard
-        .binding
-        .parse::<SocketAddr>()
-        .map_err(|_| CoordinationServiceOpenError("dashboard binding is invalid".into()))?;
+    let address = dashboard.binding.parse::<SocketAddr>().map_err(|source| {
+        CoordinationServiceOpenError::with_source("dashboard binding is invalid", source)
+    })?;
     let canonical_binding = address.to_string();
     let canonical_url = format!("http://{canonical_binding}/dashboard");
     if !dashboard.local_only
@@ -109,8 +144,8 @@ fn validate_dashboard_info(dashboard: &DashboardInfo) -> Result<(), Coordination
         || dashboard.binding != canonical_binding
         || dashboard.dashboard_url != canonical_url
     {
-        return Err(CoordinationServiceOpenError(
-            "dashboard information must be a canonical loopback binding".into(),
+        return Err(CoordinationServiceOpenError::new(
+            "dashboard information must be a canonical loopback binding",
         ));
     }
     Ok(())
@@ -139,7 +174,7 @@ fn finalized_tool_router() -> Result<ToolRouter<CoordinationService>, Coordinati
         .map(|name| name.as_str())
         .collect::<BTreeSet<_>>();
     if routed != declared {
-        return Err(CoordinationServiceOpenError(format!(
+        return Err(CoordinationServiceOpenError::new(format!(
             "MCP tool registry mismatch: declared={declared:?}, routed={routed:?}"
         )));
     }
@@ -649,7 +684,7 @@ impl CoordinationService {
     ) -> Result<Self, CoordinationServiceOpenError> {
         let store = CoordinationStore::open_memory()
             .await
-            .map_err(|error| CoordinationServiceOpenError(error.to_string()))?;
+            .map_err(CoordinationServiceOpenError::from_source)?;
         Self::from_store(store, config)
     }
 
@@ -681,7 +716,7 @@ impl CoordinationService {
     pub fn describe_tool(tool: ToolName) -> Result<ToolHelpView, CoordinationServiceOpenError> {
         let tool_router = finalized_tool_router()?;
         let route = tool_router.map.get(tool.as_str()).ok_or_else(|| {
-            CoordinationServiceOpenError(format!(
+            CoordinationServiceOpenError::new(format!(
                 "declared MCP operation '{}' is not registered",
                 tool.as_str()
             ))
@@ -3580,6 +3615,7 @@ impl CompactRead for DashboardOpenResult {
 mod tests {
     use std::{
         collections::BTreeSet,
+        error::Error as _,
         fs,
         net::{IpAddr, Ipv4Addr, SocketAddr},
         process::Command,
@@ -3703,6 +3739,37 @@ mod tests {
         net::TcpStream,
         sync::Barrier,
     };
+
+    #[test]
+    fn invalid_dashboard_binding_preserves_parse_source_and_readable_display() {
+        let error = validate_dashboard_info(&DashboardInfo {
+            dashboard_url: "http://not-an-address/dashboard".into(),
+            binding: "not-an-address".into(),
+            local_only: true,
+        })
+        .expect_err("invalid dashboard binding");
+
+        assert_eq!(error.to_string(), "dashboard binding is invalid");
+        let source = error.source().expect("dashboard address parse source");
+        assert!(source.downcast_ref::<std::net::AddrParseError>().is_some());
+        assert_eq!(source.to_string(), "invalid socket address syntax");
+    }
+
+    #[test]
+    fn local_dashboard_validation_error_has_no_source_and_readable_display() {
+        let error = validate_dashboard_info(&DashboardInfo {
+            dashboard_url: "http://127.0.0.1:1/dashboard".into(),
+            binding: "127.0.0.1:1".into(),
+            local_only: false,
+        })
+        .expect_err("non-local dashboard metadata");
+
+        assert_eq!(
+            error.to_string(),
+            "dashboard information must be a canonical loopback binding"
+        );
+        assert!(error.source().is_none());
+    }
 
     #[test]
     fn role_path_rejects_document_revision_with_actionable_guidance() {
