@@ -168,7 +168,8 @@
   - `cargo test --offline --locked coordination::process::tests::deadline_kills_and_reaps_owned_child -- --exact --nocapture`
   - `cargo test --offline --locked coordination::process::tests::descendant_held_pipes_finish_cleanup_within_deadline -- --exact --nocapture`
   - `cargo test --offline --locked coordination::process::tests::stdout_and_stderr_limits_are_independent -- --exact --nocapture`
-  - `cargo test --offline --locked coordination::process::tests::failed_and_hung_terminators_report_incomplete_cleanup_within_deadline -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::process::tests::failed_terminator_reports_incomplete_cleanup_within_deadline -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::process::tests::hung_terminator_reports_incomplete_cleanup_within_deadline -- --exact --nocapture`
   - `cargo test --offline --locked --lib`
 - Dependencies: P05/C02/T01.
 - Intended commit: `fix(process): bound child execution and cleanup`
@@ -200,9 +201,8 @@
 
 ### P05/C02/T04 Release The Writer During Generated Git Execution
 
-- Files/area: `src/coordination/git_operation.rs`, repository-guard acquisition
-  shared with `src/coordination/git_store.rs` when required, and direct generated
-  operation tests in `src/coordination/git_tests.rs`.
+- Files/area: `src/coordination/git_operation.rs`, repository-guard acquisition shared with `src/coordination/git_store.rs` when required, and a new private
+  `src/coordination/git_generated_operation_tests.rs` split from `git_tests.rs`.
 - Intended behavior: generated Git inspection and mutation use the shared
   executor and the durable `prepared` operation as the attempt marker. Phase one
   commits intent, phase two retains only the repository guard while Git runs,
@@ -212,6 +212,7 @@
   and post-effect/pre-record recovery cases before changing lock lifetimes.
 - Acceptance criteria:
   - no generated-operation Git subprocess uses `Command::output`;
+  - existing and new generated-operation evidence resides only in its dedicated private test module rather than the mixed Git test module;
   - no writer or database transaction remains live across external Git work;
   - no path awaits a repository guard while holding the writer;
   - an unrelated writer completes while generated Git is deliberately blocked;
@@ -220,18 +221,18 @@
   - interruption before execution and after the commit but before recording
     reconciles without a duplicate commit or partial index/worktree residue.
 - Commands:
-  - `cargo test --offline --locked coordination::git_tests::blocked_generated_git_allows_unrelated_writer -- --exact --nocapture`
-  - `cargo test --offline --locked coordination::git_tests::generated_git_failure_preserves_bounded_diagnostics -- --exact --nocapture`
-  - `cargo test --offline --locked coordination::git_tests::generated_plan_operation_reconciles_prepared_and_recorded_boundaries -- --exact --nocapture`
-  - `cargo test --offline --locked coordination::git_tests::generated_plan_operation_recovers_commit_before_journal_without_duplication -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::git_generated_operation_tests::blocked_generated_git_allows_unrelated_writer -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::git_generated_operation_tests::generated_git_failure_preserves_bounded_diagnostics -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::git_generated_operation_tests::generated_plan_operation_reconciles_prepared_and_recorded_boundaries -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::git_generated_operation_tests::generated_plan_operation_recovers_commit_before_journal_without_duplication -- --exact --nocapture`
   - `cargo test --offline --locked --lib`
 - Dependencies: P05/C02/T02.
 - Intended commit: `fix(git): release the writer during generated operations`
 
 ### P05/C02/T05 Bound And Reconcile Publication Git Execution
 
-- Files/area: `src/coordination/git_publication.rs`, shared guard acquisition when
-  required, and direct publication tests in `src/coordination/git_tests.rs`.
+- Files/area: `src/coordination/git_publication.rs`, shared guard acquisition when required, and a new private `src/coordination/git_publication_tests.rs` split
+  from `git_tests.rs`.
 - Intended behavior: publication inspection, remote observation, push, and fsck
   use the shared executor and preserve the durable consuming/external-before
   protocol while the global writer is absent from external phase two.
@@ -241,6 +242,7 @@
 - Acceptance criteria:
   - push, fsck, cat-file, and remote observation use typed inspection, local, or
     remote bounds and no `Command::output`;
+  - existing and new publication evidence resides only in its dedicated private test module rather than the mixed Git test module;
   - the repository guard is retained across the external effect while writer and
     transaction scopes are limited to phases one and three;
   - rejected, timed-out, or truncated Git results retain bounded semantic
@@ -249,10 +251,10 @@
   - consuming, external-applied, rejected-push, and already-applied recovery
     remain idempotent without duplicate remote mutation.
 - Commands:
-  - `cargo test --offline --locked coordination::git_tests::blocked_publication_allows_unrelated_writer -- --exact --nocapture`
-  - `cargo test --offline --locked coordination::git_tests::publication_failure_preserves_bounded_diagnostics -- --exact --nocapture`
-  - `cargo test --offline --locked coordination::git_tests::publication_reconciles_every_durable_external_boundary_idempotently -- --exact --nocapture`
-  - `cargo test --offline --locked coordination::git_tests::rejected_non_force_push_enters_explicit_retryable_state -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::git_publication_tests::blocked_publication_allows_unrelated_writer -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::git_publication_tests::publication_failure_preserves_bounded_diagnostics -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::git_publication_tests::publication_reconciles_every_durable_external_boundary_idempotently -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::git_publication_tests::rejected_non_force_push_enters_explicit_retryable_state -- --exact --nocapture`
   - `cargo test --offline --locked --lib`
 - Dependencies: P05/C02/T02 and P05/C02/T04.
 - Intended commit: `fix(publication): bound Git execution outside the writer`
@@ -337,7 +339,8 @@
     fake transport.
 - Commands:
   - `cargo test --offline --locked coordination::dashboard_transport::tests::stalled_response_write_times_out_and_releases_capacity -- --exact --nocapture`
-  - `cargo test --offline --locked coordination::dashboard_transport::tests::capacity_is_reusable_after_every_transport_outcome -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::dashboard_transport::tests::successful_response_releases_capacity -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::dashboard_transport::tests::parse_failure_releases_capacity -- --exact --nocapture`
   - `cargo test --offline --locked --lib`
   - `cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture`
 - Dependencies: P05/C02/T06 and P05/C02/T07.
