@@ -653,11 +653,11 @@ impl CoordinationStore {
         .await
     }
 
-    pub(super) async fn submit_generated_git_assignment(
+    pub(super) async fn submit_generated_git_assignment_while_repository_guarded(
         &self,
         assignment_id: &AssignmentId,
     ) -> Result<DerivedGitSpan, GitStoreError> {
-        self.submit_git_assignment_with_status_policy(assignment_id, true, None)
+        self.derive_and_record_git_assignment(assignment_id, true, None)
             .await
     }
 
@@ -667,7 +667,6 @@ impl CoordinationStore {
         generated_index: bool,
         verification_observation: Option<&RepositoryObservation>,
     ) -> Result<DerivedGitSpan, GitStoreError> {
-        let _writer = self.writer.lock().await;
         let connection = self.database.connect()?;
         if let Some(span) = read_assignment_span(&connection, assignment_id).await? {
             return Ok(span);
@@ -679,6 +678,28 @@ impl CoordinationStore {
         let _repository = self
             .repository_mutation_guard(stored.basis.repository_directory().as_str())
             .await;
+        self.derive_and_record_git_assignment(
+            assignment_id,
+            generated_index,
+            verification_observation,
+        )
+        .await
+    }
+
+    async fn derive_and_record_git_assignment(
+        &self,
+        assignment_id: &AssignmentId,
+        generated_index: bool,
+        verification_observation: Option<&RepositoryObservation>,
+    ) -> Result<DerivedGitSpan, GitStoreError> {
+        let connection = self.database.connect()?;
+        if let Some(span) = read_assignment_span(&connection, assignment_id).await? {
+            return Ok(span);
+        }
+        let stored = read_assignment_basis(&connection, assignment_id).await?;
+        if stored.active_assignment.as_ref() != Some(assignment_id) {
+            return Err(GitStoreError::AssignmentNotReserved);
+        }
         let stable = if generated_index {
             derive_generated_submission_span(stored.basis.clone()).await?
         } else {
@@ -699,6 +720,7 @@ impl CoordinationStore {
             )));
         }
         let span = stable.span;
+        let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,

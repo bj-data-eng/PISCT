@@ -27,6 +27,7 @@ impl StreamLimit {
 pub(super) struct ProcessRequest {
     executable: OsString,
     arguments: Vec<OsString>,
+    environment: Vec<(OsString, OsString)>,
     working_directory: PathBuf,
     wall_deadline: Duration,
     stdout_limit: StreamLimit,
@@ -47,12 +48,18 @@ impl ProcessRequest {
         Self {
             executable,
             arguments,
+            environment: Vec::new(),
             working_directory,
             wall_deadline,
             stdout_limit,
             stderr_limit,
             diagnostic_label,
         }
+    }
+
+    pub(super) fn with_environment(mut self, environment: Vec<(OsString, OsString)>) -> Self {
+        self.environment = environment;
+        self
     }
 }
 
@@ -206,6 +213,7 @@ async fn execute_with_policy(request: ProcessRequest, policy: ExecutionPolicy) -
     let ProcessRequest {
         executable,
         arguments,
+        environment,
         working_directory,
         stdout_limit,
         stderr_limit,
@@ -216,6 +224,7 @@ async fn execute_with_policy(request: ProcessRequest, policy: ExecutionPolicy) -
     let mut command = Command::new(executable);
     command
         .args(arguments)
+        .envs(environment)
         .current_dir(working_directory)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

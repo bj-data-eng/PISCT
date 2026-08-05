@@ -2,12 +2,12 @@ use super::transaction_boundary::StoreSql as _;
 
 use std::{
     collections::BTreeMap,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fmt, fs,
     fs::OpenOptions,
     io::Write,
     path::{Component, Path, PathBuf},
-    process::Command,
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -25,10 +25,15 @@ use super::{
     git_journal::{GitJournalError, append_checkpoint},
     git_span::{AssignmentGitBasis, SpanError, validate_observation, validate_status},
     path::HierarchyPath,
+    process::{ProcessOutcome, ProcessOutput, ProcessRequest, StreamLimit, execute},
     renderer::GeneratedProjectCandidate,
     store::CoordinationStore,
     transaction_boundary::{MutationClassification, MutationProcedure},
 };
+
+const GIT_INSPECTION_DEADLINE: Duration = Duration::from_secs(30);
+const GIT_LOCAL_MUTATION_DEADLINE: Duration = Duration::from_secs(120);
+const GIT_STREAM_LIMIT: StreamLimit = StreamLimit::new(64 * 1024);
 
 #[derive(Debug)]
 pub(super) enum GitOperationError {
@@ -357,6 +362,13 @@ impl CoordinationStore {
         assignment_id: &AssignmentId,
         candidate: &GeneratedProjectCandidate,
     ) -> Result<PreparedGeneratedOperation, GitOperationError> {
+        let initial_basis = {
+            let connection = self.database.connect()?;
+            operation_basis(&connection, assignment_id).await?
+        };
+        let _repository = self
+            .repository_mutation_guard(initial_basis.basis.repository_directory().as_str())
+            .await;
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
         let transaction = super::transaction_boundary::begin_mutation(
@@ -366,6 +378,9 @@ impl CoordinationStore {
         )
         .await?;
         let basis = operation_basis(&transaction, assignment_id).await?;
+        if basis.basis.repository_directory() != initial_basis.basis.repository_directory() {
+            return Err(GitOperationError::StaleHead);
+        }
         if let Some(existing) =
             matching_generated_operation(&transaction, assignment_id, candidate).await?
         {
@@ -464,38 +479,47 @@ impl CoordinationStore {
         })
     }
 
+    #[cfg(test)]
     pub(super) async fn advance_generated_operation(
         &self,
         operation_id: &GitOperationId,
         stop: GeneratedOperationStop,
     ) -> Result<GitObjectId, GitOperationError> {
-        let _writer = self.writer.lock().await;
-        let mut connection = self.database.connect()?;
-        let transaction = super::transaction_boundary::begin_mutation(
-            &mut connection,
-            MutationProcedure::AdvanceGeneratedOperation,
-            MutationClassification::GitAdvanceGeneratedOperation,
-        )
-        .await?;
-        let operation = read_generated_operation(&transaction, operation_id).await?;
+        let repository_directory = self
+            .generated_operation_repository_directory(operation_id)
+            .await?;
         let _repository = self
-            .repository_mutation_guard(operation.git_directory.to_str().ok_or(
-                GitOperationError::InvalidCandidate("Git directory is not UTF-8"),
-            )?)
+            .repository_mutation_guard(repository_directory.as_str())
             .await;
-        match GeneratedAdvanceDecision::select(&operation.state)? {
-            GeneratedAdvanceDecision::ReturnGitCommitted
-            | GeneratedAdvanceDecision::ReturnRecorded => {
-                return operation.resulting_commit.ok_or_else(|| {
-                    GitOperationError::InvalidState("commit state has no result".to_owned())
-                });
+        self.advance_generated_operation_while_repository_guarded(operation_id, stop)
+            .await
+    }
+
+    async fn advance_generated_operation_while_repository_guarded(
+        &self,
+        operation_id: &GitOperationId,
+        stop: GeneratedOperationStop,
+    ) -> Result<GitObjectId, GitOperationError> {
+        let (operation, basis) = {
+            let _writer = self.writer.lock().await;
+            let connection = self.database.connect()?;
+            let operation = read_generated_operation(&connection, operation_id).await?;
+            match GeneratedAdvanceDecision::select(&operation.state)? {
+                GeneratedAdvanceDecision::ReturnGitCommitted
+                | GeneratedAdvanceDecision::ReturnRecorded => {
+                    return operation.resulting_commit.ok_or_else(|| {
+                        GitOperationError::InvalidState("commit state has no result".to_owned())
+                    });
+                }
+                GeneratedAdvanceDecision::AdvancePrepared => {}
             }
-            GeneratedAdvanceDecision::AdvancePrepared => {}
-        }
-        let basis = operation_basis(&transaction, &operation.assignment_id).await?;
-        if basis.active_assignment.as_ref() != Some(&operation.assignment_id) {
-            return Err(GitOperationError::AssignmentNotReserved);
-        }
+            let basis = operation_basis(&connection, &operation.assignment_id).await?;
+            if basis.active_assignment.as_ref() != Some(&operation.assignment_id) {
+                return Err(GitOperationError::AssignmentNotReserved);
+            }
+            (operation, basis)
+        };
+
         let observation = inspect_worktree(&operation.worktree_root).await?;
         validate_operation_identity(&operation, &basis.basis, &observation)?;
 
@@ -504,10 +528,7 @@ impl CoordinationStore {
         ) {
             GeneratedHeadDecision::ApplyAtExpectedHead => {
                 validate_status(&basis.basis, observation.status())?;
-                let operation_clone = operation.clone();
-                tokio::task::spawn_blocking(move || apply_and_commit(&operation_clone))
-                    .await
-                    .map_err(GitOperationError::Join)??
+                apply_and_commit(&operation).await?
             }
             GeneratedHeadDecision::RecoverCandidateTree => {
                 let operation_clone = operation.clone();
@@ -525,8 +546,38 @@ impl CoordinationStore {
         if stop == GeneratedOperationStop::AfterGitCommitBeforeJournal {
             return Err(GitOperationError::InterruptedAfterGitCommit);
         }
-        align_generated_path_in_index(&operation, &commit)?;
-        transaction
+        align_generated_path_in_index(&operation, &commit).await?;
+
+        let _writer = self.writer.lock().await;
+        let mut connection = self.database.connect()?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::AdvanceGeneratedOperation,
+            MutationClassification::GitAdvanceGeneratedOperation,
+        )
+        .await?;
+        let current = read_generated_operation(&transaction, operation_id).await?;
+        match GeneratedAdvanceDecision::select(&current.state)? {
+            GeneratedAdvanceDecision::ReturnGitCommitted
+            | GeneratedAdvanceDecision::ReturnRecorded => {
+                let recorded = current.resulting_commit.ok_or_else(|| {
+                    GitOperationError::InvalidState("commit state has no result".to_owned())
+                })?;
+                if recorded != commit {
+                    return Err(GitOperationError::StaleHead);
+                }
+                transaction.commit().await?;
+                return Ok(recorded);
+            }
+            GeneratedAdvanceDecision::AdvancePrepared => {}
+        }
+        let current_basis = operation_basis(&transaction, &current.assignment_id).await?;
+        if current_basis.active_assignment.as_ref() != Some(&current.assignment_id)
+            || current_basis.basis != basis.basis
+        {
+            return Err(GitOperationError::AssignmentNotReserved);
+        }
+        let changed = transaction
             .sql_execute(
                 "UPDATE coordination_git_operations
                  SET state = 'git_committed', resulting_commit = ?
@@ -537,11 +588,14 @@ impl CoordinationStore {
                 ],
             )
             .await?;
+        if changed != 1 {
+            return Err(GitOperationError::InvalidState(current.state));
+        }
         append_checkpoint(
             &transaction,
             operation_id.as_str(),
-            &operation.workspace_id,
-            &operation.project_path,
+            &current.workspace_id,
+            &current.project_path,
             "generated_git_committed",
         )
         .await?;
@@ -553,14 +607,23 @@ impl CoordinationStore {
         &self,
         operation_id: &GitOperationId,
     ) -> Result<ReconciledGeneratedOperation, GitOperationError> {
+        let repository_directory = self
+            .generated_operation_repository_directory(operation_id)
+            .await?;
+        let _repository = self
+            .repository_mutation_guard(repository_directory.as_str())
+            .await;
         let state = {
             let connection = self.database.connect()?;
             read_generated_operation(&connection, operation_id).await?
         };
         let commit = match GeneratedReconcileDecision::select(&state.state)? {
             GeneratedReconcileDecision::AdvancePrepared => {
-                self.advance_generated_operation(operation_id, GeneratedOperationStop::Continue)
-                    .await?
+                self.advance_generated_operation_while_repository_guarded(
+                    operation_id,
+                    GeneratedOperationStop::Continue,
+                )
+                .await?
             }
             GeneratedReconcileDecision::UseGitCommitted
             | GeneratedReconcileDecision::UseRecorded => {
@@ -576,7 +639,7 @@ impl CoordinationStore {
         match GeneratedRecordDecision::select(&state.state)? {
             GeneratedRecordDecision::RecordGitCommitted => {
                 let span = self
-                    .submit_generated_git_assignment(&state.assignment_id)
+                    .submit_generated_git_assignment_while_repository_guarded(&state.assignment_id)
                     .await
                     .map_err(|error| GitOperationError::GitFailed(error.to_string()))?;
                 if span.head() != &commit {
@@ -617,6 +680,12 @@ impl CoordinationStore {
         &self,
         operation_id: &GitOperationId,
     ) -> Result<(), GitOperationError> {
+        let repository_directory = self
+            .generated_operation_repository_directory(operation_id)
+            .await?;
+        let _repository = self
+            .repository_mutation_guard(repository_directory.as_str())
+            .await;
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
         let transaction = super::transaction_boundary::begin_mutation(
@@ -643,6 +712,19 @@ impl CoordinationStore {
         .await?;
         transaction.commit().await?;
         Ok(())
+    }
+
+    async fn generated_operation_repository_directory(
+        &self,
+        operation_id: &GitOperationId,
+    ) -> Result<String, GitOperationError> {
+        let connection = self.database.connect()?;
+        let operation = read_generated_operation(&connection, operation_id).await?;
+        let basis = operation_basis(&connection, &operation.assignment_id).await?;
+        if Path::new(basis.basis.git_directory().as_str()) != operation.git_directory {
+            return Err(GitOperationError::StaleHead);
+        }
+        Ok(basis.basis.repository_directory().as_str().to_owned())
     }
 }
 
@@ -815,9 +897,41 @@ fn validate_operation_identity(
     Ok(())
 }
 
-fn apply_and_commit(
+async fn apply_and_commit(
     operation: &StoredGeneratedOperation,
 ) -> Result<GitObjectId, GitOperationError> {
+    let operation_clone = operation.clone();
+    let swap = tokio::task::spawn_blocking(move || prepare_candidate_swap(&operation_clone))
+        .await
+        .map_err(GitOperationError::Join)??;
+    let commit_result = canonical_generated_commit(
+        &operation.worktree_root,
+        &operation.git_directory,
+        &operation.project_folder,
+        &operation.expected_head,
+        &operation.id,
+        &operation.metadata.commit_message,
+    )
+    .await;
+    match commit_result {
+        Ok(commit) => {
+            tokio::task::spawn_blocking(move || swap.finish())
+                .await
+                .map_err(GitOperationError::Join)??;
+            Ok(commit)
+        }
+        Err(error) => {
+            tokio::task::spawn_blocking(move || swap.restore())
+                .await
+                .map_err(GitOperationError::Join)??;
+            Err(error)
+        }
+    }
+}
+
+fn prepare_candidate_swap(
+    operation: &StoredGeneratedOperation,
+) -> Result<PreparedTreeSwap, GitOperationError> {
     validate_prepared_operation(operation)?;
     let target = operation
         .worktree_root
@@ -854,33 +968,35 @@ fn apply_and_commit(
         }
         return Err(io_error(&target, source));
     }
-    let commit_result = canonical_generated_commit(
-        &operation.worktree_root,
-        &operation.git_directory,
-        &operation.project_folder,
-        &operation.expected_head,
-        &operation.id,
-        &operation.metadata.commit_message,
-    );
-    match commit_result {
-        Ok(commit) => {
-            if had_target {
-                fs::remove_dir_all(&backup).map_err(|source| io_error(&backup, source))?;
-            }
-            Ok(commit)
+    Ok(PreparedTreeSwap {
+        target,
+        backup,
+        had_target,
+    })
+}
+
+struct PreparedTreeSwap {
+    target: PathBuf,
+    backup: PathBuf,
+    had_target: bool,
+}
+
+impl PreparedTreeSwap {
+    fn finish(self) -> Result<(), GitOperationError> {
+        if self.had_target {
+            fs::remove_dir_all(&self.backup).map_err(|source| io_error(&self.backup, source))?;
         }
-        Err(error) => {
-            let restore = (|| {
-                validate_no_links(&target)?;
-                fs::remove_dir_all(&target).map_err(|source| io_error(&target, source))?;
-                if had_target {
-                    fs::rename(&backup, &target).map_err(|source| io_error(&backup, source))?;
-                }
-                Ok::<_, GitOperationError>(())
-            })();
-            restore?;
-            Err(error)
+        Ok(())
+    }
+
+    fn restore(self) -> Result<(), GitOperationError> {
+        validate_no_links(&self.target)?;
+        fs::remove_dir_all(&self.target).map_err(|source| io_error(&self.target, source))?;
+        if self.had_target {
+            fs::rename(&self.backup, &self.target)
+                .map_err(|source| io_error(&self.backup, source))?;
         }
+        Ok(())
     }
 }
 
@@ -1018,7 +1134,7 @@ fn collect_tree(
     Ok(())
 }
 
-fn canonical_generated_commit(
+async fn canonical_generated_commit(
     worktree: &Path,
     git_directory: &Path,
     project_folder: &RepositoryRelativePath,
@@ -1037,7 +1153,8 @@ fn canonical_generated_commit(
         worktree,
         temporary_index.path(),
         [OsStr::new("read-tree"), OsStr::new(expected_head.as_str())],
-    )?;
+    )
+    .await?;
     run_indexed_git(
         worktree,
         temporary_index.path(),
@@ -1047,55 +1164,57 @@ fn canonical_generated_commit(
             OsStr::new("--"),
             OsStr::new(project_folder.as_str()),
         ],
-    )?;
-    let output = Command::new("git")
-        .args([OsStr::new("commit"), OsStr::new("-m"), OsStr::new(message)])
-        .current_dir(worktree)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_INDEX_FILE", temporary_index.path())
-        .output()
-        .map_err(|source| io_error(worktree, source))?;
-    if !output.status.success() {
-        return Err(GitOperationError::GitFailed(
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        ));
-    }
-    let output = Command::new("git")
-        .args(["rev-parse", "--verify", "HEAD^{commit}"])
-        .current_dir(worktree)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .map_err(|source| io_error(worktree, source))?;
-    if !output.status.success() {
-        return Err(GitOperationError::GitFailed(
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        ));
-    }
-    GitObjectId::parse(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-        .map_err(GitOperationError::Model)
+    )
+    .await?;
+    run_generated_git(
+        worktree,
+        vec!["commit".into(), "-m".into(), message.into()],
+        vec![(
+            OsString::from("GIT_INDEX_FILE"),
+            temporary_index.path().as_os_str().to_owned(),
+        )],
+        GIT_LOCAL_MUTATION_DEADLINE,
+        "generated Git commit",
+    )
+    .await?;
+    let output = run_generated_git(
+        worktree,
+        vec![
+            "rev-parse".into(),
+            "--verify".into(),
+            "HEAD^{commit}".into(),
+        ],
+        Vec::new(),
+        GIT_INSPECTION_DEADLINE,
+        "generated commit inspection",
+    )
+    .await?;
+    GitObjectId::parse(
+        String::from_utf8_lossy(output.stdout().bytes())
+            .trim()
+            .to_owned(),
+    )
+    .map_err(GitOperationError::Model)
 }
 
-fn align_generated_path_in_index(
+async fn align_generated_path_in_index(
     operation: &StoredGeneratedOperation,
     commit: &GitObjectId,
 ) -> Result<(), GitOperationError> {
-    let output = Command::new("git")
-        .args([
-            "reset",
-            "--quiet",
-            commit.as_str(),
-            "--",
-            operation.project_folder.as_str(),
-        ])
-        .current_dir(&operation.worktree_root)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .map_err(|source| io_error(&operation.worktree_root, source))?;
-    if !output.status.success() {
-        return Err(GitOperationError::GitFailed(
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        ));
-    }
+    run_generated_git(
+        &operation.worktree_root,
+        vec![
+            "reset".into(),
+            "--quiet".into(),
+            commit.as_str().into(),
+            "--".into(),
+            operation.project_folder.as_str().into(),
+        ],
+        Vec::new(),
+        GIT_LOCAL_MUTATION_DEADLINE,
+        "generated index alignment",
+    )
+    .await?;
     Ok(())
 }
 
@@ -1123,24 +1242,93 @@ impl Drop for TemporaryIndex {
     }
 }
 
-fn run_indexed_git<'a>(
+async fn run_indexed_git<'a>(
     worktree: &Path,
     index: &Path,
     args: impl IntoIterator<Item = &'a OsStr>,
 ) -> Result<(), GitOperationError> {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(worktree)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_INDEX_FILE", index)
-        .output()
-        .map_err(|source| io_error(worktree, source))?;
-    if !output.status.success() {
-        return Err(GitOperationError::GitFailed(
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        ));
-    }
+    run_generated_git(
+        worktree,
+        args.into_iter().map(OsStr::to_owned).collect(),
+        vec![(
+            OsString::from("GIT_INDEX_FILE"),
+            index.as_os_str().to_owned(),
+        )],
+        GIT_LOCAL_MUTATION_DEADLINE,
+        "generated temporary-index mutation",
+    )
+    .await?;
     Ok(())
+}
+
+async fn run_generated_git(
+    worktree: &Path,
+    arguments: Vec<OsString>,
+    mut environment: Vec<(OsString, OsString)>,
+    deadline: Duration,
+    label: &'static str,
+) -> Result<ProcessOutput, GitOperationError> {
+    environment.push((OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("1")));
+    let request = ProcessRequest::new(
+        OsString::from("git"),
+        arguments,
+        worktree.to_path_buf(),
+        deadline,
+        GIT_STREAM_LIMIT,
+        GIT_STREAM_LIMIT,
+        label.to_owned(),
+    )
+    .with_environment(environment);
+    match execute(request).await {
+        ProcessOutcome::Success { output, .. } => Ok(output),
+        ProcessOutcome::NonZeroExit { status, output, .. } => {
+            Err(GitOperationError::GitFailed(format!(
+                "{label} exited with {status}; {}",
+                git_output_diagnostic(&output)
+            )))
+        }
+        ProcessOutcome::SpawnFailure { error, .. } => Err(io_error(worktree, error)),
+        ProcessOutcome::WaitFailure { error, output, .. } => {
+            Err(GitOperationError::GitFailed(format!(
+                "{label} wait failed: {error}; {}",
+                git_output_diagnostic(&output)
+            )))
+        }
+        ProcessOutcome::OutputFailure { output, .. } => Err(GitOperationError::GitFailed(format!(
+            "{label} output capture failed; {}",
+            git_output_diagnostic(&output)
+        ))),
+        ProcessOutcome::TimedOut {
+            cleanup, output, ..
+        } => {
+            let cleanup = match cleanup {
+                super::process::TimeoutCleanup::Complete(_) => "complete",
+                super::process::TimeoutCleanup::Incomplete(_) => "incomplete",
+            };
+            Err(GitOperationError::GitFailed(format!(
+                "{label} timed out after {deadline:?} with {cleanup} cleanup; {}",
+                git_output_diagnostic(&output)
+            )))
+        }
+    }
+}
+
+fn git_output_diagnostic(output: &ProcessOutput) -> String {
+    let stdout_state = if output.stdout().truncated() {
+        "stdout truncated"
+    } else {
+        "stdout complete"
+    };
+    let stderr_state = if output.stderr().truncated() {
+        "stderr truncated"
+    } else {
+        "stderr complete"
+    };
+    format!(
+        "[{stdout_state}] {} [{stderr_state}] {}",
+        String::from_utf8_lossy(output.stdout().bytes()),
+        String::from_utf8_lossy(output.stderr().bytes())
+    )
 }
 
 fn ensure_directory_chain(root: &Path, directory: &Path) -> Result<(), GitOperationError> {

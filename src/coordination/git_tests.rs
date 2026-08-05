@@ -15,7 +15,6 @@ use super::{
         PlanningSnapshotId, RepositoryRelativePath, WorkspaceId,
     },
     git_adapter::inspect_worktree,
-    git_operation::{GeneratedOperationStop, GitOperationError},
     git_publication::{PublicationError, PublicationStop, PublicationTarget, RemoteName},
     git_span::{
         AuthorizedWriteSet, SpanError, capture_basis, derive_stable_submission_span_with_probe,
@@ -23,7 +22,6 @@ use super::{
     },
     git_store::{GitCheckoutRequest, GitStoreError, ReservationRelease},
     path::HierarchyPath,
-    renderer::test_candidate,
     store::CoordinationStore,
 };
 
@@ -431,218 +429,6 @@ async fn identical_commit_ids_are_independent_across_repositories() {
 }
 
 #[tokio::test]
-async fn generated_plan_operation_reconciles_prepared_and_recorded_boundaries() {
-    let repository = generated_repository();
-    repository.write("plans/P02-generated/removed.md", "remove me\n");
-    repository.commit_all("add obsolete generated file");
-    repository.write("staged.txt", "staged\n");
-    repository.git(&["add", "--", "staged.txt"]);
-    repository.write("notes.txt", "preexisting\n");
-    let (store, workspace_id) = registered_store(&repository).await;
-    let request = checkout_request_with_paths(
-        &workspace_id,
-        repository.canonical_path(),
-        "T05",
-        &["plans/P02-generated"],
-        ActionKind::Generate,
-    );
-    let assignment = store
-        .checkout_git_assignment(request)
-        .await
-        .expect("generated checkout");
-    let candidate = test_candidate(
-        "plans/P02-generated",
-        vec![
-            (
-                "plans/P02-generated/P02-generated-directive.md".to_owned(),
-                b"new\n".to_vec(),
-            ),
-            (
-                "plans/P02-generated/manifest.json".to_owned(),
-                b"{\"generated\":true}\n".to_vec(),
-            ),
-            (
-                "plans/P02-generated/added.md".to_owned(),
-                b"added\n".to_vec(),
-            ),
-        ],
-    );
-    let before = repository.head();
-    let prepared = store
-        .prepare_generated_operation(assignment.assignment_id(), &candidate)
-        .await
-        .expect("prepare operation");
-    assert_eq!(repository.head(), before, "prepare must not mutate Git");
-    assert!(prepared.digest().as_str().starts_with("sha256:"));
-
-    let recorded = store
-        .reconcile_generated_operation(prepared.id())
-        .await
-        .expect("reconcile prepared operation");
-    assert_ne!(recorded.commit().as_str(), before);
-    assert!(
-        git_output(repository.path(), &["diff", "--cached", "--name-only"])
-            .lines()
-            .any(|path| path == "staged.txt")
-    );
-    assert!(
-        git_output(
-            repository.path(),
-            &["status", "--short", "--", "plans/P02-generated"]
-        )
-        .is_empty(),
-        "the committed generated folder must be clean in the caller's real index"
-    );
-    assert_eq!(
-        fs::read_to_string(repository.path().join("notes.txt")).expect("notes"),
-        "preexisting\n"
-    );
-    assert!(
-        git_output(
-            repository.path(),
-            &["show", "--format=", "--name-only", "HEAD"]
-        )
-        .lines()
-        .all(|path| path.starts_with("plans/P02-generated/"))
-    );
-    let committed_paths = git_output(
-        repository.path(),
-        &["show", "--format=", "--name-status", "HEAD"],
-    );
-    assert!(committed_paths.contains("A\tplans/P02-generated/added.md"));
-    assert!(committed_paths.contains("D\tplans/P02-generated/removed.md"));
-    assert_eq!(
-        store
-            .reconcile_generated_operation(prepared.id())
-            .await
-            .expect("recorded reconciliation")
-            .commit(),
-        recorded.commit()
-    );
-    let retried = store
-        .prepare_generated_operation(assignment.assignment_id(), &candidate)
-        .await
-        .expect("lost prepare response retry");
-    assert_eq!(retried.id(), prepared.id());
-}
-
-#[tokio::test]
-async fn generated_plan_operation_recovers_commit_before_journal_without_duplication() {
-    let repository = generated_repository();
-    let (store, workspace_id) = registered_store(&repository).await;
-    let request = checkout_request_with_paths(
-        &workspace_id,
-        repository.canonical_path(),
-        "T05",
-        &["plans/P02-generated"],
-        ActionKind::Generate,
-    );
-    let assignment = store
-        .checkout_git_assignment(request)
-        .await
-        .expect("checkout");
-    let prepared = store
-        .prepare_generated_operation(
-            assignment.assignment_id(),
-            &generated_candidate("restart\n"),
-        )
-        .await
-        .expect("prepared");
-    assert!(matches!(
-        store
-            .advance_generated_operation(
-                prepared.id(),
-                GeneratedOperationStop::AfterGitCommitBeforeJournal
-            )
-            .await,
-        Err(GitOperationError::InterruptedAfterGitCommit)
-    ));
-    let committed = repository.head();
-
-    let reconciled = store
-        .reconcile_generated_operation(prepared.id())
-        .await
-        .expect("restart reconciliation");
-    assert_eq!(reconciled.commit().as_str(), committed);
-    assert!(
-        git_output(
-            repository.path(),
-            &["status", "--short", "--", "plans/P02-generated"]
-        )
-        .is_empty(),
-        "restart reconciliation must align the generated path in the caller index"
-    );
-    assert_eq!(
-        store
-            .review_git_evidence(&workspace_id, &path("P02/I01/S01/C01/T05"), false)
-            .await
-            .expect("attribution")
-            .commits()
-            .len(),
-        1
-    );
-    assert_eq!(
-        store
-            .reconcile_generated_operation(prepared.id())
-            .await
-            .expect("idempotent reconciliation")
-            .commit(),
-        reconciled.commit()
-    );
-}
-
-#[tokio::test]
-async fn failed_generated_commit_restores_owned_folder_and_unrelated_work() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let repository = generated_repository();
-    repository.write("notes.txt", "unrelated\n");
-    let hook = repository.path().join(".git/hooks/pre-commit");
-    fs::write(&hook, "#!/bin/sh\nexit 1\n").expect("write hook");
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("hook permissions");
-    let (store, workspace_id) = registered_store(&repository).await;
-    let request = checkout_request_with_paths(
-        &workspace_id,
-        repository.canonical_path(),
-        "T05",
-        &["plans/P02-generated"],
-        ActionKind::Generate,
-    );
-    let assignment = store
-        .checkout_git_assignment(request)
-        .await
-        .expect("checkout");
-    let prepared = store
-        .prepare_generated_operation(
-            assignment.assignment_id(),
-            &generated_candidate("rejected\n"),
-        )
-        .await
-        .expect("prepared");
-    let before = repository.head();
-
-    assert!(matches!(
-        store
-            .advance_generated_operation(prepared.id(), GeneratedOperationStop::Continue)
-            .await,
-        Err(GitOperationError::GitFailed(_))
-    ));
-    assert_eq!(repository.head(), before);
-    assert!(
-        git_output(
-            repository.path(),
-            &["status", "--short", "--", "plans/P02-generated"]
-        )
-        .is_empty(),
-        "a rejected commit must restore the owned generated folder"
-    );
-    assert_eq!(
-        fs::read_to_string(repository.path().join("notes.txt")).expect("notes"),
-        "unrelated\n"
-    );
-}
-
-#[tokio::test]
 async fn publication_attestation_is_exact_one_use_and_fail_closed() {
     let mut repository = TestRepository::with_base();
     let bare = repository.add_bare_remote("publish");
@@ -918,11 +704,10 @@ async fn rejected_non_force_push_enters_explicit_retryable_state() {
 }
 
 #[tokio::test]
-async fn complete_git_journal_rebuilds_byte_identical_without_git_or_filesystem() {
-    let mut repository = generated_repository();
+async fn publication_git_journal_rebuilds_byte_identical_without_git_or_filesystem() {
+    let mut repository = TestRepository::with_base();
     let _bare = repository.add_bare_remote("publish");
     let (store, workspace_id) = registered_store(&repository).await;
-    exercise_generated_journal_transitions(&store, &repository, &workspace_id).await;
     exercise_publication_journal_transitions(&store, &repository, &workspace_id).await;
 
     let connection = store.database.connect().expect("connection");
@@ -941,14 +726,7 @@ async fn complete_git_journal_rebuilds_byte_identical_without_git_or_filesystem(
         "repository_registered",
         "worktree_registered",
         "reservation_acquired",
-        "reservation_released",
         "basis_checked_out",
-        "span_recorded",
-        "attribution_recorded",
-        "generated_prepared",
-        "generated_git_committed",
-        "generated_recorded",
-        "generated_cancelled",
         "publication_prepared",
         "attestation_registered",
         "attestation_consuming",
@@ -993,56 +771,6 @@ async fn complete_git_journal_rebuilds_byte_identical_without_git_or_filesystem(
         .canonical_bytes()
         .expect("after bytes");
     assert_eq!(after, before);
-}
-
-async fn exercise_generated_journal_transitions(
-    store: &CoordinationStore,
-    repository: &TestRepository,
-    workspace_id: &WorkspaceId,
-) {
-    let cancelled = store
-        .checkout_git_assignment(checkout_request_with_paths(
-            workspace_id,
-            repository.canonical_path(),
-            "T05",
-            &["plans/P02-generated"],
-            ActionKind::Generate,
-        ))
-        .await
-        .expect("generated checkout");
-    let cancelled_operation = store
-        .prepare_generated_operation(
-            cancelled.assignment_id(),
-            &generated_candidate("cancelled\n"),
-        )
-        .await
-        .expect("cancel prepare");
-    store
-        .cancel_generated_operation(cancelled_operation.id())
-        .await
-        .expect("cancel operation");
-    store
-        .release_git_reservation(cancelled.assignment_id(), ReservationRelease::CheckIn)
-        .await
-        .expect("release reservation");
-    let generated = store
-        .checkout_git_assignment(checkout_request_with_paths(
-            workspace_id,
-            repository.canonical_path(),
-            "T06",
-            &["plans/P02-generated"],
-            ActionKind::Generate,
-        ))
-        .await
-        .expect("generated checkout");
-    let operation = store
-        .prepare_generated_operation(generated.assignment_id(), &generated_candidate("journal\n"))
-        .await
-        .expect("generated prepare");
-    store
-        .reconcile_generated_operation(operation.id())
-        .await
-        .expect("generated reconcile");
 }
 
 async fn exercise_publication_journal_transitions(
@@ -1272,31 +1000,9 @@ async fn assert_stale_and_superseded(
     ));
 }
 
-fn generated_repository() -> TestRepository {
-    let repository = TestRepository::new();
-    repository.write("plans/P02-generated/P02-generated-directive.md", "old\n");
-    repository.write("plans/P02-generated/manifest.json", "{}");
-    repository.commit_all("base generated plans");
-    repository
-}
-
-fn generated_candidate(contents: &str) -> super::renderer::GeneratedProjectCandidate {
-    test_candidate(
-        "plans/P02-generated",
-        vec![
-            (
-                "plans/P02-generated/P02-generated-directive.md".to_owned(),
-                contents.as_bytes().to_vec(),
-            ),
-            (
-                "plans/P02-generated/manifest.json".to_owned(),
-                b"{\"generated\":true}".to_vec(),
-            ),
-        ],
-    )
-}
-
-async fn registered_store(repository: &TestRepository) -> (CoordinationStore, WorkspaceId) {
+pub(super) async fn registered_store(
+    repository: &TestRepository,
+) -> (CoordinationStore, WorkspaceId) {
     let store = CoordinationStore::open_memory().await.expect("store");
     let workspace_id = register_repository(&store, repository).await;
     (store, workspace_id)
@@ -1336,7 +1042,7 @@ fn checkout_request(
     )
 }
 
-fn checkout_request_with_paths(
+pub(super) fn checkout_request_with_paths(
     workspace_id: &WorkspaceId,
     worktree_root: PathBuf,
     task: &str,
@@ -1360,7 +1066,7 @@ fn checkout_request_with_paths(
     }
 }
 
-fn path(value: &str) -> HierarchyPath {
+pub(super) fn path(value: &str) -> HierarchyPath {
     HierarchyPath::parse(value).expect("hierarchy path")
 }
 
@@ -1387,13 +1093,13 @@ fn digest(character: char) -> ContentDigest {
         .expect("test digest")
 }
 
-struct TestRepository {
+pub(super) struct TestRepository {
     root: PathBuf,
     linked: Vec<PathBuf>,
 }
 
 impl TestRepository {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let root = std::env::temp_dir().join(format!("surgeist-agent-t05-{}", Uuid::now_v7()));
         fs::create_dir(&root).expect("create repository");
         git(&root, &["init", "--initial-branch=main"]);
@@ -1438,11 +1144,11 @@ impl TestRepository {
         repository
     }
 
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         &self.root
     }
 
-    fn canonical_path(&self) -> PathBuf {
+    pub(super) fn canonical_path(&self) -> PathBuf {
         self.root.canonicalize().expect("canonical repository")
     }
 
@@ -1482,7 +1188,7 @@ impl TestRepository {
         bare
     }
 
-    fn write(&self, relative: &str, contents: &str) {
+    pub(super) fn write(&self, relative: &str, contents: &str) {
         let path = self.root.join(relative);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).expect("create parent");
@@ -1490,7 +1196,7 @@ impl TestRepository {
         fs::write(path, contents).expect("write fixture");
     }
 
-    fn commit_all(&self, message: &str) -> String {
+    pub(super) fn commit_all(&self, message: &str) -> String {
         self.git(&["add", "--all"]);
         self.git(&["commit", "-m", message]);
         self.head()
@@ -1504,11 +1210,11 @@ impl TestRepository {
         self.head()
     }
 
-    fn head(&self) -> String {
+    pub(super) fn head(&self) -> String {
         git_output(&self.root, &["rev-parse", "HEAD"])
     }
 
-    fn git(&self, arguments: &[&str]) {
+    pub(super) fn git(&self, arguments: &[&str]) {
         git(&self.root, arguments);
     }
 }
@@ -1536,7 +1242,7 @@ fn git(root: &Path, arguments: &[&str]) {
     );
 }
 
-fn git_output(root: &Path, arguments: &[&str]) -> String {
+pub(super) fn git_output(root: &Path, arguments: &[&str]) -> String {
     let output = Command::new("git")
         .args(arguments)
         .current_dir(root)

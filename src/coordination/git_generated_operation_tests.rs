@@ -1,0 +1,496 @@
+use std::{fs, path::Path, time::Duration};
+
+use super::transaction_boundary::StoreSql as _;
+
+use super::{
+    domain::{ActionKind, ContextDigest},
+    git_operation::{GeneratedOperationStop, GitOperationError},
+    git_store::ReservationRelease,
+    git_tests::{TestRepository, checkout_request_with_paths, git_output, path, registered_store},
+    renderer::test_candidate,
+};
+
+const FIXTURE_WATCHDOG: Duration = Duration::from_secs(5);
+
+#[tokio::test]
+async fn generated_plan_operation_reconciles_prepared_and_recorded_boundaries() {
+    let repository = generated_repository();
+    repository.write("plans/P02-generated/removed.md", "remove me\n");
+    repository.commit_all("add obsolete generated file");
+    repository.write("staged.txt", "staged\n");
+    repository.git(&["add", "--", "staged.txt"]);
+    repository.write("notes.txt", "preexisting\n");
+    let (store, workspace_id) = registered_store(&repository).await;
+    let request = checkout_request_with_paths(
+        &workspace_id,
+        repository.canonical_path(),
+        "T05",
+        &["plans/P02-generated"],
+        ActionKind::Generate,
+    );
+    let assignment = store
+        .checkout_git_assignment(request)
+        .await
+        .expect("generated checkout");
+    let candidate = test_candidate(
+        "plans/P02-generated",
+        vec![
+            (
+                "plans/P02-generated/P02-generated-directive.md".to_owned(),
+                b"new\n".to_vec(),
+            ),
+            (
+                "plans/P02-generated/manifest.json".to_owned(),
+                b"{\"generated\":true}\n".to_vec(),
+            ),
+            (
+                "plans/P02-generated/added.md".to_owned(),
+                b"added\n".to_vec(),
+            ),
+        ],
+    );
+    let before = repository.head();
+    let prepared = store
+        .prepare_generated_operation(assignment.assignment_id(), &candidate)
+        .await
+        .expect("prepare operation");
+    assert_eq!(repository.head(), before, "prepare must not mutate Git");
+    assert!(prepared.digest().as_str().starts_with("sha256:"));
+
+    let recorded = store
+        .reconcile_generated_operation(prepared.id())
+        .await
+        .expect("reconcile prepared operation");
+    assert_ne!(recorded.commit().as_str(), before);
+    assert!(
+        git_output(repository.path(), &["diff", "--cached", "--name-only"])
+            .lines()
+            .any(|path| path == "staged.txt")
+    );
+    assert!(
+        git_output(
+            repository.path(),
+            &["status", "--short", "--", "plans/P02-generated"]
+        )
+        .is_empty(),
+        "the committed generated folder must be clean in the caller's real index"
+    );
+    assert_eq!(
+        fs::read_to_string(repository.path().join("notes.txt")).expect("notes"),
+        "preexisting\n"
+    );
+    assert!(
+        git_output(
+            repository.path(),
+            &["show", "--format=", "--name-only", "HEAD"]
+        )
+        .lines()
+        .all(|path| path.starts_with("plans/P02-generated/"))
+    );
+    let committed_paths = git_output(
+        repository.path(),
+        &["show", "--format=", "--name-status", "HEAD"],
+    );
+    assert!(committed_paths.contains("A\tplans/P02-generated/added.md"));
+    assert!(committed_paths.contains("D\tplans/P02-generated/removed.md"));
+    assert_eq!(
+        store
+            .reconcile_generated_operation(prepared.id())
+            .await
+            .expect("recorded reconciliation")
+            .commit(),
+        recorded.commit()
+    );
+    let retried = store
+        .prepare_generated_operation(assignment.assignment_id(), &candidate)
+        .await
+        .expect("lost prepare response retry");
+    assert_eq!(retried.id(), prepared.id());
+}
+
+#[tokio::test]
+async fn generated_plan_operation_recovers_commit_before_journal_without_duplication() {
+    let repository = generated_repository();
+    let (store, workspace_id) = registered_store(&repository).await;
+    let request = checkout_request_with_paths(
+        &workspace_id,
+        repository.canonical_path(),
+        "T05",
+        &["plans/P02-generated"],
+        ActionKind::Generate,
+    );
+    let assignment = store
+        .checkout_git_assignment(request)
+        .await
+        .expect("checkout");
+    let prepared = store
+        .prepare_generated_operation(
+            assignment.assignment_id(),
+            &generated_candidate("restart\n"),
+        )
+        .await
+        .expect("prepared");
+    assert!(matches!(
+        store
+            .advance_generated_operation(
+                prepared.id(),
+                GeneratedOperationStop::AfterGitCommitBeforeJournal
+            )
+            .await,
+        Err(GitOperationError::InterruptedAfterGitCommit)
+    ));
+    let committed = repository.head();
+
+    let reconciled = store
+        .reconcile_generated_operation(prepared.id())
+        .await
+        .expect("restart reconciliation");
+    assert_eq!(reconciled.commit().as_str(), committed);
+    assert!(
+        git_output(
+            repository.path(),
+            &["status", "--short", "--", "plans/P02-generated"]
+        )
+        .is_empty(),
+        "restart reconciliation must align the generated path in the caller index"
+    );
+    assert_eq!(
+        store
+            .review_git_evidence(&workspace_id, &path("P02/I01/S01/C01/T05"), false)
+            .await
+            .expect("attribution")
+            .commits()
+            .len(),
+        1
+    );
+    assert_eq!(
+        store
+            .reconcile_generated_operation(prepared.id())
+            .await
+            .expect("idempotent reconciliation")
+            .commit(),
+        reconciled.commit()
+    );
+}
+
+#[tokio::test]
+async fn failed_generated_commit_restores_owned_folder_and_unrelated_work() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repository = generated_repository();
+    repository.write("notes.txt", "unrelated\n");
+    let hook = repository.path().join(".git/hooks/pre-commit");
+    fs::write(&hook, "#!/bin/sh\nexit 1\n").expect("write hook");
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("hook permissions");
+    let (store, workspace_id) = registered_store(&repository).await;
+    let request = checkout_request_with_paths(
+        &workspace_id,
+        repository.canonical_path(),
+        "T05",
+        &["plans/P02-generated"],
+        ActionKind::Generate,
+    );
+    let assignment = store
+        .checkout_git_assignment(request)
+        .await
+        .expect("checkout");
+    let prepared = store
+        .prepare_generated_operation(
+            assignment.assignment_id(),
+            &generated_candidate("rejected\n"),
+        )
+        .await
+        .expect("prepared");
+    let before = repository.head();
+
+    assert!(matches!(
+        store
+            .advance_generated_operation(prepared.id(), GeneratedOperationStop::Continue)
+            .await,
+        Err(GitOperationError::GitFailed(_))
+    ));
+    assert_eq!(repository.head(), before);
+    assert!(
+        git_output(
+            repository.path(),
+            &["status", "--short", "--", "plans/P02-generated"]
+        )
+        .is_empty(),
+        "a rejected commit must restore the owned generated folder"
+    );
+    assert_eq!(
+        fs::read_to_string(repository.path().join("notes.txt")).expect("notes"),
+        "unrelated\n"
+    );
+}
+
+#[tokio::test]
+async fn generated_journal_rebuilds_byte_identical_without_git_or_filesystem() {
+    let repository = generated_repository();
+    let (store, workspace_id) = registered_store(&repository).await;
+    let cancelled = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            &workspace_id,
+            repository.canonical_path(),
+            "T05",
+            &["plans/P02-generated"],
+            ActionKind::Generate,
+        ))
+        .await
+        .expect("generated checkout");
+    let cancelled_operation = store
+        .prepare_generated_operation(
+            cancelled.assignment_id(),
+            &generated_candidate("cancelled\n"),
+        )
+        .await
+        .expect("cancel prepare");
+    store
+        .cancel_generated_operation(cancelled_operation.id())
+        .await
+        .expect("cancel operation");
+    store
+        .release_git_reservation(cancelled.assignment_id(), ReservationRelease::CheckIn)
+        .await
+        .expect("release reservation");
+    let generated = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            &workspace_id,
+            repository.canonical_path(),
+            "T06",
+            &["plans/P02-generated"],
+            ActionKind::Generate,
+        ))
+        .await
+        .expect("generated checkout");
+    let operation = store
+        .prepare_generated_operation(generated.assignment_id(), &generated_candidate("journal\n"))
+        .await
+        .expect("generated prepare");
+    store
+        .reconcile_generated_operation(operation.id())
+        .await
+        .expect("generated reconcile");
+
+    let before = store
+        .git_projection_snapshot()
+        .await
+        .expect("before snapshot")
+        .canonical_bytes()
+        .expect("before bytes");
+    let connection = store.database.connect().expect("connection");
+    connection
+        .sql_execute_batch(
+            "DELETE FROM coordination_publication_attestations;
+             DELETE FROM coordination_git_operation_files;
+             DELETE FROM coordination_git_operations;
+             DELETE FROM coordination_git_span_commits;
+             DELETE FROM coordination_git_spans;
+             DELETE FROM coordination_assignments;
+             DELETE FROM coordination_git_bases;
+             DELETE FROM coordination_git_worktrees;
+             UPDATE coordination_repository_projection
+             SET object_format = 'corrupt', common_directory = '/corrupt';",
+        )
+        .await
+        .expect("corrupt projections");
+    fs::remove_dir_all(repository.path()).expect("remove Git worktree before replay");
+    store
+        .rebuild_projections()
+        .await
+        .expect("event-only rebuild");
+    let after = store
+        .git_projection_snapshot()
+        .await
+        .expect("after snapshot")
+        .canonical_bytes()
+        .expect("after bytes");
+    assert_eq!(after, before);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn blocked_generated_git_allows_unrelated_writer() {
+    let repository = generated_repository();
+    let ready = repository.path().join(".git/hooks/generated-ready");
+    let release = repository.path().join(".git/hooks/generated-release");
+    install_hook(
+        &repository,
+        &format!(
+            "#!/bin/sh\nprintf ready > '{}'\nwhile [ ! -f '{}' ]; do :; done\n",
+            ready.display(),
+            release.display()
+        ),
+    );
+    let (store, workspace_id) = registered_store(&repository).await;
+    let assignment = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            &workspace_id,
+            repository.canonical_path(),
+            "T05",
+            &["plans/P02-generated"],
+            ActionKind::Generate,
+        ))
+        .await
+        .expect("generated checkout");
+    let prepared = store
+        .prepare_generated_operation(
+            assignment.assignment_id(),
+            &generated_candidate("blocked\n"),
+        )
+        .await
+        .expect("prepared operation");
+
+    let reconcile_store = store.clone();
+    let operation_id = prepared.id().clone();
+    let mut reconcile = tokio::spawn(async move {
+        reconcile_store
+            .reconcile_generated_operation(&operation_id)
+            .await
+    });
+    wait_for_path(&ready, "generated pre-commit hook readiness").await;
+
+    let writer_store = store.clone();
+    let assignment_id = assignment.assignment_id().clone();
+    let mut writer = tokio::spawn(async move {
+        writer_store
+            .set_assignment_context_digest(
+                &assignment_id,
+                &ContextDigest::parse(format!("sha256:{}", "a".repeat(64)))
+                    .expect("context digest"),
+            )
+            .await
+    });
+    let writer_completed_while_blocked =
+        tokio::time::timeout(Duration::from_secs(2), &mut writer).await;
+    let writer_released_during_git = writer_completed_while_blocked.is_ok();
+
+    fs::write(&release, b"release\n").expect("release generated Git hook");
+    let reconcile_result = tokio::time::timeout(FIXTURE_WATCHDOG, &mut reconcile)
+        .await
+        .expect("generated reconciliation exceeded its diagnostic watchdog")
+        .expect("generated reconciliation task panicked");
+    let writer_result = match writer_completed_while_blocked {
+        Ok(result) => result,
+        Err(_) => tokio::time::timeout(FIXTURE_WATCHDOG, &mut writer)
+            .await
+            .expect("unrelated writer remained blocked after Git release"),
+    };
+
+    reconcile_result.expect("generated reconciliation");
+    writer_result
+        .expect("unrelated writer task panicked")
+        .expect("unrelated writer");
+    assert!(
+        writer_released_during_git,
+        "unrelated coordination writer did not complete while the generated Git hook was observably blocked"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn generated_git_failure_preserves_bounded_diagnostics() {
+    let repository = generated_repository();
+    let payload = repository
+        .path()
+        .join(".git/hooks/generated-diagnostic-payload");
+    fs::write(&payload, vec![b'x'; 70 * 1024]).expect("diagnostic payload");
+    install_hook(
+        &repository,
+        &format!(
+            "#!/bin/sh\nprintf 'stdout-start\\n'\nprintf 'stderr-start\\n' >&2\ncat '{}'\nprintf '\\nstdout-tail\\n'\ncat '{}' >&2\nprintf '\\nstderr-tail\\n' >&2\nexit 37\n",
+            payload.display(),
+            payload.display()
+        ),
+    );
+    let (store, workspace_id) = registered_store(&repository).await;
+    let assignment = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            &workspace_id,
+            repository.canonical_path(),
+            "T05",
+            &["plans/P02-generated"],
+            ActionKind::Generate,
+        ))
+        .await
+        .expect("generated checkout");
+    let prepared = store
+        .prepare_generated_operation(
+            assignment.assignment_id(),
+            &generated_candidate("rejected with diagnostics\n"),
+        )
+        .await
+        .expect("prepared operation");
+
+    let error = store
+        .advance_generated_operation(prepared.id(), GeneratedOperationStop::Continue)
+        .await
+        .expect_err("hook must reject the generated commit");
+    let GitOperationError::GitFailed(diagnostic) = error else {
+        panic!("expected bounded Git failure, received {error}");
+    };
+
+    assert!(diagnostic.contains("stdout-start"));
+    assert!(diagnostic.contains("stderr-start"));
+    assert!(diagnostic.contains("stdout complete"));
+    assert!(diagnostic.contains("stderr truncated"));
+    assert!(!diagnostic.contains("stdout-tail"));
+    assert!(!diagnostic.contains("stderr-tail"));
+    assert!(
+        diagnostic.len() <= (2 * 64 * 1024) + 1024,
+        "diagnostic exceeded two bounded streams plus fixed metadata: {} bytes",
+        diagnostic.len()
+    );
+}
+
+#[cfg(unix)]
+fn install_hook(repository: &TestRepository, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let hook = repository.path().join(".git/hooks/pre-commit");
+    fs::write(&hook, script).expect("write generated-operation hook");
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("hook permissions");
+}
+
+async fn wait_for_path(path: &Path, context: &str) {
+    tokio::time::timeout(FIXTURE_WATCHDOG, async {
+        let mut interval = tokio::time::interval(Duration::from_millis(10));
+        loop {
+            interval.tick().await;
+            if path.is_file() {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "{context} was not observed within {FIXTURE_WATCHDOG:?}; expected marker '{}'",
+            path.display()
+        )
+    });
+}
+
+pub(super) fn generated_repository() -> TestRepository {
+    let repository = TestRepository::new();
+    repository.write("plans/P02-generated/P02-generated-directive.md", "old\n");
+    repository.write("plans/P02-generated/manifest.json", "{}");
+    repository.commit_all("base generated plans");
+    repository
+}
+
+pub(super) fn generated_candidate(contents: &str) -> super::renderer::GeneratedProjectCandidate {
+    test_candidate(
+        "plans/P02-generated",
+        vec![
+            (
+                "plans/P02-generated/P02-generated-directive.md".to_owned(),
+                contents.as_bytes().to_vec(),
+            ),
+            (
+                "plans/P02-generated/manifest.json".to_owned(),
+                b"{\"generated\":true}".to_vec(),
+            ),
+        ],
+    )
+}

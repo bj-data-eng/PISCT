@@ -77,6 +77,8 @@ mod bootstrap_tests;
 #[cfg(test)]
 mod document_tests;
 #[cfg(test)]
+mod git_generated_operation_tests;
+#[cfg(test)]
 mod git_tests;
 #[cfg(test)]
 mod renderer_tests;
