@@ -667,12 +667,12 @@ never represented as a local pass, and does not block P05 publication.
 
 Lease acquisition must never truncate an unvalidated filesystem object. A new
 lease is opened only with exclusive creation. An existing lease is inspected
-with `symlink_metadata` before opening and must be an owner-only regular file
-with exactly one hard link. After opening without truncation, platform-owned
-metadata identifies the descriptor and the pathname as the same file and again
-proves a single link before locking. After the lock is acquired, the identity
-and link checks repeat immediately before any write and once more before runtime
-record publication.
+with `symlink_metadata` before opening and must be a regular file with exactly
+one hard link. On Unix it must also have no group or other permission bits. After
+opening without truncation, platform-owned metadata identifies the descriptor
+and the pathname as the same file and again proves a single link before locking.
+After the lock is acquired, the identity and link checks repeat immediately
+before any write and once more before runtime record publication.
 
 Existing non-empty lease bytes must parse as one canonical runtime generation.
 Invalid or oversized content is rejected without mutation. An empty lease may be
@@ -683,10 +683,14 @@ alias target, runtime record, and database unchanged.
 
 Unix and Windows implementations use their existing standard-library metadata
 extensions and the already-declared `winapi-util` target dependency; no new
-dependency, `unsafe`, platform command, or public API is introduced. Focused
-tests create symbolic-link, hard-link, invalid-content, and path-replacement
-cases and assert byte preservation for both ordinary and database-family
-recovery election paths.
+dependency, `unsafe`, platform command, or public API is introduced. The safe
+Windows surfaces expose reparse, file identity, and link metadata but not owner
+SID or ACL inspection. On Windows, a runtime directory whose ACL confines writes
+to the invoking user is therefore an environmental precondition rather than a
+claim validated by this crate. Focused tests create symbolic-link, hard-link,
+invalid-content, and path-replacement cases and assert byte preservation for both
+ordinary and database-family recovery election paths; Unix additionally tests
+the permission-bit rejection.
 
 This local same-user coordination mechanism protects against pre-existing
 aliases, accidental replacement, and stable namespace changes observable at its
@@ -694,11 +698,13 @@ validation boundaries. Hostile same-user code that races a pathname or creates a
 hard link after the final descriptor/path check is outside the security boundary:
 portable safe `std` plus the existing dependencies expose no atomic
 lock-link-write-publish primitive, and the absolute no-`unsafe`/no-acquisition
-constraints prohibit adding one. The runtime directory must therefore be owned
-and writable only by the invoking user and not concurrently mutated except by
+constraints prohibit adding one. The runtime directory must therefore be
+controlled by the invoking user—Unix through directory ownership/mode and Windows
+through the stated ACL precondition—and not concurrently mutated except by
 cooperating Surgeist processes. Tests inject replacement before each final
 validation boundary; the specification does not claim resistance to an
-unobservable mutation after that boundary.
+unobservable mutation after that boundary or to a Windows ACL that violates the
+precondition.
 
 ### QR-14.2 Session lifetime is bounded by the lease
 
@@ -872,10 +878,11 @@ fails before text materialization.
 
 ## QR-20. Extended initiative acceptance
 
-1. A pre-existing symbolic link, hard link, invalid existing lease, or stable
-   path replacement observable at a validation boundary cannot modify its target
-   or publish a runtime record; QR-14.1's same-user hostile-race exclusion is
-   explicit and unchanged.
+1. Under QR-14.1's platform-specific directory preconditions, a pre-existing
+   symbolic link, hard link, invalid existing lease, or stable path replacement
+   observable at a validation boundary cannot modify its target or publish a
+   runtime record; the same-user hostile-race and unverified Windows-ACL
+   exclusions are explicit and unchanged.
 2. No authenticated shared-runtime session survives leader shutdown or overlaps a
    replacement lease owner.
 3. A commit whose command result is ambiguous after `HEAD` changes is recovered
