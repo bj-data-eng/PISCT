@@ -1,0 +1,3 @@
+#!/bin/sh
+set -eu
+cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture

@@ -97,8 +97,8 @@ All commands use the checked-in lockfile and already-present dependencies:
 cargo fmt --check
 cargo test --offline --locked --all-targets
 cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
-cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
-cargo test --offline --locked --test mcp_conformance stress -- --ignored --exact --nocapture
+checks/conformance-comprehensive
+checks/conformance-stress
 checks/node-tests
 cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
 cargo build --offline --locked --release --bin surgeist-agent-mcp
@@ -111,6 +111,11 @@ cargo doc --offline --locked --no-deps
 current workspace executable, exports its absolute
 `SURGEIST_AGENT_MCP_BINARY` path, and then runs the Node suite. Direct Node test
 invocations must provide that variable explicitly.
+
+`checks/conformance-comprehensive` and `checks/conformance-stress` are fixed
+locked offline gates for their corresponding ignored integration tests. The
+accepted check policy requires each gate separately during holistic cycle review
+and authorized publication.
 
 Surgeist-owned Rust forbids `unsafe` code.
 

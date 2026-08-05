@@ -41,6 +41,38 @@
       "output_limit_bytes": 1048576
     },
     {
+      "id": "rust-conformance-comprehensive",
+      "provider": {
+        "kind": "repository_task",
+        "executable": "checks/conformance-comprehensive",
+        "arguments": []
+      },
+      "roles": ["reviewer", "coordinator"],
+      "stages": ["holistic_cycle_review", "authorized_publication"],
+      "disposition": "required",
+      "working_directory": {
+        "kind": "repository_root"
+      },
+      "timeout_ms": 600000,
+      "output_limit_bytes": 1048576
+    },
+    {
+      "id": "rust-conformance-stress",
+      "provider": {
+        "kind": "repository_task",
+        "executable": "checks/conformance-stress",
+        "arguments": []
+      },
+      "roles": ["reviewer", "coordinator"],
+      "stages": ["holistic_cycle_review", "authorized_publication"],
+      "disposition": "required",
+      "working_directory": {
+        "kind": "repository_root"
+      },
+      "timeout_ms": 300000,
+      "output_limit_bytes": 1048576
+    },
+    {
       "id": "rust-clippy-required",
       "provider": {
         "kind": "cargo",

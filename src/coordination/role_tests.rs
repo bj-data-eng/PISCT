@@ -405,6 +405,14 @@ fn every_process_provider_maps_to_fixed_non_shell_arguments() {
             include_bytes!("../../checks/node-tests").as_slice(),
         ),
         (
+            "checks/conformance-comprehensive",
+            include_bytes!("../../checks/conformance-comprehensive").as_slice(),
+        ),
+        (
+            "checks/conformance-stress",
+            include_bytes!("../../checks/conformance-stress").as_slice(),
+        ),
+        (
             "checks/plugin-validation",
             include_bytes!("../../checks/plugin-validation").as_slice(),
         ),
@@ -483,6 +491,26 @@ fn every_process_provider_maps_to_fixed_non_shell_arguments() {
         commands["git-integrity"].arguments,
         ["fsck", "--no-dangling"]
     );
+    assert_eq!(
+        commands["rust-conformance-comprehensive"].executable,
+        repository
+            .path()
+            .join("checks/conformance-comprehensive")
+            .to_string_lossy()
+    );
+    assert!(
+        commands["rust-conformance-comprehensive"]
+            .arguments
+            .is_empty()
+    );
+    assert_eq!(
+        commands["rust-conformance-stress"].executable,
+        repository
+            .path()
+            .join("checks/conformance-stress")
+            .to_string_lossy()
+    );
+    assert!(commands["rust-conformance-stress"].arguments.is_empty());
     assert_eq!(
         commands["node-tests"].executable,
         repository
