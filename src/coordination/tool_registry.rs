@@ -10,33 +10,130 @@ use super::role::ReadFormat;
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(
+    doc,
+    doc = "Exact name of an MCP operation compiled into [`crate::CoordinationService`].\n\n\
+           [`std::fmt::Display`] and serialization produce the canonical snake-case MCP \
+           name. [`std::str::FromStr`] accepts only that exact, case-sensitive name and \
+           returns [`ToolNameParseError`] for any other input."
+)]
 pub enum ToolName {
+    #[cfg_attr(
+        doc,
+        doc = "Selects an execution workspace and starts a project (`coordinator_start`)."
+    )]
     CoordinatorStart,
+    #[cfg_attr(
+        doc,
+        doc = "Selects the next eligible coordination action (`coordinator_next`)."
+    )]
     CoordinatorNext,
+    #[cfg_attr(
+        doc,
+        doc = "Compiles the frozen prompt for the selected action (`coordinator_prompt`)."
+    )]
     CoordinatorPrompt,
+    #[cfg_attr(
+        doc,
+        doc = "Creates the next server-allocated hierarchy item (`coordinator_create`)."
+    )]
     CoordinatorCreate,
+    #[cfg_attr(
+        doc,
+        doc = "Applies a validated edit to structured coordination content (`coordinator_edit`)."
+    )]
     CoordinatorEdit,
+    #[cfg_attr(
+        doc,
+        doc = "Publishes an immutable document revision (`coordinator_publish`)."
+    )]
     CoordinatorPublish,
+    #[cfg_attr(
+        doc,
+        doc = "Runs the accepted-tree checks for an action (`coordinator_verify`)."
+    )]
     CoordinatorVerify,
+    #[cfg_attr(
+        doc,
+        doc = "Records a worker or reviewer return for coordinator processing (`coordinator_submit`)."
+    )]
     CoordinatorSubmit,
+    #[cfg_attr(doc, doc = "Reads current coordination state (`coordinator_status`).")]
     CoordinatorStatus,
+    #[cfg_attr(
+        doc,
+        doc = "Generates the current derived planning artifact (`coordinator_generate`)."
+    )]
     CoordinatorGenerate,
+    #[cfg_attr(
+        doc,
+        doc = "Compiles a worker's frozen assignment prompt (`worker_prompt`)."
+    )]
     WorkerPrompt,
+    #[cfg_attr(
+        doc,
+        doc = "Runs accepted-tree checks for a worker assignment (`worker_verify`)."
+    )]
     WorkerVerify,
+    #[cfg_attr(
+        doc,
+        doc = "Compiles a reviewer's frozen assignment prompt (`reviewer_prompt`)."
+    )]
     ReviewerPrompt,
+    #[cfg_attr(
+        doc,
+        doc = "Runs accepted-tree checks for a reviewer assignment (`reviewer_verify`)."
+    )]
     ReviewerVerify,
+    #[cfg_attr(
+        doc,
+        doc = "Reads a bounded page of a structured document (`document_read`)."
+    )]
     DocumentRead,
+    #[cfg_attr(
+        doc,
+        doc = "Searches bounded structured-document content (`document_search`)."
+    )]
     DocumentSearch,
+    #[cfg_attr(
+        doc,
+        doc = "Reads bounded Git evidence for a coordination scope (`git_evidence`)."
+    )]
     GitEvidence,
+    #[cfg_attr(
+        doc,
+        doc = "Validates a proposed commit message without repository state (`commit_validate`)."
+    )]
     CommitValidate,
+    #[cfg_attr(
+        doc,
+        doc = "Returns the validated loopback dashboard URL (`dashboard_open`)."
+    )]
     DashboardOpen,
+    #[cfg_attr(doc, doc = "Describes one compiled MCP operation (`tool_help`).")]
     ToolHelp,
+    #[cfg_attr(
+        doc,
+        doc = "Applies an explicitly authorized modeled recovery transition (`admin_correct`)."
+    )]
     AdminCorrect,
+    #[cfg_attr(
+        doc,
+        doc = "Imports a validated bootstrap packet atomically (`admin_import`)."
+    )]
     AdminImport,
+    #[cfg_attr(
+        doc,
+        doc = "Previews or executes an explicitly authorized workspace purge (`admin_purge`)."
+    )]
     AdminPurge,
 }
 
 impl ToolName {
+    /// Every compiled operation name in canonical registry order.
+    ///
+    /// Each member's [`std::fmt::Display`] value is the corresponding MCP method
+    /// name returned by [`crate::CoordinationService::declared_tool_names`].
     pub const ALL: [Self; 23] = [
         Self::CoordinatorStart,
         Self::CoordinatorNext,
@@ -100,6 +197,10 @@ impl fmt::Display for ToolName {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Error returned when a string is not an exact compiled MCP operation name.
+///
+/// [`std::fmt::Display`] identifies the rejected input as an unknown MCP
+/// operation. The error has no underlying source.
 pub struct ToolNameParseError(String);
 
 impl fmt::Display for ToolNameParseError {
@@ -132,6 +233,13 @@ pub(super) struct ToolHelpRequest {
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(transparent)]
+#[cfg_attr(
+    doc,
+    doc = "Finalized MCP descriptor and compact agent-readable help for one operation.\n\n\
+           Values are returned by [`crate::CoordinationService::describe_tool`]. They \
+           expose the same compiled descriptor used for routing and can render its usage \
+           contract without opening storage or starting a runtime."
+)]
 pub struct ToolHelpView {
     tool: Tool,
     #[serde(skip)]
@@ -146,11 +254,20 @@ impl ToolHelpView {
     }
 
     #[must_use]
+    /// Returns the finalized MCP descriptor for the operation.
+    ///
+    /// The descriptor includes the registered name, description, input and output
+    /// schemas, and behavior annotations supplied by the compiled router.
     pub const fn tool(&self) -> &Tool {
         &self.tool
     }
 
     #[must_use]
+    /// Renders concise agent-readable usage help for the operation.
+    ///
+    /// The output begins with the canonical operation name and includes its
+    /// parameters, accepted path kinds, preconditions, effects, next action,
+    /// recovery, example, and behavior hints.
     pub fn compact(&self) -> String {
         let tool = self.tool();
         let usage = self.name.usage();

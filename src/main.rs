@@ -1,3 +1,5 @@
+//! Development CLI for the local coordination runtime and compiled operation help.
+
 use std::{error::Error, str::FromStr as _};
 
 use surgeist_agent::{

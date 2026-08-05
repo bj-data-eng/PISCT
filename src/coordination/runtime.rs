@@ -6,22 +6,39 @@ use super::{
     store::CoordinationStore,
 };
 
+/// Default dashboard binding used by [`CoordinationRuntimeConfig::from_environment`].
+///
+/// The address is loopback-only and requests an ephemeral operating-system port.
 pub const DEFAULT_DASHBOARD_ADDRESS: &str = "127.0.0.1:0";
 const COORDINATION_DATABASE_ENVIRONMENT: &str = "SURGEIST_COORDINATION_DB";
 const COORDINATION_DATABASE_FILENAME: &str = "coordination.db";
 
 #[derive(Debug, Clone)]
+/// Configuration used to start the local coordination runtime.
+///
+/// Callers may construct this value directly. The dashboard address must be
+/// loopback; runtime startup rejects non-loopback addresses.
 pub struct CoordinationRuntimeConfig {
+    /// Path to the local persistent coordination database.
     pub database_path: PathBuf,
+    /// Loopback socket address on which the local dashboard will listen.
+    ///
+    /// Port zero requests an ephemeral port selected by the operating system.
     pub dashboard_address: SocketAddr,
 }
 
 impl CoordinationRuntimeConfig {
-    /// Resolve a local runtime configuration without opening a database or socket.
+    /// Resolves local runtime configuration without opening a database or socket.
+    ///
+    /// The database path follows [`default_database_path`]. The dashboard address
+    /// comes from `SURGEIST_DASHBOARD_ADDR`, or
+    /// [`DEFAULT_DASHBOARD_ADDRESS`] when that variable is absent.
     ///
     /// # Errors
     ///
-    /// Returns an error when the database path or dashboard address cannot be resolved.
+    /// Returns an error when the dashboard address is not a socket address or no
+    /// local data directory can be resolved. A parse failure is available through
+    /// [`std::error::Error::source`].
     pub fn from_environment() -> Result<Self, CoordinationRuntimeOpenError> {
         let configured_address = std::env::var("SURGEIST_DASHBOARD_ADDR")
             .unwrap_or_else(|_| DEFAULT_DASHBOARD_ADDRESS.into());
@@ -39,18 +56,28 @@ impl CoordinationRuntimeConfig {
 }
 
 #[derive(Debug)]
+/// Owner of one local coordination service and its loopback dashboard.
+///
+/// [`Self::serve_stdio`] runs the process-level shared owner. Runtime instances
+/// expose the service registry and the actual bound dashboard URL through
+/// [`Self::service`] and [`Self::dashboard_url`].
 pub struct CoordinationRuntime {
     service: CoordinationService,
     dashboard: DashboardServer,
 }
 
 impl CoordinationRuntime {
-    /// Serve the installed Codex plugin through one shared local runtime owner.
+    /// Serves the installed Codex plugin through one shared local runtime owner.
+    ///
+    /// The returned future runs the stdio MCP session and the loopback dashboard
+    /// under the same local runtime ownership until the session stops or fails.
     ///
     /// # Errors
     ///
-    /// Returns an error when leader discovery, election, authentication, database
-    /// ownership, dashboard binding, or the MCP session fails.
+    /// Returns an error when shared-runtime coordination, database ownership,
+    /// dashboard binding, service construction, or the MCP session fails. When a
+    /// dependency supplies an underlying error, it is available through
+    /// [`std::error::Error::source`].
     pub async fn serve_stdio(
         config: CoordinationRuntimeConfig,
     ) -> Result<(), CoordinationRuntimeOpenError> {
@@ -118,23 +145,34 @@ impl CoordinationRuntime {
     }
 
     #[must_use]
+    /// Returns the coordination service owned by this runtime.
+    ///
+    /// The returned reference shares the runtime's lifetime and does not create a
+    /// second database, dashboard, or registry.
     pub const fn service(&self) -> &CoordinationService {
         &self.service
     }
 
     #[must_use]
+    /// Returns the canonical URL of this runtime's bound loopback dashboard.
+    ///
+    /// When the configured port was zero, the URL contains the actual ephemeral
+    /// port selected during binding.
     pub fn dashboard_url(&self) -> &str {
         self.dashboard.url()
     }
 }
 
-/// Resolve the fresh coordination database path.
+/// Resolves the local coordination database path.
 ///
-/// `SURGEIST_COORDINATION_DB` is the database override.
+/// `SURGEIST_COORDINATION_DB` is an exact override. Otherwise the path is placed
+/// under the platform's local user-data directory and ends in
+/// `surgeist-agent/coordination.db`.
 ///
 /// # Errors
 ///
-/// Returns an error when no local user-data directory is available.
+/// Returns an error when no local user-data directory can be resolved. This is a
+/// locally authored diagnostic and therefore has no underlying error source.
 pub fn default_database_path() -> Result<PathBuf, CoordinationRuntimeOpenError> {
     if let Some(path) = std::env::var_os(COORDINATION_DATABASE_ENVIRONMENT) {
         return Ok(PathBuf::from(path));
@@ -179,6 +217,12 @@ pub fn default_database_path() -> Result<PathBuf, CoordinationRuntimeOpenError> 
 }
 
 #[derive(Debug)]
+/// Opaque failure returned while configuring or running a coordination runtime.
+///
+/// [`std::fmt::Display`] renders the concise diagnostic intended for an agent or
+/// CLI boundary. [`std::error::Error::source`] returns the originating parser,
+/// storage, dashboard, service, or shared-runtime error when one exists; locally
+/// detected validation failures have no source.
 pub struct CoordinationRuntimeOpenError {
     message: String,
     source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,

@@ -87,6 +87,12 @@ pub(super) struct CoordinationServiceConfig {
 }
 
 #[derive(Debug)]
+/// Opaque failure returned while constructing or inspecting the coordination service.
+///
+/// [`std::fmt::Display`] renders the concise diagnostic intended for an agent or
+/// MCP boundary. [`std::error::Error::source`] returns an originating dependency
+/// error when one exists; locally detected registry or configuration failures
+/// have no source.
 pub struct CoordinationServiceOpenError {
     message: String,
     source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
@@ -665,6 +671,12 @@ impl PurgeDecision {
 }
 
 #[derive(Debug, Clone)]
+/// Local MCP coordination service and its compiled operation registry.
+///
+/// Runtime ownership and service construction remain with
+/// [`crate::CoordinationRuntime`]. The public associated functions provide pure
+/// discovery of the operations compiled into the service without opening local
+/// storage or starting the dashboard.
 pub struct CoordinationService {
     store: CoordinationStore,
     dashboard: DashboardInfo,
@@ -702,6 +714,10 @@ impl CoordinationService {
     }
 
     #[must_use]
+    /// Returns every declared MCP operation name in canonical registry order.
+    ///
+    /// The result contains one name for each member of [`ToolName::ALL`] and does
+    /// not open local storage or start the dashboard.
     pub fn declared_tool_names() -> Vec<&'static str> {
         ToolName::ALL.iter().map(|name| name.as_str()).collect()
     }
@@ -713,6 +729,7 @@ impl CoordinationService {
     /// # Errors
     ///
     /// Returns an error if the compiled tool registry is internally inconsistent.
+    /// This locally detected failure has no underlying error source.
     pub fn describe_tool(tool: ToolName) -> Result<ToolHelpView, CoordinationServiceOpenError> {
         let tool_router = finalized_tool_router()?;
         let route = tool_router.map.get(tool.as_str()).ok_or_else(|| {
