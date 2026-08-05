@@ -1,6 +1,6 @@
-use super::transaction_boundary::StoreSql as _;
+use super::transaction_boundary::{StoreSql as _, begin_deferred_read};
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt, time::Duration};
 
 use serde::Serialize;
 use serde_json::Value as JsonValue;
@@ -10,6 +10,76 @@ use super::{
     domain::{CanonicalRepositoryRoot, WorkspaceProvenanceKey},
     store::{CoordinationStore, CoordinationStoreError},
 };
+
+const SNAPSHOT_DEADLINE: Duration = Duration::from_secs(5);
+
+#[derive(Debug)]
+pub(super) enum DashboardSnapshotError {
+    SnapshotDeadlineExceeded,
+    Store(CoordinationStoreError),
+}
+
+impl fmt::Display for DashboardSnapshotError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SnapshotDeadlineExceeded => {
+                formatter.write_str("dashboard snapshot exceeded its five-second deadline")
+            }
+            Self::Store(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl From<CoordinationStoreError> for DashboardSnapshotError {
+    fn from(error: CoordinationStoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
+impl From<turso::Error> for DashboardSnapshotError {
+    fn from(error: turso::Error) -> Self {
+        Self::Store(CoordinationStoreError::Backend(error))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SnapshotDeadline(tokio::time::Instant);
+
+impl SnapshotDeadline {
+    fn check(self) -> Result<(), DashboardSnapshotError> {
+        if tokio::time::Instant::now() >= self.0 {
+            Err(DashboardSnapshotError::SnapshotDeadlineExceeded)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SnapshotCheckpoint {
+    RevisionsLoaded,
+    WorkspacesSelected,
+}
+
+#[cfg(test)]
+struct SnapshotTestControl {
+    reached: tokio::sync::mpsc::UnboundedSender<SnapshotCheckpoint>,
+    resume: tokio::sync::mpsc::UnboundedReceiver<()>,
+}
+
+#[cfg(test)]
+impl SnapshotTestControl {
+    async fn checkpoint(&mut self, checkpoint: SnapshotCheckpoint) {
+        self.reached
+            .send(checkpoint)
+            .expect("snapshot checkpoint receiver");
+        self.resume
+            .recv()
+            .await
+            .expect("snapshot checkpoint resume");
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct DashboardSnapshot {
@@ -91,8 +161,66 @@ pub(super) struct DashboardGeneration {
 
 pub(super) async fn snapshot(
     store: &CoordinationStore,
-) -> Result<DashboardSnapshot, CoordinationStoreError> {
-    let connection = store.database.connect()?;
+) -> Result<DashboardSnapshot, DashboardSnapshotError> {
+    let deadline = tokio::time::Instant::now() + SNAPSHOT_DEADLINE;
+    #[cfg(test)]
+    return snapshot_until(store, deadline, None).await;
+    #[cfg(not(test))]
+    snapshot_until(store, deadline).await
+}
+
+#[cfg(test)]
+async fn snapshot_with_deadline_and_control(
+    store: &CoordinationStore,
+    deadline: tokio::time::Instant,
+    control: SnapshotTestControl,
+) -> Result<DashboardSnapshot, DashboardSnapshotError> {
+    snapshot_until(store, deadline, Some(control)).await
+}
+
+async fn snapshot_until(
+    store: &CoordinationStore,
+    expires_at: tokio::time::Instant,
+    #[cfg(test)] control: Option<SnapshotTestControl>,
+) -> Result<DashboardSnapshot, DashboardSnapshotError> {
+    let deadline = SnapshotDeadline(expires_at);
+    let operation = async {
+        deadline.check()?;
+        let mut connection = store.database.connect()?;
+        deadline.check()?;
+        let transaction = begin_deferred_read(&mut connection).await?;
+        deadline.check()?;
+        #[cfg(test)]
+        let result = build_snapshot(&transaction, deadline, control).await;
+        #[cfg(not(test))]
+        let result = build_snapshot(&transaction, deadline).await;
+        let result = result.and_then(|snapshot| {
+            deadline.check()?;
+            Ok(snapshot)
+        });
+        match result {
+            Ok(snapshot) => {
+                transaction.commit().await?;
+                Ok(snapshot)
+            }
+            Err(error) => {
+                transaction.rollback().await?;
+                Err(error)
+            }
+        }
+    };
+    match tokio::time::timeout_at(expires_at, operation).await {
+        Ok(result) => result,
+        Err(_) => Err(DashboardSnapshotError::SnapshotDeadlineExceeded),
+    }
+}
+
+async fn build_snapshot(
+    connection: &turso::Connection,
+    deadline: SnapshotDeadline,
+    #[cfg(test)] mut control: Option<SnapshotTestControl>,
+) -> Result<DashboardSnapshot, DashboardSnapshotError> {
+    deadline.check()?;
     let mut revisions = BTreeMap::<(String, String), Vec<String>>::new();
     let mut revision_rows = connection
         .sql_query(
@@ -102,10 +230,18 @@ pub(super) async fn snapshot(
         )
         .await?;
     while let Some(row) = revision_rows.next().await? {
+        deadline.check()?;
         revisions
             .entry((row.get::<String>(0)?, row.get::<String>(1)?))
             .or_default()
             .push(row.get::<String>(2)?);
+    }
+    deadline.check()?;
+    #[cfg(test)]
+    if let Some(control) = control.as_mut() {
+        control
+            .checkpoint(SnapshotCheckpoint::RevisionsLoaded)
+            .await;
     }
 
     let mut workspace_rows = connection
@@ -124,8 +260,15 @@ pub(super) async fn snapshot(
             Vec::<Value>::new(),
         )
         .await?;
+    #[cfg(test)]
+    if let Some(control) = control.as_mut() {
+        control
+            .checkpoint(SnapshotCheckpoint::WorkspacesSelected)
+            .await;
+    }
     let mut workspaces = Vec::new();
     while let Some(workspace_row) = workspace_rows.next().await? {
+        deadline.check()?;
         let workspace_id = workspace_row.get::<String>(0)?;
         let provenance_key = workspace_row.get::<Option<String>>(1)?;
         let canonical_repository = workspace_row.get::<Option<String>>(2)?;
@@ -149,10 +292,11 @@ pub(super) async fn snapshot(
             .await?;
         let mut projects = Vec::new();
         while let Some(project_row) = project_rows.next().await? {
+            deadline.check()?;
             let project_path = project_row.get::<String>(0)?;
             projects.push(
                 load_dashboard_project(
-                    &connection,
+                    connection,
                     &workspace_id,
                     project_path,
                     project_row.get::<String>(1)?,
@@ -170,10 +314,12 @@ pub(super) async fn snapshot(
             projects,
         });
     }
-    Ok(DashboardSnapshot {
+    let snapshot = DashboardSnapshot {
         schema: "surgeist-agent:coordination:dashboard:v1",
         workspaces,
-    })
+    };
+    deadline.check()?;
+    Ok(snapshot)
 }
 
 fn dashboard_workspace_key(
@@ -569,15 +715,80 @@ fn dashboard_u64(value: i64, field: &str) -> Result<u64, CoordinationStoreError>
 
 #[cfg(test)]
 mod tests {
-    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::{
+        net::{IpAddr, Ipv4Addr, SocketAddr},
+        time::Duration,
+    };
 
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpStream,
+        sync::mpsc,
+        time::{Instant, sleep_until, timeout},
     };
 
     use super::*;
-    use crate::coordination::{dashboard::DashboardServer, store::CoordinationStore};
+    use crate::coordination::{
+        bootstrap_tests::{project_entry, strict_packet},
+        dashboard::DashboardServer,
+        domain::CanonicalRepositoryRoot,
+        store::CoordinationStore,
+    };
+
+    const TEST_SNAPSHOT_DEADLINE: Duration = Duration::from_millis(150);
+    const DIAGNOSTIC_DEADLINE: Duration = Duration::from_secs(2);
+
+    async fn import_workspace(store: &CoordinationStore) {
+        let canonical_repository =
+            CanonicalRepositoryRoot::normalize("/workspace/dashboard-snapshot".to_owned())
+                .expect("canonical repository");
+        timeout(
+            DIAGNOSTIC_DEADLINE,
+            store.import_test_packet(
+                strict_packet("P01", vec![project_entry("P01")], Vec::new()),
+                canonical_repository,
+            ),
+        )
+        .await
+        .expect("writer diagnostic deadline")
+        .expect("workspace import");
+    }
+
+    fn controlled_snapshot(
+        store: CoordinationStore,
+        deadline: Instant,
+    ) -> (
+        tokio::task::JoinHandle<Result<DashboardSnapshot, DashboardSnapshotError>>,
+        mpsc::UnboundedReceiver<SnapshotCheckpoint>,
+        mpsc::UnboundedSender<()>,
+    ) {
+        let (reached_tx, reached_rx) = mpsc::unbounded_channel();
+        let (resume_tx, resume_rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
+            snapshot_with_deadline_and_control(
+                &store,
+                deadline,
+                SnapshotTestControl {
+                    reached: reached_tx,
+                    resume: resume_rx,
+                },
+            )
+            .await
+        });
+        (task, reached_rx, resume_tx)
+    }
+
+    async fn reached(
+        checkpoints: &mut mpsc::UnboundedReceiver<SnapshotCheckpoint>,
+        expected: SnapshotCheckpoint,
+    ) {
+        assert_eq!(
+            timeout(DIAGNOSTIC_DEADLINE, checkpoints.recv())
+                .await
+                .expect("snapshot checkpoint deadline"),
+            Some(expected)
+        );
+    }
 
     async fn request_snapshot(server: &DashboardServer) -> serde_json::Value {
         let address: SocketAddr = server.info().binding.parse().expect("dashboard address");
@@ -615,6 +826,103 @@ mod tests {
                 "schema": "surgeist-agent:coordination:dashboard:v1",
                 "workspaces": [],
             })
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_writer_cannot_mix_dashboard_snapshot_generations() {
+        let store = CoordinationStore::open_memory().await.expect("store");
+        let before = serde_json::to_value(snapshot(&store).await.expect("before snapshot"))
+            .expect("before JSON");
+        let (task, mut checkpoints, resume) =
+            controlled_snapshot(store.clone(), Instant::now() + DIAGNOSTIC_DEADLINE);
+        reached(&mut checkpoints, SnapshotCheckpoint::RevisionsLoaded).await;
+
+        import_workspace(&store).await;
+        resume.send(()).expect("resume after writer");
+        reached(&mut checkpoints, SnapshotCheckpoint::WorkspacesSelected).await;
+        resume.send(()).expect("resume construction");
+        let observed = serde_json::to_value(
+            timeout(DIAGNOSTIC_DEADLINE, task)
+                .await
+                .expect("snapshot diagnostic deadline")
+                .expect("snapshot task")
+                .expect("snapshot"),
+        )
+        .expect("observed JSON");
+        let after = serde_json::to_value(snapshot(&store).await.expect("after snapshot"))
+            .expect("after JSON");
+
+        assert_eq!(
+            observed, before,
+            "the response must remain wholly before the writer"
+        );
+        assert_ne!(
+            after, before,
+            "the committed writer must change the next response"
+        );
+        assert_eq!(after["workspaces"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            after["workspaces"][0]["projects"][0]["entities"][0]["revisions"]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+    }
+
+    #[tokio::test]
+    async fn snapshot_deadline_releases_read_transaction() {
+        let store = CoordinationStore::open_memory().await.expect("store");
+        let (mut task, mut checkpoints, _resume) =
+            controlled_snapshot(store.clone(), Instant::now() + TEST_SNAPSHOT_DEADLINE);
+        reached(&mut checkpoints, SnapshotCheckpoint::RevisionsLoaded).await;
+
+        let result = match timeout(DIAGNOSTIC_DEADLINE, &mut task).await {
+            Ok(result) => result.expect("snapshot task"),
+            Err(error) => {
+                task.abort();
+                panic!("snapshot ignored its absolute deadline: {error}");
+            }
+        };
+        assert!(matches!(
+            result,
+            Err(DashboardSnapshotError::SnapshotDeadlineExceeded)
+        ));
+
+        import_workspace(&store).await;
+        let after = timeout(DIAGNOSTIC_DEADLINE, snapshot(&store))
+            .await
+            .expect("post-timeout snapshot deadline")
+            .expect("post-timeout snapshot");
+        assert_eq!(after.workspaces.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn snapshot_progress_does_not_reset_absolute_deadline() {
+        let store = CoordinationStore::open_memory().await.expect("store");
+        let started = Instant::now();
+        let absolute_deadline = started + TEST_SNAPSHOT_DEADLINE;
+        let (mut task, mut checkpoints, resume) = controlled_snapshot(store, absolute_deadline);
+        reached(&mut checkpoints, SnapshotCheckpoint::RevisionsLoaded).await;
+
+        sleep_until(started + Duration::from_millis(100)).await;
+        resume.send(()).expect("resume first query phase");
+        reached(&mut checkpoints, SnapshotCheckpoint::WorkspacesSelected).await;
+
+        let result = match timeout(DIAGNOSTIC_DEADLINE, &mut task).await {
+            Ok(result) => result.expect("snapshot task"),
+            Err(error) => {
+                task.abort();
+                panic!("snapshot progress reset or omitted the absolute deadline: {error}");
+            }
+        };
+        assert!(matches!(
+            result,
+            Err(DashboardSnapshotError::SnapshotDeadlineExceeded)
+        ));
+        assert!(
+            Instant::now() < started + Duration::from_millis(300),
+            "progress extended the absolute snapshot deadline"
         );
     }
 }
