@@ -724,6 +724,7 @@ async fn preflight_field_bytes(
                    assignment.workspace_order,
                    assignment.project_code,
                    assignment.collection_row AS assignment_row,
+                   dependency.action_id,
                    dependency.dependency_path,
                    ROW_NUMBER() OVER (
                        PARTITION BY dependency.action_id ORDER BY dependency.dependency_path
@@ -955,9 +956,13 @@ async fn preflight_field_bytes(
                        + COALESCE(length(CAST(parent_path AS BLOB)), 0)
                        + COALESCE(length(CAST(entity_kind AS BLOB)), 0)
                        + COALESCE(length(CAST(entity_title AS BLOB)), 0)
+                       + COALESCE(length(CAST(document_id AS BLOB)), 0)
                    ), 0)
               FROM selected_entities
-            UNION ALL SELECT COALESCE(SUM(length(CAST(revision_path AS BLOB))), 0)
+            UNION ALL SELECT COALESCE(SUM(
+                       COALESCE(length(CAST(entity_path AS BLOB)), 0)
+                       + COALESCE(length(CAST(revision_path AS BLOB)), 0)
+                   ), 0)
               FROM selected_revisions
             UNION ALL SELECT COALESCE(SUM(
                        COALESCE(length(CAST(assignment_id AS BLOB)), 0)
@@ -969,7 +974,10 @@ async fn preflight_field_bytes(
                        + COALESCE(length(CAST(state AS BLOB)), 0)
                    ), 0)
               FROM selected_assignments
-            UNION ALL SELECT COALESCE(SUM(length(CAST(dependency_path AS BLOB))), 0)
+            UNION ALL SELECT COALESCE(SUM(
+                       COALESCE(length(CAST(action_id AS BLOB)), 0)
+                       + COALESCE(length(CAST(dependency_path AS BLOB)), 0)
+                   ), 0)
               FROM selected_dependencies
             UNION ALL SELECT COALESCE(SUM(
                        COALESCE(length(CAST(finding_id AS BLOB)), 0)
@@ -2899,6 +2907,49 @@ mod tests {
     async fn field_budget_failure_precedes_payload_loading() {
         let title = "a".repeat(workspace_title_byte_allowance() + 1);
         let store = store_with_workspace_title(title).await;
+
+        let (result, query_counts) = record_projection_queries(snapshot(&store)).await;
+
+        assert!(matches!(
+            result,
+            Err(DashboardSnapshotError::SnapshotByteBudgetExceeded)
+        ));
+        assert_eq!(query_counts.payload_queries, 0);
+    }
+
+    #[tokio::test]
+    async fn repeated_dependency_action_ids_exceed_budget_before_payload_loading() {
+        let store = empty_store_with_projects(1).await;
+        let action_id =
+            "a".repeat(SNAPSHOT_FIELD_BYTE_BUDGET / DEPENDENCIES_PER_ASSIGNMENT.maximum + 1);
+        let connection = store.database.connect().expect("fixture connection");
+        connection
+            .sql_execute(
+                "INSERT INTO coordination_action_projection (
+                     action_id, workspace_id, project_path, target_path, generation, role,
+                     action_kind, lifecycle_stage, state, precedence, assignment_id,
+                     planning_snapshot_id, planning_snapshot_digest, invalidated_sequence,
+                     last_sequence
+                 ) VALUES (?, 'workspace-0000', 'P0001', 'P0001/T00001', 1, 'worker',
+                           'implement', 'execution', 'pending', 1,
+                           NULL, NULL, NULL, NULL, 0)",
+                vec![Value::Text(action_id.clone())],
+            )
+            .await
+            .expect("oversized action fixture");
+        for dependency in 0..DEPENDENCIES_PER_ASSIGNMENT.maximum {
+            connection
+                .sql_execute(
+                    "INSERT INTO coordination_action_dependencies (action_id, dependency_path)
+                     VALUES (?, ?)",
+                    vec![
+                        Value::Text(action_id.clone()),
+                        Value::Text(format!("P0001/T{dependency:05}")),
+                    ],
+                )
+                .await
+                .expect("dependency fixture");
+        }
 
         let (result, query_counts) = record_projection_queries(snapshot(&store)).await;
 
