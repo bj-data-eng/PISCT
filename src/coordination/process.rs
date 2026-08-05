@@ -650,7 +650,7 @@ mod tests {
     const EXECUTION_DEADLINE: Duration = Duration::from_millis(200);
     const TERMINATOR_DEADLINE: Duration = Duration::from_millis(100);
     const CLEANUP_DEADLINE: Duration = Duration::from_millis(800);
-    const DIAGNOSTIC_TOLERANCE: Duration = Duration::from_secs(2);
+    const DIAGNOSTIC_MARGIN: Duration = Duration::from_secs(2);
 
     fn request(
         executable: &str,
@@ -675,6 +675,26 @@ mod tests {
             cleanup_budget: CLEANUP_DEADLINE,
             terminator,
         }
+    }
+
+    async fn execute_with_watchdog(
+        request: ProcessRequest,
+        policy: ExecutionPolicy,
+        fixture_context: &str,
+    ) -> ProcessOutcome {
+        let watchdog_budget = request.wall_deadline
+            + policy.terminator_budget
+            + policy.cleanup_budget
+            + DIAGNOSTIC_MARGIN;
+
+        tokio::time::timeout(watchdog_budget, execute_with_policy(request, policy))
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "{fixture_context}: executor watchdog expired after {watchdog_budget:?}; \
+                     inspect the named child, descendant, pipe, and terminator state"
+                )
+            })
     }
 
     #[cfg(unix)]
@@ -715,9 +735,13 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn deadline_kills_and_reaps_owned_child() {
-        let (cleanup, pid) = timeout_details(
-            execute_with_policy(looping_child(), policy(Terminator::Platform)).await,
-        );
+        let outcome = execute_with_watchdog(
+            looping_child(),
+            policy(Terminator::Platform),
+            "looping-child fixture: platform termination and direct-child reap",
+        )
+        .await;
+        let (cleanup, pid) = timeout_details(outcome);
 
         assert!(matches!(cleanup, TimeoutCleanup::Complete(_)));
         assert!(!process_exists(&pid), "timed-out child {pid} still exists");
@@ -727,7 +751,7 @@ mod tests {
     #[tokio::test]
     async fn descendant_held_pipes_finish_cleanup_within_deadline() {
         let started = Instant::now();
-        let outcome = execute_with_policy(
+        let outcome = execute_with_watchdog(
             request(
                 "sh",
                 &[
@@ -738,6 +762,7 @@ mod tests {
                 128,
             ),
             policy(Terminator::Platform),
+            "descendant-held-pipes fixture: descendant termination and stdout/stderr drain",
         )
         .await;
         let (cleanup, descendant_pid) = timeout_details(outcome);
@@ -748,7 +773,7 @@ mod tests {
             "timed-out descendant {descendant_pid} still exists"
         );
         assert!(
-            started.elapsed() <= EXECUTION_DEADLINE + CLEANUP_DEADLINE + DIAGNOSTIC_TOLERANCE,
+            started.elapsed() <= EXECUTION_DEADLINE + CLEANUP_DEADLINE + DIAGNOSTIC_MARGIN,
             "descendant-held pipes exceeded the diagnostic deadline: {:?}",
             started.elapsed()
         );
@@ -757,7 +782,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn stdout_and_stderr_limits_are_independent() {
-        let outcome = execute_with_policy(
+        let outcome = execute_with_watchdog(
             request(
                 "sh",
                 &["-c", "yes x | head -c 131072; printf 01234567 >&2"],
@@ -765,6 +790,7 @@ mod tests {
                 16,
             ),
             policy(Terminator::Platform),
+            "independent-stream-limits fixture: child exit and stdout/stderr drain",
         )
         .await;
         let ProcessOutcome::Success { output, .. } = outcome else {
@@ -781,8 +807,13 @@ mod tests {
     #[tokio::test]
     async fn failed_terminator_reports_incomplete_cleanup_within_deadline() {
         let started = Instant::now();
-        let (cleanup, pid) =
-            timeout_details(execute_with_policy(looping_child(), policy(Terminator::Fail)).await);
+        let outcome = execute_with_watchdog(
+            looping_child(),
+            policy(Terminator::Fail),
+            "failed-terminator fixture: direct-child reap and stdout/stderr drain",
+        )
+        .await;
+        let (cleanup, pid) = timeout_details(outcome);
         let TimeoutCleanup::Incomplete(report) = cleanup else {
             panic!("failed terminator must report incomplete cleanup");
         };
@@ -791,7 +822,7 @@ mod tests {
         assert!(report.direct_child_reaped());
         assert!(!process_exists(&pid), "direct child {pid} was not reaped");
         assert!(
-            started.elapsed() <= EXECUTION_DEADLINE + CLEANUP_DEADLINE + DIAGNOSTIC_TOLERANCE,
+            started.elapsed() <= EXECUTION_DEADLINE + CLEANUP_DEADLINE + DIAGNOSTIC_MARGIN,
             "failed terminator exceeded the diagnostic deadline: {:?}",
             started.elapsed()
         );
@@ -801,8 +832,13 @@ mod tests {
     #[tokio::test]
     async fn hung_terminator_reports_incomplete_cleanup_within_deadline() {
         let started = Instant::now();
-        let (cleanup, pid) =
-            timeout_details(execute_with_policy(looping_child(), policy(Terminator::Hang)).await);
+        let outcome = execute_with_watchdog(
+            looping_child(),
+            policy(Terminator::Hang),
+            "hung-terminator fixture: terminator timeout, direct-child reap, and pipe drain",
+        )
+        .await;
+        let (cleanup, pid) = timeout_details(outcome);
         let TimeoutCleanup::Incomplete(report) = cleanup else {
             panic!("hung terminator must report incomplete cleanup");
         };
@@ -811,7 +847,7 @@ mod tests {
         assert!(report.direct_child_reaped());
         assert!(!process_exists(&pid), "direct child {pid} was not reaped");
         assert!(
-            started.elapsed() <= EXECUTION_DEADLINE + CLEANUP_DEADLINE + DIAGNOSTIC_TOLERANCE,
+            started.elapsed() <= EXECUTION_DEADLINE + CLEANUP_DEADLINE + DIAGNOSTIC_MARGIN,
             "hung terminator exceeded the diagnostic deadline: {:?}",
             started.elapsed()
         );
@@ -820,7 +856,7 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn windows_tree_timeout_reaps_child_and_drains_pipes() {
-        let outcome = execute_with_policy(
+        let outcome = execute_with_watchdog(
             request(
                 "cmd.exe",
                 &[
@@ -833,6 +869,7 @@ mod tests {
                 128,
             ),
             policy(Terminator::Platform),
+            "Windows process-tree fixture: taskkill tree termination, child reap, and pipe drain",
         )
         .await;
 
@@ -848,7 +885,7 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn windows_failed_terminator_reaps_direct_child_and_reports_incomplete() {
-        let outcome = execute_with_policy(
+        let outcome = execute_with_watchdog(
             request(
                 "cmd.exe",
                 &["/D", "/Q", "/C", "for /L %i in () do @rem"],
@@ -856,6 +893,7 @@ mod tests {
                 128,
             ),
             policy(Terminator::Fail),
+            "Windows failed-terminator fixture: direct-child reap and pipe drain",
         )
         .await;
         let ProcessOutcome::TimedOut {
