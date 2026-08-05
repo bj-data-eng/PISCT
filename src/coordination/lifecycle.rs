@@ -1,5 +1,7 @@
 use super::transaction_boundary::StoreSql as _;
 
+mod reducer;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -3337,7 +3339,7 @@ async fn append_role_event_in_transaction<C: Serialize>(
 
 #[expect(
     clippy::too_many_lines,
-    reason = "the exhaustive replay reducer keeps every closed role event visibly centralized"
+    reason = "nine event families remain inline during the staged private reducer extraction"
 )]
 async fn apply_role_payload(
     connection: &Connection,
@@ -3354,50 +3356,20 @@ async fn apply_role_payload(
             candidate_snapshot,
             actions,
         } => {
-            validate_project_start(
+            reducer::hierarchy_documents::apply_project_started(
                 connection,
                 workspace_id,
-                project_path,
-                *stage,
-                candidate_snapshot.as_ref(),
-                actions,
-            )
-            .await?;
-            apply_project_execution_binding(connection, workspace_id, project_path, execution)
-                .await?;
-            connection
-                .sql_execute(
-                    "INSERT INTO coordination_lifecycle_decisions (
-                        decision_id, workspace_id, project_path, from_stage, to_stage,
-                        basis_digest, recorded_sequence
-                     ) VALUES (?, ?, ?, 'directive', ?, ?, ?)",
-                    vec![
-                        Value::Text(decision_id.clone()),
-                        Value::Text(workspace_id.to_string()),
-                        Value::Text(project_path.to_string()),
-                        Value::Text(stage_text(*stage).to_owned()),
-                        Value::Text(empty_context_digest().as_str().to_owned()),
-                        Value::Integer(to_i64(event_sequence)?),
-                    ],
-                )
-                .await?;
-            write_planning_projection(
-                connection,
-                workspace_id,
-                project_path,
-                &PlanningProjectionState {
-                    accepted: None,
-                    candidate: candidate_snapshot.clone(),
-                    interrupted_stage: candidate_snapshot
-                        .as_ref()
-                        .map(|_| LifecycleStage::AuthoredPlanning),
+                reducer::hierarchy_documents::ProjectStartRef {
+                    decision_id,
+                    project_path,
+                    execution,
+                    stage: *stage,
+                    candidate_snapshot: candidate_snapshot.as_ref(),
+                    actions,
                 },
                 event_sequence,
             )
             .await?;
-            for action in actions {
-                upsert_action(connection, action, event_sequence).await?;
-            }
         }
         RoleEventPayload::AssignmentCheckedOut {
             action,
@@ -3476,42 +3448,20 @@ async fn apply_role_payload(
             planning_review,
             lifecycle_advance,
         } => {
-            validate_planning_proposal(
+            reducer::hierarchy_documents::apply_planning_snapshot_proposed(
                 connection,
                 workspace_id,
-                project_path,
-                accepted_snapshot.as_ref(),
-                candidate_snapshot,
-                *interrupted_stage,
-                planning_review.as_ref(),
-                lifecycle_advance.as_ref(),
-            )
-            .await?;
-            write_planning_projection(
-                connection,
-                workspace_id,
-                project_path,
-                &PlanningProjectionState {
-                    accepted: accepted_snapshot.clone(),
-                    candidate: Some(candidate_snapshot.clone()),
-                    interrupted_stage: Some(*interrupted_stage),
+                reducer::hierarchy_documents::PlanningSnapshotProposalRef {
+                    project_path,
+                    accepted_snapshot: accepted_snapshot.as_ref(),
+                    candidate_snapshot,
+                    interrupted_stage: *interrupted_stage,
+                    planning_review: planning_review.as_ref(),
+                    lifecycle_advance: lifecycle_advance.as_ref(),
                 },
                 event_sequence,
             )
             .await?;
-            if let Some(planning_review) = planning_review {
-                upsert_action(connection, planning_review, event_sequence).await?;
-            }
-            if let Some(advance) = lifecycle_advance {
-                insert_lifecycle_advance(
-                    connection,
-                    workspace_id,
-                    project_path,
-                    advance,
-                    event_sequence,
-                )
-                .await?;
-            }
         }
         RoleEventPayload::PlanningSnapshotReturned {
             action,
@@ -3646,23 +3596,18 @@ async fn apply_role_payload(
             from,
             to,
         } => {
-            connection
-                .sql_execute(
-                    "INSERT INTO coordination_lifecycle_decisions (
-                        decision_id, workspace_id, project_path, from_stage, to_stage,
-                        basis_digest, recorded_sequence
-                     ) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    vec![
-                        Value::Text(decision_id.clone()),
-                        Value::Text(workspace_id.to_string()),
-                        Value::Text(project_path.to_string()),
-                        Value::Text(stage_text(*from).to_owned()),
-                        Value::Text(stage_text(*to).to_owned()),
-                        Value::Text(empty_context_digest().as_str().to_owned()),
-                        Value::Integer(to_i64(event_sequence)?),
-                    ],
-                )
-                .await?;
+            reducer::lifecycle_generation::apply_lifecycle_transitioned(
+                connection,
+                workspace_id,
+                reducer::lifecycle_generation::LifecycleTransitionRef {
+                    decision_id,
+                    project_path,
+                    from: *from,
+                    to: *to,
+                },
+                event_sequence,
+            )
+            .await?;
         }
         RoleEventPayload::ReturnedRetried {
             returned_action_id,
