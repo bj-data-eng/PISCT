@@ -186,7 +186,13 @@ pub(super) async fn accepted_recovery_fixture() -> AcceptedRecoveryFixture {
         .await
         .expect("accepted recovery action");
     let finding_id = format!("finding-{}", uuid::Uuid::now_v7());
-    insert_implementation_finding(&service.store, &workspace_id, &frozen, &finding_id).await;
+    super::assignment_review::insert_implementation_finding(
+        &service.store,
+        &workspace_id,
+        &frozen,
+        &finding_id,
+    )
+    .await;
     AcceptedRecoveryFixture {
         repository,
         service,
@@ -690,19 +696,6 @@ impl SubmitRepository {
         self.commit_all("implement assignment");
     }
 
-    pub(super) fn write_followup_source_change(&self) {
-        fs::write(
-            self.root.join("src/lib.rs"),
-            "pub fn implemented() {}\npub fn changed_after_verify() {}\n",
-        )
-        .expect("follow-up source change");
-    }
-
-    pub(super) fn commit_followup_source_change(&self) {
-        self.write_followup_source_change();
-        self.commit_all("change assignment after verification");
-    }
-
     pub(super) fn add_worktree(&self) -> PathBuf {
         let linked = std::env::temp_dir().join(format!(
             "surgeist-agent-linked-submit-{}",
@@ -762,4 +755,74 @@ pub(super) fn git(root: &Path, arguments: &[&str]) -> String {
         .expect("Git UTF-8")
         .trim()
         .into()
+}
+pub(super) async fn accept_planning_actions(
+    service: &CoordinationService,
+    workspace_id: &WorkspaceId,
+    project: &HierarchyPath,
+    caller: &CallerWorkspace,
+) {
+    let action = service
+        .store
+        .next_action(workspace_id, project)
+        .await
+        .expect("initial imported planning review");
+    assert_eq!(action.role, CoordinationRole::Reviewer);
+    assert_eq!(action.stage, LifecycleStage::PlanningReview);
+    let assignment = service
+        .checkout_action(action, caller)
+        .await
+        .expect("planning review checkout");
+    let verification = service
+        .coordinator_verify(
+            Parameters(VerifyRequest {
+                path: assignment.path.clone(),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
+                check_ids: None,
+                format: Some(ReadFormat::Json),
+            }),
+            caller_metadata(caller.worktree_root()),
+        )
+        .await
+        .expect("not-applicable verification output");
+    assert_eq!(
+        verification
+            .structured_content
+            .expect("structured verification")["required_gate"],
+        "not_applicable"
+    );
+    submit_outcome(service, &assignment, SubmissionOutcome::Completed)
+        .await
+        .expect("planning review completion");
+    submit_outcome(service, &assignment, SubmissionOutcome::Accepted)
+        .await
+        .expect("planning review acceptance");
+    assert_eq!(
+        table_count(&service.store, "coordination_verification_runs").await,
+        0,
+        "stages without required checks must advance without persisted gate evidence"
+    );
+}
+
+pub(super) async fn verify_outcome(
+    service: &CoordinationService,
+    assignment: &AssignmentView,
+    check_ids: Option<Vec<String>>,
+) -> serde_json::Value {
+    service
+        .coordinator_verify(
+            Parameters(VerifyRequest {
+                path: assignment.path.clone(),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
+                check_ids,
+                format: Some(ReadFormat::Json),
+            }),
+            caller_metadata(Path::new(&assignment.repository.worktree_root)),
+        )
+        .await
+        .expect("verification")
+        .structured_content
+        .expect("structured verification")
 }
