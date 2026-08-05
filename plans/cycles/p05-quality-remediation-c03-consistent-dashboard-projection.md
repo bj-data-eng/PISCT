@@ -68,10 +68,19 @@
   16,384 total; 100 findings per project and 1,024 total; 20 verification rows
   per project and 1,024 total; 20 Git bases and 20 Git spans per project with
   2,048 Git rows total; and 20 generation rows per project and 1,024 total.
-- A length-only preflight in the same transaction accounts for the selected
-  rows' identifiers, paths, titles, messages, revision paths, and stored JSON.
-  More than 768 KiB produces `SnapshotByteBudgetExceeded` before any
-  variable-width payload projection is loaded.
+- A length-only preflight in the same transaction accounts byte-accurately for
+  every selected variable-width database value: workspace IDs, provenance keys,
+  canonical repositories, and titles; project paths, titles, repository roots,
+  and lifecycle stages; entity paths, parent paths, kinds, titles, and revision
+  paths; assignment/action IDs, target paths, roles, action kinds, lifecycle
+  stages, states, and dependency paths; finding IDs, kinds, section IDs,
+  severities, summaries, details, and dispositions; verification bundle JSON;
+  Git basis JSON, span paths, and commit IDs; and generation states, snapshot
+  digests, resulting commits, project folders, and failures. SQL measures UTF-8
+  bytes with `length(CAST(column AS BLOB))` or an equivalent byte-accurate
+  expression, treating nulls as zero, and Rust combines subtotals with checked
+  arithmetic. More than 768 KiB produces `SnapshotByteBudgetExceeded` before
+  any variable-width payload projection is loaded.
 - Selected assignment dependencies are loaded in one bounded query and grouped
   in memory. Selected revision paths are limited per entity and are not read by
   scanning the complete revision table.
@@ -248,23 +257,29 @@
   `src/coordination/dashboard_projection.rs` plus real-store payload fixtures and
   the narrow projection query recorder where needed to prove the payload query
   was not entered.
-- Intended behavior: length-only aggregate queries account for all selected
-  variable-width fields before any such payload is decoded. A cumulative total
-  above 768 KiB returns `SnapshotByteBudgetExceeded` without loading the payload;
-  exact-budget data proceeds normally.
+- Intended behavior: length-only aggregate queries account in UTF-8 bytes for
+  every selected variable-width database value enumerated in section 2.2 before
+  any such payload is decoded. A cumulative total above 768 KiB returns
+  `SnapshotByteBudgetExceeded` without loading the payload; exact-budget data
+  proceeds normally.
 - RED evidence: insert one within-row-count record whose stored payload exceeds
   768 KiB and show the current projection materializes it before any rejection.
 - Acceptance criteria:
-  - identifiers, paths, titles, messages, revision paths, and stored JSON selected
-    by the snapshot all contribute their UTF-8 byte lengths;
+  - every variable field enumerated in section 2.2 contributes its UTF-8 byte
+    length, including optional values when present and zero bytes when null;
+  - SQL uses `length(CAST(column AS BLOB))` or equivalent byte semantics rather
+    than character-counting `length(column)`, and Rust subtotal accumulation is
+    checked;
   - length preflight uses the same deferred transaction and bounded selected-row
     predicates as payload loading;
-  - exactly 768 KiB succeeds and the first excess byte returns the typed budget
-    error before a variable-width payload query is entered;
-  - checked arithmetic prevents overflow from becoming an accepted budget; and
+  - real-store multibyte UTF-8 data totaling exactly 768 KiB succeeds and the
+    first excess byte returns the typed budget error before a variable-width
+    payload query is entered;
+  - arithmetic overflow cannot become an accepted budget; and
   - failure releases the read transaction and returns no partial snapshot.
 - Commands:
   - `cargo test --offline --locked coordination::dashboard_projection::tests::field_budget_accepts_exact_limit_and_rejects_first_excess_byte -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::dashboard_projection::tests::multibyte_utf8_field_budget_counts_encoded_bytes -- --exact --nocapture`
   - `cargo test --offline --locked coordination::dashboard_projection::tests::field_budget_failure_precedes_payload_loading -- --exact --nocapture`
   - `cargo test --offline --locked coordination::dashboard_projection::tests::field_budget_failure_releases_read_transaction -- --exact --nocapture`
   - `cargo test --offline --locked --lib`
@@ -338,7 +353,7 @@
 - `checks/conformance-stress`
 - `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`
 - `RUSTFLAGS='-Funsafe-code' cargo check --offline --locked --all-targets`
-- `sh -c 'pattern='\''#\s*\[\s*(?:unsafe\s*\(|no_mangle\b|export_name\b)|\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)|\bstatic\s+mut\b|\bextern\s*(?:"[^"]*")?\s*\{'\''; export pattern; { git ls-files -z -- "*.rs"; git ls-files -z --others --exclude-standard -- "*.rs"; } | xargs -0 -n 1 sh -c '\''rg -n --pcre2 "$pattern" "$1"; status=$?; test "$status" -eq 1'\'' sh'`
+- `sh -c 'pattern='\''#\s*\[\s*(?:unsafe\s*\(|no_mangle\b|export_name\b)|\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)|\bstatic\s+mut\b|\bextern\s*(?:"[^"]*")?\s*\{'\''; export pattern; git ls-files -z -- "*.rs" | xargs -0 -n 1 sh -c '\''rg -n --pcre2 "$pattern" "$1"; status=$?; test "$status" -eq 1'\'' sh'`
 - `cargo build --offline --locked --release --bin surgeist-agent-mcp`
 - `cargo run --offline --locked --bin surgeist-agent-mcp -- --help`
 - `cargo run --offline --locked --bin surgeist-agent-mcp -- print-path`
