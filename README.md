@@ -119,11 +119,11 @@ and authorized publication.
 
 Surgeist-owned Rust forbids `unsafe` code.
 
-The ordinary Rust gate includes every validated fast MCP scenario and the
-catalog/meta-tests. Comprehensive adds fast plus comprehensive membership;
-stress validates the same frozen registry/catalog foundation before running
-only stress membership. All named runners select one stable ID with
-`SURGEIST_CONFORMANCE_SCENARIO` and print its exact filter. Tier membership,
+The ordinary Rust gate directly executes every validated fast MCP scenario.
+Comprehensive directly executes the fast and comprehensive scenario sets;
+stress directly executes only the stress scenarios. All named runners select
+one stable ID with `SURGEIST_CONFORMANCE_SCENARIO` and print its exact filter.
+Tier membership,
 frozen C03 handoff IDs, C04 executed generated-pair and transition evidence,
 exact seed/prefix reproduction, measured costs, failure-only fixture retention
 and cleanup, imperative/Node parity boundaries, and platform-specific

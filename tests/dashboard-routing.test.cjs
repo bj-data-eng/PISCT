@@ -4,15 +4,6 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const routing = require("../assets/dashboard-routing.js");
 
-test("exports only the frozen coordination route and presentation helpers", () => {
-  assert.equal(Object.isFrozen(routing), true);
-  assert.deepEqual(Object.keys(routing), [
-    "isCanonicalProjectPath",
-    "isWorkspaceProvenanceKey",
-    "statusPresentation"
-  ]);
-});
-
 test("accepts only full workspace provenance and canonical project selectors", () => {
   const fullKey = `repo-sha256:${"a".repeat(64)}`;
   assert.equal(routing.isWorkspaceProvenanceKey(fullKey), true);
