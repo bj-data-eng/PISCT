@@ -243,7 +243,7 @@
 - `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`
 - `RUSTFLAGS='-Funsafe-code' cargo check --offline --locked --all-targets`
 - `RUSTDOCFLAGS='-D missing-docs' cargo doc --offline --locked --no-deps`
-- `sh -c 'pattern='\''#\s*\[\s*(?:unsafe\s*\(|no_mangle\b|export_name\b)|\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)|\bstatic\s+mut\b|\bextern\s*(?:"[^\"]*")?\s*\{'\''; export pattern; { git ls-files -z -- "*.rs"; git ls-files -z --others --exclude-standard -- "*.rs"; } | sort -zu | xargs -0 -n 1 sh -c '\''rg -n --pcre2 "$pattern" "$1"; status=$?; test "$status" -eq 1'\'' sh'`
+- `sh -c 'pattern='\''#\s*!?\s*\[\s*(?:(?:allow|expect)\s*\([^)]*\bunsafe_code\b|unsafe\s*\(|no_mangle\b|export_name\b)|\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)|\bstatic\s+mut\b|\bextern\s*(?:"[^\"]*")?\s*\{'\''; export pattern; git ls-files -z -- "*.rs" | xargs -0 -n 1 sh -c '\''rg -n --pcre2 "$pattern" "$1"; status=$?; test "$status" -eq 1'\'' sh'`
 - `cargo build --offline --locked --release --bin surgeist-agent-mcp`
 - `cargo run --offline --locked --bin surgeist-agent-mcp -- --help`
 - `cargo run --offline --locked --bin surgeist-agent-mcp -- print-path`
