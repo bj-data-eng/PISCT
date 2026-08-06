@@ -226,6 +226,76 @@ async fn failed_generated_commit_restores_owned_folder_and_unrelated_work() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn successful_post_commit_reset_to_parent_restores_owned_folder_and_unrelated_work() {
+    let repository = generated_repository();
+    repository.write("staged.txt", "staged\n");
+    repository.git(&["add", "--", "staged.txt"]);
+    repository.write("notes.txt", "unrelated\n");
+    install_named_hook(
+        &repository,
+        "post-commit",
+        "#!/bin/sh\n\
+         generated_head=$(git rev-parse HEAD)\n\
+         expected_parent=$(git rev-parse 'HEAD^')\n\
+         git update-ref HEAD \"$expected_parent\" \"$generated_head\"\n",
+    );
+    let (store, workspace_id) = registered_store(&repository).await;
+    let assignment = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            &workspace_id,
+            repository.canonical_path(),
+            "T05",
+            &["plans/P02-generated"],
+            ActionKind::Generate,
+        ))
+        .await
+        .expect("generated checkout");
+    let prepared = store
+        .prepare_generated_operation(
+            assignment.assignment_id(),
+            &generated_candidate("candidate reset by post-commit hook\n"),
+        )
+        .await
+        .expect("prepared operation");
+    let expected_parent = repository.head();
+
+    let error = store
+        .reconcile_generated_operation(prepared.id())
+        .await
+        .expect_err("unchanged HEAD must be a bounded Git failure");
+    let GitOperationError::GitFailed(diagnostic) = error else {
+        panic!("expected bounded Git failure, received {error}");
+    };
+
+    assert_eq!(repository.head(), expected_parent);
+    assert!(
+        diagnostic.contains("without advancing HEAD"),
+        "unexpected diagnostic: {diagnostic}"
+    );
+    assert_eq!(
+        fs::read_to_string(
+            repository
+                .path()
+                .join("plans/P02-generated/P02-generated-directive.md")
+        )
+        .expect("restored generated directive"),
+        "old\n",
+        "an unchanged HEAD must restore the owned generated folder"
+    );
+    assert!(
+        git_output(repository.path(), &["diff", "--cached", "--name-only"])
+            .lines()
+            .any(|path| path == "staged.txt"),
+        "restoration must preserve unrelated caller index entries"
+    );
+    assert_eq!(
+        fs::read_to_string(repository.path().join("notes.txt")).expect("unrelated work"),
+        "unrelated\n"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn post_commit_parent_termination_recovers_exact_generated_commit_without_restore() {
     let repository = generated_repository();
     repository.write("staged.txt", "staged\n");

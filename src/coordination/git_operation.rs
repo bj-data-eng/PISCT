@@ -971,17 +971,16 @@ async fn apply_and_commit(
         }
     };
     if observation.head_commit() == &operation.expected_head {
-        if let Err(error) = attempt.command_result {
-            tokio::task::spawn_blocking(move || swap.restore())
-                .await
-                .map_err(GitOperationError::Join)??;
-            return Err(error);
-        }
-        return Err(swap.preserve_ambiguity(
-            operation,
-            Some(observation.head_commit().clone()),
-            "the commit command succeeded without advancing HEAD".to_owned(),
-        ));
+        let error = match attempt.command_result {
+            Err(error) => error,
+            Ok(()) => GitOperationError::GitFailed(
+                "generated Git commit reported success without advancing HEAD".to_owned(),
+            ),
+        };
+        tokio::task::spawn_blocking(move || swap.restore())
+            .await
+            .map_err(GitOperationError::Join)??;
+        return Err(error);
     }
     if let Err(reason) =
         exact_generated_candidate_at_head(operation, basis, &observation, &attempt.candidate_tree)
