@@ -15,9 +15,9 @@ use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf},
     net::{TcpListener, TcpStream},
-    sync::Semaphore,
-    task::JoinHandle,
-    time::{sleep, timeout},
+    sync::{Semaphore, oneshot, watch},
+    task::{JoinHandle, JoinSet},
+    time::{Instant, sleep, timeout, timeout_at},
 };
 use uuid::Uuid;
 
@@ -39,6 +39,8 @@ const DISCOVERY_ATTEMPTS: usize = 100;
 const DISCOVERY_INTERVAL: Duration = Duration::from_millis(25);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const COOPERATIVE_PEER_SHUTDOWN: Duration = Duration::from_secs(4);
+const ABSOLUTE_PEER_SHUTDOWN: Duration = Duration::from_secs(5);
 
 pub(super) async fn serve(config: CoordinationRuntimeConfig) -> Result<(), SharedRuntimeError> {
     RuntimeRole::elect(config).await?.serve_stdio().await
@@ -274,9 +276,9 @@ const fn is_lower_hex(byte: u8) -> bool {
 
 #[derive(Debug)]
 struct LeaderRuntime {
-    runtime: CoordinationRuntime,
-    _lease: RuntimeLease,
-    accept_task: JoinHandle<()>,
+    runtime: Option<CoordinationRuntime>,
+    lease: Option<RuntimeLease>,
+    tasks: Option<SharedTaskSetOwner>,
 }
 
 impl LeaderRuntime {
@@ -319,18 +321,21 @@ impl LeaderRuntime {
 
         let service = runtime.service().clone();
         let accept_record = record.clone();
-        let accept_task = tokio::spawn(async move {
-            accept_connections(listener, service, accept_record).await;
-        });
+        let tasks = SharedTaskSetOwner::spawn(listener, service, accept_record);
         Ok(Self {
-            runtime,
-            _lease: lease,
-            accept_task,
+            runtime: Some(runtime),
+            lease: Some(lease),
+            tasks: Some(tasks),
         })
     }
 
     async fn serve_stdio(self) -> Result<(), SharedRuntimeError> {
-        let service = self.runtime.service().clone();
+        let service = self
+            .runtime
+            .as_ref()
+            .expect("leader runtime exists until shutdown")
+            .service()
+            .clone();
         let result = service
             .serve(rmcp::transport::stdio())
             .await
@@ -339,8 +344,68 @@ impl LeaderRuntime {
             .await
             .map(|_| ())
             .map_err(|error| SharedRuntimeError::Mcp(error.to_string()));
-        self.accept_task.abort();
-        result
+        self.shutdown(result).await
+    }
+
+    async fn shutdown(
+        mut self,
+        stdio_result: Result<(), SharedRuntimeError>,
+    ) -> Result<(), SharedRuntimeError> {
+        let shutdown = self
+            .tasks
+            .as_mut()
+            .expect("leader task owner exists until shutdown")
+            .shutdown()
+            .await;
+        match shutdown {
+            Ok(()) => {
+                drop(self.tasks.take());
+                drop(self.runtime.take());
+                drop(self.lease.take());
+                stdio_result
+            }
+            Err(unresolved) => {
+                let pending_peers = unresolved.pending_peers;
+                Box::leak(Box::new(FailClosedRuntimeOwner {
+                    _runtime: self
+                        .runtime
+                        .take()
+                        .expect("failed shutdown retains the runtime"),
+                    _lease: self
+                        .lease
+                        .take()
+                        .expect("failed shutdown retains the lease"),
+                    _tasks: (
+                        self.tasks
+                            .take()
+                            .expect("failed shutdown retains the task owner"),
+                        unresolved,
+                    ),
+                }));
+                Err(SharedRuntimeError::IncompleteShutdown { pending_peers })
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+struct FailClosedRuntimeOwner<T> {
+    _runtime: CoordinationRuntime,
+    _lease: RuntimeLease,
+    _tasks: T,
+}
+
+impl Drop for LeaderRuntime {
+    fn drop(&mut self) {
+        let retained = (self.runtime.take(), self.lease.take(), self.tasks.take());
+        if let (Some(runtime), Some(lease), Some(mut tasks)) = retained {
+            tasks.request_shutdown();
+            Box::leak(Box::new(FailClosedRuntimeOwner {
+                _runtime: runtime,
+                _lease: lease,
+                _tasks: tasks,
+            }));
+        }
     }
 }
 
@@ -711,31 +776,152 @@ async fn authenticate_follower(
     Ok(stream)
 }
 
+#[derive(Debug, Clone, Copy)]
+struct PeerShutdownDeadlines {
+    cooperative: Instant,
+    absolute: Instant,
+}
+
+impl PeerShutdownDeadlines {
+    fn from_now() -> Self {
+        let started = Instant::now();
+        Self {
+            cooperative: started + COOPERATIVE_PEER_SHUTDOWN,
+            absolute: started + ABSOLUTE_PEER_SHUTDOWN,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct SharedTaskSetOwner {
+    shutdown: Option<oneshot::Sender<PeerShutdownDeadlines>>,
+    task: JoinHandle<PeerTaskSetExit>,
+}
+
+impl SharedTaskSetOwner {
+    fn spawn(listener: TcpListener, service: CoordinationService, record: RuntimeRecord) -> Self {
+        let (shutdown, shutdown_request) = oneshot::channel();
+        let task = tokio::spawn(accept_connections(
+            listener,
+            service,
+            record,
+            shutdown_request,
+        ));
+        Self {
+            shutdown: Some(shutdown),
+            task,
+        }
+    }
+
+    fn request_shutdown(&mut self) {
+        let deadlines = PeerShutdownDeadlines::from_now();
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(deadlines);
+        }
+    }
+
+    async fn shutdown(&mut self) -> Result<(), IncompletePeerShutdown> {
+        self.request_shutdown();
+        match (&mut self.task).await {
+            Ok(PeerTaskSetExit::Complete) => Ok(()),
+            Ok(PeerTaskSetExit::Incomplete(tasks)) => Err(IncompletePeerShutdown {
+                pending_peers: Some(tasks.len()),
+                tasks: Some(tasks),
+            }),
+            Err(_) => Err(IncompletePeerShutdown {
+                pending_peers: None,
+                tasks: None,
+            }),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct IncompletePeerShutdown {
+    pending_peers: Option<usize>,
+    tasks: Option<JoinSet<Result<(), SharedRuntimeError>>>,
+}
+
+impl Drop for IncompletePeerShutdown {
+    fn drop(&mut self) {
+        if let Some(tasks) = self.tasks.as_mut() {
+            tasks.abort_all();
+        }
+    }
+}
+
+#[derive(Debug)]
+enum PeerTaskSetExit {
+    Complete,
+    Incomplete(JoinSet<Result<(), SharedRuntimeError>>),
+}
+
 async fn accept_connections(
     listener: TcpListener,
     service: CoordinationService,
     record: RuntimeRecord,
-) {
+    mut shutdown_request: oneshot::Receiver<PeerShutdownDeadlines>,
+) -> PeerTaskSetExit {
     let permits = Arc::new(Semaphore::new(MAX_RUNTIME_CONNECTIONS));
-    loop {
-        let accepted = listener.accept().await;
-        let Ok((stream, peer)) = accepted else {
-            return;
-        };
-        if !peer.ip().is_loopback() {
-            continue;
-        }
-        let Ok(permit) = permits.clone().try_acquire_owned() else {
-            continue;
-        };
-        let service = service.clone();
-        let record = record.clone();
-        tokio::spawn(async move {
-            let _permit = permit;
-            if let Err(error) = serve_authenticated_peer(stream, service, &record).await {
-                eprintln!("surgeist-agent: rejected shared runtime connection: {error}");
+    let (peer_shutdown, _) = watch::channel(false);
+    let mut peers = JoinSet::new();
+    let deadlines = loop {
+        tokio::select! {
+            biased;
+            requested = &mut shutdown_request => {
+                break requested.unwrap_or_else(|_| PeerShutdownDeadlines::from_now());
             }
-        });
+            completed = peers.join_next(), if !peers.is_empty() => {
+                observe_peer_completion(completed);
+            }
+            accepted = listener.accept() => {
+                let Ok((stream, peer)) = accepted else {
+                    break PeerShutdownDeadlines::from_now();
+                };
+                if !peer.ip().is_loopback() {
+                    continue;
+                }
+                let Ok(permit) = permits.clone().try_acquire_owned() else {
+                    continue;
+                };
+                let service = service.clone();
+                let record = record.clone();
+                let shutdown = peer_shutdown.subscribe();
+                peers.spawn(async move {
+                    let _permit = permit;
+                    serve_authenticated_peer(stream, service, &record, shutdown).await
+                });
+            }
+        }
+    };
+
+    drop(listener);
+    let _ = peer_shutdown.send(true);
+    while !peers.is_empty() {
+        match timeout_at(deadlines.cooperative, peers.join_next()).await {
+            Ok(completed) => observe_peer_completion(completed),
+            Err(_) => break,
+        }
+    }
+    if peers.is_empty() {
+        return PeerTaskSetExit::Complete;
+    }
+
+    peers.abort_all();
+    while !peers.is_empty() {
+        match timeout_at(deadlines.absolute, peers.join_next()).await {
+            Ok(completed) => observe_peer_completion(completed),
+            Err(_) => return PeerTaskSetExit::Incomplete(peers),
+        }
+    }
+    PeerTaskSetExit::Complete
+}
+
+fn observe_peer_completion(
+    completed: Option<Result<Result<(), SharedRuntimeError>, tokio::task::JoinError>>,
+) {
+    if let Some(Ok(Err(error))) = completed {
+        eprintln!("surgeist-agent: rejected shared runtime connection: {error}");
     }
 }
 
@@ -743,6 +929,7 @@ async fn serve_authenticated_peer(
     mut stream: TcpStream,
     service: CoordinationService,
     record: &RuntimeRecord,
+    mut shutdown: watch::Receiver<bool>,
 ) -> Result<(), SharedRuntimeError> {
     let request = timeout(HANDSHAKE_TIMEOUT, read_bounded_line(&mut stream))
         .await
@@ -760,14 +947,27 @@ async fn serve_authenticated_peer(
     stream.write_all(response.as_bytes()).await?;
     let (read, write) = stream.into_split();
     let read = BoundedLineReader::new(read, MAX_MCP_MESSAGE_BYTES);
-    service
+    let running = service
         .serve((read, write))
         .await
-        .map_err(|error| SharedRuntimeError::Mcp(error.to_string()))?
-        .waiting()
-        .await
-        .map(|_| ())
-        .map_err(|error| SharedRuntimeError::Mcp(error.to_string()))
+        .map_err(|error| SharedRuntimeError::Mcp(error.to_string()))?;
+    let cancellation = running.cancellation_token();
+    let waiting = running.waiting();
+    tokio::pin!(waiting);
+    tokio::select! {
+        result = &mut waiting => result
+            .map(|_| ())
+            .map_err(|error| SharedRuntimeError::Mcp(error.to_string())),
+        requested = shutdown.changed() => {
+            if requested.is_ok() {
+                cancellation.cancel();
+            }
+            waiting
+                .await
+                .map(|_| ())
+                .map_err(|error| SharedRuntimeError::Mcp(error.to_string()))
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -1191,6 +1391,7 @@ pub(super) enum SharedRuntimeError {
     Unavailable(String),
     Handshake(String),
     Mcp(String),
+    IncompleteShutdown { pending_peers: Option<usize> },
     Io(io::Error),
     Json(serde_json::Error),
 }
@@ -1210,6 +1411,15 @@ impl fmt::Display for SharedRuntimeError {
                 write!(formatter, "shared runtime handshake failed: {message}")
             }
             Self::Mcp(message) => write!(formatter, "shared MCP session failed: {message}"),
+            Self::IncompleteShutdown { pending_peers } => match pending_peers {
+                Some(pending_peers) => write!(
+                    formatter,
+                    "shared runtime shutdown reached its absolute deadline with {pending_peers} peer task(s) still unresolved; runtime ownership was retained fail-closed"
+                ),
+                None => formatter.write_str(
+                    "shared runtime shutdown task completion could not be confirmed; runtime ownership was retained fail-closed",
+                ),
+            },
             Self::Io(error) => write!(formatter, "shared runtime I/O failed: {error}"),
             Self::Json(error) => write!(formatter, "shared runtime JSON failed: {error}"),
         }
@@ -1236,6 +1446,22 @@ mod tests {
 
     use super::*;
     use tokio::io::{AsyncBufReadExt, BufReader, duplex};
+
+    impl LeaderRuntime {
+        async fn shutdown_for_test(self) -> Result<(), SharedRuntimeError> {
+            self.shutdown(Ok(())).await
+        }
+    }
+
+    async fn shutdown_leader_for_test(runtime: RuntimeRole) {
+        let RuntimeRole::Leader(leader) = runtime else {
+            panic!("uncontended runtime was not leader");
+        };
+        leader
+            .shutdown_for_test()
+            .await
+            .expect("bounded leader shutdown");
+    }
 
     fn test_config(root: &Path) -> CoordinationRuntimeConfig {
         CoordinationRuntimeConfig {
@@ -1279,7 +1505,18 @@ mod tests {
                 .count(),
             1
         );
-        drop(runtimes);
+        let mut leader = None;
+        for runtime in runtimes {
+            match runtime {
+                RuntimeRole::Leader(runtime) => leader = Some(runtime),
+                RuntimeRole::Follower(runtime) => drop(runtime),
+            }
+        }
+        leader
+            .expect("elected leader")
+            .shutdown_for_test()
+            .await
+            .expect("bounded leader shutdown");
         fs::remove_dir_all(root).expect("runtime cleanup");
     }
 
@@ -1384,7 +1621,7 @@ mod tests {
             .await
             .expect("replacement runtime");
         assert!(runtime.is_leader());
-        drop(runtime);
+        shutdown_leader_for_test(runtime).await;
         fs::remove_dir_all(root).expect("runtime cleanup");
     }
 
@@ -1746,7 +1983,7 @@ mod tests {
             RuntimeGeneration::parse(&generation).ok()
         );
 
-        drop(runtime);
+        shutdown_leader_for_test(runtime).await;
         fs::remove_dir_all(root).expect("runtime cleanup");
     }
 
@@ -1812,7 +2049,7 @@ mod tests {
             }
         }
 
-        drop(runtime);
+        shutdown_leader_for_test(runtime).await;
         fs::remove_dir_all(root).expect("runtime cleanup");
     }
 
@@ -1900,7 +2137,160 @@ mod tests {
         );
 
         drop(held);
-        drop(runtime);
+        shutdown_leader_for_test(runtime).await;
+        fs::remove_dir_all(root).expect("runtime cleanup");
+    }
+
+    #[tokio::test]
+    async fn leader_shutdown_closes_authenticated_peers_before_releasing_lease() {
+        let root = temporary_root("shared-runtime-owned-peer-shutdown");
+        fs::create_dir(&root).expect("runtime root");
+        let config = test_config(&root);
+        let database = normalize_database_path(&config.database_path).expect("database path");
+        let paths = RuntimePaths::for_database(&database);
+        let runtime = RuntimeRole::elect(config)
+            .await
+            .expect("shared runtime leader");
+        let RuntimeRole::Leader(leader) = runtime else {
+            panic!("uncontended runtime was not leader");
+        };
+        let record = read_record(&paths.record)
+            .expect("runtime record read")
+            .expect("runtime record");
+        let validated = record
+            .validate(
+                &RuntimeIdentity::for_database(&database),
+                lease_generation(&paths.lease).expect("active generation"),
+            )
+            .expect("validated runtime record");
+        let peer = TcpStream::connect(validated.endpoint.address())
+            .await
+            .expect("authenticated peer connection");
+        let peer = authenticate_follower(peer, &validated)
+            .await
+            .expect("authenticated peer handshake");
+        let (read, mut write) = peer.into_split();
+        write
+            .write_all(
+                br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"shutdown-test","version":"1.0.0"}}}
+"#,
+            )
+            .await
+            .expect("initialize authenticated peer");
+        let mut reader = BufReader::new(read);
+        let mut response = String::new();
+        timeout(Duration::from_secs(1), reader.read_line(&mut response))
+            .await
+            .expect("initialize response deadline")
+            .expect("initialize response");
+        assert!(
+            response.contains(r#""protocolVersion":"2025-06-18""#),
+            "unexpected initialize response: {response}"
+        );
+
+        leader
+            .shutdown_for_test()
+            .await
+            .expect("bounded leader shutdown");
+
+        let mut byte = [0_u8; 1];
+        let closed = timeout(Duration::from_secs(1), reader.read(&mut byte))
+            .await
+            .expect("authenticated peer close deadline");
+        assert!(
+            matches!(closed, Ok(0))
+                || matches!(
+                    closed,
+                    Err(ref error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::ConnectionAborted
+                                | io::ErrorKind::ConnectionReset
+                                | io::ErrorKind::BrokenPipe
+                        )
+                ),
+            "authenticated peer remained usable after owner shutdown: {closed:?}"
+        );
+        let replacement = RuntimeLease::acquire(&paths)
+            .expect("replacement runtime lease")
+            .expect("released runtime lease after peer closure");
+        drop(replacement);
+        fs::remove_dir_all(root).expect("runtime cleanup");
+    }
+
+    #[tokio::test]
+    async fn nonresponsive_authenticated_peer_is_aborted_before_shutdown_deadline() {
+        let root = temporary_root("shared-runtime-nonresponsive-peer-shutdown");
+        fs::create_dir(&root).expect("runtime root");
+        let config = test_config(&root);
+        let database = normalize_database_path(&config.database_path).expect("database path");
+        let paths = RuntimePaths::for_database(&database);
+        let runtime = RuntimeRole::elect(config)
+            .await
+            .expect("shared runtime leader");
+        let RuntimeRole::Leader(leader) = runtime else {
+            panic!("uncontended runtime was not leader");
+        };
+        let record = read_record(&paths.record)
+            .expect("runtime record read")
+            .expect("runtime record");
+        let validated = record
+            .validate(
+                &RuntimeIdentity::for_database(&database),
+                lease_generation(&paths.lease).expect("active generation"),
+            )
+            .expect("validated runtime record");
+        let mut peer = authenticate_follower(
+            TcpStream::connect(validated.endpoint.address())
+                .await
+                .expect("nonresponsive peer connection"),
+            &validated,
+        )
+        .await
+        .expect("nonresponsive peer authentication");
+
+        let shutdown_started = Instant::now();
+        let shutdown_deadline = shutdown_started + ABSOLUTE_PEER_SHUTDOWN;
+        let shutdown = tokio::spawn(leader.shutdown_for_test());
+        sleep(Duration::from_millis(100)).await;
+        assert!(
+            RuntimeLease::acquire(&paths)
+                .expect("lease state during shutdown")
+                .is_none(),
+            "runtime lease was released before the authenticated peer task completed"
+        );
+        timeout_at(shutdown_deadline, shutdown)
+            .await
+            .expect("absolute shutdown deadline")
+            .expect("shutdown task join")
+            .expect("bounded shutdown result");
+        assert!(
+            Instant::now().duration_since(shutdown_started) >= COOPERATIVE_PEER_SHUTDOWN,
+            "nonresponsive peer completed before the four-second abort boundary"
+        );
+
+        let mut byte = [0_u8; 1];
+        let closed = timeout(Duration::from_secs(1), peer.read(&mut byte))
+            .await
+            .expect("aborted peer close deadline");
+        assert!(
+            matches!(closed, Ok(0))
+                || matches!(
+                    closed,
+                    Err(ref error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::ConnectionAborted
+                                | io::ErrorKind::ConnectionReset
+                                | io::ErrorKind::BrokenPipe
+                        )
+                ),
+            "nonresponsive authenticated peer remained open: {closed:?}"
+        );
+        let replacement = RuntimeLease::acquire(&paths)
+            .expect("replacement runtime lease")
+            .expect("released runtime lease after peer abort");
+        drop(replacement);
         fs::remove_dir_all(root).expect("runtime cleanup");
     }
 
