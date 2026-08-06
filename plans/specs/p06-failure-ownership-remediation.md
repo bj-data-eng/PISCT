@@ -51,7 +51,7 @@ authority. This specification introduces no product feature.
 | Concept | Owner | Phase | Compatibility |
 | --- | --- | --- | --- |
 | Process execution and cleanup | `coordination::process` | runtime/backend | internal-only |
-| Repository mutation admission | `coordination::store` | runtime | internal-only |
+| Repository mutation admission | `CoordinationRuntime` with `coordination::store` enforcement | runtime | internal-only |
 | Generated Git mutation and recovery | `coordination::git_operation` | runtime/backend | internal-only |
 | Git publication execution | `coordination::git_publication` | runtime/backend | internal-only |
 | Shared runtime lease, record, and shutdown | `coordination::shared_runtime` | runtime/backend | internal-only |
@@ -239,11 +239,14 @@ observation retain their existing state-machine rules.
 
 ### P06-S06.4. Fail-closed repository admission
 
-The store layer owns an explicit process-lifetime
-`RepositoryMutationAdmissionRegistry`, shared by every `CoordinationStore`
-instance in the process and keyed by canonical repository directory. Git modules
-receive it through the store; they do not hide a second global registry. Each
-repository slot has one private closed state:
+Each `CoordinationRuntime` owns one explicit
+`Arc<RepositoryMutationAdmissionRegistry>` keyed by canonical repository
+directory. Runtime construction passes that authority into its
+`CoordinationStore`; every store and service clone in the runtime family shares
+the same `Arc`. Git modules receive it through the store. No static, `OnceLock`,
+thread-local, or other process-global registry exists. Private direct-store test
+construction must supply an explicit registry family rather than silently
+creating global coordination. Each repository slot has one private closed state:
 
 | Admission state | Entry behavior |
 | --- | --- |
@@ -259,15 +262,26 @@ publication attestation identity, and diagnostic cleanup disposition. This
 transition preserves mutation exclusion without leaving repeat callers blocked
 on an owned mutex.
 
-Every generated-operation, publication, and other repository-mutating entry
-checks the slot before ordinary guard acquisition. A repeated generated attempt
-returns the retained generated ambiguity; a repeated publication or other
-mutation returns unknown external outcome with the retained diagnostic. P06 adds
-no release transition because no safe quiescence proof exists after an unproven
-cleanup. The slot remains fail-closed for the process lifetime; process exit is
-the terminal release. Durable generated candidate/backup evidence and durable
-publication state remain the cross-process recovery evidence. An ordinary error
-value never owns or releases this state.
+Every generated-operation, publication, and other repository-mutating entry on
+that runtime family checks the slot before ordinary guard acquisition. A repeated
+generated attempt returns the retained generated ambiguity; a repeated
+publication or other mutation returns unknown external outcome with the retained
+diagnostic. P06 adds no release transition because no safe quiescence proof
+exists after an unproven cleanup. A named retained-admission owner keeps the
+registry `Arc` alive if its runtime is otherwise dropped. In shared-runtime mode,
+leader shutdown treats any fail-closed repository slot as unproven shutdown and
+transfers the runtime, lease, task owner, and registry to the fail-closed runtime
+owner, so a replacement leader cannot create a new admission family for that
+database. Durable generated candidate/backup evidence and durable publication
+state remain cross-process recovery evidence. An ordinary error value never owns
+or releases this state.
+
+The intended sharing boundary is one explicitly constructed runtime family, not
+all independently authored stores in a process. Focused evidence constructs two
+store/service handles from one explicit registry family, enters fail-closed state
+through one, and proves the other promptly rejects generated, publication, and
+other mutation admission. A separately constructed test family is independent
+and makes no same-runtime authority claim.
 
 ## P06-S07. Runtime-record security model
 
@@ -297,6 +311,11 @@ validated against the final path before publication succeeds. Unix mode remains
 owner-only. Existing record replacement does not authorize following a link or
 writing through an unvalidated object.
 
+A private `cfg(test)` publication checkpoint can replace the temporary or final
+record path after descriptor validation. It exists only to prove that
+descriptor/path revalidation rejects the publication without writing through the
+replacement or publishing a bearer token at an unvalidated path.
+
 ### P06-S07.3. Windows per-user boundary
 
 On Windows, immediately after database normalization and before `RuntimePaths`
@@ -323,12 +342,19 @@ all three values until `SharedTaskSetOwner::shutdown` finishes.
 | --- | --- |
 | peer shutdown completes | drop task owner, runtime, then lease; a new leader can acquire |
 | peer shutdown is incomplete | transfer runtime, lease, and unresolved tasks to the existing named fail-closed owner |
+| repository mutation admission is fail-closed | retain runtime, lease, task owner, registry, and ambiguity evidence |
 | reaper task is cancelled or no Tokio runtime is available | retain all resources fail-closed; never release a lease without shutdown evidence |
 
 The reaper's own owner has a `Drop` backstop so cancellation of the reaper cannot
 silently release the lease. Successful cancellation of the public leader future
 therefore does not imply a permanent leak, while unresolved shutdown still does
 not permit overlapping leaders.
+
+Private `cfg(test)` reaper control exposes only observable checkpoints and a
+retention sink. Tests can abort the spawned reaper after ownership transfer or
+drop a leader on a thread without a Tokio runtime, capture the retained owner,
+prove lease reacquisition is excluded, and then release the captured owner for
+fixture cleanup. Production always uses the fail-closed retention owner directly.
 
 ## P06-S09. Search page budget
 
@@ -423,6 +449,10 @@ these fixes.
   `process/stream_capture.rs` owns bounded capture and drain-task lifecycle; and
   `process/platform.rs` owns conditional process-group configuration and
   terminator command construction. Focused tests reside in `process/tests.rs`.
+- Private `store/repository_mutation.rs` owns the admission registry, slot state,
+  custom guard, retained diagnostic, and notification behavior. `store.rs` holds
+  the runtime-supplied registry `Arc` and delegates admission; `runtime.rs`
+  constructs one registry for each runtime family.
 - `coordination::shared_runtime` becomes a directory-backed private module.
   `shared_runtime/mod.rs` owns role election, top-level serving, and follower
   connection orchestration; `shared_runtime/authority.rs` owns normalized runtime
@@ -489,22 +519,32 @@ Required focused evidence:
    unknown external outcome and do not consume an attestation as known safe;
 5. a runtime-record replacement race cannot cause bytes from an unvalidated or
    oversized replacement to be accepted;
-6. a Windows-focused test places a candidate record beside a normalized database
+6. runtime-record publication rejects temporary-path and final-path replacement
+   or link races without changing the replacement target or publishing an
+   unvalidated bearer token;
+7. a Windows-focused test places a candidate record beside a normalized database
    outside `LOCALAPPDATA` and proves rejection before follower connection or any
    runtime sidecar I/O; the Windows machine supplies the runtime result;
-7. cancelling a public leader-serving owner permits reacquisition after the
+8. cancelling a public leader-serving owner permits reacquisition after the
    bounded reaper completes, while an injected unresolved shutdown remains
    fail-closed;
-8. a small requested search page succeeds when only its first omitted candidate
+9. reaper cancellation after ownership transfer and leader drop without a Tokio
+   runtime each retain runtime authority; bounded lease probes prove
+   reacquisition is excluded until the private test retention sink releases the
+   captured owner;
+10. two store/service handles in one explicit runtime registry family observe the
+    same fail-closed repository admission and reject repeat mutations within a
+    bounded deadline;
+11. a small requested search page succeeds when only its first omitted candidate
    would exceed the payload budget, and still fails when an included candidate
    exceeds the budget;
-9. canonical 99/100 entity, assignment, and dependency paths appear in numeric
+12. canonical 99/100 entity, assignment, and dependency paths appear in numeric
    order, every inserted hierarchy path is parser accepted, and exact/overflow
    field-byte accounting applies to those same emitted candidates; and
-10. direct-storage injections of a noncanonical entity path, assignment target,
+13. direct-storage injections of a noncanonical entity path, assignment target,
     and dependency path each return the specified corrupt-planning-data error
     without a partial snapshot; and
-11. the conformance scenarios pass after inventory-token removal with their
+14. the conformance scenarios pass after inventory-token removal with their
     existing behavior assertions intact.
 
 Generated and publication repeat-attempt tests use a bounded diagnostic deadline
