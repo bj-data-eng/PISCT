@@ -55,18 +55,23 @@
 
 ### 2.2 Constraints and resolved decisions
 
-- One private deadline-budget abstraction owns deadline checks and the outer
-  operation bound. The production `snapshot` and serialized snapshot entry
-  points retain one absolute deadline exactly five seconds after admission.
-  Progress never creates or extends a deadline.
+- One private `ProjectionBudget` abstraction owns cooperative deadline checks.
+  Its production variant contains the one Tokio absolute deadline exactly five
+  seconds after admission; production alone wraps the complete operation in
+  `timeout_at` at that same instant. Its test-only manual variant contains one
+  shared, monotonic expiry state and a handle that can advance that state past
+  its already-created deadline exactly once. Its test-only non-expiring variant
+  never expires. Progress cannot create, reset, or replace any variant.
 - Correctness tests select a private non-expiring budget and use a separate
   finite diagnostic watchdog only to stop a hung test. The watchdog may panic
   the test but cannot become a `DashboardSnapshotError` result.
-- Deadline tests use Tokio paused time or an equivalent manually advanced
-  private source. A task starts one absolute deadline, reaches a deterministic
-  checkpoint, the test advances the same source beyond that deadline, resumes
-  the task, and observes `SnapshotDeadlineExceeded`. No arbitrary sleep,
-  subsecond race, or machine-speed assertion remains.
+- Manual and non-expiring test budgets run on the normal Tokio runtime and never
+  use `timeout_at`, paused Tokio time, or Tokio timer expiry, so Turso driver I/O
+  continues normally. A manual-budget task starts one deadline, reaches a
+  deterministic checkpoint, the test advances the shared source beyond that
+  same deadline, resumes the task, and the next cooperative check observes
+  `SnapshotDeadlineExceeded`. No arbitrary sleep, subsecond race, machine-speed
+  assertion, Tokio `test-util` feature, or dependency/feature change remains.
 - The deadline-error path rolls back or drops the deferred read transaction
   before returning. A subsequent real writer and snapshot must complete within
   only the outer diagnostic watchdog.
@@ -135,24 +140,37 @@
   deadline, correctness tests use a non-expiring budget, and manual-time deadline
   tests expire only after their intended checkpoint while proving transaction
   release.
-- RED evidence: under four concurrent real-store boundary runs, retain the
-  current exact-limit deadline substitution and pre-checkpoint receiver closure;
-  separately show that current deadline tests depend on 100/150/300 ms
-  wall-clock timing.
+- Exact bounded RED procedure: first add the two focused tests using the required
+  private `ProjectionBudget::manual`/`non_expiring` construction and
+  `snapshot_with_budget_and_control` entry, without changing the production
+  projection core. Running
+  `cargo test --offline --locked coordination::dashboard_projection::tests::manual_deadline_expires_after_checkpoint_and_releases_transaction -- --exact --nocapture`
+  fails to compile because the current entry accepts only a Tokio `Instant`, and
+  running
+  `cargo test --offline --locked coordination::dashboard_projection::tests::project_limits_use_non_expiring_correctness_budget -- --exact --nocapture`
+  fails for the same missing non-expiring budget seam. Those are the exact RED
+  predicates: manual post-checkpoint expiry and deadline-free correctness cannot
+  be expressed through the current production-only clock. The previously
+  recorded concurrent wall-clock failures remain diagnosis, not the RED oracle.
+  The same exact commands are GREEN only when the new budget paths compile and
+  return their asserted semantic outcomes.
 - Acceptance criteria:
-  - production `snapshot` computes exactly one deadline at admission and every
-    production query, decode, grouping, commit, and serialization transition
-    remains covered by that unchanged five-second absolute bound;
+  - production `snapshot` computes exactly one deadline at admission and passes
+    it to both `ProjectionBudget::production` and the sole outer `timeout_at`;
+    every production query, decode, grouping, commit, and serialization
+    transition remains covered by that unchanged five-second absolute bound;
   - exact-limit and first-excess project and history fixtures run through a
     non-expiring correctness budget and cannot return a deadline result;
-  - a manual-time test waits for `WorkspacesSelected`, advances beyond the one
-    existing deadline, resumes, and receives `SnapshotDeadlineExceeded`;
+  - on a normal runtime, a manual-budget test waits for `WorkspacesSelected`,
+    advances the one shared monotonic source past its existing deadline, resumes,
+    and receives `SnapshotDeadlineExceeded` at the next cooperative check;
   - progress checkpoints do not reset or replace that deadline;
   - expiry releases the deferred read transaction, proven by a subsequent real
     writer and snapshot; and
-  - no correctness or deadline test uses arbitrary sleep, elapsed-time success,
-    or a subsecond wall-clock race. Outer watchdog expiry is a test panic, never
-    a projection result.
+  - manual/non-expiring paths never enter `timeout_at`; no correctness or
+    deadline test uses arbitrary sleep, paused time, elapsed-time success, or a
+    subsecond wall-clock race. Outer watchdog expiry is a test panic, never a
+    projection result.
 - Commands:
   - `cargo test --offline --locked coordination::dashboard_projection::tests::project_limits_use_non_expiring_correctness_budget -- --exact --nocapture`
   - `cargo test --offline --locked coordination::dashboard_projection::tests::history_limits_use_non_expiring_correctness_budget -- --exact --nocapture`
@@ -174,19 +192,54 @@
   every project payload family is loaded by a fixed bounded query and grouped by
   typed identity. Model/serialization and bounded loading live in separate
   focused modules while the private front door preserves dashboard meaning.
-- RED evidence: the owned query recorder shows selected-project payload query
-  count grows from one to the 512-project maximum before batching.
+- Fixed-query contract: every family query derives its selected projects from a
+  bounded, numerically ordered `selected_workspaces`/`selected_projects` SQL CTE
+  inside the same deferred transaction. It does not interpolate a 512-project
+  `VALUES` list or consume driver bind variables proportional to population.
+  Every returned row carries workspace ID, project path, project ordinal, and
+  the family identity needed below. Rows are ordered by project ordinal and then
+  the existing collection order so overflow precedence matches the current
+  selected-project traversal.
+
+  | Family | Grouping identity and existing order | Bounds and first-error rule | Fixed-query fixture |
+  | --- | --- | --- | --- |
+  | Entities | `(workspace_id, project_path, document_id)`; entity canonical path ascending | 4,096 aggregate; select aggregate `limit + 1` in project order | exact aggregate and first aggregate excess |
+  | Revisions | entity identity plus revision path; revision number descending | 64 per entity, 8,192 aggregate; rank `<= per-parent + 1`, then aggregate `limit + 1`; per-entity excess is checked before aggregate excess for the same row | exact per-entity/aggregate, first per-entity, first aggregate excess |
+  | Assignments | `(workspace_id, project_path, action_id)`; target path ascending then generation descending | 2,048 per project, 4,096 aggregate with the same ranked per-parent-before-aggregate rule | exact per-project/aggregate, first per-project, first aggregate excess |
+  | Dependencies | selected assignment identity; dependency path ascending | 64 per assignment, 16,384 aggregate with ranked per-assignment-before-aggregate rule | exact per-assignment/aggregate, first per-assignment, first aggregate excess |
+  | Findings | `(workspace_id, project_path, finding_id)`; recorded sequence descending | 100 per project, 1,024 aggregate with ranked per-project-before-aggregate rule | exact per-project/aggregate, first per-project, first aggregate excess |
+  | Verification | `(workspace_id, project_path, verification row identity)`; recorded sequence descending | 20 per project, 1,024 aggregate with ranked per-project-before-aggregate rule | exact per-project/aggregate, first per-project, first aggregate excess |
+  | Git bases | `(workspace_id, project_path, basis row identity)`; row ID descending | 20 bases per project and shared 2,048 Git aggregate | exact per-project/shared aggregate and first basis excess |
+  | Git spans | `(workspace_id, project_path, span row identity)`; row ID descending | 20 spans per project and the same shared 2,048 Git aggregate; merge by project ordinal with bases before spans to preserve existing first-error precedence | exact per-project/shared aggregate, first span, and first shared aggregate excess |
+  | Generation | `(workspace_id, project_path, operation row identity)`; row ID descending | 20 per project, 1,024 aggregate with ranked per-project-before-aggregate rule | exact per-project/aggregate, first per-project, first aggregate excess |
+  | Lifecycle stage | `(workspace_id, project_path)`; last sequence descending | at most the first row per selected project; no collection overflow | one latest stage per project and absent stage |
+
+  The query recorder exposes one owned category per table row above (Git bases
+  and spans remain separately visible). Counts may be zero for an empty selected
+  set but cannot grow with project population. Exact-limit and excess tests are
+  behavior tests over real rows; they neither inspect SQL text nor loop over a
+  catalog.
+- Exact bounded RED procedure: add the owned category recorder and
+  `selected_project_payload_query_count_is_fixed_at_maximum_population` test
+  before changing loaders, then run its exact command below. It deterministically
+  fails because the current one-project fixture records about nine per-project
+  payload queries while the 512-project fixture records about 4,608; the failing
+  predicate is inequality of the complete per-family count vector. GREEN is the
+  same command returning identical vectors with each family count fixed. The
+  test uses a non-expiring budget and an outer diagnostic watchdog, so scheduler
+  timing cannot satisfy or fail the assertion.
 - Acceptance criteria:
-  - entity/revision, assignment, finding, verification, Git-base, Git-span,
-    generation, lifecycle-stage, and dependency loading each has fixed query
-    count independent of selected-project population;
+  - every family in the matrix has the stated fixed query count independent of
+    selected-project population and uses the bounded selected-project CTE rather
+    than population-sized bind inputs;
   - one-project and 512-project fixtures report the identical owned payload-query
     count, and no query is issued once per selected project;
-  - all SQL is bounded by the existing selected identities, per-parent remaining
-    capacity plus one, and aggregate remaining capacity plus one;
-  - typed grouping preserves workspace/project ownership and numeric product
-    order, rejects unmatched or cross-project rows, and preserves exact-limit and
-    first-excess errors without partial JSON;
+  - all SQL is bounded by the selected identity relation, per-parent rank plus
+    one, and aggregate capacity plus one exactly as stated in the matrix;
+  - typed grouping preserves workspace/project ownership, project ordinal, and
+    each stated collection order; rejects unmatched, duplicate, or cross-project
+    rows; and preserves per-parent-before-aggregate first-error semantics without
+    partial JSON;
   - the existing 768 KiB preflight, 1 MiB capped serializer, single deferred
     transaction, five-second production deadline, and dependency semantics remain
     intact;
@@ -197,7 +250,10 @@
 - Commands:
   - `cargo test --offline --locked coordination::dashboard_projection::tests::selected_project_payload_query_count_is_fixed_at_maximum_population -- --exact --nocapture`
   - `cargo test --offline --locked coordination::dashboard_projection::tests::batched_payloads_preserve_project_identity_and_numeric_order -- --exact --nocapture`
-  - `cargo test --offline --locked coordination::dashboard_projection::tests::batched_payloads_reject_first_per_parent_and_total_excess -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::dashboard_projection::tests::batched_entity_and_revision_limits_preserve_first_error -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::dashboard_projection::tests::batched_assignment_and_dependency_limits_preserve_first_error -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::dashboard_projection::tests::batched_history_limits_preserve_first_error -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::dashboard_projection::tests::batched_git_limits_preserve_basis_span_and_aggregate_precedence -- --exact --nocapture`
   - `cargo test --offline --locked coordination::dashboard_projection::tests::ordinary_fixture_preserves_dashboard_json_meaning_after_extraction -- --exact --nocapture`
   - `cargo test --offline --locked coordination::dashboard_projection::tests:: -- --nocapture`
   - `cargo test --offline --locked --lib`
@@ -215,8 +271,21 @@
   production models/loaders; four concurrent real-store boundary runs agree on
   exact-limit and first-excess semantics; ordinary parallel Rust suites pass
   repeatedly without dashboard timing failure.
-- RED evidence: retain a bounded reproduction showing the pre-T01/T02 four-run
-  disagreement without using it as a permanent elapsed-time assertion.
+- Exact bounded RED procedure has two parts. First, retain the already recorded
+  cycle-base command that launched four independent
+  `cargo test --offline --locked coordination::dashboard_projection::tests:: -- --nocapture`
+  processes under an outer 30-second diagnostic watchdog; its observed deadline
+  substitution and pre-checkpoint closure are diagnosis only and are never a
+  required probabilistic failure or acceptance oracle. Second, before extraction
+  add sibling `tests` and `test_support` children, move the new four-concurrent
+  behavior test into `tests` and its required fixtures/controls into
+  `test_support`, but initially leave those support items sibling-private. The
+  exact focused command below deterministically fails to compile because the
+  behavior child cannot access the support child. That missing deliberate owned
+  test-support boundary is the T03 RED predicate. After exposing only the narrow
+  items as `pub(super)` within the private projection module, the same focused
+  command compiles and passes all four
+  simultaneously started real-store futures; this is GREEN.
 - Acceptance criteria:
   - production projection files contain no fixture builders or test-only
     orchestration beyond narrow `cfg(test)` hooks at their owning boundary;
