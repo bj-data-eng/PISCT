@@ -31,7 +31,7 @@ use super::{
     path::HierarchyPath,
     process::{ProcessOutcome, ProcessOutput, ProcessRequest, StreamLimit, execute},
     renderer::GeneratedProjectCandidate,
-    store::CoordinationStore,
+    store::{CoordinationStore, RetainedRepositoryMutationDiagnostic},
     transaction_boundary::{MutationClassification, MutationProcedure},
 };
 
@@ -171,6 +171,17 @@ impl From<DriftError> for GitOperationError {
 impl From<GitJournalError> for GitOperationError {
     fn from(error: GitJournalError) -> Self {
         Self::Journal(error)
+    }
+}
+
+impl From<RetainedRepositoryMutationDiagnostic> for GitOperationError {
+    fn from(diagnostic: RetainedRepositoryMutationDiagnostic) -> Self {
+        #[cfg(test)]
+        {
+            Self::GitFailed(diagnostic.to_string())
+        }
+        #[cfg(not(test))]
+        match diagnostic {}
     }
 }
 
@@ -394,7 +405,7 @@ impl CoordinationStore {
         };
         let _repository = self
             .repository_mutation_guard(initial_basis.basis.repository_directory().as_str())
-            .await;
+            .await?;
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
         let transaction = super::transaction_boundary::begin_mutation(
@@ -516,7 +527,7 @@ impl CoordinationStore {
             .await?;
         let _repository = self
             .repository_mutation_guard(repository_directory.as_str())
-            .await;
+            .await?;
         self.advance_generated_operation_while_repository_guarded(operation_id, stop)
             .await
     }
@@ -531,7 +542,7 @@ impl CoordinationStore {
             .await?;
         let _repository = self
             .repository_mutation_guard(repository_directory.as_str())
-            .await;
+            .await?;
         self.advance_generated_operation_with_commit_execution(
             operation_id,
             GeneratedOperationStop::Continue,
@@ -689,7 +700,7 @@ impl CoordinationStore {
             .await?;
         let _repository = self
             .repository_mutation_guard(repository_directory.as_str())
-            .await;
+            .await?;
         let state = {
             let connection = self.database.connect()?;
             read_generated_operation(&connection, operation_id).await?
@@ -762,7 +773,7 @@ impl CoordinationStore {
             .await?;
         let _repository = self
             .repository_mutation_guard(repository_directory.as_str())
-            .await;
+            .await?;
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
         let transaction = super::transaction_boundary::begin_mutation(

@@ -883,7 +883,9 @@ pub(super) async fn insert_generations(
 }
 
 pub(super) async fn empty_store_with_projects(project_count: usize) -> CoordinationStore {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     insert_workspaces(&store, 0, 1).await;
     insert_projects(&store, 0, 0, project_count).await;
     store
@@ -1050,7 +1052,9 @@ pub(super) async fn store_with_canonical_width_boundary_field_bytes(
 }
 
 pub(super) async fn store_with_workspace_title(title: String) -> CoordinationStore {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     insert_workspaces(&store, 0, 1).await;
     store
         .database

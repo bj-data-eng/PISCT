@@ -89,7 +89,9 @@ fn retired_allocations_are_required_sorted_and_closed() {
 
 #[tokio::test]
 async fn fresh_p04_packet_rejects_unproven_workspace_prefix() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let packet = strict_packet("P04", vec![project_entry("P04")], vec![("P01", "archived")]);
     let (_, command) = initial_import_command(packet, "/test/repositories/fresh-p04");
 
@@ -106,7 +108,9 @@ async fn fresh_p04_packet_rejects_unproven_workspace_prefix() {
 
 #[tokio::test]
 async fn retired_p01_through_p03_prove_fresh_p04_continuity() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let packet = strict_packet(
         "P04",
         vec![project_entry("P04")],
@@ -138,7 +142,9 @@ async fn retired_p01_through_p03_prove_fresh_p04_continuity() {
 
 #[tokio::test]
 async fn existing_ancestors_are_valid_but_active_collisions_are_rejected() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let repository =
         CanonicalRepositoryRoot::normalize("/test/repositories/ancestor").expect("repository");
     let workspace_id = store
@@ -203,7 +209,9 @@ async fn existing_ancestors_are_valid_but_active_collisions_are_rejected() {
 
 #[tokio::test]
 async fn retired_packet_ancestor_projects_before_an_active_descendant() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let workspace_id = store
         .import_test_packet(
             strict_packet(
@@ -249,7 +257,9 @@ async fn retired_packet_ancestor_projects_before_an_active_descendant() {
 
 #[tokio::test]
 async fn each_nested_parent_requires_its_own_complete_prefix() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let packet = strict_packet(
         "P01",
         vec![
@@ -290,7 +300,9 @@ async fn duplicate_retired_packet_collision_and_missing_ancestor_are_rejected() 
         "one path cannot be both active and retired"
     );
 
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let missing_ancestor = strict_packet(
         "P01",
         vec![
@@ -314,7 +326,9 @@ async fn duplicate_retired_packet_collision_and_missing_ancestor_are_rejected() 
 
 #[tokio::test]
 async fn exact_retry_precedes_later_state_and_changed_packets_are_new_intents() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let repository =
         CanonicalRepositoryRoot::normalize("/test/repositories/retry").expect("repository");
     let first_packet = strict_packet("P01", vec![project_entry("P01")], Vec::new());
@@ -430,7 +444,9 @@ async fn active_import_advances_once_writes_v01_candidate_without_actions() {
 
 #[tokio::test]
 async fn second_project_import_preserves_prior_immutable_state() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let repository =
         CanonicalRepositoryRoot::normalize("/test/repositories/two-imports").expect("repository");
     let workspace_id = store
@@ -642,7 +658,9 @@ async fn bootstrap_import_is_atomic_and_produces_complete_v01_snapshot() {
 
 #[tokio::test]
 async fn bootstrap_import_reuses_one_repository_for_multiple_projects() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let repository =
         CanonicalRepositoryRoot::normalize("/test/repositories/multiple").expect("repository");
     let (workspace_id, first) = initial_import_command(
@@ -890,7 +908,9 @@ async fn identical_bootstrap_packets_have_content_stable_revision_and_snapshot_d
 
 #[tokio::test]
 async fn malformed_packet_and_missing_ancestor_leave_store_unchanged() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let orphan_packet = strict_packet(
         "P01",
         vec![
@@ -1440,7 +1460,9 @@ fn path(value: &str) -> HierarchyPath {
 }
 
 async fn workspace_store() -> (CoordinationStore, WorkspaceId) {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let workspace_id = canonical_projects(
         &store,
         "/test/repositories/bootstrap",

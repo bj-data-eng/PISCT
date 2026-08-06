@@ -22,7 +22,7 @@ use super::{
     git_journal::{GitJournalError, append_checkpoint},
     path::{EntityKind, HierarchyPath},
     process::{ProcessOutcome, ProcessOutput, ProcessRequest, StreamLimit, execute},
-    store::CoordinationStore,
+    store::{CoordinationStore, RetainedRepositoryMutationDiagnostic},
     transaction_boundary::{MutationClassification, MutationProcedure},
 };
 
@@ -119,6 +119,17 @@ impl From<GitAdapterError> for PublicationError {
 impl From<GitJournalError> for PublicationError {
     fn from(error: GitJournalError) -> Self {
         Self::Journal(error)
+    }
+}
+
+impl From<RetainedRepositoryMutationDiagnostic> for PublicationError {
+    fn from(diagnostic: RetainedRepositoryMutationDiagnostic) -> Self {
+        #[cfg(test)]
+        {
+            Self::GitFailed(diagnostic.to_string())
+        }
+        #[cfg(not(test))]
+        match diagnostic {}
     }
 }
 
@@ -461,7 +472,7 @@ impl CoordinationStore {
                     .to_str()
                     .ok_or(PublicationError::InvalidTarget)?,
             )
-            .await;
+            .await?;
         let observation = inspect_worktree(&initial_basis.worktree_root).await?;
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
@@ -673,7 +684,7 @@ impl CoordinationStore {
                     .to_str()
                     .ok_or(PublicationError::InvalidTarget)?,
             )
-            .await;
+            .await?;
         self.advance_publication_while_repository_guarded(operation_id, digest, attestation, stop)
             .await
     }

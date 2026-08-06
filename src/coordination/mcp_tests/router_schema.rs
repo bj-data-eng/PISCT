@@ -774,7 +774,7 @@ fn help_and_inline_closed_schemas_are_final() {
 
 #[tokio::test]
 async fn router_schemas_are_inlined_closed_and_truthfully_annotated() {
-    let service = CoordinationService::open_memory(CoordinationServiceConfig {
+    let service = CoordinationService::open_memory_isolated(CoordinationServiceConfig {
         dashboard: DashboardInfo {
             dashboard_url: "http://127.0.0.1:1/dashboard".into(),
             binding: "127.0.0.1:1".into(),
@@ -870,7 +870,7 @@ async fn router_schemas_are_inlined_closed_and_truthfully_annotated() {
 
 #[tokio::test]
 async fn tool_help_reads_the_exact_finalized_router_descriptor() {
-    let service = CoordinationService::open_memory(CoordinationServiceConfig {
+    let service = CoordinationService::open_memory_isolated(CoordinationServiceConfig {
         dashboard: DashboardInfo {
             dashboard_url: "http://127.0.0.1:1/dashboard".into(),
             binding: "127.0.0.1:1".into(),

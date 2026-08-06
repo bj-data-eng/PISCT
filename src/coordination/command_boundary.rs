@@ -255,6 +255,13 @@ impl CoordinationCommandBoundary {
     }
 
     #[cfg(test)]
+    pub(super) const fn repository_mutation_registry(
+        &self,
+    ) -> &std::sync::Arc<super::store::RepositoryMutationAdmissionRegistry> {
+        self.store.repository_mutation_registry()
+    }
+
+    #[cfg(test)]
     pub(super) fn with_snapshot_resource_error(
         store: CoordinationStore,
         error: DashboardSnapshotError,

@@ -28,6 +28,8 @@ pub(super) use super::dashboard_transport::DashboardServerError;
 pub struct DashboardServer {
     info: DashboardInfo,
     _transport: DashboardTransport,
+    #[cfg(test)]
+    repository_mutations: std::sync::Arc<super::store::RepositoryMutationAdmissionRegistry>,
 }
 
 impl DashboardServer {
@@ -71,6 +73,8 @@ impl DashboardServer {
         boundary: CoordinationCommandBoundary,
         address: SocketAddr,
     ) -> Result<Self, DashboardServerError> {
+        #[cfg(test)]
+        let repository_mutations = std::sync::Arc::clone(boundary.repository_mutation_registry());
         let transport = DashboardTransport::bind(address, move |request| {
             let boundary = boundary.clone();
             async move { route_request(&boundary, &request).await }
@@ -85,6 +89,8 @@ impl DashboardServer {
         Ok(Self {
             info,
             _transport: transport,
+            #[cfg(test)]
+            repository_mutations,
         })
     }
 
@@ -96,6 +102,13 @@ impl DashboardServer {
     #[must_use]
     pub fn url(&self) -> &str {
         &self.info.dashboard_url
+    }
+
+    #[cfg(test)]
+    pub(super) const fn repository_mutation_registry(
+        &self,
+    ) -> &std::sync::Arc<super::store::RepositoryMutationAdmissionRegistry> {
+        &self.repository_mutations
     }
 
     #[cfg(test)]
@@ -481,7 +494,9 @@ mod tests {
 
         let mut canonical_response = None;
         for error in errors {
-            let store = CoordinationStore::open_memory().await.expect("store");
+            let store = CoordinationStore::open_memory_isolated()
+                .await
+                .expect("store");
             let server = DashboardServer::bind_with_snapshot_resource_error(
                 store,
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
@@ -539,7 +554,9 @@ mod tests {
 
     #[tokio::test]
     async fn ordinary_snapshot_route_preserves_json_meaning() {
-        let store = CoordinationStore::open_memory().await.expect("store");
+        let store = CoordinationStore::open_memory_isolated()
+            .await
+            .expect("store");
         let server =
             DashboardServer::bind(store, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
                 .await
@@ -564,7 +581,9 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_non_loopback_binding() {
-        let store = CoordinationStore::open_memory().await.expect("store");
+        let store = CoordinationStore::open_memory_isolated()
+            .await
+            .expect("store");
         let error =
             DashboardServer::bind(store, SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0))
                 .await
@@ -574,7 +593,9 @@ mod tests {
 
     #[tokio::test]
     async fn exact_routes_have_security_headers_and_bounded_bodies() {
-        let store = CoordinationStore::open_memory().await.expect("store");
+        let store = CoordinationStore::open_memory_isolated()
+            .await
+            .expect("store");
         let server =
             DashboardServer::bind(store, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
                 .await
@@ -614,7 +635,9 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_traversal_unknown_commands_and_wrong_content_type() {
-        let store = CoordinationStore::open_memory().await.expect("store");
+        let store = CoordinationStore::open_memory_isolated()
+            .await
+            .expect("store");
         let server =
             DashboardServer::bind(store, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
                 .await
@@ -649,7 +672,9 @@ mod tests {
     async fn same_repository_projects(
         paths: &[&str],
     ) -> (CoordinationStore, WorkspaceId, WorkspaceProvenanceKey) {
-        let store = CoordinationStore::open_memory().await.expect("store");
+        let store = CoordinationStore::open_memory_isolated()
+            .await
+            .expect("store");
         let canonical_repository =
             CanonicalRepositoryRoot::normalize("/workspace/shared").expect("canonical repository");
         let provenance_key = WorkspaceProvenanceKey::for_repository(&canonical_repository);
@@ -1081,7 +1106,9 @@ mod tests {
 
     #[tokio::test]
     async fn equal_project_paths_route_to_exact_workspace() {
-        let store = CoordinationStore::open_memory().await.expect("store");
+        let store = CoordinationStore::open_memory_isolated()
+            .await
+            .expect("store");
         let (_alpha, alpha_key) =
             add_workspace_project(&store, "alpha-route", "Shared project").await;
         let (_beta, beta_key) = add_workspace_project(&store, "beta-route", "Shared project").await;
@@ -1321,7 +1348,9 @@ mod tests {
 
     #[tokio::test]
     async fn same_project_path_in_distinct_workspaces_has_only_its_own_revision_labels() {
-        let store = CoordinationStore::open_memory().await.expect("store");
+        let store = CoordinationStore::open_memory_isolated()
+            .await
+            .expect("store");
         let (alpha, alpha_key) = add_workspace_project(&store, "alpha-revisions", "Alpha").await;
         let (beta, beta_key) = add_workspace_project(&store, "beta-revisions", "Beta").await;
         let connection = store.database.connect().expect("connection");

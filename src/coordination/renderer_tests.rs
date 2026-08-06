@@ -534,7 +534,9 @@ fn committed_packet() -> BootstrapPacket {
 }
 
 async fn imported_store(packet: BootstrapPacket) -> (CoordinationStore, WorkspaceId) {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let repository =
         CanonicalRepositoryRoot::normalize("/test/repositories/renderer").expect("repository");
     if packet.project_path() == &path("P01")

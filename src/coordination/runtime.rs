@@ -1,9 +1,9 @@
-use std::{fmt, net::SocketAddr, path::PathBuf};
+use std::{fmt, net::SocketAddr, path::PathBuf, sync::Arc};
 
 use super::{
     dashboard::DashboardServer,
     mcp::{CoordinationService, CoordinationServiceConfig},
-    store::CoordinationStore,
+    store::{CoordinationStore, RepositoryMutationAdmissionRegistry},
 };
 
 /// Default dashboard binding used by [`CoordinationRuntimeConfig::from_environment`].
@@ -96,9 +96,11 @@ impl CoordinationRuntime {
         config: CoordinationRuntimeConfig,
         owner: &super::shared_runtime::RuntimeLease,
     ) -> Result<Self, CoordinationRuntimeOpenError> {
-        let store = CoordinationStore::open(&config.database_path)
-            .await
-            .map_err(CoordinationRuntimeOpenError::from_source)?;
+        let repository_mutations = Arc::new(RepositoryMutationAdmissionRegistry::new());
+        let store =
+            CoordinationStore::open(&config.database_path, Arc::clone(&repository_mutations))
+                .await
+                .map_err(CoordinationRuntimeOpenError::from_source)?;
         Self::validate_dashboard_address(config.dashboard_address)?;
         let dashboard = DashboardServer::bind_owned(store.clone(), config.dashboard_address, owner)
             .await
@@ -111,7 +113,8 @@ impl CoordinationRuntime {
         mut config: CoordinationRuntimeConfig,
     ) -> Result<Self, CoordinationRuntimeOpenError> {
         config.database_path = PathBuf::from(":memory:");
-        let store = CoordinationStore::open_memory()
+        let repository_mutations = Arc::new(RepositoryMutationAdmissionRegistry::new());
+        let store = CoordinationStore::open_memory_in_family(Arc::clone(&repository_mutations))
             .await
             .map_err(CoordinationRuntimeOpenError::from_source)?;
         Self::validate_dashboard_address(config.dashboard_address)?;
@@ -304,6 +307,10 @@ mod tests {
                 .any(|name| name.contains("telemetry") || name == "launch_dashboard")
         );
         assert!(runtime.dashboard_url().starts_with("http://127.0.0.1:"));
+        assert!(Arc::ptr_eq(
+            runtime.service.repository_mutation_registry(),
+            runtime.dashboard.repository_mutation_registry()
+        ));
     }
 
     #[tokio::test]

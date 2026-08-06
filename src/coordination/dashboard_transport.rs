@@ -729,7 +729,9 @@ mod tests {
     }
 
     async fn saturated_server() -> (DashboardServer, SocketAddr, Vec<TcpStream>) {
-        let store = CoordinationStore::open_memory().await.expect("store");
+        let store = CoordinationStore::open_memory_isolated()
+            .await
+            .expect("store");
         let server =
             DashboardServer::bind(store, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
                 .await
@@ -750,7 +752,9 @@ mod tests {
     #[tokio::test]
     async fn saturation_returns_bounded_overload_without_spawning() {
         timeout(TEST_WATCHDOG, async {
-            let store = CoordinationStore::open_memory().await.expect("store");
+            let store = CoordinationStore::open_memory_isolated()
+                .await
+                .expect("store");
             let server =
                 DashboardServer::bind(store, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
                     .await
@@ -779,7 +783,9 @@ mod tests {
     #[tokio::test]
     async fn shutdown_closes_workers_and_releases_capacity() {
         timeout(TEST_WATCHDOG, async {
-            let store = CoordinationStore::open_memory().await.expect("store");
+            let store = CoordinationStore::open_memory_isolated()
+                .await
+                .expect("store");
             let server =
                 DashboardServer::bind(store, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
                     .await
@@ -812,7 +818,9 @@ mod tests {
     #[tokio::test]
     async fn dropping_server_closes_owned_connection_workers() {
         timeout(TEST_WATCHDOG, async {
-            let store = CoordinationStore::open_memory().await.expect("store");
+            let store = CoordinationStore::open_memory_isolated()
+                .await
+                .expect("store");
             let server =
                 DashboardServer::bind(store, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
                     .await
@@ -838,7 +846,9 @@ mod tests {
     #[tokio::test]
     async fn header_limit_accepts_exact_boundary_and_rejects_next_byte() {
         timeout(TEST_WATCHDOG, async {
-            let store = CoordinationStore::open_memory().await.expect("store");
+            let store = CoordinationStore::open_memory_isolated()
+                .await
+                .expect("store");
             let server =
                 DashboardServer::bind(store, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
                     .await
@@ -866,7 +876,7 @@ mod tests {
     #[tokio::test]
     async fn header_and_body_trickle_share_one_request_deadline() {
         timeout(TEST_WATCHDOG, async {
-            let store = CoordinationStore::open_memory().await.expect("store");
+            let store = CoordinationStore::open_memory_isolated().await.expect("store");
             let server =
                 DashboardServer::bind(store, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
                     .await
@@ -952,7 +962,7 @@ mod tests {
     #[tokio::test]
     async fn body_limit_accepts_exact_boundary_and_rejects_next_byte() {
         timeout(TEST_WATCHDOG, async {
-            let store = CoordinationStore::open_memory().await.expect("store");
+            let store = CoordinationStore::open_memory_isolated().await.expect("store");
             let server =
                 DashboardServer::bind(store, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
                     .await

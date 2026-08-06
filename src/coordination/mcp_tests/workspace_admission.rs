@@ -1961,7 +1961,9 @@ async fn frozen_authority_digest_mismatch_is_corrupt_ledger() {
 
 #[tokio::test]
 async fn concurrent_repository_initialization_returns_one_bound_workspace() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let service = CoordinationService::from_store(
         store.clone(),
         CoordinationServiceConfig {
@@ -2016,7 +2018,9 @@ async fn concurrent_repository_initialization_returns_one_bound_workspace() {
 
 #[tokio::test]
 async fn coordinator_status_without_path_never_registers_the_caller_workspace() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let service = CoordinationService::from_store(
         store.clone(),
         CoordinationServiceConfig {

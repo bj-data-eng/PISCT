@@ -11,7 +11,7 @@ pub(super) async fn caller_workspace(worktree_root: &Path) -> CallerWorkspace {
 }
 
 pub(super) async fn provenance_bound_test_service() -> CoordinationService {
-    CoordinationService::open_memory(CoordinationServiceConfig {
+    CoordinationService::open_memory_isolated(CoordinationServiceConfig {
         dashboard: DashboardInfo {
             dashboard_url: "http://127.0.0.1:1/dashboard".into(),
             binding: "127.0.0.1:1".into(),
@@ -261,7 +261,7 @@ pub(super) async fn submit_project_fixture_with_entries(
     let repository = SubmitRepository::new();
     repository.write_policy(policy);
     repository.commit_all("accepted policy");
-    let service = CoordinationService::open_memory(CoordinationServiceConfig {
+    let service = CoordinationService::open_memory_isolated(CoordinationServiceConfig {
         dashboard: DashboardInfo {
             dashboard_url: "http://127.0.0.1:1/dashboard".into(),
             binding: "127.0.0.1:1".into(),

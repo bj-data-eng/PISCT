@@ -277,7 +277,7 @@ async fn admin_import_creates_every_exact_parent_document_and_replay() {
             .expect("owned document");
         assert_eq!(document.sections().len(), 1);
     }
-    let invalid_store = CoordinationStore::open_memory()
+    let invalid_store = CoordinationStore::open_memory_isolated()
         .await
         .expect("invalid store");
     let invalid = invalid_store
@@ -1361,7 +1361,9 @@ fn number_for<'a>(read: &'a super::document::DocumentRead, section_id: &SectionI
 }
 
 async fn store_with_project() -> (CoordinationStore, WorkspaceId) {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let workspace_id = canonical_projects(
         &store,
         "/workspace/project",
@@ -1374,7 +1376,9 @@ async fn store_with_project() -> (CoordinationStore, WorkspaceId) {
 async fn store_with_imported_hierarchy(
     children: Vec<(&str, &str)>,
 ) -> (CoordinationStore, WorkspaceId) {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let mut entries = vec![import_entry("P02", "Coordination Plane")];
     entries.extend(
         children

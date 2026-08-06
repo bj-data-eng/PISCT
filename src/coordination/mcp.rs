@@ -691,10 +691,10 @@ impl CoordinationService {
     ///
     /// Returns an error when the dashboard configuration is invalid.
     #[cfg(test)]
-    async fn open_memory(
+    async fn open_memory_isolated(
         config: CoordinationServiceConfig,
     ) -> Result<Self, CoordinationServiceOpenError> {
-        let store = CoordinationStore::open_memory()
+        let store = CoordinationStore::open_memory_isolated()
             .await
             .map_err(CoordinationServiceOpenError::from_source)?;
         Self::from_store(store, config)
@@ -711,6 +711,13 @@ impl CoordinationService {
             dashboard: config.dashboard,
             tool_router,
         })
+    }
+
+    #[cfg(test)]
+    pub(super) const fn repository_mutation_registry(
+        &self,
+    ) -> &std::sync::Arc<super::store::RepositoryMutationAdmissionRegistry> {
+        self.store.repository_mutation_registry()
     }
 
     #[must_use]

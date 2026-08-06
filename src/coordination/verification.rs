@@ -1481,7 +1481,9 @@ mod tests {
 
     #[tokio::test]
     async fn persistence_rejects_outcomes_that_are_not_required_gates() {
-        let store = CoordinationStore::open_memory().await.expect("store");
+        let store = CoordinationStore::open_memory_isolated()
+            .await
+            .expect("store");
         let repository = VerificationRepository::new();
         repository.write("README.md", "verification fixture\n");
         repository.commit_all("verification fixture");
@@ -2056,7 +2058,9 @@ mod tests {
         policy: &CheckPolicy,
         execution: VerificationExecution,
     ) -> (Vec<CheckResult>, Vec<OmittedCheck>) {
-        let store = CoordinationStore::open_memory().await.expect("store");
+        let store = CoordinationStore::open_memory_isolated()
+            .await
+            .expect("store");
         let action = action(CoordinationRole::Worker, LifecycleStage::Implementation);
         let context = ContextDigest::parse(super::sha256::digest_hex(b"cleanup context"))
             .expect("cleanup context digest");

@@ -81,7 +81,9 @@ async fn register_dashboard_project(
 async fn dashboard_open_scopes_widget_url_to_configured_non_first_workspace() {
     const WORKSPACE_KEY: &str = "target +/%?&=ß";
 
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let worktree_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .canonicalize()
         .expect("canonical worktree");
@@ -180,7 +182,9 @@ async fn dashboard_open_scopes_widget_url_to_configured_non_first_workspace() {
 
 #[tokio::test]
 async fn dashboard_open_requires_unambiguous_exact_focus() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let worktree_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .canonicalize()
         .expect("canonical worktree");
@@ -272,7 +276,9 @@ async fn dashboard_open_requires_unambiguous_exact_focus() {
 
 #[tokio::test]
 async fn dashboard_open_preserves_bare_loopback_url_for_empty_plane() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let server = DashboardServer::bind(
         store.clone(),
         SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
@@ -309,7 +315,7 @@ async fn dashboard_open_preserves_bare_loopback_url_for_empty_plane() {
 
 #[tokio::test]
 async fn service_rejects_non_loopback_dashboard_url() {
-    let error = CoordinationService::open_memory(CoordinationServiceConfig {
+    let error = CoordinationService::open_memory_isolated(CoordinationServiceConfig {
         dashboard: DashboardInfo {
             dashboard_url: "http://example.com/dashboard".into(),
             binding: "127.0.0.1:4317".into(),
@@ -325,7 +331,9 @@ async fn service_rejects_non_loopback_dashboard_url() {
 }
 
 async fn publication_service() -> (CoordinationService, CallerWorkspace) {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let worktree_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .canonicalize()
         .expect("canonical worktree");

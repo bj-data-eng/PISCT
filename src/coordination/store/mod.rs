@@ -1,3 +1,10 @@
+mod repository_mutation;
+
+pub(super) use repository_mutation::{
+    RepositoryMutationAdmissionRegistry, RepositoryMutationGuard,
+    RetainedRepositoryMutationDiagnostic,
+};
+
 use super::transaction_boundary::StoreSql as _;
 
 use std::{
@@ -625,7 +632,7 @@ pub(super) struct CoordinationStore {
     pub(super) database: Database,
     pub(super) writer: Arc<Mutex<()>>,
     planning_transitions: Arc<Mutex<()>>,
-    repository_mutations: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
+    repository_mutations: Arc<RepositoryMutationAdmissionRegistry>,
 }
 
 impl fmt::Debug for CoordinationStore {
@@ -637,12 +644,17 @@ impl fmt::Debug for CoordinationStore {
 }
 
 impl CoordinationStore {
-    pub async fn open(path: impl AsRef<Path>) -> Result<Self, CoordinationStoreError> {
+    pub async fn open(
+        path: impl AsRef<Path>,
+        repository_mutations: Arc<RepositoryMutationAdmissionRegistry>,
+    ) -> Result<Self, CoordinationStoreError> {
         let path = path.as_ref();
         let classification = database_family::classify(path).await;
         match classification.validated_state()? {
-            DatabaseFamilyState::FamilyAbsent => Self::initialize_path(path).await,
-            DatabaseFamilyState::ExactV5 => Self::open_exact_path(path).await,
+            DatabaseFamilyState::FamilyAbsent => {
+                Self::initialize_path(path, repository_mutations).await
+            }
+            DatabaseFamilyState::ExactV5 => Self::open_exact_path(path, repository_mutations).await,
             _ => Err(CoordinationStoreError::DatabaseFamily(Box::new(
                 classification
                     .diagnostic(path)
@@ -651,7 +663,15 @@ impl CoordinationStore {
         }
     }
 
-    async fn initialize_path(path: &Path) -> Result<Self, CoordinationStoreError> {
+    #[cfg(test)]
+    pub async fn open_isolated(path: impl AsRef<Path>) -> Result<Self, CoordinationStoreError> {
+        Self::open(path, Arc::new(RepositoryMutationAdmissionRegistry::new())).await
+    }
+
+    async fn initialize_path(
+        path: &Path,
+        repository_mutations: Arc<RepositoryMutationAdmissionRegistry>,
+    ) -> Result<Self, CoordinationStoreError> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|source| {
                 CoordinationStoreError::CreateDirectory {
@@ -664,24 +684,37 @@ impl CoordinationStore {
             .to_str()
             .ok_or_else(|| CoordinationStoreError::InvalidPath(path.to_path_buf()))?;
         let database = Builder::new_local(path_text).build().await?;
-        Self::initialize_fresh(database).await
+        Self::initialize_fresh(database, repository_mutations).await
     }
 
-    async fn open_exact_path(path: &Path) -> Result<Self, CoordinationStoreError> {
+    async fn open_exact_path(
+        path: &Path,
+        repository_mutations: Arc<RepositoryMutationAdmissionRegistry>,
+    ) -> Result<Self, CoordinationStoreError> {
         let path_text = path
             .to_str()
             .ok_or_else(|| CoordinationStoreError::InvalidPath(path.to_path_buf()))?;
         let database = Builder::new_local(path_text).build().await?;
-        Ok(Self::from_open_database(database))
+        Ok(Self::from_open_database(database, repository_mutations))
     }
 
     #[cfg(test)]
-    pub async fn open_memory() -> Result<Self, CoordinationStoreError> {
-        let database = Builder::new_local(":memory:").build().await?;
-        Self::initialize_fresh(database).await
+    pub async fn open_memory_isolated() -> Result<Self, CoordinationStoreError> {
+        Self::open_memory_in_family(Arc::new(RepositoryMutationAdmissionRegistry::new())).await
     }
 
-    async fn initialize_fresh(database: Database) -> Result<Self, CoordinationStoreError> {
+    #[cfg(test)]
+    pub async fn open_memory_in_family(
+        repository_mutations: Arc<RepositoryMutationAdmissionRegistry>,
+    ) -> Result<Self, CoordinationStoreError> {
+        let database = Builder::new_local(":memory:").build().await?;
+        Self::initialize_fresh(database, repository_mutations).await
+    }
+
+    async fn initialize_fresh(
+        database: Database,
+        repository_mutations: Arc<RepositoryMutationAdmissionRegistry>,
+    ) -> Result<Self, CoordinationStoreError> {
         let contract = SchemaContract::compiled().await?;
         let mut connection = database.connect()?;
         let transaction = super::transaction_boundary::begin_mutation(
@@ -702,24 +735,30 @@ impl CoordinationStore {
             )
             .await?;
         transaction.commit().await?;
-        Ok(Self::from_open_database(database))
+        Ok(Self::from_open_database(database, repository_mutations))
     }
 
-    fn from_open_database(database: Database) -> Self {
+    fn from_open_database(
+        database: Database,
+        repository_mutations: Arc<RepositoryMutationAdmissionRegistry>,
+    ) -> Self {
         Self {
             database,
             writer: Arc::new(Mutex::new(())),
             planning_transitions: Arc::new(Mutex::new(())),
-            repository_mutations: Arc::new(Mutex::new(BTreeMap::new())),
+            repository_mutations,
         }
     }
 
     #[cfg(test)]
-    async fn initialize_or_validate(database: Database) -> Result<Self, CoordinationStoreError> {
+    async fn initialize_or_validate_isolated(
+        database: Database,
+    ) -> Result<Self, CoordinationStoreError> {
+        let repository_mutations = Arc::new(RepositoryMutationAdmissionRegistry::new());
         let connection = database.connect()?;
         let found_schema = SchemaContract::read(&connection).await?;
         if found_schema.is_empty() {
-            return Self::initialize_fresh(database).await;
+            return Self::initialize_fresh(database, repository_mutations).await;
         }
         let contract = SchemaContract::compiled().await?;
         if found_schema.as_slice() != contract.objects() {
@@ -736,7 +775,7 @@ impl CoordinationStore {
                     .map(|(_, value)| value.clone()),
             });
         }
-        Ok(Self::from_open_database(database))
+        Ok(Self::from_open_database(database, repository_mutations))
     }
 
     pub(super) async fn planning_transition_guard(&self) -> OwnedMutexGuard<()> {
@@ -746,16 +785,17 @@ impl CoordinationStore {
     pub(super) async fn repository_mutation_guard(
         &self,
         repository_directory: &str,
-    ) -> OwnedMutexGuard<()> {
-        let lock = {
-            let mut locks = self.repository_mutations.lock().await;
-            Arc::clone(
-                locks
-                    .entry(repository_directory.to_owned())
-                    .or_insert_with(|| Arc::new(Mutex::new(()))),
-            )
-        };
-        lock.lock_owned().await
+    ) -> Result<RepositoryMutationGuard, RetainedRepositoryMutationDiagnostic> {
+        self.repository_mutations
+            .acquire(repository_directory)
+            .await
+    }
+
+    #[cfg(test)]
+    pub(super) const fn repository_mutation_registry(
+        &self,
+    ) -> &Arc<RepositoryMutationAdmissionRegistry> {
+        &self.repository_mutations
     }
 
     pub(super) async fn create_receipt(
@@ -2000,8 +2040,10 @@ impl CoordinationStore {
     }
 
     #[cfg(test)]
-    pub(super) async fn from_database(database: Database) -> Result<Self, CoordinationStoreError> {
-        Self::initialize_or_validate(database).await
+    pub(super) async fn from_database_isolated(
+        database: Database,
+    ) -> Result<Self, CoordinationStoreError> {
+        Self::initialize_or_validate_isolated(database).await
     }
 }
 

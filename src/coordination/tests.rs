@@ -156,7 +156,7 @@ fn repository_roots_have_one_lexical_canonical_form() {
 
 #[tokio::test]
 async fn fresh_database_is_exact_coordination_and_foreign_schema_is_rejected_without_mutation() {
-    let store = CoordinationStore::open_memory()
+    let store = CoordinationStore::open_memory_isolated()
         .await
         .expect("fresh coordination store");
     assert_eq!(store.schema_tables().await.expect("schema tables"), TABLES);
@@ -174,7 +174,7 @@ async fn fresh_database_is_exact_coordination_and_foreign_schema_is_rejected_wit
         .await
         .expect("foreign schema marker");
     let before = non_system_table_names(&connection).await;
-    let error = CoordinationStore::from_database(database.clone())
+    let error = CoordinationStore::from_database_isolated(database.clone())
         .await
         .expect_err("foreign schema must be rejected");
     assert!(matches!(
@@ -219,7 +219,9 @@ async fn existing_database_rejects_any_schema_definition_drift_without_mutation(
 
 #[tokio::test]
 async fn two_projects_share_one_repository_without_sharing_project_identity() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     canonical_projects(
         &store,
         "/workspace/shared",
@@ -236,7 +238,9 @@ async fn two_projects_share_one_repository_without_sharing_project_identity() {
 
 #[tokio::test]
 async fn equivalent_repository_root_spellings_share_store_identity() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
 
     for (index, root) in [
         "/workspace/shared",
@@ -268,7 +272,9 @@ async fn equivalent_repository_root_spellings_share_store_identity() {
 
 #[tokio::test]
 async fn stale_canonical_create_rolls_back_event_and_receipt() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     canonical_project(&store, "/workspace/one", "First", 0).await;
     let stale = canonical_project_intent("/workspace/one", "Stale", 0);
     assert!(matches!(
@@ -283,7 +289,9 @@ async fn stale_canonical_create_rolls_back_event_and_receipt() {
 
 #[tokio::test]
 async fn canonical_create_retry_is_semantic_and_payload_exact() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let intent = canonical_project_intent("/workspace/idempotency", "Project", 0);
     let first = store.create(intent.clone()).await.expect("first command");
     let exact_retry = store.create(intent.clone()).await.expect("exact retry");
@@ -309,7 +317,9 @@ async fn canonical_create_retry_is_semantic_and_payload_exact() {
 
 #[tokio::test]
 async fn concurrent_exact_retry_appends_one_event() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let intent = canonical_project_intent("/workspace/concurrent", "Project", 0);
     let (left, right) = tokio::join!(store.create(intent.clone()), store.create(intent));
     assert_eq!(left.expect("left"), right.expect("right"));
@@ -318,7 +328,9 @@ async fn concurrent_exact_retry_appends_one_event() {
 
 #[tokio::test]
 async fn pre_commit_interruption_rolls_back_receipt_and_replays_cleanly() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let intent = canonical_project_intent("/workspace/interrupted-before-commit", "Project", 0);
     let actor_provenance = intent.actor_provenance.clone();
     let actor_repository = intent.actor_repository.clone();
@@ -351,7 +363,9 @@ async fn pre_commit_interruption_rolls_back_receipt_and_replays_cleanly() {
 
 #[tokio::test]
 async fn committed_but_unacknowledged_retry_returns_the_durable_receipt() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let intent = canonical_project_intent("/workspace/interrupted-after-commit", "Project", 0);
 
     let error = with_interruption(
@@ -377,7 +391,9 @@ async fn committed_but_unacknowledged_retry_returns_the_durable_receipt() {
 
 #[tokio::test]
 async fn repeated_repository_creation_reuses_one_workspace() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let repository = "/test/repositories/shared";
     let first_workspace = canonical_project(&store, repository, "First project", 0).await;
     let second_workspace = canonical_project(&store, repository, "Second project", 1).await;
@@ -396,7 +412,9 @@ async fn repeated_repository_creation_reuses_one_workspace() {
 
 #[tokio::test]
 async fn projection_rebuild_is_byte_equivalent_without_external_state() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     canonical_projects(
         &store,
         "/workspace/shared",
@@ -672,7 +690,9 @@ async fn replay_rejects_each_valid_command_and_payload_mismatch_before_mutation(
 
 #[tokio::test]
 async fn exact_v5_catalog_and_storage_contract() {
-    let store = CoordinationStore::open_memory().await.expect("v5 store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("v5 store");
     let connection = store.database.connect().expect("catalog connection");
     let metadata = text_pairs(
         &connection,
@@ -782,7 +802,9 @@ async fn exact_v5_catalog_and_storage_contract() {
 
 #[tokio::test]
 async fn v5_project_projection_freezes_complete_execution_binding() {
-    let store = CoordinationStore::open_memory().await.expect("v5 store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("v5 store");
     let connection = store.database.connect().expect("catalog connection");
     let mut rows = connection
         .sql_query(
@@ -812,7 +834,9 @@ async fn v5_project_projection_freezes_complete_execution_binding() {
 
 #[tokio::test]
 async fn canonical_v5_payloads_replay_without_legacy_variants() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let workspace_id = canonical_projects(
         &store,
         "/workspace/project",
@@ -892,7 +916,9 @@ async fn canonical_v5_payloads_replay_without_legacy_variants() {
 
 #[tokio::test]
 async fn owner_scoped_allocation_history_never_reuses_codes() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let repository = CanonicalRepositoryRoot::normalize("/workspace/projects").expect("repository");
     let workspace_id = store
         .import_test_packet(
@@ -1000,7 +1026,9 @@ async fn owner_scoped_allocation_history_never_reuses_codes() {
 
 #[tokio::test]
 async fn only_allocation_events_advance_workspace_cursor() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let repository = CanonicalRepositoryRoot::normalize("/workspace/project").expect("repository");
     let workspace_id = canonical_projects(&store, repository.as_str(), &["Reserved project"]).await;
     let bootstrap_cursor = allocation_cursor(&store, &workspace_id).await;
@@ -1145,7 +1173,9 @@ async fn only_allocation_events_advance_workspace_cursor() {
 
 #[tokio::test]
 async fn revision_paths_are_scoped_by_workspace() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let mut workspaces = Vec::new();
     for suffix in ["one", "two"] {
         let workspace_id = canonical_projects(
@@ -1198,7 +1228,9 @@ async fn revision_paths_are_scoped_by_workspace() {
 
 #[tokio::test]
 async fn valid_replay_preserves_parent_path_and_uuid() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let repository = CanonicalRepositoryRoot::normalize("/workspace/project").expect("repository");
     let workspace_id = store
         .import_test_packet(
@@ -1285,7 +1317,9 @@ fn checked_paths_cover_full_u32_code_domain() {
 
 #[tokio::test]
 async fn runtime_sql_uses_exact_catalog_without_workspace_key() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let repository = "/test/repositories/runtime";
     let workspace_id = canonical_project(&store, repository, "Runtime project", 0).await;
 
@@ -1338,7 +1372,9 @@ async fn runtime_sql_uses_exact_catalog_without_workspace_key() {
 
 #[tokio::test]
 async fn purge_removes_v5_allocation_state_before_workspace_recreation() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let repository =
         CanonicalRepositoryRoot::normalize("/workspace/allocated").expect("repository");
     let workspace_id = canonical_projects(
@@ -1500,7 +1536,9 @@ async fn purge_removes_v5_allocation_state_before_workspace_recreation() {
 
 #[tokio::test]
 async fn ledger_and_published_records_reject_mutation() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     canonical_project(&store, "/workspace/immutable", "Immutable project", 0).await;
     assert!(
         store
@@ -1572,7 +1610,7 @@ async fn database_with_schema(schema: &str) -> turso::Database {
 
 async fn assert_schema_rejected_without_mutation(database: turso::Database) {
     let before = schema_description(&database.connect().expect("before connection")).await;
-    let error = CoordinationStore::from_database(database.clone())
+    let error = CoordinationStore::from_database_isolated(database.clone())
         .await
         .expect_err("altered coordination schema must be rejected");
     assert!(matches!(
@@ -1609,7 +1647,9 @@ async fn schema_description(
 }
 
 async fn store_with_project() -> CoordinationStore {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     canonical_projects(
         &store,
         "/workspace/shared",

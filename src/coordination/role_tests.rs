@@ -531,7 +531,7 @@ fn every_process_provider_maps_to_fixed_non_shell_arguments() {
 
 #[tokio::test]
 async fn role_lifecycle_rebuild_selects_the_same_action() {
-    let store = CoordinationStore::open_memory()
+    let store = CoordinationStore::open_memory_isolated()
         .await
         .expect("coordination store");
     let workspace_id = canonical_projects(
@@ -1306,7 +1306,7 @@ async fn lifecycle_unstarted_store_with_task_count_and_dependencies(
     let repository = PolicyRepository::new();
     repository.write_policy(zero_applicable_lifecycle_policy());
     repository.commit("lifecycle policy");
-    let store = CoordinationStore::open_memory()
+    let store = CoordinationStore::open_memory_isolated()
         .await
         .expect("coordination store");
     let canonical_repository = repository

@@ -965,7 +965,7 @@ mod tests {
         );
         assert_eq!(tree_snapshot(&root.path), before);
 
-        let store_error = CoordinationStore::open(&database)
+        let store_error = CoordinationStore::open_isolated(&database)
             .await
             .expect_err("oversized identity must be rejected before opening");
         assert_bounded_identity_diagnostic(
@@ -1031,7 +1031,7 @@ mod tests {
         observed_schema: Option<&str>,
     ) {
         let before = tree_snapshot(&root.path);
-        let error = CoordinationStore::open(database)
+        let error = CoordinationStore::open_isolated(database)
             .await
             .expect_err("database family must be rejected before opening");
         assert_eq!(
@@ -1150,7 +1150,7 @@ mod tests {
         assert_corrupt_ledger_diagnostic(&diagnostic.to_string(), sequence, reason_fragment);
         assert_eq!(tree_snapshot(&root.path), before);
 
-        let store_error = CoordinationStore::open(database)
+        let store_error = CoordinationStore::open_isolated(database)
             .await
             .expect_err("typed ledger corruption must reject write-capable open");
         assert!(
@@ -1313,7 +1313,7 @@ mod tests {
     }
 
     async fn create_hierarchy_ledger(path: &Path) -> CoordinationStore {
-        let store = CoordinationStore::open(path)
+        let store = CoordinationStore::open_isolated(path)
             .await
             .expect("file-backed exact-v5 store");
         canonical_projects(
@@ -1330,7 +1330,7 @@ mod tests {
     }
 
     async fn create_import_receipt_ledger(path: &Path) -> CoordinationStore {
-        let store = CoordinationStore::open(path)
+        let store = CoordinationStore::open_isolated(path)
             .await
             .expect("file-backed exact-v5 store");
         let repository = CanonicalRepositoryRoot::normalize("/workspace/import-receipt")
@@ -1510,13 +1510,13 @@ mod tests {
         let database = root.database();
         assert!(tree_snapshot(&root.path).is_empty());
 
-        let store = CoordinationStore::open(&database)
+        let store = CoordinationStore::open_isolated(&database)
             .await
             .expect("absent family initializes");
         assert_exact_store(&store).await;
         drop(store);
 
-        let reopened = CoordinationStore::open(&database)
+        let reopened = CoordinationStore::open_isolated(&database)
             .await
             .expect("initialized exact-v5 family reopens");
         assert_exact_store(&reopened).await;
@@ -1649,7 +1649,7 @@ mod tests {
         let root = TestRoot::new("p04-t02-exact-v5");
         let database = root.database();
         create_exact_v5(&database).await;
-        let store = CoordinationStore::open(&database)
+        let store = CoordinationStore::open_isolated(&database)
             .await
             .expect("exact-v5 family opens");
         assert_exact_store(&store).await;
@@ -1786,7 +1786,7 @@ mod tests {
     async fn parent_path_uuid_mismatch_is_corrupt_before_open_without_artifacts() {
         let root = TestRoot::new("p04-t02-parent-identity-mismatch");
         let database = root.database();
-        let store = CoordinationStore::open(&database)
+        let store = CoordinationStore::open_isolated(&database)
             .await
             .expect("file-backed exact-v5 store");
         store
@@ -2035,7 +2035,7 @@ mod tests {
         }
         assert!(tree_snapshot(&root.path).is_empty());
 
-        let store = CoordinationStore::open(&database)
+        let store = CoordinationStore::open_isolated(&database)
             .await
             .expect("deleted v4 family recreates as exact v5");
         assert_exact_store(&store).await;

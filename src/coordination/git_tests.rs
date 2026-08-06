@@ -395,7 +395,9 @@ async fn duplicate_commit_ownership_is_rejected_across_isolated_worktrees() {
 async fn identical_commit_ids_are_independent_across_repositories() {
     let primary = TestRepository::with_base();
     let replica = TestRepository::independent_clone(&primary);
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let primary_workspace = register_repository(&store, &primary).await;
     let replica_workspace = register_repository(&store, &replica).await;
     let primary_request = checkout_request(&primary_workspace, primary.canonical_path(), "T01");
@@ -460,7 +462,9 @@ async fn corrupt_git_event_is_rejected_before_projection_deletion() {
 pub(super) async fn registered_store(
     repository: &TestRepository,
 ) -> (CoordinationStore, WorkspaceId) {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let workspace_id = register_repository(&store, repository).await;
     (store, workspace_id)
 }

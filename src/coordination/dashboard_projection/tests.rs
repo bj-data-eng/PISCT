@@ -94,7 +94,9 @@ fn snapshot_serializer_accepts_exact_output_cap() {
 
 #[tokio::test]
 async fn ordinary_fixture_preserves_dashboard_json_meaning_after_extraction() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let projected =
         serde_json::to_value(snapshot(&store).await.expect("projection")).expect("projection JSON");
     let server = DashboardServer::bind(store, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
@@ -115,13 +117,17 @@ async fn ordinary_fixture_preserves_dashboard_json_meaning_after_extraction() {
 
 #[tokio::test]
 async fn dependency_query_count_is_constant_with_assignment_count() {
-    let zero = CoordinationStore::open_memory().await.expect("store");
+    let zero = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     insert_workspaces(&zero, 0, 2).await;
     insert_projects(&zero, 0, 0, 2).await;
     insert_projects(&zero, 1, 0, 1).await;
     let one = empty_store_with_projects(1).await;
     insert_actions(&one, 0, 0, 1).await;
-    let many = CoordinationStore::open_memory().await.expect("store");
+    let many = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     insert_workspaces(&many, 0, 2).await;
     insert_projects(&many, 0, 0, 2).await;
     insert_projects(&many, 1, 0, 1).await;
@@ -143,7 +149,7 @@ async fn dependency_query_count_is_constant_with_assignment_count() {
 #[tokio::test]
 async fn selected_project_payload_query_count_is_fixed_at_maximum_population() {
     let one = empty_store_with_projects(1).await;
-    let maximum = CoordinationStore::open_memory()
+    let maximum = CoordinationStore::open_memory_isolated()
         .await
         .expect("maximum store");
     insert_workspaces(&maximum, 0, 4).await;
@@ -187,7 +193,9 @@ async fn selected_project_payload_query_count_is_fixed_at_maximum_population() {
 
 #[tokio::test]
 async fn batched_payloads_preserve_project_identity_and_numeric_order() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     insert_workspaces(&store, 0, 1).await;
     insert_projects(&store, 0, 2, 1).await;
     insert_projects(&store, 0, 0, 2).await;
@@ -235,7 +243,9 @@ async fn projects_without_actions_have_no_stage_and_latest_action_stage_wins() {
 
 #[tokio::test]
 async fn batched_dependencies_preserve_assignment_json_meaning() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     insert_workspaces(&store, 0, 2).await;
     insert_projects(&store, 0, 0, 2).await;
     insert_projects(&store, 1, 0, 1).await;
@@ -410,7 +420,9 @@ async fn revision_selection_is_bounded_to_selected_entities() {
 
 #[tokio::test]
 async fn concurrent_writer_cannot_mix_dashboard_snapshot_generations() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let before = serde_json::to_value(snapshot(&store).await.expect("before snapshot"))
         .expect("before JSON");
     let (task, mut checkpoints, resume) =
@@ -451,7 +463,9 @@ async fn concurrent_writer_cannot_mix_dashboard_snapshot_generations() {
 
 #[tokio::test]
 async fn manual_deadline_expires_after_checkpoint_and_releases_transaction() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let (budget, budget_handle) = ProjectionBudget::manual();
     let (reached_tx, mut checkpoints) = mpsc::unbounded_channel();
     let (resume, resume_rx) = mpsc::unbounded_channel();
@@ -491,7 +505,9 @@ async fn manual_deadline_expires_after_checkpoint_and_releases_transaction() {
 
 #[tokio::test]
 async fn manual_progress_does_not_reset_absolute_deadline() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     let (budget, budget_handle) = ProjectionBudget::manual();
     let (mut task, mut checkpoints, resume) = controlled_snapshot(store, budget);
     reached(&mut checkpoints, SnapshotCheckpoint::WorkspacesSelected).await;
@@ -516,7 +532,9 @@ async fn manual_progress_does_not_reset_absolute_deadline() {
 
 #[tokio::test]
 async fn workspace_first_excess_row_names_limit() {
-    let store = CoordinationStore::open_memory().await.expect("store");
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     insert_workspaces(&store, 0, 32).await;
     assert_eq!(expect_snapshot(&store).await.workspaces.len(), 32);
 
@@ -556,7 +574,9 @@ async fn project_limits_use_non_expiring_correctness_budget() {
     insert_projects(&per_workspace, 0, 128, 1).await;
     expect_limit(&per_workspace, "projects per workspace", 128).await;
 
-    let total = CoordinationStore::open_memory().await.expect("store");
+    let total = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
     insert_workspaces(&total, 0, 5).await;
     for workspace in 0..4 {
         insert_projects(&total, workspace, 0, 128).await;

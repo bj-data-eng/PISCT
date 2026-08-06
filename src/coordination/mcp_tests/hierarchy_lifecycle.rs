@@ -1102,7 +1102,7 @@ async fn unpublished_project_author_action_compiles_before_first_revision() {
     repository.write_policy(include_bytes!("../../../.surgeist/checks.json"));
     repository.commit_all("accepted policy");
     let repository_path = repository.canonical_path();
-    let service = CoordinationService::open_memory(CoordinationServiceConfig {
+    let service = CoordinationService::open_memory_isolated(CoordinationServiceConfig {
         dashboard: DashboardInfo {
             dashboard_url: "http://127.0.0.1:1/dashboard".into(),
             binding: "127.0.0.1:1".into(),

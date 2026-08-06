@@ -27,7 +27,7 @@ use super::{
         GitCommitView, GitEvidenceAggregation, GitEvidenceSetView, GitEvidenceView, GitSpanView,
         RepositoryBasisView,
     },
-    store::CoordinationStore,
+    store::{CoordinationStore, RetainedRepositoryMutationDiagnostic},
     transaction_boundary::{MutationClassification, MutationProcedure},
 };
 
@@ -213,6 +213,17 @@ impl From<SpanError> for GitStoreError {
 impl From<GitJournalError> for GitStoreError {
     fn from(error: GitJournalError) -> Self {
         Self::Journal(error)
+    }
+}
+
+impl From<RetainedRepositoryMutationDiagnostic> for GitStoreError {
+    fn from(diagnostic: RetainedRepositoryMutationDiagnostic) -> Self {
+        #[cfg(test)]
+        {
+            Self::Corrupt(diagnostic.to_string())
+        }
+        #[cfg(not(test))]
+        match diagnostic {}
     }
 }
 
@@ -677,7 +688,7 @@ impl CoordinationStore {
         }
         let _repository = self
             .repository_mutation_guard(stored.basis.repository_directory().as_str())
-            .await;
+            .await?;
         self.derive_and_record_git_assignment(
             assignment_id,
             generated_index,
@@ -1830,7 +1841,7 @@ mod evidence_bound_tests {
 
     #[tokio::test]
     async fn fresh_schema_enforces_basis_payload_bytes() {
-        let store = CoordinationStore::open_memory()
+        let store = CoordinationStore::open_memory_isolated()
             .await
             .expect("in-memory store opens");
         let connection = store.database.connect().expect("database connects");
