@@ -435,6 +435,70 @@ async fn unchanged_head_spawn_failure_restores_tree_and_returns_bounded_git_fail
     );
 }
 
+#[tokio::test]
+async fn unproven_cleanup_restores_swap_and_allows_existing_recovery() {
+    for owner_loss in [false, true] {
+        let repository = generated_repository();
+        let (store, workspace_id) = registered_store(&repository).await;
+        let assignment = store
+            .checkout_git_assignment(checkout_request_with_paths(
+                &workspace_id,
+                repository.canonical_path(),
+                "T05",
+                &["plans/P02-generated"],
+                ActionKind::Generate,
+            ))
+            .await
+            .expect("generated checkout");
+        let prepared = store
+            .prepare_generated_operation(
+                assignment.assignment_id(),
+                &generated_candidate("candidate with unproven cleanup\n"),
+            )
+            .await
+            .expect("prepared operation");
+        let expected_parent = repository.head();
+
+        let error = if owner_loss {
+            store
+                .advance_generated_operation_with_owner_loss(prepared.id())
+                .await
+        } else {
+            store
+                .advance_generated_operation_with_incomplete_cleanup(prepared.id())
+                .await
+        }
+        .expect_err("unproven cleanup retains the current generated failure behavior");
+        let GitOperationError::GitFailed(diagnostic) = error else {
+            panic!("expected bounded generated Git failure, received {error}");
+        };
+
+        assert_eq!(repository.head(), expected_parent);
+        assert!(
+            diagnostic.contains(if owner_loss {
+                "executor owner lost"
+            } else {
+                "incomplete cleanup"
+            }),
+            "unexpected diagnostic: {diagnostic}"
+        );
+        assert!(diagnostic.len() < 1024, "diagnostic was not bounded");
+        assert_filesystem_recovery_bytes(
+            &repository
+                .path()
+                .join("plans/P02-generated/P02-generated-directive.md"),
+            b"old\n",
+            "restored generated directive after unproven cleanup",
+        );
+
+        let reconciled = store
+            .reconcile_generated_operation(prepared.id())
+            .await
+            .expect("existing recovery remains admitted after restored cleanup");
+        assert_ne!(reconciled.commit().as_str(), expected_parent);
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn post_commit_parent_termination_recovers_exact_generated_commit_without_restore() {
