@@ -688,14 +688,10 @@ async fn search_ascii_case_and_non_ascii_exactness_match_selection_and_excerpt()
 
 #[tokio::test]
 async fn bounded_search_sorts_three_digit_paths_before_pagination() {
-    let (store, workspace_id) = store_with_imported_hierarchy(vec![
-        ("P02/I101", "Initiative 101"),
-        ("P02/I98", "Initiative 98"),
-        ("P02/I100", "Initiative 100"),
-        ("P02/I99", "Initiative 99"),
-    ])
-    .await;
-    for (sequence, code) in [101_u32, 98, 100, 99].into_iter().enumerate() {
+    let insertion_order = [101_u32, 98, 100, 99];
+    let (store, workspace_id) =
+        store_with_contiguous_imported_initiatives(101, &insertion_order).await;
+    for (sequence, code) in insertion_order.into_iter().enumerate() {
         let entity = format!("P02/I{code:02}");
         store
             .execute(&edit_command(
@@ -1026,17 +1022,8 @@ async fn two_document_revisions() -> TwoDocumentScenario {
 }
 
 async fn bounded_search_page(insertion_order: &[u32]) -> (Vec<(String, Option<String>)>, bool) {
-    let initiatives = insertion_order
-        .iter()
-        .map(|code| (format!("P02/I{code:02}"), format!("Initiative {code:02}")))
-        .collect::<Vec<_>>();
-    let (store, workspace_id) = store_with_imported_hierarchy(
-        initiatives
-            .iter()
-            .map(|(path, title)| (path.as_str(), title.as_str()))
-            .collect(),
-    )
-    .await;
+    let (store, workspace_id) =
+        store_with_contiguous_imported_initiatives(100, insertion_order).await;
     let mut sequence = 1;
     store
         .execute(&edit_command(
@@ -1332,4 +1319,30 @@ async fn store_with_imported_hierarchy(
         .await
         .expect("historical hierarchy import");
     (store, workspace_id)
+}
+
+async fn store_with_contiguous_imported_initiatives(
+    max_code: u32,
+    leading_codes: &[u32],
+) -> (CoordinationStore, WorkspaceId) {
+    let mut codes = Vec::with_capacity(usize::try_from(max_code).expect("fixture code bound"));
+    for code in leading_codes {
+        assert!(
+            (1..=max_code).contains(code) && !codes.contains(code),
+            "leading initiative codes must be unique members of the imported prefix"
+        );
+        codes.push(*code);
+    }
+    codes.extend((1..=max_code).filter(|code| !leading_codes.contains(code)));
+    let initiatives = codes
+        .into_iter()
+        .map(|code| (format!("P02/I{code:02}"), format!("Initiative {code:02}")))
+        .collect::<Vec<_>>();
+    store_with_imported_hierarchy(
+        initiatives
+            .iter()
+            .map(|(path, title)| (path.as_str(), title.as_str()))
+            .collect(),
+    )
+    .await
 }
