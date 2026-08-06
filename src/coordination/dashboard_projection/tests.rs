@@ -910,47 +910,35 @@ async fn multibyte_utf8_field_budget_counts_encoded_bytes() {
 
 #[tokio::test]
 async fn field_budget_charges_canonical_emitted_width_boundary_candidates() {
-    let store = empty_store_with_projects(1).await;
-    let action_id = "a".repeat(SNAPSHOT_FIELD_BYTE_BUDGET / 2 + 1);
-    let connection = store.database.connect().expect("fixture connection");
-    connection
-        .sql_execute(
-            "INSERT INTO coordination_action_projection (
-                 action_id, workspace_id, project_path, target_path, generation, role,
-                 action_kind, lifecycle_stage, state, precedence, assignment_id,
-                 planning_snapshot_id, planning_snapshot_digest, invalidated_sequence,
-                 last_sequence
-             ) VALUES (?, 'workspace-0000', 'P01', 'P01/I01/S01/C01/T99', 1, 'worker',
-                       'implement', 'execution', 'pending', 1,
-                       NULL, NULL, NULL, NULL, 0)",
-            vec![Value::Text(action_id.clone())],
-        )
-        .await
-        .expect("oversized action fixture");
-    for dependency in 99..=100 {
-        connection
-            .sql_execute(
-                "INSERT INTO coordination_action_dependencies (action_id, dependency_path)
-                 VALUES (?, ?)",
-                vec![
-                    Value::Text(action_id.clone()),
-                    Value::Text(canonical_path(format!("P01/I01/S01/C01/T{dependency}"))),
-                ],
-            )
-            .await
-            .expect("dependency fixture");
-    }
-
-    let projected = expect_snapshot(&store).await;
+    let exact = store_with_canonical_width_boundary_field_bytes(0).await;
+    let projected = expect_snapshot(&exact).await;
 
     assert_eq!(
-        projected.workspaces[0].projects[0].assignments[0].path,
-        "P01/I01/S01/C01/T99"
+        projected.workspaces[0].projects[0]
+            .entities
+            .iter()
+            .map(|entity| entity.path.as_str())
+            .collect::<Vec<_>>(),
+        ["P01", "P01/I99", "P01/I100"]
+    );
+    assert_eq!(
+        projected.workspaces[0].projects[0]
+            .assignments
+            .iter()
+            .map(|assignment| assignment.path.as_str())
+            .collect::<Vec<_>>(),
+        ["P01/I01/S01/C01/T99", "P01/I01/S01/C01/T100"]
     );
     assert_eq!(
         projected.workspaces[0].projects[0].assignments[0].dependencies,
         ["P01/I01/S01/C01/T99", "P01/I01/S01/C01/T100"]
     );
+
+    let first_excess = store_with_canonical_width_boundary_field_bytes(1).await;
+    assert!(matches!(
+        non_expiring_snapshot(&first_excess).await,
+        Err(DashboardSnapshotError::SnapshotByteBudgetExceeded)
+    ));
 }
 
 #[tokio::test]

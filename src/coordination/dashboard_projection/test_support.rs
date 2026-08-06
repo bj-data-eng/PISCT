@@ -904,6 +904,151 @@ pub(super) fn multibyte_title_with_encoded_len(encoded_len: usize) -> String {
     title
 }
 
+pub(super) async fn store_with_canonical_width_boundary_field_bytes(
+    excess_bytes: usize,
+) -> CoordinationStore {
+    assert!(
+        excess_bytes <= 1,
+        "fixture covers exact and first-excess only"
+    );
+    let store = empty_store_with_projects(1).await;
+    let workspace_id = workspace_id(0);
+    let repository = workspace_repository(0);
+    let provenance_key = WorkspaceProvenanceKey::for_repository(&repository).to_string();
+    let project_path = project_path(0);
+    let project_repository_root = format!("{}/project-0000", repository.as_str());
+    let entity_99 = canonical_path("P01/I99");
+    let entity_100 = canonical_path("P01/I100");
+    let assignment_99 = canonical_path("P01/I01/S01/C01/T99");
+    let assignment_100 = canonical_path("P01/I01/S01/C01/T100");
+
+    // Enumerate the fixture's emitted strings independently of the loader's charging code.
+    // The variable I99 title occupies all remaining field bytes.
+    let selection_fields = [
+        workspace_id.as_str(),
+        provenance_key.as_str(),
+        "Workspace 0",
+        project_path.as_str(),
+        "Project 0",
+        project_repository_root.as_str(),
+    ];
+    let entity_fields = [
+        project_path.as_str(),
+        "project",
+        "Project 0",
+        entity_99.as_str(),
+        project_path.as_str(),
+        "initiative",
+        entity_100.as_str(),
+        project_path.as_str(),
+        "initiative",
+        "Initiative 100",
+    ];
+    let assignment_fields = [
+        assignment_99.as_str(),
+        "worker",
+        "implement",
+        "execution",
+        "pending",
+        assignment_100.as_str(),
+        "worker",
+        "implement",
+        "execution",
+        "pending",
+    ];
+    let dependency_fields = [assignment_99.as_str(), assignment_100.as_str()];
+    let lifecycle_fields = ["execution"];
+    let fixed_bytes = selection_fields
+        .iter()
+        .chain(&entity_fields)
+        .chain(&assignment_fields)
+        .chain(&dependency_fields)
+        .chain(&lifecycle_fields)
+        .map(|value| value.len())
+        .sum::<usize>();
+    let filler_bytes = SNAPSHOT_FIELD_BYTE_BUDGET
+        .checked_sub(fixed_bytes)
+        .expect("width-boundary fixture fixed fields fit the snapshot byte budget");
+    let entity_99_title = "x".repeat(filler_bytes + excess_bytes);
+    assert_eq!(
+        fixed_bytes + entity_99_title.len(),
+        SNAPSHOT_FIELD_BYTE_BUDGET + excess_bytes
+    );
+
+    let connection = store.database.connect().expect("fixture connection");
+    connection
+        .sql_execute(
+            "INSERT INTO coordination_entity_projection (
+                 entity_id, workspace_id, kind, parent_entity_id, owner_key,
+                 canonical_path, numeric_code, title, archived, last_sequence
+             ) VALUES
+                 ('width-boundary-entity-99', ?, 'initiative', 'project-w0000-p0000',
+                  'project-w0000-p0000', ?, 99, ?, 0, 0),
+                 ('width-boundary-entity-100', ?, 'initiative', 'project-w0000-p0000',
+                  'project-w0000-p0000', ?, 100, 'Initiative 100', 0, 0)",
+            vec![
+                Value::Text(workspace_id.clone()),
+                Value::Text(entity_99.clone()),
+                Value::Text(entity_99_title),
+                Value::Text(workspace_id.clone()),
+                Value::Text(entity_100),
+            ],
+        )
+        .await
+        .expect("width-boundary entity fixtures");
+    connection
+        .sql_execute(
+            "INSERT INTO coordination_document_projection (
+                 document_id, workspace_id, entity_id, generation, title, last_sequence
+             ) VALUES
+                 ('width-boundary-document-99', ?, 'width-boundary-entity-99', 0,
+                  'Initiative 99', 0),
+                 ('width-boundary-document-100', ?, 'width-boundary-entity-100', 0,
+                  'Initiative 100', 0)",
+            vec![
+                Value::Text(workspace_id.clone()),
+                Value::Text(workspace_id.clone()),
+            ],
+        )
+        .await
+        .expect("width-boundary document fixtures");
+    connection
+        .sql_execute(
+            "INSERT INTO coordination_action_projection (
+                 action_id, workspace_id, project_path, target_path, generation, role,
+                 action_kind, lifecycle_stage, state, precedence, assignment_id,
+                 planning_snapshot_id, planning_snapshot_digest, invalidated_sequence,
+                 last_sequence
+             ) VALUES
+                 ('width-boundary-action-99', ?, ?, ?, 1, 'worker', 'implement',
+                  'execution', 'pending', 1, NULL, NULL, NULL, NULL, 0),
+                 ('width-boundary-action-100', ?, ?, ?, 1, 'worker', 'implement',
+                  'execution', 'pending', 2, NULL, NULL, NULL, NULL, 0)",
+            vec![
+                Value::Text(workspace_id.clone()),
+                Value::Text(project_path.clone()),
+                Value::Text(assignment_99.clone()),
+                Value::Text(workspace_id),
+                Value::Text(project_path),
+                Value::Text(assignment_100.clone()),
+            ],
+        )
+        .await
+        .expect("width-boundary assignment fixtures");
+    for dependency in [assignment_99, assignment_100] {
+        connection
+            .sql_execute(
+                "INSERT INTO coordination_action_dependencies (action_id, dependency_path)
+                 VALUES ('width-boundary-action-99', ?)",
+                vec![Value::Text(dependency)],
+            )
+            .await
+            .expect("width-boundary dependency fixture");
+    }
+
+    store
+}
+
 pub(super) async fn store_with_workspace_title(title: String) -> CoordinationStore {
     let store = CoordinationStore::open_memory().await.expect("store");
     insert_workspaces(&store, 0, 1).await;
