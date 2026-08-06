@@ -371,6 +371,16 @@ Dependency loading occurs only after the numerically sorted assignment locations
 are finalized. Revision ordering remains revision-number descending and is not
 changed by this initiative.
 
+The independent lexical `preflight_field_bytes` candidate query is removed.
+`snapshot_with_budget_and_control` creates one private `FieldByteBudget` and passes
+it into `loading::load_snapshot`. Selection and payload loading charge that budget
+exactly when a row has passed its collection limits and parser-backed canonical
+selection and is admitted to the snapshot. Workspace, project, entity, revision,
+assignment, dependency, finding, verification, Git, generation, and lifecycle
+fields are each charged once by their owning loader. The first byte beyond the
+budget returns `SnapshotByteBudgetExceeded` inside the same stable read
+transaction. No second SQL path chooses a competing field set.
+
 ### P06-S10.3. Canonical fixtures
 
 Dashboard fixture helpers generate hierarchy and revision components with the
@@ -380,7 +390,10 @@ strings may remain fixed-width because they are not hierarchy paths.
 Focused ordering fixtures cross the width boundary with parser-accepted paths,
 including 99 and 100. Each fixture path is passed through the production parser
 before insertion or constructed from a parsed domain value. Assertions cover
-entities, assignments, and dependencies independently.
+entities, assignments, and dependencies independently. Field-budget fixtures at
+the same width boundary prove that every charged entity, assignment, and
+dependency is the one emitted by the canonical loader, including the exact-limit
+and first-excess-byte outcomes.
 
 ## P06-S11. Behavioral conformance evidence
 
@@ -421,7 +434,9 @@ these fixes.
   to private `git_publication/execution.rs`; `git_publication.rs` retains the
   publication and attestation state machine.
 - Dashboard candidate decoding and numeric ordering remain in
-  `dashboard_projection::loading`; fixture generation remains in
+  `dashboard_projection::loading`; the parent `dashboard_projection::mod` retains
+  transaction, deadline, and output-cap orchestration but no longer owns a second
+  field-selection query. Fixture generation remains in
   `dashboard_projection::test_support`.
 - Test-only failure injection stays behind `cfg(test)` and does not alter the
   production front door.
@@ -479,7 +494,8 @@ Required focused evidence:
    would exceed the payload budget, and still fails when an included candidate
    exceeds the budget;
 9. canonical 99/100 entity, assignment, and dependency paths appear in numeric
-   order and every inserted hierarchy path is parser accepted; and
+   order, every inserted hierarchy path is parser accepted, and exact/overflow
+   field-byte accounting applies to those same emitted candidates; and
 10. the conformance scenarios pass after inventory-token removal with their
     existing behavior assertions intact.
 
