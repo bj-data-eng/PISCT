@@ -8,12 +8,12 @@
 - Cycle base: `646278ebc30c4ec40448589bf285828cf2ee249b`
 - Reviewed specification: `plans/specs/p05-quality-remediation.md`
 - Specification revision:
-  `6d13e23586d55b166bce082bc0abd73c552eb66977747f2b7886cd783c7fd6df`
+  `3e3436122a15d792e98d845fcdba736cf1fef26a2074ed48d990b424298499dd`
 - Specification sections: QR-1, QR-2, QR-3.6, QR-4, QR-8.4, QR-11,
   QR-12 decisions 7 through 11, and QR-14 through QR-20
 - Reviewed sequence: `plans/sequences/p05-quality-remediation.md`
 - Sequence revision:
-  `a7257b161cce26808bd0cdaa27716200e932db82d2a60de5c4ef4393e2f558e1`
+  `816da7ea7c07b20b088bc8b3881a5a6a98788bcb03feacfd9504f9615543329c`
 - Sequence entry: `P05/C06 Ownership Recovery And Search Integrity`
 - Bounded outcome: runtime lease and authenticated-session ownership are
   non-destructive and ordered, generated Git commit ambiguity is recoverable,
@@ -93,8 +93,9 @@
 - Generated artifacts: none.
 - Docs/examples: strict rustdoc remains green; private comments only as needed to
   state ownership or threat boundaries.
-- Root follow-up: final published leaf SHA, C04 API inventory, verification
-  evidence, and both provisional Windows command/reopening contracts.
+- Follow-up: publish C06 and hand its immutable SHA, verification evidence, and
+  both provisional Windows command/reopening contracts to P05/C07. Root/API
+  follow-up remains deferred until C07 publishes the final leaf candidate.
 - Unsafe: no owned Rust may contain `unsafe` or an unsafe-enabling allowance.
 
 ## 4. Tasks
@@ -336,10 +337,11 @@
 
 ### 5.3 Handoff and blockers
 
-- Publish the reviewed C06 candidate to leaf remote `main`. Return its immutable
-  SHA, full C01-C06 verification/review evidence, and the unchanged C04 retained
-  and removed Rust API inventories to root for separately owned facade,
-  API-artifact, and gitlink follow-up.
+- Publish the reviewed C06 candidate to leaf remote `main`. Hand its immutable
+  SHA, full C01-C06 verification/review evidence, the unchanged C04 retained and
+  removed Rust API inventories, and both Windows obligations to P05/C07. Root
+  facade, API-artifact, and gitlink follow-up remains deferred until C07
+  publishes the final leaf candidate.
 - Carry the existing process/dashboard Windows command from QR-8.4:
   `powershell.exe -NoProfile -Command "cargo test --offline --locked coordination::process::tests::windows_tree_timeout_reaps_child_and_drains_pipes -- --exact --nocapture; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; cargo test --offline --locked coordination::process::tests::windows_failed_terminator_reaps_direct_child_and_reports_incomplete -- --exact --nocapture; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; cargo test --offline --locked coordination::dashboard_transport::tests:: -- --nocapture"`.
   A process-test failure reopens the executor finding; a dashboard-transport
