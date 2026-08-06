@@ -560,7 +560,7 @@ impl CoordinationStore {
         }
         candidates.sort_by(compare_candidate);
         let truncated = candidates.len() > request.limit;
-        candidates.truncate(request.limit + 1);
+        candidates.truncate(request.limit);
 
         let selected_payload_bytes = candidates.iter().try_fold(0_usize, |total, candidate| {
             total
@@ -606,7 +606,6 @@ impl CoordinationStore {
                 excerpt,
             });
         }
-        matches.truncate(request.limit);
         transaction.commit().await?;
         Ok(DocumentSearchResult { matches, truncated })
     }

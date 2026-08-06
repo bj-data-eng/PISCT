@@ -760,6 +760,76 @@ async fn search_candidate_count_and_identity_bytes_fail_before_materialization()
 }
 
 #[tokio::test]
+async fn search_payload_budget_excludes_first_omitted_candidate() {
+    let (store, workspace_id) =
+        store_with_imported_hierarchy(vec![("P02/I01", "Initiative")]).await;
+    let included = SectionId::generate();
+    let omitted = SectionId::generate();
+    store
+        .execute(&edit_command(
+            CommandId::generate(),
+            &workspace_id,
+            1,
+            "P02",
+            0,
+            vec![insert(
+                included.clone(),
+                None,
+                1,
+                "Included candidate",
+                "Small needle body",
+            )],
+        ))
+        .await
+        .expect("included fixture edit");
+    let oversized_body = format!("needle{}", "x".repeat(1024 * 1024 - "needle".len()));
+    store
+        .execute(&edit_command(
+            CommandId::generate(),
+            &workspace_id,
+            2,
+            "P02/I01",
+            0,
+            vec![insert(
+                omitted.clone(),
+                None,
+                1,
+                "Omitted candidate",
+                &oversized_body,
+            )],
+        ))
+        .await
+        .expect("omitted fixture edit");
+    store
+        .database
+        .connect()
+        .expect("fixture connection")
+        .sql_execute(
+            "UPDATE coordination_document_sections
+             SET heading = char(1)
+             WHERE workspace_id = ? AND section_id = ?",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(omitted.to_string()),
+            ],
+        )
+        .await
+        .expect("poison omitted text materialization");
+
+    let result = store
+        .search_documents(
+            &DocumentSearchRequest::new(workspace_id, path("P02"), "needle", 1, 32, false)
+                .expect("payload-bounded search"),
+        )
+        .await
+        .expect("omitted payload does not reject the requested page");
+
+    assert_eq!(result.matches().len(), 1);
+    assert_eq!(result.matches()[0].section_id(), &included);
+    assert!(result.truncated());
+}
+
+#[tokio::test]
 async fn search_payload_bytes_fail_before_text_materialization() {
     let (store, workspace_id) = store_with_imported_hierarchy(Vec::new()).await;
     let oversized_body = format!("needle{}", "x".repeat(1024 * 1024 - "needle".len()));
