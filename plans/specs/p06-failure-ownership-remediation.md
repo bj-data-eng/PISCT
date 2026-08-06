@@ -548,9 +548,17 @@ Rust. No dependency or tool may be downloaded to simulate Windows.
 - Generated artifacts and snapshots: unchanged unless an existing behavior-owned
   JSON assertion changes solely because canonical numeric order is corrected; any
   such delta must be explained and generated through its owning path.
-- README and examples: if the Windows user-local authority restriction makes a
-  current configuration statement false, P06 updates that statement together
-  with the runtime behavior; otherwise unchanged.
+- Public Rust documentation: update `default_database_path` documentation to
+  distinguish its environment-path resolution from the shared runtime's Windows
+  requirement that the normalized database remain beneath canonical
+  `LOCALAPPDATA`.
+- Storage documentation: update `docs/storage.md` to state the Windows user-local
+  path restriction and to describe `.runtime.json` accurately as ephemeral
+  bearer-token authentication/discovery authority that contains no planning data
+  and does not replace database or ledger authority.
+- README and examples: update any matching path-override or runtime-record
+  authority statement found during the owned documentation edit; otherwise
+  unchanged.
 - Root follow-up: none.
 - Unsafe: prohibited in every owned target.
 
