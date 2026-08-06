@@ -9,9 +9,10 @@ use std::{
 
 use super::*;
 use authority::{
-    CheckedLeaseOwner, LeaseAcquisition, LoopbackEndpoint, MAX_LEASE_BYTES, RuntimeGeneration,
-    RuntimeIdentity, RuntimeLease, RuntimePaths, RuntimeRecord, lease_generation,
-    normalize_database_path, read_record, secure_create_new,
+    CheckedLeaseOwner, LeaseAcquisition, LoopbackEndpoint, MAX_LEASE_BYTES, MAX_RECORD_BYTES,
+    RecordPublicationCheckpoint, RuntimeGeneration, RuntimeIdentity, RuntimeLease, RuntimePaths,
+    RuntimeRecord, lease_generation, normalize_database_path, read_record,
+    read_record_with_checkpoint, secure_create_new,
 };
 use leader::{ABSOLUTE_PEER_SHUTDOWN, COOPERATIVE_PEER_SHUTDOWN, LeaderRuntime};
 use tokio::{
@@ -54,6 +55,119 @@ fn write_owner_only(path: &Path, bytes: &[u8]) {
     let mut file = secure_create_new(path).expect("owner-only test file");
     file.write_all(bytes).expect("owner-only test bytes");
     file.sync_all().expect("owner-only test sync");
+}
+
+fn test_runtime_record(database: &Path) -> RuntimeRecord {
+    RuntimeRecord::new(
+        &RuntimeIdentity::for_database(database),
+        RuntimeGeneration::new(),
+        LoopbackEndpoint::from_bound(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4321))
+            .expect("test record endpoint"),
+    )
+}
+
+#[test]
+fn runtime_record_read_rejects_replacement_after_descriptor_validation() {
+    let root = temporary_root("runtime-record-read-replacement");
+    fs::create_dir(&root).expect("runtime root");
+    let database = root.join("coordination.db");
+    let path = RuntimePaths::for_database(&database).record;
+    let original = serde_json::to_vec(&test_runtime_record(&database)).expect("original record");
+    let replacement =
+        serde_json::to_vec(&test_runtime_record(&database)).expect("replacement record");
+    write_owner_only(&path, &original);
+    let displaced = root.join("displaced-runtime-record");
+
+    let result = read_record_with_checkpoint(&path, |record_path| {
+        fs::rename(record_path, &displaced).expect("displace validated record");
+        write_owner_only(record_path, &replacement);
+    });
+
+    assert!(
+        result.is_err(),
+        "record read accepted bytes from a replacement pathname"
+    );
+    assert_eq!(
+        fs::read(&path).expect("replacement record bytes"),
+        replacement,
+        "rejected read changed the replacement record"
+    );
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
+#[test]
+fn runtime_record_read_rejects_descriptor_bytes_beyond_limit() {
+    let root = temporary_root("runtime-record-read-growth");
+    fs::create_dir(&root).expect("runtime root");
+    let database = root.join("coordination.db");
+    let path = RuntimePaths::for_database(&database).record;
+    let initial = serde_json::to_vec(&test_runtime_record(&database)).expect("runtime record");
+    write_owner_only(&path, &initial);
+
+    let result = read_record_with_checkpoint(&path, |record_path| {
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(record_path)
+            .expect("grow validated descriptor");
+        let padding = vec![b' '; MAX_RECORD_BYTES as usize + 1 - initial.len()];
+        file.write_all(&padding).expect("oversized whitespace");
+        file.sync_all().expect("oversized record sync");
+    });
+
+    assert!(
+        result.is_err(),
+        "record read accepted descriptor bytes beyond the limit"
+    );
+    assert_eq!(
+        fs::metadata(&path)
+            .expect("oversized record metadata")
+            .len(),
+        MAX_RECORD_BYTES + 1
+    );
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
+#[test]
+fn runtime_record_publication_rejects_temporary_and_final_replacement() {
+    for case in ["temporary", "predecessor", "final"] {
+        let root = temporary_root(&format!("runtime-record-publication-{case}"));
+        fs::create_dir(&root).expect("runtime root");
+        let database = root.join("coordination.db");
+        let paths = RuntimePaths::for_database(&database);
+        let record = test_runtime_record(&database);
+        let replacement = format!("{case} replacement bytes must remain exact").into_bytes();
+        let replacement_path = RefCell::new(None);
+        if case == "predecessor" {
+            write_owner_only(&paths.record, b"validated predecessor record");
+        }
+
+        let result = record.publish_with_checkpoint(&paths, |at, temporary, final_path| {
+            let selected = match (case, at) {
+                ("temporary", RecordPublicationCheckpoint::TemporaryValidated) => temporary,
+                ("predecessor", RecordPublicationCheckpoint::PredecessorValidated) => final_path,
+                ("final", RecordPublicationCheckpoint::FinalRenamed) => final_path,
+                _ => return,
+            };
+            let displaced = root.join(format!("displaced-{case}-record"));
+            fs::rename(selected, displaced).expect("displace publication path");
+            write_owner_only(selected, &replacement);
+            replacement_path.replace(Some(selected.to_path_buf()));
+        });
+
+        assert!(
+            result.is_err(),
+            "publication accepted {case} path replacement"
+        );
+        let replacement_path = replacement_path
+            .into_inner()
+            .expect("publication replacement checkpoint");
+        assert_eq!(
+            fs::read(replacement_path).expect("replacement publication bytes"),
+            replacement,
+            "rejected publication changed {case} replacement bytes"
+        );
+        fs::remove_dir_all(root).expect("runtime cleanup");
+    }
 }
 
 #[tokio::test]
@@ -187,11 +301,10 @@ async fn stale_generation_is_replaced_by_one_new_leader() {
         LoopbackEndpoint::from_bound(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9))
             .expect("stale endpoint"),
     );
-    fs::write(
+    write_owner_only(
         &paths.record,
-        serde_json::to_vec(&stale).expect("stale record"),
-    )
-    .expect("stale record write");
+        &serde_json::to_vec(&stale).expect("stale record"),
+    );
 
     let runtime = RuntimeRole::elect(config)
         .await

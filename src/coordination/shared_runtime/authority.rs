@@ -13,7 +13,7 @@ use super::{RUNTIME_SCHEMA, SharedRuntimeError};
 use crate::coordination::sha256;
 
 pub(super) const MAX_LEASE_BYTES: u64 = 36;
-const MAX_RECORD_BYTES: u64 = 4096;
+pub(super) const MAX_RECORD_BYTES: u64 = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RuntimeIdentity(String);
@@ -398,19 +398,86 @@ impl RuntimeRecord {
     }
 
     pub(super) fn publish(&self, paths: &RuntimePaths) -> Result<(), SharedRuntimeError> {
+        self.publish_with_checkpoint_impl(paths, |_, _, _| {})
+    }
+
+    #[cfg(test)]
+    pub(super) fn publish_with_checkpoint<F>(
+        &self,
+        paths: &RuntimePaths,
+        checkpoint: F,
+    ) -> Result<(), SharedRuntimeError>
+    where
+        F: FnMut(RecordPublicationCheckpoint, &Path, &Path),
+    {
+        let mut checkpoint = checkpoint;
+        self.publish_with_checkpoint_impl(paths, |at, temporary, final_path| {
+            checkpoint(at.into(), temporary, final_path);
+        })
+    }
+
+    fn publish_with_checkpoint_impl<F>(
+        &self,
+        paths: &RuntimePaths,
+        mut checkpoint: F,
+    ) -> Result<(), SharedRuntimeError>
+    where
+        F: FnMut(RecordPublicationPhase, &Path, &Path),
+    {
         let temporary = sidecar(&paths.record, &format!(".{}.tmp", self.generation));
+        let mut file = secure_create_new(&temporary)?;
         let result = (|| {
-            let mut file = secure_create_new(&temporary)?;
+            validate_record_descriptor_path(&file, &temporary, None)?;
             serde_json::to_writer(&mut file, self)?;
             file.write_all(b"\n")?;
             file.sync_all()?;
+            validate_record_descriptor_path(&file, &temporary, None)?;
+            checkpoint(
+                RecordPublicationPhase::TemporaryValidated,
+                &temporary,
+                &paths.record,
+            );
+            validate_record_descriptor_path(&file, &temporary, None)?;
+            remove_record_predecessor(&paths.record, &temporary, &mut checkpoint)?;
             fs::rename(&temporary, &paths.record)?;
+            checkpoint(
+                RecordPublicationPhase::FinalRenamed,
+                &temporary,
+                &paths.record,
+            );
+            validate_record_descriptor_path(&file, &paths.record, None)?;
             Ok(())
         })();
         if result.is_err() {
-            let _ = fs::remove_file(&temporary);
+            let _ = remove_record_path_if_descriptor_matches(&file, &temporary);
         }
         result
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordPublicationPhase {
+    TemporaryValidated,
+    PredecessorValidated,
+    FinalRenamed,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RecordPublicationCheckpoint {
+    TemporaryValidated,
+    PredecessorValidated,
+    FinalRenamed,
+}
+
+#[cfg(test)]
+impl From<RecordPublicationPhase> for RecordPublicationCheckpoint {
+    fn from(value: RecordPublicationPhase) -> Self {
+        match value {
+            RecordPublicationPhase::TemporaryValidated => Self::TemporaryValidated,
+            RecordPublicationPhase::PredecessorValidated => Self::PredecessorValidated,
+            RecordPublicationPhase::FinalRenamed => Self::FinalRenamed,
+        }
     }
 }
 
@@ -518,21 +585,244 @@ fn require_single_database_link(
 }
 
 pub(super) fn read_record(path: &Path) -> Result<Option<RuntimeRecord>, SharedRuntimeError> {
-    let metadata = match fs::symlink_metadata(path) {
+    read_record_with_checkpoint_impl(path, |_| {})
+}
+
+#[cfg(test)]
+pub(super) fn read_record_with_checkpoint<F>(
+    path: &Path,
+    checkpoint: F,
+) -> Result<Option<RuntimeRecord>, SharedRuntimeError>
+where
+    F: FnOnce(&Path),
+{
+    read_record_with_checkpoint_impl(path, checkpoint)
+}
+
+fn read_record_with_checkpoint_impl<F>(
+    path: &Path,
+    checkpoint: F,
+) -> Result<Option<RuntimeRecord>, SharedRuntimeError>
+where
+    F: FnOnce(&Path),
+{
+    let path_metadata = match inspect_record_path(path) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
+        Err(SharedRuntimeError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
     };
-    if metadata.len() > MAX_RECORD_BYTES {
+    let mut file = fs::File::open(path)?;
+    validate_record_descriptor_path(&file, path, Some(&path_metadata))?;
+    checkpoint(path);
+    let mut bytes = Vec::with_capacity(MAX_RECORD_BYTES as usize);
+    Read::by_ref(&mut file)
+        .take(MAX_RECORD_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_RECORD_BYTES {
         return Err(SharedRuntimeError::InvalidRecord(
-            "runtime record is not a bounded regular file".into(),
+            "runtime record exceeds its byte bound".into(),
         ));
     }
-    validate_owner_only_file(&metadata, "runtime record")?;
-    let bytes = fs::read(path)?;
+    validate_record_descriptor_path(&file, path, None)?;
     serde_json::from_slice(&bytes)
         .map(Some)
         .map_err(|error| SharedRuntimeError::InvalidRecord(error.to_string()))
+}
+
+fn inspect_record_path(path: &Path) -> Result<fs::Metadata, SharedRuntimeError> {
+    let metadata = fs::symlink_metadata(path)?;
+    validate_record_metadata(&metadata)?;
+    validate_single_record_link(&metadata)?;
+    Ok(metadata)
+}
+
+fn validate_record_metadata(metadata: &fs::Metadata) -> Result<(), SharedRuntimeError> {
+    validate_owner_only_file(metadata, "runtime record")?;
+    if metadata.len() > MAX_RECORD_BYTES {
+        return Err(SharedRuntimeError::InvalidRecord(
+            "runtime record exceeds its byte bound".into(),
+        ));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(SharedRuntimeError::InvalidRecord(
+                "runtime record must not be a reparse point".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn validate_single_record_link(metadata: &fs::Metadata) -> Result<(), SharedRuntimeError> {
+    use std::os::unix::fs::MetadataExt;
+
+    if metadata.nlink() != 1 {
+        return Err(SharedRuntimeError::InvalidRecord(
+            "runtime record must not have hard-link aliases".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn validate_single_record_link(metadata: &fs::Metadata) -> Result<(), SharedRuntimeError> {
+    use std::os::windows::fs::MetadataExt;
+
+    if metadata.number_of_links() != Some(1) {
+        return Err(SharedRuntimeError::InvalidRecord(
+            "runtime record must not have hard-link aliases".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn validate_single_record_link(_metadata: &fs::Metadata) -> Result<(), SharedRuntimeError> {
+    Err(SharedRuntimeError::InvalidRecord(
+        "runtime record link validation is unsupported on this platform".into(),
+    ))
+}
+
+#[cfg(unix)]
+fn validate_record_descriptor_path(
+    file: &fs::File,
+    path: &Path,
+    prior_path_metadata: Option<&fs::Metadata>,
+) -> Result<(), SharedRuntimeError> {
+    use std::os::unix::fs::MetadataExt;
+
+    let descriptor_metadata = file.metadata()?;
+    validate_record_metadata(&descriptor_metadata)?;
+    validate_single_record_link(&descriptor_metadata)?;
+    let path_metadata = inspect_record_path(path)?;
+    let descriptor_identity = (descriptor_metadata.dev(), descriptor_metadata.ino());
+    let path_identity = (path_metadata.dev(), path_metadata.ino());
+    if descriptor_identity != path_identity
+        || prior_path_metadata
+            .map(|metadata| (metadata.dev(), metadata.ino()) != path_identity)
+            .unwrap_or(false)
+    {
+        return Err(SharedRuntimeError::InvalidRecord(
+            "runtime record path was replaced during descriptor validation".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn validate_record_descriptor_path(
+    file: &fs::File,
+    path: &Path,
+    prior_path_metadata: Option<&fs::Metadata>,
+) -> Result<(), SharedRuntimeError> {
+    use std::os::windows::fs::MetadataExt;
+
+    fn metadata_identity(metadata: &fs::Metadata) -> Result<(u32, u64), SharedRuntimeError> {
+        let volume = metadata.volume_serial_number().ok_or_else(|| {
+            SharedRuntimeError::InvalidRecord(
+                "runtime record volume identity is unavailable".into(),
+            )
+        })?;
+        let index = metadata.file_index().ok_or_else(|| {
+            SharedRuntimeError::InvalidRecord("runtime record file identity is unavailable".into())
+        })?;
+        Ok((volume, index))
+    }
+
+    let descriptor_metadata = file.metadata()?;
+    validate_record_metadata(&descriptor_metadata)?;
+    validate_single_record_link(&descriptor_metadata)?;
+    let path_metadata = inspect_record_path(path)?;
+    let descriptor_identity = metadata_identity(&descriptor_metadata)?;
+    let path_identity = metadata_identity(&path_metadata)?;
+    if descriptor_identity != path_identity
+        || prior_path_metadata
+            .map(metadata_identity)
+            .transpose()?
+            .is_some_and(|identity| identity != path_identity)
+    {
+        return Err(SharedRuntimeError::InvalidRecord(
+            "runtime record path was replaced during descriptor validation".into(),
+        ));
+    }
+
+    let descriptor_information = winapi_util::file::information(file)?;
+    if descriptor_information.number_of_links() != 1 || !winapi_util::file::typ(file)?.is_disk() {
+        return Err(SharedRuntimeError::InvalidRecord(
+            "runtime record descriptor is not a single-link disk file".into(),
+        ));
+    }
+    let path_file = fs::File::open(path)?;
+    let path_information = winapi_util::file::information(&path_file)?;
+    if path_information.number_of_links() != 1
+        || descriptor_information.volume_serial_number() != path_information.volume_serial_number()
+        || descriptor_information.file_index() != path_information.file_index()
+    {
+        return Err(SharedRuntimeError::InvalidRecord(
+            "runtime record path was replaced during descriptor validation".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn validate_record_descriptor_path(
+    _file: &fs::File,
+    _path: &Path,
+    _prior_path_metadata: Option<&fs::Metadata>,
+) -> Result<(), SharedRuntimeError> {
+    Err(SharedRuntimeError::InvalidRecord(
+        "runtime record identity validation is unsupported on this platform".into(),
+    ))
+}
+
+fn remove_record_predecessor<F>(
+    final_path: &Path,
+    temporary: &Path,
+    checkpoint: &mut F,
+) -> Result<(), SharedRuntimeError>
+where
+    F: FnMut(RecordPublicationPhase, &Path, &Path),
+{
+    let path_metadata = match inspect_record_path(final_path) {
+        Ok(metadata) => metadata,
+        Err(SharedRuntimeError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
+    let file = fs::File::open(final_path)?;
+    validate_record_descriptor_path(&file, final_path, Some(&path_metadata))?;
+    checkpoint(
+        RecordPublicationPhase::PredecessorValidated,
+        temporary,
+        final_path,
+    );
+    validate_record_descriptor_path(&file, final_path, None)?;
+    fs::remove_file(final_path)?;
+    drop(file);
+    Ok(())
+}
+
+fn remove_record_path_if_descriptor_matches(
+    file: &fs::File,
+    path: &Path,
+) -> Result<(), SharedRuntimeError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    }
+    validate_record_descriptor_path(file, path, None)?;
+    fs::remove_file(path)?;
+    Ok(())
 }
 
 fn validate_owner_only_file(
@@ -734,14 +1024,6 @@ pub(super) fn lease_generation(path: &Path) -> Option<RuntimeGeneration> {
     let mut file = fs::File::open(path).ok()?;
     validate_lease_descriptor_path(&file, path, Some(&path_metadata)).ok()?;
     read_lease_generation(&mut file).ok().flatten()
-}
-
-pub(super) fn remove_if_exists(path: &Path) -> Result<(), io::Error> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
 }
 
 pub(super) fn secure_create_new(path: &Path) -> Result<fs::File, io::Error> {

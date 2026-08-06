@@ -10,7 +10,7 @@ use tokio::{
 
 use super::{
     SharedRuntimeError, accept_connections,
-    authority::{LoopbackEndpoint, RuntimeIdentity, RuntimeLease, RuntimeRecord, remove_if_exists},
+    authority::{LoopbackEndpoint, RuntimeIdentity, RuntimeLease, RuntimeRecord},
 };
 use crate::coordination::{
     mcp::CoordinationService,
@@ -61,7 +61,6 @@ impl LeaderRuntime {
             .map_err(|error| SharedRuntimeError::Unavailable(error.to_string()))?;
         before_publication(&lease)?;
         lease.validate_for_publication()?;
-        remove_if_exists(&lease.paths.record)?;
         let record = RuntimeRecord::new(&identity, lease.generation, endpoint);
         record.publish(&lease.paths)?;
 
