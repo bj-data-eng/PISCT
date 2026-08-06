@@ -1204,12 +1204,10 @@ async fn canonical_publication(
             "publication fsck",
         ),
     };
-    match run_publication_git(worktree, arguments, deadline, label)
+    let result = run_publication_git(worktree, arguments, deadline, label)
         .await
-        .map_err(|failure| PublicationCommandFailure {
-            known_no_mutation: matches!(failure.kind, GitExecutionFailureKind::Spawn),
-            diagnostic: failure.diagnostic,
-        })? {
+        .map_err(publication_command_failure)?;
+    match result {
         PublicationGitResult::Success(_) => Ok(()),
         PublicationGitResult::NonZero { status, output } => Err(PublicationCommandFailure {
             known_no_mutation: true,
@@ -1224,6 +1222,13 @@ async fn canonical_publication(
 struct PublicationCommandFailure {
     diagnostic: String,
     known_no_mutation: bool,
+}
+
+fn publication_command_failure(failure: GitExecutionFailure) -> PublicationCommandFailure {
+    PublicationCommandFailure {
+        known_no_mutation: matches!(failure.kind, GitExecutionFailureKind::Spawn),
+        diagnostic: failure.diagnostic,
+    }
 }
 
 async fn object_is_commit(
@@ -1342,7 +1347,15 @@ async fn run_publication_git(
         OsString::from("GIT_CONFIG_NOSYSTEM"),
         OsString::from("1"),
     )]);
-    match execute(request).await {
+    publication_git_outcome(deadline, label, execute(request).await)
+}
+
+fn publication_git_outcome(
+    deadline: Duration,
+    label: &'static str,
+    outcome: ProcessOutcome,
+) -> Result<PublicationGitResult, GitExecutionFailure> {
+    match outcome {
         ProcessOutcome::Success { output, .. } => Ok(PublicationGitResult::Success(output)),
         ProcessOutcome::NonZeroExit { status, output, .. } => {
             Ok(PublicationGitResult::NonZero { status, output })
@@ -1380,6 +1393,10 @@ async fn run_publication_git(
                 ),
             })
         }
+        ProcessOutcome::ExecutorOwnerLost => Err(GitExecutionFailure {
+            kind: GitExecutionFailureKind::Timeout,
+            diagnostic: "publication Git executor owner lost; cleanup is unproven".to_owned(),
+        }),
     }
 }
 
@@ -1619,4 +1636,28 @@ fn publication_prepared_digest(
 fn append_part(output: &mut Vec<u8>, value: &[u8]) {
     output.extend_from_slice(&u64::try_from(value.len()).unwrap_or(u64::MAX).to_be_bytes());
     output.extend_from_slice(value);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn executor_owner_loss_preserves_unknown_external_outcome() {
+        let Err(failure) = publication_git_outcome(
+            Duration::from_secs(1),
+            "unused publication Git label",
+            ProcessOutcome::ExecutorOwnerLost,
+        ) else {
+            panic!("owner loss unexpectedly succeeded publication Git");
+        };
+
+        assert!(matches!(&failure.kind, GitExecutionFailureKind::Timeout));
+        assert_eq!(
+            failure.diagnostic,
+            "publication Git executor owner lost; cleanup is unproven"
+        );
+        let command_failure = publication_command_failure(failure);
+        assert!(!command_failure.known_no_mutation);
+    }
 }

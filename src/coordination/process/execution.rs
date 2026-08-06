@@ -19,13 +19,18 @@ pub(super) async fn execute_with_policy(
     let execution_deadline = Instant::now() + request.wall_deadline;
     let (completion_sender, completion_receiver) = oneshot::channel();
     tokio::spawn(async move {
+        #[cfg(test)]
+        if policy.supervisor_completion == super::SupervisorCompletion::Close {
+            return;
+        }
         let outcome = supervise(request, policy, execution_deadline).await;
         let _ = completion_sender.send(outcome);
     });
 
-    completion_receiver
-        .await
-        .expect("private process supervisor must report a terminal outcome")
+    match completion_receiver.await {
+        Ok(outcome) => outcome,
+        Err(_) => ProcessOutcome::ExecutorOwnerLost,
+    }
 }
 
 async fn supervise(

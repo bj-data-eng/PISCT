@@ -10,8 +10,8 @@ use std::{
 use tokio::sync::mpsc;
 
 use super::{
-    ExecutionPolicy, ProcessOutcome, ProcessRequest, StreamLimit, Terminator, TimeoutCleanup,
-    execute_with_policy,
+    ExecutionPolicy, ProcessOutcome, ProcessRequest, StreamLimit, SupervisorCompletion, Terminator,
+    TimeoutCleanup, execute_with_policy,
     stream_capture::{DrainLifecycleEvent, DrainLifecycleProbe, DrainStream},
 };
 
@@ -46,6 +46,7 @@ fn policy(terminator: Terminator) -> ExecutionPolicy {
         terminator_budget: TERMINATOR_DEADLINE,
         cleanup_budget: CLEANUP_DEADLINE,
         terminator,
+        supervisor_completion: SupervisorCompletion::Report,
         drain_lifecycle_probe: None,
     }
 }
@@ -138,6 +139,24 @@ async fn execute_with_watchdog(
                  inspect the named child, descendant, pipe, and terminator state"
             )
         })
+}
+
+#[tokio::test]
+async fn executor_owner_loss_is_unproven_cleanup() {
+    let mut owner_loss_policy = policy(Terminator::Platform);
+    owner_loss_policy.supervisor_completion = SupervisorCompletion::Close;
+
+    let outcome = execute_with_watchdog(
+        request("cargo", &["--version"], 128, 128),
+        owner_loss_policy,
+        "executor owner-loss fixture",
+    )
+    .await;
+
+    assert!(
+        matches!(outcome, ProcessOutcome::ExecutorOwnerLost),
+        "owner completion loss must remain distinct with unproven cleanup: {outcome:?}"
+    );
 }
 
 #[cfg(unix)]

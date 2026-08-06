@@ -117,6 +117,8 @@ enum VerificationExecution {
     Platform,
     #[cfg(test)]
     FailedTerminator,
+    #[cfg(test)]
+    ExecutorOwnerLoss,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -760,6 +762,10 @@ async fn run_process_check(
         VerificationExecution::FailedTerminator => {
             super::process::execute_with_failed_terminator(request).await
         }
+        #[cfg(test)]
+        VerificationExecution::ExecutorOwnerLoss => {
+            super::process::execute_with_owner_loss(request).await
+        }
     };
     Ok(map_process_outcome(definition, invocation, outcome, limit))
 }
@@ -833,6 +839,23 @@ fn map_process_outcome(
                 None,
                 true,
                 output,
+                invocation,
+            )
+        }
+        ProcessOutcome::ExecutorOwnerLost => {
+            let (stderr, truncated) = bounded_diagnostic(
+                "process executor owner lost; cleanup is unproven".into(),
+                limit,
+            );
+            check_result(
+                definition,
+                CheckResultClass::Failed,
+                VerificationCleanupState::Incomplete,
+                None,
+                false,
+                truncated,
+                String::new(),
+                stderr,
                 invocation,
             )
         }
@@ -1161,6 +1184,31 @@ mod tests {
             }]
         );
         assert!(!run.marker.exists(), "omitted required check ran");
+        assert_eq!(
+            verification_outcome(2, &run.results, &run.omitted_checks),
+            (false, RequiredGateOutcome::Failed)
+        );
+    }
+
+    #[tokio::test]
+    async fn owner_loss_stops_required_suffix_and_fails_gate() {
+        let run = owner_loss_run().await;
+
+        assert_eq!(run.results.len(), 1);
+        assert_eq!(run.results[0].class, CheckResultClass::Failed);
+        assert_eq!(run.results[0].cleanup, VerificationCleanupState::Incomplete);
+        assert!(!run.results[0].timed_out);
+        assert_eq!(
+            run.results[0].stderr,
+            "process executor owner lost; cleanup is unproven"
+        );
+        assert_eq!(
+            run.omitted_checks,
+            [OmittedCheck {
+                id: "b-later".into(),
+                disposition: CheckDispositionInput::Required,
+            }]
+        );
         assert_eq!(
             verification_outcome(2, &run.results, &run.omitted_checks),
             (false, RequiredGateOutcome::Failed)
@@ -1863,9 +1911,74 @@ mod tests {
         _repository: VerificationRepository,
     }
 
+    struct OwnerLossRun {
+        results: Vec<CheckResult>,
+        omitted_checks: Vec<OmittedCheck>,
+        _repository: VerificationRepository,
+    }
+
+    async fn owner_loss_run() -> OwnerLossRun {
+        let repository = VerificationRepository::new();
+        repository.write("README.md", "executor owner-loss fixture\n");
+        repository.commit_all("executor owner-loss fixture");
+        let policy = CheckPolicy::parse(
+            br#"{
+              "schema": 1,
+              "checks": [
+                {
+                  "id": "a-owner-loss",
+                  "provider": {
+                    "kind": "git_integrity",
+                    "operation": "object_connectivity"
+                  },
+                  "roles": ["worker"],
+                  "stages": ["implementation"],
+                  "disposition": "required",
+                  "working_directory": {"kind": "repository_root"},
+                  "timeout_ms": 1000,
+                  "output_limit_bytes": 1024
+                },
+                {
+                  "id": "b-later",
+                  "provider": {
+                    "kind": "git_integrity",
+                    "operation": "worktree_scope"
+                  },
+                  "roles": ["worker"],
+                  "stages": ["implementation"],
+                  "disposition": "required",
+                  "working_directory": {"kind": "repository_root"},
+                  "timeout_ms": 1000,
+                  "output_limit_bytes": 1024
+                }
+              ]
+            }"#,
+        )
+        .expect("owner-loss cleanup policy");
+        let (results, omitted_checks) = run_cleanup_stopping_definitions(
+            &repository,
+            &policy,
+            VerificationExecution::ExecutorOwnerLoss,
+        )
+        .await;
+        OwnerLossRun {
+            results,
+            omitted_checks,
+            _repository: repository,
+        }
+    }
+
     #[cfg(unix)]
     async fn incomplete_cleanup_run(
         first_disposition: CheckDispositionInput,
+    ) -> IncompleteCleanupRun {
+        cleanup_stopping_run(first_disposition, VerificationExecution::FailedTerminator).await
+    }
+
+    #[cfg(unix)]
+    async fn cleanup_stopping_run(
+        first_disposition: CheckDispositionInput,
+        execution: VerificationExecution,
     ) -> IncompleteCleanupRun {
         use std::os::unix::fs::PermissionsExt;
 
@@ -1927,6 +2040,22 @@ mod tests {
             .as_bytes(),
         )
         .expect("incomplete cleanup policy");
+        let (results, omitted_checks) =
+            run_cleanup_stopping_definitions(&repository, &policy, execution).await;
+
+        IncompleteCleanupRun {
+            results,
+            omitted_checks,
+            marker,
+            _repository: repository,
+        }
+    }
+
+    async fn run_cleanup_stopping_definitions(
+        repository: &VerificationRepository,
+        policy: &CheckPolicy,
+        execution: VerificationExecution,
+    ) -> (Vec<CheckResult>, Vec<OmittedCheck>) {
         let store = CoordinationStore::open_memory().await.expect("store");
         let action = action(CoordinationRole::Worker, LifecycleStage::Implementation);
         let context = ContextDigest::parse(super::sha256::digest_hex(b"cleanup context"))
@@ -1964,17 +2093,11 @@ mod tests {
             &action,
             &frozen,
             definitions,
-            VerificationExecution::FailedTerminator,
+            execution,
         )
         .await
         .expect("incomplete cleanup verification run");
-
-        IncompleteCleanupRun {
-            results,
-            omitted_checks,
-            marker,
-            _repository: repository,
-        }
+        (results, omitted_checks)
     }
 
     fn fixture_root() -> PathBuf {

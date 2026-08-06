@@ -1651,6 +1651,9 @@ fn generated_git_outcome(
                 git_output_diagnostic(&output)
             )))
         }
+        ProcessOutcome::ExecutorOwnerLost => Err(GitOperationError::GitFailed(
+            "generated Git executor owner lost; cleanup is unproven".to_owned(),
+        )),
     }
 }
 
@@ -1831,4 +1834,28 @@ fn io_error(path: &Path, source: std::io::Error) -> GitOperationError {
 fn to_i64(value: u64) -> Result<i64, GitOperationError> {
     i64::try_from(value)
         .map_err(|_| GitOperationError::InvalidCandidate("value exceeds SQLite integer range"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn executor_owner_loss_uses_bounded_c02_failure_mapping() {
+        let error = generated_git_outcome(
+            Path::new("/unused-owner-loss-worktree"),
+            Duration::from_secs(1),
+            "unused generated Git label",
+            ProcessOutcome::ExecutorOwnerLost,
+        )
+        .expect_err("owner loss must fail generated Git");
+
+        let GitOperationError::GitFailed(diagnostic) = error else {
+            panic!("owner loss used the wrong generated Git boundary: {error:?}");
+        };
+        assert_eq!(
+            diagnostic,
+            "generated Git executor owner lost; cleanup is unproven"
+        );
+    }
 }

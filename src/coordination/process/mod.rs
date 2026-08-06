@@ -150,12 +150,22 @@ pub(super) enum ProcessOutcome {
         cleanup: TimeoutCleanup,
         output: ProcessOutput,
     },
+    ExecutorOwnerLost,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SupervisorCompletion {
+    Report,
+    Close,
 }
 
 struct ExecutionPolicy {
     terminator_budget: Duration,
     cleanup_budget: Duration,
     terminator: Terminator,
+    #[cfg(test)]
+    supervisor_completion: SupervisorCompletion,
     #[cfg(test)]
     drain_lifecycle_probe: Option<stream_capture::DrainLifecycleProbe>,
 }
@@ -171,6 +181,8 @@ pub(super) async fn execute(request: ProcessRequest) -> ProcessOutcome {
             cleanup_budget: CLEANUP_BUDGET,
             terminator: Terminator::Platform,
             #[cfg(test)]
+            supervisor_completion: SupervisorCompletion::Report,
+            #[cfg(test)]
             drain_lifecycle_probe: None,
         },
     )
@@ -185,6 +197,22 @@ pub(super) async fn execute_with_failed_terminator(request: ProcessRequest) -> P
             terminator_budget: TERMINATOR_BUDGET,
             cleanup_budget: CLEANUP_BUDGET,
             terminator: Terminator::Fail,
+            supervisor_completion: SupervisorCompletion::Report,
+            drain_lifecycle_probe: None,
+        },
+    )
+    .await
+}
+
+#[cfg(test)]
+pub(super) async fn execute_with_owner_loss(request: ProcessRequest) -> ProcessOutcome {
+    execute_with_policy(
+        request,
+        ExecutionPolicy {
+            terminator_budget: TERMINATOR_BUDGET,
+            cleanup_budget: CLEANUP_BUDGET,
+            terminator: Terminator::Platform,
+            supervisor_completion: SupervisorCompletion::Close,
             drain_lifecycle_probe: None,
         },
     )
