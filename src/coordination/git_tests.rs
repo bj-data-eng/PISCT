@@ -2,8 +2,11 @@ use super::transaction_boundary::StoreSql as _;
 
 use std::{
     fs,
+    future::Future,
     path::{Path, PathBuf},
     process::Command,
+    sync::Arc,
+    time::Duration,
 };
 
 use uuid::Uuid;
@@ -15,14 +18,369 @@ use super::{
         PlanningSnapshotId, RepositoryRelativePath, WorkspaceId,
     },
     git_adapter::inspect_worktree,
+    git_generated_operation_tests::{generated_candidate, generated_repository},
+    git_operation::{GeneratedOperationStop, GitOperationError},
+    git_publication::{PublicationError, PublicationTarget},
     git_span::{
         AuthorizedWriteSet, SpanError, capture_basis, derive_stable_submission_span_with_probe,
         derive_submission_span,
     },
     git_store::{GitCheckoutRequest, GitStoreError, ReservationRelease},
+    mcp::{CoordinationService, CoordinationServiceConfig},
     path::HierarchyPath,
-    store::CoordinationStore,
+    role::DashboardInfo,
+    store::{
+        CoordinationStore, RepositoryMutationAdmissionRegistry,
+        RetainedRepositoryMutationDiagnostic,
+    },
 };
+
+const REPOSITORY_MUTATION_DEADLINE: Duration = Duration::from_secs(5);
+
+#[tokio::test]
+async fn runtime_family_rejects_every_mutation_after_fail_closed_admission() {
+    let repository = generated_repository();
+    let family = Arc::new(RepositoryMutationAdmissionRegistry::new());
+    let store = CoordinationStore::open_memory_in_family(Arc::clone(&family))
+        .await
+        .expect("direct store in explicit repository-mutation family");
+    let service = CoordinationService::from_store(
+        store.clone(),
+        CoordinationServiceConfig {
+            dashboard: DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/dashboard".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        },
+    )
+    .expect("service from direct store");
+    assert!(Arc::ptr_eq(&family, store.repository_mutation_registry()));
+    assert!(Arc::ptr_eq(
+        store.repository_mutation_registry(),
+        service.repository_mutation_registry()
+    ));
+
+    let workspace_id = register_repository(&store, &repository).await;
+    let assignment = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            &workspace_id,
+            repository.canonical_path(),
+            "T05",
+            &["plans/P02-generated"],
+            ActionKind::Generate,
+        ))
+        .await
+        .expect("generated assignment checkout");
+    let publication_snapshot = digest('9');
+    let publication_target = PublicationTarget::Fsck;
+    let publication = store
+        .prepare_publication_operation(
+            assignment.assignment_id(),
+            &path("P02"),
+            publication_snapshot.clone(),
+            publication_target.clone(),
+        )
+        .await
+        .expect("prepared sibling publication operation");
+    let publication_attestation = publication
+        .attest("runtime-family-publication-proof")
+        .expect("publication attestation");
+    store
+        .register_publication_attestation(publication.operation_id(), &publication_attestation)
+        .await
+        .expect("registered publication attestation");
+    let prepared = store
+        .prepare_generated_operation(
+            assignment.assignment_id(),
+            &generated_candidate("runtime-family retained candidate\n"),
+        )
+        .await
+        .expect("prepared generated operation");
+    let repository_directory = repository
+        .path()
+        .join(".git")
+        .canonicalize()
+        .expect("canonical Git directory")
+        .to_str()
+        .expect("UTF-8 Git directory")
+        .to_owned();
+    let _release = family.release_fail_closed_on_drop(repository_directory.clone());
+    let head_before = repository.head();
+    let generated_before = generated_operation_state(&store, prepared.id()).await;
+    let publication_before = publication_operation_state(&store, publication.operation_id()).await;
+    let assignment_spans_before = assignment_span_count(&store, assignment.assignment_id()).await;
+
+    let first = store
+        .advance_generated_operation_with_incomplete_cleanup(prepared.id())
+        .await
+        .expect_err("incomplete cleanup must enter fail-closed admission");
+    let GitOperationError::AmbiguousGeneratedCommit(first) = first else {
+        panic!("expected generated ambiguity from real mutation path, received {first}");
+    };
+    let candidate_path = first.candidate_path.clone();
+    let backup_path = first.backup_path.clone();
+    let candidate_file = candidate_path.join("P02-generated-directive.md");
+    let backup_file = backup_path.join("P02-generated-directive.md");
+    let candidate_bytes = fs::read(&candidate_file).expect("retained candidate bytes");
+    let backup_bytes = fs::read(&backup_file).expect("retained backup bytes");
+
+    let retained = tokio::time::timeout(
+        REPOSITORY_MUTATION_DEADLINE,
+        store.repository_mutation_guard(&repository_directory),
+    )
+    .await
+    .expect("retained admission query exceeded diagnostic deadline")
+    .expect_err("family must retain fail-closed evidence");
+    assert!(matches!(
+        &retained,
+        RetainedRepositoryMutationDiagnostic::GeneratedCommit { .. }
+    ));
+
+    let sibling = service.store_for_test();
+    assert_generated_admission_rejection(
+        "generated prepare",
+        sibling.prepare_generated_operation(
+            assignment.assignment_id(),
+            &generated_candidate("rejected sibling prepare\n"),
+        ),
+        &retained,
+    )
+    .await;
+    assert_generated_admission_rejection(
+        "generated advance",
+        sibling.advance_generated_operation(prepared.id(), GeneratedOperationStop::Continue),
+        &retained,
+    )
+    .await;
+    assert_generated_admission_rejection(
+        "generated spawn-failure advance",
+        sibling.advance_generated_operation_with_spawn_failure(prepared.id()),
+        &retained,
+    )
+    .await;
+    assert_generated_admission_rejection(
+        "generated incomplete-cleanup advance",
+        sibling.advance_generated_operation_with_incomplete_cleanup(prepared.id()),
+        &retained,
+    )
+    .await;
+    assert_generated_admission_rejection(
+        "generated owner-loss advance",
+        sibling.advance_generated_operation_with_owner_loss(prepared.id()),
+        &retained,
+    )
+    .await;
+    assert_generated_admission_rejection(
+        "generated reconcile",
+        sibling.reconcile_generated_operation(prepared.id()),
+        &retained,
+    )
+    .await;
+    assert_generated_admission_rejection(
+        "generated cancel",
+        sibling.cancel_generated_operation(prepared.id()),
+        &retained,
+    )
+    .await;
+    assert_publication_admission_rejection(
+        "publication prepare",
+        sibling.prepare_publication_operation(
+            assignment.assignment_id(),
+            &path("P02"),
+            publication_snapshot,
+            publication_target,
+        ),
+        &retained,
+    )
+    .await;
+    assert_publication_admission_rejection(
+        "publication advance",
+        sibling.execute_publication(publication.operation_id(), Some(&publication_attestation)),
+        &retained,
+    )
+    .await;
+    assert_publication_admission_rejection(
+        "publication reconcile",
+        sibling.reconcile_publication_operation(publication.operation_id()),
+        &retained,
+    )
+    .await;
+
+    let sibling_error = tokio::time::timeout(
+        REPOSITORY_MUTATION_DEADLINE,
+        sibling.submit_git_assignment(assignment.assignment_id(), None),
+    )
+    .await
+    .expect("assignment-recording mutation waited behind fail-closed admission")
+    .expect_err("assignment-recording mutation must be rejected");
+    let GitStoreError::ExternalOutcomeUnknown(sibling_diagnostic) = sibling_error else {
+        panic!("assignment recording mapped retained evidence incorrectly: {sibling_error}");
+    };
+    assert_eq!(&*sibling_diagnostic, &retained);
+
+    assert_eq!(
+        repository.head(),
+        head_before,
+        "sibling mutation changed HEAD"
+    );
+    assert_eq!(
+        generated_operation_state(&store, prepared.id()).await,
+        generated_before,
+        "sibling mutation changed generated durable or journal state"
+    );
+    assert_eq!(
+        publication_operation_state(&store, publication.operation_id()).await,
+        publication_before,
+        "sibling mutation changed publication or attestation state"
+    );
+    assert_eq!(
+        assignment_span_count(&store, assignment.assignment_id()).await,
+        assignment_spans_before,
+        "sibling mutation recorded an assignment span"
+    );
+    assert_eq!(
+        fs::read(&candidate_file).expect("candidate after sibling rejection"),
+        candidate_bytes,
+        "sibling mutation changed retained candidate"
+    );
+    assert_eq!(
+        fs::read(&backup_file).expect("backup after sibling rejection"),
+        backup_bytes,
+        "sibling mutation changed retained backup"
+    );
+}
+
+async fn assert_generated_admission_rejection<T>(
+    operation: &str,
+    future: impl Future<Output = Result<T, GitOperationError>>,
+    retained: &RetainedRepositoryMutationDiagnostic,
+) {
+    let error = tokio::time::timeout(REPOSITORY_MUTATION_DEADLINE, future)
+        .await
+        .unwrap_or_else(|_| panic!("{operation} exceeded its fail-closed diagnostic deadline"));
+    let error = match error {
+        Ok(_) => panic!("{operation} unexpectedly acquired fail-closed admission"),
+        Err(error) => error,
+    };
+    let GitOperationError::AmbiguousGeneratedCommit(ambiguity) = error else {
+        panic!("{operation} mapped retained evidence incorrectly: {error}");
+    };
+    let RetainedRepositoryMutationDiagnostic::GeneratedCommit {
+        cleanup_disposition,
+        expected_parent,
+        observed_head,
+        candidate_path,
+        backup_path,
+        reason,
+    } = retained
+    else {
+        panic!("generated rejection fixture retained non-generated evidence");
+    };
+    assert_eq!(ambiguity.cleanup_disposition, Some(*cleanup_disposition));
+    assert_eq!(&ambiguity.expected_parent, expected_parent);
+    assert_eq!(&ambiguity.observed_head, observed_head);
+    assert_eq!(&ambiguity.candidate_path, candidate_path);
+    assert_eq!(&ambiguity.backup_path, backup_path);
+    assert_eq!(&ambiguity.reason, reason);
+}
+
+async fn assert_publication_admission_rejection<T>(
+    operation: &str,
+    future: impl Future<Output = Result<T, PublicationError>>,
+    retained: &RetainedRepositoryMutationDiagnostic,
+) {
+    let error = tokio::time::timeout(REPOSITORY_MUTATION_DEADLINE, future)
+        .await
+        .unwrap_or_else(|_| panic!("{operation} exceeded its fail-closed diagnostic deadline"));
+    let error = match error {
+        Ok(_) => panic!("{operation} unexpectedly acquired fail-closed admission"),
+        Err(error) => error,
+    };
+    let PublicationError::ExternalOutcomeUnknown(unknown) = error else {
+        panic!("{operation} mapped retained evidence incorrectly: {error}");
+    };
+    assert_eq!(unknown.retained_diagnostic(), Some(retained));
+}
+
+async fn generated_operation_state(
+    store: &CoordinationStore,
+    operation_id: &super::domain::GitOperationId,
+) -> (String, i64) {
+    let connection = store.database.connect().expect("event-count connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT operation.state,
+                    (SELECT COUNT(*) FROM coordination_git_events event
+                     WHERE event.operation_id = operation.operation_id)
+             FROM coordination_git_operations operation WHERE operation.operation_id = ?",
+            vec![turso::Value::Text(operation_id.to_string())],
+        )
+        .await
+        .expect("event-count query");
+    let row = rows
+        .next()
+        .await
+        .expect("event-count row read")
+        .expect("event-count row");
+    (
+        row.get::<String>(0).expect("generated operation state"),
+        row.get::<i64>(1).expect("generated event count"),
+    )
+}
+
+async fn publication_operation_state(
+    store: &CoordinationStore,
+    operation_id: &super::domain::GitOperationId,
+) -> (String, String, i64) {
+    let connection = store
+        .database
+        .connect()
+        .expect("publication-state connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT operation.state, attestation.state,
+                    (SELECT COUNT(*) FROM coordination_git_events event
+                     WHERE event.operation_id = operation.operation_id)
+             FROM coordination_git_operations operation
+             JOIN coordination_publication_attestations attestation
+               ON attestation.operation_id = operation.operation_id
+             WHERE operation.operation_id = ?",
+            vec![turso::Value::Text(operation_id.to_string())],
+        )
+        .await
+        .expect("publication-state query");
+    let row = rows
+        .next()
+        .await
+        .expect("publication-state row read")
+        .expect("publication-state row");
+    (
+        row.get::<String>(0).expect("publication operation state"),
+        row.get::<String>(1).expect("publication attestation state"),
+        row.get::<i64>(2).expect("publication event count"),
+    )
+}
+
+async fn assignment_span_count(store: &CoordinationStore, assignment_id: &AssignmentId) -> i64 {
+    let connection = store
+        .database
+        .connect()
+        .expect("assignment-span connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT COUNT(*) FROM coordination_git_spans WHERE assignment_id = ?",
+            vec![turso::Value::Text(assignment_id.to_string())],
+        )
+        .await
+        .expect("assignment-span query");
+    rows.next()
+        .await
+        .expect("assignment-span row read")
+        .expect("assignment-span row")
+        .get::<i64>(0)
+        .expect("assignment-span count")
+}
 
 #[tokio::test]
 async fn strict_inspection_captures_canonical_repository_basis() {

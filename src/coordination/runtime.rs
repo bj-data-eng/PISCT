@@ -156,6 +156,16 @@ impl CoordinationRuntime {
         &self.service
     }
 
+    #[expect(
+        dead_code,
+        reason = "crate-private handoff for the reviewed C04 runtime-retention cycle"
+    )]
+    pub(super) const fn repository_mutation_registry(
+        &self,
+    ) -> &Arc<RepositoryMutationAdmissionRegistry> {
+        self.service.repository_mutation_registry()
+    }
+
     #[must_use]
     /// Returns the canonical URL of this runtime's bound loopback dashboard.
     ///

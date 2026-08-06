@@ -713,11 +713,15 @@ impl CoordinationService {
         })
     }
 
-    #[cfg(test)]
     pub(super) const fn repository_mutation_registry(
         &self,
     ) -> &std::sync::Arc<super::store::RepositoryMutationAdmissionRegistry> {
         self.store.repository_mutation_registry()
+    }
+
+    #[cfg(test)]
+    pub(super) const fn store_for_test(&self) -> &CoordinationStore {
+        &self.store
     }
 
     #[must_use]

@@ -90,6 +90,7 @@ pub(super) enum GitOperationError {
     Symlink(PathBuf),
     GitFailed(String),
     AmbiguousGeneratedCommit(Box<GeneratedCommitAmbiguity>),
+    ExternalOutcomeUnknown(Box<RetainedRepositoryMutationDiagnostic>),
     InterruptedAfterGitCommit,
     Journal(GitJournalError),
 }
@@ -161,6 +162,12 @@ impl fmt::Display for GitOperationError {
                     reason = ambiguity.reason,
                 )
             }
+            Self::ExternalOutcomeUnknown(diagnostic) => {
+                write!(
+                    formatter,
+                    "repository mutation outcome requires reconciliation: {diagnostic}"
+                )
+            }
             Self::InterruptedAfterGitCommit => {
                 formatter.write_str("simulated interruption after canonical Git commit")
             }
@@ -226,8 +233,10 @@ impl From<GitJournalError> for GitOperationError {
     }
 }
 
-impl From<RetainedRepositoryMutationDiagnostic> for GitOperationError {
-    fn from(diagnostic: RetainedRepositoryMutationDiagnostic) -> Self {
+impl GitOperationError {
+    fn from_repository_mutation_admission(
+        diagnostic: RetainedRepositoryMutationDiagnostic,
+    ) -> Self {
         match diagnostic {
             RetainedRepositoryMutationDiagnostic::GeneratedCommit {
                 cleanup_disposition,
@@ -244,12 +253,12 @@ impl From<RetainedRepositoryMutationDiagnostic> for GitOperationError {
                 backup_path,
                 reason,
             })),
-            RetainedRepositoryMutationDiagnostic::Publication { .. } => {
-                Self::GitFailed(diagnostic.to_string())
+            diagnostic @ RetainedRepositoryMutationDiagnostic::Publication { .. } => {
+                Self::ExternalOutcomeUnknown(Box::new(diagnostic))
             }
             #[cfg(test)]
-            RetainedRepositoryMutationDiagnostic::Synthetic { .. } => {
-                Self::GitFailed(diagnostic.to_string())
+            diagnostic @ RetainedRepositoryMutationDiagnostic::Synthetic { .. } => {
+                Self::ExternalOutcomeUnknown(Box::new(diagnostic))
             }
         }
     }
@@ -460,7 +469,8 @@ impl CoordinationStore {
         };
         let _repository = self
             .repository_mutation_guard(initial_basis.basis.repository_directory().as_str())
-            .await?;
+            .await
+            .map_err(GitOperationError::from_repository_mutation_admission)?;
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
         let transaction = super::transaction_boundary::begin_mutation(
@@ -582,7 +592,8 @@ impl CoordinationStore {
             .await?;
         let repository = self
             .repository_mutation_guard(repository_directory.as_str())
-            .await?;
+            .await
+            .map_err(GitOperationError::from_repository_mutation_admission)?;
         self.advance_generated_operation_while_repository_guarded(operation_id, stop, repository)
             .await
     }
@@ -597,7 +608,8 @@ impl CoordinationStore {
             .await?;
         let repository = self
             .repository_mutation_guard(repository_directory.as_str())
-            .await?;
+            .await
+            .map_err(GitOperationError::from_repository_mutation_admission)?;
         self.advance_generated_operation_with_commit_execution(
             operation_id,
             GeneratedOperationStop::Continue,
@@ -617,7 +629,8 @@ impl CoordinationStore {
             .await?;
         let repository = self
             .repository_mutation_guard(repository_directory.as_str())
-            .await?;
+            .await
+            .map_err(GitOperationError::from_repository_mutation_admission)?;
         self.advance_generated_operation_with_commit_execution(
             operation_id,
             GeneratedOperationStop::Continue,
@@ -637,7 +650,8 @@ impl CoordinationStore {
             .await?;
         let repository = self
             .repository_mutation_guard(repository_directory.as_str())
-            .await?;
+            .await
+            .map_err(GitOperationError::from_repository_mutation_admission)?;
         self.advance_generated_operation_with_commit_execution(
             operation_id,
             GeneratedOperationStop::Continue,
@@ -728,7 +742,8 @@ impl CoordinationStore {
                             backup_path,
                             reason,
                         );
-                        let error = GitOperationError::from(retained.clone());
+                        let error =
+                            GitOperationError::from_repository_mutation_admission(retained.clone());
                         repository.fail_closed(retained);
                         return Err(error);
                     }
@@ -829,7 +844,8 @@ impl CoordinationStore {
             .await?;
         let repository = self
             .repository_mutation_guard(repository_directory.as_str())
-            .await?;
+            .await
+            .map_err(GitOperationError::from_repository_mutation_admission)?;
         let state = {
             let connection = self.database.connect()?;
             read_generated_operation(&connection, operation_id).await?
@@ -903,7 +919,8 @@ impl CoordinationStore {
             .await?;
         let _repository = self
             .repository_mutation_guard(repository_directory.as_str())
-            .await?;
+            .await
+            .map_err(GitOperationError::from_repository_mutation_admission)?;
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
         let transaction = super::transaction_boundary::begin_mutation(

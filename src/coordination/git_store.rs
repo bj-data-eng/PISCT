@@ -56,6 +56,7 @@ pub(super) enum GitStoreError {
         observed: usize,
         limit: usize,
     },
+    ExternalOutcomeUnknown(Box<RetainedRepositoryMutationDiagnostic>),
     Corrupt(String),
     Journal(GitJournalError),
 }
@@ -111,6 +112,12 @@ impl fmt::Display for GitStoreError {
                     formatter,
                     "Git evidence {component} exceeds its bounded review contract \
                      ({observed} bytes or items, limit {limit})"
+                )
+            }
+            Self::ExternalOutcomeUnknown(diagnostic) => {
+                write!(
+                    formatter,
+                    "repository mutation outcome requires reconciliation: {diagnostic}"
                 )
             }
             Self::Corrupt(reason) => {
@@ -216,9 +223,20 @@ impl From<GitJournalError> for GitStoreError {
     }
 }
 
-impl From<RetainedRepositoryMutationDiagnostic> for GitStoreError {
-    fn from(diagnostic: RetainedRepositoryMutationDiagnostic) -> Self {
-        Self::Corrupt(diagnostic.to_string())
+impl GitStoreError {
+    fn from_repository_mutation_admission(
+        diagnostic: RetainedRepositoryMutationDiagnostic,
+    ) -> Self {
+        match diagnostic {
+            diagnostic @ RetainedRepositoryMutationDiagnostic::GeneratedCommit { .. }
+            | diagnostic @ RetainedRepositoryMutationDiagnostic::Publication { .. } => {
+                Self::ExternalOutcomeUnknown(Box::new(diagnostic))
+            }
+            #[cfg(test)]
+            diagnostic @ RetainedRepositoryMutationDiagnostic::Synthetic { .. } => {
+                Self::ExternalOutcomeUnknown(Box::new(diagnostic))
+            }
+        }
     }
 }
 
@@ -683,7 +701,8 @@ impl CoordinationStore {
         }
         let _repository = self
             .repository_mutation_guard(stored.basis.repository_directory().as_str())
-            .await?;
+            .await
+            .map_err(GitStoreError::from_repository_mutation_admission)?;
         self.derive_and_record_git_assignment(
             assignment_id,
             generated_index,

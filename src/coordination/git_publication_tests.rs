@@ -526,15 +526,25 @@ async fn assert_unproven_publication_cleanup_is_fail_closed(owner_loss: bool) {
     let PublicationError::ExternalOutcomeUnknown(reason) = error else {
         panic!("expected unknown external publication outcome, received {error}");
     };
+    let Some(super::store::RetainedRepositoryMutationDiagnostic::Publication {
+        reason: returned_reason,
+        ..
+    }) = reason.retained_diagnostic()
+    else {
+        panic!("originating publication ambiguity did not return typed retained evidence");
+    };
     assert!(
-        reason.contains(if owner_loss {
+        returned_reason.contains(if owner_loss {
             "executor owner lost"
         } else {
             "incomplete cleanup"
         }),
         "unexpected bounded publication ambiguity reason: {reason}"
     );
-    assert!(reason.len() < 1024, "publication ambiguity was not bounded");
+    assert!(
+        returned_reason.len() < 1024,
+        "publication ambiguity was not bounded"
+    );
     drop(reason);
 
     let retained = tokio::time::timeout(

@@ -791,7 +791,6 @@ impl CoordinationStore {
             .await
     }
 
-    #[cfg(test)]
     pub(super) const fn repository_mutation_registry(
         &self,
     ) -> &Arc<RepositoryMutationAdmissionRegistry> {

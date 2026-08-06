@@ -52,6 +52,39 @@ impl PublicationMutationCleanupDisposition {
 }
 
 #[derive(Debug)]
+pub(super) enum PublicationExternalOutcomeUnknown {
+    Diagnostic(String),
+    Retained(Box<RetainedRepositoryMutationDiagnostic>),
+}
+
+impl PublicationExternalOutcomeUnknown {
+    fn diagnostic(reason: impl Into<String>) -> Self {
+        Self::Diagnostic(reason.into())
+    }
+
+    fn retained(diagnostic: RetainedRepositoryMutationDiagnostic) -> Self {
+        Self::Retained(Box::new(diagnostic))
+    }
+
+    #[cfg(test)]
+    pub(super) fn retained_diagnostic(&self) -> Option<&RetainedRepositoryMutationDiagnostic> {
+        match self {
+            Self::Diagnostic(_) => None,
+            Self::Retained(diagnostic) => Some(diagnostic),
+        }
+    }
+}
+
+impl fmt::Display for PublicationExternalOutcomeUnknown {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Diagnostic(reason) => formatter.write_str(reason),
+            Self::Retained(diagnostic) => diagnostic.fmt(formatter),
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(super) enum PublicationError {
     Backend(TursoError),
     Serialize(serde_json::Error),
@@ -66,7 +99,7 @@ pub(super) enum PublicationError {
     AttestationUnavailable(String),
     Stale,
     GitFailed(String),
-    ExternalOutcomeUnknown(String),
+    ExternalOutcomeUnknown(PublicationExternalOutcomeUnknown),
     Interrupted(&'static str),
     Journal(GitJournalError),
 }
@@ -142,18 +175,22 @@ impl From<GitJournalError> for PublicationError {
     }
 }
 
-impl From<RetainedRepositoryMutationDiagnostic> for PublicationError {
-    fn from(diagnostic: RetainedRepositoryMutationDiagnostic) -> Self {
+impl PublicationError {
+    fn from_repository_mutation_admission(
+        diagnostic: RetainedRepositoryMutationDiagnostic,
+    ) -> Self {
         match diagnostic {
-            RetainedRepositoryMutationDiagnostic::Publication { .. } => {
-                Self::ExternalOutcomeUnknown(diagnostic.to_string())
-            }
-            RetainedRepositoryMutationDiagnostic::GeneratedCommit { .. } => {
-                Self::GitFailed(diagnostic.to_string())
+            diagnostic @ RetainedRepositoryMutationDiagnostic::GeneratedCommit { .. }
+            | diagnostic @ RetainedRepositoryMutationDiagnostic::Publication { .. } => {
+                Self::ExternalOutcomeUnknown(PublicationExternalOutcomeUnknown::retained(
+                    diagnostic,
+                ))
             }
             #[cfg(test)]
-            RetainedRepositoryMutationDiagnostic::Synthetic { .. } => {
-                Self::GitFailed(diagnostic.to_string())
+            diagnostic @ RetainedRepositoryMutationDiagnostic::Synthetic { .. } => {
+                Self::ExternalOutcomeUnknown(PublicationExternalOutcomeUnknown::retained(
+                    diagnostic,
+                ))
             }
         }
     }
@@ -498,7 +535,8 @@ impl CoordinationStore {
                     .to_str()
                     .ok_or(PublicationError::InvalidTarget)?,
             )
-            .await?;
+            .await
+            .map_err(PublicationError::from_repository_mutation_admission)?;
         let observation = inspect_worktree(&initial_basis.worktree_root).await?;
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
@@ -758,7 +796,8 @@ impl CoordinationStore {
                     .to_str()
                     .ok_or(PublicationError::InvalidTarget)?,
             )
-            .await?;
+            .await
+            .map_err(PublicationError::from_repository_mutation_admission)?;
         self.advance_publication_while_repository_guarded(
             operation_id,
             digest,
@@ -867,8 +906,9 @@ impl CoordinationStore {
             PublicationExternalDecision::RejectChangedPush
             | PublicationExternalDecision::RejectChangedFsck => {
                 Err(PublicationError::ExternalOutcomeUnknown(
-                    "external destination differs from the durable pre-execution observation"
-                        .to_owned(),
+                    PublicationExternalOutcomeUnknown::diagnostic(
+                        "external destination differs from the durable pre-execution observation",
+                    ),
                 ))
             }
             PublicationExternalDecision::ExecutePush | PublicationExternalDecision::ExecuteFsck => {
@@ -1028,7 +1068,9 @@ async fn execute_external_attempt(
                 operation.expected_head.clone(),
                 reason,
             );
-            let error = PublicationError::ExternalOutcomeUnknown(retained.to_string());
+            let error = PublicationError::ExternalOutcomeUnknown(
+                PublicationExternalOutcomeUnknown::retained(retained.clone()),
+            );
             repository.fail_closed(retained);
             return Err(error);
         }
@@ -1076,7 +1118,9 @@ async fn execute_external_attempt(
                 mark_known_no_mutation(&connection, &current, digest, &diagnostic).await?;
                 return Err(PublicationError::GitFailed(diagnostic));
             } else {
-                return Err(PublicationError::ExternalOutcomeUnknown(diagnostic));
+                return Err(PublicationError::ExternalOutcomeUnknown(
+                    PublicationExternalOutcomeUnknown::diagnostic(diagnostic),
+                ));
             }
         }
         Err(PublicationCommandFailure::UnprovenMutation { .. }) => {
@@ -1383,7 +1427,9 @@ async fn observe_external(
                         .next()
                         .ok_or_else(|| {
                             PublicationError::ExternalOutcomeUnknown(
-                                "ls-remote returned no object".to_owned(),
+                                PublicationExternalOutcomeUnknown::diagnostic(
+                                    "ls-remote returned no object",
+                                ),
                             )
                         })
                         .and_then(|value| {
@@ -1399,13 +1445,17 @@ async fn observe_external(
                     Ok(ExternalObservation::Push { object: None })
                 }
                 PublicationExecutionDisposition::NonZeroExit { status, output } => {
-                    Err(PublicationError::ExternalOutcomeUnknown(format!(
-                        "publication remote observation exited with {status}; {}",
-                        output_diagnostic(&output)
-                    )))
+                    Err(PublicationError::ExternalOutcomeUnknown(
+                        PublicationExternalOutcomeUnknown::diagnostic(format!(
+                            "publication remote observation exited with {status}; {}",
+                            output_diagnostic(&output)
+                        )),
+                    ))
                 }
                 failure => Err(PublicationError::ExternalOutcomeUnknown(
-                    execution_failure_diagnostic(failure),
+                    PublicationExternalOutcomeUnknown::diagnostic(execution_failure_diagnostic(
+                        failure,
+                    )),
                 )),
             }
         }
