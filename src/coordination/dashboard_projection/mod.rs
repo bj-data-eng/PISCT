@@ -1,215 +1,33 @@
-use super::transaction_boundary::{StoreSql as _, begin_deferred_read};
+use std::{fmt, time::Duration};
 
-use std::{collections::BTreeMap, fmt, io, ops::Deref, time::Duration};
-
-#[cfg(test)]
-use std::cell::Cell;
 #[cfg(test)]
 use std::sync::{
     Arc,
     atomic::{AtomicU8, Ordering},
 };
 
-use serde::Serialize;
-use serde_json::Value as JsonValue;
+#[cfg(test)]
 use turso::Value;
 
+#[cfg(test)]
+use super::transaction_boundary::StoreSql as _;
 use super::{
     domain::{CanonicalRepositoryRoot, WorkspaceProvenanceKey},
     store::{CoordinationStore, CoordinationStoreError},
+    transaction_boundary::begin_deferred_read,
 };
+
+mod loading;
+mod model;
+
+use loading::*;
+pub(super) use model::SerializedDashboardSnapshot;
+#[cfg(test)]
+use model::{CappedSnapshotWriter, DashboardWorkspace, SNAPSHOT_OUTPUT_BYTE_LIMIT};
+use model::{DashboardSnapshot, serialize_json_with_output_cap};
 
 const SNAPSHOT_DEADLINE: Duration = Duration::from_secs(5);
 const SNAPSHOT_FIELD_BYTE_BUDGET: usize = 768 * 1024;
-const SNAPSHOT_OUTPUT_BYTE_LIMIT: usize = 1024 * 1024;
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum ProjectionQueryKind {
-    FieldLengthPreflight,
-    AssignmentDependencies,
-    Other,
-}
-
-struct ProjectionQueries<'connection> {
-    connection: &'connection turso::Connection,
-}
-
-impl<'connection> ProjectionQueries<'connection> {
-    const fn new(connection: &'connection turso::Connection) -> Self {
-        Self { connection }
-    }
-
-    async fn query(
-        &self,
-        kind: ProjectionQueryKind,
-        sql: &str,
-        parameters: Vec<Value>,
-    ) -> Result<turso::Rows, turso::Error> {
-        #[cfg(test)]
-        PROJECTION_QUERY_RECORDER
-            .try_with(|recorder| recorder.record(kind))
-            .ok();
-        #[cfg(not(test))]
-        let _ = kind;
-        self.connection.sql_query(sql, parameters).await
-    }
-}
-
-#[cfg(test)]
-#[derive(Default)]
-struct ProjectionQueryRecorder {
-    dependency_queries: Cell<usize>,
-    payload_queries: Cell<usize>,
-}
-
-#[cfg(test)]
-impl ProjectionQueryRecorder {
-    fn record(&self, kind: ProjectionQueryKind) {
-        if kind == ProjectionQueryKind::AssignmentDependencies {
-            self.dependency_queries
-                .set(self.dependency_queries.get() + 1);
-        }
-        if kind != ProjectionQueryKind::FieldLengthPreflight {
-            self.payload_queries.set(self.payload_queries.get() + 1);
-        }
-    }
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy)]
-struct RecordedProjectionQueries {
-    dependency_queries: usize,
-    payload_queries: usize,
-}
-
-#[cfg(test)]
-tokio::task_local! {
-    static PROJECTION_QUERY_RECORDER: ProjectionQueryRecorder;
-}
-
-#[cfg(test)]
-async fn record_projection_queries<F>(future: F) -> (F::Output, RecordedProjectionQueries)
-where
-    F: std::future::Future,
-{
-    PROJECTION_QUERY_RECORDER
-        .scope(ProjectionQueryRecorder::default(), async move {
-            let output = future.await;
-            let counts = PROJECTION_QUERY_RECORDER.with(|recorder| RecordedProjectionQueries {
-                dependency_queries: recorder.dependency_queries.get(),
-                payload_queries: recorder.payload_queries.get(),
-            });
-            (output, counts)
-        })
-        .await
-}
-
-#[derive(Clone, Copy)]
-struct SnapshotLimit {
-    collection: &'static str,
-    maximum: usize,
-}
-
-impl SnapshotLimit {
-    const fn new(collection: &'static str, maximum: usize) -> Self {
-        Self {
-            collection,
-            maximum,
-        }
-    }
-
-    const fn exceeded(self) -> DashboardSnapshotError {
-        DashboardSnapshotError::SnapshotLimitExceeded {
-            collection: self.collection,
-            limit: self.maximum,
-        }
-    }
-}
-
-const WORKSPACES: SnapshotLimit = SnapshotLimit::new("workspaces", 32);
-const PROJECTS_PER_WORKSPACE: SnapshotLimit = SnapshotLimit::new("projects per workspace", 128);
-const PROJECTS_TOTAL: SnapshotLimit = SnapshotLimit::new("projects total", 512);
-const ENTITIES_TOTAL: SnapshotLimit = SnapshotLimit::new("entities total", 4_096);
-const REVISIONS_PER_ENTITY: SnapshotLimit = SnapshotLimit::new("revisions per entity", 64);
-const REVISIONS_TOTAL: SnapshotLimit = SnapshotLimit::new("revisions total", 8_192);
-const ASSIGNMENTS_PER_PROJECT: SnapshotLimit = SnapshotLimit::new("assignments per project", 2_048);
-const ASSIGNMENTS_TOTAL: SnapshotLimit = SnapshotLimit::new("assignments total", 4_096);
-const DEPENDENCIES_PER_ASSIGNMENT: SnapshotLimit =
-    SnapshotLimit::new("dependencies per assignment", 64);
-const DEPENDENCIES_TOTAL: SnapshotLimit = SnapshotLimit::new("dependencies total", 16_384);
-const FINDINGS_PER_PROJECT: SnapshotLimit = SnapshotLimit::new("findings per project", 100);
-const FINDINGS_TOTAL: SnapshotLimit = SnapshotLimit::new("findings total", 1_024);
-const VERIFICATION_PER_PROJECT: SnapshotLimit =
-    SnapshotLimit::new("verification records per project", 20);
-const VERIFICATION_TOTAL: SnapshotLimit = SnapshotLimit::new("verification records total", 1_024);
-const GIT_BASES_PER_PROJECT: SnapshotLimit = SnapshotLimit::new("Git bases per project", 20);
-const GIT_SPANS_PER_PROJECT: SnapshotLimit = SnapshotLimit::new("Git spans per project", 20);
-const GIT_TOTAL: SnapshotLimit = SnapshotLimit::new("Git records total", 2_048);
-const GENERATION_PER_PROJECT: SnapshotLimit =
-    SnapshotLimit::new("generation records per project", 20);
-const GENERATION_TOTAL: SnapshotLimit = SnapshotLimit::new("generation records total", 1_024);
-
-#[derive(Clone, Copy)]
-struct SelectionLimit {
-    maximum: usize,
-    excess: SnapshotLimit,
-}
-
-impl SelectionLimit {
-    fn total(total: SnapshotLimit, used: usize) -> Self {
-        Self {
-            maximum: total.maximum.saturating_sub(used),
-            excess: total,
-        }
-    }
-
-    fn per_parent_and_total(per_parent: SnapshotLimit, total: SnapshotLimit, used: usize) -> Self {
-        let remaining_total = total.maximum.saturating_sub(used);
-        if remaining_total < per_parent.maximum {
-            Self {
-                maximum: remaining_total,
-                excess: total,
-            }
-        } else {
-            Self {
-                maximum: per_parent.maximum,
-                excess: per_parent,
-            }
-        }
-    }
-
-    fn query_parameter(self) -> Value {
-        Value::Integer(
-            i64::try_from(self.maximum + 1).expect("snapshot limits fit SQLite integers"),
-        )
-    }
-}
-
-#[derive(Default)]
-struct SnapshotCounts {
-    projects: usize,
-    entities: usize,
-    revisions: usize,
-    assignments: usize,
-    dependencies: usize,
-    findings: usize,
-    verification: usize,
-    git: usize,
-    generation: usize,
-}
-
-struct SelectedWorkspace {
-    workspace_id: String,
-    workspace_key: String,
-    title: String,
-    cursor: u64,
-}
-
-struct SelectedAssignmentIdentity {
-    workspace_id: String,
-    project_path: String,
-    action_id: String,
-}
 
 #[derive(Debug)]
 pub(super) enum DashboardSnapshotError {
@@ -359,178 +177,12 @@ impl SnapshotTestControl {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub(super) struct DashboardSnapshot {
-    pub schema: &'static str,
-    pub workspaces: Vec<DashboardWorkspace>,
-}
-
-#[derive(Debug)]
-pub(super) struct SerializedDashboardSnapshot {
-    snapshot: DashboardSnapshot,
-    json: Vec<u8>,
-}
-
-impl SerializedDashboardSnapshot {
-    pub(super) fn into_json(self) -> Vec<u8> {
-        self.json
-    }
-}
-
-impl Deref for SerializedDashboardSnapshot {
-    type Target = DashboardSnapshot;
-
-    fn deref(&self) -> &Self::Target {
-        &self.snapshot
-    }
-}
-
-struct CappedSnapshotWriter {
-    bytes: Vec<u8>,
-    limit: usize,
-    output_limit_exceeded: bool,
-}
-
-impl CappedSnapshotWriter {
-    fn new(limit: usize) -> Self {
-        Self {
-            bytes: Vec::new(),
-            limit,
-            output_limit_exceeded: false,
-        }
-    }
-
-    fn serialize<T: Serialize + ?Sized>(
-        &mut self,
-        value: &T,
-    ) -> Result<(), DashboardSnapshotError> {
-        match serde_json::to_writer(&mut *self, value) {
-            Ok(()) => Ok(()),
-            Err(_) if self.output_limit_exceeded => {
-                Err(DashboardSnapshotError::SnapshotOutputLimitExceeded)
-            }
-            Err(error) => Err(DashboardSnapshotError::SnapshotSerializationFailed(
-                error.to_string(),
-            )),
-        }
-    }
-
-    #[cfg(test)]
-    fn retained_len(&self) -> usize {
-        self.bytes.len()
-    }
-
-    fn into_bytes(self) -> Vec<u8> {
-        self.bytes
-    }
-}
-
-impl io::Write for CappedSnapshotWriter {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.is_empty() {
-            return Ok(0);
-        }
-        let remaining = self.limit - self.bytes.len();
-        if remaining == 0 {
-            self.output_limit_exceeded = true;
-            return Err(io::Error::other("dashboard snapshot output limit exceeded"));
-        }
-        let accepted = remaining.min(bytes.len());
-        self.bytes.extend_from_slice(&bytes[..accepted]);
-        Ok(accepted)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-fn serialize_json_with_output_cap<T: Serialize + ?Sized>(
-    value: &T,
-) -> Result<Vec<u8>, DashboardSnapshotError> {
-    let mut sink = CappedSnapshotWriter::new(SNAPSHOT_OUTPUT_BYTE_LIMIT);
-    sink.serialize(value)?;
-    Ok(sink.into_bytes())
-}
-
 pub(super) async fn serialized_snapshot(
     store: &CoordinationStore,
 ) -> Result<SerializedDashboardSnapshot, DashboardSnapshotError> {
     let snapshot = snapshot(store).await?;
     let json = serialize_json_with_output_cap(&snapshot)?;
-    Ok(SerializedDashboardSnapshot { snapshot, json })
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub(super) struct DashboardWorkspace {
-    pub workspace_id: String,
-    pub workspace_key: String,
-    pub title: String,
-    pub cursor: u64,
-    pub projects: Vec<DashboardProject>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub(super) struct DashboardProject {
-    pub path: String,
-    pub title: String,
-    pub repository_root: String,
-    pub lifecycle_stage: Option<String>,
-    pub entities: Vec<DashboardEntity>,
-    pub assignments: Vec<DashboardAssignment>,
-    pub findings: Vec<DashboardFinding>,
-    pub verification: Vec<JsonValue>,
-    pub git: DashboardGit,
-    pub generation: Vec<DashboardGeneration>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub(super) struct DashboardEntity {
-    pub path: String,
-    pub parent_path: Option<String>,
-    pub kind: String,
-    pub title: String,
-    pub archived: bool,
-    pub generation: u64,
-    pub revisions: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub(super) struct DashboardAssignment {
-    pub path: String,
-    pub generation: u64,
-    pub role: String,
-    pub action: String,
-    pub stage: String,
-    pub state: String,
-    pub dependencies: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub(super) struct DashboardFinding {
-    pub finding_id: String,
-    pub kind: String,
-    pub section_id: Option<String>,
-    pub severity: String,
-    pub summary: String,
-    pub detail: String,
-    pub disposition: String,
-    pub stale: bool,
-}
-
-#[derive(Debug, Clone, Default, Serialize)]
-pub(super) struct DashboardGit {
-    pub bases: Vec<JsonValue>,
-    pub spans: Vec<JsonValue>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub(super) struct DashboardGeneration {
-    pub state: String,
-    pub snapshot_digest: String,
-    pub resulting_commit: Option<String>,
-    pub project_folder: Option<String>,
-    pub failure: Option<String>,
+    Ok(SerializedDashboardSnapshot::new(snapshot, json))
 }
 
 pub(super) async fn snapshot(
@@ -558,10 +210,17 @@ async fn snapshot_with_budget_and_control(
     budget.check()?;
     let transaction = begin_deferred_read(&mut connection).await?;
     budget.check()?;
-    #[cfg(test)]
-    let result = build_snapshot(&transaction, &budget, control).await;
-    #[cfg(not(test))]
-    let result = build_snapshot(&transaction, &budget).await;
+    let queries = ProjectionQueries::new(&transaction);
+    let result = match preflight_field_bytes(&queries, &budget).await {
+        Ok(()) => {
+            #[cfg(test)]
+            let loaded = loading::load_snapshot(&transaction, &budget, control).await;
+            #[cfg(not(test))]
+            let loaded = loading::load_snapshot(&transaction, &budget).await;
+            loaded
+        }
+        Err(error) => Err(error),
+    };
     let result = result.and_then(|snapshot| {
         budget.check()?;
         Ok(snapshot)
@@ -576,157 +235,6 @@ async fn snapshot_with_budget_and_control(
             Err(error)
         }
     }
-}
-
-async fn build_snapshot(
-    connection: &turso::Connection,
-    budget: &ProjectionBudget,
-    #[cfg(test)] mut control: Option<SnapshotTestControl>,
-) -> Result<DashboardSnapshot, DashboardSnapshotError> {
-    budget.check()?;
-    let queries = ProjectionQueries::new(connection);
-    preflight_field_bytes(&queries, budget).await?;
-    let mut counts = SnapshotCounts::default();
-    let mut workspace_rows = queries
-        .query(
-            ProjectionQueryKind::Other,
-            "SELECT workspace.workspace_id,
-                    runtime.provenance_key,
-                    runtime.canonical_repository,
-                    workspace.title,
-                    cursor.cursor
-             FROM coordination_workspace_projection workspace
-             LEFT JOIN coordination_workspace_runtime runtime USING (workspace_id)
-             LEFT JOIN coordination_workspace_cursor cursor USING (workspace_id)
-             GROUP BY workspace.workspace_id, runtime.provenance_key,
-                      runtime.canonical_repository, workspace.title, cursor.cursor
-             ORDER BY COALESCE(runtime.provenance_key, workspace.workspace_id)
-             LIMIT ?",
-            vec![SelectionLimit::total(WORKSPACES, 0).query_parameter()],
-        )
-        .await?;
-    let mut selected_workspaces = Vec::new();
-    while let Some(workspace_row) = workspace_rows.next().await? {
-        budget.check()?;
-        if selected_workspaces.len() == WORKSPACES.maximum {
-            return Err(WORKSPACES.exceeded());
-        }
-        let workspace_id = workspace_row.get::<String>(0)?;
-        let provenance_key = workspace_row.get::<Option<String>>(1)?;
-        let canonical_repository = workspace_row.get::<Option<String>>(2)?;
-        let workspace_key = dashboard_workspace_key(
-            provenance_key,
-            canonical_repository.as_deref(),
-            &workspace_id,
-        )?;
-        selected_workspaces.push(SelectedWorkspace {
-            workspace_id,
-            workspace_key,
-            title: workspace_row.get::<String>(3)?,
-            cursor: dashboard_u64(workspace_row.get::<i64>(4)?, "workspace cursor")?,
-        });
-    }
-    #[cfg(test)]
-    if let Some(control) = control.as_mut() {
-        control
-            .checkpoint(SnapshotCheckpoint::WorkspacesSelected)
-            .await;
-    }
-    let mut workspaces = Vec::new();
-    let mut selected_assignments = Vec::new();
-    for workspace in selected_workspaces {
-        let project_selection = SelectionLimit::per_parent_and_total(
-            PROJECTS_PER_WORKSPACE,
-            PROJECTS_TOTAL,
-            counts.projects,
-        );
-        let mut project_rows = queries
-            .query(
-                ProjectionQueryKind::Other,
-                "SELECT entity.canonical_path, entity.title, repository.canonical_root
-                 FROM coordination_entity_projection entity
-                 JOIN coordination_project_repository_projection link
-                   ON link.project_entity_id = entity.entity_id
-                 JOIN coordination_repository_projection repository
-                   ON repository.repository_id = link.repository_id
-                 WHERE entity.workspace_id = ? AND entity.kind = 'project'
-                 ORDER BY entity.numeric_code
-                LIMIT ?",
-                vec![
-                    Value::Text(workspace.workspace_id.clone()),
-                    project_selection.query_parameter(),
-                ],
-            )
-            .await?;
-        let mut projects = Vec::new();
-        while let Some(project_row) = project_rows.next().await? {
-            budget.check()?;
-            if projects.len() == project_selection.maximum {
-                return Err(project_selection.excess.exceeded());
-            }
-            counts.projects += 1;
-            let project_path = project_row.get::<String>(0)?;
-            let (project, mut project_assignments) = load_dashboard_project(
-                &queries,
-                &workspace.workspace_id,
-                project_path,
-                project_row.get::<String>(1)?,
-                project_row.get::<String>(2)?,
-                &mut counts,
-            )
-            .await?;
-            projects.push(project);
-            selected_assignments.append(&mut project_assignments);
-        }
-        workspaces.push(DashboardWorkspace {
-            workspace_id: workspace.workspace_id,
-            workspace_key: workspace.workspace_key,
-            title: workspace.title,
-            cursor: workspace.cursor,
-            projects,
-        });
-    }
-    let mut dependencies = load_dependencies(&queries, &selected_assignments, &mut counts).await?;
-    let mut selected_assignments = selected_assignments.into_iter();
-    for workspace in &mut workspaces {
-        for project in &mut workspace.projects {
-            for assignment in &mut project.assignments {
-                let selected = selected_assignments.next().ok_or_else(|| {
-                    CoordinationStoreError::CorruptPlanningData(
-                        "dashboard assignment identity selection is incomplete".to_owned(),
-                    )
-                })?;
-                if selected.workspace_id != workspace.workspace_id
-                    || selected.project_path != project.path
-                {
-                    return Err(CoordinationStoreError::CorruptPlanningData(
-                        "dashboard assignment identity escaped its workspace or project".to_owned(),
-                    )
-                    .into());
-                }
-                assignment.dependencies =
-                    dependencies.remove(&selected.action_id).unwrap_or_default();
-            }
-        }
-    }
-    if selected_assignments.next().is_some() || !dependencies.is_empty() {
-        return Err(CoordinationStoreError::CorruptPlanningData(
-            "dashboard assignment identity selection has unmatched dependencies".to_owned(),
-        )
-        .into());
-    }
-    #[cfg(test)]
-    if let Some(control) = control.as_mut() {
-        control
-            .checkpoint(SnapshotCheckpoint::RevisionsLoaded)
-            .await;
-    }
-    let snapshot = DashboardSnapshot {
-        schema: "surgeist-agent:coordination:dashboard:v1",
-        workspaces,
-    };
-    budget.check()?;
-    Ok(snapshot)
 }
 
 fn add_field_byte_subtotal(
@@ -1243,563 +751,6 @@ fn dashboard_workspace_key(
         });
     }
     Ok(provenance_key.to_string())
-}
-
-async fn load_dashboard_project(
-    queries: &ProjectionQueries<'_>,
-    workspace_id: &str,
-    path: String,
-    title: String,
-    repository_root: String,
-    counts: &mut SnapshotCounts,
-) -> Result<(DashboardProject, Vec<SelectedAssignmentIdentity>), DashboardSnapshotError> {
-    let entities = load_entities(queries, workspace_id, &path, counts).await?;
-    let (assignments, selected_assignments) =
-        load_assignments(queries, workspace_id, &path, counts).await?;
-    let findings = load_findings(queries, workspace_id, &path, counts).await?;
-    let verification_selection = SelectionLimit::per_parent_and_total(
-        VERIFICATION_PER_PROJECT,
-        VERIFICATION_TOTAL,
-        counts.verification,
-    );
-    let verification = json_rows(
-        queries,
-        "SELECT verification.bundle_json
-         FROM coordination_verification_runs verification
-         JOIN coordination_assignments assignment
-           ON assignment.assignment_id = verification.assignment_id
-          AND assignment.workspace_id = verification.workspace_id
-         JOIN coordination_action_projection action
-           ON action.assignment_id = assignment.assignment_id
-          AND action.workspace_id = assignment.workspace_id
-         WHERE verification.workspace_id = ? AND action.project_path = ?
-         ORDER BY verification.recorded_sequence DESC LIMIT ?",
-        vec![
-            Value::Text(workspace_id.to_owned()),
-            Value::Text(path.clone()),
-            verification_selection.query_parameter(),
-        ],
-        "verification bundle",
-        verification_selection,
-    )
-    .await?;
-    counts.verification += verification.len();
-    let git = load_git(queries, workspace_id, &path, counts).await?;
-    let generation = load_generation(queries, workspace_id, &path, counts).await?;
-    let lifecycle_stage = load_stage(queries, workspace_id, &path).await?;
-    Ok((
-        DashboardProject {
-            path,
-            title,
-            repository_root,
-            lifecycle_stage,
-            entities,
-            assignments,
-            findings,
-            verification,
-            git,
-            generation,
-        },
-        selected_assignments,
-    ))
-}
-
-async fn load_entities(
-    queries: &ProjectionQueries<'_>,
-    workspace_id: &str,
-    path: &str,
-    counts: &mut SnapshotCounts,
-) -> Result<Vec<DashboardEntity>, DashboardSnapshotError> {
-    let selection = SelectionLimit::total(ENTITIES_TOTAL, counts.entities);
-    let mut entity_rows = queries
-        .query(
-            ProjectionQueryKind::Other,
-            "SELECT entity.canonical_path, parent.canonical_path, entity.kind, entity.title,
-                    entity.archived, document.generation, document.document_id
-             FROM coordination_entity_projection entity
-             LEFT JOIN coordination_entity_projection parent ON parent.entity_id = entity.parent_entity_id
-             JOIN coordination_document_projection document ON document.entity_id = entity.entity_id
-             WHERE entity.workspace_id = ?
-               AND (entity.canonical_path = ? OR entity.canonical_path LIKE ?)
-             ORDER BY entity.canonical_path
-             LIMIT ?",
-            vec![
-                Value::Text(workspace_id.to_owned()),
-                Value::Text(path.to_owned()),
-                Value::Text(format!("{path}/%")),
-                selection.query_parameter(),
-            ],
-        )
-        .await?;
-    let mut selected_entities = Vec::new();
-    while let Some(row) = entity_rows.next().await? {
-        if selected_entities.len() == selection.maximum {
-            return Err(selection.excess.exceeded());
-        }
-        selected_entities.push((
-            row.get::<String>(6)?,
-            DashboardEntity {
-                path: row.get::<String>(0)?,
-                parent_path: row.get::<Option<String>>(1)?,
-                kind: row.get::<String>(2)?,
-                title: row.get::<String>(3)?,
-                archived: row.get::<i64>(4)? != 0,
-                generation: dashboard_u64(row.get::<i64>(5)?, "document generation")?,
-                revisions: Vec::new(),
-            },
-        ));
-        counts.entities += 1;
-    }
-    load_revisions(queries, workspace_id, selected_entities, counts).await
-}
-
-async fn load_revisions(
-    queries: &ProjectionQueries<'_>,
-    workspace_id: &str,
-    mut selected_entities: Vec<(String, DashboardEntity)>,
-    counts: &mut SnapshotCounts,
-) -> Result<Vec<DashboardEntity>, DashboardSnapshotError> {
-    if selected_entities.is_empty() {
-        return Ok(Vec::new());
-    }
-    let placeholders = std::iter::repeat_n("?", selected_entities.len())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let sql = format!(
-        "SELECT entity_path, revision_path, collection_row
-         FROM (
-             SELECT entity_path, revision_path,
-                    ROW_NUMBER() OVER (
-                        PARTITION BY entity_path ORDER BY revision_number DESC
-                    ) AS collection_row
-             FROM coordination_document_revisions
-             WHERE workspace_id = ? AND document_id IN ({placeholders})
-         ) bounded_revisions
-         WHERE collection_row <= ?
-         ORDER BY entity_path, collection_row
-         LIMIT ?"
-    );
-    let selection = SelectionLimit::total(REVISIONS_TOTAL, counts.revisions);
-    let mut parameters = Vec::with_capacity(selected_entities.len() + 3);
-    parameters.push(Value::Text(workspace_id.to_owned()));
-    parameters.extend(
-        selected_entities
-            .iter()
-            .map(|(document_id, _)| Value::Text(document_id.clone())),
-    );
-    parameters.push(Value::Integer(
-        i64::try_from(REVISIONS_PER_ENTITY.maximum + 1)
-            .expect("snapshot limits fit SQLite integers"),
-    ));
-    parameters.push(selection.query_parameter());
-    let mut rows = queries
-        .query(ProjectionQueryKind::Other, &sql, parameters)
-        .await?;
-    let mut revisions = BTreeMap::<String, Vec<String>>::new();
-    while let Some(row) = rows.next().await? {
-        if counts.revisions == REVISIONS_TOTAL.maximum {
-            return Err(REVISIONS_TOTAL.exceeded());
-        }
-        if usize::try_from(row.get::<i64>(2)?).map_err(|_| {
-            CoordinationStoreError::CorruptPlanningData(
-                "dashboard revision collection position is negative".to_owned(),
-            )
-        })? > REVISIONS_PER_ENTITY.maximum
-        {
-            return Err(REVISIONS_PER_ENTITY.exceeded());
-        }
-        revisions
-            .entry(row.get::<String>(0)?)
-            .or_default()
-            .push(row.get::<String>(1)?);
-        counts.revisions += 1;
-    }
-    Ok(selected_entities
-        .drain(..)
-        .map(|(_, mut entity)| {
-            entity.revisions = revisions.remove(&entity.path).unwrap_or_default();
-            entity
-        })
-        .collect())
-}
-
-async fn load_assignments(
-    queries: &ProjectionQueries<'_>,
-    workspace_id: &str,
-    path: &str,
-    counts: &mut SnapshotCounts,
-) -> Result<(Vec<DashboardAssignment>, Vec<SelectedAssignmentIdentity>), DashboardSnapshotError> {
-    let assignment_selection = SelectionLimit::per_parent_and_total(
-        ASSIGNMENTS_PER_PROJECT,
-        ASSIGNMENTS_TOTAL,
-        counts.assignments,
-    );
-    let mut assignment_rows = queries
-        .query(
-            ProjectionQueryKind::Other,
-            "SELECT action.action_id, action.target_path, action.generation, action.role,
-                    action.action_kind, action.lifecycle_stage, action.state
-             FROM coordination_action_projection action
-             WHERE action.workspace_id = ? AND action.project_path = ?
-             ORDER BY action.target_path, action.generation DESC
-             LIMIT ?",
-            vec![
-                Value::Text(workspace_id.to_owned()),
-                Value::Text(path.to_owned()),
-                assignment_selection.query_parameter(),
-            ],
-        )
-        .await?;
-    let mut assignments = Vec::new();
-    let mut selected_assignments = Vec::new();
-    while let Some(row) = assignment_rows.next().await? {
-        if assignments.len() == assignment_selection.maximum {
-            return Err(assignment_selection.excess.exceeded());
-        }
-        let action_id = row.get::<String>(0)?;
-        assignments.push(DashboardAssignment {
-            path: row.get::<String>(1)?,
-            generation: dashboard_u64(row.get::<i64>(2)?, "assignment generation")?,
-            role: row.get::<String>(3)?,
-            action: row.get::<String>(4)?,
-            stage: row.get::<String>(5)?,
-            state: row.get::<String>(6)?,
-            dependencies: Vec::new(),
-        });
-        selected_assignments.push(SelectedAssignmentIdentity {
-            workspace_id: workspace_id.to_owned(),
-            project_path: path.to_owned(),
-            action_id,
-        });
-        counts.assignments += 1;
-    }
-    Ok((assignments, selected_assignments))
-}
-
-async fn load_dependencies(
-    queries: &ProjectionQueries<'_>,
-    selected_assignments: &[SelectedAssignmentIdentity],
-    counts: &mut SnapshotCounts,
-) -> Result<BTreeMap<String, Vec<String>>, DashboardSnapshotError> {
-    let dependency_selection = SelectionLimit::total(DEPENDENCIES_TOTAL, counts.dependencies);
-    let selected_actions = if selected_assignments.is_empty() {
-        "SELECT NULL AS workspace_id, NULL AS project_path, NULL AS action_id WHERE 0".to_owned()
-    } else {
-        format!(
-            "VALUES {}",
-            std::iter::repeat_n("(?, ?, ?)", selected_assignments.len())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    };
-    let sql = format!(
-        "WITH selected_actions(workspace_id, project_path, action_id) AS (
-             {selected_actions}
-         )
-         SELECT action_id, dependency_path, collection_row
-         FROM (
-             SELECT dependency.action_id, dependency.dependency_path,
-                    ROW_NUMBER() OVER (
-                        PARTITION BY dependency.action_id
-                        ORDER BY dependency.dependency_path
-                    ) AS collection_row
-             FROM selected_actions selected
-             JOIN coordination_action_projection action
-               ON action.action_id = selected.action_id
-              AND action.workspace_id = selected.workspace_id
-              AND action.project_path = selected.project_path
-             JOIN coordination_action_dependencies dependency
-               ON dependency.action_id = action.action_id
-         ) bounded_dependencies
-         WHERE collection_row <= ?
-         ORDER BY action_id, collection_row
-         LIMIT ?"
-    );
-    let mut parameters = Vec::with_capacity(selected_assignments.len() * 3 + 2);
-    for selected in selected_assignments {
-        parameters.push(Value::Text(selected.workspace_id.clone()));
-        parameters.push(Value::Text(selected.project_path.clone()));
-        parameters.push(Value::Text(selected.action_id.clone()));
-    }
-    parameters.push(Value::Integer(
-        i64::try_from(DEPENDENCIES_PER_ASSIGNMENT.maximum + 1)
-            .expect("snapshot limits fit SQLite integers"),
-    ));
-    parameters.push(dependency_selection.query_parameter());
-    let mut dependency_rows = queries
-        .query(
-            ProjectionQueryKind::AssignmentDependencies,
-            &sql,
-            parameters,
-        )
-        .await?;
-    let mut dependencies = BTreeMap::<String, Vec<String>>::new();
-    while let Some(row) = dependency_rows.next().await? {
-        if counts.dependencies == DEPENDENCIES_TOTAL.maximum {
-            return Err(DEPENDENCIES_TOTAL.exceeded());
-        }
-        if usize::try_from(row.get::<i64>(2)?).map_err(|_| {
-            CoordinationStoreError::CorruptPlanningData(
-                "dashboard dependency collection position is negative".to_owned(),
-            )
-        })? > DEPENDENCIES_PER_ASSIGNMENT.maximum
-        {
-            return Err(DEPENDENCIES_PER_ASSIGNMENT.exceeded());
-        }
-        dependencies
-            .entry(row.get::<String>(0)?)
-            .or_default()
-            .push(row.get::<String>(1)?);
-        counts.dependencies += 1;
-    }
-    Ok(dependencies)
-}
-
-async fn load_findings(
-    queries: &ProjectionQueries<'_>,
-    workspace_id: &str,
-    path: &str,
-    counts: &mut SnapshotCounts,
-) -> Result<Vec<DashboardFinding>, DashboardSnapshotError> {
-    let selection =
-        SelectionLimit::per_parent_and_total(FINDINGS_PER_PROJECT, FINDINGS_TOTAL, counts.findings);
-    let mut finding_rows = queries
-        .query(
-            ProjectionQueryKind::Other,
-            "SELECT finding.finding_id, finding.finding_kind, finding.section_id,
-                    finding.severity, finding.summary, finding.detail,
-                    finding.disposition, finding.invalidated_sequence
-             FROM coordination_findings finding
-             WHERE finding.workspace_id = ?
-               AND (
-                   (
-                       finding.finding_kind = 'planning'
-                       AND EXISTS (
-                           SELECT 1
-                           FROM coordination_planning_snapshots snapshot
-                           JOIN coordination_snapshot_revisions selection
-                             ON selection.snapshot_id = snapshot.snapshot_id
-                           JOIN coordination_document_revisions revision
-                             ON revision.revision_id = selection.revision_id
-                            AND revision.entity_path = selection.entity_path
-                           JOIN coordination_entity_projection entity
-                             ON entity.workspace_id = revision.workspace_id
-                            AND entity.canonical_path = revision.entity_path
-                           WHERE snapshot.snapshot_id = finding.snapshot_id
-                             AND snapshot.workspace_id = finding.workspace_id
-                             AND selection.revision_id = finding.revision_id
-                             AND revision.workspace_id = finding.workspace_id
-                             AND (
-                                 snapshot.scope_path = ?
-                                 OR snapshot.scope_path LIKE ?
-                             )
-                             AND (
-                                 entity.canonical_path = ?
-                                 OR entity.canonical_path LIKE ?
-                             )
-                       )
-                   )
-                   OR (
-                       finding.finding_kind = 'implementation'
-                       AND EXISTS (
-                           SELECT 1
-                           FROM coordination_assignments assignment
-                           JOIN coordination_action_projection action
-                             ON action.assignment_id = assignment.assignment_id
-                            AND action.workspace_id = assignment.workspace_id
-                           WHERE assignment.assignment_id = finding.assignment_id
-                             AND assignment.workspace_id = finding.workspace_id
-                             AND action.project_path = ?
-                       )
-                   )
-               )
-             ORDER BY finding.recorded_sequence DESC LIMIT ?",
-            vec![
-                Value::Text(workspace_id.to_owned()),
-                Value::Text(path.to_owned()),
-                Value::Text(format!("{path}/%")),
-                Value::Text(path.to_owned()),
-                Value::Text(format!("{path}/%")),
-                Value::Text(path.to_owned()),
-                selection.query_parameter(),
-            ],
-        )
-        .await?;
-    let mut findings = Vec::new();
-    while let Some(row) = finding_rows.next().await? {
-        if findings.len() == selection.maximum {
-            return Err(selection.excess.exceeded());
-        }
-        findings.push(DashboardFinding {
-            finding_id: row.get::<String>(0)?,
-            kind: row.get::<String>(1)?,
-            section_id: row.get::<Option<String>>(2)?,
-            severity: row.get::<String>(3)?,
-            summary: row.get::<String>(4)?,
-            detail: row.get::<String>(5)?,
-            disposition: row.get::<String>(6)?,
-            stale: row.get::<Option<i64>>(7)?.is_some(),
-        });
-        counts.findings += 1;
-    }
-    Ok(findings)
-}
-
-async fn load_git(
-    queries: &ProjectionQueries<'_>,
-    workspace_id: &str,
-    path: &str,
-    counts: &mut SnapshotCounts,
-) -> Result<DashboardGit, DashboardSnapshotError> {
-    let basis_selection =
-        SelectionLimit::per_parent_and_total(GIT_BASES_PER_PROJECT, GIT_TOTAL, counts.git);
-    let bases = json_rows(
-        queries,
-        "SELECT basis.basis_json
-         FROM coordination_git_bases basis
-         JOIN coordination_assignments assignment
-           ON assignment.assignment_id = basis.assignment_id
-          AND assignment.workspace_id = basis.workspace_id
-         JOIN coordination_action_projection action
-           ON action.assignment_id = assignment.assignment_id
-          AND action.workspace_id = assignment.workspace_id
-         WHERE basis.workspace_id = ? AND action.project_path = ?
-         ORDER BY basis.rowid DESC LIMIT ?",
-        vec![
-            Value::Text(workspace_id.to_owned()),
-            Value::Text(path.to_owned()),
-            basis_selection.query_parameter(),
-        ],
-        "Git basis",
-        basis_selection,
-    )
-    .await?;
-    counts.git += bases.len();
-    let span_selection =
-        SelectionLimit::per_parent_and_total(GIT_SPANS_PER_PROJECT, GIT_TOTAL, counts.git);
-    let mut span_rows = queries
-        .query(
-            ProjectionQueryKind::Other,
-            "SELECT span.target_path, span.head_commit
-             FROM coordination_git_spans span
-             JOIN coordination_assignments assignment
-               ON assignment.assignment_id = span.assignment_id
-              AND assignment.workspace_id = span.workspace_id
-             JOIN coordination_action_projection action
-               ON action.assignment_id = assignment.assignment_id
-              AND action.workspace_id = assignment.workspace_id
-             WHERE span.workspace_id = ? AND action.project_path = ?
-             ORDER BY span.rowid DESC LIMIT ?",
-            vec![
-                Value::Text(workspace_id.to_owned()),
-                Value::Text(path.to_owned()),
-                span_selection.query_parameter(),
-            ],
-        )
-        .await?;
-    let mut spans = Vec::new();
-    while let Some(row) = span_rows.next().await? {
-        if spans.len() == span_selection.maximum {
-            return Err(span_selection.excess.exceeded());
-        }
-        spans.push(serde_json::json!({
-            "target_path": row.get::<String>(0)?,
-            "head_commit": row.get::<String>(1)?,
-        }));
-        counts.git += 1;
-    }
-    Ok(DashboardGit { bases, spans })
-}
-
-async fn load_generation(
-    queries: &ProjectionQueries<'_>,
-    workspace_id: &str,
-    path: &str,
-    counts: &mut SnapshotCounts,
-) -> Result<Vec<DashboardGeneration>, DashboardSnapshotError> {
-    let selection = SelectionLimit::per_parent_and_total(
-        GENERATION_PER_PROJECT,
-        GENERATION_TOTAL,
-        counts.generation,
-    );
-    let mut generation_rows = queries
-        .query(
-            ProjectionQueryKind::Other,
-            "SELECT state, snapshot_digest, resulting_commit, project_folder, failure
-             FROM coordination_git_operations
-             WHERE workspace_id = ? AND project_path = ? AND operation_kind = 'generated_plans'
-             ORDER BY rowid DESC LIMIT ?",
-            vec![
-                Value::Text(workspace_id.to_owned()),
-                Value::Text(path.to_owned()),
-                selection.query_parameter(),
-            ],
-        )
-        .await?;
-    let mut generation = Vec::new();
-    while let Some(row) = generation_rows.next().await? {
-        if generation.len() == selection.maximum {
-            return Err(selection.excess.exceeded());
-        }
-        generation.push(DashboardGeneration {
-            state: row.get::<String>(0)?,
-            snapshot_digest: row.get::<String>(1)?,
-            resulting_commit: row.get::<Option<String>>(2)?,
-            project_folder: row.get::<Option<String>>(3)?,
-            failure: row.get::<Option<String>>(4)?,
-        });
-        counts.generation += 1;
-    }
-    Ok(generation)
-}
-
-async fn load_stage(
-    queries: &ProjectionQueries<'_>,
-    workspace_id: &str,
-    path: &str,
-) -> Result<Option<String>, CoordinationStoreError> {
-    let mut stage_rows = queries
-        .query(
-            ProjectionQueryKind::Other,
-            "SELECT lifecycle_stage FROM coordination_action_projection
-             WHERE workspace_id = ? AND project_path = ?
-             ORDER BY last_sequence DESC LIMIT 1",
-            vec![
-                Value::Text(workspace_id.to_owned()),
-                Value::Text(path.to_owned()),
-            ],
-        )
-        .await?;
-    Ok(stage_rows
-        .next()
-        .await?
-        .map(|row| row.get::<String>(0))
-        .transpose()?)
-}
-
-async fn json_rows(
-    queries: &ProjectionQueries<'_>,
-    sql: &str,
-    parameters: Vec<Value>,
-    evidence_kind: &str,
-    selection: SelectionLimit,
-) -> Result<Vec<JsonValue>, DashboardSnapshotError> {
-    let mut rows = queries
-        .query(ProjectionQueryKind::Other, sql, parameters)
-        .await?;
-    let mut values = Vec::new();
-    while let Some(row) = rows.next().await? {
-        if values.len() == selection.maximum {
-            return Err(selection.excess.exceeded());
-        }
-        let text = row.get::<String>(0)?;
-        values.push(serde_json::from_str(&text).map_err(|error| {
-            CoordinationStoreError::CorruptPlanningData(format!(
-                "dashboard {evidence_kind} evidence is not valid JSON: {error}"
-            ))
-        })?);
-    }
-    Ok(values)
 }
 
 fn dashboard_u64(value: i64, field: &str) -> Result<u64, CoordinationStoreError> {
@@ -2606,12 +1557,106 @@ mod tests {
 
         let mut counts = Vec::new();
         for store in [&zero, &one, &many] {
-            let (result, query_counts) = record_projection_queries(snapshot(store)).await;
+            let (result, query_counts) = loading::record_projection_queries(snapshot(store)).await;
             result.expect("recorded projection");
-            counts.push(query_counts.dependency_queries);
+            counts.push(query_counts.dependencies);
         }
 
         assert_eq!(counts, vec![1, 1, 1]);
+    }
+
+    #[tokio::test]
+    async fn selected_project_payload_query_count_is_fixed_at_maximum_population() {
+        let one = empty_store_with_projects(1).await;
+        let maximum = CoordinationStore::open_memory()
+            .await
+            .expect("maximum store");
+        insert_workspaces(&maximum, 0, 4).await;
+        for workspace in 0..4 {
+            insert_projects(&maximum, workspace, 0, 128).await;
+        }
+
+        let (one_result, one_queries) = timeout(
+            Duration::from_secs(30),
+            loading::record_projection_queries(non_expiring_snapshot(&one)),
+        )
+        .await
+        .expect("one-project diagnostic watchdog");
+        one_result.expect("one-project projection");
+        let (maximum_result, maximum_queries) = timeout(
+            Duration::from_secs(30),
+            loading::record_projection_queries(non_expiring_snapshot(&maximum)),
+        )
+        .await
+        .expect("maximum-project diagnostic watchdog");
+        maximum_result.expect("maximum-project projection");
+
+        assert_eq!(
+            one_queries,
+            loading::RecordedProjectionQueries {
+                entities: 1,
+                revisions: 1,
+                assignments: 1,
+                dependencies: 1,
+                findings: 1,
+                verification: 1,
+                git_bases: 1,
+                git_spans: 1,
+                generation: 1,
+                lifecycle_stage: 1,
+                payload_queries: 10,
+            }
+        );
+        assert_eq!(one_queries, maximum_queries);
+    }
+
+    #[tokio::test]
+    async fn batched_payloads_preserve_project_identity_and_numeric_order() {
+        let store = CoordinationStore::open_memory().await.expect("store");
+        insert_workspaces(&store, 0, 1).await;
+        insert_projects(&store, 0, 2, 1).await;
+        insert_projects(&store, 0, 0, 2).await;
+        for project in 0..3 {
+            insert_scoped_action(
+                &store,
+                0,
+                project,
+                0,
+                &[&format!("P{:04}/T00999", project + 1)],
+            )
+            .await;
+            insert_generations(&store, project, 0, 1).await;
+        }
+        insert_revisions(&store, 0, 1, 1, 2).await;
+
+        let snapshot = expect_snapshot(&store).await;
+        let projects = &snapshot.workspaces[0].projects;
+
+        assert_eq!(
+            projects
+                .iter()
+                .map(|project| project.path.as_str())
+                .collect::<Vec<_>>(),
+            ["P0001", "P0002", "P0003"]
+        );
+        for (index, project) in projects.iter().enumerate() {
+            assert_eq!(
+                project.assignments[0].path,
+                format!("P{:04}/T00001", index + 1)
+            );
+            assert_eq!(
+                project.assignments[0].dependencies,
+                [format!("P{:04}/T00999", index + 1)]
+            );
+            assert_eq!(project.lifecycle_stage.as_deref(), Some("execution"));
+            assert_eq!(project.generation[0].snapshot_digest, "snapshot-0");
+        }
+        assert_eq!(
+            projects[0].entities[0].revisions,
+            ["P0001/V00002", "P0001/V00001"]
+        );
+        assert!(projects[1].entities[0].revisions.is_empty());
+        assert!(projects[2].entities[0].revisions.is_empty());
     }
 
     #[tokio::test]
@@ -2837,7 +1882,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn entity_and_revision_limits_reject_first_excess_row() {
+    async fn batched_entity_and_revision_limits_preserve_first_error() {
         let entities = empty_store_with_projects(1).await;
         insert_child_entities(&entities, 0, 4_095).await;
         assert_eq!(
@@ -2877,7 +1922,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn assignment_and_dependency_limits_reject_first_excess_row() {
+    async fn batched_assignment_and_dependency_limits_preserve_first_error() {
         let per_project = empty_store_with_projects(1).await;
         insert_actions(&per_project, 0, 0, 2_048).await;
         assert_eq!(
@@ -2933,7 +1978,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn history_limits_use_non_expiring_correctness_budget() {
+    async fn batched_history_limits_preserve_first_error() {
         let findings_per_project = empty_store_with_projects(1).await;
         insert_linked_assignments(&findings_per_project, 0, 1).await;
         insert_findings(&findings_per_project, 0, 0, 100).await;
@@ -3093,6 +2138,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn batched_git_limits_preserve_basis_span_and_aggregate_precedence() {
+        let basis_and_aggregate = empty_store_with_projects(103).await;
+        for project in 0..101 {
+            insert_linked_assignments(&basis_and_aggregate, project, 20).await;
+            insert_git_records(&basis_and_aggregate, project, 0, 20, 0, 0).await;
+        }
+        insert_linked_assignments(&basis_and_aggregate, 101, 8).await;
+        insert_git_records(&basis_and_aggregate, 101, 0, 8, 0, 0).await;
+        insert_linked_assignments(&basis_and_aggregate, 102, 21).await;
+        insert_git_records(&basis_and_aggregate, 102, 0, 21, 0, 0).await;
+        expect_limit(&basis_and_aggregate, "Git bases per project", 20).await;
+
+        let span_and_aggregate = empty_store_with_projects(103).await;
+        for project in 0..101 {
+            insert_linked_assignments(&span_and_aggregate, project, 20).await;
+            insert_git_records(&span_and_aggregate, project, 0, 20, 0, 0).await;
+        }
+        insert_linked_assignments(&span_and_aggregate, 101, 8).await;
+        insert_git_records(&span_and_aggregate, 101, 0, 8, 0, 0).await;
+        insert_linked_assignments(&span_and_aggregate, 102, 21).await;
+        insert_git_records(&span_and_aggregate, 102, 0, 0, 0, 21).await;
+        expect_limit(&span_and_aggregate, "Git spans per project", 20).await;
+
+        let shared_aggregate = empty_store_with_projects(52).await;
+        for project in 0..52 {
+            insert_linked_assignments(&shared_aggregate, project, 20).await;
+            let records = if project < 51 { 20 } else { 4 };
+            insert_git_records(&shared_aggregate, project, 0, records, 0, records).await;
+        }
+        let exact = expect_snapshot(&shared_aggregate).await;
+        assert_eq!(
+            exact.workspaces[0]
+                .projects
+                .iter()
+                .map(|project| project.git.bases.len() + project.git.spans.len())
+                .sum::<usize>(),
+            2_048
+        );
+        insert_git_records(&shared_aggregate, 51, 4, 1, 0, 0).await;
+        expect_limit(&shared_aggregate, "Git records total", 2_048).await;
+    }
+
+    #[tokio::test]
     async fn field_budget_accepts_exact_limit_and_rejects_first_excess_byte() {
         assert!(matches!(
             add_field_byte_subtotal(usize::MAX, 1),
@@ -3134,7 +2222,7 @@ mod tests {
         let title = "a".repeat(workspace_title_byte_allowance() + 1);
         let store = store_with_workspace_title(title).await;
 
-        let (result, query_counts) = record_projection_queries(snapshot(&store)).await;
+        let (result, query_counts) = loading::record_projection_queries(snapshot(&store)).await;
 
         assert!(matches!(
             result,
@@ -3177,7 +2265,7 @@ mod tests {
                 .expect("dependency fixture");
         }
 
-        let (result, query_counts) = record_projection_queries(snapshot(&store)).await;
+        let (result, query_counts) = loading::record_projection_queries(snapshot(&store)).await;
 
         assert!(matches!(
             result,
