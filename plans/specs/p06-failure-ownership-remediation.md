@@ -51,6 +51,7 @@ authority. This specification introduces no product feature.
 | Concept | Owner | Phase | Compatibility |
 | --- | --- | --- | --- |
 | Process execution and cleanup | `coordination::process` | runtime/backend | internal-only |
+| Repository mutation admission | `coordination::store` | runtime | internal-only |
 | Generated Git mutation and recovery | `coordination::git_operation` | runtime/backend | internal-only |
 | Git publication execution | `coordination::git_publication` | runtime/backend | internal-only |
 | Shared runtime lease, record, and shutdown | `coordination::shared_runtime` | runtime/backend | internal-only |
@@ -160,8 +161,10 @@ boundary with a different typed execution policy.
 
 If the supervisor itself cannot return an outcome because its task terminates
 unexpectedly, the receiver maps that state to a distinct private executor-owner
-failure. Git and verification map it to ordinary failed execution without
-claiming cleanup completeness.
+loss with unproven cleanup. Verification records incomplete cleanup and stops
+dependent checks. Every mutating Git caller maps owner loss to the same
+fail-closed ambiguity disposition as any other incomplete cleanup; it is never an
+ordinary command error.
 
 ### P06-S05.2. Drain ownership
 
@@ -196,6 +199,7 @@ states through recovery:
 | `spawn_failed` | no Git child was created | ordinary failure; no mutation inferred from the command |
 | `completed_cleanup` | the command failed or timed out and process cleanup is proven complete | stable external observation may classify the result |
 | `incomplete_cleanup` | group termination, reap, or drains are not proven complete | external mutation remains possible; no destructive recovery |
+| `owner_lost` | the execution supervisor disappeared without a terminal cleanup report | treated identically to incomplete cleanup for every mutating caller |
 | `success` / `non_zero` | command reached an ordinary terminal status | existing success or non-zero handling |
 
 Names are implementation-private; the representation must be a closed enum or
@@ -216,6 +220,7 @@ When cleanup is incomplete after the canonical commit command:
 
 Retry observes the preserved evidence first and returns ambiguity. It does not
 create another commit and does not remove candidate or backup evidence.
+Injected executor-owner loss follows these same rules.
 
 For a complete cleanup, the existing exact-candidate recovery remains valid:
 `HEAD` at the expected parent permits restoration, while an advanced `HEAD` must
@@ -227,19 +232,42 @@ An incomplete cleanup always yields unknown external outcome. A single matching
 or unchanged observation cannot downgrade it to known-no-mutation. Publication
 does not consume or retry the attestation as though the command were safely
 terminal. The repository mutation exclusion remains retained fail-closed for the
-unresolved mutation lifetime.
+unresolved mutation lifetime. Executor-owner loss has the same result.
 
 Complete cleanup, spawn failure, ordinary non-zero exit, and exact expected-remote
 observation retain their existing state-machine rules.
 
-### P06-S06.4. Retained owner
+### P06-S06.4. Fail-closed repository admission
 
-The retained owner is an explicitly named private runtime state containing the
-owned repository mutation guard and diagnostic evidence. It is constructed only
-from `incomplete_cleanup`. It cannot be constructed from a prose diagnostic.
-Dropping an ordinary error must not release this guard. If the current safe
-process model cannot prove later quiescence, retention is process-lifetime and is
-reported as fail-closed rather than guessed complete.
+The store layer owns an explicit process-lifetime
+`RepositoryMutationAdmissionRegistry`, shared by every `CoordinationStore`
+instance in the process and keyed by canonical repository directory. Git modules
+receive it through the store; they do not hide a second global registry. Each
+repository slot has one private closed state:
+
+| Admission state | Entry behavior |
+| --- | --- |
+| `available` | atomically transition to `active` and return an owned mutation guard |
+| `active` | wait for guard release with the existing asynchronous exclusion semantics |
+| `fail_closed` | promptly return the retained typed ambiguity diagnostic without waiting for the active mutex |
+
+The custom mutation guard represents the `active` admission. Ordinary guard drop
+returns the slot to `available` and wakes waiters. On `incomplete_cleanup` or
+`owner_lost`, the Git boundary consumes the guard into `fail_closed` together
+with the operation kind, expected identity, preserved evidence paths or
+publication attestation identity, and diagnostic cleanup disposition. This
+transition preserves mutation exclusion without leaving repeat callers blocked
+on an owned mutex.
+
+Every generated-operation, publication, and other repository-mutating entry
+checks the slot before ordinary guard acquisition. A repeated generated attempt
+returns the retained generated ambiguity; a repeated publication or other
+mutation returns unknown external outcome with the retained diagnostic. P06 adds
+no release transition because no safe quiescence proof exists after an unproven
+cleanup. The slot remains fail-closed for the process lifetime; process exit is
+the terminal release. Durable generated candidate/backup evidence and durable
+publication state remain the cross-process recovery evidence. An ordinary error
+value never owns or releases this state.
 
 ## P06-S07. Runtime-record security model
 
@@ -271,11 +299,13 @@ writing through an unvalidated object.
 
 ### P06-S07.3. Windows per-user boundary
 
-On Windows, before lease acquisition or record publication, the normalized
-database path and both runtime sidecars must be descendants of a normalized,
-existing `LOCALAPPDATA` directory. Equality with the directory itself is not a
-valid database file path. A missing, non-absolute, nonexistent, or
-non-ancestor `LOCALAPPDATA` boundary is an invalid shared-runtime configuration.
+On Windows, immediately after database normalization and before `RuntimePaths`
+is constructed or any sidecar path is inspected, the normalized database path
+must be a descendant of a normalized, existing `LOCALAPPDATA` directory. This
+precondition therefore precedes follower discovery, record reads, lease I/O, and
+record publication. Equality with the directory itself is not a valid database
+file path. A missing, non-absolute, nonexistent, or non-ancestor `LOCALAPPDATA`
+boundary is an invalid shared-runtime configuration.
 
 This is a capability restriction, not an ACL claim. It prevents a configured
 database in a shared directory from becoming the location of bearer-token or
@@ -406,7 +436,7 @@ current monolithic file.
 | Trigger | State/evidence | Observable result |
 | --- | --- | --- |
 | Awaiting process caller cancelled | supervisor still owns execution | cleanup continues; no detached readers |
-| Process supervisor unexpectedly disappears | owner completion channel closes | typed internal owner failure; no false cleanup claim |
+| Process supervisor unexpectedly disappears | owner completion channel closes | unproven cleanup; mutating Git enters fail-closed ambiguity |
 | Generated Git cleanup incomplete | operation remains prepared; swap evidence retained | ambiguous generated commit error; no restoration |
 | Publication cleanup incomplete | attestation remains unresolved | external outcome unknown; no known-no-mutation mark |
 | Record path replaced during read | descriptor/path identity differs | invalid record; no deserialization |
@@ -432,15 +462,16 @@ Required focused evidence:
    deadline until neither remains live in the owned group;
 2. drain-task cancellation evidence shows no reader task survives the supervisor's
    terminal cleanup;
-3. generated Git incomplete-cleanup injection preserves candidate and backup
-   bytes, leaves the durable operation prepared, refuses retry, and never creates
-   another commit;
-4. publication incomplete-cleanup injection records unknown external outcome and
-   does not consume an attestation as known safe;
+3. generated Git incomplete-cleanup and executor-owner-loss injections preserve
+   candidate and backup bytes, leave the durable operation prepared, refuse retry,
+   and never create another commit;
+4. publication incomplete-cleanup and executor-owner-loss injections record
+   unknown external outcome and do not consume an attestation as known safe;
 5. a runtime-record replacement race cannot cause bytes from an unvalidated or
    oversized replacement to be accepted;
-6. a Windows-focused test rejects a normalized database outside
-   `LOCALAPPDATA`; the Windows machine supplies the runtime result;
+6. a Windows-focused test places a candidate record beside a normalized database
+   outside `LOCALAPPDATA` and proves rejection before follower connection or any
+   runtime sidecar I/O; the Windows machine supplies the runtime result;
 7. cancelling a public leader-serving owner permits reacquisition after the
    bounded reaper completes, while an injected unresolved shutdown remains
    fail-closed;
@@ -451,6 +482,12 @@ Required focused evidence:
    order and every inserted hierarchy path is parser accepted; and
 10. the conformance scenarios pass after inventory-token removal with their
     existing behavior assertions intact.
+
+Generated and publication repeat-attempt tests use a bounded diagnostic deadline
+to prove the fail-closed admission returns deterministically rather than hanging
+behind the retained exclusion. On Windows, a focused process test observes a
+direct child and descendant, cancels the awaiting caller, and proves the
+supervisor completes tree and drain cleanup through the platform `taskkill` path.
 
 Asynchronous tests wait on a channel, file/state observation, task completion, or
 fresh process query with a bounded diagnostic deadline. Arbitrary sleeps are not
@@ -492,8 +529,9 @@ inspects the complete diff and tracked-file inventory. It does not inspect or
 modify the user-owned `tmp/` directory.
 
 Windows-specific runtime behavior is a required handoff command set comprising
-the focused runtime-authority tests, focused leader-cancellation tests, all-target
-tests, required Clippy command, and release MCP build on a Windows machine. Local
+the focused runtime-authority tests, focused process caller-cancellation and
+process-tree cleanup tests, focused leader-cancellation tests, all-target tests,
+required Clippy command, and release MCP build on a Windows machine. Local
 non-Windows evidence may prove conditional compilation structure and all
 platform-independent behavior, but it is not a Windows pass claim. The
 implementation must compile under normal conditional compilation without unsafe
