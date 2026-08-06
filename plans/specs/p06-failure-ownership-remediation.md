@@ -457,8 +457,11 @@ fresh process query with a bounded diagnostic deadline. Arbitrary sleeps are not
 evidence unless elapsed time is itself the tested contract.
 
 Tests must not parse Rust source, plan Markdown, planning TSVs, or test manifests;
-count test names or workflow steps; or assert project, cycle, task, review, merge,
-publication, or plan-completion state.
+count test names or workflow steps; or assert planning-project, cycle, task,
+review, merge, publication, or plan completion as suite bookkeeping. This
+restriction does not remove behavioral assertions of the coordination product's
+own lifecycle, including candidate-planning eligibility, task-review gates, Git
+publication operations, and their failure states.
 
 ## P06-S15. Verification and platform matrix
 
