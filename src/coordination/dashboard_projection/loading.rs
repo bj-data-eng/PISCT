@@ -1,13 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-#[cfg(test)]
-use std::cell::Cell;
-
 use serde_json::Value as JsonValue;
 use turso::Value;
 
 #[cfg(test)]
-use super::SnapshotTestControl;
+use super::test_support::{SnapshotCheckpoint, SnapshotTestControl, record_projection_query};
 use super::{
     DashboardSnapshotError, ProjectionBudget, dashboard_u64, dashboard_workspace_key,
     model::{
@@ -103,101 +100,11 @@ impl<'connection> ProjectionQueries<'connection> {
         parameters: Vec<Value>,
     ) -> Result<turso::Rows, turso::Error> {
         #[cfg(test)]
-        PROJECTION_QUERY_RECORDER
-            .try_with(|recorder| recorder.record(kind))
-            .ok();
+        record_projection_query(kind);
         #[cfg(not(test))]
         let _ = kind;
         self.connection.sql_query(sql, parameters).await
     }
-}
-
-#[cfg(test)]
-#[derive(Default)]
-struct ProjectionQueryRecorder {
-    entities: Cell<usize>,
-    revisions: Cell<usize>,
-    assignments: Cell<usize>,
-    dependencies: Cell<usize>,
-    findings: Cell<usize>,
-    verification: Cell<usize>,
-    git_bases: Cell<usize>,
-    git_spans: Cell<usize>,
-    generation: Cell<usize>,
-    lifecycle_stage: Cell<usize>,
-    payload_queries: Cell<usize>,
-}
-
-#[cfg(test)]
-impl ProjectionQueryRecorder {
-    fn record(&self, kind: ProjectionQueryKind) {
-        let category = match kind {
-            ProjectionQueryKind::FieldLengthPreflight | ProjectionQueryKind::Selection => None,
-            ProjectionQueryKind::Entities => Some(&self.entities),
-            ProjectionQueryKind::Revisions => Some(&self.revisions),
-            ProjectionQueryKind::Assignments => Some(&self.assignments),
-            ProjectionQueryKind::AssignmentDependencies => Some(&self.dependencies),
-            ProjectionQueryKind::Findings => Some(&self.findings),
-            ProjectionQueryKind::Verification => Some(&self.verification),
-            ProjectionQueryKind::GitBases => Some(&self.git_bases),
-            ProjectionQueryKind::GitSpans => Some(&self.git_spans),
-            ProjectionQueryKind::Generation => Some(&self.generation),
-            ProjectionQueryKind::LifecycleStage => Some(&self.lifecycle_stage),
-        };
-        if let Some(category) = category {
-            category.set(category.get() + 1);
-            self.payload_queries.set(self.payload_queries.get() + 1);
-        }
-    }
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct RecordedProjectionQueries {
-    pub(super) entities: usize,
-    pub(super) revisions: usize,
-    pub(super) assignments: usize,
-    pub(super) dependencies: usize,
-    pub(super) findings: usize,
-    pub(super) verification: usize,
-    pub(super) git_bases: usize,
-    pub(super) git_spans: usize,
-    pub(super) generation: usize,
-    pub(super) lifecycle_stage: usize,
-    pub(super) payload_queries: usize,
-}
-
-#[cfg(test)]
-tokio::task_local! {
-    static PROJECTION_QUERY_RECORDER: ProjectionQueryRecorder;
-}
-
-#[cfg(test)]
-pub(super) async fn record_projection_queries<F>(
-    future: F,
-) -> (F::Output, RecordedProjectionQueries)
-where
-    F: std::future::Future,
-{
-    PROJECTION_QUERY_RECORDER
-        .scope(ProjectionQueryRecorder::default(), async move {
-            let output = future.await;
-            let counts = PROJECTION_QUERY_RECORDER.with(|recorder| RecordedProjectionQueries {
-                entities: recorder.entities.get(),
-                revisions: recorder.revisions.get(),
-                assignments: recorder.assignments.get(),
-                dependencies: recorder.dependencies.get(),
-                findings: recorder.findings.get(),
-                verification: recorder.verification.get(),
-                git_bases: recorder.git_bases.get(),
-                git_spans: recorder.git_spans.get(),
-                generation: recorder.generation.get(),
-                lifecycle_stage: recorder.lifecycle_stage.get(),
-                payload_queries: recorder.payload_queries.get(),
-            });
-            (output, counts)
-        })
-        .await
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -444,7 +351,7 @@ async fn load_selection(
     #[cfg(test)]
     if let Some(control) = control.as_mut() {
         control
-            .checkpoint(super::SnapshotCheckpoint::WorkspacesSelected)
+            .checkpoint(SnapshotCheckpoint::WorkspacesSelected)
             .await;
     }
 
@@ -551,7 +458,7 @@ pub(super) async fn load_snapshot(
     #[cfg(test)]
     if let Some(control) = control.as_mut() {
         control
-            .checkpoint(super::SnapshotCheckpoint::RevisionsLoaded)
+            .checkpoint(SnapshotCheckpoint::RevisionsLoaded)
             .await;
     }
     budget.check()?;
