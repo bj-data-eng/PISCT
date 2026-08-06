@@ -1,7 +1,7 @@
 use std::{
     fmt,
     fs::{self, TryLockError},
-    io::{self, Write},
+    io::{self, Read, Seek, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     pin::Pin,
@@ -33,6 +33,7 @@ const RUNTIME_PROTOCOL: &str = "SURGEIST-COORDINATION";
 const MAX_HANDSHAKE_BYTES: usize = 512;
 const MAX_MCP_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_RUNTIME_CONNECTIONS: usize = 32;
+const MAX_LEASE_BYTES: u64 = 36;
 const MAX_RECORD_BYTES: u64 = 4096;
 const DISCOVERY_ATTEMPTS: usize = 100;
 const DISCOVERY_INTERVAL: Duration = Duration::from_millis(25);
@@ -88,21 +89,21 @@ impl RuntimeRole {
             }
 
             let lease = match pending_diagnostic.as_ref() {
-                Some(diagnostic) => match ExistingRuntimeLease::acquire(&paths)? {
-                    ExistingRuntimeLease::Absent => {
+                Some(diagnostic) => match CheckedLeaseOwner::acquire_existing(&paths)? {
+                    LeaseAcquisition::Absent => {
                         return Err(SharedRuntimeError::DatabaseFamily(Box::new(
                             diagnostic.clone(),
                         )));
                     }
-                    ExistingRuntimeLease::Held => None,
-                    ExistingRuntimeLease::Acquired(file) => {
+                    LeaseAcquisition::Held => None,
+                    LeaseAcquisition::Acquired(owner) => {
                         let classification = database_family::classify(&config.database_path).await;
                         if let Some(diagnostic) =
                             classification.diagnostic(&configured_database_path)
                         {
                             return Err(SharedRuntimeError::DatabaseFamily(Box::new(diagnostic)));
                         }
-                        Some(RuntimeLease::claim_locked(&paths, file)?)
+                        Some(owner.claim()?)
                     }
                 },
                 None => RuntimeLease::acquire(&paths)?,
@@ -291,13 +292,14 @@ impl LeaderRuntime {
             )));
         }
 
+        let listener =
+            TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).await?;
+        let endpoint = LoopbackEndpoint::from_bound(listener.local_addr()?)?;
+        lease.validate_for_publication()?;
         let runtime = CoordinationRuntime::open(config, &lease)
             .await
             .map_err(|error| SharedRuntimeError::Unavailable(error.to_string()))?;
         remove_if_exists(&lease.paths.record)?;
-        let listener =
-            TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).await?;
-        let endpoint = LoopbackEndpoint::from_bound(listener.local_addr()?)?;
         let record = RuntimeRecord::new(&identity, lease.generation, endpoint);
         record.publish(&lease.paths)?;
 
@@ -387,14 +389,32 @@ pub(super) struct RuntimeLease {
 }
 
 #[derive(Debug)]
-enum ExistingRuntimeLease {
+enum LeaseAcquisition {
     Absent,
     Held,
-    Acquired(fs::File),
+    Acquired(CheckedLeaseOwner),
 }
 
-impl ExistingRuntimeLease {
-    fn acquire(paths: &RuntimePaths) -> Result<Self, SharedRuntimeError> {
+#[derive(Debug)]
+struct CheckedLeaseOwner {
+    paths: RuntimePaths,
+    file: fs::File,
+}
+
+impl CheckedLeaseOwner {
+    fn acquire_existing(paths: &RuntimePaths) -> Result<LeaseAcquisition, SharedRuntimeError> {
+        let path_metadata = match inspect_lease_path(&paths.lease) {
+            Ok(metadata) => metadata,
+            Err(SharedRuntimeError::Io(error))
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(LeaseAcquisition::Absent);
+            }
+            Err(error) => return Err(error),
+        };
         let mut options = fs::OpenOptions::new();
         options.read(true).write(true);
         let file = match options.open(&paths.lease) {
@@ -405,49 +425,108 @@ impl ExistingRuntimeLease {
                     io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
                 ) =>
             {
-                return Ok(Self::Absent);
+                return Ok(LeaseAcquisition::Absent);
             }
             Err(error) => return Err(error.into()),
         };
-        validate_owner_only_file(&file.metadata()?, "runtime lease")?;
-        match file.try_lock() {
-            Ok(()) => Ok(Self::Acquired(file)),
-            Err(TryLockError::WouldBlock) => Ok(Self::Held),
-            Err(TryLockError::Error(error)) => Err(error.into()),
+        let mut owner = Self {
+            paths: paths.clone(),
+            file,
+        };
+        owner.validate_descriptor_path(Some(&path_metadata))?;
+        match owner.file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(LeaseAcquisition::Held),
+            Err(TryLockError::Error(error)) => return Err(error.into()),
         }
+        owner.validate_descriptor_path(None)?;
+        owner.validate_existing_content()?;
+        Ok(LeaseAcquisition::Acquired(owner))
+    }
+
+    fn acquire_or_create(paths: &RuntimePaths) -> Result<LeaseAcquisition, SharedRuntimeError> {
+        for _ in 0..3 {
+            match create_new_lease(&paths.lease) {
+                Ok(file) => {
+                    let mut owner = Self {
+                        paths: paths.clone(),
+                        file,
+                    };
+                    owner.validate_descriptor_path(None)?;
+                    match owner.file.try_lock() {
+                        Ok(()) => {}
+                        Err(TryLockError::WouldBlock) => {
+                            return Ok(LeaseAcquisition::Held);
+                        }
+                        Err(TryLockError::Error(error)) => return Err(error.into()),
+                    }
+                    owner.validate_descriptor_path(None)?;
+                    owner.validate_existing_content()?;
+                    return Ok(LeaseAcquisition::Acquired(owner));
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    let existing = Self::acquire_existing(paths)?;
+                    if !matches!(existing, LeaseAcquisition::Absent) {
+                        return Ok(existing);
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(SharedRuntimeError::Unavailable(
+            "runtime lease path did not stabilize during acquisition".into(),
+        ))
+    }
+
+    fn validate_descriptor_path(
+        &self,
+        prior_path_metadata: Option<&fs::Metadata>,
+    ) -> Result<(), SharedRuntimeError> {
+        validate_lease_descriptor_path(&self.file, &self.paths.lease, prior_path_metadata)
+    }
+
+    fn validate_existing_content(&mut self) -> Result<(), SharedRuntimeError> {
+        let _ = read_lease_generation(&mut self.file)?;
+        Ok(())
+    }
+
+    fn claim(mut self) -> Result<RuntimeLease, SharedRuntimeError> {
+        self.validate_descriptor_path(None)?;
+        self.validate_existing_content()?;
+        self.validate_descriptor_path(None)?;
+        let generation = RuntimeGeneration::new();
+        self.file.set_len(0)?;
+        self.file.rewind()?;
+        self.file.write_all(generation.to_text().as_bytes())?;
+        self.file.sync_all()?;
+        Ok(RuntimeLease {
+            paths: self.paths,
+            generation,
+            _file: self.file,
+        })
     }
 }
 
 impl RuntimeLease {
     fn acquire(paths: &RuntimePaths) -> Result<Option<Self>, SharedRuntimeError> {
-        let mut options = fs::OpenOptions::new();
-        options.create(true).read(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+        match CheckedLeaseOwner::acquire_or_create(paths)? {
+            LeaseAcquisition::Absent => Err(SharedRuntimeError::Unavailable(
+                "runtime lease path disappeared during acquisition".into(),
+            )),
+            LeaseAcquisition::Held => Ok(None),
+            LeaseAcquisition::Acquired(owner) => owner.claim().map(Some),
         }
-        let file = options.open(&paths.lease)?;
-        validate_owner_only_file(&file.metadata()?, "runtime lease")?;
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Ok(None),
-            Err(TryLockError::Error(error)) => return Err(error.into()),
-        }
-
-        Self::claim_locked(paths, file).map(Some)
     }
 
-    fn claim_locked(paths: &RuntimePaths, mut file: fs::File) -> Result<Self, SharedRuntimeError> {
-        let generation = RuntimeGeneration::new();
-        file.set_len(0)?;
-        file.write_all(generation.to_text().as_bytes())?;
-        file.sync_all()?;
-        Ok(Self {
-            paths: paths.clone(),
-            generation,
-            _file: file,
-        })
+    fn validate_for_publication(&self) -> Result<(), SharedRuntimeError> {
+        validate_lease_descriptor_path(&self._file, &self.paths.lease, None)?;
+        let mut file = self._file.try_clone()?;
+        if read_lease_generation(&mut file)? != Some(self.generation) {
+            return Err(SharedRuntimeError::InvalidRecord(
+                "runtime lease generation changed before publication".into(),
+            ));
+        }
+        validate_lease_descriptor_path(&self._file, &self.paths.lease, None)
     }
 }
 
@@ -880,9 +959,184 @@ fn validate_owner_only_file(
     Ok(())
 }
 
+fn inspect_lease_path(path: &Path) -> Result<fs::Metadata, SharedRuntimeError> {
+    let metadata = fs::symlink_metadata(path)?;
+    validate_lease_metadata(&metadata)?;
+    validate_single_lease_link(&metadata)?;
+    Ok(metadata)
+}
+
+fn validate_lease_metadata(metadata: &fs::Metadata) -> Result<(), SharedRuntimeError> {
+    validate_owner_only_file(metadata, "runtime lease")?;
+    if metadata.len() > MAX_LEASE_BYTES {
+        return Err(SharedRuntimeError::InvalidRecord(
+            "runtime lease exceeds its byte bound".into(),
+        ));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(SharedRuntimeError::InvalidRecord(
+                "runtime lease must not be a reparse point".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn validate_single_lease_link(metadata: &fs::Metadata) -> Result<(), SharedRuntimeError> {
+    use std::os::unix::fs::MetadataExt;
+
+    if metadata.nlink() != 1 {
+        return Err(SharedRuntimeError::InvalidRecord(
+            "runtime lease must not have hard-link aliases".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn validate_single_lease_link(metadata: &fs::Metadata) -> Result<(), SharedRuntimeError> {
+    use std::os::windows::fs::MetadataExt;
+
+    if metadata.number_of_links() != Some(1) {
+        return Err(SharedRuntimeError::InvalidRecord(
+            "runtime lease must not have hard-link aliases".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn validate_single_lease_link(_metadata: &fs::Metadata) -> Result<(), SharedRuntimeError> {
+    Err(SharedRuntimeError::InvalidRecord(
+        "runtime lease link validation is unsupported on this platform".into(),
+    ))
+}
+
+#[cfg(unix)]
+fn validate_lease_descriptor_path(
+    file: &fs::File,
+    path: &Path,
+    prior_path_metadata: Option<&fs::Metadata>,
+) -> Result<(), SharedRuntimeError> {
+    use std::os::unix::fs::MetadataExt;
+
+    let descriptor_metadata = file.metadata()?;
+    validate_lease_metadata(&descriptor_metadata)?;
+    validate_single_lease_link(&descriptor_metadata)?;
+    let path_metadata = inspect_lease_path(path)?;
+    let descriptor_identity = (descriptor_metadata.dev(), descriptor_metadata.ino());
+    let path_identity = (path_metadata.dev(), path_metadata.ino());
+    if descriptor_identity != path_identity
+        || prior_path_metadata
+            .map(|metadata| (metadata.dev(), metadata.ino()) != path_identity)
+            .unwrap_or(false)
+    {
+        return Err(SharedRuntimeError::InvalidRecord(
+            "runtime lease path was replaced during acquisition".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn validate_lease_descriptor_path(
+    file: &fs::File,
+    path: &Path,
+    prior_path_metadata: Option<&fs::Metadata>,
+) -> Result<(), SharedRuntimeError> {
+    use std::os::windows::fs::MetadataExt;
+
+    fn metadata_identity(metadata: &fs::Metadata) -> Result<(u32, u64), SharedRuntimeError> {
+        let volume = metadata.volume_serial_number().ok_or_else(|| {
+            SharedRuntimeError::InvalidRecord("runtime lease volume identity is unavailable".into())
+        })?;
+        let index = metadata.file_index().ok_or_else(|| {
+            SharedRuntimeError::InvalidRecord("runtime lease file identity is unavailable".into())
+        })?;
+        Ok((volume, index))
+    }
+
+    let descriptor_metadata = file.metadata()?;
+    validate_lease_metadata(&descriptor_metadata)?;
+    validate_single_lease_link(&descriptor_metadata)?;
+    let path_metadata = inspect_lease_path(path)?;
+    let descriptor_identity = metadata_identity(&descriptor_metadata)?;
+    let path_identity = metadata_identity(&path_metadata)?;
+    if descriptor_identity != path_identity
+        || prior_path_metadata
+            .map(metadata_identity)
+            .transpose()?
+            .is_some_and(|identity| identity != path_identity)
+    {
+        return Err(SharedRuntimeError::InvalidRecord(
+            "runtime lease path was replaced during acquisition".into(),
+        ));
+    }
+
+    let descriptor_information = winapi_util::file::information(file)?;
+    if descriptor_information.number_of_links() != 1 || !winapi_util::file::typ(file)?.is_disk() {
+        return Err(SharedRuntimeError::InvalidRecord(
+            "runtime lease descriptor is not a single-link disk file".into(),
+        ));
+    }
+    let path_file = fs::File::open(path)?;
+    let path_information = winapi_util::file::information(&path_file)?;
+    if path_information.number_of_links() != 1
+        || descriptor_information.volume_serial_number() != path_information.volume_serial_number()
+        || descriptor_information.file_index() != path_information.file_index()
+    {
+        return Err(SharedRuntimeError::InvalidRecord(
+            "runtime lease path was replaced during acquisition".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn validate_lease_descriptor_path(
+    _file: &fs::File,
+    _path: &Path,
+    _prior_path_metadata: Option<&fs::Metadata>,
+) -> Result<(), SharedRuntimeError> {
+    Err(SharedRuntimeError::InvalidRecord(
+        "runtime lease identity validation is unsupported on this platform".into(),
+    ))
+}
+
+fn read_lease_generation(
+    file: &mut fs::File,
+) -> Result<Option<RuntimeGeneration>, SharedRuntimeError> {
+    file.rewind()?;
+    let mut bytes = Vec::with_capacity(MAX_LEASE_BYTES as usize);
+    Read::by_ref(file)
+        .take(MAX_LEASE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    file.rewind()?;
+    if bytes.len() as u64 > MAX_LEASE_BYTES {
+        return Err(SharedRuntimeError::InvalidRecord(
+            "runtime lease exceeds its byte bound".into(),
+        ));
+    }
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    let value = std::str::from_utf8(&bytes).map_err(|_| {
+        SharedRuntimeError::InvalidRecord("runtime lease generation is not UTF-8".into())
+    })?;
+    RuntimeGeneration::parse(value).map(Some)
+}
+
 fn lease_generation(path: &Path) -> Option<RuntimeGeneration> {
-    let value = fs::read_to_string(path).ok()?;
-    RuntimeGeneration::parse(&value).ok()
+    let path_metadata = inspect_lease_path(path).ok()?;
+    let mut file = fs::File::open(path).ok()?;
+    validate_lease_descriptor_path(&file, path, Some(&path_metadata)).ok()?;
+    read_lease_generation(&mut file).ok().flatten()
 }
 
 fn remove_if_exists(path: &Path) -> Result<(), io::Error> {
@@ -896,6 +1150,17 @@ fn remove_if_exists(path: &Path) -> Result<(), io::Error> {
 fn secure_create_new(path: &Path) -> Result<fs::File, io::Error> {
     let mut options = fs::OpenOptions::new();
     options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+fn create_new_lease(path: &Path) -> Result<fs::File, io::Error> {
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).read(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -967,6 +1232,12 @@ mod tests {
 
     fn temporary_root(label: &str) -> PathBuf {
         std::env::temp_dir().join(format!("surgeist-{label}-{}", Uuid::now_v7()))
+    }
+
+    fn write_owner_only(path: &Path, bytes: &[u8]) {
+        let mut file = secure_create_new(path).expect("owner-only test file");
+        file.write_all(bytes).expect("owner-only test bytes");
+        file.sync_all().expect("owner-only test sync");
     }
 
     #[tokio::test]
@@ -1100,6 +1371,202 @@ mod tests {
             .expect("replacement runtime");
         assert!(runtime.is_leader());
         drop(runtime);
+        fs::remove_dir_all(root).expect("runtime cleanup");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn preexisting_lease_aliases_preserve_target_bytes() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        for case in [
+            "symbolic",
+            "hard",
+            "hard-recovery",
+            "invalid",
+            "oversized",
+            "non-owner-mode",
+        ] {
+            let root = temporary_root(&format!("shared-runtime-lease-{case}"));
+            fs::create_dir(&root).expect("runtime root");
+            let config = test_config(&root);
+            let database = normalize_database_path(&config.database_path).expect("database path");
+            let paths = RuntimePaths::for_database(&database);
+            let target = root.join("lease-target");
+            let target_bytes = match case {
+                "invalid" | "non-owner-mode" => b"not-a-runtime-generation".to_vec(),
+                "oversized" => vec![b'x'; MAX_LEASE_BYTES as usize + 1],
+                _ => b"lease target bytes must remain exact".to_vec(),
+            };
+            write_owner_only(&target, &target_bytes);
+
+            match case {
+                "symbolic" => symlink(&target, &paths.lease).expect("symbolic lease alias"),
+                "hard" | "hard-recovery" => {
+                    fs::hard_link(&target, &paths.lease).expect("hard lease alias");
+                }
+                "invalid" | "oversized" | "non-owner-mode" => {
+                    fs::rename(&target, &paths.lease).expect("invalid lease file");
+                }
+                _ => unreachable!("bounded lease case"),
+            }
+            if case == "non-owner-mode" {
+                fs::set_permissions(&paths.lease, fs::Permissions::from_mode(0o640))
+                    .expect("non-owner lease mode");
+            }
+            let database_bytes = b"pre-existing invalid database family";
+            if case == "hard-recovery" {
+                write_owner_only(&database, database_bytes);
+            }
+
+            let result = RuntimeRole::elect(config).await;
+            let rejected = result.is_err();
+            drop(result);
+            let preserved_path = if matches!(case, "invalid" | "oversized" | "non-owner-mode") {
+                &paths.lease
+            } else {
+                &target
+            };
+            assert_eq!(
+                fs::read(preserved_path).expect("preserved lease target"),
+                target_bytes,
+                "pre-existing {case} lease changed its target bytes"
+            );
+            assert!(rejected, "pre-existing {case} lease was accepted");
+            if case == "hard-recovery" {
+                assert_eq!(
+                    fs::read(&database).expect("preserved recovery database"),
+                    database_bytes,
+                    "recovery lease rejection changed the database"
+                );
+            } else {
+                assert!(
+                    !database.exists(),
+                    "pre-existing {case} lease created the database"
+                );
+            }
+            assert!(
+                !paths.record.exists(),
+                "pre-existing {case} lease published a runtime record"
+            );
+
+            fs::remove_dir_all(root).expect("runtime cleanup");
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_lease_aliases_preserve_target_bytes() {
+        for case in ["hard", "invalid", "oversized"] {
+            let root = temporary_root(&format!("shared-runtime-windows-lease-{case}"));
+            fs::create_dir(&root).expect("runtime root");
+            let config = test_config(&root);
+            let database = normalize_database_path(&config.database_path).expect("database path");
+            let paths = RuntimePaths::for_database(&database);
+            let target = root.join("lease-target");
+            let target_bytes = match case {
+                "oversized" => vec![b'x'; MAX_LEASE_BYTES as usize + 1],
+                _ => b"lease target bytes must remain exact".to_vec(),
+            };
+            write_owner_only(&target, &target_bytes);
+            if case == "hard" {
+                fs::hard_link(&target, &paths.lease).expect("hard lease alias");
+            } else {
+                fs::rename(&target, &paths.lease).expect("invalid lease file");
+            }
+
+            let result = RuntimeRole::elect(config).await;
+            let rejected = result.is_err();
+            drop(result);
+            let preserved_path = if case == "hard" {
+                &target
+            } else {
+                &paths.lease
+            };
+            assert_eq!(
+                fs::read(preserved_path).expect("preserved lease target"),
+                target_bytes,
+                "pre-existing {case} lease changed its target bytes"
+            );
+            assert!(rejected, "pre-existing {case} lease was accepted");
+            assert!(!database.exists(), "rejected lease created the database");
+            assert!(!paths.record.exists(), "rejected lease published a record");
+
+            fs::remove_dir_all(root).expect("runtime cleanup");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stable_lease_replacement_is_rejected_before_claim_or_publish() {
+        let root = temporary_root("shared-runtime-stable-lease-replacement");
+        fs::create_dir(&root).expect("runtime root");
+        let config = test_config(&root);
+        let database = normalize_database_path(&config.database_path).expect("database path");
+        let paths = RuntimePaths::for_database(&database);
+        let original_generation = RuntimeGeneration::new().to_text();
+        let replacement_generation = RuntimeGeneration::new().to_text();
+        write_owner_only(&paths.lease, original_generation.as_bytes());
+
+        let owner =
+            match CheckedLeaseOwner::acquire_existing(&paths).expect("existing lease inspection") {
+                LeaseAcquisition::Acquired(owner) => owner,
+                outcome => panic!("existing lease was not acquired: {outcome:?}"),
+            };
+        let displaced = root.join("displaced-lease");
+        fs::rename(&paths.lease, &displaced).expect("displace locked lease");
+        write_owner_only(&paths.lease, replacement_generation.as_bytes());
+
+        let result = owner.claim();
+        let rejected = result.is_err();
+        drop(result);
+        assert_eq!(
+            fs::read(&displaced).expect("displaced lease bytes"),
+            original_generation.as_bytes(),
+            "claim changed the displaced lease descriptor"
+        );
+        assert_eq!(
+            fs::read(&paths.lease).expect("replacement lease bytes"),
+            replacement_generation.as_bytes(),
+            "claim changed the replacement lease path"
+        );
+        assert!(rejected, "stable lease replacement was claimed");
+        assert!(!database.exists(), "claim created the database");
+        assert!(!paths.record.exists(), "claim published a runtime record");
+
+        fs::remove_file(&displaced).expect("remove displaced claim lease");
+        fs::remove_file(&paths.lease).expect("remove claim replacement lease");
+        let lease = RuntimeLease::acquire(&paths)
+            .expect("publication lease")
+            .expect("uncontended publication lease");
+        let claimed_generation = lease.generation.to_text();
+        let displaced = root.join("displaced-publication-lease");
+        fs::rename(&paths.lease, &displaced).expect("displace publication lease");
+        let replacement_generation = RuntimeGeneration::new().to_text();
+        write_owner_only(&paths.lease, replacement_generation.as_bytes());
+
+        let result = lease.validate_for_publication();
+        assert!(
+            result.is_err(),
+            "stable lease replacement passed publication validation"
+        );
+        drop(lease);
+        assert_eq!(
+            fs::read(&displaced).expect("displaced publication lease bytes"),
+            claimed_generation.as_bytes(),
+            "publication validation changed the displaced lease descriptor"
+        );
+        assert_eq!(
+            fs::read(&paths.lease).expect("publication replacement lease bytes"),
+            replacement_generation.as_bytes(),
+            "publication validation changed the replacement lease path"
+        );
+        assert!(!database.exists(), "publication check created the database");
+        assert!(
+            !paths.record.exists(),
+            "publication check published a runtime record"
+        );
+
         fs::remove_dir_all(root).expect("runtime cleanup");
     }
 
