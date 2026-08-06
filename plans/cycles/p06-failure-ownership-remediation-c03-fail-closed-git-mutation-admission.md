@@ -4,7 +4,7 @@
 
 - Cycle ID: P06-C03
 - Owning repository: `surgeist-agent`
-- Status: draft
+- Status: reviewed
 - Cycle base: `3833acdbf1bb0287cf90cf00f1dac60e1aeb12b1`
 - Reviewed specification:
   `plans/specs/p06-failure-ownership-remediation.md`
