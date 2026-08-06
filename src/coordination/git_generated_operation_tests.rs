@@ -234,14 +234,12 @@ async fn restart_recovery_rejects_additional_owned_path_commit_before_checkpoint
         ambiguity.reason
     );
     assert_eq!(repository.head(), substituted_head);
-    assert_eq!(
-        fs::read_to_string(
-            repository
-                .path()
-                .join("plans/P02-generated/P02-generated-directive.md")
-        )
-        .expect("preserved candidate directive"),
-        "persisted restart candidate\n"
+    assert_filesystem_recovery_bytes(
+        &repository
+            .path()
+            .join("plans/P02-generated/P02-generated-directive.md"),
+        b"persisted restart candidate\n",
+        "preserved candidate directive",
     );
     assert_eq!(
         git_output(
@@ -360,15 +358,12 @@ async fn successful_post_commit_reset_to_parent_restores_owned_folder_and_unrela
         diagnostic.contains("without advancing HEAD"),
         "unexpected diagnostic: {diagnostic}"
     );
-    assert_eq!(
-        fs::read_to_string(
-            repository
-                .path()
-                .join("plans/P02-generated/P02-generated-directive.md")
-        )
-        .expect("restored generated directive"),
-        "old\n",
-        "an unchanged HEAD must restore the owned generated folder"
+    assert_filesystem_recovery_bytes(
+        &repository
+            .path()
+            .join("plans/P02-generated/P02-generated-directive.md"),
+        b"old\n",
+        "an unchanged HEAD must restore the owned generated folder",
     );
     assert!(
         git_output(repository.path(), &["diff", "--cached", "--name-only"])
@@ -422,14 +417,12 @@ async fn unchanged_head_spawn_failure_restores_tree_and_returns_bounded_git_fail
         "unexpected diagnostic: {diagnostic}"
     );
     assert!(diagnostic.len() < 1024, "diagnostic was not bounded");
-    assert_eq!(
-        fs::read_to_string(
-            repository
-                .path()
-                .join("plans/P02-generated/P02-generated-directive.md")
-        )
-        .expect("restored generated directive"),
-        "old\n"
+    assert_filesystem_recovery_bytes(
+        &repository
+            .path()
+            .join("plans/P02-generated/P02-generated-directive.md"),
+        b"old\n",
+        "restored generated directive",
     );
     assert!(
         git_output(repository.path(), &["diff", "--cached", "--name-only"])
@@ -479,15 +472,12 @@ async fn post_commit_parent_termination_recovers_exact_generated_commit_without_
 
     assert_ne!(reconciled.commit().as_str(), parent);
     assert_eq!(repository.head(), reconciled.commit().as_str());
-    assert_eq!(
-        fs::read_to_string(
-            repository
-                .path()
-                .join("plans/P02-generated/P02-generated-directive.md")
-        )
-        .expect("generated directive"),
-        "recovered after terminated Git\n",
-        "the exact committed candidate must remain in the worktree"
+    assert_filesystem_recovery_bytes(
+        &repository
+            .path()
+            .join("plans/P02-generated/P02-generated-directive.md"),
+        b"recovered after terminated Git\n",
+        "the exact committed candidate must remain in the worktree",
     );
     assert!(
         git_output(
@@ -969,4 +959,10 @@ pub(super) fn generated_candidate(contents: &str) -> super::renderer::GeneratedP
             ),
         ],
     )
+}
+
+fn assert_filesystem_recovery_bytes(path: &Path, expected: &[u8], context: &str) {
+    let actual = fs::read(path)
+        .unwrap_or_else(|error| panic!("{context}: failed to read '{}': {error}", path.display()));
+    assert_eq!(actual, expected, "{context}");
 }
