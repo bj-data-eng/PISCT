@@ -152,11 +152,12 @@ pub(super) enum ProcessOutcome {
     },
 }
 
-#[derive(Clone, Copy)]
 struct ExecutionPolicy {
     terminator_budget: Duration,
     cleanup_budget: Duration,
     terminator: Terminator,
+    #[cfg(test)]
+    drain_lifecycle_probe: Option<stream_capture::DrainLifecycleProbe>,
 }
 
 const TERMINATOR_BUDGET: Duration = Duration::from_secs(1);
@@ -169,6 +170,8 @@ pub(super) async fn execute(request: ProcessRequest) -> ProcessOutcome {
             terminator_budget: TERMINATOR_BUDGET,
             cleanup_budget: CLEANUP_BUDGET,
             terminator: Terminator::Platform,
+            #[cfg(test)]
+            drain_lifecycle_probe: None,
         },
     )
     .await
@@ -182,6 +185,7 @@ pub(super) async fn execute_with_failed_terminator(request: ProcessRequest) -> P
             terminator_budget: TERMINATOR_BUDGET,
             cleanup_budget: CLEANUP_BUDGET,
             terminator: Terminator::Fail,
+            drain_lifecycle_probe: None,
         },
     )
     .await

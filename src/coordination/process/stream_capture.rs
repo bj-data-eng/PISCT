@@ -10,7 +10,116 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
+#[cfg(test)]
+use tokio::sync::Notify;
+
 use super::{CapturedStream, CleanupReport, ProcessOutput, StreamLimit};
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum DrainStream {
+    Stdout,
+    Stderr,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum DrainLifecycleEvent {
+    Ready(DrainStream),
+    Exited(DrainStream),
+    Joined(DrainStream),
+}
+
+#[cfg(test)]
+#[derive(Clone)]
+pub(super) struct DrainLifecycleProbe {
+    events: mpsc::UnboundedSender<DrainLifecycleEvent>,
+    stdout_gate: Arc<Notify>,
+    stderr_gate: Arc<Notify>,
+}
+
+#[cfg(test)]
+pub(super) struct DrainLifecycleGates {
+    stdout: Arc<Notify>,
+    stderr: Arc<Notify>,
+}
+
+#[cfg(test)]
+impl Drop for DrainLifecycleGates {
+    fn drop(&mut self) {
+        self.stdout.notify_waiters();
+        self.stderr.notify_waiters();
+    }
+}
+
+#[cfg(test)]
+impl DrainLifecycleProbe {
+    pub(super) fn closed() -> (
+        Self,
+        DrainLifecycleGates,
+        mpsc::UnboundedReceiver<DrainLifecycleEvent>,
+    ) {
+        let (events, receiver) = mpsc::unbounded_channel();
+        let stdout_gate = Arc::new(Notify::new());
+        let stderr_gate = Arc::new(Notify::new());
+        (
+            Self {
+                events,
+                stdout_gate: Arc::clone(&stdout_gate),
+                stderr_gate: Arc::clone(&stderr_gate),
+            },
+            DrainLifecycleGates {
+                stdout: stdout_gate,
+                stderr: stderr_gate,
+            },
+            receiver,
+        )
+    }
+
+    fn task(&self, stream: DrainStream) -> DrainTaskProbe {
+        DrainTaskProbe {
+            stream,
+            events: self.events.clone(),
+            gate: match stream {
+                DrainStream::Stdout => Arc::clone(&self.stdout_gate),
+                DrainStream::Stderr => Arc::clone(&self.stderr_gate),
+            },
+        }
+    }
+
+    fn joined(&self, stream: DrainStream) {
+        let _ = self.events.send(DrainLifecycleEvent::Joined(stream));
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone)]
+struct DrainTaskProbe {
+    stream: DrainStream,
+    events: mpsc::UnboundedSender<DrainLifecycleEvent>,
+    gate: Arc<Notify>,
+}
+
+#[cfg(test)]
+impl DrainTaskProbe {
+    async fn wait_until_released(&self) {
+        let _ = self.events.send(DrainLifecycleEvent::Ready(self.stream));
+        self.gate.notified().await;
+    }
+}
+
+#[cfg(test)]
+struct DrainExitGuard(DrainTaskProbe);
+
+#[cfg(test)]
+impl Drop for DrainExitGuard {
+    fn drop(&mut self) {
+        let _ = self
+            .0
+            .events
+            .send(DrainLifecycleEvent::Exited(self.0.stream));
+    }
+}
 
 #[derive(Debug, Default)]
 struct CaptureState {
@@ -42,6 +151,8 @@ pub(super) struct DrainTasks {
     completion: mpsc::UnboundedReceiver<()>,
     stdout_state: Arc<Mutex<CaptureState>>,
     stderr_state: Arc<Mutex<CaptureState>>,
+    #[cfg(test)]
+    lifecycle_probe: Option<DrainLifecycleProbe>,
 }
 
 impl DrainTasks {
@@ -50,6 +161,7 @@ impl DrainTasks {
         stdout_limit: StreamLimit,
         stderr: impl AsyncRead + Unpin + Send + 'static,
         stderr_limit: StreamLimit,
+        #[cfg(test)] lifecycle_probe: Option<DrainLifecycleProbe>,
     ) -> Self {
         let (completion_sender, completion) = mpsc::unbounded_channel();
         let stdout_state = Arc::new(Mutex::new(CaptureState::default()));
@@ -59,12 +171,20 @@ impl DrainTasks {
             stdout_limit,
             Arc::clone(&stdout_state),
             completion_sender.clone(),
+            #[cfg(test)]
+            lifecycle_probe
+                .as_ref()
+                .map(|probe| probe.task(DrainStream::Stdout)),
         ));
         let stderr = tokio::spawn(drain_stream(
             stderr,
             stderr_limit,
             Arc::clone(&stderr_state),
             completion_sender.clone(),
+            #[cfg(test)]
+            lifecycle_probe
+                .as_ref()
+                .map(|probe| probe.task(DrainStream::Stderr)),
         ));
         drop(completion_sender);
         Self {
@@ -73,6 +193,8 @@ impl DrainTasks {
             completion,
             stdout_state,
             stderr_state,
+            #[cfg(test)]
+            lifecycle_probe,
         }
     }
 
@@ -98,11 +220,23 @@ impl DrainTasks {
     }
 
     async fn join(&mut self) {
-        let stdout = self.stdout.take();
-        let stderr = self.stderr.take();
-        if let (Some(stdout), Some(stderr)) = (stdout, stderr) {
-            let _ = tokio::join!(stdout, stderr);
-        }
+        #[cfg(not(test))]
+        let stdout = join_drain(self.stdout.take());
+        #[cfg(not(test))]
+        let stderr = join_drain(self.stderr.take());
+        #[cfg(test)]
+        let stdout = join_drain(
+            self.stdout.take(),
+            DrainStream::Stdout,
+            self.lifecycle_probe.clone(),
+        );
+        #[cfg(test)]
+        let stderr = join_drain(
+            self.stderr.take(),
+            DrainStream::Stderr,
+            self.lifecycle_probe.clone(),
+        );
+        tokio::join!(stdout, stderr);
     }
 
     pub(super) fn completed_successfully(&self) -> bool {
@@ -137,12 +271,51 @@ impl DrainTasks {
     }
 }
 
+impl Drop for DrainTasks {
+    fn drop(&mut self) {
+        if let Some(stdout) = &self.stdout {
+            stdout.abort();
+        }
+        if let Some(stderr) = &self.stderr {
+            stderr.abort();
+        }
+    }
+}
+
+#[cfg(not(test))]
+async fn join_drain(handle: Option<JoinHandle<()>>) {
+    if let Some(handle) = handle {
+        let _ = handle.await;
+    }
+}
+
+#[cfg(test)]
+async fn join_drain(
+    handle: Option<JoinHandle<()>>,
+    stream: DrainStream,
+    lifecycle_probe: Option<DrainLifecycleProbe>,
+) {
+    if let Some(handle) = handle {
+        let _ = handle.await;
+        if let Some(probe) = lifecycle_probe {
+            probe.joined(stream);
+        }
+    }
+}
+
 async fn drain_stream(
     mut stream: impl AsyncRead + Unpin,
     limit: StreamLimit,
     state: Arc<Mutex<CaptureState>>,
     _completion_guard: mpsc::UnboundedSender<()>,
+    #[cfg(test)] lifecycle_probe: Option<DrainTaskProbe>,
 ) {
+    #[cfg(test)]
+    let _exit_guard = lifecycle_probe.clone().map(DrainExitGuard);
+    #[cfg(test)]
+    if let Some(probe) = &lifecycle_probe {
+        probe.wait_until_released().await;
+    }
     let mut buffer = [0_u8; 8192];
     loop {
         match stream.read(&mut buffer).await {

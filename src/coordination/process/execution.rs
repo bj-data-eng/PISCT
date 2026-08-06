@@ -2,6 +2,7 @@ use std::{io, process::Stdio};
 
 use tokio::{
     process::{Child, Command},
+    sync::oneshot,
     time::{Instant, timeout_at},
 };
 
@@ -16,6 +17,22 @@ pub(super) async fn execute_with_policy(
     policy: ExecutionPolicy,
 ) -> ProcessOutcome {
     let execution_deadline = Instant::now() + request.wall_deadline;
+    let (completion_sender, completion_receiver) = oneshot::channel();
+    tokio::spawn(async move {
+        let outcome = supervise(request, policy, execution_deadline).await;
+        let _ = completion_sender.send(outcome);
+    });
+
+    completion_receiver
+        .await
+        .expect("private process supervisor must report a terminal outcome")
+}
+
+async fn supervise(
+    request: ProcessRequest,
+    policy: ExecutionPolicy,
+    execution_deadline: Instant,
+) -> ProcessOutcome {
     let ProcessRequest {
         executable,
         arguments,
@@ -65,7 +82,16 @@ pub(super) async fn execute_with_policy(
             error: io::Error::other("spawned child has no stderr pipe"),
         };
     };
+    #[cfg(not(test))]
     let mut drains = DrainTasks::spawn(stdout, stdout_limit, stderr, stderr_limit);
+    #[cfg(test)]
+    let mut drains = DrainTasks::spawn(
+        stdout,
+        stdout_limit,
+        stderr,
+        stderr_limit,
+        policy.drain_lifecycle_probe.clone(),
+    );
 
     match timeout_at(execution_deadline, child.wait()).await {
         Ok(Ok(status)) => {
