@@ -12,9 +12,9 @@
   `a826336f6d7b85ab06eb50cfca51128c0e8aab69`, normalized SHA-256
   `059494abdf5b3202aa9cc3fe70f09e223c37fef8fd53831f153b479b088023f8`
 - Specification sections: P06-S01, P06-S02, runtime rows in P06-S03,
-  P06-S04.3, P06-S04.4, P06-S07, P06-S08, shared-runtime decomposition in
-  P06-S12, runtime rows in P06-S13, items 5 through 9 plus asynchronous rules
-  in P06-S14, P06-S15 through P06-S17.
+  P06-S04.3, P06-S04.4, P06-S06.4, P06-S07, P06-S08, shared-runtime
+  decomposition in P06-S12, runtime rows in P06-S13, items 5 through 9 plus
+  asynchronous rules in P06-S14, P06-S15 through P06-S17.
 - Reviewed sequence:
   `plans/sequences/p06-failure-ownership-remediation.md`
 - Sequence revision: commit
@@ -183,8 +183,9 @@
     the removal/rename boundary is also byte-preserved on rejection;
   - ordinary absent, valid, malformed, stale-generation, cleanup, and follower
     discovery behavior remains green;
-  - no public API, dependency, schema, Windows-path policy, leader, or unsafe
-    change.
+  - no public API, dependency, schema, Windows-path policy, unrelated leader
+    behavior, or unsafe change; the only leader edit removes its independent
+    record-path mutation in favor of the authority-owned publication primitive.
 - Exact commands:
   - `cargo test --offline --locked --lib coordination::shared_runtime::tests::runtime_record_read_rejects_replacement_after_descriptor_validation -- --exact --nocapture`
   - `cargo test --offline --locked --lib coordination::shared_runtime::tests::runtime_record_read_rejects_descriptor_bytes_beyond_limit -- --exact --nocapture`
