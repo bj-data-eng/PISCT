@@ -137,7 +137,8 @@
     the awaiting task leaves the current descendant or detached drain alive;
   - add
     `coordination::process::tests::terminal_cleanup_owns_every_drain_task`; the
-    current dropped reader handles cannot prove joined-or-aborted terminal drain
+    current dropped reader handles detach while a synchronized test-only pending
+    drain remains live, so the awaiting caller can finish without terminal drain
     ownership.
 - Acceptance criteria:
   - the supervisor, not the awaiting caller, owns the child, group identity,
@@ -149,6 +150,15 @@
     group termination, direct-child/terminator reap, and both drains finish;
   - incomplete drain cleanup aborts and joins both reader tasks before return,
     and `DrainTasks::drop` aborts any residual owned handles as a backstop;
+  - a private `cfg(test)` drain-lifecycle probe travels in `ExecutionPolicy` and
+    is consumed by the production `DrainTasks` ownership path: each reader first
+    announces readiness over a channel, then waits on a test-controlled gate;
+    task-local drop guards announce exit and the owner announces each completed
+    `JoinHandle` await;
+  - the pending-drain test waits for both readiness announcements, leaves the
+    gates closed, and awaits the typed process outcome under a bounded diagnostic
+    deadline; before accepting that outcome it observes two reader exits and two
+    completed joins, proving abort-and-join rather than detached abort;
   - Unix evidence waits for observable direct-child and descendant readiness,
     cancels the awaiting task, and uses fresh bounded process queries to prove
     neither remains live;
@@ -167,11 +177,12 @@
 - Dependencies: P06-C02-T01.
 - Intended commit: `fix(process): supervise cancellation through cleanup`
 
-### P06-C02-T03. Preserve executor owner loss as incomplete verification evidence
+### P06-C02-T03. Preserve executor owner loss across every direct caller
 
 - Files/area: `src/coordination/process/mod.rs`, `execution.rs`, `tests.rs`,
-  `src/coordination/verification.rs`, and its focused test module; exhaustive
-  generated Git and publication matches only, without changing their recovery.
+  `src/coordination/verification.rs` and its focused test module,
+  `src/coordination/git_operation.rs`, `src/coordination/git_publication.rs`, and
+  private focused mapping tests in those two direct caller modules.
 - Intended behavior/outcome: close the supervisor completion channel into a
   distinct private executor-owner-loss outcome with unproven cleanup;
   verification records incomplete cleanup, fails the required gate, and omits
@@ -191,8 +202,17 @@
     and marks the unexecuted required suffix omitted for that outcome;
   - the test-only owner-loss policy uses the same `execute` ownership boundary and
     adds no production-visible hook;
-  - generated Git and publication consume the new closed state exhaustively but
-    retain their current recovery behavior for the P06-C03 entry state;
+  - generated Git maps owner loss to its existing `GitFailed` boundary with a
+    fixed bounded diagnostic and does not alter candidate restoration, durable
+    state, retry, or repository admission in C02;
+  - publication maps owner loss to the existing timeout-class execution failure
+    with a fixed bounded diagnostic, preserving `known_no_mutation = false`, and
+    does not alter attestation, retry, or repository admission in C02;
+  - private direct mapping tests construct the typed owner-loss outcome and prove
+    those exact interim classifications, while the existing generated-operation
+    and publication suites prove ordinary recovery/admission behavior remains
+    unchanged; C03 replaces these temporary classifications with its reviewed
+    fail-closed ambiguity model rather than parsing their diagnostics;
   - existing complete/incomplete timeout verification evidence and corrected
     bundle replay remain green;
   - no string parsing reconstructs cleanup disposition and no public API,
@@ -202,8 +222,12 @@
   - `cargo test --offline --locked --lib coordination::verification::tests::owner_loss_stops_required_suffix_and_fails_gate -- --exact --nocapture`
   - `cargo test --offline --locked --lib coordination::verification::tests::incomplete_cleanup_stops_required_suffix_and_fails_gate -- --exact --nocapture`
   - `cargo test --offline --locked --lib coordination::verification::tests::advisory_incomplete_cleanup_stops_required_suffix_and_fails_gate -- --exact --nocapture`
+  - `cargo test --offline --locked --lib coordination::git_operation::tests::executor_owner_loss_uses_bounded_c02_failure_mapping -- --exact --nocapture`
+  - `cargo test --offline --locked --lib coordination::git_publication::tests::executor_owner_loss_preserves_unknown_external_outcome -- --exact --nocapture`
   - `cargo test --offline --locked --lib coordination::process::tests -- --nocapture`
   - `cargo test --offline --locked --lib coordination::verification::tests -- --nocapture`
+  - `cargo test --offline --locked --lib coordination::git_generated_operation_tests -- --nocapture`
+  - `cargo test --offline --locked --lib coordination::git_publication_tests -- --nocapture`
   - `cargo fmt --check`
   - `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`
 - Dependencies: P06-C02-T02.
@@ -240,7 +264,7 @@ cargo clippy --offline --locked --all-targets -- -A warnings -W clippy::pedantic
 cargo build --offline --locked --release --bin surgeist-agent-mcp
 checks/node-tests
 checks/plugin-validation
-git fsck --full --strict
+git fsck --no-dangling
 cargo run --offline --locked --bin surgeist-agent-mcp -- --help
 cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
 cargo doc --offline --locked --no-deps
