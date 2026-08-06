@@ -285,6 +285,18 @@ impl LeaderRuntime {
         identity: RuntimeIdentity,
         lease: RuntimeLease,
     ) -> Result<Self, SharedRuntimeError> {
+        Self::open_with_publication_hook(config, identity, lease, |_| Ok(())).await
+    }
+
+    async fn open_with_publication_hook<F>(
+        config: CoordinationRuntimeConfig,
+        identity: RuntimeIdentity,
+        lease: RuntimeLease,
+        before_publication: F,
+    ) -> Result<Self, SharedRuntimeError>
+    where
+        F: FnOnce(&RuntimeLease) -> Result<(), SharedRuntimeError>,
+    {
         if !config.dashboard_address.ip().is_loopback() {
             return Err(SharedRuntimeError::InvalidConfiguration(format!(
                 "dashboard address '{}' is not loopback",
@@ -299,6 +311,8 @@ impl LeaderRuntime {
         let runtime = CoordinationRuntime::open(config, &lease)
             .await
             .map_err(|error| SharedRuntimeError::Unavailable(error.to_string()))?;
+        before_publication(&lease)?;
+        lease.validate_for_publication()?;
         remove_if_exists(&lease.paths.record)?;
         let record = RuntimeRecord::new(&identity, lease.generation, endpoint);
         record.publish(&lease.paths)?;
@@ -1218,7 +1232,7 @@ impl From<serde_json::Error> for SharedRuntimeError {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{cell::RefCell, fs};
 
     use super::*;
     use tokio::io::{AsyncBufReadExt, BufReader, duplex};
@@ -1632,6 +1646,64 @@ mod tests {
             .expect("released runtime lease");
         drop(replacement);
         drop(retained_descriptor);
+        fs::remove_dir_all(root).expect("runtime cleanup");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn opening_rejects_final_lease_replacement_without_publishing_record() {
+        let root = temporary_root("shared-runtime-final-publication-replacement");
+        fs::create_dir(&root).expect("runtime root");
+        let config = test_config(&root);
+        let database = normalize_database_path(&config.database_path).expect("database path");
+        let paths = RuntimePaths::for_database(&database);
+
+        let lease = RuntimeLease::acquire(&paths)
+            .expect("publication lease")
+            .expect("uncontended publication lease");
+        let claimed_generation = lease.generation.to_text();
+        let identity = RuntimeIdentity::for_database(&database);
+        let displaced = root.join("displaced-final-publication-lease");
+        let replacement_generation = RuntimeGeneration::new().to_text();
+        let replacement_bytes = replacement_generation.as_bytes().to_vec();
+        let database_at_replacement = RefCell::new(None);
+
+        let result = LeaderRuntime::open_with_publication_hook(config, identity, lease, |lease| {
+            database_at_replacement
+                .replace(Some(fs::read(&database).expect("database at replacement")));
+            fs::rename(&lease.paths.lease, &displaced)?;
+            write_owner_only(&lease.paths.lease, &replacement_bytes);
+            Ok(())
+        })
+        .await;
+
+        assert!(
+            result.is_err(),
+            "opening accepted a lease replaced at the final publication boundary"
+        );
+        drop(result);
+        assert_eq!(
+            fs::read(&displaced).expect("displaced lease bytes"),
+            claimed_generation.as_bytes(),
+            "opening changed the displaced locked lease"
+        );
+        assert_eq!(
+            fs::read(&paths.lease).expect("replacement lease bytes"),
+            replacement_generation.as_bytes(),
+            "opening changed the replacement lease path"
+        );
+        assert_eq!(
+            fs::read(&database).expect("database bytes after rejection"),
+            database_at_replacement
+                .into_inner()
+                .expect("replacement boundary database snapshot"),
+            "rejected final replacement changed the database"
+        );
+        assert!(
+            !paths.record.exists(),
+            "rejected final replacement published a runtime record"
+        );
+
         fs::remove_dir_all(root).expect("runtime cleanup");
     }
 
