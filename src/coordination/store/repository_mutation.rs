@@ -212,7 +212,7 @@ mod tests {
     use std::{
         panic::{AssertUnwindSafe, catch_unwind},
         sync::{Arc, Weak},
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     use tokio::{sync::oneshot, time::timeout};
@@ -230,18 +230,18 @@ mod tests {
     }
 
     async fn assert_family_released(weak: &Weak<RepositoryMutationAdmissionRegistry>) {
-        timeout(DEADLINE, async {
-            while weak.strong_count() != 0 {
-                tokio::task::yield_now().await;
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            let strong_count = weak.strong_count();
+            if strong_count == 0 {
+                return;
             }
-        })
-        .await
-        .unwrap_or_else(|_| {
-            panic!(
-                "registry family remained retained with {} strong owners",
-                weak.strong_count()
-            )
-        });
+            assert!(
+                Instant::now() < deadline,
+                "registry family remained retained with {strong_count} strong owners"
+            );
+            tokio::task::yield_now().await;
+        }
     }
 
     #[tokio::test]
