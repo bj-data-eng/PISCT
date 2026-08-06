@@ -4,7 +4,10 @@ use std::{fs, path::Path, time::Duration};
 
 use super::{
     domain::{ActionKind, AssignmentId, ContentDigest, ContextDigest, WorkspaceId},
-    git_publication::{PublicationError, PublicationStop, PublicationTarget, RemoteName},
+    git_publication::{
+        PublicationError, PublicationMutationCleanupDisposition, PublicationStop,
+        PublicationTarget, RemoteName,
+    },
     git_tests::{
         TestRepository, checkout_request_with_paths, git_output, path, ref_exists, registered_store,
     },
@@ -450,6 +453,209 @@ async fn rejected_non_force_push_enters_explicit_retryable_state() {
         row.get::<String>(1).expect("attestation state"),
         "retryable"
     );
+}
+
+#[tokio::test]
+async fn incomplete_cleanup_leaves_publication_unknown_and_attestation_unresolved() {
+    assert_unproven_publication_cleanup_is_fail_closed(false).await;
+}
+
+#[tokio::test]
+async fn owner_loss_leaves_publication_unknown_and_attestation_unresolved() {
+    assert_unproven_publication_cleanup_is_fail_closed(true).await;
+}
+
+async fn assert_unproven_publication_cleanup_is_fail_closed(owner_loss: bool) {
+    let repository = TestRepository::with_base();
+    let (store, workspace_id) = registered_store(&repository).await;
+    let assignment = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            &workspace_id,
+            repository.canonical_path(),
+            "T05",
+            &["owned.txt"],
+            ActionKind::Publish,
+        ))
+        .await
+        .expect("publication checkout");
+    let prepared = store
+        .prepare_publication_operation(
+            assignment.assignment_id(),
+            &path("P02"),
+            digest(if owner_loss { '6' } else { '5' }),
+            PublicationTarget::Fsck,
+        )
+        .await
+        .expect("prepare publication");
+    let attestation = prepared
+        .attest(if owner_loss {
+            "publication-owner-loss-proof"
+        } else {
+            "publication-incomplete-cleanup-proof"
+        })
+        .expect("publication attestation");
+    store
+        .register_publication_attestation(prepared.operation_id(), &attestation)
+        .await
+        .expect("register publication attestation");
+    let repository_directory = repository
+        .path()
+        .join(".git")
+        .canonicalize()
+        .expect("canonical Git directory")
+        .to_str()
+        .expect("UTF-8 Git directory")
+        .to_owned();
+    let _release = store
+        .repository_mutation_registry()
+        .release_fail_closed_on_drop(repository_directory.clone());
+    let state_before = publication_operation_state(&store, prepared.operation_id()).await;
+    assert_eq!(state_before.operation, "prepared");
+    assert_eq!(state_before.attestation, "available");
+
+    let error = if owner_loss {
+        store
+            .execute_publication_with_owner_loss(prepared.operation_id(), &attestation)
+            .await
+    } else {
+        store
+            .execute_publication_with_incomplete_cleanup(prepared.operation_id(), &attestation)
+            .await
+    }
+    .expect_err("unproven cleanup must leave publication outcome unknown");
+    let PublicationError::ExternalOutcomeUnknown(reason) = error else {
+        panic!("expected unknown external publication outcome, received {error}");
+    };
+    assert!(
+        reason.contains(if owner_loss {
+            "executor owner lost"
+        } else {
+            "incomplete cleanup"
+        }),
+        "unexpected bounded publication ambiguity reason: {reason}"
+    );
+    assert!(reason.len() < 1024, "publication ambiguity was not bounded");
+    drop(reason);
+
+    let retained = tokio::time::timeout(
+        FIXTURE_WATCHDOG,
+        store.repository_mutation_guard(&repository_directory),
+    )
+    .await
+    .expect("retained publication admission exceeded its diagnostic deadline")
+    .expect_err("publication admission must remain fail-closed");
+    let super::store::RetainedRepositoryMutationDiagnostic::Publication {
+        cleanup_disposition,
+        operation_id,
+        prepared_operation_digest,
+        attestation_digest,
+        expected_object,
+        reason: retained_reason,
+    } = retained
+    else {
+        panic!("publication fail-closed admission retained the wrong evidence")
+    };
+    let expected_cleanup = if owner_loss {
+        PublicationMutationCleanupDisposition::ExecutorOwnerLost
+    } else {
+        PublicationMutationCleanupDisposition::IncompleteCleanup
+    };
+    assert_eq!(cleanup_disposition, expected_cleanup);
+    assert_eq!(&operation_id, prepared.operation_id());
+    assert_eq!(&prepared_operation_digest, prepared.prepared_digest());
+    assert_eq!(
+        attestation_digest.as_str(),
+        state_before.attestation_digest.as_str()
+    );
+    assert_eq!(&expected_object, prepared.expected_head());
+    assert!(retained_reason.contains(if owner_loss {
+        "executor owner lost"
+    } else {
+        "incomplete cleanup"
+    }));
+    assert!(retained_reason.len() < 1024);
+
+    let state_after_first = publication_operation_state(&store, prepared.operation_id()).await;
+    assert_eq!(state_after_first.operation, "prepared");
+    assert_eq!(state_after_first.attestation, "consuming");
+    assert!(state_after_first.external_before.is_some());
+    assert_eq!(state_after_first.events, state_before.events + 1);
+
+    let repeat = tokio::time::timeout(FIXTURE_WATCHDOG, async {
+        if owner_loss {
+            store
+                .execute_publication_with_owner_loss(prepared.operation_id(), &attestation)
+                .await
+        } else {
+            store
+                .execute_publication_with_incomplete_cleanup(prepared.operation_id(), &attestation)
+                .await
+        }
+    })
+    .await
+    .expect("fail-closed publication repeat exceeded its diagnostic deadline")
+    .expect_err("fail-closed publication repeat must reject");
+    assert!(matches!(
+        repeat,
+        PublicationError::ExternalOutcomeUnknown(_)
+    ));
+
+    let state_after_repeat = publication_operation_state(&store, prepared.operation_id()).await;
+    assert_eq!(state_after_repeat.operation, "prepared");
+    assert_eq!(state_after_repeat.attestation, "consuming");
+    assert_eq!(
+        state_after_repeat.external_before,
+        state_after_first.external_before
+    );
+    assert_eq!(
+        state_after_repeat.events, state_after_first.events,
+        "fail-closed repeat wrote a publication journal transition"
+    );
+}
+
+struct PublicationOperationState {
+    operation: String,
+    attestation: String,
+    attestation_digest: String,
+    external_before: Option<String>,
+    events: i64,
+}
+
+async fn publication_operation_state(
+    store: &CoordinationStore,
+    operation_id: &super::domain::GitOperationId,
+) -> PublicationOperationState {
+    let connection = store.database.connect().expect("state connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT operation.state, attestation.state, attestation.attestation_digest,
+                    operation.external_before,
+                    (SELECT COUNT(*) FROM coordination_git_events event
+                     WHERE event.operation_id = operation.operation_id)
+             FROM coordination_git_operations operation
+             JOIN coordination_publication_attestations attestation
+               ON attestation.operation_id = operation.operation_id
+             WHERE operation.operation_id = ?",
+            vec![turso::Value::Text(operation_id.to_string())],
+        )
+        .await
+        .expect("publication durable-state query");
+    let row = rows
+        .next()
+        .await
+        .expect("publication state row read")
+        .expect("publication state row");
+    PublicationOperationState {
+        operation: row.get::<String>(0).expect("publication operation state"),
+        attestation: row.get::<String>(1).expect("publication attestation state"),
+        attestation_digest: row
+            .get::<String>(2)
+            .expect("publication attestation digest"),
+        external_before: row
+            .get::<Option<String>>(3)
+            .expect("publication external observation"),
+        events: row.get::<i64>(4).expect("publication journal event count"),
+    }
 }
 
 #[tokio::test]

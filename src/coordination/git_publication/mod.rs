@@ -1,10 +1,8 @@
 use super::transaction_boundary::StoreSql as _;
 
 use std::{
-    ffi::OsString,
     fmt,
     path::{Path, PathBuf},
-    process::ExitStatus,
     time::Duration,
 };
 
@@ -21,15 +19,37 @@ use super::{
     git_adapter::{GitAdapterError, inspect_worktree},
     git_journal::{GitJournalError, append_checkpoint},
     path::{EntityKind, HierarchyPath},
-    process::{ProcessOutcome, ProcessOutput, ProcessRequest, StreamLimit, execute},
-    store::{CoordinationStore, RetainedRepositoryMutationDiagnostic},
+    process::StreamLimit,
+    store::{CoordinationStore, RepositoryMutationGuard, RetainedRepositoryMutationDiagnostic},
     transaction_boundary::{MutationClassification, MutationProcedure},
+};
+
+mod execution;
+
+use execution::{
+    PublicationCommandExecution, PublicationExecutionDisposition, execute_publication_git,
+    output_diagnostic,
 };
 
 const GIT_INSPECTION_DEADLINE: Duration = Duration::from_secs(30);
 const GIT_LOCAL_MUTATION_DEADLINE: Duration = Duration::from_secs(120);
 const GIT_REMOTE_PUBLICATION_DEADLINE: Duration = Duration::from_secs(300);
 const GIT_STREAM_LIMIT: StreamLimit = StreamLimit::new(64 * 1024);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::coordination) enum PublicationMutationCleanupDisposition {
+    IncompleteCleanup,
+    ExecutorOwnerLost,
+}
+
+impl PublicationMutationCleanupDisposition {
+    pub(in crate::coordination) const fn as_str(self) -> &'static str {
+        match self {
+            Self::IncompleteCleanup => "incomplete cleanup",
+            Self::ExecutorOwnerLost => "executor owner loss",
+        }
+    }
+}
 
 #[derive(Debug)]
 pub(super) enum PublicationError {
@@ -124,7 +144,18 @@ impl From<GitJournalError> for PublicationError {
 
 impl From<RetainedRepositoryMutationDiagnostic> for PublicationError {
     fn from(diagnostic: RetainedRepositoryMutationDiagnostic) -> Self {
-        Self::GitFailed(diagnostic.to_string())
+        match diagnostic {
+            RetainedRepositoryMutationDiagnostic::Publication { .. } => {
+                Self::ExternalOutcomeUnknown(diagnostic.to_string())
+            }
+            RetainedRepositoryMutationDiagnostic::GeneratedCommit { .. } => {
+                Self::GitFailed(diagnostic.to_string())
+            }
+            #[cfg(test)]
+            RetainedRepositoryMutationDiagnostic::Synthetic { .. } => {
+                Self::GitFailed(diagnostic.to_string())
+            }
+        }
     }
 }
 
@@ -629,6 +660,41 @@ impl CoordinationStore {
             &digest,
             Some(attestation),
             PublicationStop::Continue,
+            PublicationCommandExecution::Execute,
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn execute_publication_with_incomplete_cleanup(
+        &self,
+        operation_id: &GitOperationId,
+        attestation: &PublicationAttestation,
+    ) -> Result<(), PublicationError> {
+        let digest = attestation.digest()?;
+        self.advance_publication(
+            operation_id,
+            &digest,
+            Some(attestation),
+            PublicationStop::Continue,
+            PublicationCommandExecution::InjectIncompleteCleanup,
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn execute_publication_with_owner_loss(
+        &self,
+        operation_id: &GitOperationId,
+        attestation: &PublicationAttestation,
+    ) -> Result<(), PublicationError> {
+        let digest = attestation.digest()?;
+        self.advance_publication(
+            operation_id,
+            &digest,
+            Some(attestation),
+            PublicationStop::Continue,
+            PublicationCommandExecution::InjectOwnerLoss,
         )
         .await
     }
@@ -641,8 +707,14 @@ impl CoordinationStore {
         stop: PublicationStop,
     ) -> Result<(), PublicationError> {
         let digest = attestation.digest()?;
-        self.advance_publication(operation_id, &digest, Some(attestation), stop)
-            .await
+        self.advance_publication(
+            operation_id,
+            &digest,
+            Some(attestation),
+            stop,
+            PublicationCommandExecution::Execute,
+        )
+        .await
     }
 
     #[cfg(test)]
@@ -656,8 +728,14 @@ impl CoordinationStore {
             return Ok(());
         }
         let digest = read_operation_attestation_digest(&connection, operation_id).await?;
-        self.advance_publication(operation_id, &digest, None, PublicationStop::Continue)
-            .await
+        self.advance_publication(
+            operation_id,
+            &digest,
+            None,
+            PublicationStop::Continue,
+            PublicationCommandExecution::Execute,
+        )
+        .await
     }
 
     async fn advance_publication(
@@ -666,6 +744,7 @@ impl CoordinationStore {
         digest: &ContentDigest,
         attestation: Option<&PublicationAttestation>,
         stop: PublicationStop,
+        command_execution: PublicationCommandExecution,
     ) -> Result<(), PublicationError> {
         let repository_directory = {
             let connection = self.database.connect()?;
@@ -673,15 +752,22 @@ impl CoordinationStore {
                 .await?
                 .repository_directory
         };
-        let _repository = self
+        let repository = self
             .repository_mutation_guard(
                 repository_directory
                     .to_str()
                     .ok_or(PublicationError::InvalidTarget)?,
             )
             .await?;
-        self.advance_publication_while_repository_guarded(operation_id, digest, attestation, stop)
-            .await
+        self.advance_publication_while_repository_guarded(
+            operation_id,
+            digest,
+            attestation,
+            stop,
+            command_execution,
+            repository,
+        )
+        .await
     }
 
     async fn advance_publication_while_repository_guarded(
@@ -690,6 +776,8 @@ impl CoordinationStore {
         digest: &ContentDigest,
         attestation: Option<&PublicationAttestation>,
         stop: PublicationStop,
+        command_execution: PublicationCommandExecution,
+        repository: RepositoryMutationGuard,
     ) -> Result<(), PublicationError> {
         let (operation, advance) = {
             let _writer = self.writer.lock().await;
@@ -786,11 +874,12 @@ impl CoordinationStore {
             PublicationExternalDecision::ExecutePush | PublicationExternalDecision::ExecuteFsck => {
                 execute_external_attempt(
                     self,
-                    operation_id,
                     &operation,
                     digest,
                     current_external,
                     stop,
+                    command_execution,
+                    repository,
                 )
                 .await
             }
@@ -885,16 +974,17 @@ impl CoordinationStore {
 
 async fn execute_external_attempt(
     store: &CoordinationStore,
-    operation_id: &GitOperationId,
     operation: &StoredPublication,
     digest: &ContentDigest,
     current_external: ExternalObservation,
     stop: PublicationStop,
+    command_execution: PublicationCommandExecution,
+    repository: RepositoryMutationGuard,
 ) -> Result<(), PublicationError> {
     {
         let _writer = store.writer.lock().await;
         let connection = store.database.connect()?;
-        let current = read_publication(&connection, operation_id).await?;
+        let current = read_publication(&connection, &operation.operation_id).await?;
         validate_stored_attestation(&connection, &current, digest).await?;
         match PublicationAdvanceDecision::select(&current.state, &current.target)? {
             PublicationAdvanceDecision::InspectExternalPush
@@ -908,7 +998,7 @@ async fn execute_external_attempt(
         }
         persist_consuming_attempt(
             &connection,
-            operation_id,
+            &operation.operation_id,
             &current,
             digest,
             &current_external,
@@ -922,8 +1012,28 @@ async fn execute_external_attempt(
         &operation.worktree_root,
         &operation.target,
         &operation.expected_head,
+        command_execution,
     )
     .await;
+    let command_result = match command_result {
+        Err(PublicationCommandFailure::UnprovenMutation {
+            cleanup_disposition,
+            reason,
+        }) => {
+            let retained = RetainedRepositoryMutationDiagnostic::publication(
+                cleanup_disposition,
+                operation.operation_id.clone(),
+                operation.prepared_digest.clone(),
+                digest.clone(),
+                operation.expected_head.clone(),
+                reason,
+            );
+            let error = PublicationError::ExternalOutcomeUnknown(retained.to_string());
+            repository.fail_closed(retained);
+            return Err(error);
+        }
+        result => result,
+    };
     if stop == PublicationStop::AfterExternalBeforeApplied {
         return Err(PublicationError::Interrupted(
             "external command before durable external_applied",
@@ -933,7 +1043,7 @@ async fn execute_external_attempt(
         Ok(()) => {
             let _writer = store.writer.lock().await;
             let connection = store.database.connect()?;
-            let current = read_publication(&connection, operation_id).await?;
+            let current = read_publication(&connection, &operation.operation_id).await?;
             validate_stored_attestation(&connection, &current, digest).await?;
             mark_external_applied(&connection, &current, digest).await?;
             if stop == PublicationStop::AfterExternalApplied {
@@ -941,12 +1051,15 @@ async fn execute_external_attempt(
             }
             record_publication(&connection, &current, digest).await?;
         }
-        Err(failure) => {
+        Err(PublicationCommandFailure::ObservedTerminal {
+            diagnostic,
+            known_no_mutation,
+        }) => {
             let observed = observe_external(&operation.worktree_root, &operation.target).await?;
             if external_contains_expected(&observed, &operation.expected_head) {
                 let _writer = store.writer.lock().await;
                 let connection = store.database.connect()?;
-                let current = read_publication(&connection, operation_id).await?;
+                let current = read_publication(&connection, &operation.operation_id).await?;
                 validate_stored_attestation(&connection, &current, digest).await?;
                 mark_external_applied(&connection, &current, digest).await?;
                 if stop == PublicationStop::AfterExternalApplied {
@@ -954,18 +1067,20 @@ async fn execute_external_attempt(
                 }
                 record_publication(&connection, &current, digest).await?;
             } else if observed == current_external
-                && (failure.known_no_mutation
-                    || matches!(operation.target, PublicationTarget::Fsck))
+                && (known_no_mutation || matches!(operation.target, PublicationTarget::Fsck))
             {
                 let _writer = store.writer.lock().await;
                 let connection = store.database.connect()?;
-                let current = read_publication(&connection, operation_id).await?;
+                let current = read_publication(&connection, &operation.operation_id).await?;
                 validate_stored_attestation(&connection, &current, digest).await?;
-                mark_known_no_mutation(&connection, &current, digest, &failure.diagnostic).await?;
-                return Err(PublicationError::GitFailed(failure.diagnostic));
+                mark_known_no_mutation(&connection, &current, digest, &diagnostic).await?;
+                return Err(PublicationError::GitFailed(diagnostic));
             } else {
-                return Err(PublicationError::ExternalOutcomeUnknown(failure.diagnostic));
+                return Err(PublicationError::ExternalOutcomeUnknown(diagnostic));
             }
+        }
+        Err(PublicationCommandFailure::UnprovenMutation { .. }) => {
+            unreachable!("unproven publication mutation returned after fail-closed retention")
         }
     }
     Ok(())
@@ -1185,6 +1300,7 @@ async fn canonical_publication(
     worktree: &Path,
     target: &PublicationTarget,
     expected: &GitObjectId,
+    command_execution: PublicationCommandExecution,
 ) -> Result<(), PublicationCommandFailure> {
     let (arguments, deadline, label) = match target {
         PublicationTarget::Push {
@@ -1210,31 +1326,55 @@ async fn canonical_publication(
             "publication fsck",
         ),
     };
-    let result = run_publication_git(worktree, arguments, deadline, label)
-        .await
-        .map_err(publication_command_failure)?;
-    match result {
-        PublicationGitResult::Success(_) => Ok(()),
-        PublicationGitResult::NonZero { status, output } => Err(PublicationCommandFailure {
-            known_no_mutation: true,
-            diagnostic: format!(
-                "{label} exited with {status}; {}",
-                git_output_diagnostic(&output)
-            ),
-        }),
+    match execute_publication_git(worktree, arguments, deadline, label, command_execution).await {
+        PublicationExecutionDisposition::Success(_) => Ok(()),
+        PublicationExecutionDisposition::NonZeroExit { status, output } => {
+            Err(PublicationCommandFailure::ObservedTerminal {
+                known_no_mutation: true,
+                diagnostic: format!(
+                    "{label} exited with {status}; {}",
+                    output_diagnostic(&output)
+                ),
+            })
+        }
+        PublicationExecutionDisposition::SpawnFailed(diagnostic) => {
+            Err(PublicationCommandFailure::ObservedTerminal {
+                known_no_mutation: true,
+                diagnostic,
+            })
+        }
+        PublicationExecutionDisposition::WaitFailed(diagnostic)
+        | PublicationExecutionDisposition::OutputFailed(diagnostic)
+        | PublicationExecutionDisposition::CompleteTimeoutCleanup(diagnostic) => {
+            Err(PublicationCommandFailure::ObservedTerminal {
+                known_no_mutation: false,
+                diagnostic,
+            })
+        }
+        PublicationExecutionDisposition::IncompleteCleanup(reason) => {
+            Err(PublicationCommandFailure::UnprovenMutation {
+                cleanup_disposition: PublicationMutationCleanupDisposition::IncompleteCleanup,
+                reason,
+            })
+        }
+        PublicationExecutionDisposition::ExecutorOwnerLost(reason) => {
+            Err(PublicationCommandFailure::UnprovenMutation {
+                cleanup_disposition: PublicationMutationCleanupDisposition::ExecutorOwnerLost,
+                reason,
+            })
+        }
     }
 }
 
-struct PublicationCommandFailure {
-    diagnostic: String,
-    known_no_mutation: bool,
-}
-
-fn publication_command_failure(failure: GitExecutionFailure) -> PublicationCommandFailure {
-    PublicationCommandFailure {
-        known_no_mutation: matches!(failure.kind, GitExecutionFailureKind::Spawn),
-        diagnostic: failure.diagnostic,
-    }
+enum PublicationCommandFailure {
+    ObservedTerminal {
+        diagnostic: String,
+        known_no_mutation: bool,
+    },
+    UnprovenMutation {
+        cleanup_disposition: PublicationMutationCleanupDisposition,
+        reason: String,
+    },
 }
 
 async fn object_is_commit(
@@ -1242,17 +1382,20 @@ async fn object_is_commit(
     expected: &GitObjectId,
 ) -> Result<bool, PublicationError> {
     let object = format!("{}^{{commit}}", expected.as_str());
-    match run_publication_git(
+    match execute_publication_git(
         worktree,
         vec!["cat-file".into(), "-e".into(), "--".into(), object.into()],
         GIT_INSPECTION_DEADLINE,
         "publication object inspection",
+        PublicationCommandExecution::Execute,
     )
     .await
-    .map_err(|failure| PublicationError::GitFailed(failure.diagnostic))?
     {
-        PublicationGitResult::Success(_) => Ok(true),
-        PublicationGitResult::NonZero { .. } => Ok(false),
+        PublicationExecutionDisposition::Success(_) => Ok(true),
+        PublicationExecutionDisposition::NonZeroExit { .. } => Ok(false),
+        failure => Err(PublicationError::GitFailed(execution_failure_diagnostic(
+            failure,
+        ))),
     }
 }
 
@@ -1265,7 +1408,7 @@ async fn observe_external(
             remote,
             destination,
         } => {
-            let result = run_publication_git(
+            let result = execute_publication_git(
                 worktree,
                 vec![
                     "ls-remote".into(),
@@ -1277,151 +1420,63 @@ async fn observe_external(
                 ],
                 GIT_REMOTE_PUBLICATION_DEADLINE,
                 "publication remote observation",
+                PublicationCommandExecution::Execute,
             )
-            .await
-            .map_err(|failure| PublicationError::ExternalOutcomeUnknown(failure.diagnostic))?;
-            if let PublicationGitResult::Success(output) = result {
-                let text = String::from_utf8_lossy(output.stdout().bytes());
-                let object = text
-                    .split_ascii_whitespace()
-                    .next()
-                    .ok_or_else(|| {
-                        PublicationError::ExternalOutcomeUnknown(
-                            "ls-remote returned no object".to_owned(),
-                        )
+            .await;
+            match result {
+                PublicationExecutionDisposition::Success(output) => {
+                    let text = String::from_utf8_lossy(output.stdout().bytes());
+                    let object = text
+                        .split_ascii_whitespace()
+                        .next()
+                        .ok_or_else(|| {
+                            PublicationError::ExternalOutcomeUnknown(
+                                "ls-remote returned no object".to_owned(),
+                            )
+                        })
+                        .and_then(|value| {
+                            GitObjectId::parse(value.to_owned()).map_err(PublicationError::Model)
+                        })?;
+                    Ok(ExternalObservation::Push {
+                        object: Some(object),
                     })
-                    .and_then(|value| {
-                        GitObjectId::parse(value.to_owned()).map_err(PublicationError::Model)
-                    })?;
-                Ok(ExternalObservation::Push {
-                    object: Some(object),
-                })
-            } else {
-                let PublicationGitResult::NonZero { status, output } = result else {
-                    unreachable!("success handled above")
-                };
-                if status.code() == Some(2) {
+                }
+                PublicationExecutionDisposition::NonZeroExit { status, output: _ }
+                    if status.code() == Some(2) =>
+                {
                     Ok(ExternalObservation::Push { object: None })
-                } else {
+                }
+                PublicationExecutionDisposition::NonZeroExit { status, output } => {
                     Err(PublicationError::ExternalOutcomeUnknown(format!(
                         "publication remote observation exited with {status}; {}",
-                        git_output_diagnostic(&output)
+                        output_diagnostic(&output)
                     )))
                 }
+                failure => Err(PublicationError::ExternalOutcomeUnknown(
+                    execution_failure_diagnostic(failure),
+                )),
             }
         }
         PublicationTarget::Fsck => Ok(ExternalObservation::Fsck),
     }
 }
 
-enum PublicationGitResult {
-    Success(ProcessOutput),
-    NonZero {
-        status: ExitStatus,
-        output: ProcessOutput,
-    },
-}
-
-enum GitExecutionFailureKind {
-    Spawn,
-    Wait,
-    Output,
-    Timeout,
-}
-
-struct GitExecutionFailure {
-    kind: GitExecutionFailureKind,
-    diagnostic: String,
-}
-
-async fn run_publication_git(
-    worktree: &Path,
-    arguments: Vec<OsString>,
-    deadline: Duration,
-    label: &'static str,
-) -> Result<PublicationGitResult, GitExecutionFailure> {
-    let request = ProcessRequest::new(
-        OsString::from("git"),
-        arguments,
-        worktree.to_path_buf(),
-        deadline,
-        GIT_STREAM_LIMIT,
-        GIT_STREAM_LIMIT,
-        label.to_owned(),
-    )
-    .with_environment(vec![(
-        OsString::from("GIT_CONFIG_NOSYSTEM"),
-        OsString::from("1"),
-    )]);
-    publication_git_outcome(deadline, label, execute(request).await)
-}
-
-fn publication_git_outcome(
-    deadline: Duration,
-    label: &'static str,
-    outcome: ProcessOutcome,
-) -> Result<PublicationGitResult, GitExecutionFailure> {
-    match outcome {
-        ProcessOutcome::Success { output, .. } => Ok(PublicationGitResult::Success(output)),
-        ProcessOutcome::NonZeroExit { status, output, .. } => {
-            Ok(PublicationGitResult::NonZero { status, output })
+fn execution_failure_diagnostic(failure: PublicationExecutionDisposition) -> String {
+    match failure {
+        PublicationExecutionDisposition::SpawnFailed(diagnostic)
+        | PublicationExecutionDisposition::WaitFailed(diagnostic)
+        | PublicationExecutionDisposition::OutputFailed(diagnostic)
+        | PublicationExecutionDisposition::CompleteTimeoutCleanup(diagnostic)
+        | PublicationExecutionDisposition::IncompleteCleanup(diagnostic)
+        | PublicationExecutionDisposition::ExecutorOwnerLost(diagnostic) => diagnostic,
+        PublicationExecutionDisposition::Success(_) => {
+            "publication Git unexpectedly reported success".to_owned()
         }
-        ProcessOutcome::SpawnFailure { error, .. } => Err(GitExecutionFailure {
-            kind: GitExecutionFailureKind::Spawn,
-            diagnostic: format!("{label} spawn failed: {error}"),
-        }),
-        ProcessOutcome::WaitFailure { error, output, .. } => Err(GitExecutionFailure {
-            kind: GitExecutionFailureKind::Wait,
-            diagnostic: format!(
-                "{label} wait failed: {error}; {}",
-                git_output_diagnostic(&output)
-            ),
-        }),
-        ProcessOutcome::OutputFailure { output, .. } => Err(GitExecutionFailure {
-            kind: GitExecutionFailureKind::Output,
-            diagnostic: format!(
-                "{label} output capture failed; {}",
-                git_output_diagnostic(&output)
-            ),
-        }),
-        ProcessOutcome::TimedOut {
-            cleanup, output, ..
-        } => {
-            let cleanup = match cleanup {
-                super::process::TimeoutCleanup::Complete(_) => "complete",
-                super::process::TimeoutCleanup::Incomplete(_) => "incomplete",
-            };
-            Err(GitExecutionFailure {
-                kind: GitExecutionFailureKind::Timeout,
-                diagnostic: format!(
-                    "{label} timed out after {deadline:?} with {cleanup} cleanup; {}",
-                    git_output_diagnostic(&output)
-                ),
-            })
-        }
-        ProcessOutcome::ExecutorOwnerLost => Err(GitExecutionFailure {
-            kind: GitExecutionFailureKind::Timeout,
-            diagnostic: "publication Git executor owner lost; cleanup is unproven".to_owned(),
-        }),
+        PublicationExecutionDisposition::NonZeroExit { status, output } => format!(
+            "publication Git exited with {status}; {}",
+            output_diagnostic(&output)
+        ),
     }
-}
-
-fn git_output_diagnostic(output: &ProcessOutput) -> String {
-    let stdout_state = if output.stdout().truncated() {
-        "stdout truncated"
-    } else {
-        "stdout complete"
-    };
-    let stderr_state = if output.stderr().truncated() {
-        "stderr truncated"
-    } else {
-        "stderr complete"
-    };
-    format!(
-        "[{stdout_state}] {} [{stderr_state}] {}",
-        String::from_utf8_lossy(output.stdout().bytes()),
-        String::from_utf8_lossy(output.stderr().bytes())
-    )
 }
 
 fn external_contains_expected(observation: &ExternalObservation, expected: &GitObjectId) -> bool {
@@ -1642,28 +1697,4 @@ fn publication_prepared_digest(
 fn append_part(output: &mut Vec<u8>, value: &[u8]) {
     output.extend_from_slice(&u64::try_from(value.len()).unwrap_or(u64::MAX).to_be_bytes());
     output.extend_from_slice(value);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn executor_owner_loss_preserves_unknown_external_outcome() {
-        let Err(failure) = publication_git_outcome(
-            Duration::from_secs(1),
-            "unused publication Git label",
-            ProcessOutcome::ExecutorOwnerLost,
-        ) else {
-            panic!("owner loss unexpectedly succeeded publication Git");
-        };
-
-        assert!(matches!(&failure.kind, GitExecutionFailureKind::Timeout));
-        assert_eq!(
-            failure.diagnostic,
-            "publication Git executor owner lost; cleanup is unproven"
-        );
-        let command_failure = publication_command_failure(failure);
-        assert!(!command_failure.known_no_mutation);
-    }
 }

@@ -244,6 +244,9 @@ impl From<RetainedRepositoryMutationDiagnostic> for GitOperationError {
                 backup_path,
                 reason,
             })),
+            RetainedRepositoryMutationDiagnostic::Publication { .. } => {
+                Self::GitFailed(diagnostic.to_string())
+            }
             #[cfg(test)]
             RetainedRepositoryMutationDiagnostic::Synthetic { .. } => {
                 Self::GitFailed(diagnostic.to_string())

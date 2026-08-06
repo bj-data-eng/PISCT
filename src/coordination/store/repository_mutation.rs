@@ -8,7 +8,9 @@ use std::{
 use tokio::sync::Notify;
 
 use crate::coordination::{
-    domain::GitObjectId, git_operation::GeneratedMutationCleanupDisposition,
+    domain::{ContentDigest, GitObjectId, GitOperationId},
+    git_operation::GeneratedMutationCleanupDisposition,
+    git_publication::PublicationMutationCleanupDisposition,
 };
 
 const MAX_RETAINED_REASON_BYTES: usize = 1024;
@@ -21,6 +23,14 @@ pub(in crate::coordination) enum RetainedRepositoryMutationDiagnostic {
         observed_head: Option<GitObjectId>,
         candidate_path: PathBuf,
         backup_path: PathBuf,
+        reason: String,
+    },
+    Publication {
+        cleanup_disposition: PublicationMutationCleanupDisposition,
+        operation_id: GitOperationId,
+        prepared_operation_digest: ContentDigest,
+        attestation_digest: ContentDigest,
+        expected_object: GitObjectId,
         reason: String,
     },
     #[cfg(test)]
@@ -48,6 +58,24 @@ impl RetainedRepositoryMutationDiagnostic {
             reason: bounded_reason(reason),
         }
     }
+
+    pub(in crate::coordination) fn publication(
+        cleanup_disposition: PublicationMutationCleanupDisposition,
+        operation_id: GitOperationId,
+        prepared_operation_digest: ContentDigest,
+        attestation_digest: ContentDigest,
+        expected_object: GitObjectId,
+        reason: String,
+    ) -> Self {
+        Self::Publication {
+            cleanup_disposition,
+            operation_id,
+            prepared_operation_digest,
+            attestation_digest,
+            expected_object,
+            reason: bounded_reason(reason),
+        }
+    }
 }
 
 impl fmt::Display for RetainedRepositoryMutationDiagnostic {
@@ -70,6 +98,22 @@ impl fmt::Display for RetainedRepositoryMutationDiagnostic {
                     .map_or("unavailable", GitObjectId::as_str),
                 candidate_path.display(),
                 backup_path.display(),
+            ),
+            Self::Publication {
+                cleanup_disposition,
+                operation_id,
+                prepared_operation_digest,
+                attestation_digest,
+                expected_object,
+                reason,
+            } => write!(
+                formatter,
+                "Git publication has {} for operation '{}' (prepared digest '{}', attestation '{}', expected object '{}'): {reason}",
+                cleanup_disposition.as_str(),
+                operation_id.as_str(),
+                prepared_operation_digest.as_str(),
+                attestation_digest.as_str(),
+                expected_object.as_str(),
             ),
             #[cfg(test)]
             Self::Synthetic {
