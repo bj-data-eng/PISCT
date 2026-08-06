@@ -170,6 +170,37 @@ fn runtime_record_publication_rejects_temporary_and_final_replacement() {
     }
 }
 
+#[test]
+fn runtime_record_publication_rejects_predecessor_replaced_at_removal_boundary() {
+    let root = temporary_root("runtime-record-predecessor-removal-replacement");
+    fs::create_dir(&root).expect("runtime root");
+    let database = root.join("coordination.db");
+    let paths = RuntimePaths::for_database(&database);
+    let record = test_runtime_record(&database);
+    let replacement = b"removal-boundary replacement bytes must remain exact".to_vec();
+    write_owner_only(&paths.record, b"validated predecessor record");
+    let displaced = root.join("displaced-removal-boundary-record");
+
+    let result = record.publish_with_checkpoint(&paths, |at, _, final_path| {
+        if at != RecordPublicationCheckpoint::PredecessorRemoval {
+            return;
+        }
+        fs::rename(final_path, &displaced).expect("displace predecessor at removal boundary");
+        write_owner_only(final_path, &replacement);
+    });
+
+    assert!(
+        result.is_err(),
+        "publication accepted a predecessor replaced at its removal boundary"
+    );
+    assert_eq!(
+        fs::read(&paths.record).expect("replacement predecessor bytes"),
+        replacement,
+        "rejected publication changed removal-boundary replacement bytes"
+    );
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
 #[tokio::test]
 async fn seventeen_concurrent_starts_elect_one_database_owner() {
     let root = temporary_root("shared-runtime-race");
@@ -535,6 +566,52 @@ fn lease_cleanup_preserves_a_record_owned_by_another_generation() {
         .expect("runtime record read")
         .expect("preserved replacement record");
     assert_eq!(preserved.generation, replacement.generation);
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
+#[test]
+fn lease_cleanup_rejects_record_replaced_at_removal_boundary() {
+    let root = temporary_root("shared-runtime-cleanup-removal-replacement");
+    fs::create_dir(&root).expect("runtime root");
+    let config = test_config(&root);
+    let database = normalize_database_path(&config.database_path).expect("database path");
+    let paths = RuntimePaths::for_database(&database);
+    let lease = RuntimeLease::acquire(&paths)
+        .expect("runtime lease")
+        .expect("uncontended runtime lease");
+    let identity = RuntimeIdentity::for_database(&database);
+    RuntimeRecord::new(
+        &identity,
+        lease.generation,
+        LoopbackEndpoint::from_bound(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4321))
+            .expect("owned endpoint"),
+    )
+    .publish(&paths)
+    .expect("owned runtime record");
+    let replacement = RuntimeRecord::new(
+        &identity,
+        RuntimeGeneration::new(),
+        LoopbackEndpoint::from_bound(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4322))
+            .expect("replacement endpoint"),
+    );
+    let replacement_bytes = serde_json::to_vec(&replacement).expect("replacement record bytes");
+    let displaced = root.join("displaced-cleanup-record");
+
+    let result = lease.cleanup_record_with_checkpoint(|record_path| {
+        fs::rename(record_path, &displaced).expect("displace record at cleanup boundary");
+        write_owner_only(record_path, &replacement_bytes);
+    });
+
+    assert!(
+        result.is_err(),
+        "lease cleanup accepted a record replaced at its removal boundary"
+    );
+    assert_eq!(
+        fs::read(&paths.record).expect("replacement cleanup bytes"),
+        replacement_bytes,
+        "rejected lease cleanup changed removal-boundary replacement bytes"
+    );
+    drop(lease);
     fs::remove_dir_all(root).expect("runtime cleanup");
 }
 

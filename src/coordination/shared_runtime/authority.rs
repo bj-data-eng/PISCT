@@ -317,19 +317,47 @@ impl RuntimeLease {
         }
         validate_lease_descriptor_path(&self._file, &self.paths.lease, None)
     }
+
+    #[cfg(test)]
+    pub(super) fn cleanup_record_with_checkpoint<F>(
+        &self,
+        checkpoint: F,
+    ) -> Result<(), SharedRuntimeError>
+    where
+        F: FnOnce(&Path),
+    {
+        self.cleanup_record_with_checkpoint_impl(checkpoint)
+    }
+
+    fn cleanup_record_with_checkpoint_impl<F>(
+        &self,
+        checkpoint: F,
+    ) -> Result<(), SharedRuntimeError>
+    where
+        F: FnOnce(&Path),
+    {
+        if lease_generation(&self.paths.lease) != Some(self.generation) {
+            return Ok(());
+        }
+        let Some((record, file)) =
+            read_record_descriptor_with_checkpoint_impl(&self.paths.record, |_| {})?
+        else {
+            return Ok(());
+        };
+        if RuntimeGeneration::parse(&record.generation).ok() != Some(self.generation) {
+            return Ok(());
+        }
+        remove_record_path_if_descriptor_matches_with_checkpoint(
+            &file,
+            &self.paths.record,
+            checkpoint,
+        )
+    }
 }
 
 impl Drop for RuntimeLease {
     fn drop(&mut self) {
-        let owns_lease = lease_generation(&self.paths.lease) == Some(self.generation);
-        let owns_record = read_record(&self.paths.record)
-            .ok()
-            .flatten()
-            .and_then(|record| RuntimeGeneration::parse(&record.generation).ok())
-            == Some(self.generation);
-        if owns_lease && owns_record {
-            let _ = fs::remove_file(&self.paths.record);
-        }
+        let _ = self.cleanup_record_with_checkpoint_impl(|_| {});
         let _ = self._file.unlock();
     }
 }
@@ -459,6 +487,7 @@ impl RuntimeRecord {
 enum RecordPublicationPhase {
     TemporaryValidated,
     PredecessorValidated,
+    PredecessorRemoval,
     FinalRenamed,
 }
 
@@ -467,6 +496,7 @@ enum RecordPublicationPhase {
 pub(super) enum RecordPublicationCheckpoint {
     TemporaryValidated,
     PredecessorValidated,
+    PredecessorRemoval,
     FinalRenamed,
 }
 
@@ -476,6 +506,7 @@ impl From<RecordPublicationPhase> for RecordPublicationCheckpoint {
         match value {
             RecordPublicationPhase::TemporaryValidated => Self::TemporaryValidated,
             RecordPublicationPhase::PredecessorValidated => Self::PredecessorValidated,
+            RecordPublicationPhase::PredecessorRemoval => Self::PredecessorRemoval,
             RecordPublicationPhase::FinalRenamed => Self::FinalRenamed,
         }
     }
@@ -585,7 +616,8 @@ fn require_single_database_link(
 }
 
 pub(super) fn read_record(path: &Path) -> Result<Option<RuntimeRecord>, SharedRuntimeError> {
-    read_record_with_checkpoint_impl(path, |_| {})
+    read_record_descriptor_with_checkpoint_impl(path, |_| {})
+        .map(|record| record.map(|(record, _file)| record))
 }
 
 #[cfg(test)]
@@ -596,13 +628,14 @@ pub(super) fn read_record_with_checkpoint<F>(
 where
     F: FnOnce(&Path),
 {
-    read_record_with_checkpoint_impl(path, checkpoint)
+    read_record_descriptor_with_checkpoint_impl(path, checkpoint)
+        .map(|record| record.map(|(record, _file)| record))
 }
 
-fn read_record_with_checkpoint_impl<F>(
+fn read_record_descriptor_with_checkpoint_impl<F>(
     path: &Path,
     checkpoint: F,
-) -> Result<Option<RuntimeRecord>, SharedRuntimeError>
+) -> Result<Option<(RuntimeRecord, fs::File)>, SharedRuntimeError>
 where
     F: FnOnce(&Path),
 {
@@ -627,7 +660,7 @@ where
     }
     validate_record_descriptor_path(&file, path, None)?;
     serde_json::from_slice(&bytes)
-        .map(Some)
+        .map(|record| Some((record, file)))
         .map_err(|error| SharedRuntimeError::InvalidRecord(error.to_string()))
 }
 
@@ -806,23 +839,74 @@ where
         final_path,
     );
     validate_record_descriptor_path(&file, final_path, None)?;
-    fs::remove_file(final_path)?;
-    drop(file);
-    Ok(())
+    remove_record_path_if_descriptor_matches_with_checkpoint(&file, final_path, |final_path| {
+        checkpoint(
+            RecordPublicationPhase::PredecessorRemoval,
+            temporary,
+            final_path,
+        );
+    })
 }
 
 fn remove_record_path_if_descriptor_matches(
     file: &fs::File,
     path: &Path,
 ) -> Result<(), SharedRuntimeError> {
+    remove_record_path_if_descriptor_matches_with_checkpoint(file, path, |_| {})
+}
+
+fn remove_record_path_if_descriptor_matches_with_checkpoint<F>(
+    file: &fs::File,
+    path: &Path,
+    checkpoint: F,
+) -> Result<(), SharedRuntimeError>
+where
+    F: FnOnce(&Path),
+{
     match fs::symlink_metadata(path) {
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     }
     validate_record_descriptor_path(file, path, None)?;
-    fs::remove_file(path)?;
-    Ok(())
+    let removal_parent = path.parent().ok_or_else(|| {
+        SharedRuntimeError::InvalidRecord("runtime record path has no parent".into())
+    })?;
+    let removal_directory = removal_parent.join(format!(
+        ".surgeist-record-remove-{}",
+        Uuid::now_v7().simple()
+    ));
+    fs::create_dir(&removal_directory)?;
+    let quarantined = removal_directory.join("record");
+    checkpoint(path);
+    let result = (|| {
+        fs::rename(path, &quarantined)?;
+        if let Err(error) = validate_record_descriptor_path(file, &quarantined, None) {
+            restore_quarantined_record(&quarantined, path)?;
+            return Err(error);
+        }
+        fs::remove_file(&quarantined)?;
+        Ok(())
+    })();
+    let _ = fs::remove_dir(removal_directory);
+    result
+}
+
+fn restore_quarantined_record(
+    quarantined: &Path,
+    original_path: &Path,
+) -> Result<(), SharedRuntimeError> {
+    match fs::symlink_metadata(original_path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::hard_link(quarantined, original_path)?;
+            fs::remove_file(quarantined)?;
+            Ok(())
+        }
+        Ok(_) => Err(SharedRuntimeError::InvalidRecord(
+            "runtime record path was occupied while restoring a replacement".into(),
+        )),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn validate_owner_only_file(
