@@ -61,8 +61,10 @@
 - `RepositoryMutationGuard::fail_closed` consumes the active guard. The slot's
   named `FailClosedAdmissionOwner` contains an Arc back to its own explicit
   registry, forming an intentional per-family retention cycle; no ordinary error
-  owns or releases this state. A private `cfg(test)` release operation exists only
-  for fixture cleanup.
+  owns or releases this state. The owner also holds the sole retained mutation
+  evidence; returned errors are independent diagnostic copies. A private
+  `cfg(test)` RAII release guard breaks fixture retention on every completed or
+  unwinding test path and is absent from production compilation.
 - Retained diagnostics are a closed private enum, not strings: generated evidence
   carries cleanup disposition, expected parent, optional observed HEAD, candidate
   and backup paths; publication evidence carries cleanup disposition, operation
@@ -121,7 +123,11 @@
   - consuming a guard into `fail_closed` stores a closed typed diagnostic and
     subsequent acquisition returns it within a bounded deadline;
   - `FailClosedAdmissionOwner` creates only a per-family self-retention cycle;
-    production has no release path, while `cfg(test)` fixture cleanup can break it;
+    production has no release path, while a `cfg(test)` fixture-release guard
+    breaks it on drop;
+  - every focused fixture that enters `fail_closed` installs that release guard
+    before transition, proves retained state first, and leaves no retained family
+    after the test returns or unwinds;
   - explicit independently constructed families do not share slots or state;
   - store responsibility is separated without duplicate monolith, compatibility
     shim, public API, dependency, schema, serialization, or unsafe change.
@@ -180,12 +186,18 @@
 - Acceptance criteria:
   - each injection optionally observes HEAD only for diagnostic evidence, never
     as restoration authority;
-  - candidate and backup bytes remain exact, swap ownership is transferred into
-    `GeneratedCommitAmbiguity`, and durable state stays `prepared`;
+  - candidate and backup bytes remain exact; consuming the swap and mutation
+    guard transfers the sole retained evidence into the registry's
+    `FailClosedAdmissionOwner`, while the returned `GeneratedCommitAmbiguity` is
+    an independent closed diagnostic copy and durable state stays `prepared`;
   - the consumed guard installs generated fail-closed evidence containing expected
     parent, optional observed HEAD, both paths, disposition, and bounded reason;
   - a bounded repeat returns the retained ambiguity promptly, writes no journal
     transition, creates no commit, and changes no evidence bytes;
+  - dropping the first returned ambiguity error does not release admission or
+    alter candidate/backup bytes; the repeat still returns the retained copy;
+  - each fail-closed fixture uses T01's private RAII release guard after all
+    retained-state assertions;
   - complete-cleanup unchanged-HEAD restoration and exact advanced-HEAD recovery
     remain green.
 - Exact commands:
@@ -221,6 +233,8 @@
     evidence with operation/attestation identity and expected object;
   - bounded repeat publication returns retained unknown outcome promptly without
     consuming/retrying attestation or writing another transition;
+  - dropping the first returned error does not release admission, and each
+    fail-closed fixture uses T01's private RAII release guard after assertions;
   - spawn failure, ordinary nonzero, complete cleanup, exact expected-remote
     observation, interruption recovery, and one-use attestation behavior remain
     green;
@@ -258,6 +272,8 @@
     filesystem mutation;
   - ordinary active exclusion still waits and wakes on guard drop;
   - a separately constructed explicit family remains independent and available;
+  - every fail-closed integration fixture uses T01's private RAII release guard so
+    retained test families are broken after assertions or unwinding;
   - C04 can query and carry the exact registry Arc; no fresh family is silently
     constructed inside a clone, dashboard, service, or shared-runtime seam.
 - Exact commands:
@@ -303,7 +319,6 @@ cargo test --offline --locked --all-targets
 checks/conformance-comprehensive
 checks/conformance-stress
 cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
-cargo clippy --offline --locked --all-targets -- -A warnings -W clippy::pedantic -W clippy::nursery
 cargo build --offline --locked --release --bin surgeist-agent-mcp
 checks/node-tests
 checks/plugin-validation
