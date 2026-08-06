@@ -92,9 +92,11 @@
 - The reaper owner has a `Drop` backstop. A private `cfg(test)` retention sink can
   capture and later release retained owners only after tests prove lease
   reacquisition is excluded; production retains fail-closed ownership directly.
-- Repository admission supplies only a deterministic retained-state query over
-  the exact registry Arc. It does not duplicate or move the sole retained Git
-  evidence from C03's `FailClosedAdmissionOwner`.
+- Repository admission supplies one read-only aggregate predicate over the exact
+  registry Arc. It is true exactly when any canonical-repository slot in that
+  runtime family is `fail_closed`; `available` and `active` slots are false. The
+  query does not clone, duplicate, move, or release any retained owner/diagnostic
+  from C03's `FailClosedAdmissionOwner`.
 - Preserve user-owned `tmp/`; do not inspect, edit, stage, or publish it. Use only
   already-installed locked/offline tooling. Surgeist-owned Rust remains free of
   `unsafe`.
@@ -152,8 +154,9 @@
 
 ### P06-C04-T02. Bind runtime record reads and publication to descriptors
 
-- Files/area: `src/coordination/shared_runtime/authority.rs` and focused
-  `src/coordination/shared_runtime/tests.rs` only.
+- Files/area: `src/coordination/shared_runtime/authority.rs`, removal of the
+  separate record deletion from `leader.rs`, and focused
+  `src/coordination/shared_runtime/tests.rs`.
 - Intended behavior/outcome: record acceptance and publication are proven against
   one validated descriptor and its stable path identity, with the 4 KiB bound
   enforced by the descriptor read itself.
@@ -172,9 +175,12 @@
   - the descriptor read consumes at most `MAX_RECORD_BYTES + 1`, rejects the extra
     byte, revalidates path identity, and only then deserializes;
   - temporary creation, descriptor validation, serialization, sync, rename, and
-    final descriptor/path validation form one publication boundary;
+    final descriptor/path validation form one publication boundary; that
+    primitive also owns safe replacement/removal of an existing final record, and
+    `LeaderRuntime` performs no independent record-path mutation;
   - temporary and final replacement fixtures preserve replacement target bytes
-    and never publish an unvalidated token;
+    and never publish an unvalidated token; an existing predecessor replaced at
+    the removal/rename boundary is also byte-preserved on rejection;
   - ordinary absent, valid, malformed, stale-generation, cleanup, and follower
     discovery behavior remains green;
   - no public API, dependency, schema, Windows-path policy, leader, or unsafe
@@ -252,6 +258,8 @@
     owner/backstop or test retention sink exists;
   - `fail_closed_repository_admission_retains_runtime_authority` fails because
     leader shutdown does not inspect the exact C03 registry.
+  - `aggregate_fail_closed_state_reports_any_retained_slot_without_moving_evidence`
+    fails because the registry has no family-wide retained-state predicate.
 - Acceptance criteria:
   - `LeaderRuntime::drop` requests shutdown once and transfers runtime, lease,
     exact registry Arc, and task owner into a reaper owner without blocking;
@@ -261,9 +269,12 @@
     Tokio runtime each transfer every resource into the named fail-closed owner;
   - the reaper owner's `Drop` backstop prevents lease release when its future is
     aborted or panics;
-  - the registry query is deterministic and read-only, retains no duplicate
-    evidence, and operates on the Arc pointer-identical with store/service/
-    dashboard ownership;
+  - the registry predicate examines every slot in the exact family and is true
+    iff at least one is `fail_closed`; active/available-only families return
+    false, and querying leaves every retained owner and diagnostic unchanged;
+  - leader tests exercise that predicate through the Arc pointer-identical with
+    store/service/dashboard ownership, with a fail-closed slot distinct from any
+    other available or active slot still forcing reaper retention;
   - private `cfg(test)` controls expose observable transfer checkpoints and a
     retention sink; every retained fixture proves exclusion, then releases its
     captured owner on normal and unwinding paths;
@@ -277,6 +288,7 @@
   - `cargo test --offline --locked --lib coordination::shared_runtime::tests::cancelled_reaper_retains_runtime_authority -- --exact --nocapture`
   - `cargo test --offline --locked --lib coordination::shared_runtime::tests::leader_drop_without_runtime_retains_runtime_authority -- --exact --nocapture`
   - `cargo test --offline --locked --lib coordination::shared_runtime::tests::fail_closed_repository_admission_retains_runtime_authority -- --exact --nocapture`
+  - `cargo test --offline --locked --lib coordination::store::repository_mutation::tests::aggregate_fail_closed_state_reports_any_retained_slot_without_moving_evidence -- --exact --nocapture`
   - `cargo test --offline --locked --lib coordination::shared_runtime::tests -- --nocapture`
   - `cargo test --offline --locked --lib coordination::store::repository_mutation::tests -- --nocapture`
   - `cargo test --offline --locked --lib coordination::runtime::tests -- --nocapture`
@@ -339,6 +351,9 @@ and clean task and holistic reviews under the installed Surgeist profiles.
 Run these exact commands from the published C04 candidate on a Windows machine:
 
 ```text
+cargo test --offline --locked --lib coordination::shared_runtime::tests::runtime_record_read_rejects_replacement_after_descriptor_validation -- --exact --nocapture
+cargo test --offline --locked --lib coordination::shared_runtime::tests::runtime_record_read_rejects_descriptor_bytes_beyond_limit -- --exact --nocapture
+cargo test --offline --locked --lib coordination::shared_runtime::tests::runtime_record_publication_rejects_temporary_and_final_replacement -- --exact --nocapture
 cargo test --offline --locked --lib coordination::shared_runtime::tests::windows_database_outside_localappdata_is_rejected_before_runtime_sidecar_io -- --exact --nocapture
 cargo test --offline --locked --lib coordination::shared_runtime::tests::cancelled_leader_future_reaps_and_allows_reacquisition -- --exact --nocapture
 cargo test --offline --locked --lib coordination::shared_runtime::tests::incomplete_peer_shutdown_retains_runtime_authority -- --exact --nocapture
@@ -353,8 +368,11 @@ cargo build --offline --locked --release --bin surgeist-agent-mcp
 checks/node-tests
 ```
 
-The local C04 completion report records this handoff and explicitly leaves Windows
-runtime compatibility unclaimed until those commands execute successfully there.
+The three focused record commands validate Windows volume/file-index, disk-file,
+single-link, bound, and replacement behavior on that platform; local results do
+not substitute for them. The local C04 completion report records this handoff and
+explicitly leaves Windows runtime compatibility unclaimed until all commands
+execute successfully there.
 
 ### Handoff
 
