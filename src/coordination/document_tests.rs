@@ -478,6 +478,213 @@ async fn search_is_canonical_and_bounded_across_drafts_and_revisions() {
 }
 
 #[tokio::test]
+async fn search_treats_sql_metacharacters_as_literal_text() {
+    let (store, workspace_id) = store_with_imported_hierarchy(Vec::new()).await;
+    let percent = SectionId::generate();
+    let underscore = SectionId::generate();
+    let backslash = SectionId::generate();
+    let mixed = SectionId::generate();
+    store
+        .execute(&edit_command(
+            CommandId::generate(),
+            &workspace_id,
+            1,
+            "P02",
+            0,
+            vec![
+                insert(
+                    percent.clone(),
+                    None,
+                    1,
+                    "Percent 100% ready",
+                    "Percent body",
+                ),
+                insert(
+                    underscore.clone(),
+                    None,
+                    2,
+                    "Underscore marker",
+                    "value_with_separator",
+                ),
+                insert(
+                    backslash.clone(),
+                    None,
+                    3,
+                    r"Backslash C:\work",
+                    "Backslash body",
+                ),
+                insert(
+                    mixed.clone(),
+                    None,
+                    4,
+                    "Mixed marker",
+                    r"Ship 50%_\DoNe safely",
+                ),
+                insert(
+                    SectionId::generate(),
+                    None,
+                    5,
+                    "Ordinary decoy",
+                    "No search punctuation here",
+                ),
+            ],
+        ))
+        .await
+        .expect("document edit");
+    store
+        .execute(&publish_revision(
+            &workspace_id,
+            2,
+            "P02",
+            1,
+            CommandId::generate(),
+        ))
+        .await
+        .expect("document revision");
+
+    for (query, expected_sections) in [
+        ("%", vec![&percent, &mixed]),
+        ("_", vec![&underscore, &mixed]),
+        (r"\", vec![&backslash, &mixed]),
+        (r"50%_\done", vec![&mixed]),
+    ] {
+        let result = store
+            .search_documents(
+                &DocumentSearchRequest::new(
+                    workspace_id.clone(),
+                    path("P02"),
+                    query,
+                    20,
+                    128,
+                    true,
+                )
+                .expect("search request"),
+            )
+            .await
+            .expect("literal search");
+        assert_eq!(
+            result.matches().len(),
+            expected_sections.len() * 2,
+            "query {query:?}"
+        );
+        assert!(
+            result
+                .matches()
+                .iter()
+                .all(|matched| expected_sections.contains(&matched.section_id())),
+            "query {query:?} returned an unrelated section: {:?}",
+            result.matches()
+        );
+        let normalized_query = query.to_ascii_lowercase();
+        assert!(
+            result.matches().iter().all(|matched| matched
+                .excerpt()
+                .to_ascii_lowercase()
+                .contains(&normalized_query)),
+            "query {query:?} selected an excerpt without the literal: {:?}",
+            result.matches()
+        );
+    }
+}
+
+#[tokio::test]
+async fn search_ascii_case_and_non_ascii_exactness_match_selection_and_excerpt() {
+    let (store, workspace_id) = store_with_imported_hierarchy(Vec::new()).await;
+    let ascii_heading = SectionId::generate();
+    let upper_non_ascii = SectionId::generate();
+    let lower_non_ascii = SectionId::generate();
+    store
+        .execute(&edit_command(
+            CommandId::generate(),
+            &workspace_id,
+            1,
+            "P02",
+            0,
+            vec![
+                insert(
+                    ascii_heading.clone(),
+                    None,
+                    1,
+                    "MiXeD Heading",
+                    "Ordinary body",
+                ),
+                insert(
+                    upper_non_ascii.clone(),
+                    None,
+                    2,
+                    "Unicode exact source",
+                    "prefix AsCiI needle É suffix",
+                ),
+                insert(
+                    lower_non_ascii.clone(),
+                    None,
+                    3,
+                    "Unicode fold decoy",
+                    "prefix AsCiI needle é suffix",
+                ),
+            ],
+        ))
+        .await
+        .expect("document edit");
+    store
+        .execute(&publish_revision(
+            &workspace_id,
+            2,
+            "P02",
+            1,
+            CommandId::generate(),
+        ))
+        .await
+        .expect("document revision");
+
+    for (query, expected_section, expected_excerpt) in [
+        ("mixed heading", &ascii_heading, "MiXeD Heading"),
+        (
+            "ascii NEEDLE É",
+            &upper_non_ascii,
+            "prefix AsCiI needle É suffix",
+        ),
+        (
+            "ascii needle é",
+            &lower_non_ascii,
+            "prefix AsCiI needle é suffix",
+        ),
+    ] {
+        let result = store
+            .search_documents(
+                &DocumentSearchRequest::new(
+                    workspace_id.clone(),
+                    path("P02"),
+                    query,
+                    20,
+                    128,
+                    true,
+                )
+                .expect("search request"),
+            )
+            .await
+            .expect("case-sensitive search");
+        assert_eq!(result.matches().len(), 2, "query {query:?}");
+        assert!(
+            result
+                .matches()
+                .iter()
+                .all(|matched| matched.section_id() == expected_section),
+            "query {query:?} returned the wrong case variant: {:?}",
+            result.matches()
+        );
+        assert!(
+            result
+                .matches()
+                .iter()
+                .all(|matched| matched.excerpt() == expected_excerpt),
+            "query {query:?} selected the wrong excerpt source: {:?}",
+            result.matches()
+        );
+    }
+}
+
+#[tokio::test]
 async fn search_orders_the_complete_union_before_truncating_independent_of_insertion_order() {
     let left = bounded_search_page(&[3, 1, 2]).await;
     let right = bounded_search_page(&[2, 3, 1]).await;

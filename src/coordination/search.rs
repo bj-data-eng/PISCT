@@ -30,6 +30,25 @@ pub(super) const MAX_SEARCH_RESULTS: usize = 100;
 pub(super) const MAX_SEARCH_QUERY_BYTES: usize = 256;
 pub(super) const MAX_SEARCH_EXCERPT_BYTES: usize = 1024;
 
+fn ascii_lowercase(value: &str) -> String {
+    value
+        .chars()
+        .map(|character| {
+            if character.is_ascii_uppercase() {
+                character.to_ascii_lowercase()
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
+fn literal_search_pattern(normalized_query: &str) -> String {
+    let escaped_backslashes = normalized_query.replace('\\', "\\\\");
+    let escaped_metacharacters = escaped_backslashes.replace('%', "\\%").replace('_', "\\_");
+    format!("%{escaped_metacharacters}%")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg(test)]
 pub(super) enum SectionDocumentSelector {
@@ -397,7 +416,8 @@ impl CoordinationStore {
         request: &DocumentSearchRequest,
     ) -> Result<DocumentSearchResult, CoordinationStoreError> {
         let connection = self.database.connect()?;
-        let pattern = format!("%{}%", request.query.to_lowercase());
+        let normalized_query = ascii_lowercase(&request.query);
+        let pattern = literal_search_pattern(&normalized_query);
         let row_limit = i64::try_from(request.limit + 1)
             .map_err(|_| CoordinationStoreError::InvalidSearchBound("limit"))?;
         let mut rows = connection
@@ -418,7 +438,8 @@ impl CoordinationStore {
                        AND entity.archived = 0
                        AND section.archived = 0
                        AND (entity.canonical_path = ? OR entity.canonical_path LIKE ?)
-                       AND (lower(section.heading) LIKE ? OR lower(section.body) LIKE ?)
+                       AND (lower(section.heading) LIKE ? ESCAPE '\\'
+                            OR lower(section.body) LIKE ? ESCAPE '\\')
                      UNION ALL
                      SELECT revision.entity_path AS entity_path,
                             revision.revision_path AS revision_path,
@@ -432,7 +453,8 @@ impl CoordinationStore {
                        AND revision.workspace_id = ?
                        AND section.archived = 0
                        AND (revision.entity_path = ? OR revision.entity_path LIKE ?)
-                       AND (lower(section.heading) LIKE ? OR lower(section.body) LIKE ?)
+                       AND (lower(section.heading) LIKE ? ESCAPE '\\'
+                            OR lower(section.body) LIKE ? ESCAPE '\\')
                  )
                  ORDER BY entity_path COLLATE BINARY,
                           revision_path IS NOT NULL,
@@ -461,14 +483,15 @@ impl CoordinationStore {
         while let Some(row) = rows.next().await? {
             let heading = Title::normalize(row.get::<String>(3)?)?;
             let body = row.get::<String>(4)?;
-            let source = if heading
-                .as_str()
-                .to_lowercase()
-                .contains(&request.query.to_lowercase())
-            {
-                heading.as_str()
+            let source = if ascii_lowercase(heading.as_str()).contains(&normalized_query) {
+                Some(heading.as_str())
+            } else if ascii_lowercase(&body).contains(&normalized_query) {
+                Some(body.as_str())
             } else {
-                body.as_str()
+                None
+            };
+            let Some(source) = source else {
+                continue;
             };
             let excerpt = truncate_utf8(source, request.excerpt_bytes);
             matches.push(DocumentSearchMatch {
