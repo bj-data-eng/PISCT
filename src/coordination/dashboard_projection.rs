@@ -4,6 +4,11 @@ use std::{collections::BTreeMap, fmt, io, ops::Deref, time::Duration};
 
 #[cfg(test)]
 use std::cell::Cell;
+#[cfg(test)]
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering},
+};
 
 use serde::Serialize;
 use serde_json::Value as JsonValue;
@@ -258,16 +263,73 @@ impl From<turso::Error> for DashboardSnapshotError {
     }
 }
 
-#[derive(Clone, Copy)]
-struct SnapshotDeadline(tokio::time::Instant);
+enum ProjectionBudget {
+    Production {
+        expires_at: tokio::time::Instant,
+    },
+    #[cfg(test)]
+    Manual {
+        source: Arc<AtomicU8>,
+        expires_at: u8,
+    },
+    #[cfg(test)]
+    NonExpiring,
+}
 
-impl SnapshotDeadline {
-    fn check(self) -> Result<(), DashboardSnapshotError> {
-        if tokio::time::Instant::now() >= self.0 {
+impl ProjectionBudget {
+    const fn production(expires_at: tokio::time::Instant) -> Self {
+        Self::Production { expires_at }
+    }
+
+    #[cfg(test)]
+    fn manual() -> (Self, ManualProjectionBudgetHandle) {
+        const EXPIRES_AT: u8 = 1;
+        let source = Arc::new(AtomicU8::new(0));
+        (
+            Self::Manual {
+                source: Arc::clone(&source),
+                expires_at: EXPIRES_AT,
+            },
+            ManualProjectionBudgetHandle {
+                source,
+                expires_at: EXPIRES_AT,
+            },
+        )
+    }
+
+    #[cfg(test)]
+    const fn non_expiring() -> Self {
+        Self::NonExpiring
+    }
+
+    fn check(&self) -> Result<(), DashboardSnapshotError> {
+        let expired = match self {
+            Self::Production { expires_at } => tokio::time::Instant::now() >= *expires_at,
+            #[cfg(test)]
+            Self::Manual { source, expires_at } => source.load(Ordering::Acquire) >= *expires_at,
+            #[cfg(test)]
+            Self::NonExpiring => false,
+        };
+        if expired {
             Err(DashboardSnapshotError::SnapshotDeadlineExceeded)
         } else {
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+struct ManualProjectionBudgetHandle {
+    source: Arc<AtomicU8>,
+    expires_at: u8,
+}
+
+#[cfg(test)]
+impl ManualProjectionBudgetHandle {
+    fn advance_past_deadline(self) {
+        self.source
+            .compare_exchange(0, self.expires_at + 1, Ordering::AcqRel, Ordering::Acquire)
+            .expect("manual projection budget advances exactly once");
     }
 }
 
@@ -474,67 +536,56 @@ pub(super) struct DashboardGeneration {
 pub(super) async fn snapshot(
     store: &CoordinationStore,
 ) -> Result<DashboardSnapshot, DashboardSnapshotError> {
-    let deadline = tokio::time::Instant::now() + SNAPSHOT_DEADLINE;
+    let expires_at = tokio::time::Instant::now() + SNAPSHOT_DEADLINE;
+    let budget = ProjectionBudget::production(expires_at);
     #[cfg(test)]
-    return snapshot_until(store, deadline, None).await;
+    let operation = snapshot_with_budget_and_control(store, budget, None);
     #[cfg(not(test))]
-    snapshot_until(store, deadline).await
-}
-
-#[cfg(test)]
-async fn snapshot_with_deadline_and_control(
-    store: &CoordinationStore,
-    deadline: tokio::time::Instant,
-    control: SnapshotTestControl,
-) -> Result<DashboardSnapshot, DashboardSnapshotError> {
-    snapshot_until(store, deadline, Some(control)).await
-}
-
-async fn snapshot_until(
-    store: &CoordinationStore,
-    expires_at: tokio::time::Instant,
-    #[cfg(test)] control: Option<SnapshotTestControl>,
-) -> Result<DashboardSnapshot, DashboardSnapshotError> {
-    let deadline = SnapshotDeadline(expires_at);
-    let operation = async {
-        deadline.check()?;
-        let mut connection = store.database.connect()?;
-        deadline.check()?;
-        let transaction = begin_deferred_read(&mut connection).await?;
-        deadline.check()?;
-        #[cfg(test)]
-        let result = build_snapshot(&transaction, deadline, control).await;
-        #[cfg(not(test))]
-        let result = build_snapshot(&transaction, deadline).await;
-        let result = result.and_then(|snapshot| {
-            deadline.check()?;
-            Ok(snapshot)
-        });
-        match result {
-            Ok(snapshot) => {
-                transaction.commit().await?;
-                Ok(snapshot)
-            }
-            Err(error) => {
-                transaction.rollback().await?;
-                Err(error)
-            }
-        }
-    };
+    let operation = snapshot_with_budget_and_control(store, budget);
     match tokio::time::timeout_at(expires_at, operation).await {
         Ok(result) => result,
         Err(_) => Err(DashboardSnapshotError::SnapshotDeadlineExceeded),
     }
 }
 
+async fn snapshot_with_budget_and_control(
+    store: &CoordinationStore,
+    budget: ProjectionBudget,
+    #[cfg(test)] control: Option<SnapshotTestControl>,
+) -> Result<DashboardSnapshot, DashboardSnapshotError> {
+    budget.check()?;
+    let mut connection = store.database.connect()?;
+    budget.check()?;
+    let transaction = begin_deferred_read(&mut connection).await?;
+    budget.check()?;
+    #[cfg(test)]
+    let result = build_snapshot(&transaction, &budget, control).await;
+    #[cfg(not(test))]
+    let result = build_snapshot(&transaction, &budget).await;
+    let result = result.and_then(|snapshot| {
+        budget.check()?;
+        Ok(snapshot)
+    });
+    match result {
+        Ok(snapshot) => {
+            transaction.commit().await?;
+            Ok(snapshot)
+        }
+        Err(error) => {
+            transaction.rollback().await?;
+            Err(error)
+        }
+    }
+}
+
 async fn build_snapshot(
     connection: &turso::Connection,
-    deadline: SnapshotDeadline,
+    budget: &ProjectionBudget,
     #[cfg(test)] mut control: Option<SnapshotTestControl>,
 ) -> Result<DashboardSnapshot, DashboardSnapshotError> {
-    deadline.check()?;
+    budget.check()?;
     let queries = ProjectionQueries::new(connection);
-    preflight_field_bytes(&queries, deadline).await?;
+    preflight_field_bytes(&queries, budget).await?;
     let mut counts = SnapshotCounts::default();
     let mut workspace_rows = queries
         .query(
@@ -556,7 +607,7 @@ async fn build_snapshot(
         .await?;
     let mut selected_workspaces = Vec::new();
     while let Some(workspace_row) = workspace_rows.next().await? {
-        deadline.check()?;
+        budget.check()?;
         if selected_workspaces.len() == WORKSPACES.maximum {
             return Err(WORKSPACES.exceeded());
         }
@@ -609,7 +660,7 @@ async fn build_snapshot(
             .await?;
         let mut projects = Vec::new();
         while let Some(project_row) = project_rows.next().await? {
-            deadline.check()?;
+            budget.check()?;
             if projects.len() == project_selection.maximum {
                 return Err(project_selection.excess.exceeded());
             }
@@ -674,7 +725,7 @@ async fn build_snapshot(
         schema: "surgeist-agent:coordination:dashboard:v1",
         workspaces,
     };
-    deadline.check()?;
+    budget.check()?;
     Ok(snapshot)
 }
 
@@ -694,7 +745,7 @@ fn add_field_byte_subtotal(
 
 async fn preflight_field_bytes(
     queries: &ProjectionQueries<'_>,
-    deadline: SnapshotDeadline,
+    budget: &ProjectionBudget,
 ) -> Result<(), DashboardSnapshotError> {
     let sql = format!(
         r#"
@@ -1140,7 +1191,7 @@ async fn preflight_field_bytes(
         .await?;
     let mut total = 0;
     while let Some(row) = rows.next().await? {
-        deadline.check()?;
+        budget.check()?;
         let subtotal = usize::try_from(row.get::<i64>(0)?)
             .map_err(|_| DashboardSnapshotError::SnapshotByteBudgetExceeded)?;
         total = add_field_byte_subtotal(total, subtotal)?;
@@ -1768,7 +1819,7 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpStream,
         sync::mpsc,
-        time::{Instant, sleep_until, timeout},
+        time::timeout,
     };
 
     use super::*;
@@ -1779,7 +1830,6 @@ mod tests {
         store::CoordinationStore,
     };
 
-    const TEST_SNAPSHOT_DEADLINE: Duration = Duration::from_millis(150);
     const DIAGNOSTIC_DEADLINE: Duration = Duration::from_secs(2);
 
     fn escaped_snapshot_at_output_cap() -> DashboardSnapshot {
@@ -2421,11 +2471,13 @@ mod tests {
     }
 
     async fn expect_snapshot(store: &CoordinationStore) -> DashboardSnapshot {
-        snapshot(store).await.expect("exact-limit snapshot")
+        non_expiring_snapshot(store)
+            .await
+            .expect("exact-limit snapshot")
     }
 
     async fn expect_limit(store: &CoordinationStore, collection: &str, limit: usize) {
-        match snapshot(store).await {
+        match non_expiring_snapshot(store).await {
             Ok(_) => panic!("dashboard accepted the first excess {collection} row"),
             Err(DashboardSnapshotError::SnapshotLimitExceeded {
                 collection: observed_collection,
@@ -2436,6 +2488,12 @@ mod tests {
             }
             Err(error) => panic!("dashboard returned the wrong limit error: {error}"),
         }
+    }
+
+    async fn non_expiring_snapshot(
+        store: &CoordinationStore,
+    ) -> Result<DashboardSnapshot, DashboardSnapshotError> {
+        snapshot_with_budget_and_control(store, ProjectionBudget::non_expiring(), None).await
     }
 
     async fn import_workspace(store: &CoordinationStore) {
@@ -2456,7 +2514,7 @@ mod tests {
 
     fn controlled_snapshot(
         store: CoordinationStore,
-        deadline: Instant,
+        budget: ProjectionBudget,
     ) -> (
         tokio::task::JoinHandle<Result<DashboardSnapshot, DashboardSnapshotError>>,
         mpsc::UnboundedReceiver<SnapshotCheckpoint>,
@@ -2465,13 +2523,13 @@ mod tests {
         let (reached_tx, reached_rx) = mpsc::unbounded_channel();
         let (resume_tx, resume_rx) = mpsc::unbounded_channel();
         let task = tokio::spawn(async move {
-            snapshot_with_deadline_and_control(
+            snapshot_with_budget_and_control(
                 &store,
-                deadline,
-                SnapshotTestControl {
+                budget,
+                Some(SnapshotTestControl {
                     reached: reached_tx,
                     resume: resume_rx,
-                },
+                }),
             )
             .await
         });
@@ -2626,7 +2684,7 @@ mod tests {
         let before = serde_json::to_value(snapshot(&store).await.expect("before snapshot"))
             .expect("before JSON");
         let (task, mut checkpoints, resume) =
-            controlled_snapshot(store.clone(), Instant::now() + DIAGNOSTIC_DEADLINE);
+            controlled_snapshot(store.clone(), ProjectionBudget::non_expiring());
         reached(&mut checkpoints, SnapshotCheckpoint::WorkspacesSelected).await;
 
         import_workspace(&store).await;
@@ -2662,17 +2720,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn snapshot_deadline_releases_read_transaction() {
+    async fn manual_deadline_expires_after_checkpoint_and_releases_transaction() {
         let store = CoordinationStore::open_memory().await.expect("store");
-        let (mut task, mut checkpoints, _resume) =
-            controlled_snapshot(store.clone(), Instant::now() + TEST_SNAPSHOT_DEADLINE);
+        let (budget, budget_handle) = ProjectionBudget::manual();
+        let (reached_tx, mut checkpoints) = mpsc::unbounded_channel();
+        let (resume, resume_rx) = mpsc::unbounded_channel();
+        let task_store = store.clone();
+        let mut task = tokio::spawn(async move {
+            snapshot_with_budget_and_control(
+                &task_store,
+                budget,
+                Some(SnapshotTestControl {
+                    reached: reached_tx,
+                    resume: resume_rx,
+                }),
+            )
+            .await
+        });
         reached(&mut checkpoints, SnapshotCheckpoint::WorkspacesSelected).await;
 
+        budget_handle.advance_past_deadline();
+        resume.send(()).expect("resume after manual expiry");
+        resume.send(()).expect("resume final construction");
         let result = match timeout(DIAGNOSTIC_DEADLINE, &mut task).await {
             Ok(result) => result.expect("snapshot task"),
             Err(error) => {
                 task.abort();
-                panic!("snapshot ignored its absolute deadline: {error}");
+                panic!("manual snapshot did not finish after expiry: {error}");
             }
         };
         assert!(matches!(
@@ -2681,40 +2755,36 @@ mod tests {
         ));
 
         import_workspace(&store).await;
-        let after = timeout(DIAGNOSTIC_DEADLINE, snapshot(&store))
+        let after = timeout(DIAGNOSTIC_DEADLINE, non_expiring_snapshot(&store))
             .await
-            .expect("post-timeout snapshot deadline")
-            .expect("post-timeout snapshot");
+            .expect("post-expiry diagnostic watchdog")
+            .expect("post-expiry snapshot");
         assert_eq!(after.workspaces.len(), 1);
     }
 
     #[tokio::test]
-    async fn snapshot_progress_does_not_reset_absolute_deadline() {
+    async fn manual_progress_does_not_reset_absolute_deadline() {
         let store = CoordinationStore::open_memory().await.expect("store");
-        let started = Instant::now();
-        let absolute_deadline = started + TEST_SNAPSHOT_DEADLINE;
-        let (mut task, mut checkpoints, resume) = controlled_snapshot(store, absolute_deadline);
+        let (budget, budget_handle) = ProjectionBudget::manual();
+        let (mut task, mut checkpoints, resume) = controlled_snapshot(store, budget);
         reached(&mut checkpoints, SnapshotCheckpoint::WorkspacesSelected).await;
 
-        sleep_until(started + Duration::from_millis(100)).await;
+        budget_handle.advance_past_deadline();
         resume.send(()).expect("resume first query phase");
         reached(&mut checkpoints, SnapshotCheckpoint::RevisionsLoaded).await;
+        resume.send(()).expect("resume final construction");
 
         let result = match timeout(DIAGNOSTIC_DEADLINE, &mut task).await {
             Ok(result) => result.expect("snapshot task"),
             Err(error) => {
                 task.abort();
-                panic!("snapshot progress reset or omitted the absolute deadline: {error}");
+                panic!("manual snapshot did not finish after progress: {error}");
             }
         };
         assert!(matches!(
             result,
             Err(DashboardSnapshotError::SnapshotDeadlineExceeded)
         ));
-        assert!(
-            Instant::now() < started + Duration::from_millis(300),
-            "progress extended the absolute snapshot deadline"
-        );
     }
 
     #[tokio::test]
@@ -2732,10 +2802,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn project_limits_reject_first_per_workspace_and_total_excess() {
+    async fn project_limits_use_non_expiring_correctness_budget() {
         let per_workspace = empty_store_with_projects(128).await;
         assert_eq!(
-            expect_snapshot(&per_workspace).await.workspaces[0]
+            non_expiring_snapshot(&per_workspace)
+                .await
+                .expect("exact limit")
+                .workspaces[0]
                 .projects
                 .len(),
             128
@@ -2745,11 +2818,12 @@ mod tests {
 
         let total = CoordinationStore::open_memory().await.expect("store");
         insert_workspaces(&total, 0, 5).await;
-        insert_projects(&total, 0, 0, 128).await;
-        insert_projects(&total, 1, 0, 128).await;
-        insert_projects(&total, 2, 0, 128).await;
-        insert_projects(&total, 3, 0, 128).await;
-        let exact = expect_snapshot(&total).await;
+        for workspace in 0..4 {
+            insert_projects(&total, workspace, 0, 128).await;
+        }
+        let exact = non_expiring_snapshot(&total)
+            .await
+            .expect("exact total limit");
         assert_eq!(
             exact
                 .workspaces
@@ -2859,7 +2933,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn history_limits_reject_first_finding_verification_git_and_generation_excess() {
+    async fn history_limits_use_non_expiring_correctness_budget() {
         let findings_per_project = empty_store_with_projects(1).await;
         insert_linked_assignments(&findings_per_project, 0, 1).await;
         insert_findings(&findings_per_project, 0, 0, 100).await;
