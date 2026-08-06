@@ -8,7 +8,8 @@ means that production paths have explicit resource and failure bounds, dashboard
 reads are consistent and bounded, public Rust surfaces preserve actionable
 diagnostics and are documented, runtime and Git ownership transitions are
 non-destructive and recoverable, repository-relative execution cannot escape its
-root, document search is literal and canonically ordered, and every retained test
+root, document search is literal and canonically ordered, dashboard projection
+evidence is deterministic under ordinary parallel load, and every retained test
 supplies behavioral evidence or exercises an exact declared artifact contract.
 
 The owning repository is `surgeist-agent`. The implementation may change Rust
@@ -104,6 +105,24 @@ completion:
   user text; and
 - search applies its result limit under lexical SQL path order before reordering
   the truncated rows by typed numeric path order.
+
+### QR-3.7 Dashboard projection timing evidence
+
+Dashboard collection-limit tests call the production snapshot entry point and
+therefore couple semantic boundary assertions to its five-second wall-clock
+deadline. The maximum-project path executes about nine payload queries for each
+selected project, so 512 projects require more than 4,600 payload queries in
+addition to preflight and identity selection. Under ordinary parallel suite
+contention, exact-limit fixtures intermittently return
+`SnapshotDeadlineExceeded` instead of their semantic result.
+
+The two deadline tests also start a 150-millisecond deadline before awaiting the
+first controlled checkpoint. If preflight consumes that interval, the projection
+exits and drops the checkpoint sender before the test can exercise the intended
+post-checkpoint expiry. Four concurrent dashboard-projection module runs
+reproduced both exact-limit failures and both pre-checkpoint races; isolated runs
+passed. Each fixture uses an independent in-memory database, excluding shared
+database locking as the cause.
 
 ## QR-4. Global constraints and invariants
 
@@ -898,3 +917,53 @@ fails before text materialization.
 8. The complete QR-11 matrix, all focused regression tests, strict documentation,
    the unsafe gates, and the testing-policy prohibition scans pass with only the
    user-owned `tmp/` untracked.
+9. Dashboard collection-limit results are independent of scheduler speed, manual
+   deadline evidence cannot expire before its intended checkpoint, and selected
+   project payload query count is independent of project population.
+
+## QR-21. Deterministic and scalable dashboard projection evidence
+
+The dashboard projection limit tests are correctness tests, not performance or
+elapsed-time tests. They do not call an entry point whose five-second production
+deadline can replace the expected limit result under unrelated scheduler load.
+One private deadline abstraction keeps the production entry point fixed at one
+five-second absolute deadline while tests select either a manually advanced
+deadline or a non-expiring correctness budget. A separate outer diagnostic bound
+may stop a hung test, but it cannot become the returned projection result.
+
+Deadline behavior uses the manual source. A test starts one absolute deadline,
+waits for a deterministic projection checkpoint, advances the source beyond that
+same deadline, resumes the projection, and observes
+`SnapshotDeadlineExceeded`. Progress never creates a new deadline. Transaction
+release is proved by a subsequent writer. No correctness or deadline test uses
+an arbitrary sleep, a machine-speed assertion, or a subsecond wall-clock race.
+
+The projection also removes selected-project query fan-out. After the bounded
+workspace and project identity selection, entities and revisions, assignments,
+findings, verification, Git bases and spans, generated operations, and lifecycle
+stages are each selected in a fixed number of bounded queries independent of the
+number of selected projects. Rows carry typed workspace/project identity, are
+grouped in memory without cross-project leakage, and retain the existing numeric
+selection order, per-parent and aggregate `limit + 1` checks, byte preflight,
+single deferred transaction, JSON meaning, and five-second production deadline.
+The private query recorder may assert only this owned fixed-count property; tests
+do not inspect SQL text or source layout.
+
+`dashboard_projection` is decomposed along its existing private responsibility:
+bounded selection/loading, snapshot models/serialization, and behavioral test
+support live in focused child modules. The front door remains private and the
+dashboard wire shape, HTTP behavior, public Rust API, dependencies, features,
+schema, and product capability remain unchanged.
+
+Focused evidence proves:
+
+- exact-limit and first-excess fixtures return their semantic result with a
+  non-expiring correctness budget, including projects and all history families;
+- the total payload-query count is identical for one and the maximum selected
+  project population, with no per-project query growth;
+- manually triggered expiry is absolute, returns the typed deadline error, and
+  releases the deferred read transaction;
+- four concurrent real-store boundary runs complete with the same exact-limit
+  and first-excess results without changing a production deadline; and
+- the complete ordinary parallel library and all-target suites pass repeatedly
+  without a dashboard projection timing failure.
