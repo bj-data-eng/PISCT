@@ -201,6 +201,47 @@ fn runtime_record_publication_rejects_predecessor_replaced_at_removal_boundary()
     fs::remove_dir_all(root).expect("runtime cleanup");
 }
 
+#[test]
+fn runtime_record_publication_rejects_final_reoccupied_before_install() {
+    let root = temporary_root("runtime-record-final-reoccupied-before-install");
+    fs::create_dir(&root).expect("runtime root");
+    let database = root.join("coordination.db");
+    let paths = RuntimePaths::for_database(&database);
+    let record = test_runtime_record(&database);
+    let replacement = b"pre-install replacement bytes must remain exact".to_vec();
+    let temporary_path = RefCell::new(None);
+    write_owner_only(&paths.record, b"validated predecessor record");
+
+    let result = record.publish_with_checkpoint(&paths, |at, temporary, final_path| {
+        if at == RecordPublicationCheckpoint::PreFinalInstall {
+            assert!(
+                !final_path.exists(),
+                "predecessor still occupied the final path before installation"
+            );
+            temporary_path.replace(Some(temporary.to_path_buf()));
+            write_owner_only(final_path, &replacement);
+        }
+    });
+
+    assert!(
+        result.is_err(),
+        "publication overwrote a final path reoccupied before installation"
+    );
+    assert_eq!(
+        fs::read(&paths.record).expect("reoccupied final bytes"),
+        replacement,
+        "rejected publication changed pre-install replacement bytes"
+    );
+    assert!(
+        !temporary_path
+            .into_inner()
+            .expect("publication temporary checkpoint")
+            .exists(),
+        "rejected publication left its temporary record behind"
+    );
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
 #[tokio::test]
 async fn seventeen_concurrent_starts_elect_one_database_owner() {
     let root = temporary_root("shared-runtime-race");

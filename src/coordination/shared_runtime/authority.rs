@@ -467,7 +467,12 @@ impl RuntimeRecord {
             );
             validate_record_descriptor_path(&file, &temporary, None)?;
             remove_record_predecessor(&paths.record, &temporary, &mut checkpoint)?;
-            fs::rename(&temporary, &paths.record)?;
+            checkpoint(
+                RecordPublicationPhase::PreFinalInstall,
+                &temporary,
+                &paths.record,
+            );
+            install_record_no_replace(&file, &temporary, &paths.record)?;
             checkpoint(
                 RecordPublicationPhase::FinalRenamed,
                 &temporary,
@@ -477,7 +482,14 @@ impl RuntimeRecord {
             Ok(())
         })();
         if result.is_err() {
-            let _ = remove_record_path_if_descriptor_matches(&file, &temporary);
+            let _ = remove_record_path_if_descriptor_matches(&file, &temporary).or_else(|_| {
+                remove_record_path_if_descriptor_matches_with_link_count(
+                    &file,
+                    &temporary,
+                    2,
+                    |_| {},
+                )
+            });
         }
         result
     }
@@ -488,6 +500,7 @@ enum RecordPublicationPhase {
     TemporaryValidated,
     PredecessorValidated,
     PredecessorRemoval,
+    PreFinalInstall,
     FinalRenamed,
 }
 
@@ -497,6 +510,7 @@ pub(super) enum RecordPublicationCheckpoint {
     TemporaryValidated,
     PredecessorValidated,
     PredecessorRemoval,
+    PreFinalInstall,
     FinalRenamed,
 }
 
@@ -507,6 +521,7 @@ impl From<RecordPublicationPhase> for RecordPublicationCheckpoint {
             RecordPublicationPhase::TemporaryValidated => Self::TemporaryValidated,
             RecordPublicationPhase::PredecessorValidated => Self::PredecessorValidated,
             RecordPublicationPhase::PredecessorRemoval => Self::PredecessorRemoval,
+            RecordPublicationPhase::PreFinalInstall => Self::PreFinalInstall,
             RecordPublicationPhase::FinalRenamed => Self::FinalRenamed,
         }
     }
@@ -665,9 +680,16 @@ where
 }
 
 fn inspect_record_path(path: &Path) -> Result<fs::Metadata, SharedRuntimeError> {
+    inspect_record_path_with_link_count(path, 1)
+}
+
+fn inspect_record_path_with_link_count(
+    path: &Path,
+    expected_links: u64,
+) -> Result<fs::Metadata, SharedRuntimeError> {
     let metadata = fs::symlink_metadata(path)?;
     validate_record_metadata(&metadata)?;
-    validate_single_record_link(&metadata)?;
+    validate_record_link_count(&metadata, expected_links)?;
     Ok(metadata)
 }
 
@@ -693,48 +715,72 @@ fn validate_record_metadata(metadata: &fs::Metadata) -> Result<(), SharedRuntime
 }
 
 #[cfg(unix)]
-fn validate_single_record_link(metadata: &fs::Metadata) -> Result<(), SharedRuntimeError> {
+fn validate_record_link_count(
+    metadata: &fs::Metadata,
+    expected_links: u64,
+) -> Result<(), SharedRuntimeError> {
     use std::os::unix::fs::MetadataExt;
 
-    if metadata.nlink() != 1 {
-        return Err(SharedRuntimeError::InvalidRecord(
-            "runtime record must not have hard-link aliases".into(),
-        ));
+    if metadata.nlink() != expected_links {
+        return Err(record_link_count_error(expected_links));
     }
     Ok(())
 }
 
 #[cfg(windows)]
-fn validate_single_record_link(metadata: &fs::Metadata) -> Result<(), SharedRuntimeError> {
+fn validate_record_link_count(
+    metadata: &fs::Metadata,
+    expected_links: u64,
+) -> Result<(), SharedRuntimeError> {
     use std::os::windows::fs::MetadataExt;
 
-    if metadata.number_of_links() != Some(1) {
-        return Err(SharedRuntimeError::InvalidRecord(
-            "runtime record must not have hard-link aliases".into(),
-        ));
+    if metadata.number_of_links().map(u64::from) != Some(expected_links) {
+        return Err(record_link_count_error(expected_links));
     }
     Ok(())
 }
 
 #[cfg(not(any(unix, windows)))]
-fn validate_single_record_link(_metadata: &fs::Metadata) -> Result<(), SharedRuntimeError> {
+fn validate_record_link_count(
+    _metadata: &fs::Metadata,
+    _expected_links: u64,
+) -> Result<(), SharedRuntimeError> {
     Err(SharedRuntimeError::InvalidRecord(
         "runtime record link validation is unsupported on this platform".into(),
     ))
 }
 
-#[cfg(unix)]
+fn record_link_count_error(expected_links: u64) -> SharedRuntimeError {
+    if expected_links == 1 {
+        SharedRuntimeError::InvalidRecord("runtime record must not have hard-link aliases".into())
+    } else {
+        SharedRuntimeError::InvalidRecord(
+            "runtime record link count changed during publication".into(),
+        )
+    }
+}
+
 fn validate_record_descriptor_path(
     file: &fs::File,
     path: &Path,
     prior_path_metadata: Option<&fs::Metadata>,
 ) -> Result<(), SharedRuntimeError> {
+    validate_record_descriptor_path_with_link_count(file, path, prior_path_metadata, 1)
+}
+
+#[cfg(unix)]
+fn validate_record_descriptor_path_with_link_count(
+    file: &fs::File,
+    path: &Path,
+    prior_path_metadata: Option<&fs::Metadata>,
+    expected_links: u64,
+) -> Result<(), SharedRuntimeError> {
     use std::os::unix::fs::MetadataExt;
 
     let descriptor_metadata = file.metadata()?;
     validate_record_metadata(&descriptor_metadata)?;
-    validate_single_record_link(&descriptor_metadata)?;
-    let path_metadata = inspect_record_path(path)?;
+    validate_record_link_count(&descriptor_metadata, expected_links)?;
+    let path_metadata = inspect_record_path_with_link_count(path, expected_links)?;
     let descriptor_identity = (descriptor_metadata.dev(), descriptor_metadata.ino());
     let path_identity = (path_metadata.dev(), path_metadata.ino());
     if descriptor_identity != path_identity
@@ -750,10 +796,11 @@ fn validate_record_descriptor_path(
 }
 
 #[cfg(windows)]
-fn validate_record_descriptor_path(
+fn validate_record_descriptor_path_with_link_count(
     file: &fs::File,
     path: &Path,
     prior_path_metadata: Option<&fs::Metadata>,
+    expected_links: u64,
 ) -> Result<(), SharedRuntimeError> {
     use std::os::windows::fs::MetadataExt;
 
@@ -771,8 +818,8 @@ fn validate_record_descriptor_path(
 
     let descriptor_metadata = file.metadata()?;
     validate_record_metadata(&descriptor_metadata)?;
-    validate_single_record_link(&descriptor_metadata)?;
-    let path_metadata = inspect_record_path(path)?;
+    validate_record_link_count(&descriptor_metadata, expected_links)?;
+    let path_metadata = inspect_record_path_with_link_count(path, expected_links)?;
     let descriptor_identity = metadata_identity(&descriptor_metadata)?;
     let path_identity = metadata_identity(&path_metadata)?;
     if descriptor_identity != path_identity
@@ -787,14 +834,16 @@ fn validate_record_descriptor_path(
     }
 
     let descriptor_information = winapi_util::file::information(file)?;
-    if descriptor_information.number_of_links() != 1 || !winapi_util::file::typ(file)?.is_disk() {
+    if u64::from(descriptor_information.number_of_links()) != expected_links
+        || !winapi_util::file::typ(file)?.is_disk()
+    {
         return Err(SharedRuntimeError::InvalidRecord(
-            "runtime record descriptor is not a single-link disk file".into(),
+            "runtime record descriptor identity changed during validation".into(),
         ));
     }
     let path_file = fs::File::open(path)?;
     let path_information = winapi_util::file::information(&path_file)?;
-    if path_information.number_of_links() != 1
+    if u64::from(path_information.number_of_links()) != expected_links
         || descriptor_information.volume_serial_number() != path_information.volume_serial_number()
         || descriptor_information.file_index() != path_information.file_index()
     {
@@ -806,14 +855,36 @@ fn validate_record_descriptor_path(
 }
 
 #[cfg(not(any(unix, windows)))]
-fn validate_record_descriptor_path(
+fn validate_record_descriptor_path_with_link_count(
     _file: &fs::File,
     _path: &Path,
     _prior_path_metadata: Option<&fs::Metadata>,
+    _expected_links: u64,
 ) -> Result<(), SharedRuntimeError> {
     Err(SharedRuntimeError::InvalidRecord(
         "runtime record identity validation is unsupported on this platform".into(),
     ))
+}
+
+fn install_record_no_replace(
+    file: &fs::File,
+    temporary: &Path,
+    final_path: &Path,
+) -> Result<(), SharedRuntimeError> {
+    validate_record_descriptor_path(file, temporary, None)?;
+    fs::hard_link(temporary, final_path)?;
+    let result = (|| {
+        validate_record_descriptor_path_with_link_count(file, temporary, None, 2)?;
+        validate_record_descriptor_path_with_link_count(file, final_path, None, 2)?;
+        remove_record_path_if_descriptor_matches_with_link_count(file, temporary, 2, |_| {})?;
+        validate_record_descriptor_path(file, final_path, None)
+    })();
+    if result.is_err() {
+        let _ =
+            remove_record_path_if_descriptor_matches_with_link_count(file, final_path, 2, |_| {})
+                .or_else(|_| remove_record_path_if_descriptor_matches(file, final_path));
+    }
+    result
 }
 
 fn remove_record_predecessor<F>(
@@ -863,12 +934,24 @@ fn remove_record_path_if_descriptor_matches_with_checkpoint<F>(
 where
     F: FnOnce(&Path),
 {
+    remove_record_path_if_descriptor_matches_with_link_count(file, path, 1, checkpoint)
+}
+
+fn remove_record_path_if_descriptor_matches_with_link_count<F>(
+    file: &fs::File,
+    path: &Path,
+    expected_links: u64,
+    checkpoint: F,
+) -> Result<(), SharedRuntimeError>
+where
+    F: FnOnce(&Path),
+{
     match fs::symlink_metadata(path) {
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     }
-    validate_record_descriptor_path(file, path, None)?;
+    validate_record_descriptor_path_with_link_count(file, path, None, expected_links)?;
     let removal_parent = path.parent().ok_or_else(|| {
         SharedRuntimeError::InvalidRecord("runtime record path has no parent".into())
     })?;
@@ -881,7 +964,12 @@ where
     checkpoint(path);
     let result = (|| {
         fs::rename(path, &quarantined)?;
-        if let Err(error) = validate_record_descriptor_path(file, &quarantined, None) {
+        if let Err(error) = validate_record_descriptor_path_with_link_count(
+            file,
+            &quarantined,
+            None,
+            expected_links,
+        ) {
             restore_quarantined_record(&quarantined, path)?;
             return Err(error);
         }
