@@ -35,10 +35,7 @@ mod scenario_tiers;
 mod scenarios;
 mod test_digest;
 
-pub(crate) use contract::{
-    EXPECTED_RESOURCE_URI, EXPECTED_TOOLS, NormalCutoverCase, NormalCutoverOutcome,
-    validate_discovery, validate_normal_cutover_coverage,
-};
+pub(crate) use contract::{EXPECTED_RESOURCE_URI, EXPECTED_TOOLS, validate_discovery};
 pub(crate) use error::FailureClass;
 pub(crate) use fixture::ScenarioFixture;
 pub(crate) use lifecycle::{Action, LifecycleScenario, revision_paths};

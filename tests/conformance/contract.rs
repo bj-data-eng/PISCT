@@ -13,89 +13,6 @@ const EXPECTED_ANNOTATION_FIELDS: [&str; 4] = [
     "readOnlyHint",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum NormalCutoverCase {
-    AuthorizedCrossWorkspaceActorTarget,
-    CandidatePlanningGate,
-    CompactJsonCursorProvenanceParity,
-    Contract23ToolsOneResource,
-    CoordinatorCreateServerOwnedContiguousHierarchy,
-    CreateRejectionsAreAtomic,
-    DashboardFullProvenanceProjectSelection,
-    FullProvenanceSamePathWorkspaceIsolation,
-    ImmediateCompletedTaskReviewGate,
-    NonAllocationPublicCursorStability,
-    NormalCallerWorkspaceRejectionsAreAtomic,
-    NormalImportRejectionsAreAtomic,
-    PathAuthoringTargetResolution,
-    StrictImportAndExplicitPathExclusivity,
-    V5FirstResponseAllocatesP01ThenP02,
-    WorkspaceScopedRevisionIsolation,
-}
-
-const REQUIRED_NORMAL_CUTOVER_CASES: [NormalCutoverCase; 16] = [
-    NormalCutoverCase::AuthorizedCrossWorkspaceActorTarget,
-    NormalCutoverCase::CandidatePlanningGate,
-    NormalCutoverCase::CompactJsonCursorProvenanceParity,
-    NormalCutoverCase::Contract23ToolsOneResource,
-    NormalCutoverCase::CoordinatorCreateServerOwnedContiguousHierarchy,
-    NormalCutoverCase::CreateRejectionsAreAtomic,
-    NormalCutoverCase::DashboardFullProvenanceProjectSelection,
-    NormalCutoverCase::FullProvenanceSamePathWorkspaceIsolation,
-    NormalCutoverCase::ImmediateCompletedTaskReviewGate,
-    NormalCutoverCase::NonAllocationPublicCursorStability,
-    NormalCutoverCase::NormalCallerWorkspaceRejectionsAreAtomic,
-    NormalCutoverCase::NormalImportRejectionsAreAtomic,
-    NormalCutoverCase::PathAuthoringTargetResolution,
-    NormalCutoverCase::StrictImportAndExplicitPathExclusivity,
-    NormalCutoverCase::V5FirstResponseAllocatesP01ThenP02,
-    NormalCutoverCase::WorkspaceScopedRevisionIsolation,
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct NormalCutoverOutcome(NormalCutoverCase);
-
-impl NormalCutoverCase {
-    pub(crate) fn execute_assertions<T>(
-        self,
-        assertions: impl FnOnce() -> T,
-    ) -> (NormalCutoverOutcome, T) {
-        let result = assertions();
-        (NormalCutoverOutcome(self), result)
-    }
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::AuthorizedCrossWorkspaceActorTarget => "authorized_cross_workspace_actor_target",
-            Self::CandidatePlanningGate => "candidate_planning_gate",
-            Self::CompactJsonCursorProvenanceParity => "compact_json_cursor_provenance_parity",
-            Self::Contract23ToolsOneResource => "contract_23_tools_one_resource",
-            Self::CoordinatorCreateServerOwnedContiguousHierarchy => {
-                "coordinator_create_server_owned_contiguous_hierarchy"
-            }
-            Self::CreateRejectionsAreAtomic => "create_rejections_are_atomic",
-            Self::DashboardFullProvenanceProjectSelection => {
-                "dashboard_full_provenance_project_selection"
-            }
-            Self::FullProvenanceSamePathWorkspaceIsolation => {
-                "full_provenance_same_path_workspace_isolation"
-            }
-            Self::ImmediateCompletedTaskReviewGate => "immediate_completed_task_review_gate",
-            Self::NonAllocationPublicCursorStability => "non_allocation_public_cursor_stability",
-            Self::NormalCallerWorkspaceRejectionsAreAtomic => {
-                "normal_caller_workspace_rejections_are_atomic"
-            }
-            Self::NormalImportRejectionsAreAtomic => "normal_import_rejections_are_atomic",
-            Self::PathAuthoringTargetResolution => "path_authoring_target_resolution",
-            Self::StrictImportAndExplicitPathExclusivity => {
-                "strict_import_and_explicit_path_exclusivity"
-            }
-            Self::V5FirstResponseAllocatesP01ThenP02 => "v5_first_response_allocates_p01_then_p02",
-            Self::WorkspaceScopedRevisionIsolation => "workspace_scoped_revision_isolation",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ExpectedTool {
     pub(crate) name: &'static str,
@@ -579,33 +496,6 @@ pub(crate) fn validate_compact_help(name: &str, text: &str) -> Result<(), String
         return Err(format!(
             "{name}: compact_help=0x{observed:016x}, bytes={}",
             text.len()
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_normal_cutover_coverage(
-    outcomes: impl IntoIterator<Item = NormalCutoverOutcome>,
-) -> Result<(), String> {
-    let required = REQUIRED_NORMAL_CUTOVER_CASES
-        .into_iter()
-        .collect::<BTreeSet<_>>();
-    let represented = outcomes
-        .into_iter()
-        .map(|outcome| outcome.0)
-        .collect::<BTreeSet<_>>();
-    if represented != required {
-        let missing = required
-            .difference(&represented)
-            .map(|case| case.label())
-            .collect::<Vec<_>>();
-        let unexpected = represented
-            .difference(&required)
-            .map(|case| case.label())
-            .collect::<Vec<_>>();
-        return Err(format!(
-            "P04 C01 T08 normal-cutover coverage drift: missing={missing:?} \
-             unexpected={unexpected:?}"
         ));
     }
     Ok(())
