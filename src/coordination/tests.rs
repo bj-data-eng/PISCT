@@ -2,6 +2,7 @@ use super::transaction_boundary::StoreSql as _;
 
 use turso::{Builder, Value};
 
+use super::check_policy::WorkingDirectory;
 use super::{
     bootstrap::{BootstrapPacket, NormalizedBootstrapImport},
     bootstrap_tests::{
@@ -78,6 +79,62 @@ fn normalized_values_reject_unchecked_serde_construction() {
     assert!(serde_json::from_str::<RepositoryRelativePath>("\"../outside\"").is_err());
     assert!(serde_json::from_str::<GitReference>("\"refs/heads/bad name\"").is_err());
     assert!(serde_json::from_str::<GitObjectId>(r#"{"Sha1":"short"}"#).is_err());
+}
+
+#[test]
+fn repository_relative_paths_remain_confined_to_root() {
+    let root = std::path::Path::new("/workspace/repository");
+    let relative = RepositoryRelativePath::normalize("checks/verify").expect("relative path");
+    let resolved = WorkingDirectory::Relative { path: relative }
+        .resolve(root)
+        .expect("confined working directory");
+
+    assert_eq!(resolved, root.join("checks/verify"));
+    assert!(resolved.starts_with(root));
+    assert!(
+        WorkingDirectory::RepositoryRoot
+            .resolve(std::path::Path::new("relative/repository"))
+            .is_err()
+    );
+
+    for escaped in ["/outside", "../outside", "checks/../outside", "./checks"] {
+        assert!(RepositoryRelativePath::normalize(escaped).is_err());
+        let serialized = serde_json::to_string(escaped).expect("path fixture");
+        assert!(serde_json::from_str::<RepositoryRelativePath>(&serialized).is_err());
+    }
+
+    #[cfg(unix)]
+    {
+        let ordinary =
+            RepositoryRelativePath::normalize("C:child").expect("ordinary Unix file name");
+        let resolved = WorkingDirectory::Relative { path: ordinary }
+            .resolve(root)
+            .expect("confined Unix working directory");
+
+        assert_eq!(resolved, root.join("C:child"));
+        assert!(resolved.starts_with(root));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_repository_relative_paths_reject_drive_prefixes_and_escape() {
+    let root = std::path::Path::new(r"C:\workspace\repository");
+    assert!(!root.join(r"C:child").starts_with(root));
+
+    for escaped in [
+        r"C:child",
+        r"C:",
+        r"C:\child",
+        r"\\server\share\child",
+        r"\\?\C:\child",
+        r"\\.\COM42",
+        r"\rooted",
+    ] {
+        assert!(RepositoryRelativePath::normalize(escaped).is_err());
+        let serialized = serde_json::to_string(escaped).expect("path fixture");
+        assert!(serde_json::from_str::<RepositoryRelativePath>(&serialized).is_err());
+    }
 }
 
 #[test]

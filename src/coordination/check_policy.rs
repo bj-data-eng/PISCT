@@ -248,11 +248,15 @@ impl WorkingDirectory {
         Ok(())
     }
 
-    pub(super) fn resolve(&self, root: &Path) -> PathBuf {
-        match self {
+    pub(super) fn resolve(&self, root: &Path) -> Result<PathBuf, CheckPolicyError> {
+        let resolved = match self {
             Self::RepositoryRoot => root.to_path_buf(),
             Self::Relative { path } => root.join(path.as_str()),
+        };
+        if !root.is_absolute() || !resolved.starts_with(root) {
+            return Err(CheckPolicyError::Invalid("working directory"));
         }
+        Ok(resolved)
     }
 }
 

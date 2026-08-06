@@ -431,7 +431,7 @@ fn process_spec(
     root: &Path,
     base_commit: &str,
 ) -> Result<ProcessSpec, VerificationError> {
-    let cwd = working_directory.resolve(root);
+    let cwd = working_directory.resolve(root)?;
     let (name, executable, arguments) = match provider {
         CheckProvider::Cargo {
             operation,
@@ -544,7 +544,7 @@ fn repository_task_spec(
         provider: "repository_task",
         executable: root.join(executable.as_str()),
         arguments: arguments.clone(),
-        working_directory: working_directory.resolve(root),
+        working_directory: working_directory.resolve(root)?,
         repository_root: root.to_path_buf(),
         accepted_executable: Some(accepted),
     })

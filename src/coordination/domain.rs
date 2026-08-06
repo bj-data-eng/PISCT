@@ -773,7 +773,10 @@ impl RepositoryRelativePath {
             || path.components().any(|component| {
                 matches!(
                     component,
-                    Component::CurDir | Component::ParentDir | Component::RootDir
+                    Component::Prefix(_)
+                        | Component::CurDir
+                        | Component::ParentDir
+                        | Component::RootDir
                 )
             })
         {
