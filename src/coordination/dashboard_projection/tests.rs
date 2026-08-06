@@ -17,7 +17,9 @@ use super::{
     *,
 };
 use crate::coordination::{
-    dashboard::DashboardServer, store::CoordinationStore, transaction_boundary::StoreSql as _,
+    dashboard::DashboardServer,
+    store::{CoordinationStore, CoordinationStoreError},
+    transaction_boundary::StoreSql as _,
 };
 
 #[tokio::test]
@@ -190,14 +192,7 @@ async fn batched_payloads_preserve_project_identity_and_numeric_order() {
     insert_projects(&store, 0, 2, 1).await;
     insert_projects(&store, 0, 0, 2).await;
     for project in 0..3 {
-        insert_scoped_action(
-            &store,
-            0,
-            project,
-            0,
-            &[&format!("P{:04}/T00999", project + 1)],
-        )
-        .await;
+        insert_scoped_action(&store, 0, project, 0, &[&task_path(project, 998)]).await;
         insert_generations(&store, project, 0, 1).await;
     }
     insert_revisions(&store, 0, 1, 1, 2).await;
@@ -210,24 +205,15 @@ async fn batched_payloads_preserve_project_identity_and_numeric_order() {
             .iter()
             .map(|project| project.path.as_str())
             .collect::<Vec<_>>(),
-        ["P0001", "P0002", "P0003"]
+        ["P01", "P02", "P03"]
     );
     for (index, project) in projects.iter().enumerate() {
-        assert_eq!(
-            project.assignments[0].path,
-            format!("P{:04}/T00001", index + 1)
-        );
-        assert_eq!(
-            project.assignments[0].dependencies,
-            [format!("P{:04}/T00999", index + 1)]
-        );
+        assert_eq!(project.assignments[0].path, task_path(index, 0));
+        assert_eq!(project.assignments[0].dependencies, [task_path(index, 998)]);
         assert_eq!(project.lifecycle_stage.as_deref(), Some("execution"));
         assert_eq!(project.generation[0].snapshot_digest, "snapshot-0");
     }
-    assert_eq!(
-        projects[0].entities[0].revisions,
-        ["P0001/V00002", "P0001/V00001"]
-    );
+    assert_eq!(projects[0].entities[0].revisions, ["P01/V02", "P01/V01"]);
     assert!(projects[1].entities[0].revisions.is_empty());
     assert!(projects[2].entities[0].revisions.is_empty());
 }
@@ -241,9 +227,9 @@ async fn projects_without_actions_have_no_stage_and_latest_action_stage_wins() {
     let snapshot = expect_snapshot(&store).await;
     let projects = &snapshot.workspaces[0].projects;
 
-    assert_eq!(projects[0].path, "P0001");
+    assert_eq!(projects[0].path, "P01");
     assert_eq!(projects[0].lifecycle_stage.as_deref(), Some("execution"));
-    assert_eq!(projects[1].path, "P0002");
+    assert_eq!(projects[1].path, "P02");
     assert_eq!(projects[1].lifecycle_stage, None);
 }
 
@@ -258,11 +244,15 @@ async fn batched_dependencies_preserve_assignment_json_meaning() {
         0,
         0,
         0,
-        &["P0001/T00003", "P0001/T00001", "P0001/T00002"],
+        &[
+            "P01/I01/S01/C01/T03",
+            "P01/I01/S01/C01/T01",
+            "P01/I01/S01/C01/T02",
+        ],
     )
     .await;
-    insert_scoped_action(&store, 0, 1, 0, &["P0002/T00009"]).await;
-    insert_scoped_action(&store, 1, 0, 0, &["P0001/T00999"]).await;
+    insert_scoped_action(&store, 0, 1, 0, &["P02/I01/S01/C01/T09"]).await;
+    insert_scoped_action(&store, 1, 0, 0, &["P01/I01/S01/C01/T999"]).await;
 
     let projected = expect_snapshot(&store).await;
     let workspace_zero = projected
@@ -273,12 +263,12 @@ async fn batched_dependencies_preserve_assignment_json_meaning() {
     let project_zero = workspace_zero
         .projects
         .iter()
-        .find(|project| project.path == "P0001")
+        .find(|project| project.path == "P01")
         .expect("workspace-zero project zero");
     let project_one = workspace_zero
         .projects
         .iter()
-        .find(|project| project.path == "P0002")
+        .find(|project| project.path == "P02")
         .expect("workspace-zero project one");
     let workspace_one = projected
         .workspaces
@@ -288,13 +278,120 @@ async fn batched_dependencies_preserve_assignment_json_meaning() {
 
     assert_eq!(
         project_zero.assignments[0].dependencies,
-        ["P0001/T00001", "P0001/T00002", "P0001/T00003"]
+        [
+            "P01/I01/S01/C01/T01",
+            "P01/I01/S01/C01/T02",
+            "P01/I01/S01/C01/T03"
+        ]
     );
-    assert_eq!(project_one.assignments[0].dependencies, ["P0002/T00009"]);
+    assert_eq!(
+        project_one.assignments[0].dependencies,
+        ["P02/I01/S01/C01/T09"]
+    );
     assert_eq!(
         workspace_one.projects[0].assignments[0].dependencies,
-        ["P0001/T00999"]
+        ["P01/I01/S01/C01/T999"]
     );
+}
+
+#[tokio::test]
+async fn canonical_width_boundary_orders_entities_assignments_and_dependencies() {
+    let store = empty_store_with_projects(1).await;
+    insert_child_entities(&store, 98, 2).await;
+    insert_actions(&store, 0, 98, 2).await;
+    insert_dependencies(&store, 0, 98, 1, 98, 2).await;
+
+    let projected = expect_snapshot(&store).await;
+    let project = &projected.workspaces[0].projects[0];
+
+    assert_eq!(
+        project
+            .entities
+            .iter()
+            .map(|entity| entity.path.as_str())
+            .collect::<Vec<_>>(),
+        ["P01", "P01/I99", "P01/I100"]
+    );
+    assert_eq!(
+        project
+            .assignments
+            .iter()
+            .map(|assignment| assignment.path.as_str())
+            .collect::<Vec<_>>(),
+        ["P01/I01/S01/C01/T99", "P01/I01/S01/C01/T100"]
+    );
+    assert_eq!(
+        project.assignments[0].dependencies,
+        ["P01/I01/S01/C01/T99", "P01/I01/S01/C01/T100"]
+    );
+}
+
+#[tokio::test]
+async fn dashboard_rejects_noncanonical_entity_assignment_and_dependency_paths() {
+    let entity_store = empty_store_with_projects(1).await;
+    entity_store
+        .database
+        .connect()
+        .expect("entity fixture connection")
+        .sql_execute(
+            "UPDATE coordination_entity_projection
+             SET canonical_path = 'P0001'
+             WHERE entity_id = 'project-w0000-p0000'",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("noncanonical entity fixture");
+    assert!(matches!(
+        non_expiring_snapshot(&entity_store).await,
+        Err(DashboardSnapshotError::Store(
+            CoordinationStoreError::CorruptPlanningData(_)
+        ))
+    ));
+
+    let assignment_store = empty_store_with_projects(1).await;
+    assignment_store
+        .database
+        .connect()
+        .expect("assignment fixture connection")
+        .sql_execute(
+            "INSERT INTO coordination_action_projection (
+                 action_id, workspace_id, project_path, target_path, generation, role,
+                 action_kind, lifecycle_stage, state, precedence, assignment_id,
+                 planning_snapshot_id, planning_snapshot_digest, invalidated_sequence,
+                 last_sequence
+             ) VALUES ('noncanonical-assignment', 'workspace-0000', 'P01',
+                       'P01/I01/S01/C01/T0001', 1, 'worker', 'implement', 'execution', 'pending', 1,
+                       NULL, NULL, NULL, NULL, 0)",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("noncanonical assignment fixture");
+    assert!(matches!(
+        non_expiring_snapshot(&assignment_store).await,
+        Err(DashboardSnapshotError::Store(
+            CoordinationStoreError::CorruptPlanningData(_)
+        ))
+    ));
+
+    let dependency_store = empty_store_with_projects(1).await;
+    insert_actions(&dependency_store, 0, 0, 1).await;
+    dependency_store
+        .database
+        .connect()
+        .expect("dependency fixture connection")
+        .sql_execute(
+            "INSERT INTO coordination_action_dependencies (action_id, dependency_path)
+             VALUES ('action-p0000-a00000', 'P01/I01/S01/C01/T0001')",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("noncanonical dependency fixture");
+    assert!(matches!(
+        non_expiring_snapshot(&dependency_store).await,
+        Err(DashboardSnapshotError::Store(
+            CoordinationStoreError::CorruptPlanningData(_)
+        ))
+    ));
 }
 
 #[tokio::test]
@@ -307,7 +404,7 @@ async fn revision_selection_is_bounded_to_selected_entities() {
 
     assert_eq!(
         projected.workspaces[0].projects[0].entities[0].revisions,
-        ["P0001/V00003", "P0001/V00002", "P0001/V00001"]
+        ["P01/V03", "P01/V02", "P01/V01"]
     );
 }
 
@@ -423,6 +520,19 @@ async fn workspace_first_excess_row_names_limit() {
     insert_workspaces(&store, 0, 32).await;
     assert_eq!(expect_snapshot(&store).await.workspaces.len(), 32);
 
+    store
+        .database
+        .connect()
+        .expect("fixture connection")
+        .sql_execute(
+            "UPDATE coordination_workspace_projection SET title = ? WHERE workspace_id = ?",
+            vec![
+                Value::Text("x".repeat(SNAPSHOT_FIELD_BYTE_BUDGET + 1)),
+                Value::Text(workspace_id(0)),
+            ],
+        )
+        .await
+        .expect("oversized partial collection fixture");
     insert_workspaces(&store, 32, 1).await;
     expect_limit(&store, "workspaces", 32).await;
 
@@ -767,10 +877,6 @@ async fn batched_git_limits_preserve_basis_span_and_aggregate_precedence() {
 
 #[tokio::test]
 async fn field_budget_accepts_exact_limit_and_rejects_first_excess_byte() {
-    assert!(matches!(
-        add_field_byte_subtotal(usize::MAX, 1),
-        Err(DashboardSnapshotError::SnapshotByteBudgetExceeded)
-    ));
     let exact_title = "a".repeat(workspace_title_byte_allowance());
     let exact = store_with_workspace_title(exact_title.clone()).await;
     assert_eq!(
@@ -803,24 +909,9 @@ async fn multibyte_utf8_field_budget_counts_encoded_bytes() {
 }
 
 #[tokio::test]
-async fn field_budget_failure_precedes_payload_loading() {
-    let title = "a".repeat(workspace_title_byte_allowance() + 1);
-    let store = store_with_workspace_title(title).await;
-
-    let (result, query_counts) = record_projection_queries(snapshot(&store)).await;
-
-    assert!(matches!(
-        result,
-        Err(DashboardSnapshotError::SnapshotByteBudgetExceeded)
-    ));
-    assert_eq!(query_counts.payload_queries, 0);
-}
-
-#[tokio::test]
-async fn repeated_dependency_action_ids_exceed_budget_before_payload_loading() {
+async fn field_budget_charges_canonical_emitted_width_boundary_candidates() {
     let store = empty_store_with_projects(1).await;
-    let action_id =
-        "a".repeat(SNAPSHOT_FIELD_BYTE_BUDGET / DEPENDENCIES_PER_ASSIGNMENT.maximum + 1);
+    let action_id = "a".repeat(SNAPSHOT_FIELD_BYTE_BUDGET / 2 + 1);
     let connection = store.database.connect().expect("fixture connection");
     connection
         .sql_execute(
@@ -829,34 +920,37 @@ async fn repeated_dependency_action_ids_exceed_budget_before_payload_loading() {
                  action_kind, lifecycle_stage, state, precedence, assignment_id,
                  planning_snapshot_id, planning_snapshot_digest, invalidated_sequence,
                  last_sequence
-             ) VALUES (?, 'workspace-0000', 'P0001', 'P0001/T00001', 1, 'worker',
+             ) VALUES (?, 'workspace-0000', 'P01', 'P01/I01/S01/C01/T99', 1, 'worker',
                        'implement', 'execution', 'pending', 1,
                        NULL, NULL, NULL, NULL, 0)",
             vec![Value::Text(action_id.clone())],
         )
         .await
         .expect("oversized action fixture");
-    for dependency in 0..DEPENDENCIES_PER_ASSIGNMENT.maximum {
+    for dependency in 99..=100 {
         connection
             .sql_execute(
                 "INSERT INTO coordination_action_dependencies (action_id, dependency_path)
                  VALUES (?, ?)",
                 vec![
                     Value::Text(action_id.clone()),
-                    Value::Text(format!("P0001/T{dependency:05}")),
+                    Value::Text(canonical_path(format!("P01/I01/S01/C01/T{dependency}"))),
                 ],
             )
             .await
             .expect("dependency fixture");
     }
 
-    let (result, query_counts) = record_projection_queries(snapshot(&store)).await;
+    let projected = expect_snapshot(&store).await;
 
-    assert!(matches!(
-        result,
-        Err(DashboardSnapshotError::SnapshotByteBudgetExceeded)
-    ));
-    assert_eq!(query_counts.payload_queries, 0);
+    assert_eq!(
+        projected.workspaces[0].projects[0].assignments[0].path,
+        "P01/I01/S01/C01/T99"
+    );
+    assert_eq!(
+        projected.workspaces[0].projects[0].assignments[0].dependencies,
+        ["P01/I01/S01/C01/T99", "P01/I01/S01/C01/T100"]
+    );
 }
 
 #[tokio::test]

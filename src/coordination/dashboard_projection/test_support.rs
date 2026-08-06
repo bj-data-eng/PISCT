@@ -23,6 +23,7 @@ use crate::coordination::{
     bootstrap_tests::{project_entry, strict_packet},
     dashboard::DashboardServer,
     domain::CanonicalRepositoryRoot,
+    path::{HierarchyPath, RevisionPath},
     store::CoordinationStore,
     transaction_boundary::StoreSql as _,
 };
@@ -109,7 +110,7 @@ struct ProjectionQueryRecorder {
 impl ProjectionQueryRecorder {
     fn record(&self, kind: ProjectionQueryKind) {
         let category = match kind {
-            ProjectionQueryKind::FieldLengthPreflight | ProjectionQueryKind::Selection => None,
+            ProjectionQueryKind::Selection => None,
             ProjectionQueryKind::Entities => Some(&self.entities),
             ProjectionQueryKind::Revisions => Some(&self.revisions),
             ProjectionQueryKind::Assignments => Some(&self.assignments),
@@ -281,6 +282,30 @@ pub(super) fn fixture_rows(rows: impl Iterator<Item = String>) -> String {
     rows.collect::<Vec<_>>().join(",")
 }
 
+pub(super) fn canonical_path(authored: impl AsRef<str>) -> String {
+    HierarchyPath::parse(authored.as_ref())
+        .expect("canonical hierarchy fixture path")
+        .to_string()
+}
+
+pub(super) fn canonical_revision_path(authored: impl AsRef<str>) -> String {
+    RevisionPath::parse(authored.as_ref())
+        .expect("canonical revision fixture path")
+        .to_string()
+}
+
+pub(super) fn project_path(index: usize) -> String {
+    canonical_path(format!("P{:02}", index + 1))
+}
+
+pub(super) fn task_path(project_index: usize, task_index: usize) -> String {
+    canonical_path(format!(
+        "{}/I01/S01/C01/T{:02}",
+        project_path(project_index),
+        task_index + 1
+    ))
+}
+
 pub(super) async fn insert_workspaces(store: &CoordinationStore, start: usize, count: usize) {
     let connection = store.database.connect().expect("fixture connection");
     for index in start..start + count {
@@ -351,10 +376,10 @@ pub(super) async fn insert_projects(
         )
     }));
     let entities = fixture_rows(numbers.clone().map(|value| {
+        let project_path = project_path(value);
         format!(
             "('project-w{workspace_index:04}-p{value:04}', '{workspace_id}', 'project', \
-             NULL, 'workspace', 'P{:04}', {}, 'Project {value}', 0, 0)",
-            value + 1,
+             NULL, 'workspace', '{project_path}', {}, 'Project {value}', 0, 0)",
             value + 1
         )
     }));
@@ -402,11 +427,11 @@ pub(super) async fn insert_child_entities(store: &CoordinationStore, start: usiz
     }
     let numbers = start..start + count;
     let entities = fixture_rows(numbers.clone().map(|value| {
+        let entity_path = canonical_path(format!("P01/I{:02}", value + 1));
         format!(
             "('child-{value:05}', 'workspace-0000', 'initiative', \
-             'project-w0000-p0000', 'project-w0000-p0000', 'P0001/I{:05}', {}, \
+             'project-w0000-p0000', 'project-w0000-p0000', '{entity_path}', {}, \
              'Initiative {value}', 0, 0)",
-            value + 1,
             value + 1
         )
     }));
@@ -448,16 +473,18 @@ pub(super) async fn insert_revisions(
         (entity_start..entity_start + entity_count).flat_map(|entity| {
             (revision_start..revision_start + revision_count).map(move |revision| {
                 let (document_id, entity_path) = if entity == 0 {
-                    ("document-w0000-p0000".to_owned(), "P0001".to_owned())
+                    ("document-w0000-p0000".to_owned(), project_path(0))
                 } else {
                     (
                         format!("child-document-{:05}", entity - 1),
-                        format!("P0001/I{entity:05}"),
+                        canonical_path(format!("P01/I{entity:02}")),
                     )
                 };
+                let revision_path =
+                    canonical_revision_path(format!("{entity_path}/V{revision:02}"));
                 format!(
                     "('revision-e{entity:05}-v{revision:05}', 'workspace-0000', \
-                 '{document_id}', {revision}, '{entity_path}/V{revision:05}', \
+                 '{document_id}', {revision}, '{revision_path}', \
                  '{entity_path}', 'Fixture revision', \
                  'digest-e{entity:05}-v{revision:05}', {revision})"
                 )
@@ -488,13 +515,13 @@ pub(super) async fn insert_actions(
     if count == 0 {
         return;
     }
-    let project_code = project_index + 1;
+    let project_path = project_path(project_index);
     let rows = fixture_rows((start..start + count).map(|value| {
+        let target_path = task_path(project_index, value);
         format!(
             "('action-p{project_index:04}-a{value:05}', 'workspace-0000', \
-             'P{project_code:04}', 'P{project_code:04}/T{:05}', 1, 'worker', \
+             '{project_path}', '{target_path}', 1, 'worker', \
              'implement', 'execution', 'pending', {}, NULL, NULL, NULL, NULL, 0)",
-            value + 1,
             value + 1
         )
     }));
@@ -529,10 +556,8 @@ pub(super) async fn insert_dependencies(
     let rows = fixture_rows(
         (action_start..action_start + action_count).flat_map(|action| {
             (dependency_start..dependency_start + dependency_count).map(move |dependency| {
-                format!(
-                    "('action-p{project_index:04}-a{action:05}', \
-                 'dependency-a{action:05}-d{dependency:05}')"
-                )
+                let dependency_path = task_path(project_index, dependency);
+                format!("('action-p{project_index:04}-a{action:05}', '{dependency_path}')")
             })
         }),
     );
@@ -558,7 +583,8 @@ pub(super) async fn insert_scoped_action(
 ) {
     let connection = store.database.connect().expect("fixture connection");
     let action_id = format!("action-w{workspace_index:04}-p{project_index:04}-a{action_index:05}");
-    let project_path = format!("P{:04}", project_index + 1);
+    let project_path = project_path(project_index);
+    let target_path = task_path(project_index, action_index);
     connection
         .sql_execute(
             "INSERT INTO coordination_action_projection (
@@ -572,20 +598,18 @@ pub(super) async fn insert_scoped_action(
                 Value::Text(action_id.clone()),
                 Value::Text(workspace_id(workspace_index)),
                 Value::Text(project_path.clone()),
-                Value::Text(format!("{project_path}/T{:05}", action_index + 1)),
+                Value::Text(target_path),
             ],
         )
         .await
         .expect("scoped action fixture");
     for dependency in dependencies {
+        let dependency = canonical_path(dependency);
         connection
             .sql_execute(
                 "INSERT INTO coordination_action_dependencies (action_id, dependency_path)
                  VALUES (?, ?)",
-                vec![
-                    Value::Text(action_id.clone()),
-                    Value::Text((*dependency).to_owned()),
-                ],
+                vec![Value::Text(action_id.clone()), Value::Text(dependency)],
             )
             .await
             .expect("scoped dependency fixture");
@@ -600,7 +624,8 @@ pub(super) async fn insert_lifecycle_action(
     lifecycle_stage: &str,
     last_sequence: i64,
 ) {
-    let project_path = format!("P{:04}", project_index + 1);
+    let project_path = project_path(project_index);
+    let target_path = task_path(project_index, action_index);
     store
         .database
         .connect()
@@ -619,7 +644,7 @@ pub(super) async fn insert_lifecycle_action(
                 )),
                 Value::Text(workspace_id(workspace_index)),
                 Value::Text(project_path.clone()),
-                Value::Text(format!("{project_path}/T{:05}", action_index + 1)),
+                Value::Text(target_path),
                 Value::Text(lifecycle_stage.to_owned()),
                 Value::Integer(last_sequence),
             ],
@@ -630,9 +655,11 @@ pub(super) async fn insert_lifecycle_action(
 
 pub(super) async fn insert_unselected_revisions(store: &CoordinationStore, count: usize) {
     let rows = fixture_rows((1..=count).map(|revision| {
+        let entity_path = canonical_path("P9999");
+        let revision_path = canonical_revision_path(format!("{entity_path}/V{revision:02}"));
         format!(
             "('unselected-revision-{revision:05}', 'workspace-z-unselected', \
-             'unselected-document', {revision}, 'P9999/V{revision:05}', 'P9999', \
+             'unselected-document', {revision}, '{revision_path}', '{entity_path}', \
              'Unselected revision', 'unselected-digest-{revision:05}', {revision})"
         )
     }));
@@ -658,23 +685,23 @@ pub(super) async fn insert_linked_assignments(
     if count == 0 {
         return;
     }
-    let project_code = project_index + 1;
     let assignments = fixture_rows((0..count).map(|value| {
+        let target_path = task_path(project_index, value);
         format!(
             "('assignment-p{project_index:04}-a{value:05}', 'workspace-0000', \
-             'P{project_code:04}/T{:05}', 1, 'worker', 'implement', 'pending', \
+             '{target_path}', 1, 'worker', 'implement', 'pending', \
              'context-{value}', 'snapshot-fixture', \
-             'basis-p{project_index:04}-a{value:05}', 0)",
-            value + 1
+             'basis-p{project_index:04}-a{value:05}', 0)"
         )
     }));
     let actions = fixture_rows((0..count).map(|value| {
+        let project_path = project_path(project_index);
+        let target_path = task_path(project_index, value);
         format!(
             "('action-p{project_index:04}-a{value:05}', 'workspace-0000', \
-             'P{project_code:04}', 'P{project_code:04}/T{:05}', 1, 'worker', \
+             '{project_path}', '{target_path}', 1, 'worker', \
              'implement', 'execution', 'pending', {}, \
              'assignment-p{project_index:04}-a{value:05}', NULL, NULL, NULL, 0)",
-            value + 1,
             value + 1
         )
     }));
@@ -799,13 +826,12 @@ pub(super) async fn insert_git_records(
     }
     if spans > 0 {
         let rows = fixture_rows((span_start..span_start + spans).map(|value| {
+            let target_path = task_path(project_index, value);
             format!(
                 "('git-span-p{project_index:04}-a{value:05}', 'workspace-0000', \
                  'git-basis-p{project_index:04}-a{value:05}', \
                  'assignment-p{project_index:04}-a{value:05}', \
-                 'P{:04}/T{:05}', 'head-{value}')",
-                project_index + 1,
-                value + 1
+                 '{target_path}', 'head-{value}')"
             )
         }));
         connection
@@ -829,14 +855,14 @@ pub(super) async fn insert_generations(
     if count == 0 {
         return;
     }
-    let project_code = project_index + 1;
+    let project_path = project_path(project_index);
     let rows = fixture_rows((start..start + count).map(|value| {
         format!(
             "('generation-p{project_index:04}-g{value:05}', 'workspace-0000', \
-             'generation-assignment-p{project_index:04}-g{value:05}', 'P{project_code:04}', \
+             'generation-assignment-p{project_index:04}-g{value:05}', '{project_path}', \
              'generated_plans', 'prepared', 'prepared-{value}', 'head', NULL, \
              '/workspace', '/git', 'refs/heads/main', 'snapshot-{value}', \
-             'plans/P{project_code:04}', NULL, NULL, NULL)"
+             'plans/{project_path}', NULL, NULL, NULL)"
         )
     }));
     let sql = format!(
@@ -866,10 +892,7 @@ pub(super) async fn empty_store_with_projects(project_count: usize) -> Coordinat
 pub(super) fn workspace_title_byte_allowance() -> usize {
     let repository = workspace_repository(0);
     let provenance_key = WorkspaceProvenanceKey::for_repository(&repository).to_string();
-    SNAPSHOT_FIELD_BYTE_BUDGET
-        - workspace_id(0).len()
-        - provenance_key.len()
-        - repository.as_str().len()
+    SNAPSHOT_FIELD_BYTE_BUDGET - workspace_id(0).len() - provenance_key.len()
 }
 
 pub(super) fn multibyte_title_with_encoded_len(encoded_len: usize) -> String {

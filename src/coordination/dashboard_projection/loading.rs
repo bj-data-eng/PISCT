@@ -12,7 +12,34 @@ use super::{
         DashboardProject, DashboardSnapshot, DashboardWorkspace,
     },
 };
-use crate::coordination::{store::CoordinationStoreError, transaction_boundary::StoreSql as _};
+use crate::coordination::{
+    path::HierarchyPath, store::CoordinationStoreError, transaction_boundary::StoreSql as _,
+};
+
+pub(super) struct FieldByteBudget {
+    remaining: usize,
+}
+
+impl FieldByteBudget {
+    pub(super) const fn new(limit: usize) -> Self {
+        Self { remaining: limit }
+    }
+
+    fn charge(&mut self, value: &str) -> Result<(), DashboardSnapshotError> {
+        self.remaining = self
+            .remaining
+            .checked_sub(value.len())
+            .ok_or(DashboardSnapshotError::SnapshotByteBudgetExceeded)?;
+        Ok(())
+    }
+
+    fn charge_optional(&mut self, value: Option<&str>) -> Result<(), DashboardSnapshotError> {
+        if let Some(value) = value {
+            self.charge(value)?;
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct SnapshotLimit {
@@ -70,7 +97,6 @@ pub(super) const GENERATION_TOTAL: SnapshotLimit =
 
 #[derive(Clone, Copy)]
 pub(super) enum ProjectionQueryKind {
-    FieldLengthPreflight,
     Selection,
     Entities,
     Revisions,
@@ -231,6 +257,18 @@ fn corrupt(reason: impl Into<String>) -> DashboardSnapshotError {
     CoordinationStoreError::CorruptPlanningData(reason.into()).into()
 }
 
+fn parse_dashboard_path(
+    value: &str,
+    collection: &str,
+    role: &str,
+) -> Result<HierarchyPath, DashboardSnapshotError> {
+    HierarchyPath::parse(value).map_err(|error| {
+        corrupt(format!(
+            "dashboard {collection} {role} '{value}' is not canonical: {error}"
+        ))
+    })
+}
+
 fn positive_ordinal(value: i64, name: &str) -> Result<usize, DashboardSnapshotError> {
     let ordinal =
         usize::try_from(value).map_err(|_| corrupt(format!("dashboard {name} is negative")))?;
@@ -298,6 +336,7 @@ fn payload_cte() -> String {
 async fn load_selection(
     queries: &ProjectionQueries<'_>,
     budget: &ProjectionBudget,
+    field_budget: &mut FieldByteBudget,
     #[cfg(test)] control: &mut Option<SnapshotTestControl>,
 ) -> Result<Selection, DashboardSnapshotError> {
     let mut rows = queries
@@ -383,9 +422,11 @@ async fn load_selection(
         let workspace_index = workspace_indices.get(&workspace).copied().ok_or_else(|| {
             corrupt("dashboard selected project references an unselected workspace")
         })?;
+        let project_path = row.get::<String>(1)?;
+        parse_dashboard_path(&project_path, "entities", "project entity path")?;
         let key = ProjectKey {
             workspace,
-            path: row.get::<String>(1)?,
+            path: project_path,
         };
         let ordinal = positive_ordinal(row.get::<i64>(4)?, "project ordinal")?;
         if ordinal != projects.len() + 1 {
@@ -408,22 +449,35 @@ async fn load_selection(
             repository_root: row.get::<String>(3)?,
         });
     }
-    Ok(Selection {
+    let selection = Selection {
         workspaces,
         projects,
         project_indices,
-    })
+    };
+    for workspace in &selection.workspaces {
+        field_budget.charge(&workspace.identity.0)?;
+        field_budget.charge(&workspace.workspace_key)?;
+        field_budget.charge(&workspace.title)?;
+    }
+    for project in &selection.projects {
+        field_budget.charge(&project.identity.key.path)?;
+        field_budget.charge(&project.title)?;
+        field_budget.charge(&project.repository_root)?;
+    }
+    Ok(selection)
 }
 
 pub(super) async fn load_snapshot(
     connection: &turso::Connection,
     budget: &ProjectionBudget,
+    field_budget: &mut FieldByteBudget,
     #[cfg(test)] mut control: Option<SnapshotTestControl>,
 ) -> Result<DashboardSnapshot, DashboardSnapshotError> {
     let queries = ProjectionQueries::new(connection);
     let selection = load_selection(
         &queries,
         budget,
+        field_budget,
         #[cfg(test)]
         &mut control,
     )
@@ -431,30 +485,33 @@ pub(super) async fn load_snapshot(
     let mut payloads = (0..selection.projects.len())
         .map(|_| ProjectPayload::default())
         .collect::<Vec<_>>();
-    let entity_locations = load_entities(&queries, &selection, &mut payloads, budget).await?;
+    let entity_locations =
+        load_entities(&queries, &selection, &mut payloads, budget, field_budget).await?;
     load_revisions(
         &queries,
         &selection,
         &entity_locations,
         &mut payloads,
         budget,
+        field_budget,
     )
     .await?;
     let assignment_locations =
-        load_assignments(&queries, &selection, &mut payloads, budget).await?;
+        load_assignments(&queries, &selection, &mut payloads, budget, field_budget).await?;
     load_dependencies(
         &queries,
         &selection,
         &assignment_locations,
         &mut payloads,
         budget,
+        field_budget,
     )
     .await?;
-    load_findings(&queries, &selection, &mut payloads, budget).await?;
-    load_verification(&queries, &selection, &mut payloads, budget).await?;
-    load_git(&queries, &selection, &mut payloads, budget).await?;
-    load_generation(&queries, &selection, &mut payloads, budget).await?;
-    load_lifecycle_stages(&queries, &selection, &mut payloads, budget).await?;
+    load_findings(&queries, &selection, &mut payloads, budget, field_budget).await?;
+    load_verification(&queries, &selection, &mut payloads, budget, field_budget).await?;
+    load_git(&queries, &selection, &mut payloads, budget, field_budget).await?;
+    load_generation(&queries, &selection, &mut payloads, budget, field_budget).await?;
+    load_lifecycle_stages(&queries, &selection, &mut payloads, budget, field_budget).await?;
     #[cfg(test)]
     if let Some(control) = control.as_mut() {
         control
@@ -467,11 +524,20 @@ pub(super) async fn load_snapshot(
 
 type EntityLocations = BTreeMap<(ProjectKey, String), (usize, usize, String)>;
 
+struct EntityCandidate {
+    project_key: ProjectKey,
+    project_index: usize,
+    document_id: String,
+    order: HierarchyPath,
+    entity: DashboardEntity,
+}
+
 async fn load_entities(
     queries: &ProjectionQueries<'_>,
     selection: &Selection,
     payloads: &mut [ProjectPayload],
     budget: &ProjectionBudget,
+    field_budget: &mut FieldByteBudget,
 ) -> Result<EntityLocations, DashboardSnapshotError> {
     let sql = format!(
         "{} SELECT project.workspace_id, project.project_path, project.project_ordinal,
@@ -494,11 +560,10 @@ async fn load_entities(
     let mut rows = queries
         .query(ProjectionQueryKind::Entities, &sql, Vec::new())
         .await?;
-    let mut locations = BTreeMap::new();
-    let mut total = 0;
+    let mut candidates = Vec::new();
     while let Some(row) = rows.next().await? {
         budget.check()?;
-        if total == ENTITIES_TOTAL.maximum {
+        if candidates.len() == ENTITIES_TOTAL.maximum {
             return Err(ENTITIES_TOTAL.exceeded());
         }
         let workspace_id = row.get::<String>(0)?;
@@ -510,30 +575,59 @@ async fn load_entities(
         )?;
         let entity_path = row.get::<String>(3)?;
         let document_id = row.get::<String>(9)?;
-        let entity_index = payloads[project_index].entities.len();
-        let key = (
-            ProjectKey {
+        let parent_path = row.get::<Option<String>>(4)?;
+        let order = parse_dashboard_path(&entity_path, "entities", "entity path")?;
+        if let Some(parent_path) = parent_path.as_deref() {
+            parse_dashboard_path(parent_path, "entities", "parent path")?;
+        }
+        candidates.push(EntityCandidate {
+            project_key: ProjectKey {
                 workspace: WorkspaceIdentity(workspace_id),
                 path: project_path,
             },
             document_id,
-        );
-        if locations
-            .insert(key, (project_index, entity_index, entity_path.clone()))
-            .is_some()
-        {
+            project_index,
+            order,
+            entity: DashboardEntity {
+                path: entity_path,
+                parent_path,
+                kind: row.get::<String>(5)?,
+                title: row.get::<String>(6)?,
+                archived: row.get::<i64>(7)? != 0,
+                generation: dashboard_u64(row.get::<i64>(8)?, "document generation")?,
+                revisions: Vec::new(),
+            },
+        });
+    }
+    candidates.sort_by(|left, right| {
+        left.project_index
+            .cmp(&right.project_index)
+            .then_with(|| left.order.cmp(&right.order))
+    });
+    let mut seen = BTreeSet::new();
+    for candidate in &candidates {
+        if !seen.insert((candidate.project_key.clone(), candidate.document_id.clone())) {
             return Err(corrupt("dashboard selected a duplicate document identity"));
         }
-        payloads[project_index].entities.push(DashboardEntity {
-            path: entity_path,
-            parent_path: row.get::<Option<String>>(4)?,
-            kind: row.get::<String>(5)?,
-            title: row.get::<String>(6)?,
-            archived: row.get::<i64>(7)? != 0,
-            generation: dashboard_u64(row.get::<i64>(8)?, "document generation")?,
-            revisions: Vec::new(),
-        });
-        total += 1;
+    }
+    let mut locations = BTreeMap::new();
+    for candidate in candidates {
+        field_budget.charge(&candidate.entity.path)?;
+        field_budget.charge_optional(candidate.entity.parent_path.as_deref())?;
+        field_budget.charge(&candidate.entity.kind)?;
+        field_budget.charge(&candidate.entity.title)?;
+        let entity_index = payloads[candidate.project_index].entities.len();
+        locations.insert(
+            (candidate.project_key, candidate.document_id),
+            (
+                candidate.project_index,
+                entity_index,
+                candidate.entity.path.clone(),
+            ),
+        );
+        payloads[candidate.project_index]
+            .entities
+            .push(candidate.entity);
     }
     Ok(locations)
 }
@@ -544,6 +638,7 @@ async fn load_revisions(
     entity_locations: &EntityLocations,
     payloads: &mut [ProjectPayload],
     budget: &ProjectionBudget,
+    field_budget: &mut FieldByteBudget,
 ) -> Result<(), DashboardSnapshotError> {
     let sql = format!(
         r#"{}
@@ -627,16 +722,32 @@ async fn load_revisions(
             .push(row.get::<String>(6)?);
         total += 1;
     }
+    for payload in payloads.iter() {
+        for entity in &payload.entities {
+            for revision in &entity.revisions {
+                field_budget.charge(revision)?;
+            }
+        }
+    }
     Ok(())
 }
 
 type AssignmentLocations = BTreeMap<(ProjectKey, String), (usize, usize)>;
+
+struct AssignmentCandidate {
+    project_key: ProjectKey,
+    project_index: usize,
+    action_id: String,
+    order: HierarchyPath,
+    assignment: DashboardAssignment,
+}
 
 async fn load_assignments(
     queries: &ProjectionQueries<'_>,
     selection: &Selection,
     payloads: &mut [ProjectPayload],
     budget: &ProjectionBudget,
+    field_budget: &mut FieldByteBudget,
 ) -> Result<AssignmentLocations, DashboardSnapshotError> {
     let sql = format!(
         r#"{}
@@ -664,7 +775,7 @@ async fn load_assignments(
     let mut rows = queries
         .query(ProjectionQueryKind::Assignments, &sql, Vec::new())
         .await?;
-    let mut locations = BTreeMap::new();
+    let mut candidates = Vec::new();
     let mut total = 0;
     while let Some(row) = rows.next().await? {
         budget.check()?;
@@ -683,34 +794,55 @@ async fn load_assignments(
             row.get::<i64>(2)?,
         )?;
         let action_id = row.get::<String>(3)?;
-        let assignment_index = payloads[project_index].assignments.len();
-        let key = (
-            ProjectKey {
+        let target_path = row.get::<String>(4)?;
+        let order = parse_dashboard_path(&target_path, "assignments", "target path")?;
+        candidates.push(AssignmentCandidate {
+            project_key: ProjectKey {
                 workspace: WorkspaceIdentity(workspace_id),
                 path: project_path,
             },
             action_id,
-        );
-        if locations
-            .insert(key, (project_index, assignment_index))
-            .is_some()
-        {
-            return Err(corrupt(
-                "dashboard selected a duplicate assignment identity",
-            ));
-        }
-        payloads[project_index]
-            .assignments
-            .push(DashboardAssignment {
-                path: row.get::<String>(4)?,
+            project_index,
+            order,
+            assignment: DashboardAssignment {
+                path: target_path,
                 generation: dashboard_u64(row.get::<i64>(5)?, "assignment generation")?,
                 role: row.get::<String>(6)?,
                 action: row.get::<String>(7)?,
                 stage: row.get::<String>(8)?,
                 state: row.get::<String>(9)?,
                 dependencies: Vec::new(),
-            });
+            },
+        });
         total += 1;
+    }
+    candidates.sort_by(|left, right| {
+        left.project_index
+            .cmp(&right.project_index)
+            .then_with(|| left.order.cmp(&right.order))
+            .then_with(|| right.assignment.generation.cmp(&left.assignment.generation))
+    });
+    let mut seen = BTreeSet::new();
+    for candidate in &candidates {
+        if !seen.insert((candidate.project_key.clone(), candidate.action_id.clone())) {
+            return Err(corrupt(
+                "dashboard selected a duplicate assignment identity",
+            ));
+        }
+    }
+    let mut locations = BTreeMap::new();
+    for candidate in candidates {
+        let assignment_index = payloads[candidate.project_index].assignments.len();
+        let key = (candidate.project_key, candidate.action_id);
+        locations.insert(key, (candidate.project_index, assignment_index));
+        field_budget.charge(&candidate.assignment.path)?;
+        field_budget.charge(&candidate.assignment.role)?;
+        field_budget.charge(&candidate.assignment.action)?;
+        field_budget.charge(&candidate.assignment.stage)?;
+        field_budget.charge(&candidate.assignment.state)?;
+        payloads[candidate.project_index]
+            .assignments
+            .push(candidate.assignment);
     }
     Ok(locations)
 }
@@ -721,6 +853,7 @@ async fn load_dependencies(
     assignment_locations: &AssignmentLocations,
     payloads: &mut [ProjectPayload],
     budget: &ProjectionBudget,
+    field_budget: &mut FieldByteBudget,
 ) -> Result<(), DashboardSnapshotError> {
     let sql = format!(
         r#"{}
@@ -770,7 +903,16 @@ async fn load_dependencies(
             Vec::new(),
         )
         .await?;
-    let mut seen = BTreeSet::new();
+    struct DependencyCandidate {
+        key: ProjectKey,
+        project_index: usize,
+        assignment_index: usize,
+        action_id: String,
+        order: HierarchyPath,
+        path: String,
+    }
+
+    let mut candidates = Vec::new();
     let mut total = 0;
     while let Some(row) = rows.next().await? {
         budget.check()?;
@@ -800,15 +942,40 @@ async fn load_dependencies(
         if location.0 != project_index {
             return Err(corrupt("dashboard dependency escaped its project"));
         }
-        if !seen.insert((key, action_id, dependency_path.clone())) {
+        let order = parse_dashboard_path(&dependency_path, "dependencies", "dependency path")?;
+        candidates.push(DependencyCandidate {
+            key,
+            project_index,
+            assignment_index: location.1,
+            action_id,
+            order,
+            path: dependency_path,
+        });
+        total += 1;
+    }
+    candidates.sort_by(|left, right| {
+        left.project_index
+            .cmp(&right.project_index)
+            .then_with(|| left.assignment_index.cmp(&right.assignment_index))
+            .then_with(|| left.order.cmp(&right.order))
+    });
+    let mut seen = BTreeSet::new();
+    for candidate in &candidates {
+        if !seen.insert((
+            candidate.key.clone(),
+            candidate.action_id.clone(),
+            candidate.path.clone(),
+        )) {
             return Err(corrupt(
                 "dashboard selected a duplicate dependency identity",
             ));
         }
-        payloads[project_index].assignments[location.1]
+    }
+    for candidate in candidates {
+        field_budget.charge(&candidate.path)?;
+        payloads[candidate.project_index].assignments[candidate.assignment_index]
             .dependencies
-            .push(dependency_path);
-        total += 1;
+            .push(candidate.path);
     }
     Ok(())
 }
@@ -818,6 +985,7 @@ async fn load_findings(
     selection: &Selection,
     payloads: &mut [ProjectPayload],
     budget: &ProjectionBudget,
+    field_budget: &mut FieldByteBudget,
 ) -> Result<(), DashboardSnapshotError> {
     let sql = format!(
         r#"{}
@@ -924,6 +1092,17 @@ async fn load_findings(
         });
         total += 1;
     }
+    for payload in payloads.iter() {
+        for finding in &payload.findings {
+            field_budget.charge(&finding.finding_id)?;
+            field_budget.charge(&finding.kind)?;
+            field_budget.charge_optional(finding.section_id.as_deref())?;
+            field_budget.charge(&finding.severity)?;
+            field_budget.charge(&finding.summary)?;
+            field_budget.charge(&finding.detail)?;
+            field_budget.charge(&finding.disposition)?;
+        }
+    }
     Ok(())
 }
 
@@ -932,6 +1111,7 @@ async fn load_verification(
     selection: &Selection,
     payloads: &mut [ProjectPayload],
     budget: &ProjectionBudget,
+    field_budget: &mut FieldByteBudget,
 ) -> Result<(), DashboardSnapshotError> {
     let sql = format!(
         r#"{}
@@ -1003,6 +1183,16 @@ async fn load_verification(
                 ))
             })?);
         total += 1;
+    }
+    for payload in payloads.iter() {
+        for verification in &payload.verification {
+            let encoded = serde_json::to_string(verification).map_err(|error| {
+                corrupt(format!(
+                    "dashboard verification bundle evidence cannot be encoded: {error}"
+                ))
+            })?;
+            field_budget.charge(&encoded)?;
+        }
     }
     Ok(())
 }
@@ -1093,6 +1283,7 @@ async fn load_git(
     selection: &Selection,
     payloads: &mut [ProjectPayload],
     budget: &ProjectionBudget,
+    field_budget: &mut FieldByteBudget,
 ) -> Result<(), DashboardSnapshotError> {
     let mut records = (0..selection.projects.len())
         .map(|_| (Vec::new(), Vec::new()))
@@ -1154,12 +1345,15 @@ async fn load_git(
             }
         }
     }
-    let mut total = 0;
+    let total = records
+        .iter()
+        .map(|(bases, spans)| bases.len() + spans.len())
+        .sum::<usize>();
+    if total > GIT_TOTAL.maximum {
+        return Err(GIT_TOTAL.exceeded());
+    }
     for (project_index, (bases, spans)) in records.into_iter().enumerate() {
         for record in bases.into_iter().chain(spans) {
-            if total == GIT_TOTAL.maximum {
-                return Err(GIT_TOTAL.exceeded());
-            }
             match record {
                 GitRecord::Basis {
                     identity,
@@ -1167,14 +1361,18 @@ async fn load_git(
                     rank,
                 } => {
                     let _ = (identity, rank);
-                    payloads[project_index]
-                        .git
-                        .bases
-                        .push(serde_json::from_str(&json).map_err(|error| {
-                            corrupt(format!(
-                                "dashboard Git basis evidence is not valid JSON: {error}"
-                            ))
-                        })?);
+                    let basis = serde_json::from_str(&json).map_err(|error| {
+                        corrupt(format!(
+                            "dashboard Git basis evidence is not valid JSON: {error}"
+                        ))
+                    })?;
+                    let encoded = serde_json::to_string(&basis).map_err(|error| {
+                        corrupt(format!(
+                            "dashboard Git basis evidence cannot be encoded: {error}"
+                        ))
+                    })?;
+                    field_budget.charge(&encoded)?;
+                    payloads[project_index].git.bases.push(basis);
                 }
                 GitRecord::Span {
                     identity,
@@ -1183,13 +1381,14 @@ async fn load_git(
                     rank,
                 } => {
                     let _ = (identity, rank);
+                    field_budget.charge(&target_path)?;
+                    field_budget.charge(&head_commit)?;
                     payloads[project_index].git.spans.push(serde_json::json!({
                         "target_path": target_path,
                         "head_commit": head_commit,
                     }));
                 }
             }
-            total += 1;
         }
     }
     Ok(())
@@ -1200,6 +1399,7 @@ async fn load_generation(
     selection: &Selection,
     payloads: &mut [ProjectPayload],
     budget: &ProjectionBudget,
+    field_budget: &mut FieldByteBudget,
 ) -> Result<(), DashboardSnapshotError> {
     let sql = format!(
         r#"{}
@@ -1270,6 +1470,15 @@ async fn load_generation(
             });
         total += 1;
     }
+    for payload in payloads.iter() {
+        for generation in &payload.generation {
+            field_budget.charge(&generation.state)?;
+            field_budget.charge(&generation.snapshot_digest)?;
+            field_budget.charge_optional(generation.resulting_commit.as_deref())?;
+            field_budget.charge_optional(generation.project_folder.as_deref())?;
+            field_budget.charge_optional(generation.failure.as_deref())?;
+        }
+    }
     Ok(())
 }
 
@@ -1278,6 +1487,7 @@ async fn load_lifecycle_stages(
     selection: &Selection,
     payloads: &mut [ProjectPayload],
     budget: &ProjectionBudget,
+    field_budget: &mut FieldByteBudget,
 ) -> Result<(), DashboardSnapshotError> {
     let sql = format!(
         r#"{}
@@ -1322,6 +1532,9 @@ async fn load_lifecycle_stages(
             ));
         }
         payloads[project_index].lifecycle_stage = Some(row.get::<String>(3)?);
+    }
+    for payload in payloads.iter() {
+        field_budget.charge_optional(payload.lifecycle_stage.as_deref())?;
     }
     Ok(())
 }
