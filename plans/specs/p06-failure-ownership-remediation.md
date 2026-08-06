@@ -502,31 +502,17 @@ publication operations, and their failure states.
 
 ## P06-S15. Verification and platform matrix
 
-The repository's configured check inventory and committed command inventory are
-both applied at their declared roles and stages. Required local evidence includes:
+Local evidence includes the repository-configured formatting, all-target test,
+required and advisory lint, comprehensive and stress conformance, release MCP
+build, Node behavior, plugin validation, generated-planning verification, and Git
+integrity checks wherever their committed applicability requires them. Focused
+module tests prove each P06-S14 behavior, and the committed MCP help and path
+commands remain smoke evidence. Exact invocations and stage selection belong to
+the implementation sequence and current cycle plan rather than this design
+contract.
 
-```text
-cargo fmt --check
-cargo test --offline --locked --all-targets
-cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
-checks/conformance-comprehensive
-checks/conformance-stress
-cargo build --offline --locked --release --bin surgeist-agent-mcp
-checks/node-tests
-checks/plugin-validation
-git fsck --full --strict
-cargo run --offline --locked --bin surgeist-agent-mcp -- --help
-cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
-```
-
-The configured advisory Clippy provider runs at initiative-sprawl review with its
-committed pedantic/nursery lint levels. The configured generated-plans provider
-runs only at its declared generated-snapshot or authorized-publication stage; it
-is a repository check, not an authority for this initiative's planning. Each
-cycle adds exact focused commands for its changed module. Final verification also
-scans all repository-authored Rust targets for executable unsafe constructs and
-inspects the complete diff and tracked-file inventory. It does not inspect or
-modify the user-owned `tmp/` directory.
+Owned Rust remains free of executable unsafe constructs. Verification and review
+exclude the user-owned `tmp/` directory from inspection and mutation.
 
 Windows-specific runtime behavior is a required handoff command set comprising
 the focused runtime-authority tests, focused process caller-cancellation and
@@ -546,9 +532,9 @@ Rust. No dependency or tool may be downloaded to simulate Windows.
 - Generated artifacts and snapshots: unchanged unless an existing behavior-owned
   JSON assertion changes solely because canonical numeric order is corrected; any
   such delta must be explained and generated through its owning path.
-- README and examples: unchanged unless a Windows configuration statement becomes
-  false; in that case source-adjacent public documentation is updated in the
-  runtime-security cycle.
+- README and examples: if the Windows user-local authority restriction makes a
+  current configuration statement false, P06 updates that statement together
+  with the runtime behavior; otherwise unchanged.
 - Root follow-up: none.
 - Unsafe: prohibited in every owned target.
 
