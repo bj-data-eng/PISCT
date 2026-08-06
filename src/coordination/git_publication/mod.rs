@@ -27,8 +27,8 @@ use super::{
 mod execution;
 
 use execution::{
-    PublicationCommandExecution, PublicationExecutionDisposition, execute_publication_git,
-    output_diagnostic,
+    PublicationCommandExecution, PublicationCommandFailure, PublicationExecutionDisposition,
+    execute_publication_git, execute_publication_mutation, output_diagnostic,
 };
 
 const GIT_INSPECTION_DEADLINE: Duration = Duration::from_secs(30);
@@ -1326,55 +1326,7 @@ async fn canonical_publication(
             "publication fsck",
         ),
     };
-    match execute_publication_git(worktree, arguments, deadline, label, command_execution).await {
-        PublicationExecutionDisposition::Success(_) => Ok(()),
-        PublicationExecutionDisposition::NonZeroExit { status, output } => {
-            Err(PublicationCommandFailure::ObservedTerminal {
-                known_no_mutation: true,
-                diagnostic: format!(
-                    "{label} exited with {status}; {}",
-                    output_diagnostic(&output)
-                ),
-            })
-        }
-        PublicationExecutionDisposition::SpawnFailed(diagnostic) => {
-            Err(PublicationCommandFailure::ObservedTerminal {
-                known_no_mutation: true,
-                diagnostic,
-            })
-        }
-        PublicationExecutionDisposition::WaitFailed(diagnostic)
-        | PublicationExecutionDisposition::OutputFailed(diagnostic)
-        | PublicationExecutionDisposition::CompleteTimeoutCleanup(diagnostic) => {
-            Err(PublicationCommandFailure::ObservedTerminal {
-                known_no_mutation: false,
-                diagnostic,
-            })
-        }
-        PublicationExecutionDisposition::IncompleteCleanup(reason) => {
-            Err(PublicationCommandFailure::UnprovenMutation {
-                cleanup_disposition: PublicationMutationCleanupDisposition::IncompleteCleanup,
-                reason,
-            })
-        }
-        PublicationExecutionDisposition::ExecutorOwnerLost(reason) => {
-            Err(PublicationCommandFailure::UnprovenMutation {
-                cleanup_disposition: PublicationMutationCleanupDisposition::ExecutorOwnerLost,
-                reason,
-            })
-        }
-    }
-}
-
-enum PublicationCommandFailure {
-    ObservedTerminal {
-        diagnostic: String,
-        known_no_mutation: bool,
-    },
-    UnprovenMutation {
-        cleanup_disposition: PublicationMutationCleanupDisposition,
-        reason: String,
-    },
+    execute_publication_mutation(worktree, arguments, deadline, label, command_execution).await
 }
 
 async fn object_is_commit(

@@ -4,7 +4,7 @@ use crate::coordination::process::{
     ProcessOutcome, ProcessOutput, ProcessRequest, TimeoutCleanup, execute,
 };
 
-use super::GIT_STREAM_LIMIT;
+use super::{GIT_STREAM_LIMIT, PublicationMutationCleanupDisposition};
 
 #[derive(Debug)]
 pub(super) enum PublicationExecutionDisposition {
@@ -19,6 +19,17 @@ pub(super) enum PublicationExecutionDisposition {
     CompleteTimeoutCleanup(String),
     IncompleteCleanup(String),
     ExecutorOwnerLost(String),
+}
+
+pub(super) enum PublicationCommandFailure {
+    ObservedTerminal {
+        diagnostic: String,
+        known_no_mutation: bool,
+    },
+    UnprovenMutation {
+        cleanup_disposition: PublicationMutationCleanupDisposition,
+        reason: String,
+    },
 }
 
 impl PublicationExecutionDisposition {
@@ -114,6 +125,53 @@ pub(super) async fn execute_publication_git(
             PublicationExecutionDisposition::ExecutorOwnerLost(
                 "publication Git executor owner lost; cleanup is unproven".to_owned(),
             )
+        }
+    }
+}
+
+pub(super) async fn execute_publication_mutation(
+    worktree: &Path,
+    arguments: Vec<OsString>,
+    deadline: Duration,
+    label: &'static str,
+    execution: PublicationCommandExecution,
+) -> Result<(), PublicationCommandFailure> {
+    match execute_publication_git(worktree, arguments, deadline, label, execution).await {
+        PublicationExecutionDisposition::Success(_) => Ok(()),
+        PublicationExecutionDisposition::NonZeroExit { status, output } => {
+            Err(PublicationCommandFailure::ObservedTerminal {
+                known_no_mutation: true,
+                diagnostic: format!(
+                    "{label} exited with {status}; {}",
+                    output_diagnostic(&output)
+                ),
+            })
+        }
+        PublicationExecutionDisposition::SpawnFailed(diagnostic) => {
+            Err(PublicationCommandFailure::ObservedTerminal {
+                known_no_mutation: true,
+                diagnostic,
+            })
+        }
+        PublicationExecutionDisposition::WaitFailed(diagnostic)
+        | PublicationExecutionDisposition::OutputFailed(diagnostic)
+        | PublicationExecutionDisposition::CompleteTimeoutCleanup(diagnostic) => {
+            Err(PublicationCommandFailure::ObservedTerminal {
+                known_no_mutation: false,
+                diagnostic,
+            })
+        }
+        PublicationExecutionDisposition::IncompleteCleanup(reason) => {
+            Err(PublicationCommandFailure::UnprovenMutation {
+                cleanup_disposition: PublicationMutationCleanupDisposition::IncompleteCleanup,
+                reason,
+            })
+        }
+        PublicationExecutionDisposition::ExecutorOwnerLost(reason) => {
+            Err(PublicationCommandFailure::UnprovenMutation {
+                cleanup_disposition: PublicationMutationCleanupDisposition::ExecutorOwnerLost,
+                reason,
+            })
         }
     }
 }
