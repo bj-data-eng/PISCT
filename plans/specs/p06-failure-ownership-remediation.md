@@ -356,7 +356,11 @@ existing numeric project ordinal. Within a project:
 
 Every path loaded into those collections is parsed before it can influence output
 order. A stored noncanonical path is corrupt projection data, not a sortable
-fixture value.
+fixture value. A noncanonical entity, assignment target, or dependency path
+returns
+`DashboardSnapshotError::Store(CoordinationStoreError::CorruptPlanningData)`
+with a diagnostic naming the affected dashboard collection and path role. No
+partial `DashboardSnapshot` is returned.
 
 ### P06-S10.2. Bounded loading
 
@@ -462,6 +466,7 @@ current monolithic file.
 | Search has one omitted large result | omitted candidate excluded from payload sum | requested page succeeds with `truncated = true` |
 | Included search page exceeds budget | included byte sum exceeds bound | payload-limit error |
 | Dashboard contains `I99` and `I100` | both parse canonically | `I99` precedes `I100` |
+| Dashboard storage contains a noncanonical hierarchy path | entity, assignment, or dependency parse fails | corrupt-planning-data error; no snapshot |
 | Conformance suite composition changes | no inventory oracle exists | behavioral tests alone decide pass/fail |
 
 ## P06-S14. Test contract
@@ -496,7 +501,10 @@ Required focused evidence:
 9. canonical 99/100 entity, assignment, and dependency paths appear in numeric
    order, every inserted hierarchy path is parser accepted, and exact/overflow
    field-byte accounting applies to those same emitted candidates; and
-10. the conformance scenarios pass after inventory-token removal with their
+10. direct-storage injections of a noncanonical entity path, assignment target,
+    and dependency path each return the specified corrupt-planning-data error
+    without a partial snapshot; and
+11. the conformance scenarios pass after inventory-token removal with their
     existing behavior assertions intact.
 
 Generated and publication repeat-attempt tests use a bounded diagnostic deadline
