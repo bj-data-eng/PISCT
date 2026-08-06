@@ -1,7 +1,7 @@
 use super::transaction_boundary::StoreSql as _;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
     fmt, fs,
     fs::OpenOptions,
@@ -518,10 +518,43 @@ impl CoordinationStore {
             .await
     }
 
+    #[cfg(test)]
+    pub(super) async fn advance_generated_operation_with_spawn_failure(
+        &self,
+        operation_id: &GitOperationId,
+    ) -> Result<GitObjectId, GitOperationError> {
+        let repository_directory = self
+            .generated_operation_repository_directory(operation_id)
+            .await?;
+        let _repository = self
+            .repository_mutation_guard(repository_directory.as_str())
+            .await;
+        self.advance_generated_operation_with_commit_execution(
+            operation_id,
+            GeneratedOperationStop::Continue,
+            GeneratedCommitExecution::InjectSpawnFailure,
+        )
+        .await
+    }
+
     async fn advance_generated_operation_while_repository_guarded(
         &self,
         operation_id: &GitOperationId,
         stop: GeneratedOperationStop,
+    ) -> Result<GitObjectId, GitOperationError> {
+        self.advance_generated_operation_with_commit_execution(
+            operation_id,
+            stop,
+            GeneratedCommitExecution::Execute,
+        )
+        .await
+    }
+
+    async fn advance_generated_operation_with_commit_execution(
+        &self,
+        operation_id: &GitOperationId,
+        stop: GeneratedOperationStop,
+        commit_execution: GeneratedCommitExecution,
     ) -> Result<GitObjectId, GitOperationError> {
         let (operation, basis) = {
             let _writer = self.writer.lock().await;
@@ -551,7 +584,7 @@ impl CoordinationStore {
         ) {
             GeneratedHeadDecision::ApplyAtExpectedHead => {
                 validate_status(&basis.basis, observation.status())?;
-                apply_and_commit(&operation, &basis.basis).await?
+                apply_and_commit(&operation, &basis.basis, commit_execution).await?
             }
             GeneratedHeadDecision::RecoverCandidateTree => {
                 let (candidate_path, backup_path) = generated_swap_paths(&operation)?;
@@ -937,6 +970,7 @@ fn validate_operation_identity(
 async fn apply_and_commit(
     operation: &StoredGeneratedOperation,
     basis: &AssignmentGitBasis,
+    commit_execution: GeneratedCommitExecution,
 ) -> Result<GitObjectId, GitOperationError> {
     let operation_clone = operation.clone();
     let swap = tokio::task::spawn_blocking(move || prepare_candidate_swap(&operation_clone))
@@ -949,6 +983,7 @@ async fn apply_and_commit(
         &operation.expected_head,
         &operation.id,
         &operation.metadata.commit_message,
+        commit_execution,
     )
     .await;
     let attempt = match commit_attempt {
@@ -971,16 +1006,16 @@ async fn apply_and_commit(
         }
     };
     if observation.head_commit() == &operation.expected_head {
-        let error = match attempt.command_result {
-            Err(error) => error,
-            Ok(()) => GitOperationError::GitFailed(
-                "generated Git commit reported success without advancing HEAD".to_owned(),
-            ),
+        let command_diagnostic = match attempt.command_result {
+            Err(error) => error.to_string(),
+            Ok(()) => "generated Git commit reported success".to_owned(),
         };
         tokio::task::spawn_blocking(move || swap.restore())
             .await
             .map_err(GitOperationError::Join)??;
-        return Err(error);
+        return Err(GitOperationError::GitFailed(format!(
+            "{command_diagnostic} without advancing HEAD"
+        )));
     }
     if let Err(reason) =
         exact_generated_candidate_at_head(operation, basis, &observation, &attempt.candidate_tree)
@@ -1236,6 +1271,154 @@ async fn exact_generated_candidate_at_head(
     .await
     .map_err(|error| error.to_string())??;
 
+    let operation_clone = operation.clone();
+    let basis_clone = basis.clone();
+    let observation_clone = observation.clone();
+    tokio::task::spawn_blocking(move || {
+        derive_and_validate_exact_generated_span(&operation_clone, &basis_clone, &observation_clone)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+
+    let final_observation = inspect_worktree(&operation.worktree_root)
+        .await
+        .map_err(|error| error.to_string())?;
+    if &final_observation != observation {
+        return Err(
+            "repository ref, HEAD, tree, status, or worktree changed during generated span derivation"
+                .to_owned(),
+        );
+    }
+
+    Ok(())
+}
+
+fn derive_and_validate_exact_generated_span(
+    operation: &StoredGeneratedOperation,
+    basis: &AssignmentGitBasis,
+    observation: &super::git_adapter::RepositoryObservation,
+) -> Result<(), String> {
+    let repository = gix::open_opts(
+        &operation.worktree_root,
+        gix::open::Options::isolated()
+            .strict_config(true)
+            .bail_if_untrusted(true),
+    )
+    .map_err(|error| error.to_string())?;
+    let parent_id = gix::ObjectId::from_hex(operation.expected_head.as_str().as_bytes())
+        .map_err(|error| error.to_string())?;
+    let head_id = gix::ObjectId::from_hex(observation.head_commit().as_str().as_bytes())
+        .map_err(|error| error.to_string())?;
+    let parent_commit = repository
+        .find_commit(parent_id)
+        .map_err(|error| error.to_string())?;
+    let parent_tree = parent_commit.tree().map_err(|error| error.to_string())?;
+    let head_commit = repository
+        .find_commit(head_id)
+        .map_err(|error| error.to_string())?;
+    let head_tree = head_commit.tree().map_err(|error| error.to_string())?;
+    let mut changed_paths = BTreeSet::new();
+    let mut changes = parent_tree.changes().map_err(|error| error.to_string())?;
+    changes.options(|options| {
+        options.track_path().track_rewrites(None);
+    });
+    changes
+        .for_each_to_obtain_tree(&head_tree, |change| {
+            match change {
+                gix::object::tree::diff::Change::Addition {
+                    location,
+                    entry_mode,
+                    ..
+                }
+                | gix::object::tree::diff::Change::Deletion {
+                    location,
+                    entry_mode,
+                    ..
+                } => {
+                    if !entry_mode.is_tree() {
+                        insert_generated_span_path(location, &mut changed_paths)?;
+                    }
+                }
+                gix::object::tree::diff::Change::Modification {
+                    location,
+                    previous_entry_mode,
+                    entry_mode,
+                    ..
+                } => {
+                    if !previous_entry_mode.is_tree() || !entry_mode.is_tree() {
+                        insert_generated_span_path(location, &mut changed_paths)?;
+                    }
+                }
+                gix::object::tree::diff::Change::Rewrite {
+                    source_location,
+                    location,
+                    ..
+                } => {
+                    insert_generated_span_path(source_location, &mut changed_paths)?;
+                    insert_generated_span_path(location, &mut changed_paths)?;
+                }
+            }
+            Ok::<_, String>(std::ops::ControlFlow::Continue(()))
+        })
+        .map_err(|error| error.to_string())?;
+    for changed_path in changed_paths {
+        if !basis.authorized_write_set().owns(&changed_path) {
+            return Err(format!(
+                "derived generated span changes unauthorized path '{}'",
+                changed_path.as_str()
+            ));
+        }
+    }
+
+    validate_generated_recovery_status(operation, basis, observation)
+}
+
+fn insert_generated_span_path(
+    path: &gix::bstr::BStr,
+    output: &mut BTreeSet<RepositoryRelativePath>,
+) -> Result<(), String> {
+    let path = path.to_str().map_err(|error| error.to_string())?;
+    output.insert(
+        RepositoryRelativePath::normalize(path.to_owned()).map_err(|error| error.to_string())?,
+    );
+    Ok(())
+}
+
+fn validate_generated_recovery_status(
+    operation: &StoredGeneratedOperation,
+    basis: &AssignmentGitBasis,
+    observation: &super::git_adapter::RepositoryObservation,
+) -> Result<(), String> {
+    let (_, backup) = generated_swap_paths(operation).map_err(|error| error.to_string())?;
+    let backup = backup
+        .strip_prefix(&operation.worktree_root)
+        .map_err(|_| "generated backup path escaped the worktree".to_owned())?;
+    let backup = RepositoryRelativePath::normalize(
+        backup
+            .to_str()
+            .ok_or_else(|| "generated backup path is not UTF-8".to_owned())?
+            .to_owned(),
+    )
+    .map_err(|error| error.to_string())?;
+    let expected = basis.preexisting_status().entry_map();
+    let observed = observation.status().entry_map();
+    for path in expected.keys().chain(observed.keys()) {
+        if basis.authorized_write_set().owns(path)
+            || backup.as_str() == path.as_str()
+            || path
+                .as_str()
+                .strip_prefix(backup.as_str())
+                .is_some_and(|suffix| suffix.starts_with('/'))
+        {
+            continue;
+        }
+        if expected.get(path) != observed.get(path) {
+            return Err(format!(
+                "pre-existing unrelated path '{}' changed during generated span derivation",
+                path.as_str()
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -1324,6 +1507,7 @@ async fn canonical_generated_commit(
     expected_head: &GitObjectId,
     operation_id: &GitOperationId,
     message: &str,
+    execution: GeneratedCommitExecution,
 ) -> Result<GeneratedCommitAttempt, GitOperationError> {
     if !message.starts_with("chore(plans): generate P") || message.contains(['\n', '\0']) {
         return Err(GitOperationError::InvalidCandidate(
@@ -1366,18 +1550,34 @@ async fn canonical_generated_commit(
             .to_owned(),
     )
     .map_err(GitOperationError::Model)?;
-    let command_result = run_generated_git(
-        worktree,
-        vec!["commit".into(), "-m".into(), message.into()],
-        vec![(
-            OsString::from("GIT_INDEX_FILE"),
-            temporary_index.path().as_os_str().to_owned(),
-        )],
-        GIT_LOCAL_MUTATION_DEADLINE,
-        "generated Git commit",
-    )
-    .await
-    .map(|_| ());
+    let command_result = match execution {
+        GeneratedCommitExecution::Execute => run_generated_git(
+            worktree,
+            vec!["commit".into(), "-m".into(), message.into()],
+            vec![(
+                OsString::from("GIT_INDEX_FILE"),
+                temporary_index.path().as_os_str().to_owned(),
+            )],
+            GIT_LOCAL_MUTATION_DEADLINE,
+            "generated Git commit",
+        )
+        .await
+        .map(|_| ()),
+        #[cfg(test)]
+        GeneratedCommitExecution::InjectSpawnFailure => generated_git_outcome(
+            worktree,
+            GIT_LOCAL_MUTATION_DEADLINE,
+            "generated Git commit",
+            ProcessOutcome::SpawnFailure {
+                label: "generated Git commit".to_owned(),
+                error: std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "injected generated Git spawn failure",
+                ),
+            },
+        )
+        .map(|_| ()),
+    };
     Ok(GeneratedCommitAttempt {
         candidate_tree,
         command_result,
@@ -1387,6 +1587,13 @@ async fn canonical_generated_commit(
 struct GeneratedCommitAttempt {
     candidate_tree: GitObjectId,
     command_result: Result<(), GitOperationError>,
+}
+
+#[derive(Clone, Copy)]
+enum GeneratedCommitExecution {
+    Execute,
+    #[cfg(test)]
+    InjectSpawnFailure,
 }
 
 async fn align_generated_path_in_index(
@@ -1471,7 +1678,16 @@ async fn run_generated_git(
         label.to_owned(),
     )
     .with_environment(environment);
-    match execute(request).await {
+    generated_git_outcome(worktree, deadline, label, execute(request).await)
+}
+
+fn generated_git_outcome(
+    worktree: &Path,
+    deadline: Duration,
+    label: &'static str,
+    outcome: ProcessOutcome,
+) -> Result<ProcessOutput, GitOperationError> {
+    match outcome {
         ProcessOutcome::Success { output, .. } => Ok(output),
         ProcessOutcome::NonZeroExit { status, output, .. } => {
             Err(GitOperationError::GitFailed(format!(

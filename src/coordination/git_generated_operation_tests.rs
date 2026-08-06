@@ -294,6 +294,66 @@ async fn successful_post_commit_reset_to_parent_restores_owned_folder_and_unrela
     );
 }
 
+#[tokio::test]
+async fn unchanged_head_spawn_failure_restores_tree_and_returns_bounded_git_failure() {
+    let repository = generated_repository();
+    repository.write("staged.txt", "staged\n");
+    repository.git(&["add", "--", "staged.txt"]);
+    repository.write("notes.txt", "unrelated\n");
+    let (store, workspace_id) = registered_store(&repository).await;
+    let assignment = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            &workspace_id,
+            repository.canonical_path(),
+            "T05",
+            &["plans/P02-generated"],
+            ActionKind::Generate,
+        ))
+        .await
+        .expect("generated checkout");
+    let prepared = store
+        .prepare_generated_operation(
+            assignment.assignment_id(),
+            &generated_candidate("candidate rejected before spawn\n"),
+        )
+        .await
+        .expect("prepared operation");
+    let expected_parent = repository.head();
+
+    let error = store
+        .advance_generated_operation_with_spawn_failure(prepared.id())
+        .await
+        .expect_err("unchanged HEAD spawn failure must be a bounded Git failure");
+    let GitOperationError::GitFailed(diagnostic) = error else {
+        panic!("expected bounded Git failure, received {error}");
+    };
+
+    assert_eq!(repository.head(), expected_parent);
+    assert!(
+        diagnostic.contains("injected generated Git spawn failure"),
+        "unexpected diagnostic: {diagnostic}"
+    );
+    assert!(diagnostic.len() < 1024, "diagnostic was not bounded");
+    assert_eq!(
+        fs::read_to_string(
+            repository
+                .path()
+                .join("plans/P02-generated/P02-generated-directive.md")
+        )
+        .expect("restored generated directive"),
+        "old\n"
+    );
+    assert!(
+        git_output(repository.path(), &["diff", "--cached", "--name-only"])
+            .lines()
+            .any(|path| path == "staged.txt")
+    );
+    assert_eq!(
+        fs::read_to_string(repository.path().join("notes.txt")).expect("unrelated work"),
+        "unrelated\n"
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn post_commit_parent_termination_recovers_exact_generated_commit_without_restore() {
@@ -377,6 +437,86 @@ async fn post_commit_parent_termination_recovers_exact_generated_commit_without_
             .commit(),
         reconciled.commit()
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn exact_candidate_with_invalid_assignment_span_preserves_ambiguity_evidence() {
+    let repository = generated_repository();
+    install_named_hook(
+        &repository,
+        "post-commit",
+        "#!/bin/sh\n\
+         printf 'span-invalidating evidence\\n' > unrelated-hook-evidence.txt\n\
+         kill -KILL \"$PPID\"\n",
+    );
+    let (store, workspace_id) = registered_store(&repository).await;
+    let assignment = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            &workspace_id,
+            repository.canonical_path(),
+            "T05",
+            &["plans/P02-generated"],
+            ActionKind::Generate,
+        ))
+        .await
+        .expect("generated checkout");
+    let prepared = store
+        .prepare_generated_operation(
+            assignment.assignment_id(),
+            &generated_candidate("candidate with invalid span\n"),
+        )
+        .await
+        .expect("prepared operation");
+    let expected_parent = repository.head();
+
+    let error = store
+        .advance_generated_operation(prepared.id(), GeneratedOperationStop::Continue)
+        .await
+        .expect_err("an invalid derived assignment span must remain ambiguous");
+    let GitOperationError::AmbiguousGeneratedCommit(ambiguity) = error else {
+        panic!("expected typed generated-commit ambiguity, received {error}");
+    };
+
+    assert_eq!(ambiguity.expected_parent.as_str(), expected_parent);
+    assert_eq!(
+        ambiguity
+            .observed_head
+            .as_ref()
+            .expect("observed exact candidate")
+            .as_str(),
+        repository.head()
+    );
+    assert!(
+        ambiguity.reason.contains("unrelated-hook-evidence.txt"),
+        "unexpected invalid-span reason: {}",
+        ambiguity.reason
+    );
+    assert_eq!(
+        fs::read_to_string(ambiguity.candidate_path.join("P02-generated-directive.md"))
+            .expect("preserved candidate"),
+        "candidate with invalid span\n"
+    );
+    assert_eq!(
+        fs::read_to_string(ambiguity.backup_path.join("P02-generated-directive.md"))
+            .expect("preserved backup"),
+        "old\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repository.path().join("unrelated-hook-evidence.txt"))
+            .expect("span-invalidating evidence"),
+        "span-invalidating evidence\n"
+    );
+    let head_after_first_attempt = repository.head();
+    assert!(matches!(
+        store
+            .advance_generated_operation(prepared.id(), GeneratedOperationStop::Continue)
+            .await,
+        Err(GitOperationError::AmbiguousGeneratedCommit(_))
+    ));
+    assert_eq!(repository.head(), head_after_first_attempt);
+    assert!(ambiguity.candidate_path.is_dir());
+    assert!(ambiguity.backup_path.is_dir());
 }
 
 #[cfg(unix)]
