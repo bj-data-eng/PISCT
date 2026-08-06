@@ -36,13 +36,22 @@ use super::{
 mod generated_commit;
 
 use generated_commit::{
-    GeneratedCommitAmbiguity, GeneratedCommitExecution, GeneratedHeadDecision,
+    GeneratedCommitDisposition, GeneratedCommitExecution, GeneratedHeadDecision,
     align_generated_path_in_index, apply_and_commit, exact_generated_candidate_at_head,
     generated_swap_paths,
 };
 
 const GIT_LOCAL_MUTATION_DEADLINE: Duration = Duration::from_secs(120);
 const GIT_STREAM_LIMIT: StreamLimit = StreamLimit::new(64 * 1024);
+
+#[derive(Debug)]
+pub(in crate::coordination) struct GeneratedCommitAmbiguity {
+    pub(in crate::coordination) expected_parent: GitObjectId,
+    pub(in crate::coordination) observed_head: Option<GitObjectId>,
+    pub(in crate::coordination) candidate_path: PathBuf,
+    pub(in crate::coordination) backup_path: PathBuf,
+    pub(in crate::coordination) reason: String,
+}
 
 #[derive(Debug)]
 pub(super) enum GitOperationError {
@@ -134,6 +143,24 @@ impl fmt::Display for GitOperationError {
 }
 
 impl std::error::Error for GitOperationError {}
+
+impl GitOperationError {
+    fn ambiguous_generated_commit(
+        expected_parent: GitObjectId,
+        observed_head: Option<GitObjectId>,
+        candidate_path: PathBuf,
+        backup_path: PathBuf,
+        reason: String,
+    ) -> Self {
+        Self::AmbiguousGeneratedCommit(Box::new(GeneratedCommitAmbiguity {
+            expected_parent,
+            observed_head,
+            candidate_path,
+            backup_path,
+            reason,
+        }))
+    }
+}
 
 impl From<TursoError> for GitOperationError {
     fn from(error: TursoError) -> Self {
@@ -618,35 +645,46 @@ impl CoordinationStore {
         ) {
             GeneratedHeadDecision::ApplyAtExpectedHead => {
                 validate_status(&basis.basis, observation.status())?;
-                apply_and_commit(&operation, &basis.basis, commit_execution).await?
+                match apply_and_commit(&operation, &basis.basis, commit_execution).await? {
+                    GeneratedCommitDisposition::Committed(commit) => commit,
+                    GeneratedCommitDisposition::Ambiguous {
+                        observed_head,
+                        candidate_path,
+                        backup_path,
+                        reason,
+                    } => {
+                        return Err(GitOperationError::ambiguous_generated_commit(
+                            operation.expected_head.clone(),
+                            observed_head,
+                            candidate_path,
+                            backup_path,
+                            reason,
+                        ));
+                    }
+                }
             }
             GeneratedHeadDecision::RecoverCandidateTree => {
                 let (candidate_path, backup_path) = generated_swap_paths(&operation)?;
                 if fs::symlink_metadata(&backup_path).is_ok() {
-                    return Err(GitOperationError::AmbiguousGeneratedCommit(Box::new(
-                        GeneratedCommitAmbiguity {
-                            expected_parent: operation.expected_head.clone(),
-                            observed_head: Some(observation.head_commit().clone()),
-                            candidate_path,
-                            backup_path,
-                            reason:
-                                "a prior ambiguous commit attempt left preserved backup evidence"
-                                    .to_owned(),
-                        },
-                    )));
+                    return Err(GitOperationError::ambiguous_generated_commit(
+                        operation.expected_head.clone(),
+                        Some(observation.head_commit().clone()),
+                        candidate_path,
+                        backup_path,
+                        "a prior ambiguous commit attempt left preserved backup evidence"
+                            .to_owned(),
+                    ));
                 }
                 if let Err(reason) =
                     exact_generated_candidate_at_head(&operation, &basis.basis, &observation).await
                 {
-                    return Err(GitOperationError::AmbiguousGeneratedCommit(Box::new(
-                        GeneratedCommitAmbiguity {
-                            expected_parent: operation.expected_head.clone(),
-                            observed_head: Some(observation.head_commit().clone()),
-                            candidate_path,
-                            backup_path,
-                            reason,
-                        },
-                    )));
+                    return Err(GitOperationError::ambiguous_generated_commit(
+                        operation.expected_head.clone(),
+                        Some(observation.head_commit().clone()),
+                        candidate_path,
+                        backup_path,
+                        reason,
+                    ));
                 }
                 observation.head_commit().clone()
             }

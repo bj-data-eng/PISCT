@@ -17,6 +17,17 @@ use crate::coordination::{
     process::{ProcessOutcome, ProcessOutput, ProcessRequest, TimeoutCleanup, execute},
 };
 
+#[derive(Debug)]
+pub(super) enum GeneratedCommitDisposition {
+    Committed(GitObjectId),
+    Ambiguous {
+        observed_head: Option<GitObjectId>,
+        candidate_path: PathBuf,
+        backup_path: PathBuf,
+        reason: String,
+    },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum GeneratedHeadDecision {
     ApplyAtExpectedHead,
@@ -30,15 +41,6 @@ impl GeneratedHeadDecision {
             false => Self::RecoverCandidateTree,
         }
     }
-}
-
-#[derive(Debug)]
-pub(in crate::coordination) struct GeneratedCommitAmbiguity {
-    pub(in crate::coordination) expected_parent: GitObjectId,
-    pub(in crate::coordination) observed_head: Option<GitObjectId>,
-    pub(in crate::coordination) candidate_path: PathBuf,
-    pub(in crate::coordination) backup_path: PathBuf,
-    pub(in crate::coordination) reason: String,
 }
 
 #[derive(Debug)]
@@ -165,7 +167,7 @@ pub(super) async fn apply_and_commit(
     operation: &StoredGeneratedOperation,
     basis: &AssignmentGitBasis,
     commit_execution: GeneratedCommitExecution,
-) -> Result<GitObjectId, GitOperationError> {
+) -> Result<GeneratedCommitDisposition, GitOperationError> {
     let operation_clone = operation.clone();
     let swap = tokio::task::spawn_blocking(move || prepare_candidate_swap(&operation_clone))
         .await
@@ -183,8 +185,7 @@ pub(super) async fn apply_and_commit(
     let observation = match super::inspect_worktree(&operation.worktree_root).await {
         Ok(observation) => observation,
         Err(error) => {
-            return Err(swap.preserve_ambiguity(
-                operation,
+            return Ok(swap.preserve_ambiguity(
                 None,
                 format!("HEAD inspection failed after the commit command: {error}"),
             ));
@@ -207,17 +208,13 @@ pub(super) async fn apply_and_commit(
         )));
     }
     if let Err(reason) = exact_generated_candidate_at_head(operation, basis, &observation).await {
-        return Err(swap.preserve_ambiguity(
-            operation,
-            Some(observation.head_commit().clone()),
-            reason,
-        ));
+        return Ok(swap.preserve_ambiguity(Some(observation.head_commit().clone()), reason));
     }
     let commit = observation.head_commit().clone();
     tokio::task::spawn_blocking(move || swap.finish())
         .await
         .map_err(GitOperationError::Join)??;
-    Ok(commit)
+    Ok(GeneratedCommitDisposition::Committed(commit))
 }
 
 fn prepare_candidate_swap(
@@ -302,17 +299,15 @@ impl PreparedTreeSwap {
 
     fn preserve_ambiguity(
         self,
-        operation: &StoredGeneratedOperation,
         observed_head: Option<GitObjectId>,
         reason: String,
-    ) -> GitOperationError {
-        GitOperationError::AmbiguousGeneratedCommit(Box::new(GeneratedCommitAmbiguity {
-            expected_parent: operation.expected_head.clone(),
+    ) -> GeneratedCommitDisposition {
+        GeneratedCommitDisposition::Ambiguous {
             observed_head,
             candidate_path: self.target,
             backup_path: self.backup,
             reason,
-        }))
+        }
     }
 }
 
