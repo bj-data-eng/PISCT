@@ -369,21 +369,37 @@ assertions must not be weakened to simplify the removal.
 No changed production file may accumulate another mixed responsibility to land
 these fixes.
 
-- Process supervisor ownership, platform process-group commands, and stream
-  capture remain private responsibilities. If `process.rs` cannot keep each
-  responsibility understandable after the new owner is added, extract private
-  sibling modules for execution ownership and stream capture.
-- Runtime-record path/descriptor security is extracted from connection serving
-  and leader lifecycle when the implementation would otherwise enlarge
-  `shared_runtime.rs`. The parent module retains election and orchestration.
+- `coordination::process` becomes a directory-backed private module.
+  `process/mod.rs` owns the crate-private request, outcome, cleanup-disposition,
+  and `execute` front door; `process/execution.rs` owns the cancellation-neutral
+  supervisor and child/terminator cleanup state machine;
+  `process/stream_capture.rs` owns bounded capture and drain-task lifecycle; and
+  `process/platform.rs` owns conditional process-group configuration and
+  terminator command construction. Focused tests reside in `process/tests.rs`.
+- `coordination::shared_runtime` becomes a directory-backed private module.
+  `shared_runtime/mod.rs` owns role election, top-level serving, and follower
+  connection orchestration; `shared_runtime/authority.rs` owns normalized runtime
+  paths, identity/generation/secret, lease and record publication, descriptor
+  validation, and Windows user-local capability checks; and
+  `shared_runtime/leader.rs` owns `LeaderRuntime`, the accept/peer task set,
+  shutdown deadlines, reaper, and fail-closed owner. Focused tests reside in
+  `shared_runtime/tests.rs`.
+- Generated-commit command execution, candidate swap, and exact recovery move to
+  private `git_operation/generated_commit.rs`; `git_operation.rs` retains durable
+  operation orchestration and journal transitions.
+- Publication command execution and its typed external-mutation disposition move
+  to private `git_publication/execution.rs`; `git_publication.rs` retains the
+  publication and attestation state machine.
 - Dashboard candidate decoding and numeric ordering remain in
   `dashboard_projection::loading`; fixture generation remains in
   `dashboard_projection::test_support`.
 - Test-only failure injection stays behind `cfg(test)` and does not alter the
   production front door.
 
-Extraction must preserve privacy. No new public module or production-visible test
-hook is allowed.
+Each child module exports only the minimum `pub(super)` values needed by its
+parent. No new public module or production-visible test hook is allowed. The
+decomposition is required even if the behavioral fix could be placed in the
+current monolithic file.
 
 ## P06-S13. Error and state rules
 
@@ -446,25 +462,39 @@ publication, or plan-completion state.
 
 ## P06-S15. Verification and platform matrix
 
-The repository's configured offline commands remain authoritative:
+The repository's configured check inventory and committed command inventory are
+both applied at their declared roles and stages. Required local evidence includes:
 
 ```text
 cargo fmt --check
 cargo test --offline --locked --all-targets
 cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
+checks/conformance-comprehensive
+checks/conformance-stress
 cargo build --offline --locked --release --bin surgeist-agent-mcp
+checks/node-tests
+checks/plugin-validation
+git fsck --full --strict
 cargo run --offline --locked --bin surgeist-agent-mcp -- --help
 cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
 ```
 
-Each cycle adds exact focused commands for its changed module. Final verification
-also scans all repository-authored Rust targets for executable unsafe constructs
-and inspects the complete diff and tracked-file inventory. It does not inspect or
+The configured advisory Clippy provider runs at initiative-sprawl review with its
+committed pedantic/nursery lint levels. The configured generated-plans provider
+runs only at its declared generated-snapshot or authorized-publication stage; it
+is a repository check, not an authority for this initiative's planning. Each
+cycle adds exact focused commands for its changed module. Final verification also
+scans all repository-authored Rust targets for executable unsafe constructs and
+inspects the complete diff and tracked-file inventory. It does not inspect or
 modify the user-owned `tmp/` directory.
 
-Windows-specific runtime behavior is a required handoff command set, not a local
-pass claim. The implementation must compile under normal conditional compilation
-without unsafe Rust. No dependency or tool may be downloaded to simulate Windows.
+Windows-specific runtime behavior is a required handoff command set comprising
+the focused runtime-authority tests, focused leader-cancellation tests, all-target
+tests, required Clippy command, and release MCP build on a Windows machine. Local
+non-Windows evidence may prove conditional compilation structure and all
+platform-independent behavior, but it is not a Windows pass claim. The
+implementation must compile under normal conditional compilation without unsafe
+Rust. No dependency or tool may be downloaded to simulate Windows.
 
 ## P06-S16. Dependencies, artifacts, documentation, and migration
 
@@ -499,8 +529,4 @@ P06 is complete only when:
    fixtures;
 8. the completion-inventory test gate and planning identifiers are absent from
    conformance behavior tests;
-9. all focused and configured local commands pass on the final exact cycle ranges;
-10. each implementation task and cycle receives its required clean independent
-    review; and
-11. final `main`, its authority tracking ref, and the freshly read authority
-    remote agree after publication.
+9. all focused and configured local product checks pass on the final implementation.
