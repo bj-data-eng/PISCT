@@ -4,7 +4,9 @@ use super::transaction_boundary::StoreSql as _;
 
 use super::{
     domain::{ActionKind, ContextDigest},
-    git_operation::{GeneratedOperationStop, GitOperationError},
+    git_operation::{
+        GeneratedMutationCleanupDisposition, GeneratedOperationStop, GitOperationError,
+    },
     git_store::ReservationRelease,
     git_tests::{TestRepository, checkout_request_with_paths, git_output, path, registered_store},
     renderer::test_candidate,
@@ -436,30 +438,152 @@ async fn unchanged_head_spawn_failure_restores_tree_and_returns_bounded_git_fail
 }
 
 #[tokio::test]
-async fn unproven_cleanup_restores_swap_and_allows_existing_recovery() {
-    for owner_loss in [false, true] {
-        let repository = generated_repository();
-        let (store, workspace_id) = registered_store(&repository).await;
-        let assignment = store
-            .checkout_git_assignment(checkout_request_with_paths(
-                &workspace_id,
-                repository.canonical_path(),
-                "T05",
-                &["plans/P02-generated"],
-                ActionKind::Generate,
-            ))
-            .await
-            .expect("generated checkout");
-        let prepared = store
-            .prepare_generated_operation(
-                assignment.assignment_id(),
-                &generated_candidate("candidate with unproven cleanup\n"),
-            )
-            .await
-            .expect("prepared operation");
-        let expected_parent = repository.head();
+async fn incomplete_cleanup_preserves_generated_candidate_and_fail_closes_retry() {
+    assert_unproven_generated_cleanup_is_fail_closed(false).await;
+}
 
-        let error = if owner_loss {
+#[tokio::test]
+async fn owner_loss_preserves_generated_candidate_and_fail_closes_retry() {
+    assert_unproven_generated_cleanup_is_fail_closed(true).await;
+}
+
+async fn assert_unproven_generated_cleanup_is_fail_closed(owner_loss: bool) {
+    let repository = generated_repository();
+    let (store, workspace_id) = registered_store(&repository).await;
+    let assignment = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            &workspace_id,
+            repository.canonical_path(),
+            "T05",
+            &["plans/P02-generated"],
+            ActionKind::Generate,
+        ))
+        .await
+        .expect("generated checkout");
+    let candidate_bytes = if owner_loss {
+        b"candidate retained after executor owner loss\n".as_slice()
+    } else {
+        b"candidate retained after incomplete cleanup\n".as_slice()
+    };
+    let candidate_text = std::str::from_utf8(candidate_bytes).expect("UTF-8 candidate");
+    let prepared = store
+        .prepare_generated_operation(
+            assignment.assignment_id(),
+            &generated_candidate(candidate_text),
+        )
+        .await
+        .expect("prepared operation");
+    let expected_parent = repository.head();
+    let repository_directory = repository
+        .path()
+        .join(".git")
+        .canonicalize()
+        .expect("canonical Git directory")
+        .to_str()
+        .expect("UTF-8 Git directory")
+        .to_owned();
+    let _release = store
+        .repository_mutation_registry()
+        .release_fail_closed_on_drop(repository_directory.clone());
+    let (state_before, events_before) = generated_operation_state(&store, prepared.id()).await;
+    assert_eq!(state_before, "prepared");
+
+    let error = if owner_loss {
+        store
+            .advance_generated_operation_with_owner_loss(prepared.id())
+            .await
+    } else {
+        store
+            .advance_generated_operation_with_incomplete_cleanup(prepared.id())
+            .await
+    }
+    .expect_err("unproven cleanup must retain generated ambiguity");
+    let GitOperationError::AmbiguousGeneratedCommit(ambiguity) = error else {
+        panic!("expected typed generated-commit ambiguity, received {error}");
+    };
+
+    let expected_cleanup = if owner_loss {
+        GeneratedMutationCleanupDisposition::ExecutorOwnerLost
+    } else {
+        GeneratedMutationCleanupDisposition::IncompleteCleanup
+    };
+    assert_eq!(ambiguity.cleanup_disposition, Some(expected_cleanup));
+    assert_eq!(ambiguity.expected_parent.as_str(), expected_parent);
+    assert_eq!(
+        ambiguity
+            .observed_head
+            .as_ref()
+            .expect("diagnostic HEAD observation")
+            .as_str(),
+        expected_parent
+    );
+    assert!(
+        ambiguity.reason.contains(if owner_loss {
+            "executor owner lost"
+        } else {
+            "incomplete cleanup"
+        }),
+        "unexpected bounded ambiguity reason: {}",
+        ambiguity.reason
+    );
+    assert!(
+        ambiguity.reason.len() < 1024,
+        "ambiguity reason was not bounded"
+    );
+    let candidate_path = ambiguity.candidate_path.clone();
+    let backup_path = ambiguity.backup_path.clone();
+    let reason = ambiguity.reason.clone();
+    let observed_head = ambiguity.observed_head.clone();
+    assert_eq!(
+        candidate_path,
+        repository.canonical_path().join("plans/P02-generated")
+    );
+    assert_eq!(
+        backup_path,
+        repository
+            .canonical_path()
+            .join(format!("plans/.surgeist-backup-{}", prepared.id().as_str()))
+    );
+    assert_filesystem_recovery_bytes(
+        &candidate_path.join("P02-generated-directive.md"),
+        candidate_bytes,
+        "retained generated candidate",
+    );
+    assert_filesystem_recovery_bytes(
+        &backup_path.join("P02-generated-directive.md"),
+        b"old\n",
+        "retained generated backup",
+    );
+    assert_eq!(repository.head(), expected_parent);
+    drop(ambiguity);
+
+    let retained = tokio::time::timeout(
+        FIXTURE_WATCHDOG,
+        store.repository_mutation_guard(&repository_directory),
+    )
+    .await
+    .expect("retained-state query exceeded its diagnostic deadline")
+    .expect_err("retained fail-closed admission must reject");
+    let super::store::RetainedRepositoryMutationDiagnostic::GeneratedCommit {
+        cleanup_disposition,
+        expected_parent: retained_parent,
+        observed_head: retained_head,
+        candidate_path: retained_candidate,
+        backup_path: retained_backup,
+        reason: retained_reason,
+    } = retained
+    else {
+        panic!("generated fail-closed admission retained the wrong evidence")
+    };
+    assert_eq!(cleanup_disposition, expected_cleanup);
+    assert_eq!(retained_parent.as_str(), expected_parent);
+    assert_eq!(retained_head, observed_head);
+    assert_eq!(retained_candidate, candidate_path);
+    assert_eq!(retained_backup, backup_path);
+    assert_eq!(retained_reason, reason);
+
+    let repeat = tokio::time::timeout(FIXTURE_WATCHDOG, async {
+        if owner_loss {
             store
                 .advance_generated_operation_with_owner_loss(prepared.id())
                 .await
@@ -468,35 +592,71 @@ async fn unproven_cleanup_restores_swap_and_allows_existing_recovery() {
                 .advance_generated_operation_with_incomplete_cleanup(prepared.id())
                 .await
         }
-        .expect_err("unproven cleanup retains the current generated failure behavior");
-        let GitOperationError::GitFailed(diagnostic) = error else {
-            panic!("expected bounded generated Git failure, received {error}");
-        };
+    })
+    .await
+    .expect("fail-closed repeat exceeded its diagnostic deadline")
+    .expect_err("fail-closed repeat must reject");
+    let GitOperationError::AmbiguousGeneratedCommit(repeated) = repeat else {
+        panic!("expected retained generated ambiguity, received {repeat}");
+    };
+    assert_eq!(repeated.cleanup_disposition, Some(expected_cleanup));
+    assert_eq!(repeated.expected_parent.as_str(), expected_parent);
+    assert_eq!(repeated.observed_head, observed_head);
+    assert_eq!(repeated.candidate_path, candidate_path);
+    assert_eq!(repeated.backup_path, backup_path);
+    assert_eq!(repeated.reason, reason);
+    assert_filesystem_recovery_bytes(
+        &candidate_path.join("P02-generated-directive.md"),
+        candidate_bytes,
+        "candidate after fail-closed repeat",
+    );
+    assert_filesystem_recovery_bytes(
+        &backup_path.join("P02-generated-directive.md"),
+        b"old\n",
+        "backup after fail-closed repeat",
+    );
+    assert_eq!(repository.head(), expected_parent);
+    assert_eq!(
+        git_output(
+            repository.path(),
+            &["rev-list", "--count", &format!("{expected_parent}..HEAD")]
+        ),
+        "0",
+        "fail-closed repeat must not create a commit"
+    );
+    let (state_after, events_after) = generated_operation_state(&store, prepared.id()).await;
+    assert_eq!(state_after, "prepared");
+    assert_eq!(
+        events_after, events_before,
+        "repeat wrote a journal transition"
+    );
+}
 
-        assert_eq!(repository.head(), expected_parent);
-        assert!(
-            diagnostic.contains(if owner_loss {
-                "executor owner lost"
-            } else {
-                "incomplete cleanup"
-            }),
-            "unexpected diagnostic: {diagnostic}"
-        );
-        assert!(diagnostic.len() < 1024, "diagnostic was not bounded");
-        assert_filesystem_recovery_bytes(
-            &repository
-                .path()
-                .join("plans/P02-generated/P02-generated-directive.md"),
-            b"old\n",
-            "restored generated directive after unproven cleanup",
-        );
-
-        let reconciled = store
-            .reconcile_generated_operation(prepared.id())
-            .await
-            .expect("existing recovery remains admitted after restored cleanup");
-        assert_ne!(reconciled.commit().as_str(), expected_parent);
-    }
+async fn generated_operation_state(
+    store: &super::store::CoordinationStore,
+    operation_id: &super::domain::GitOperationId,
+) -> (String, i64) {
+    let connection = store.database.connect().expect("state connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT operation.state,
+                    (SELECT COUNT(*) FROM coordination_git_events event
+                     WHERE event.operation_id = operation.operation_id)
+             FROM coordination_git_operations operation
+             WHERE operation.operation_id = ?",
+            vec![turso::Value::Text(operation_id.to_string())],
+        )
+        .await
+        .expect("generated durable-state query");
+    let row = rows
+        .next()
+        .await
+        .expect("generated state row read")
+        .expect("generated state row");
+    (
+        row.get::<String>(0).expect("generated operation state"),
+        row.get::<i64>(1).expect("generated journal event count"),
+    )
 }
 
 #[cfg(unix)]

@@ -1,15 +1,28 @@
 use std::{
     collections::BTreeMap,
+    fmt,
+    path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
 };
 
-#[cfg(test)]
-use std::fmt;
-
 use tokio::sync::Notify;
+
+use crate::coordination::{
+    domain::GitObjectId, git_operation::GeneratedMutationCleanupDisposition,
+};
+
+const MAX_RETAINED_REASON_BYTES: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::coordination) enum RetainedRepositoryMutationDiagnostic {
+    GeneratedCommit {
+        cleanup_disposition: GeneratedMutationCleanupDisposition,
+        expected_parent: GitObjectId,
+        observed_head: Option<GitObjectId>,
+        candidate_path: PathBuf,
+        backup_path: PathBuf,
+        reason: String,
+    },
     #[cfg(test)]
     Synthetic {
         operation: &'static str,
@@ -17,10 +30,47 @@ pub(in crate::coordination) enum RetainedRepositoryMutationDiagnostic {
     },
 }
 
-#[cfg(test)]
+impl RetainedRepositoryMutationDiagnostic {
+    pub(in crate::coordination) fn generated_commit(
+        cleanup_disposition: GeneratedMutationCleanupDisposition,
+        expected_parent: GitObjectId,
+        observed_head: Option<GitObjectId>,
+        candidate_path: PathBuf,
+        backup_path: PathBuf,
+        reason: String,
+    ) -> Self {
+        Self::GeneratedCommit {
+            cleanup_disposition,
+            expected_parent,
+            observed_head,
+            candidate_path,
+            backup_path,
+            reason: bounded_reason(reason),
+        }
+    }
+}
+
 impl fmt::Display for RetainedRepositoryMutationDiagnostic {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::GeneratedCommit {
+                cleanup_disposition,
+                expected_parent,
+                observed_head,
+                candidate_path,
+                backup_path,
+                reason,
+            } => write!(
+                formatter,
+                "generated Git commit has {} after expected parent '{}' (observed HEAD '{}'); candidate '{}' and backup '{}' remain retained: {reason}",
+                cleanup_disposition.as_str(),
+                expected_parent.as_str(),
+                observed_head
+                    .as_ref()
+                    .map_or("unavailable", GitObjectId::as_str),
+                candidate_path.display(),
+                backup_path.display(),
+            ),
             #[cfg(test)]
             Self::Synthetic {
                 operation,
@@ -31,6 +81,20 @@ impl fmt::Display for RetainedRepositoryMutationDiagnostic {
             ),
         }
     }
+}
+
+fn bounded_reason(mut reason: String) -> String {
+    if reason.len() <= MAX_RETAINED_REASON_BYTES {
+        return reason;
+    }
+    const SUFFIX: &str = " [truncated]";
+    let mut boundary = MAX_RETAINED_REASON_BYTES - SUFFIX.len();
+    while !reason.is_char_boundary(boundary) {
+        boundary -= 1;
+    }
+    reason.truncate(boundary);
+    reason.push_str(SUFFIX);
+    reason
 }
 
 #[derive(Debug, Default)]

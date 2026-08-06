@@ -218,12 +218,7 @@ impl From<GitJournalError> for GitStoreError {
 
 impl From<RetainedRepositoryMutationDiagnostic> for GitStoreError {
     fn from(diagnostic: RetainedRepositoryMutationDiagnostic) -> Self {
-        #[cfg(test)]
-        {
-            Self::Corrupt(diagnostic.to_string())
-        }
-        #[cfg(not(test))]
-        match diagnostic {}
+        Self::Corrupt(diagnostic.to_string())
     }
 }
 

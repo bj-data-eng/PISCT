@@ -29,7 +29,7 @@ use super::{
     path::HierarchyPath,
     process::StreamLimit,
     renderer::GeneratedProjectCandidate,
-    store::{CoordinationStore, RetainedRepositoryMutationDiagnostic},
+    store::{CoordinationStore, RepositoryMutationGuard, RetainedRepositoryMutationDiagnostic},
     transaction_boundary::{MutationClassification, MutationProcedure},
 };
 
@@ -44,8 +44,24 @@ use generated_commit::{
 const GIT_LOCAL_MUTATION_DEADLINE: Duration = Duration::from_secs(120);
 const GIT_STREAM_LIMIT: StreamLimit = StreamLimit::new(64 * 1024);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::coordination) enum GeneratedMutationCleanupDisposition {
+    IncompleteCleanup,
+    ExecutorOwnerLost,
+}
+
+impl GeneratedMutationCleanupDisposition {
+    pub(in crate::coordination) const fn as_str(self) -> &'static str {
+        match self {
+            Self::IncompleteCleanup => "incomplete cleanup",
+            Self::ExecutorOwnerLost => "executor owner loss",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(in crate::coordination) struct GeneratedCommitAmbiguity {
+    pub(in crate::coordination) cleanup_disposition: Option<GeneratedMutationCleanupDisposition>,
     pub(in crate::coordination) expected_parent: GitObjectId,
     pub(in crate::coordination) observed_head: Option<GitObjectId>,
     pub(in crate::coordination) candidate_path: PathBuf,
@@ -121,19 +137,30 @@ impl fmt::Display for GitOperationError {
             Self::GitFailed(output) => {
                 write!(formatter, "canonical Git operation failed: {output}")
             }
-            Self::AmbiguousGeneratedCommit(ambiguity) => write!(
-                formatter,
-                "generated Git commit is ambiguous after expected parent '{}' \
+            Self::AmbiguousGeneratedCommit(ambiguity) => {
+                let cleanup_context = match ambiguity.cleanup_disposition {
+                    Some(GeneratedMutationCleanupDisposition::IncompleteCleanup) => {
+                        " with incomplete cleanup"
+                    }
+                    Some(GeneratedMutationCleanupDisposition::ExecutorOwnerLost) => {
+                        " after executor owner loss"
+                    }
+                    None => "",
+                };
+                write!(
+                    formatter,
+                    "generated Git commit is ambiguous{cleanup_context} after expected parent '{}' \
                  (observed HEAD '{}'); candidate '{}' and backup '{}' were preserved: {reason}",
-                ambiguity.expected_parent.as_str(),
-                ambiguity
-                    .observed_head
-                    .as_ref()
-                    .map_or("unavailable", GitObjectId::as_str),
-                ambiguity.candidate_path.display(),
-                ambiguity.backup_path.display(),
-                reason = ambiguity.reason,
-            ),
+                    ambiguity.expected_parent.as_str(),
+                    ambiguity
+                        .observed_head
+                        .as_ref()
+                        .map_or("unavailable", GitObjectId::as_str),
+                    ambiguity.candidate_path.display(),
+                    ambiguity.backup_path.display(),
+                    reason = ambiguity.reason,
+                )
+            }
             Self::InterruptedAfterGitCommit => {
                 formatter.write_str("simulated interruption after canonical Git commit")
             }
@@ -153,6 +180,7 @@ impl GitOperationError {
         reason: String,
     ) -> Self {
         Self::AmbiguousGeneratedCommit(Box::new(GeneratedCommitAmbiguity {
+            cleanup_disposition: None,
             expected_parent,
             observed_head,
             candidate_path,
@@ -200,12 +228,27 @@ impl From<GitJournalError> for GitOperationError {
 
 impl From<RetainedRepositoryMutationDiagnostic> for GitOperationError {
     fn from(diagnostic: RetainedRepositoryMutationDiagnostic) -> Self {
-        #[cfg(test)]
-        {
-            Self::GitFailed(diagnostic.to_string())
+        match diagnostic {
+            RetainedRepositoryMutationDiagnostic::GeneratedCommit {
+                cleanup_disposition,
+                expected_parent,
+                observed_head,
+                candidate_path,
+                backup_path,
+                reason,
+            } => Self::AmbiguousGeneratedCommit(Box::new(GeneratedCommitAmbiguity {
+                cleanup_disposition: Some(cleanup_disposition),
+                expected_parent,
+                observed_head,
+                candidate_path,
+                backup_path,
+                reason,
+            })),
+            #[cfg(test)]
+            RetainedRepositoryMutationDiagnostic::Synthetic { .. } => {
+                Self::GitFailed(diagnostic.to_string())
+            }
         }
-        #[cfg(not(test))]
-        match diagnostic {}
     }
 }
 
@@ -534,10 +577,10 @@ impl CoordinationStore {
         let repository_directory = self
             .generated_operation_repository_directory(operation_id)
             .await?;
-        let _repository = self
+        let repository = self
             .repository_mutation_guard(repository_directory.as_str())
             .await?;
-        self.advance_generated_operation_while_repository_guarded(operation_id, stop)
+        self.advance_generated_operation_while_repository_guarded(operation_id, stop, repository)
             .await
     }
 
@@ -549,13 +592,14 @@ impl CoordinationStore {
         let repository_directory = self
             .generated_operation_repository_directory(operation_id)
             .await?;
-        let _repository = self
+        let repository = self
             .repository_mutation_guard(repository_directory.as_str())
             .await?;
         self.advance_generated_operation_with_commit_execution(
             operation_id,
             GeneratedOperationStop::Continue,
             GeneratedCommitExecution::InjectSpawnFailure,
+            repository,
         )
         .await
     }
@@ -568,13 +612,14 @@ impl CoordinationStore {
         let repository_directory = self
             .generated_operation_repository_directory(operation_id)
             .await?;
-        let _repository = self
+        let repository = self
             .repository_mutation_guard(repository_directory.as_str())
             .await?;
         self.advance_generated_operation_with_commit_execution(
             operation_id,
             GeneratedOperationStop::Continue,
             GeneratedCommitExecution::InjectIncompleteCleanup,
+            repository,
         )
         .await
     }
@@ -587,13 +632,14 @@ impl CoordinationStore {
         let repository_directory = self
             .generated_operation_repository_directory(operation_id)
             .await?;
-        let _repository = self
+        let repository = self
             .repository_mutation_guard(repository_directory.as_str())
             .await?;
         self.advance_generated_operation_with_commit_execution(
             operation_id,
             GeneratedOperationStop::Continue,
             GeneratedCommitExecution::InjectOwnerLoss,
+            repository,
         )
         .await
     }
@@ -602,11 +648,13 @@ impl CoordinationStore {
         &self,
         operation_id: &GitOperationId,
         stop: GeneratedOperationStop,
+        repository: RepositoryMutationGuard,
     ) -> Result<GitObjectId, GitOperationError> {
         self.advance_generated_operation_with_commit_execution(
             operation_id,
             stop,
             GeneratedCommitExecution::Execute,
+            repository,
         )
         .await
     }
@@ -616,6 +664,7 @@ impl CoordinationStore {
         operation_id: &GitOperationId,
         stop: GeneratedOperationStop,
         commit_execution: GeneratedCommitExecution,
+        repository: RepositoryMutationGuard,
     ) -> Result<GitObjectId, GitOperationError> {
         let (operation, basis) = {
             let _writer = self.writer.lock().await;
@@ -660,6 +709,25 @@ impl CoordinationStore {
                             backup_path,
                             reason,
                         ));
+                    }
+                    GeneratedCommitDisposition::UnprovenMutation {
+                        cleanup_disposition,
+                        observed_head,
+                        candidate_path,
+                        backup_path,
+                        reason,
+                    } => {
+                        let retained = RetainedRepositoryMutationDiagnostic::generated_commit(
+                            cleanup_disposition,
+                            operation.expected_head.clone(),
+                            observed_head,
+                            candidate_path,
+                            backup_path,
+                            reason,
+                        );
+                        let error = GitOperationError::from(retained.clone());
+                        repository.fail_closed(retained);
+                        return Err(error);
                     }
                 }
             }
@@ -756,7 +824,7 @@ impl CoordinationStore {
         let repository_directory = self
             .generated_operation_repository_directory(operation_id)
             .await?;
-        let _repository = self
+        let repository = self
             .repository_mutation_guard(repository_directory.as_str())
             .await?;
         let state = {
@@ -768,6 +836,7 @@ impl CoordinationStore {
                 self.advance_generated_operation_while_repository_guarded(
                     operation_id,
                     GeneratedOperationStop::Continue,
+                    repository,
                 )
                 .await?
             }

@@ -17,10 +17,19 @@ use crate::coordination::{
     process::{ProcessOutcome, ProcessOutput, ProcessRequest, TimeoutCleanup, execute},
 };
 
+use super::GeneratedMutationCleanupDisposition;
+
 #[derive(Debug)]
 pub(super) enum GeneratedCommitDisposition {
     Committed(GitObjectId),
     Ambiguous {
+        observed_head: Option<GitObjectId>,
+        candidate_path: PathBuf,
+        backup_path: PathBuf,
+        reason: String,
+    },
+    UnprovenMutation {
+        cleanup_disposition: GeneratedMutationCleanupDisposition,
         observed_head: Option<GitObjectId>,
         candidate_path: PathBuf,
         backup_path: PathBuf,
@@ -182,6 +191,38 @@ pub(super) async fn apply_and_commit(
             return Err(error);
         }
     };
+    let command_disposition = match attempt.disposition {
+        GeneratedExecutionDisposition::IncompleteCleanup(output) => {
+            let observed_head = super::inspect_worktree(&operation.worktree_root)
+                .await
+                .ok()
+                .map(|observation| observation.head_commit().clone());
+            let reason = format!(
+                "generated Git commit timed out after {GIT_LOCAL_MUTATION_DEADLINE:?} with incomplete cleanup; {}",
+                output.as_ref().map_or_else(
+                    || "[stdout complete]  [stderr complete] ".to_owned(),
+                    git_output_diagnostic,
+                )
+            );
+            return Ok(swap.preserve_unproven_mutation(
+                GeneratedMutationCleanupDisposition::IncompleteCleanup,
+                observed_head,
+                reason,
+            ));
+        }
+        GeneratedExecutionDisposition::ExecutorOwnerLost => {
+            let observed_head = super::inspect_worktree(&operation.worktree_root)
+                .await
+                .ok()
+                .map(|observation| observation.head_commit().clone());
+            return Ok(swap.preserve_unproven_mutation(
+                GeneratedMutationCleanupDisposition::ExecutorOwnerLost,
+                observed_head,
+                "generated Git executor owner lost; cleanup is unproven".to_owned(),
+            ));
+        }
+        disposition => disposition,
+    };
     let observation = match super::inspect_worktree(&operation.worktree_root).await {
         Ok(observation) => observation,
         Err(error) => {
@@ -192,7 +233,7 @@ pub(super) async fn apply_and_commit(
         }
     };
     if observation.head_commit() == &operation.expected_head {
-        let command_diagnostic = match attempt.disposition.into_result(
+        let command_diagnostic = match command_disposition.into_result(
             &operation.worktree_root,
             GIT_LOCAL_MUTATION_DEADLINE,
             "generated Git commit",
@@ -303,6 +344,21 @@ impl PreparedTreeSwap {
         reason: String,
     ) -> GeneratedCommitDisposition {
         GeneratedCommitDisposition::Ambiguous {
+            observed_head,
+            candidate_path: self.target,
+            backup_path: self.backup,
+            reason,
+        }
+    }
+
+    fn preserve_unproven_mutation(
+        self,
+        cleanup_disposition: GeneratedMutationCleanupDisposition,
+        observed_head: Option<GitObjectId>,
+        reason: String,
+    ) -> GeneratedCommitDisposition {
+        GeneratedCommitDisposition::UnprovenMutation {
+            cleanup_disposition,
             observed_head,
             candidate_path: self.target,
             backup_path: self.backup,

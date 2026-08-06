@@ -124,12 +124,7 @@ impl From<GitJournalError> for PublicationError {
 
 impl From<RetainedRepositoryMutationDiagnostic> for PublicationError {
     fn from(diagnostic: RetainedRepositoryMutationDiagnostic) -> Self {
-        #[cfg(test)]
-        {
-            Self::GitFailed(diagnostic.to_string())
-        }
-        #[cfg(not(test))]
-        match diagnostic {}
+        Self::GitFailed(diagnostic.to_string())
     }
 }
 
