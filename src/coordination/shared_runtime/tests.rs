@@ -1,0 +1,1001 @@
+use std::{
+    cell::RefCell,
+    fs,
+    io::{self, Write},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use super::*;
+use authority::{
+    CheckedLeaseOwner, LeaseAcquisition, LoopbackEndpoint, MAX_LEASE_BYTES, RuntimeGeneration,
+    RuntimeIdentity, RuntimeLease, RuntimePaths, RuntimeRecord, lease_generation,
+    normalize_database_path, read_record, secure_create_new,
+};
+use leader::{ABSOLUTE_PEER_SHUTDOWN, COOPERATIVE_PEER_SHUTDOWN, LeaderRuntime};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, duplex},
+    net::TcpStream,
+    time::{Instant, sleep, timeout, timeout_at},
+};
+use uuid::Uuid;
+
+use crate::coordination::runtime::CoordinationRuntimeConfig;
+
+impl LeaderRuntime {
+    async fn shutdown_for_test(self) -> Result<(), SharedRuntimeError> {
+        self.shutdown(Ok(())).await
+    }
+}
+
+async fn shutdown_leader_for_test(runtime: RuntimeRole) {
+    let RuntimeRole::Leader(leader) = runtime else {
+        panic!("uncontended runtime was not leader");
+    };
+    leader
+        .shutdown_for_test()
+        .await
+        .expect("bounded leader shutdown");
+}
+
+fn test_config(root: &Path) -> CoordinationRuntimeConfig {
+    CoordinationRuntimeConfig {
+        database_path: root.join("coordination.db"),
+        dashboard_address: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+    }
+}
+
+fn temporary_root(label: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("surgeist-{label}-{}", Uuid::now_v7()))
+}
+
+fn write_owner_only(path: &Path, bytes: &[u8]) {
+    let mut file = secure_create_new(path).expect("owner-only test file");
+    file.write_all(bytes).expect("owner-only test bytes");
+    file.sync_all().expect("owner-only test sync");
+}
+
+#[tokio::test]
+async fn seventeen_concurrent_starts_elect_one_database_owner() {
+    let root = temporary_root("shared-runtime-race");
+    fs::create_dir(&root).expect("runtime root");
+    let config = test_config(&root);
+    let mut starts = Vec::new();
+    for _ in 0..17 {
+        starts.push(tokio::spawn(RuntimeRole::elect(config.clone())));
+    }
+    let mut runtimes = Vec::new();
+    for start in starts {
+        runtimes.push(
+            start
+                .await
+                .expect("startup join")
+                .expect("shared runtime startup"),
+        );
+    }
+    assert_eq!(
+        runtimes
+            .iter()
+            .filter(|runtime| runtime.is_leader())
+            .count(),
+        1
+    );
+    let mut leader = None;
+    for runtime in runtimes {
+        match runtime {
+            RuntimeRole::Leader(runtime) => leader = Some(runtime),
+            RuntimeRole::Follower(runtime) => drop(runtime),
+        }
+    }
+    leader
+        .expect("elected leader")
+        .shutdown_for_test()
+        .await
+        .expect("bounded leader shutdown");
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
+#[tokio::test]
+async fn live_initialization_defers_transient_family_but_unowned_zero_length_rejects() {
+    let live_root = temporary_root("p04-t02-live-initialization");
+    fs::create_dir(&live_root).expect("live initialization root");
+    let live_config = test_config(&live_root);
+    let live_database =
+        normalize_database_path(&live_config.database_path).expect("live database path");
+    let live_paths = RuntimePaths::for_database(&live_database);
+    let lease = RuntimeLease::acquire(&live_paths)
+        .expect("live runtime lease")
+        .expect("uncontended live runtime lease");
+    fs::write(&live_database, []).expect("leader-owned transient primary");
+    assert_eq!(
+        lease_generation(&live_paths.lease),
+        Some(lease.generation),
+        "transient primary must have an observable live owner"
+    );
+    assert!(
+        read_record(&live_paths.record)
+            .expect("transient runtime record read")
+            .is_none(),
+        "leader must not publish before initialization completes"
+    );
+
+    let election = RuntimeRole::elect(live_config.clone());
+    let observed = timeout(DISCOVERY_INTERVAL.saturating_mul(2), election).await;
+    assert!(
+        observed.is_err(),
+        "live initialization returned from a transient family snapshot: {observed:?}"
+    );
+    assert_eq!(
+        lease_generation(&live_paths.lease),
+        Some(lease.generation),
+        "follower displaced the live initializer"
+    );
+    assert_eq!(
+        fs::metadata(&live_database)
+            .expect("transient primary metadata")
+            .len(),
+        0
+    );
+    drop(lease);
+    let unlocked_lease = fs::read(&live_paths.lease).expect("unlocked lease bytes");
+    let error = RuntimeRole::elect(live_config)
+        .await
+        .expect_err("unowned zero-length family must be rejected");
+    assert!(
+        matches!(error, SharedRuntimeError::DatabaseFamily(_)),
+        "unexpected unowned zero-length error: {error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains(r#""database_state":"zero_length""#),
+        "unowned zero-length diagnostic changed: {error}"
+    );
+    assert_eq!(
+        fs::read(&live_paths.lease).expect("preserved unlocked lease bytes"),
+        unlocked_lease,
+        "authoritative rejection rewrote the unlocked lease"
+    );
+    assert!(!live_paths.record.exists());
+    assert_eq!(
+        fs::metadata(&live_database)
+            .expect("unowned transient primary metadata")
+            .len(),
+        0
+    );
+    fs::remove_dir_all(live_root).expect("live initialization cleanup");
+}
+
+#[tokio::test]
+async fn stale_generation_is_replaced_by_one_new_leader() {
+    let root = temporary_root("shared-runtime-stale");
+    fs::create_dir(&root).expect("runtime root");
+    let config = test_config(&root);
+    let database = normalize_database_path(&config.database_path).expect("database path");
+    let paths = RuntimePaths::for_database(&database);
+    let generation = RuntimeGeneration::new();
+    let mut lease = secure_create_new(&paths.lease).expect("stale lease");
+    lease
+        .write_all(generation.to_text().as_bytes())
+        .expect("stale lease generation");
+    drop(lease);
+    let identity = RuntimeIdentity::for_database(&database);
+    let stale = RuntimeRecord::new(
+        &identity,
+        generation,
+        LoopbackEndpoint::from_bound(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9))
+            .expect("stale endpoint"),
+    );
+    fs::write(
+        &paths.record,
+        serde_json::to_vec(&stale).expect("stale record"),
+    )
+    .expect("stale record write");
+
+    let runtime = RuntimeRole::elect(config)
+        .await
+        .expect("replacement runtime");
+    assert!(runtime.is_leader());
+    shutdown_leader_for_test(runtime).await;
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn preexisting_lease_aliases_preserve_target_bytes() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    for case in [
+        "symbolic",
+        "hard",
+        "hard-recovery",
+        "invalid",
+        "oversized",
+        "non-owner-mode",
+    ] {
+        let root = temporary_root(&format!("shared-runtime-lease-{case}"));
+        fs::create_dir(&root).expect("runtime root");
+        let config = test_config(&root);
+        let database = normalize_database_path(&config.database_path).expect("database path");
+        let paths = RuntimePaths::for_database(&database);
+        let target = root.join("lease-target");
+        let target_bytes = match case {
+            "invalid" | "non-owner-mode" => b"not-a-runtime-generation".to_vec(),
+            "oversized" => vec![b'x'; MAX_LEASE_BYTES as usize + 1],
+            _ => b"lease target bytes must remain exact".to_vec(),
+        };
+        write_owner_only(&target, &target_bytes);
+
+        match case {
+            "symbolic" => symlink(&target, &paths.lease).expect("symbolic lease alias"),
+            "hard" | "hard-recovery" => {
+                fs::hard_link(&target, &paths.lease).expect("hard lease alias");
+            }
+            "invalid" | "oversized" | "non-owner-mode" => {
+                fs::rename(&target, &paths.lease).expect("invalid lease file");
+            }
+            _ => unreachable!("bounded lease case"),
+        }
+        if case == "non-owner-mode" {
+            fs::set_permissions(&paths.lease, fs::Permissions::from_mode(0o640))
+                .expect("non-owner lease mode");
+        }
+        let database_bytes = b"pre-existing invalid database family";
+        if case == "hard-recovery" {
+            write_owner_only(&database, database_bytes);
+        }
+
+        let result = RuntimeRole::elect(config).await;
+        let rejected = result.is_err();
+        drop(result);
+        let preserved_path = if matches!(case, "invalid" | "oversized" | "non-owner-mode") {
+            &paths.lease
+        } else {
+            &target
+        };
+        assert_eq!(
+            fs::read(preserved_path).expect("preserved lease target"),
+            target_bytes,
+            "pre-existing {case} lease changed its target bytes"
+        );
+        assert!(rejected, "pre-existing {case} lease was accepted");
+        if case == "hard-recovery" {
+            assert_eq!(
+                fs::read(&database).expect("preserved recovery database"),
+                database_bytes,
+                "recovery lease rejection changed the database"
+            );
+        } else {
+            assert!(
+                !database.exists(),
+                "pre-existing {case} lease created the database"
+            );
+        }
+        assert!(
+            !paths.record.exists(),
+            "pre-existing {case} lease published a runtime record"
+        );
+
+        fs::remove_dir_all(root).expect("runtime cleanup");
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_lease_aliases_preserve_target_bytes() {
+    for case in ["hard", "invalid", "oversized"] {
+        let root = temporary_root(&format!("shared-runtime-windows-lease-{case}"));
+        fs::create_dir(&root).expect("runtime root");
+        let config = test_config(&root);
+        let database = normalize_database_path(&config.database_path).expect("database path");
+        let paths = RuntimePaths::for_database(&database);
+        let target = root.join("lease-target");
+        let target_bytes = match case {
+            "oversized" => vec![b'x'; MAX_LEASE_BYTES as usize + 1],
+            _ => b"lease target bytes must remain exact".to_vec(),
+        };
+        write_owner_only(&target, &target_bytes);
+        if case == "hard" {
+            fs::hard_link(&target, &paths.lease).expect("hard lease alias");
+        } else {
+            fs::rename(&target, &paths.lease).expect("invalid lease file");
+        }
+
+        let result = RuntimeRole::elect(config).await;
+        let rejected = result.is_err();
+        drop(result);
+        let preserved_path = if case == "hard" {
+            &target
+        } else {
+            &paths.lease
+        };
+        assert_eq!(
+            fs::read(preserved_path).expect("preserved lease target"),
+            target_bytes,
+            "pre-existing {case} lease changed its target bytes"
+        );
+        assert!(rejected, "pre-existing {case} lease was accepted");
+        assert!(!database.exists(), "rejected lease created the database");
+        assert!(!paths.record.exists(), "rejected lease published a record");
+
+        fs::remove_dir_all(root).expect("runtime cleanup");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn stable_lease_replacement_is_rejected_before_claim_or_publish() {
+    let root = temporary_root("shared-runtime-stable-lease-replacement");
+    fs::create_dir(&root).expect("runtime root");
+    let config = test_config(&root);
+    let database = normalize_database_path(&config.database_path).expect("database path");
+    let paths = RuntimePaths::for_database(&database);
+    let original_generation = RuntimeGeneration::new().to_text();
+    let replacement_generation = RuntimeGeneration::new().to_text();
+    write_owner_only(&paths.lease, original_generation.as_bytes());
+
+    let owner =
+        match CheckedLeaseOwner::acquire_existing(&paths).expect("existing lease inspection") {
+            LeaseAcquisition::Acquired(owner) => owner,
+            outcome => panic!("existing lease was not acquired: {outcome:?}"),
+        };
+    let displaced = root.join("displaced-lease");
+    fs::rename(&paths.lease, &displaced).expect("displace locked lease");
+    write_owner_only(&paths.lease, replacement_generation.as_bytes());
+
+    let result = owner.claim();
+    let rejected = result.is_err();
+    drop(result);
+    assert_eq!(
+        fs::read(&displaced).expect("displaced lease bytes"),
+        original_generation.as_bytes(),
+        "claim changed the displaced lease descriptor"
+    );
+    assert_eq!(
+        fs::read(&paths.lease).expect("replacement lease bytes"),
+        replacement_generation.as_bytes(),
+        "claim changed the replacement lease path"
+    );
+    assert!(rejected, "stable lease replacement was claimed");
+    assert!(!database.exists(), "claim created the database");
+    assert!(!paths.record.exists(), "claim published a runtime record");
+
+    fs::remove_file(&displaced).expect("remove displaced claim lease");
+    fs::remove_file(&paths.lease).expect("remove claim replacement lease");
+    let lease = RuntimeLease::acquire(&paths)
+        .expect("publication lease")
+        .expect("uncontended publication lease");
+    let claimed_generation = lease.generation.to_text();
+    let displaced = root.join("displaced-publication-lease");
+    fs::rename(&paths.lease, &displaced).expect("displace publication lease");
+    let replacement_generation = RuntimeGeneration::new().to_text();
+    write_owner_only(&paths.lease, replacement_generation.as_bytes());
+
+    let result = lease.validate_for_publication();
+    assert!(
+        result.is_err(),
+        "stable lease replacement passed publication validation"
+    );
+    drop(lease);
+    assert_eq!(
+        fs::read(&displaced).expect("displaced publication lease bytes"),
+        claimed_generation.as_bytes(),
+        "publication validation changed the displaced lease descriptor"
+    );
+    assert_eq!(
+        fs::read(&paths.lease).expect("publication replacement lease bytes"),
+        replacement_generation.as_bytes(),
+        "publication validation changed the replacement lease path"
+    );
+    assert!(!database.exists(), "publication check created the database");
+    assert!(
+        !paths.record.exists(),
+        "publication check published a runtime record"
+    );
+
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
+#[test]
+fn lease_cleanup_preserves_a_record_owned_by_another_generation() {
+    let root = temporary_root("shared-runtime-owned-cleanup");
+    fs::create_dir(&root).expect("runtime root");
+    let config = test_config(&root);
+    let database = normalize_database_path(&config.database_path).expect("database path");
+    let paths = RuntimePaths::for_database(&database);
+    let lease = RuntimeLease::acquire(&paths)
+        .expect("runtime lease")
+        .expect("uncontended runtime lease");
+    let identity = RuntimeIdentity::for_database(&database);
+    let replacement = RuntimeRecord::new(
+        &identity,
+        RuntimeGeneration::new(),
+        LoopbackEndpoint::from_bound(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4321))
+            .expect("replacement endpoint"),
+    );
+    replacement.publish(&paths).expect("replacement record");
+
+    drop(lease);
+
+    let preserved = read_record(&paths.record)
+        .expect("runtime record read")
+        .expect("preserved replacement record");
+    assert_eq!(preserved.generation, replacement.generation);
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
+#[tokio::test]
+async fn failed_leader_initialization_releases_its_owned_record_and_lease_before_returning() {
+    let root = temporary_root("shared-runtime-rollback");
+    fs::create_dir(&root).expect("runtime root");
+    let database = root.join("database-is-a-directory");
+    fs::create_dir(&database).expect("invalid database directory");
+    let paths = RuntimePaths::for_database(&database);
+    let lease = RuntimeLease::acquire(&paths)
+        .expect("runtime lease")
+        .expect("uncontended runtime lease");
+    let retained_descriptor = lease
+        ._file
+        .try_clone()
+        .expect("retained runtime lease descriptor");
+    let identity = RuntimeIdentity::for_database(&database);
+    let config = CoordinationRuntimeConfig {
+        database_path: database,
+        dashboard_address: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+    };
+
+    LeaderRuntime::open(config, identity, lease)
+        .await
+        .expect_err("invalid database must roll back leader initialization");
+
+    assert!(
+        read_record(&paths.record)
+            .expect("runtime record read")
+            .is_none()
+    );
+    let replacement = RuntimeLease::acquire(&paths)
+        .expect("replacement runtime lease")
+        .expect("released runtime lease");
+    drop(replacement);
+    drop(retained_descriptor);
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn opening_rejects_final_lease_replacement_without_publishing_record() {
+    let root = temporary_root("shared-runtime-final-publication-replacement");
+    fs::create_dir(&root).expect("runtime root");
+    let config = test_config(&root);
+    let database = normalize_database_path(&config.database_path).expect("database path");
+    let paths = RuntimePaths::for_database(&database);
+
+    let lease = RuntimeLease::acquire(&paths)
+        .expect("publication lease")
+        .expect("uncontended publication lease");
+    let claimed_generation = lease.generation.to_text();
+    let identity = RuntimeIdentity::for_database(&database);
+    let displaced = root.join("displaced-final-publication-lease");
+    let replacement_generation = RuntimeGeneration::new().to_text();
+    let replacement_bytes = replacement_generation.as_bytes().to_vec();
+    let database_at_replacement = RefCell::new(None);
+
+    let result = LeaderRuntime::open_with_publication_hook(config, identity, lease, |lease| {
+        database_at_replacement
+            .replace(Some(fs::read(&database).expect("database at replacement")));
+        fs::rename(&lease.paths.lease, &displaced)?;
+        write_owner_only(&lease.paths.lease, &replacement_bytes);
+        Ok(())
+    })
+    .await;
+
+    assert!(
+        result.is_err(),
+        "opening accepted a lease replaced at the final publication boundary"
+    );
+    drop(result);
+    assert_eq!(
+        fs::read(&displaced).expect("displaced lease bytes"),
+        claimed_generation.as_bytes(),
+        "opening changed the displaced locked lease"
+    );
+    assert_eq!(
+        fs::read(&paths.lease).expect("replacement lease bytes"),
+        replacement_generation.as_bytes(),
+        "opening changed the replacement lease path"
+    );
+    assert_eq!(
+        fs::read(&database).expect("database bytes after rejection"),
+        database_at_replacement
+            .into_inner()
+            .expect("replacement boundary database snapshot"),
+        "rejected final replacement changed the database"
+    );
+    assert!(
+        !paths.record.exists(),
+        "rejected final replacement published a runtime record"
+    );
+
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
+#[tokio::test]
+async fn failed_authentication_cannot_displace_a_live_leader() {
+    let root = temporary_root("shared-runtime-live-lock");
+    fs::create_dir(&root).expect("runtime root");
+    let config = test_config(&root);
+    let database = normalize_database_path(&config.database_path).expect("database path");
+    let paths = RuntimePaths::for_database(&database);
+    let runtime = RuntimeRole::elect(config)
+        .await
+        .expect("shared runtime leader");
+    assert!(runtime.is_leader());
+
+    let mut record = read_record(&paths.record)
+        .expect("runtime record read")
+        .expect("runtime record");
+    let generation = record.generation.clone();
+    record.token = "0".repeat(64);
+    fs::write(
+        &paths.record,
+        serde_json::to_vec(&record).expect("invalid runtime record"),
+    )
+    .expect("invalid runtime record write");
+
+    assert!(
+        connect_to_published_leader(&paths, &RuntimeIdentity::for_database(&database))
+            .await
+            .expect("failed authentication")
+            .is_none()
+    );
+    assert!(
+        RuntimeLease::acquire(&paths)
+            .expect("contended lease")
+            .is_none()
+    );
+    assert_eq!(
+        lease_generation(&paths.lease),
+        RuntimeGeneration::parse(&generation).ok()
+    );
+
+    shutdown_leader_for_test(runtime).await;
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
+#[tokio::test]
+async fn invalid_and_oversized_handshakes_close_before_rmcp() {
+    let root = temporary_root("shared-runtime-handshake");
+    fs::create_dir(&root).expect("runtime root");
+    let config = test_config(&root);
+    let database = normalize_database_path(&config.database_path).expect("database path");
+    let paths = RuntimePaths::for_database(&database);
+    let runtime = RuntimeRole::elect(config)
+        .await
+        .expect("shared runtime leader");
+    assert!(runtime.is_leader());
+    let record = read_record(&paths.record)
+        .expect("runtime record read")
+        .expect("runtime record");
+    let validated = record
+        .validate(
+            &RuntimeIdentity::for_database(&database),
+            lease_generation(&paths.lease).expect("active generation"),
+        )
+        .expect("validated runtime record");
+
+    let wrong_generation = Uuid::now_v7();
+    let requests = [
+        b"not-the-runtime-protocol\n".to_vec(),
+        format!(
+            "{RUNTIME_PROTOCOL} {} {wrong_generation} {}\n",
+            RUNTIME_SCHEMA, record.token
+        )
+        .into_bytes(),
+        format!(
+            "{RUNTIME_PROTOCOL} {} {} {}\n",
+            RUNTIME_SCHEMA,
+            record.generation,
+            "0".repeat(64)
+        )
+        .into_bytes(),
+        vec![b'x'; MAX_HANDSHAKE_BYTES + 1],
+    ];
+    for request in requests {
+        let mut stream = TcpStream::connect(validated.endpoint.address())
+            .await
+            .expect("rejected connection");
+        stream
+            .write_all(&request)
+            .await
+            .expect("rejected handshake write");
+        let mut byte = [0_u8; 1];
+        let read = timeout(HANDSHAKE_TIMEOUT, stream.read(&mut byte))
+            .await
+            .expect("rejected connection close");
+        match read {
+            Ok(0) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::ConnectionAborted | io::ErrorKind::ConnectionReset
+                ) => {}
+            Ok(count) => panic!("rejected handshake returned {count} bytes"),
+            Err(error) => panic!("rejected handshake returned unexpected error: {error}"),
+        }
+    }
+
+    shutdown_leader_for_test(runtime).await;
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
+#[tokio::test]
+async fn admitted_session_survives_an_overflow_connection() {
+    let root = temporary_root("shared-runtime-admission");
+    fs::create_dir(&root).expect("runtime root");
+    let config = test_config(&root);
+    let database = normalize_database_path(&config.database_path).expect("database path");
+    let paths = RuntimePaths::for_database(&database);
+    let runtime = RuntimeRole::elect(config)
+        .await
+        .expect("shared runtime leader");
+    let record = read_record(&paths.record)
+        .expect("runtime record read")
+        .expect("runtime record");
+    let validated = record
+        .validate(
+            &RuntimeIdentity::for_database(&database),
+            lease_generation(&paths.lease).expect("active generation"),
+        )
+        .expect("validated runtime record");
+    let endpoint = validated.endpoint.address();
+    let admitted = TcpStream::connect(endpoint)
+        .await
+        .expect("admitted connection");
+    let admitted = authenticate_follower(admitted, &validated)
+        .await
+        .expect("admitted authentication");
+
+    let mut held = Vec::with_capacity(MAX_RUNTIME_CONNECTIONS - 1);
+    for _ in 1..MAX_RUNTIME_CONNECTIONS {
+        held.push(
+            TcpStream::connect(endpoint)
+                .await
+                .expect("held unauthenticated connection"),
+        );
+    }
+    sleep(Duration::from_millis(100)).await;
+
+    let mut overflow = TcpStream::connect(endpoint)
+        .await
+        .expect("overflow connection");
+    let _ = overflow.write_all(b"x").await;
+    let mut byte = [0_u8; 1];
+    let closed = timeout(Duration::from_secs(1), overflow.read(&mut byte))
+        .await
+        .expect("overflow connection decision");
+    assert!(
+        matches!(closed, Ok(0))
+            || matches!(
+                closed,
+                Err(ref error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::ConnectionAborted
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::BrokenPipe
+                    )
+            ),
+        "overflow connection was not rejected: {closed:?}"
+    );
+
+    let (read, mut write) = admitted.into_split();
+    write
+        .write_all(
+            br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"admission-test","version":"1.0.0"}}}
+"#,
+        )
+        .await
+        .expect("initialize admitted session");
+    let mut response = String::new();
+    let mut reader = BufReader::new(read);
+    timeout(Duration::from_secs(1), reader.read_line(&mut response))
+        .await
+        .expect("admitted session response deadline")
+        .expect("admitted session response");
+    let response: serde_json::Value =
+        serde_json::from_str(&response).expect("admitted JSON-RPC response");
+    assert_eq!(
+        response
+            .pointer("/result/protocolVersion")
+            .and_then(serde_json::Value::as_str),
+        Some("2025-06-18")
+    );
+
+    drop(held);
+    shutdown_leader_for_test(runtime).await;
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
+#[tokio::test]
+async fn leader_shutdown_closes_authenticated_peers_before_releasing_lease() {
+    let root = temporary_root("shared-runtime-owned-peer-shutdown");
+    fs::create_dir(&root).expect("runtime root");
+    let config = test_config(&root);
+    let database = normalize_database_path(&config.database_path).expect("database path");
+    let paths = RuntimePaths::for_database(&database);
+    let runtime = RuntimeRole::elect(config)
+        .await
+        .expect("shared runtime leader");
+    let RuntimeRole::Leader(leader) = runtime else {
+        panic!("uncontended runtime was not leader");
+    };
+    let record = read_record(&paths.record)
+        .expect("runtime record read")
+        .expect("runtime record");
+    let validated = record
+        .validate(
+            &RuntimeIdentity::for_database(&database),
+            lease_generation(&paths.lease).expect("active generation"),
+        )
+        .expect("validated runtime record");
+    let peer = TcpStream::connect(validated.endpoint.address())
+        .await
+        .expect("authenticated peer connection");
+    let peer = authenticate_follower(peer, &validated)
+        .await
+        .expect("authenticated peer handshake");
+    let (read, mut write) = peer.into_split();
+    write
+        .write_all(
+            br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"shutdown-test","version":"1.0.0"}}}
+"#,
+        )
+        .await
+        .expect("initialize authenticated peer");
+    let mut reader = BufReader::new(read);
+    let mut response = String::new();
+    timeout(Duration::from_secs(1), reader.read_line(&mut response))
+        .await
+        .expect("initialize response deadline")
+        .expect("initialize response");
+    assert!(
+        response.contains(r#""protocolVersion":"2025-06-18""#),
+        "unexpected initialize response: {response}"
+    );
+
+    leader
+        .shutdown_for_test()
+        .await
+        .expect("bounded leader shutdown");
+
+    let mut byte = [0_u8; 1];
+    let closed = timeout(Duration::from_secs(1), reader.read(&mut byte))
+        .await
+        .expect("authenticated peer close deadline");
+    assert!(
+        matches!(closed, Ok(0))
+            || matches!(
+                closed,
+                Err(ref error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::ConnectionAborted
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::BrokenPipe
+                    )
+            ),
+        "authenticated peer remained usable after owner shutdown: {closed:?}"
+    );
+    let replacement = RuntimeLease::acquire(&paths)
+        .expect("replacement runtime lease")
+        .expect("released runtime lease after peer closure");
+    drop(replacement);
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
+#[tokio::test]
+async fn nonresponsive_authenticated_peer_is_aborted_before_shutdown_deadline() {
+    let root = temporary_root("shared-runtime-nonresponsive-peer-shutdown");
+    fs::create_dir(&root).expect("runtime root");
+    let config = test_config(&root);
+    let database = normalize_database_path(&config.database_path).expect("database path");
+    let paths = RuntimePaths::for_database(&database);
+    let runtime = RuntimeRole::elect(config)
+        .await
+        .expect("shared runtime leader");
+    let RuntimeRole::Leader(leader) = runtime else {
+        panic!("uncontended runtime was not leader");
+    };
+    let record = read_record(&paths.record)
+        .expect("runtime record read")
+        .expect("runtime record");
+    let validated = record
+        .validate(
+            &RuntimeIdentity::for_database(&database),
+            lease_generation(&paths.lease).expect("active generation"),
+        )
+        .expect("validated runtime record");
+    let mut peer = authenticate_follower(
+        TcpStream::connect(validated.endpoint.address())
+            .await
+            .expect("nonresponsive peer connection"),
+        &validated,
+    )
+    .await
+    .expect("nonresponsive peer authentication");
+
+    let shutdown_started = Instant::now();
+    let shutdown_deadline = shutdown_started + ABSOLUTE_PEER_SHUTDOWN;
+    let shutdown = tokio::spawn(leader.shutdown_for_test());
+    sleep(Duration::from_millis(100)).await;
+    assert!(
+        RuntimeLease::acquire(&paths)
+            .expect("lease state during shutdown")
+            .is_none(),
+        "runtime lease was released before the authenticated peer task completed"
+    );
+    timeout_at(shutdown_deadline, shutdown)
+        .await
+        .expect("absolute shutdown deadline")
+        .expect("shutdown task join")
+        .expect("bounded shutdown result");
+    assert!(
+        Instant::now().duration_since(shutdown_started) >= COOPERATIVE_PEER_SHUTDOWN,
+        "nonresponsive peer completed before the four-second abort boundary"
+    );
+
+    let mut byte = [0_u8; 1];
+    let closed = timeout(Duration::from_secs(1), peer.read(&mut byte))
+        .await
+        .expect("aborted peer close deadline");
+    assert!(
+        matches!(closed, Ok(0))
+            || matches!(
+                closed,
+                Err(ref error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::ConnectionAborted
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::BrokenPipe
+                    )
+            ),
+        "nonresponsive authenticated peer remained open: {closed:?}"
+    );
+    let replacement = RuntimeLease::acquire(&paths)
+        .expect("replacement runtime lease")
+        .expect("released runtime lease after peer abort");
+    drop(replacement);
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
+#[tokio::test]
+async fn authenticated_mcp_input_is_line_bounded() {
+    let (mut writer, reader) = duplex(64);
+    writer
+        .write_all(b"12345")
+        .await
+        .expect("oversized input write");
+    writer.shutdown().await.expect("oversized input shutdown");
+
+    let mut bounded = BoundedLineReader::new(reader, 4);
+    let mut received = Vec::new();
+    let error = bounded
+        .read_to_end(&mut received)
+        .await
+        .expect_err("oversized MCP line");
+
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(received.is_empty());
+}
+
+#[tokio::test]
+async fn authenticated_mcp_input_resets_its_bound_per_line() {
+    let (mut writer, reader) = duplex(64);
+    writer
+        .write_all(b"1234\n5678\n")
+        .await
+        .expect("bounded input write");
+    writer.shutdown().await.expect("bounded input shutdown");
+
+    let mut bounded = BoundedLineReader::new(reader, 4);
+    let mut received = Vec::new();
+    bounded
+        .read_to_end(&mut received)
+        .await
+        .expect("bounded MCP lines");
+
+    assert_eq!(received, b"1234\n5678\n");
+}
+
+#[test]
+fn hard_link_database_aliases_are_rejected_before_election() {
+    let root = temporary_root("shared-runtime-alias");
+    fs::create_dir(&root).expect("runtime root");
+    let database = root.join("coordination.db");
+    fs::write(&database, []).expect("database file");
+    let hard_alias = root.join("hard.db");
+    fs::hard_link(&database, &hard_alias).expect("hard alias");
+    assert!(matches!(
+        normalize_database_path(&database),
+        Err(SharedRuntimeError::InvalidConfiguration(message))
+            if message.contains("hard-link aliases")
+    ));
+    assert!(matches!(
+        normalize_database_path(&hard_alias),
+        Err(SharedRuntimeError::InvalidConfiguration(message))
+            if message.contains("hard-link aliases")
+    ));
+
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
+#[cfg(unix)]
+#[test]
+fn symbolic_database_alias_is_rejected_before_election() {
+    use std::os::unix::fs::symlink;
+
+    let root = temporary_root("shared-runtime-symbolic-alias");
+    fs::create_dir(&root).expect("runtime root");
+    let database = root.join("coordination.db");
+    fs::write(&database, []).expect("database file");
+    let alias = root.join("symbolic.db");
+    symlink(&database, &alias).expect("symbolic alias");
+
+    assert!(matches!(
+        normalize_database_path(&alias),
+        Err(SharedRuntimeError::InvalidConfiguration(message))
+            if message.contains("symbolic link")
+    ));
+
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
+#[test]
+fn runtime_record_rejects_untrusted_fields_and_stale_generations() {
+    let identity = RuntimeIdentity::for_database(Path::new("/canonical/database"));
+    let generation = RuntimeGeneration::new();
+    let mut record = RuntimeRecord::new(
+        &identity,
+        generation,
+        LoopbackEndpoint::from_bound("127.0.0.1:4321".parse().expect("endpoint"))
+            .expect("loopback endpoint"),
+    );
+    assert!(record.validate(&identity, generation).is_ok());
+
+    record.schema += 1;
+    assert!(record.validate(&identity, generation).is_err());
+    record.schema = RUNTIME_SCHEMA;
+    record.identity = "0".repeat(64);
+    assert!(record.validate(&identity, generation).is_err());
+    record.identity = identity.as_str().to_owned();
+    record.generation = "not-a-generation".into();
+    assert!(record.validate(&identity, generation).is_err());
+    let unsupported_generation = RuntimeGeneration(Uuid::nil());
+    record.generation = unsupported_generation.to_text();
+    assert!(record.validate(&identity, unsupported_generation).is_err());
+    record.generation = generation.to_text();
+    assert!(
+        record
+            .validate(&identity, RuntimeGeneration::new())
+            .is_err()
+    );
+    record.endpoint = "0.0.0.0:4321".into();
+    assert!(record.validate(&identity, generation).is_err());
+    record.endpoint = "127.0.0.1:4321".into();
+    record.token = "short".into();
+    assert!(record.validate(&identity, generation).is_err());
+    record.token = "A".repeat(64);
+    assert!(record.validate(&identity, generation).is_err());
+    record.token = "0".repeat(64);
+    record.process_id = 0;
+    assert!(record.validate(&identity, generation).is_err());
+    record.process_id = 1;
+    let mut value = serde_json::to_value(record).expect("runtime record JSON");
+    value
+        .as_object_mut()
+        .expect("runtime record object")
+        .insert("unknown".into(), serde_json::json!(true));
+    assert!(serde_json::from_value::<RuntimeRecord>(value).is_err());
+}
