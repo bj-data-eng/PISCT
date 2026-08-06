@@ -269,22 +269,36 @@ pub(super) struct StableDerivedSpan {
 pub(super) async fn derive_stable_submission_span(
     basis: AssignmentGitBasis,
 ) -> Result<StableDerivedSpan, SpanError> {
-    derive_stable_submission_span_with_status_policy(basis, false).await
+    derive_stable_submission_span_with_status_policy(basis, false, None).await
 }
 
 pub(super) async fn derive_generated_submission_span(
     basis: AssignmentGitBasis,
 ) -> Result<StableDerivedSpan, SpanError> {
-    derive_stable_submission_span_with_status_policy(basis, true).await
+    derive_stable_submission_span_with_status_policy(basis, true, None).await
+}
+
+pub(super) async fn derive_generated_recovery_span(
+    basis: AssignmentGitBasis,
+    preserved_backup: RepositoryRelativePath,
+) -> Result<StableDerivedSpan, SpanError> {
+    derive_stable_submission_span_with_status_policy(basis, true, Some(preserved_backup)).await
 }
 
 async fn derive_stable_submission_span_with_status_policy(
     basis: AssignmentGitBasis,
     allow_owned_index_entries: bool,
+    preserved_backup: Option<RepositoryRelativePath>,
 ) -> Result<StableDerivedSpan, SpanError> {
     let path = PathBuf::from(basis.worktree_root().as_str());
     tokio::task::spawn_blocking(move || {
-        derive_stable_submission_span_blocking(&path, &basis, allow_owned_index_entries, || {})
+        derive_stable_submission_span_blocking(
+            &path,
+            &basis,
+            allow_owned_index_entries,
+            preserved_backup.as_ref(),
+            || {},
+        )
     })
     .await
     .map_err(SpanError::Join)?
@@ -294,12 +308,13 @@ fn derive_stable_submission_span_blocking(
     path: &Path,
     basis: &AssignmentGitBasis,
     allow_owned_index_entries: bool,
+    preserved_backup: Option<&RepositoryRelativePath>,
     between_observations: impl FnOnce(),
 ) -> Result<StableDerivedSpan, SpanError> {
     let initial = inspect_worktree_blocking(path).map_err(SpanError::Adapter)?;
     validate_observation(basis, &initial)?;
     if allow_owned_index_entries {
-        validate_unrelated_status(basis, initial.status())?;
+        validate_unrelated_status(basis, initial.status(), preserved_backup)?;
     } else {
         validate_status(basis, initial.status())?;
     }
@@ -326,6 +341,7 @@ pub(super) fn derive_stable_submission_span_with_probe(
         Path::new(basis.worktree_root().as_str()),
         basis,
         false,
+        None,
         between_observations,
     )
 }
@@ -374,11 +390,22 @@ pub(super) fn validate_status(
 fn validate_unrelated_status(
     basis: &AssignmentGitBasis,
     current: &StatusSnapshot,
+    preserved_backup: Option<&RepositoryRelativePath>,
 ) -> Result<(), SpanError> {
     let expected = basis.preexisting_status().entry_map();
     let observed = current.entry_map();
     for path in expected.keys().chain(observed.keys()) {
-        if !basis.authorized_write_set().owns(path) && expected.get(path) != observed.get(path) {
+        let is_preserved_backup = preserved_backup.is_some_and(|backup| {
+            *path == backup
+                || path
+                    .as_str()
+                    .strip_prefix(backup.as_str())
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+        });
+        if !basis.authorized_write_set().owns(path)
+            && !is_preserved_backup
+            && expected.get(path) != observed.get(path)
+        {
             return Err(SpanError::PreexistingStatusChanged((*path).clone()));
         }
     }

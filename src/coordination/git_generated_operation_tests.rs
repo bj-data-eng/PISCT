@@ -174,6 +174,94 @@ async fn generated_plan_operation_recovers_commit_before_journal_without_duplica
 }
 
 #[tokio::test]
+async fn restart_recovery_rejects_additional_owned_path_commit_before_checkpoint() {
+    let repository = generated_repository();
+    let (store, workspace_id) = registered_store(&repository).await;
+    let assignment = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            &workspace_id,
+            repository.canonical_path(),
+            "T05",
+            &["plans/P02-generated"],
+            ActionKind::Generate,
+        ))
+        .await
+        .expect("generated checkout");
+    let prepared = store
+        .prepare_generated_operation(
+            assignment.assignment_id(),
+            &generated_candidate("persisted restart candidate\n"),
+        )
+        .await
+        .expect("prepared operation");
+    let expected_parent = repository.head();
+
+    repository.write(
+        "plans/P02-generated/substituted.md",
+        "externally substituted owned-path commit\n",
+    );
+    repository.commit_all("external owned-path substitution");
+    repository.write(
+        "plans/P02-generated/P02-generated-directive.md",
+        "persisted restart candidate\n",
+    );
+    repository.write("plans/P02-generated/manifest.json", "{\"generated\":true}");
+    fs::remove_file(repository.path().join("plans/P02-generated/substituted.md"))
+        .expect("remove substituted file from final candidate tree");
+    repository.commit_all("chore(plans): generate P02");
+    let substituted_head = repository.head();
+
+    let error = store
+        .advance_generated_operation(prepared.id(), GeneratedOperationStop::Continue)
+        .await
+        .expect_err("restart recovery must reject an additional owned-path commit");
+    let GitOperationError::AmbiguousGeneratedCommit(ambiguity) = error else {
+        panic!("expected typed generated-commit ambiguity, received {error}");
+    };
+
+    assert_eq!(ambiguity.expected_parent.as_str(), expected_parent);
+    assert_eq!(
+        ambiguity
+            .observed_head
+            .as_ref()
+            .expect("observed substituted HEAD")
+            .as_str(),
+        substituted_head
+    );
+    assert!(
+        ambiguity.reason.contains("commit parents") && ambiguity.reason.contains("expected parent"),
+        "unexpected substitution reason: {}",
+        ambiguity.reason
+    );
+    assert_eq!(repository.head(), substituted_head);
+    assert_eq!(
+        fs::read_to_string(
+            repository
+                .path()
+                .join("plans/P02-generated/P02-generated-directive.md")
+        )
+        .expect("preserved candidate directive"),
+        "persisted restart candidate\n"
+    );
+    assert_eq!(
+        git_output(
+            repository.path(),
+            &["rev-list", "--count", &format!("{expected_parent}..HEAD")]
+        ),
+        "2",
+        "rejected recovery must preserve both externally supplied commits"
+    );
+
+    assert!(matches!(
+        store
+            .advance_generated_operation(prepared.id(), GeneratedOperationStop::Continue)
+            .await,
+        Err(GitOperationError::AmbiguousGeneratedCommit(_))
+    ));
+    assert_eq!(repository.head(), substituted_head);
+}
+
+#[tokio::test]
 async fn failed_generated_commit_restores_owned_folder_and_unrelated_work() {
     use std::os::unix::fs::PermissionsExt;
 
