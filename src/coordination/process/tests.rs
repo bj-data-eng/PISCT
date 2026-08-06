@@ -237,6 +237,45 @@ async fn observe_process(pid: &str) -> Option<ProcessObservation> {
 }
 
 #[cfg(unix)]
+async fn assert_process_left_owned_group_by(
+    pid: &str,
+    owned_process_group: &str,
+    started: Instant,
+    diagnostic_deadline: Instant,
+) {
+    let diagnostic_budget = diagnostic_deadline.saturating_duration_since(started);
+    let mut last_observation = None;
+
+    loop {
+        let now = Instant::now();
+        if now >= diagnostic_deadline {
+            break;
+        }
+
+        let remaining = diagnostic_deadline.saturating_duration_since(now);
+        let observation = match tokio::time::timeout(remaining, observe_process(pid)).await {
+            Ok(observation) => observation,
+            Err(_) => break,
+        };
+        match observation {
+            None => return,
+            Some(observation)
+                if observation.state == 'Z' || observation.process_group != owned_process_group =>
+            {
+                return;
+            }
+            Some(observation) => last_observation = Some(observation),
+        }
+    }
+
+    panic!(
+        "timed-out descendant {pid} did not leave owned process group {owned_process_group} after \
+         {:?} (diagnostic deadline {diagnostic_budget:?}); last observation: {last_observation:?}",
+        started.elapsed()
+    );
+}
+
+#[cfg(unix)]
 fn cancellation_fixture(readiness: &std::path::Path) -> ProcessRequest {
     ProcessRequest::new(
         OsString::from("sh"),
@@ -589,18 +628,18 @@ async fn descendant_held_pipes_finish_cleanup_within_deadline() {
     );
 
     assert!(matches!(cleanup, TimeoutCleanup::Complete(_)));
-    if let Some(observation) = observe_process(descendant_pid).await {
-        assert!(
-            observation.state == 'Z' || observation.process_group != owned_process_group,
-            "timed-out descendant {descendant_pid} remains live in owned process group \
-             {owned_process_group}: {observation:?}"
-        );
-    }
     assert!(
         executor_elapsed <= EXECUTION_DEADLINE + CLEANUP_DEADLINE + DIAGNOSTIC_MARGIN,
         "descendant-held pipes exceeded the diagnostic deadline: {:?}",
         executor_elapsed
     );
+    assert_process_left_owned_group_by(
+        descendant_pid,
+        owned_process_group,
+        started,
+        started + EXECUTION_DEADLINE + CLEANUP_DEADLINE + DIAGNOSTIC_MARGIN,
+    )
+    .await;
 }
 
 #[cfg(unix)]
