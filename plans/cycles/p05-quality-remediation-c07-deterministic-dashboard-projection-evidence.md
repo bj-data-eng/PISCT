@@ -57,11 +57,17 @@
 
 - One private `ProjectionBudget` abstraction owns cooperative deadline checks.
   Its production variant contains the one Tokio absolute deadline exactly five
-  seconds after admission; production alone wraps the complete operation in
-  `timeout_at` at that same instant. Its test-only manual variant contains one
-  shared, monotonic expiry state and a handle that can advance that state past
-  its already-created deadline exactly once. Its test-only non-expiring variant
-  never expires. Progress cannot create, reset, or replace any variant.
+  seconds after `snapshot` admission; production `snapshot` alone wraps the
+  complete deferred-read projection operation in `timeout_at` at that same
+  instant. Its test-only manual variant contains one shared, monotonic expiry
+  state and a handle that can advance that state past its already-created
+  deadline exactly once. Its test-only non-expiring variant never expires.
+  Progress cannot create, reset, or replace any variant.
+- `serialized_snapshot` keeps the existing boundary: it delegates to the one
+  deadline-bound `snapshot` operation and then performs already-capped JSON
+  serialization after the read projection returns. It creates no second
+  deadline and this cycle neither moves serialization inside the five-second
+  projection timer nor widens that timer's production scope.
 - Correctness tests select a private non-expiring budget and use a separate
   finite diagnostic watchdog only to stop a hung test. The watchdog may panic
   the test but cannot become a `DashboardSnapshotError` result.
@@ -137,9 +143,8 @@
   checkpoints, and focused deadline and collection-limit tests within
   `src/coordination/dashboard_projection.rs` before structural extraction.
 - Intended behavior: production projection retains one absolute five-second
-  deadline, correctness tests use a non-expiring budget, and manual-time deadline
-  tests expire only after their intended checkpoint while proving transaction
-  release.
+  deadline, correctness tests use a non-expiring budget, and manual-budget tests
+  expire only after their intended checkpoint while proving transaction release.
 - Exact bounded RED procedure: first add the two focused tests using the required
   private `ProjectionBudget::manual`/`non_expiring` construction and
   `snapshot_with_budget_and_control` entry, without changing the production
@@ -157,8 +162,11 @@
 - Acceptance criteria:
   - production `snapshot` computes exactly one deadline at admission and passes
     it to both `ProjectionBudget::production` and the sole outer `timeout_at`;
-    every production query, decode, grouping, commit, and serialization
-    transition remains covered by that unchanged five-second absolute bound;
+    every connection, deferred-transaction, query, decode, grouping,
+    construction, commit, and rollback transition within the existing read
+    projection remains covered by that unchanged five-second absolute bound;
+  - `serialized_snapshot` delegates to that entry, creates no second budget or
+    timer, and retains capped serialization outside the projection deadline;
   - exact-limit and first-excess project and history fixtures run through a
     non-expiring correctness budget and cannot return a deadline result;
   - on a normal runtime, a manual-budget test waits for `WorkspacesSelected`,
