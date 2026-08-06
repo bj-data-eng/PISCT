@@ -1152,6 +1152,42 @@ mod tests {
         }
     }
 
+    async fn insert_lifecycle_action(
+        store: &CoordinationStore,
+        workspace_index: usize,
+        project_index: usize,
+        action_index: usize,
+        lifecycle_stage: &str,
+        last_sequence: i64,
+    ) {
+        let project_path = format!("P{:04}", project_index + 1);
+        store
+            .database
+            .connect()
+            .expect("fixture connection")
+            .sql_execute(
+                "INSERT INTO coordination_action_projection (
+                     action_id, workspace_id, project_path, target_path, generation, role,
+                     action_kind, lifecycle_stage, state, precedence, assignment_id,
+                     planning_snapshot_id, planning_snapshot_digest, invalidated_sequence,
+                     last_sequence
+                 ) VALUES (?, ?, ?, ?, 1, 'worker', 'implement', ?, 'pending', 1,
+                           NULL, NULL, NULL, NULL, ?)",
+                vec![
+                    Value::Text(format!(
+                        "lifecycle-action-w{workspace_index:04}-p{project_index:04}-a{action_index:05}"
+                    )),
+                    Value::Text(workspace_id(workspace_index)),
+                    Value::Text(project_path.clone()),
+                    Value::Text(format!("{project_path}/T{:05}", action_index + 1)),
+                    Value::Text(lifecycle_stage.to_owned()),
+                    Value::Integer(last_sequence),
+                ],
+            )
+            .await
+            .expect("lifecycle action fixture");
+    }
+
     async fn insert_unselected_revisions(store: &CoordinationStore, count: usize) {
         let rows = fixture_rows((1..=count).map(|revision| {
             format!(
@@ -1657,6 +1693,21 @@ mod tests {
         );
         assert!(projects[1].entities[0].revisions.is_empty());
         assert!(projects[2].entities[0].revisions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn projects_without_actions_have_no_stage_and_latest_action_stage_wins() {
+        let store = empty_store_with_projects(2).await;
+        insert_lifecycle_action(&store, 0, 0, 0, "planning", 7).await;
+        insert_lifecycle_action(&store, 0, 0, 1, "execution", 19).await;
+
+        let snapshot = expect_snapshot(&store).await;
+        let projects = &snapshot.workspaces[0].projects;
+
+        assert_eq!(projects[0].path, "P0001");
+        assert_eq!(projects[0].lifecycle_stage.as_deref(), Some("execution"));
+        assert_eq!(projects[1].path, "P0002");
+        assert_eq!(projects[1].lifecycle_stage, None);
     }
 
     #[tokio::test]
