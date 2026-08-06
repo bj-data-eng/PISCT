@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+use gix::bstr::ByteSlice;
 use serde::{Deserialize, Serialize};
 use turso::{Connection, Error as TursoError, Value};
 
@@ -31,7 +32,6 @@ use super::{
     transaction_boundary::{MutationClassification, MutationProcedure},
 };
 
-const GIT_INSPECTION_DEADLINE: Duration = Duration::from_secs(30);
 const GIT_LOCAL_MUTATION_DEADLINE: Duration = Duration::from_secs(120);
 const GIT_STREAM_LIMIT: StreamLimit = StreamLimit::new(64 * 1024);
 
@@ -55,6 +55,7 @@ pub(super) enum GitOperationError {
     },
     Symlink(PathBuf),
     GitFailed(String),
+    AmbiguousGeneratedCommit(Box<GeneratedCommitAmbiguity>),
     InterruptedAfterGitCommit,
     Journal(GitJournalError),
 }
@@ -102,12 +103,34 @@ impl fmt::Display for GitOperationError {
             Self::GitFailed(output) => {
                 write!(formatter, "canonical Git operation failed: {output}")
             }
+            Self::AmbiguousGeneratedCommit(ambiguity) => write!(
+                formatter,
+                "generated Git commit is ambiguous after expected parent '{}' \
+                 (observed HEAD '{}'); candidate '{}' and backup '{}' were preserved: {reason}",
+                ambiguity.expected_parent.as_str(),
+                ambiguity
+                    .observed_head
+                    .as_ref()
+                    .map_or("unavailable", GitObjectId::as_str),
+                ambiguity.candidate_path.display(),
+                ambiguity.backup_path.display(),
+                reason = ambiguity.reason,
+            ),
             Self::InterruptedAfterGitCommit => {
                 formatter.write_str("simulated interruption after canonical Git commit")
             }
             Self::Journal(error) => error.fmt(formatter),
         }
     }
+}
+
+#[derive(Debug)]
+pub(super) struct GeneratedCommitAmbiguity {
+    pub(super) expected_parent: GitObjectId,
+    pub(super) observed_head: Option<GitObjectId>,
+    pub(super) candidate_path: PathBuf,
+    pub(super) backup_path: PathBuf,
+    pub(super) reason: String,
 }
 
 impl std::error::Error for GitOperationError {}
@@ -528,9 +551,23 @@ impl CoordinationStore {
         ) {
             GeneratedHeadDecision::ApplyAtExpectedHead => {
                 validate_status(&basis.basis, observation.status())?;
-                apply_and_commit(&operation).await?
+                apply_and_commit(&operation, &basis.basis).await?
             }
             GeneratedHeadDecision::RecoverCandidateTree => {
+                let (candidate_path, backup_path) = generated_swap_paths(&operation)?;
+                if fs::symlink_metadata(&backup_path).is_ok() {
+                    return Err(GitOperationError::AmbiguousGeneratedCommit(Box::new(
+                        GeneratedCommitAmbiguity {
+                            expected_parent: operation.expected_head.clone(),
+                            observed_head: Some(observation.head_commit().clone()),
+                            candidate_path,
+                            backup_path,
+                            reason:
+                                "a prior ambiguous commit attempt left preserved backup evidence"
+                                    .to_owned(),
+                        },
+                    )));
+                }
                 let operation_clone = operation.clone();
                 tokio::task::spawn_blocking(move || validate_candidate_tree(&operation_clone))
                     .await
@@ -899,12 +936,13 @@ fn validate_operation_identity(
 
 async fn apply_and_commit(
     operation: &StoredGeneratedOperation,
+    basis: &AssignmentGitBasis,
 ) -> Result<GitObjectId, GitOperationError> {
     let operation_clone = operation.clone();
     let swap = tokio::task::spawn_blocking(move || prepare_candidate_swap(&operation_clone))
         .await
         .map_err(GitOperationError::Join)??;
-    let commit_result = canonical_generated_commit(
+    let commit_attempt = canonical_generated_commit(
         &operation.worktree_root,
         &operation.git_directory,
         &operation.project_folder,
@@ -913,35 +951,65 @@ async fn apply_and_commit(
         &operation.metadata.commit_message,
     )
     .await;
-    match commit_result {
-        Ok(commit) => {
-            tokio::task::spawn_blocking(move || swap.finish())
-                .await
-                .map_err(GitOperationError::Join)??;
-            Ok(commit)
-        }
+    let attempt = match commit_attempt {
+        Ok(attempt) => attempt,
         Err(error) => {
             tokio::task::spawn_blocking(move || swap.restore())
                 .await
                 .map_err(GitOperationError::Join)??;
-            Err(error)
+            return Err(error);
         }
+    };
+    let observation = match inspect_worktree(&operation.worktree_root).await {
+        Ok(observation) => observation,
+        Err(error) => {
+            return Err(swap.preserve_ambiguity(
+                operation,
+                None,
+                format!("HEAD inspection failed after the commit command: {error}"),
+            ));
+        }
+    };
+    if observation.head_commit() == &operation.expected_head {
+        if let Err(error) = attempt.command_result {
+            tokio::task::spawn_blocking(move || swap.restore())
+                .await
+                .map_err(GitOperationError::Join)??;
+            return Err(error);
+        }
+        return Err(swap.preserve_ambiguity(
+            operation,
+            Some(observation.head_commit().clone()),
+            "the commit command succeeded without advancing HEAD".to_owned(),
+        ));
     }
+    if let Err(reason) =
+        exact_generated_candidate_at_head(operation, basis, &observation, &attempt.candidate_tree)
+            .await
+    {
+        return Err(swap.preserve_ambiguity(
+            operation,
+            Some(observation.head_commit().clone()),
+            reason,
+        ));
+    }
+    let commit = observation.head_commit().clone();
+    tokio::task::spawn_blocking(move || swap.finish())
+        .await
+        .map_err(GitOperationError::Join)??;
+    Ok(commit)
 }
 
 fn prepare_candidate_swap(
     operation: &StoredGeneratedOperation,
 ) -> Result<PreparedTreeSwap, GitOperationError> {
     validate_prepared_operation(operation)?;
-    let target = operation
-        .worktree_root
-        .join(operation.project_folder.as_str());
+    let (target, backup) = generated_swap_paths(operation)?;
     let parent = target.parent().ok_or(GitOperationError::InvalidCandidate(
         "project folder has no parent",
     ))?;
     ensure_directory_chain(&operation.worktree_root, parent)?;
     let staging = parent.join(format!(".surgeist-stage-{}", operation.id));
-    let backup = parent.join(format!(".surgeist-backup-{}", operation.id));
     ensure_absent(&staging)?;
     ensure_absent(&backup)?;
     fs::create_dir(&staging).map_err(|source| io_error(&staging, source))?;
@@ -975,6 +1043,19 @@ fn prepare_candidate_swap(
     })
 }
 
+fn generated_swap_paths(
+    operation: &StoredGeneratedOperation,
+) -> Result<(PathBuf, PathBuf), GitOperationError> {
+    let target = operation
+        .worktree_root
+        .join(operation.project_folder.as_str());
+    let parent = target.parent().ok_or(GitOperationError::InvalidCandidate(
+        "project folder has no parent",
+    ))?;
+    let backup = parent.join(format!(".surgeist-backup-{}", operation.id));
+    Ok((target, backup))
+}
+
 struct PreparedTreeSwap {
     target: PathBuf,
     backup: PathBuf,
@@ -997,6 +1078,21 @@ impl PreparedTreeSwap {
                 .map_err(|source| io_error(&self.backup, source))?;
         }
         Ok(())
+    }
+
+    fn preserve_ambiguity(
+        self,
+        operation: &StoredGeneratedOperation,
+        observed_head: Option<GitObjectId>,
+        reason: String,
+    ) -> GitOperationError {
+        GitOperationError::AmbiguousGeneratedCommit(Box::new(GeneratedCommitAmbiguity {
+            expected_parent: operation.expected_head.clone(),
+            observed_head,
+            candidate_path: self.target,
+            backup_path: self.backup,
+            reason,
+        }))
     }
 }
 
@@ -1102,6 +1198,94 @@ fn validate_candidate_tree_at(
     Ok(())
 }
 
+async fn exact_generated_candidate_at_head(
+    operation: &StoredGeneratedOperation,
+    basis: &AssignmentGitBasis,
+    observation: &super::git_adapter::RepositoryObservation,
+    candidate_tree: &GitObjectId,
+) -> Result<(), String> {
+    validate_operation_identity(operation, basis, observation)
+        .map_err(|error| error.to_string())?;
+    if observation.head_tree() != candidate_tree {
+        return Err(format!(
+            "observed tree '{}' does not match candidate tree '{}'",
+            observation.head_tree().as_str(),
+            candidate_tree.as_str()
+        ));
+    }
+
+    let operation_clone = operation.clone();
+    tokio::task::spawn_blocking(move || validate_candidate_tree(&operation_clone))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+
+    let worktree_root = operation.worktree_root.clone();
+    let observed_head = observation.head_commit().clone();
+    let expected_parent = operation.expected_head.clone();
+    let expected_tree = candidate_tree.clone();
+    let expected_message = operation.metadata.commit_message.clone();
+    tokio::task::spawn_blocking(move || {
+        validate_generated_commit_object(
+            &worktree_root,
+            &observed_head,
+            &expected_parent,
+            &expected_tree,
+            &expected_message,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+
+    Ok(())
+}
+
+fn validate_generated_commit_object(
+    worktree_root: &Path,
+    observed_head: &GitObjectId,
+    expected_parent: &GitObjectId,
+    expected_tree: &GitObjectId,
+    expected_message: &str,
+) -> Result<(), String> {
+    let repository = gix::open_opts(
+        worktree_root,
+        gix::open::Options::isolated()
+            .strict_config(true)
+            .bail_if_untrusted(true),
+    )
+    .map_err(|error| error.to_string())?;
+    let object_id = gix::ObjectId::from_hex(observed_head.as_str().as_bytes())
+        .map_err(|error| error.to_string())?;
+    let commit = repository
+        .find_commit(object_id)
+        .map_err(|error| error.to_string())?;
+    let tree = commit.tree_id().map_err(|error| error.to_string())?;
+    if tree.to_string() != expected_tree.as_str() {
+        return Err(format!(
+            "commit tree '{}' does not match candidate tree '{}'",
+            tree,
+            expected_tree.as_str()
+        ));
+    }
+    let parents = commit
+        .parent_ids()
+        .map(|parent| parent.to_string())
+        .collect::<Vec<_>>();
+    if parents.as_slice() != [expected_parent.as_str()] {
+        return Err(format!(
+            "commit parents {parents:?} do not match expected parent '{}'",
+            expected_parent.as_str()
+        ));
+    }
+    let mut canonical_message = expected_message.as_bytes().to_vec();
+    canonical_message.push(b'\n');
+    let observed_message = commit.message_raw().map_err(|error| error.to_string())?;
+    if observed_message.as_bytes() != canonical_message {
+        return Err("commit message does not match the canonical generated message".to_owned());
+    }
+    Ok(())
+}
+
 fn collect_tree(
     root: &Path,
     directory: &Path,
@@ -1141,7 +1325,7 @@ async fn canonical_generated_commit(
     expected_head: &GitObjectId,
     operation_id: &GitOperationId,
     message: &str,
-) -> Result<GitObjectId, GitOperationError> {
+) -> Result<GeneratedCommitAttempt, GitOperationError> {
     if !message.starts_with("chore(plans): generate P") || message.contains(['\n', '\0']) {
         return Err(GitOperationError::InvalidCandidate(
             "commit message is not a fixed generated-plans message",
@@ -1166,7 +1350,24 @@ async fn canonical_generated_commit(
         ],
     )
     .await?;
-    run_generated_git(
+    let tree_output = run_generated_git(
+        worktree,
+        vec!["write-tree".into()],
+        vec![(
+            OsString::from("GIT_INDEX_FILE"),
+            temporary_index.path().as_os_str().to_owned(),
+        )],
+        GIT_LOCAL_MUTATION_DEADLINE,
+        "generated candidate tree inspection",
+    )
+    .await?;
+    let candidate_tree = GitObjectId::parse(
+        String::from_utf8_lossy(tree_output.stdout().bytes())
+            .trim()
+            .to_owned(),
+    )
+    .map_err(GitOperationError::Model)?;
+    let command_result = run_generated_git(
         worktree,
         vec!["commit".into(), "-m".into(), message.into()],
         vec![(
@@ -1176,25 +1377,17 @@ async fn canonical_generated_commit(
         GIT_LOCAL_MUTATION_DEADLINE,
         "generated Git commit",
     )
-    .await?;
-    let output = run_generated_git(
-        worktree,
-        vec![
-            "rev-parse".into(),
-            "--verify".into(),
-            "HEAD^{commit}".into(),
-        ],
-        Vec::new(),
-        GIT_INSPECTION_DEADLINE,
-        "generated commit inspection",
-    )
-    .await?;
-    GitObjectId::parse(
-        String::from_utf8_lossy(output.stdout().bytes())
-            .trim()
-            .to_owned(),
-    )
-    .map_err(GitOperationError::Model)
+    .await
+    .map(|_| ());
+    Ok(GeneratedCommitAttempt {
+        candidate_tree,
+        command_result,
+    })
+}
+
+struct GeneratedCommitAttempt {
+    candidate_tree: GitObjectId,
+    command_result: Result<(), GitOperationError>,
 }
 
 async fn align_generated_path_in_index(

@@ -224,6 +224,179 @@ async fn failed_generated_commit_restores_owned_folder_and_unrelated_work() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn post_commit_parent_termination_recovers_exact_generated_commit_without_restore() {
+    let repository = generated_repository();
+    repository.write("staged.txt", "staged\n");
+    repository.git(&["add", "--", "staged.txt"]);
+    repository.write("notes.txt", "unrelated\n");
+    install_named_hook(
+        &repository,
+        "post-commit",
+        "#!/bin/sh\nkill -KILL \"$PPID\"\n",
+    );
+    let (store, workspace_id) = registered_store(&repository).await;
+    let assignment = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            &workspace_id,
+            repository.canonical_path(),
+            "T05",
+            &["plans/P02-generated"],
+            ActionKind::Generate,
+        ))
+        .await
+        .expect("generated checkout");
+    let candidate = generated_candidate("recovered after terminated Git\n");
+    let prepared = store
+        .prepare_generated_operation(assignment.assignment_id(), &candidate)
+        .await
+        .expect("prepared operation");
+    let parent = repository.head();
+
+    let reconciled = store
+        .reconcile_generated_operation(prepared.id())
+        .await
+        .expect("recover exact generated commit after Git parent termination");
+
+    assert_ne!(reconciled.commit().as_str(), parent);
+    assert_eq!(repository.head(), reconciled.commit().as_str());
+    assert_eq!(
+        fs::read_to_string(
+            repository
+                .path()
+                .join("plans/P02-generated/P02-generated-directive.md")
+        )
+        .expect("generated directive"),
+        "recovered after terminated Git\n",
+        "the exact committed candidate must remain in the worktree"
+    );
+    assert!(
+        git_output(
+            repository.path(),
+            &["status", "--short", "--", "plans/P02-generated"]
+        )
+        .is_empty(),
+        "recovery must align the generated path in the caller index"
+    );
+    assert!(
+        git_output(repository.path(), &["diff", "--cached", "--name-only"])
+            .lines()
+            .any(|path| path == "staged.txt"),
+        "recovery must preserve unrelated caller index entries"
+    );
+    assert_eq!(
+        fs::read_to_string(repository.path().join("notes.txt")).expect("unrelated work"),
+        "unrelated\n"
+    );
+    assert_eq!(
+        store
+            .review_git_evidence(&workspace_id, &path("P02/I01/S01/C01/T05"), false)
+            .await
+            .expect("generated attribution")
+            .commits()
+            .len(),
+        1,
+        "recovery must record exactly one generated commit"
+    );
+    assert_eq!(
+        store
+            .reconcile_generated_operation(prepared.id())
+            .await
+            .expect("idempotent recovery reconciliation")
+            .commit(),
+        reconciled.commit()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unexpected_head_after_commit_error_preserves_candidate_and_backup() {
+    let repository = generated_repository();
+    install_named_hook(
+        &repository,
+        "post-commit",
+        "#!/bin/sh\n\
+         generated_head=$(git rev-parse HEAD)\n\
+         candidate_tree=$(git rev-parse 'HEAD^{tree}')\n\
+         expected_parent=$(git rev-parse 'HEAD^')\n\
+         unexpected=$(printf 'unexpected generated head\\n' | git commit-tree \"$candidate_tree\" -p \"$expected_parent\")\n\
+         git update-ref HEAD \"$unexpected\" \"$generated_head\"\n\
+         kill -KILL \"$PPID\"\n",
+    );
+    let (store, workspace_id) = registered_store(&repository).await;
+    let assignment = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            &workspace_id,
+            repository.canonical_path(),
+            "T05",
+            &["plans/P02-generated"],
+            ActionKind::Generate,
+        ))
+        .await
+        .expect("generated checkout");
+    let prepared = store
+        .prepare_generated_operation(
+            assignment.assignment_id(),
+            &generated_candidate("candidate evidence\n"),
+        )
+        .await
+        .expect("prepared operation");
+    let expected_parent = repository.head();
+
+    let error = store
+        .reconcile_generated_operation(prepared.id())
+        .await
+        .expect_err("unexpected changed HEAD must remain ambiguous");
+    let GitOperationError::AmbiguousGeneratedCommit(ambiguity) = error else {
+        panic!("expected typed generated-commit ambiguity, received {error}");
+    };
+    let Some(observed_head) = ambiguity.observed_head else {
+        panic!("changed HEAD ambiguity must report the observed commit");
+    };
+
+    assert_eq!(ambiguity.expected_parent.as_str(), expected_parent);
+    assert_eq!(observed_head.as_str(), repository.head());
+    assert!(
+        ambiguity.reason.contains("commit message"),
+        "unexpected reason: {}",
+        ambiguity.reason
+    );
+    assert_eq!(
+        fs::read_to_string(ambiguity.candidate_path.join("P02-generated-directive.md"))
+            .expect("preserved candidate"),
+        "candidate evidence\n"
+    );
+    assert_eq!(
+        fs::read_to_string(ambiguity.backup_path.join("P02-generated-directive.md"))
+            .expect("preserved backup"),
+        "old\n"
+    );
+    let head_after_first_attempt = repository.head();
+
+    assert!(matches!(
+        store.reconcile_generated_operation(prepared.id()).await,
+        Err(GitOperationError::AmbiguousGeneratedCommit(_))
+    ));
+    assert_eq!(repository.head(), head_after_first_attempt);
+    assert_eq!(
+        git_output(
+            repository.path(),
+            &["rev-list", "--count", &format!("{expected_parent}..HEAD")]
+        ),
+        "1",
+        "fail-closed retry must not create another commit"
+    );
+    assert!(
+        ambiguity.candidate_path.is_dir(),
+        "retry removed candidate evidence"
+    );
+    assert!(
+        ambiguity.backup_path.is_dir(),
+        "retry removed backup evidence"
+    );
+}
+
 #[tokio::test]
 async fn generated_journal_rebuilds_byte_identical_without_git_or_filesystem() {
     let repository = generated_repository();
@@ -445,9 +618,14 @@ async fn generated_git_failure_preserves_bounded_diagnostics() {
 
 #[cfg(unix)]
 fn install_hook(repository: &TestRepository, script: &str) {
+    install_named_hook(repository, "pre-commit", script);
+}
+
+#[cfg(unix)]
+fn install_named_hook(repository: &TestRepository, name: &str, script: &str) {
     use std::os::unix::fs::PermissionsExt;
 
-    let hook = repository.path().join(".git/hooks/pre-commit");
+    let hook = repository.path().join(".git/hooks").join(name);
     fs::write(&hook, script).expect("write generated-operation hook");
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("hook permissions");
 }
