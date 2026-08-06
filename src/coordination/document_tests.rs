@@ -12,6 +12,8 @@ use super::path::{HierarchyPath, RevisionPath};
 use super::planning_store::load_revision_by_path;
 use super::search::{DocumentSearchRequest, SectionDocumentSelector, SectionReadRequest};
 use super::store::{CoordinationStore, CoordinationStoreError};
+use super::transaction_boundary::StoreSql as _;
+use turso::Value;
 #[test]
 fn failed_multi_operation_edit_preserves_the_complete_draft() {
     let draft = DocumentDraft::empty(Title::normalize("Directive").expect("title"));
@@ -685,14 +687,138 @@ async fn search_ascii_case_and_non_ascii_exactness_match_selection_and_excerpt()
 }
 
 #[tokio::test]
+async fn bounded_search_sorts_three_digit_paths_before_pagination() {
+    let (store, workspace_id) = store_with_imported_hierarchy(vec![
+        ("P02/I101", "Initiative 101"),
+        ("P02/I98", "Initiative 98"),
+        ("P02/I100", "Initiative 100"),
+        ("P02/I99", "Initiative 99"),
+    ])
+    .await;
+    for (sequence, code) in [101_u32, 98, 100, 99].into_iter().enumerate() {
+        let entity = format!("P02/I{code:02}");
+        store
+            .execute(&edit_command(
+                CommandId::generate(),
+                &workspace_id,
+                u64::try_from(sequence + 1).expect("small fixture sequence"),
+                &entity,
+                0,
+                vec![insert(
+                    SectionId::generate(),
+                    None,
+                    1,
+                    &format!("Needle initiative {code}"),
+                    "Body",
+                )],
+            ))
+            .await
+            .expect("initiative edit");
+    }
+
+    let result = store
+        .search_documents(
+            &DocumentSearchRequest::new(workspace_id, path("P02"), "needle", 2, 32, false)
+                .expect("bounded search"),
+        )
+        .await
+        .expect("search result");
+    let paths = result
+        .matches()
+        .iter()
+        .map(|matched| matched.entity_path().to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(paths, ["P02/I98", "P02/I99"]);
+    assert!(result.truncated());
+}
+
+#[tokio::test]
+async fn search_candidate_count_and_identity_bytes_fail_before_materialization() {
+    let (count_store, count_workspace_id) = store_with_imported_hierarchy(Vec::new()).await;
+    insert_draft_search_candidates(&count_store, &count_workspace_id, 4_097).await;
+    let count_error = count_store
+        .search_documents(
+            &DocumentSearchRequest::new(count_workspace_id, path("P02"), "needle", 1, 32, false)
+                .expect("count-bounded search"),
+        )
+        .await
+        .expect_err("first candidate beyond the count budget must fail");
+    assert!(matches!(
+        count_error,
+        CoordinationStoreError::SearchCandidateLimitExceeded
+    ));
+
+    let (identity_store, identity_workspace_id) = store_with_imported_hierarchy(Vec::new()).await;
+    insert_long_identity_revision_candidates(&identity_store, &identity_workspace_id, 4_096).await;
+    let identity_error = identity_store
+        .search_documents(
+            &DocumentSearchRequest::new(identity_workspace_id, path("P02"), "needle", 1, 32, true)
+                .expect("identity-bounded search"),
+        )
+        .await
+        .expect_err("first identity byte beyond the budget must fail");
+    assert!(matches!(
+        identity_error,
+        CoordinationStoreError::SearchCandidateByteLimitExceeded
+    ));
+}
+
+#[tokio::test]
+async fn search_payload_bytes_fail_before_text_materialization() {
+    let (store, workspace_id) = store_with_imported_hierarchy(Vec::new()).await;
+    let oversized_body = format!("needle{}", "x".repeat(1024 * 1024 - "needle".len()));
+    store
+        .execute(&edit_command(
+            CommandId::generate(),
+            &workspace_id,
+            1,
+            "P02",
+            0,
+            vec![insert(
+                SectionId::generate(),
+                None,
+                1,
+                "Payload candidate",
+                &oversized_body,
+            )],
+        ))
+        .await
+        .expect("oversized fixture edit");
+    store
+        .database
+        .connect()
+        .expect("fixture connection")
+        .sql_execute(
+            "UPDATE coordination_document_sections
+             SET heading = char(1)
+             WHERE workspace_id = ?",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .expect("poison payload text materialization");
+
+    let error = store
+        .search_documents(
+            &DocumentSearchRequest::new(workspace_id, path("P02"), "needle", 1, 32, false)
+                .expect("payload-bounded search"),
+        )
+        .await
+        .expect_err("first payload byte beyond the budget must fail");
+    assert!(matches!(
+        error,
+        CoordinationStoreError::SearchPayloadByteLimitExceeded
+    ));
+}
+
+#[tokio::test]
 async fn search_orders_the_complete_union_before_truncating_independent_of_insertion_order() {
-    let left = bounded_search_page(&[3, 1, 2]).await;
-    let right = bounded_search_page(&[2, 3, 1]).await;
+    let left = bounded_search_page(&[100, 99]).await;
+    let right = bounded_search_page(&[99, 100]).await;
     let expected = vec![
         ("P02".to_owned(), None),
         ("P02".to_owned(), Some("P02/V02".to_owned())),
-        ("P02/I01".to_owned(), None),
-        ("P02/I01".to_owned(), Some("P02/I01/V02".to_owned())),
+        ("P02/I99".to_owned(), None),
+        ("P02/I99".to_owned(), Some("P02/I99/V02".to_owned())),
     ];
     assert_eq!(left.0, expected);
     assert_eq!(right.0, expected);
@@ -1004,6 +1130,113 @@ async fn bounded_search_result(
         keys,
         serialized["truncated"].as_bool().expect("truncated flag"),
     )
+}
+
+async fn insert_draft_search_candidates(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    count: i64,
+) {
+    let connection = store.database.connect().expect("fixture connection");
+    connection
+        .sql_execute(
+            "WITH digits(n) AS (
+                 VALUES (0), (1), (2), (3), (4), (5), (6), (7),
+                        (8), (9), (10), (11), (12), (13), (14), (15)
+             ),
+             numbers(n) AS (
+                 SELECT (((a.n * 16 + b.n) * 16 + c.n) * 16 + d.n) + 1
+                 FROM digits a
+                 CROSS JOIN digits b
+                 CROSS JOIN digits c
+                 CROSS JOIN digits d
+             )
+             INSERT INTO coordination_document_sections (
+                 section_id, workspace_id, document_id, parent_section_id, ordinal,
+                 heading, body, section_kind, archived, last_sequence
+             )
+             SELECT printf('00000000-0000-7000-8000-%012x', numbers.n),
+                    ?, document.document_id, NULL, numbers.n,
+                    char(1), 'needle', 'objective', 0, 0
+             FROM numbers
+             CROSS JOIN coordination_document_projection document
+             JOIN coordination_entity_projection entity
+               ON entity.entity_id = document.entity_id
+             WHERE entity.workspace_id = ?
+               AND entity.canonical_path = 'P02'
+               AND numbers.n <= ?",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(workspace_id.to_string()),
+                Value::Integer(count),
+            ],
+        )
+        .await
+        .expect("candidate-count fixture");
+}
+
+async fn insert_long_identity_revision_candidates(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    count: i64,
+) {
+    let connection = store.database.connect().expect("fixture connection");
+    let parameters = || vec![Value::Text(workspace_id.to_string()), Value::Integer(count)];
+    connection
+        .sql_execute(
+            "WITH digits(n) AS (
+                 VALUES (0), (1), (2), (3), (4), (5), (6), (7),
+                        (8), (9), (10), (11), (12), (13), (14), (15)
+             ),
+             numbers(n) AS (
+                 SELECT (((a.n * 16 + b.n) * 16 + c.n) * 16 + d.n) + 1
+                 FROM digits a
+                 CROSS JOIN digits b
+                 CROSS JOIN digits c
+                 CROSS JOIN digits d
+             )
+             INSERT INTO coordination_document_revisions (
+                 revision_id, workspace_id, document_id, revision_number,
+                 revision_path, entity_path, title, content_digest, published_sequence
+             )
+             SELECT printf('00000000-0000-7000-8000-%012x', numbers.n),
+                    ?, '00000000-0000-7000-8000-ffffffffffff', numbers.n,
+                    'P02/I4294967295/S4294967295/C4294967295/T4294967295/V'
+                        || printf('%02d', numbers.n),
+                    'P02/I4294967295/S4294967295/C4294967295/T4294967295',
+                    'Identity candidate', 'fixture', numbers.n
+             FROM numbers
+             WHERE numbers.n <= ?",
+            parameters(),
+        )
+        .await
+        .expect("revision identity fixture");
+    connection
+        .sql_execute(
+            "WITH digits(n) AS (
+                 VALUES (0), (1), (2), (3), (4), (5), (6), (7),
+                        (8), (9), (10), (11), (12), (13), (14), (15)
+             ),
+             numbers(n) AS (
+                 SELECT (((a.n * 16 + b.n) * 16 + c.n) * 16 + d.n) + 1
+                 FROM digits a
+                 CROSS JOIN digits b
+                 CROSS JOIN digits c
+                 CROSS JOIN digits d
+             )
+             INSERT INTO coordination_revision_sections (
+                 revision_id, section_id, parent_section_id, ordinal,
+                 heading, body, section_kind, archived
+             )
+             SELECT printf('00000000-0000-7000-8000-%012x', numbers.n),
+                    printf('00000000-0000-7000-9000-%012x', numbers.n),
+                    NULL, 1, char(1), 'needle', 'objective', 0
+             FROM numbers
+             WHERE numbers.n <= ?",
+            vec![Value::Integer(count)],
+        )
+        .await
+        .expect("revision-section identity fixture");
 }
 
 fn path(value: &str) -> HierarchyPath {

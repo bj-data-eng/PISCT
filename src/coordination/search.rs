@@ -29,6 +29,9 @@ use super::{
 pub(super) const MAX_SEARCH_RESULTS: usize = 100;
 pub(super) const MAX_SEARCH_QUERY_BYTES: usize = 256;
 pub(super) const MAX_SEARCH_EXCERPT_BYTES: usize = 1024;
+const MAX_SEARCH_CANDIDATES: usize = 4_096;
+const MAX_SEARCH_CANDIDATE_IDENTITY_BYTES: usize = 512 * 1024;
+const MAX_SEARCH_PAYLOAD_BYTES: usize = 1024 * 1024;
 
 fn ascii_lowercase(value: &str) -> String {
     value
@@ -160,6 +163,17 @@ impl DocumentSearchMatch {
 pub(super) struct DocumentSearchResult {
     matches: Vec<DocumentSearchMatch>,
     truncated: bool,
+}
+
+#[derive(Debug)]
+struct SearchCandidate {
+    entity_path: HierarchyPath,
+    revision_path: Option<RevisionPath>,
+    section_id: SectionId,
+    heading_matches: bool,
+    body_matches: bool,
+    heading_bytes: usize,
+    body_bytes: usize,
 }
 
 impl DocumentSearchResult {
@@ -415,20 +429,80 @@ impl CoordinationStore {
         &self,
         request: &DocumentSearchRequest,
     ) -> Result<DocumentSearchResult, CoordinationStoreError> {
-        let connection = self.database.connect()?;
+        let mut connection = self.database.connect()?;
+        let transaction = super::transaction_boundary::begin_deferred_read(&mut connection).await?;
         let normalized_query = ascii_lowercase(&request.query);
         let pattern = literal_search_pattern(&normalized_query);
-        let row_limit = i64::try_from(request.limit + 1)
-            .map_err(|_| CoordinationStoreError::InvalidSearchBound("limit"))?;
-        let mut rows = connection
+        let mut aggregate_rows = transaction
             .sql_query(
-                "SELECT entity_path, revision_path, section_id, heading, body
+                "SELECT COUNT(*),
+                        COALESCE(SUM(
+                            length(CAST(entity_path AS BLOB))
+                            + length(CAST(section_id AS BLOB))
+                            + CASE
+                                WHEN revision_path IS NULL THEN 0
+                                ELSE length(CAST(revision_path AS BLOB))
+                              END
+                        ), 0)
+                 FROM (
+                     SELECT entity.canonical_path AS entity_path,
+                            NULL AS revision_path,
+                            section.section_id AS section_id
+                     FROM coordination_document_sections section
+                     JOIN coordination_document_projection document
+                       ON document.document_id = section.document_id
+                     JOIN coordination_entity_projection entity
+                       ON entity.entity_id = document.entity_id
+                     WHERE entity.workspace_id = ?
+                       AND entity.archived = 0
+                       AND section.archived = 0
+                       AND (entity.canonical_path = ? OR entity.canonical_path LIKE ?)
+                       AND (lower(section.heading) LIKE ? ESCAPE '\\'
+                            OR lower(section.body) LIKE ? ESCAPE '\\')
+                     UNION ALL
+                     SELECT revision.entity_path AS entity_path,
+                            revision.revision_path AS revision_path,
+                            section.section_id AS section_id
+                     FROM coordination_revision_sections section
+                     JOIN coordination_document_revisions revision
+                       ON revision.revision_id = section.revision_id
+                     WHERE ? = 1
+                       AND revision.workspace_id = ?
+                       AND section.archived = 0
+                       AND (revision.entity_path = ? OR revision.entity_path LIKE ?)
+                       AND (lower(section.heading) LIKE ? ESCAPE '\\'
+                            OR lower(section.body) LIKE ? ESCAPE '\\')
+                 )",
+                search_parameters(request, &pattern),
+            )
+            .await?;
+        let aggregate = aggregate_rows.next().await?.ok_or_else(|| {
+            CoordinationStoreError::CorruptPlanningData(
+                "document search aggregate returned no row".to_owned(),
+            )
+        })?;
+        let candidate_count = stored_search_length(aggregate.get::<i64>(0)?, "candidate count")?;
+        if candidate_count > MAX_SEARCH_CANDIDATES {
+            return Err(CoordinationStoreError::SearchCandidateLimitExceeded);
+        }
+        let identity_bytes =
+            stored_search_length(aggregate.get::<i64>(1)?, "candidate identity bytes")?;
+        if identity_bytes > MAX_SEARCH_CANDIDATE_IDENTITY_BYTES {
+            return Err(CoordinationStoreError::SearchCandidateByteLimitExceeded);
+        }
+
+        let mut candidate_rows = transaction
+            .sql_query(
+                "SELECT entity_path, revision_path, section_id,
+                        heading_matches, body_matches, heading_bytes, body_bytes
                  FROM (
                      SELECT entity.canonical_path AS entity_path,
                             NULL AS revision_path,
                             section.section_id AS section_id,
-                            section.heading AS heading,
-                            section.body AS body
+                            lower(section.heading) LIKE ? ESCAPE '\\' AS heading_matches,
+                            lower(section.body) LIKE ? ESCAPE '\\' AS body_matches,
+                            length(CAST(section.heading AS BLOB)) AS heading_bytes,
+                            length(CAST(section.body AS BLOB)) AS body_bytes
                      FROM coordination_document_sections section
                      JOIN coordination_document_projection document
                        ON document.document_id = section.document_id
@@ -444,8 +518,10 @@ impl CoordinationStore {
                      SELECT revision.entity_path AS entity_path,
                             revision.revision_path AS revision_path,
                             section.section_id AS section_id,
-                            section.heading AS heading,
-                            section.body AS body
+                            lower(section.heading) LIKE ? ESCAPE '\\' AS heading_matches,
+                            lower(section.body) LIKE ? ESCAPE '\\' AS body_matches,
+                            length(CAST(section.heading AS BLOB)) AS heading_bytes,
+                            length(CAST(section.body AS BLOB)) AS body_bytes
                      FROM coordination_revision_sections section
                      JOIN coordination_document_revisions revision
                        ON revision.revision_id = section.revision_id
@@ -455,46 +531,13 @@ impl CoordinationStore {
                        AND (revision.entity_path = ? OR revision.entity_path LIKE ?)
                        AND (lower(section.heading) LIKE ? ESCAPE '\\'
                             OR lower(section.body) LIKE ? ESCAPE '\\')
-                 )
-                 ORDER BY entity_path COLLATE BINARY,
-                          revision_path IS NOT NULL,
-                          revision_path COLLATE BINARY,
-                          section_id COLLATE BINARY,
-                          heading COLLATE BINARY,
-                          body COLLATE BINARY
-                 LIMIT ?",
-                vec![
-                    Value::Text(request.workspace_id.to_string()),
-                    Value::Text(request.scope.to_string()),
-                    Value::Text(format!("{}/%", request.scope)),
-                    Value::Text(pattern.clone()),
-                    Value::Text(pattern.clone()),
-                    Value::Integer(i64::from(request.include_revisions)),
-                    Value::Text(request.workspace_id.to_string()),
-                    Value::Text(request.scope.to_string()),
-                    Value::Text(format!("{}/%", request.scope)),
-                    Value::Text(pattern.clone()),
-                    Value::Text(pattern),
-                    Value::Integer(row_limit),
-                ],
+                 )",
+                search_candidate_parameters(request, &pattern),
             )
             .await?;
-        let mut matches = Vec::new();
-        while let Some(row) = rows.next().await? {
-            let heading = Title::normalize(row.get::<String>(3)?)?;
-            let body = row.get::<String>(4)?;
-            let source = if ascii_lowercase(heading.as_str()).contains(&normalized_query) {
-                Some(heading.as_str())
-            } else if ascii_lowercase(&body).contains(&normalized_query) {
-                Some(body.as_str())
-            } else {
-                None
-            };
-            let Some(source) = source else {
-                continue;
-            };
-            let excerpt = truncate_utf8(source, request.excerpt_bytes);
-            matches.push(DocumentSearchMatch {
+        let mut candidates = Vec::with_capacity(candidate_count);
+        while let Some(row) = candidate_rows.next().await? {
+            candidates.push(SearchCandidate {
                 entity_path: HierarchyPath::parse(&row.get::<String>(0)?)
                     .map_err(super::domain::ModelError::from)?,
                 revision_path: row
@@ -503,13 +546,68 @@ impl CoordinationStore {
                     .transpose()
                     .map_err(super::domain::ModelError::from)?,
                 section_id: SectionId::parse(row.get::<String>(2)?)?,
+                heading_matches: row.get::<i64>(3)? != 0,
+                body_matches: row.get::<i64>(4)? != 0,
+                heading_bytes: stored_search_length(row.get::<i64>(5)?, "heading bytes")?,
+                body_bytes: stored_search_length(row.get::<i64>(6)?, "body bytes")?,
+            });
+        }
+        if candidates.len() != candidate_count {
+            return Err(CoordinationStoreError::CorruptPlanningData(format!(
+                "document search aggregate counted {candidate_count} candidates but stage one returned {}",
+                candidates.len()
+            )));
+        }
+        candidates.sort_by(compare_candidate);
+        let truncated = candidates.len() > request.limit;
+        candidates.truncate(request.limit + 1);
+
+        let selected_payload_bytes = candidates.iter().try_fold(0_usize, |total, candidate| {
+            total
+                .checked_add(candidate.heading_bytes)
+                .and_then(|total| total.checked_add(candidate.body_bytes))
+                .ok_or(CoordinationStoreError::SearchPayloadByteLimitExceeded)
+        })?;
+        if selected_payload_bytes > MAX_SEARCH_PAYLOAD_BYTES {
+            return Err(CoordinationStoreError::SearchPayloadByteLimitExceeded);
+        }
+
+        let mut matches = Vec::with_capacity(candidates.len());
+        for candidate in &candidates {
+            let (heading, body) =
+                load_search_candidate_text(&transaction, request, candidate).await?;
+            if heading.as_str().len() != candidate.heading_bytes
+                || body.len() != candidate.body_bytes
+            {
+                return Err(CoordinationStoreError::CorruptPlanningData(
+                    "document search candidate length changed during stable read".to_owned(),
+                ));
+            }
+            let source = if candidate.heading_matches {
+                heading.as_str()
+            } else if candidate.body_matches {
+                body.as_str()
+            } else {
+                return Err(CoordinationStoreError::CorruptPlanningData(
+                    "document search candidate has no matching source".to_owned(),
+                ));
+            };
+            if !ascii_lowercase(source).contains(&normalized_query) {
+                return Err(CoordinationStoreError::CorruptPlanningData(
+                    "document search match source disagrees with literal selection".to_owned(),
+                ));
+            }
+            let excerpt = truncate_utf8(source, request.excerpt_bytes);
+            matches.push(DocumentSearchMatch {
+                entity_path: candidate.entity_path.clone(),
+                revision_path: candidate.revision_path.clone(),
+                section_id: candidate.section_id.clone(),
                 heading,
                 excerpt,
             });
         }
-        matches.sort_by(compare_match);
-        let truncated = matches.len() > request.limit;
         matches.truncate(request.limit);
+        transaction.commit().await?;
         Ok(DocumentSearchResult { matches, truncated })
     }
 
@@ -971,7 +1069,115 @@ fn append_digest_part(output: &mut Vec<u8>, value: &[u8]) {
     output.extend_from_slice(value);
 }
 
-fn compare_match(left: &DocumentSearchMatch, right: &DocumentSearchMatch) -> Ordering {
+fn search_parameters(request: &DocumentSearchRequest, pattern: &str) -> Vec<Value> {
+    vec![
+        Value::Text(request.workspace_id.to_string()),
+        Value::Text(request.scope.to_string()),
+        Value::Text(format!("{}/%", request.scope)),
+        Value::Text(pattern.to_owned()),
+        Value::Text(pattern.to_owned()),
+        Value::Integer(i64::from(request.include_revisions)),
+        Value::Text(request.workspace_id.to_string()),
+        Value::Text(request.scope.to_string()),
+        Value::Text(format!("{}/%", request.scope)),
+        Value::Text(pattern.to_owned()),
+        Value::Text(pattern.to_owned()),
+    ]
+}
+
+fn search_candidate_parameters(request: &DocumentSearchRequest, pattern: &str) -> Vec<Value> {
+    vec![
+        Value::Text(pattern.to_owned()),
+        Value::Text(pattern.to_owned()),
+        Value::Text(request.workspace_id.to_string()),
+        Value::Text(request.scope.to_string()),
+        Value::Text(format!("{}/%", request.scope)),
+        Value::Text(pattern.to_owned()),
+        Value::Text(pattern.to_owned()),
+        Value::Text(pattern.to_owned()),
+        Value::Text(pattern.to_owned()),
+        Value::Integer(i64::from(request.include_revisions)),
+        Value::Text(request.workspace_id.to_string()),
+        Value::Text(request.scope.to_string()),
+        Value::Text(format!("{}/%", request.scope)),
+        Value::Text(pattern.to_owned()),
+        Value::Text(pattern.to_owned()),
+    ]
+}
+
+fn stored_search_length(value: i64, field: &'static str) -> Result<usize, CoordinationStoreError> {
+    usize::try_from(value).map_err(|_| {
+        CoordinationStoreError::CorruptPlanningData(format!(
+            "document search {field} is outside the storage domain"
+        ))
+    })
+}
+
+async fn load_search_candidate_text(
+    connection: &turso::Connection,
+    request: &DocumentSearchRequest,
+    candidate: &SearchCandidate,
+) -> Result<(Title, String), CoordinationStoreError> {
+    let mut rows = if let Some(revision_path) = &candidate.revision_path {
+        connection
+            .sql_query(
+                "SELECT section.heading, section.body
+                 FROM coordination_revision_sections section
+                 JOIN coordination_document_revisions revision
+                   ON revision.revision_id = section.revision_id
+                 WHERE revision.workspace_id = ?
+                   AND revision.entity_path = ?
+                   AND revision.revision_path = ?
+                   AND section.section_id = ?
+                   AND section.archived = 0
+                 LIMIT 2",
+                vec![
+                    Value::Text(request.workspace_id.to_string()),
+                    Value::Text(candidate.entity_path.to_string()),
+                    Value::Text(revision_path.to_string()),
+                    Value::Text(candidate.section_id.to_string()),
+                ],
+            )
+            .await?
+    } else {
+        connection
+            .sql_query(
+                "SELECT section.heading, section.body
+                 FROM coordination_document_sections section
+                 JOIN coordination_document_projection document
+                   ON document.document_id = section.document_id
+                 JOIN coordination_entity_projection entity
+                   ON entity.entity_id = document.entity_id
+                 WHERE entity.workspace_id = ?
+                   AND entity.canonical_path = ?
+                   AND entity.archived = 0
+                   AND section.section_id = ?
+                   AND section.archived = 0
+                 LIMIT 2",
+                vec![
+                    Value::Text(request.workspace_id.to_string()),
+                    Value::Text(candidate.entity_path.to_string()),
+                    Value::Text(candidate.section_id.to_string()),
+                ],
+            )
+            .await?
+    };
+    let row = rows.next().await?.ok_or_else(|| {
+        CoordinationStoreError::CorruptPlanningData(
+            "document search candidate disappeared during stable read".to_owned(),
+        )
+    })?;
+    let heading = Title::normalize(row.get::<String>(0)?)?;
+    let body = row.get::<String>(1)?;
+    if rows.next().await?.is_some() {
+        return Err(CoordinationStoreError::CorruptPlanningData(
+            "document search candidate identity is ambiguous".to_owned(),
+        ));
+    }
+    Ok((heading, body))
+}
+
+fn compare_candidate(left: &SearchCandidate, right: &SearchCandidate) -> Ordering {
     (&left.entity_path, &left.revision_path, &left.section_id).cmp(&(
         &right.entity_path,
         &right.revision_path,

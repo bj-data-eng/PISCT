@@ -113,6 +113,9 @@ pub enum CoordinationStoreError {
     FindingTargetMismatch,
     CorruptPlanningData(String),
     InvalidSearchBound(&'static str),
+    SearchCandidateLimitExceeded,
+    SearchCandidateByteLimitExceeded,
+    SearchPayloadByteLimitExceeded,
     #[cfg(test)]
     UnknownFinding(super::domain::FindingId),
     UnknownSnapshot(HierarchyPath),
@@ -280,6 +283,15 @@ impl fmt::Display for CoordinationStoreError {
             }
             Self::InvalidSearchBound(field) => {
                 write!(formatter, "document search {field} is outside its bound")
+            }
+            Self::SearchCandidateLimitExceeded => {
+                formatter.write_str("document search candidate count exceeds 4096")
+            }
+            Self::SearchCandidateByteLimitExceeded => {
+                formatter.write_str("document search candidate identities exceed 512 KiB")
+            }
+            Self::SearchPayloadByteLimitExceeded => {
+                formatter.write_str("document search selected payload exceeds 1 MiB")
             }
             #[cfg(test)]
             Self::UnknownFinding(finding_id) => {
