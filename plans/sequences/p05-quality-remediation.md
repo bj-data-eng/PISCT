@@ -6,8 +6,8 @@
 - Owning repository: `surgeist-agent`
 - Reviewed specification: `plans/specs/p05-quality-remediation.md`
 - Specification revision:
-  `6d13e23586d55b166bce082bc0abd73c552eb66977747f2b7886cd783c7fd6df`
-- Specification commit: `dd2cd6837a9e2eec9f9cc5e36f239dc64e0ba58b`
+  `3e3436122a15d792e98d845fcdba736cf1fef26a2074ed48d990b424298499dd`
+- Specification commit: `cb9eda18c10bb57ea709d2fd5942fe36d91cb3f9`
 
 This sequence orders the complete quality-remediation initiative. Earlier plans
 are not inputs or compatibility authorities.
@@ -136,14 +136,39 @@ are not inputs or compatibility authorities.
   legacy and corrected verification bundles replay deterministically; all search
   row and byte bounds fail explicitly; the complete initiative matrix and
   testing-policy scans pass without unsafe or dependency acquisition.
-- Handoff: publish the final remediated leaf candidate, return its complete P05
-  evidence and C04 Rust API inventory to root, and pair the immutable leaf SHA
-  with both exact Windows verification commands and each command's named
-  executor, dashboard, path-confinement, or lease-safety reopening rule.
+- Handoff: publish the ownership, recovery, verification, and search candidate
+  with both exact Windows verification commands and their named reopening rules,
+  then hand the immutable C06 SHA to P05/C07. Root/API handoff remains deferred
+  until deterministic dashboard evidence closes the initiative.
+
+### P05/C07 Deterministic Dashboard Projection Evidence
+
+- Owning repository: `surgeist-agent`
+- Specification sections: QR-1, QR-2, QR-3.7, QR-4, QR-7, QR-11, QR-20.9,
+  and QR-21.
+- Bounded outcome: dashboard limit and deadline tests are independent of host
+  scheduling speed, selected-project payload loading has fixed bounded query
+  count, and the private projection implementation is decomposed by model,
+  loading, and behavioral-test responsibility without changing dashboard
+  meaning or its production deadline.
+- Prerequisites: P05/C06 published and remotely verified; the deterministic
+  dashboard specification revision reviewed clean; existing offline Rust tools.
+- Entry state: correctness tests inherit the five-second production deadline,
+  deadline tests can expire before their controlled checkpoint, and selected
+  project payload loading performs about nine queries per project.
+- Exit evidence: manual expiry proves the unchanged absolute deadline and
+  transaction release; exact-limit and first-excess evidence uses a non-expiring
+  correctness budget; query count is independent of one versus the maximum
+  selected projects; four concurrent boundary runs agree; and both ordinary
+  parallel Cargo suites pass three consecutive runs.
+- Handoff: publish the final remediated leaf candidate, return complete P05
+  evidence and the C04 Rust API inventory to root, and pair the immutable leaf
+  SHA with both exact Windows verification commands and every named reopening
+  rule.
 
 ## 3. Sequence completion
 
-The initiative is complete when P05/C01 through P05/C06 have each reached their
+The initiative is complete when P05/C01 through P05/C07 have each reached their
 observable exit state in order and the final handoff contains the complete leaf
 evidence and API delta. A later cycle plan is written only after its predecessor
 is published and remotely verified.
