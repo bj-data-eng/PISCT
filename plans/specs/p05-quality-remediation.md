@@ -36,7 +36,13 @@ split existing modules and test modules along responsibility boundaries.
 - Root-facade changes, generated product API artifacts, dependency acquisition,
   CI creation, and unrelated cleanup are excluded.
 
-## QR-3. Current evidence
+## QR-3. Evidence baseline and current findings
+
+QR-3.1 through QR-3.5 record the source baseline at P05 creation. Their owning
+requirements have since been implemented in the current P05 candidate and they
+are retained only to explain those requirements; they do not describe remaining
+work. QR-3.6 and QR-3.7 record the later findings that reopened P05 before final
+completion.
 
 ### QR-3.1 External processes
 
@@ -129,9 +135,9 @@ database locking as the cause.
 1. All repository-authored Rust remains free of `unsafe`; the crate continues to
    forbid unsafe code.
 2. No dependency package is added and no software is downloaded or installed.
-   The existing Tokio dependency may enable its `process` feature solely for the
-   bounded executor in QR-5. All Cargo commands use `--offline --locked`; a cache
-   miss is a tooling blocker rather than permission to fetch.
+   The existing Tokio dependency already enables its `process` feature for the
+   bounded executor in QR-5. All Cargo commands use `--offline --locked`; a
+   cache miss is a tooling blocker rather than permission to fetch.
 3. Persistent state remains append-only through the existing ledger and
    rebuildable projection model. Remediation may not bypass event validation,
    idempotency, or transaction classification.
@@ -150,8 +156,8 @@ database locking as the cause.
    check. No general-purpose task runner, CI workflow, generator, or new policy
    mechanism is created.
 9. Rust 1.97 remains the minimum supported compiler. Dependency and feature
-   declarations remain unchanged except for adding `process` to the existing
-   Tokio feature list; no crate feature or other dependency feature changes.
+   declarations remain unchanged; no crate feature or dependency feature
+   changes.
 
 ## QR-5. Bounded process execution
 
@@ -311,7 +317,9 @@ prove:
 Move dashboard projection models and queries out of the command-mutation boundary
 into a private `dashboard_projection` module owned by the coordination store.
 The command boundary calls one projection entry point and contains no dashboard
-SQL.
+SQL. This extraction is complete in the current P05 candidate; QR-21 owns only
+the remaining decomposition and query-fan-out remediation inside that private
+boundary.
 
 ### QR-7.2 Read snapshot
 
@@ -965,5 +973,6 @@ Focused evidence proves:
   releases the deferred read transaction;
 - four concurrent real-store boundary runs complete with the same exact-limit
   and first-excess results without changing a production deadline; and
-- the complete ordinary parallel library and all-target suites pass repeatedly
-  without a dashboard projection timing failure.
+- `cargo test --offline --locked --lib` and
+  `cargo test --offline --locked --all-targets` each pass three consecutive
+  ordinary parallel runs without a dashboard projection timing failure.
