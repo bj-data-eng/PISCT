@@ -21,8 +21,8 @@ use super::{
     lifecycle::{ActionRecord, FrozenAssignmentContext, LifecycleError},
     process::{ProcessOutcome, ProcessOutput, ProcessRequest, StreamLimit, execute},
     role::{
-        CheckDispositionInput, CheckResult, CheckResultClass, ProcessInvocation, PromptEnvelope,
-        RequiredGateOutcome, VerificationBundle,
+        CheckDispositionInput, CheckResult, CheckResultClass, OmittedCheck, ProcessInvocation,
+        PromptEnvelope, RequiredGateOutcome, VerificationBundle, VerificationCleanupState,
     },
     store::CoordinationStore,
 };
@@ -110,6 +110,13 @@ impl ProcessSpec {
 struct SelectedChecks<'a> {
     definitions: Vec<&'a CheckDefinition>,
     required_check_count: usize,
+}
+
+#[derive(Clone, Copy)]
+enum VerificationExecution {
+    Platform,
+    #[cfg(test)]
+    FailedTerminator,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,12 +265,17 @@ pub(super) async fn verify_assignment(
     let frozen = validated.frozen;
     let accepted = validated.policy;
     let selected = select_checks(&accepted, &action, check_ids)?;
-    let mut results = Vec::with_capacity(selected.definitions.len());
-    for definition in selected.definitions {
-        results.push(run_definition(store, workspace_id, &action, &frozen, definition).await?);
-    }
+    let (results, omitted_checks) = run_selected_definitions(
+        store,
+        workspace_id,
+        &action,
+        &frozen,
+        selected.definitions,
+        VerificationExecution::Platform,
+    )
+    .await?;
     let (selected_passed, required_gate) =
-        verification_outcome(selected.required_check_count, &results);
+        verification_outcome(selected.required_check_count, &results, &omitted_checks);
     let required_check_count = u32::try_from(selected.required_check_count)
         .map_err(|_| VerificationError::Internal("required check count overflow".into()))?;
     let mut bundle = VerificationBundle {
@@ -277,6 +289,7 @@ pub(super) async fn verify_assignment(
         role: action.role.into(),
         stage: action.stage.into(),
         results,
+        omitted_checks,
         selected_passed,
         required_check_count,
         required_gate,
@@ -286,7 +299,72 @@ pub(super) async fn verify_assignment(
     Ok(bundle)
 }
 
+async fn run_selected_definitions(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    frozen: &FrozenAssignmentContext,
+    definitions: Vec<&CheckDefinition>,
+    execution: VerificationExecution,
+) -> Result<(Vec<CheckResult>, Vec<OmittedCheck>), VerificationError> {
+    let mut results = Vec::with_capacity(definitions.len());
+    let mut definitions = definitions.into_iter();
+    while let Some(definition) = definitions.next() {
+        let result =
+            run_definition(store, workspace_id, action, frozen, definition, execution).await?;
+        let cleanup_incomplete = result.cleanup == VerificationCleanupState::Incomplete;
+        results.push(result);
+        if cleanup_incomplete {
+            let omitted_checks = definitions.map(omitted_check).collect();
+            return Ok((results, omitted_checks));
+        }
+    }
+    Ok((results, Vec::new()))
+}
+
+fn omitted_check(definition: &CheckDefinition) -> OmittedCheck {
+    OmittedCheck {
+        id: definition.id().to_owned(),
+        disposition: disposition_input(definition.disposition()),
+    }
+}
+
 pub(super) fn verification_bundle_digest(
+    bundle: &VerificationBundle,
+) -> Result<String, serde_json::Error> {
+    if bundle
+        .results
+        .iter()
+        .all(|result| result.cleanup == VerificationCleanupState::NotApplicable)
+        && bundle.omitted_checks.is_empty()
+    {
+        return legacy_verification_bundle_digest(bundle);
+    }
+    let cleanup = bundle
+        .results
+        .iter()
+        .map(|result| result.cleanup)
+        .collect::<Vec<_>>();
+    let digest_input = serde_json::to_vec(&(
+        "surgeist-agent:verification-bundle:v2",
+        &bundle.workspace_id,
+        &bundle.path,
+        bundle.generation,
+        &bundle.context_digest,
+        &bundle.policy_blob,
+        &bundle.policy_digest,
+        &bundle.repository_basis,
+        &bundle.results,
+        cleanup,
+        &bundle.omitted_checks,
+        bundle.selected_passed,
+        bundle.required_check_count,
+        bundle.required_gate,
+    ))?;
+    Ok(sha256::digest_hex(&digest_input))
+}
+
+fn legacy_verification_bundle_digest(
     bundle: &VerificationBundle,
 ) -> Result<String, serde_json::Error> {
     let digest_input = serde_json::to_vec(&(
@@ -308,7 +386,14 @@ pub(super) fn verification_bundle_digest(
 pub(super) fn verification_outcome(
     required_check_count: usize,
     results: &[CheckResult],
+    omitted_checks: &[OmittedCheck],
 ) -> (bool, RequiredGateOutcome) {
+    if results
+        .iter()
+        .any(|result| result.cleanup == VerificationCleanupState::Incomplete)
+    {
+        return (false, RequiredGateOutcome::Failed);
+    }
     let selected_passed = !results.is_empty()
         && results
             .iter()
@@ -320,12 +405,16 @@ pub(super) fn verification_outcome(
         .iter()
         .filter(|result| result.disposition == CheckDispositionInput::Required)
         .collect::<Vec<_>>();
+    let omitted_required = omitted_checks
+        .iter()
+        .filter(|check| check.disposition == CheckDispositionInput::Required)
+        .count();
     let required_gate = if required_results
         .iter()
         .any(|result| result.class != CheckResultClass::Passed)
     {
         RequiredGateOutcome::Failed
-    } else if required_results.len() != required_check_count {
+    } else if omitted_required != 0 || required_results.len() != required_check_count {
         RequiredGateOutcome::Incomplete
     } else {
         RequiredGateOutcome::Passed
@@ -408,6 +497,7 @@ async fn run_definition(
     _action: &ActionRecord,
     frozen: &FrozenAssignmentContext,
     definition: &CheckDefinition,
+    execution: VerificationExecution,
 ) -> Result<CheckResult, VerificationError> {
     match definition.provider() {
         CheckProvider::GeneratedPlans { project, mode } => {
@@ -420,7 +510,7 @@ async fn run_definition(
                 Path::new(&frozen.repository_basis.worktree_root),
                 &frozen.repository_basis.base_commit,
             )?;
-            run_process_check(spec, definition).await
+            run_process_check(spec, definition, execution).await
         }
     }
 }
@@ -604,13 +694,22 @@ async fn run_generated_plans(
         Err(error) => (CheckResultClass::Failed, String::new(), error),
     };
     Ok(check_result(
-        definition, class, None, false, false, stdout, stderr, invocation,
+        definition,
+        class,
+        VerificationCleanupState::NotApplicable,
+        None,
+        false,
+        false,
+        stdout,
+        stderr,
+        invocation,
     ))
 }
 
 async fn run_process_check(
     spec: ProcessSpec,
     definition: &CheckDefinition,
+    execution: VerificationExecution,
 ) -> Result<CheckResult, VerificationError> {
     let timeout = Duration::from_millis(definition.timeout_ms());
     let limit = usize::try_from(definition.output_limit_bytes())
@@ -620,6 +719,7 @@ async fn run_process_check(
         return Ok(check_result(
             definition,
             CheckResultClass::InvalidWorkingDirectory,
+            VerificationCleanupState::NotApplicable,
             None,
             false,
             false,
@@ -635,6 +735,7 @@ async fn run_process_check(
             return Ok(check_result(
                 definition,
                 CheckResultClass::RejectedExecutable,
+                VerificationCleanupState::NotApplicable,
                 None,
                 false,
                 truncated,
@@ -653,7 +754,13 @@ async fn run_process_check(
         StreamLimit::new(limit),
         format!("verification check '{}'", definition.id()),
     );
-    let outcome = execute(request).await;
+    let outcome = match execution {
+        VerificationExecution::Platform => execute(request).await,
+        #[cfg(test)]
+        VerificationExecution::FailedTerminator => {
+            super::process::execute_with_failed_terminator(request).await
+        }
+    };
     Ok(map_process_outcome(definition, invocation, outcome, limit))
 }
 
@@ -667,6 +774,7 @@ fn map_process_outcome(
         ProcessOutcome::Success { status, output, .. } => process_output_result(
             definition,
             CheckResultClass::Passed,
+            VerificationCleanupState::NotApplicable,
             status.code(),
             false,
             output,
@@ -675,6 +783,7 @@ fn map_process_outcome(
         ProcessOutcome::NonZeroExit { status, output, .. } => process_output_result(
             definition,
             CheckResultClass::Failed,
+            VerificationCleanupState::NotApplicable,
             status.code(),
             false,
             output,
@@ -685,6 +794,7 @@ fn map_process_outcome(
             check_result(
                 definition,
                 CheckResultClass::SpawnFailed,
+                VerificationCleanupState::NotApplicable,
                 None,
                 false,
                 truncated,
@@ -693,29 +803,54 @@ fn map_process_outcome(
                 invocation,
             )
         }
-        ProcessOutcome::WaitFailure { output, .. }
-        | ProcessOutcome::OutputFailure { output, .. } => process_output_result(
+        ProcessOutcome::WaitFailure {
+            cleanup, output, ..
+        }
+        | ProcessOutcome::OutputFailure {
+            cleanup, output, ..
+        } => process_output_result(
             definition,
             CheckResultClass::Failed,
+            cleanup_state(&cleanup),
             None,
             false,
             output,
             invocation,
         ),
-        ProcessOutcome::TimedOut { output, .. } => process_output_result(
-            definition,
-            CheckResultClass::TimedOut,
-            None,
-            true,
-            output,
-            invocation,
-        ),
+        ProcessOutcome::TimedOut {
+            cleanup, output, ..
+        } => {
+            let cleanup = match cleanup {
+                super::process::TimeoutCleanup::Complete(_) => VerificationCleanupState::Complete,
+                super::process::TimeoutCleanup::Incomplete(_) => {
+                    VerificationCleanupState::Incomplete
+                }
+            };
+            process_output_result(
+                definition,
+                CheckResultClass::TimedOut,
+                cleanup,
+                None,
+                true,
+                output,
+                invocation,
+            )
+        }
+    }
+}
+
+const fn cleanup_state(cleanup: &super::process::CleanupReport) -> VerificationCleanupState {
+    if cleanup.is_complete() {
+        VerificationCleanupState::Complete
+    } else {
+        VerificationCleanupState::Incomplete
     }
 }
 
 fn process_output_result(
     definition: &CheckDefinition,
     class: CheckResultClass,
+    cleanup: VerificationCleanupState,
     exit_code: Option<i32>,
     timed_out: bool,
     output: ProcessOutput,
@@ -727,6 +862,7 @@ fn process_output_result(
     check_result(
         definition,
         class,
+        cleanup,
         exit_code,
         timed_out,
         output_truncated,
@@ -865,6 +1001,7 @@ fn validate_worktree_executable(
 fn check_result(
     definition: &CheckDefinition,
     class: CheckResultClass,
+    cleanup: VerificationCleanupState,
     exit_code: Option<i32>,
     timed_out: bool,
     output_truncated: bool,
@@ -874,11 +1011,9 @@ fn check_result(
 ) -> CheckResult {
     CheckResult {
         id: definition.id().to_owned(),
-        disposition: match definition.disposition() {
-            CheckDisposition::Required => CheckDispositionInput::Required,
-            CheckDisposition::Advisory => CheckDispositionInput::Advisory,
-        },
+        disposition: disposition_input(definition.disposition()),
         class,
+        cleanup,
         exit_code,
         timed_out,
         output_truncated,
@@ -887,6 +1022,13 @@ fn check_result(
         stdout,
         stderr,
         command,
+    }
+}
+
+const fn disposition_input(disposition: CheckDisposition) -> CheckDispositionInput {
+    match disposition {
+        CheckDisposition::Required => CheckDispositionInput::Required,
+        CheckDisposition::Advisory => CheckDispositionInput::Advisory,
     }
 }
 
@@ -932,11 +1074,13 @@ mod tests {
         let result = run_process_check(
             process_fixture("cargo", &["--version"], fixture_root()),
             &process_definition(2_000, 1_024),
+            VerificationExecution::Platform,
         )
         .await
         .expect("successful verification result");
 
         assert_eq!(result.class, CheckResultClass::Passed);
+        assert_eq!(result.cleanup, VerificationCleanupState::NotApplicable);
     }
 
     #[tokio::test]
@@ -944,11 +1088,13 @@ mod tests {
         let result = run_process_check(
             process_fixture("git", &["surgeist-no-such-subcommand"], fixture_root()),
             &process_definition(2_000, 1_024),
+            VerificationExecution::Platform,
         )
         .await
         .expect("non-zero verification result");
 
         assert_eq!(result.class, CheckResultClass::Failed);
+        assert_eq!(result.cleanup, VerificationCleanupState::NotApplicable);
         assert!(result.exit_code.is_some_and(|code| code != 0));
     }
 
@@ -961,11 +1107,13 @@ mod tests {
                 PathBuf::from("/definitely/not/a/p05/c02/t03/directory"),
             ),
             &process_definition(1_000, 256),
+            VerificationExecution::Platform,
         )
         .await
         .expect("invalid-directory verification result");
 
         assert_eq!(result.class, CheckResultClass::InvalidWorkingDirectory);
+        assert_eq!(result.cleanup, VerificationCleanupState::NotApplicable);
     }
 
     #[tokio::test]
@@ -973,11 +1121,13 @@ mod tests {
         let result = run_process_check(
             process_fixture("surgeist-t03-no-such-program", &[], fixture_root()),
             &process_definition(1_000, 256),
+            VerificationExecution::Platform,
         )
         .await
         .expect("spawn-failure verification result");
 
         assert_eq!(result.class, CheckResultClass::SpawnFailed);
+        assert_eq!(result.cleanup, VerificationCleanupState::NotApplicable);
     }
 
     #[cfg(unix)]
@@ -986,12 +1136,56 @@ mod tests {
         let result = run_process_check(
             process_fixture("sh", &["-c", "while :; do :; done"], fixture_root()),
             &process_definition(100, 256),
+            VerificationExecution::Platform,
         )
         .await
         .expect("timeout verification result");
 
         assert_eq!(result.class, CheckResultClass::TimedOut);
+        assert_eq!(result.cleanup, VerificationCleanupState::Complete);
         assert!(result.timed_out);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn incomplete_cleanup_stops_required_suffix_and_fails_gate() {
+        let run = incomplete_cleanup_run(CheckDispositionInput::Required).await;
+
+        assert_eq!(run.results.len(), 1);
+        assert_eq!(run.results[0].cleanup, VerificationCleanupState::Incomplete);
+        assert_eq!(
+            run.omitted_checks,
+            [OmittedCheck {
+                id: "b-marker".into(),
+                disposition: CheckDispositionInput::Required,
+            }]
+        );
+        assert!(!run.marker.exists(), "omitted required check ran");
+        assert_eq!(
+            verification_outcome(2, &run.results, &run.omitted_checks),
+            (false, RequiredGateOutcome::Failed)
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn advisory_incomplete_cleanup_stops_required_suffix_and_fails_gate() {
+        let run = incomplete_cleanup_run(CheckDispositionInput::Advisory).await;
+
+        assert_eq!(run.results.len(), 1);
+        assert_eq!(run.results[0].cleanup, VerificationCleanupState::Incomplete);
+        assert_eq!(
+            run.omitted_checks,
+            [OmittedCheck {
+                id: "b-marker".into(),
+                disposition: CheckDispositionInput::Required,
+            }]
+        );
+        assert!(!run.marker.exists(), "omitted required check ran");
+        assert_eq!(
+            verification_outcome(1, &run.results, &run.omitted_checks),
+            (false, RequiredGateOutcome::Failed)
+        );
     }
 
     #[cfg(unix)]
@@ -1004,6 +1198,7 @@ mod tests {
                 fixture_root(),
             ),
             &process_definition(1_000, 256),
+            VerificationExecution::Platform,
         )
         .await
         .expect("truncated verification result");
@@ -1062,6 +1257,7 @@ mod tests {
                 fixture_root(),
             ),
             &process_definition(100, 256),
+            VerificationExecution::Platform,
         )
         .await
         .expect("descendant-held-pipe verification result");
@@ -1121,7 +1317,7 @@ mod tests {
     #[test]
     fn zero_required_checks_do_not_pass_a_required_gate() {
         assert_eq!(
-            verification_outcome(0, &[]),
+            verification_outcome(0, &[], &[]),
             (false, RequiredGateOutcome::NotApplicable)
         );
     }
@@ -1131,7 +1327,8 @@ mod tests {
         assert_eq!(
             verification_outcome(
                 0,
-                &[result("advisory", CheckDispositionInput::Advisory, false)]
+                &[result("advisory", CheckDispositionInput::Advisory, false)],
+                &[],
             ),
             (false, RequiredGateOutcome::NotApplicable)
         );
@@ -1146,7 +1343,23 @@ mod tests {
                     "required-one",
                     CheckDispositionInput::Required,
                     true
-                )]
+                )],
+                &[],
+            ),
+            (true, RequiredGateOutcome::Incomplete)
+        );
+    }
+
+    #[test]
+    fn omitted_required_check_is_incomplete_without_cleanup_failure() {
+        assert_eq!(
+            verification_outcome(
+                1,
+                &[result("advisory", CheckDispositionInput::Advisory, true,)],
+                &[OmittedCheck {
+                    id: "required".into(),
+                    disposition: CheckDispositionInput::Required,
+                }],
             ),
             (true, RequiredGateOutcome::Incomplete)
         );
@@ -1161,7 +1374,8 @@ mod tests {
                     result("required-one", CheckDispositionInput::Required, true),
                     result("required-two", CheckDispositionInput::Required, true),
                     result("advisory", CheckDispositionInput::Advisory, false),
-                ]
+                ],
+                &[],
             ),
             (false, RequiredGateOutcome::Passed)
         );
@@ -1175,9 +1389,45 @@ mod tests {
                 &[
                     result("required-one", CheckDispositionInput::Required, false),
                     result("advisory", CheckDispositionInput::Advisory, true),
-                ]
+                ],
+                &[],
             ),
             (false, RequiredGateOutcome::Failed)
+        );
+    }
+
+    #[test]
+    fn corrected_bundle_digest_is_domain_separated_and_orders_omissions() {
+        let mut bundle = digest_fixture_bundle();
+        let legacy = verification_bundle_digest(&bundle).expect("legacy digest");
+        assert_eq!(
+            verification_bundle_digest(&bundle).expect("repeat legacy digest"),
+            legacy
+        );
+
+        bundle.results[0].cleanup = VerificationCleanupState::Complete;
+        let corrected = verification_bundle_digest(&bundle).expect("corrected digest");
+        assert_ne!(corrected, legacy);
+        assert_eq!(
+            verification_bundle_digest(&bundle).expect("repeat corrected digest"),
+            corrected
+        );
+
+        bundle.omitted_checks = vec![
+            OmittedCheck {
+                id: "required-two".into(),
+                disposition: CheckDispositionInput::Required,
+            },
+            OmittedCheck {
+                id: "advisory-three".into(),
+                disposition: CheckDispositionInput::Advisory,
+            },
+        ];
+        let ordered = verification_bundle_digest(&bundle).expect("ordered omissions digest");
+        bundle.omitted_checks.reverse();
+        assert_ne!(
+            verification_bundle_digest(&bundle).expect("reordered omissions digest"),
+            ordered
         );
     }
 
@@ -1231,6 +1481,7 @@ mod tests {
             role: RoleInput::Worker,
             stage: LifecycleStage::Implementation.into(),
             results: vec![result("advisory", CheckDispositionInput::Advisory, true)],
+            omitted_checks: Vec::new(),
             selected_passed: true,
             required_check_count: 1,
             required_gate: RequiredGateOutcome::Incomplete,
@@ -1292,9 +1543,13 @@ mod tests {
             .invocation()
             .accepted_blob_id
             .expect("accepted blob binding");
-        let result = run_process_check(spec, &repository_task_definition())
-            .await
-            .expect("accepted repository task result");
+        let result = run_process_check(
+            spec,
+            &repository_task_definition(),
+            VerificationExecution::Platform,
+        )
+        .await
+        .expect("accepted repository task result");
 
         assert_eq!(result.class, CheckResultClass::Passed);
         assert_eq!(result.stdout, "accepted");
@@ -1348,9 +1603,13 @@ mod tests {
             repository_task_spec_for(&replacement, "checks/run").expect("accepted repository task");
         fs::remove_file(replacement.path().join("checks/run")).expect("remove worktree task");
         symlink(&outside, replacement.path().join("checks/run")).expect("replacement link");
-        let result = run_process_check(spec, &repository_task_definition())
-            .await
-            .expect("symlink rejection result");
+        let result = run_process_check(
+            spec,
+            &repository_task_definition(),
+            VerificationExecution::Platform,
+        )
+        .await
+        .expect("symlink rejection result");
         assert_eq!(result.class, CheckResultClass::RejectedExecutable);
         assert!(!result.stdout.contains("escaped"));
         fs::remove_file(outside).expect("remove outside executable");
@@ -1388,9 +1647,13 @@ mod tests {
             base.as_str(),
         )
         .expect("repository task process");
-        let result = run_process_check(spec, &repository_task_definition())
-            .await
-            .expect("changed worktree executable result");
+        let result = run_process_check(
+            spec,
+            &repository_task_definition(),
+            VerificationExecution::Platform,
+        )
+        .await
+        .expect("changed worktree executable result");
 
         assert_eq!(result.class, CheckResultClass::RejectedExecutable);
     }
@@ -1486,6 +1749,7 @@ mod tests {
             } else {
                 CheckResultClass::Failed
             },
+            cleanup: VerificationCleanupState::NotApplicable,
             exit_code: Some(i32::from(!passed)),
             timed_out: false,
             output_truncated: false,
@@ -1500,6 +1764,38 @@ mod tests {
                 working_directory: "/tmp".into(),
                 accepted_blob_id: None,
             },
+        }
+    }
+
+    fn digest_fixture_bundle() -> VerificationBundle {
+        VerificationBundle {
+            workspace_id: "workspace".into(),
+            path: "P02/I01/S01/C01/T01".into(),
+            generation: 1,
+            context_digest: super::sha256::digest_hex(b"context"),
+            policy_blob: "1111111111111111111111111111111111111111".into(),
+            policy_digest: super::sha256::digest_hex(b"policy"),
+            repository_basis: RepositoryBasisView {
+                repository_root: "/repo/.git".into(),
+                worktree_root: "/repo".into(),
+                branch: "refs/heads/main".into(),
+                base_commit: "2222222222222222222222222222222222222222".into(),
+                base_tree: "3333333333333333333333333333333333333333".into(),
+                status_digest: super::sha256::digest_hex(b"status"),
+                authorized_write_paths: vec!["src".into()],
+            },
+            role: RoleInput::Worker,
+            stage: LifecycleStage::Implementation.into(),
+            results: vec![result(
+                "required-one",
+                CheckDispositionInput::Required,
+                true,
+            )],
+            omitted_checks: Vec::new(),
+            selected_passed: true,
+            required_check_count: 1,
+            required_gate: RequiredGateOutcome::Passed,
+            bundle_digest: String::new(),
         }
     }
 
@@ -1557,6 +1853,128 @@ mod tests {
         .first()
         .expect("process fixture definition")
         .clone()
+    }
+
+    #[cfg(unix)]
+    struct IncompleteCleanupRun {
+        results: Vec<CheckResult>,
+        omitted_checks: Vec<OmittedCheck>,
+        marker: PathBuf,
+        _repository: VerificationRepository,
+    }
+
+    #[cfg(unix)]
+    async fn incomplete_cleanup_run(
+        first_disposition: CheckDispositionInput,
+    ) -> IncompleteCleanupRun {
+        use std::os::unix::fs::PermissionsExt;
+
+        let repository = VerificationRepository::new();
+        let marker = repository.path().join("later-check-ran");
+        repository.write("checks/a-incomplete", "#!/bin/sh\nwhile :; do :; done\n");
+        repository.write(
+            "checks/b-marker",
+            &format!("#!/bin/sh\nprintf marker > '{}'\n", marker.display()),
+        );
+        for executable in ["checks/a-incomplete", "checks/b-marker"] {
+            fs::set_permissions(
+                repository.path().join(executable),
+                fs::Permissions::from_mode(0o755),
+            )
+            .expect("verification fixture executable mode");
+        }
+        repository.commit_all("incomplete cleanup fixture");
+        let first_disposition = match first_disposition {
+            CheckDispositionInput::Required => "required",
+            CheckDispositionInput::Advisory => "advisory",
+        };
+        let policy = CheckPolicy::parse(
+            format!(
+                r#"{{
+                  "schema": 1,
+                  "checks": [
+                    {{
+                      "id": "a-incomplete",
+                      "provider": {{
+                        "kind": "repository_task",
+                        "executable": "checks/a-incomplete",
+                        "arguments": []
+                      }},
+                      "roles": ["worker"],
+                      "stages": ["implementation"],
+                      "disposition": "{first_disposition}",
+                      "working_directory": {{"kind": "repository_root"}},
+                      "timeout_ms": 100,
+                      "output_limit_bytes": 1024
+                    }},
+                    {{
+                      "id": "b-marker",
+                      "provider": {{
+                        "kind": "repository_task",
+                        "executable": "checks/b-marker",
+                        "arguments": []
+                      }},
+                      "roles": ["worker"],
+                      "stages": ["implementation"],
+                      "disposition": "required",
+                      "working_directory": {{"kind": "repository_root"}},
+                      "timeout_ms": 1000,
+                      "output_limit_bytes": 1024
+                    }}
+                  ]
+                }}"#
+            )
+            .as_bytes(),
+        )
+        .expect("incomplete cleanup policy");
+        let store = CoordinationStore::open_memory().await.expect("store");
+        let action = action(CoordinationRole::Worker, LifecycleStage::Implementation);
+        let context = ContextDigest::parse(super::sha256::digest_hex(b"cleanup context"))
+            .expect("cleanup context digest");
+        let frozen = FrozenAssignmentContext {
+            assignment_id: action.assignment_id.clone().expect("assignment"),
+            context_digest: context.clone(),
+            policy_blob_id: repository.head().as_str().to_owned(),
+            policy_digest: ContentDigest::parse(super::sha256::digest_hex(b"cleanup policy"))
+                .expect("cleanup policy digest"),
+            snapshot_digest: action
+                .planning_snapshot_digest
+                .clone()
+                .expect("snapshot digest"),
+            planning_context_digest: context,
+            prompt_json: "{}".into(),
+            repository_basis: RepositoryBasisView {
+                repository_root: repository
+                    .path()
+                    .join(".git")
+                    .to_string_lossy()
+                    .into_owned(),
+                worktree_root: repository.path().to_string_lossy().into_owned(),
+                branch: "refs/heads/main".into(),
+                base_commit: repository.head().as_str().to_owned(),
+                base_tree: git(repository.path(), &["rev-parse", "HEAD^{tree}"]),
+                status_digest: super::sha256::digest_hex(b"clean"),
+                authorized_write_paths: vec!["checks".into()],
+            },
+        };
+        let definitions = policy.checks().iter().collect();
+        let (results, omitted_checks) = run_selected_definitions(
+            &store,
+            &action.workspace_id,
+            &action,
+            &frozen,
+            definitions,
+            VerificationExecution::FailedTerminator,
+        )
+        .await
+        .expect("incomplete cleanup verification run");
+
+        IncompleteCleanupRun {
+            results,
+            omitted_checks,
+            marker,
+            _repository: repository,
+        }
     }
 
     fn fixture_root() -> PathBuf {

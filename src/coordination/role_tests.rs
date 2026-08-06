@@ -31,13 +31,15 @@ use super::{
     mcp::{CoordinationService, lifecycle_error},
     path::{HierarchyPath, RevisionPath},
     role::{
-        CheckDispositionInput, CheckResult, CheckResultClass, LifecycleStageInput,
+        CheckDispositionInput, CheckResult, CheckResultClass, LifecycleStageInput, OmittedCheck,
         ProcessInvocation, RepositoryBasisView, RequiredGateOutcome, StatusView, SubmissionOutcome,
-        VerificationBundle,
+        VerificationBundle, VerificationCleanupState,
     },
     store::CoordinationStore,
     tool_registry::ToolName,
-    transaction_boundary::{InterruptionPoint, MutationClassification, with_interruption},
+    transaction_boundary::{
+        InterruptionPoint, MutationClassification, StoreSql as _, with_interruption,
+    },
     verification::mapped_process,
 };
 
@@ -588,6 +590,172 @@ async fn role_lifecycle_rebuild_selects_the_same_action() {
             .workspaces()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn legacy_verification_bundle_replays_with_original_digest() {
+    let (store, workspace_id, project, repository) = lifecycle_store().await;
+    accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
+    let action = store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("implementation action");
+    let context = checkout_lifecycle_action(&store, &repository, action.clone(), 0).await;
+    let (checked_out, frozen) = store
+        .current_action_for_request(
+            &workspace_id,
+            &action.target_path,
+            action.generation,
+            &context,
+        )
+        .await
+        .expect("frozen verification context");
+    record_passed_lifecycle_verification(&store, &workspace_id, &repository, &checked_out, &frozen)
+        .await;
+
+    let original = verification_bundle_row(&store).await;
+    let original_json: serde_json::Value =
+        serde_json::from_str(&original.1).expect("legacy bundle JSON");
+    assert!(original_json.get("omitted_checks").is_none());
+    assert!(
+        original_json["results"]
+            .as_array()
+            .expect("legacy results")
+            .iter()
+            .all(|result| result.get("cleanup").is_none())
+    );
+    let original_bundle: VerificationBundle =
+        serde_json::from_str(&original.1).expect("legacy bundle");
+    assert_eq!(original_bundle.bundle_digest, original.0);
+    assert_eq!(
+        super::verification::verification_bundle_digest(&original_bundle)
+            .expect("legacy bundle digest"),
+        original.0
+    );
+
+    store.rebuild_projections().await.expect("legacy replay");
+
+    assert_eq!(verification_bundle_row(&store).await, original);
+}
+
+#[tokio::test]
+async fn corrected_verification_bundle_replays_cleanup_and_omitted_evidence() {
+    let (store, workspace_id, project, repository) = lifecycle_store().await;
+    accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
+    let action = store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("implementation action");
+    let context = checkout_lifecycle_action(&store, &repository, action.clone(), 0).await;
+    let (checked_out, frozen) = store
+        .current_action_for_request(
+            &workspace_id,
+            &action.target_path,
+            action.generation,
+            &context,
+        )
+        .await
+        .expect("frozen verification context");
+    let empty_digest = super::sha256::digest_hex(b"");
+    let result = CheckResult {
+        id: "advisory-cleanup".into(),
+        disposition: CheckDispositionInput::Advisory,
+        class: CheckResultClass::TimedOut,
+        cleanup: VerificationCleanupState::Incomplete,
+        exit_code: None,
+        timed_out: true,
+        output_truncated: false,
+        stdout: String::new(),
+        stderr: String::new(),
+        stdout_digest: empty_digest.clone(),
+        stderr_digest: empty_digest,
+        command: ProcessInvocation {
+            provider: "test".into(),
+            executable: "test".into(),
+            arguments: Vec::new(),
+            working_directory: frozen.repository_basis.worktree_root.clone(),
+            accepted_blob_id: None,
+        },
+    };
+    let mut bundle = VerificationBundle {
+        workspace_id: workspace_id.to_string(),
+        path: checked_out.target_path.to_string(),
+        generation: checked_out.generation,
+        context_digest: frozen.context_digest.as_str().to_owned(),
+        policy_blob: frozen.policy_blob_id.clone(),
+        policy_digest: frozen.policy_digest.as_str().to_owned(),
+        repository_basis: frozen.repository_basis.clone(),
+        role: checked_out.role.into(),
+        stage: checked_out.stage.into(),
+        results: vec![result],
+        omitted_checks: vec![OmittedCheck {
+            id: "required-suffix".into(),
+            disposition: CheckDispositionInput::Required,
+        }],
+        selected_passed: false,
+        required_check_count: 1,
+        required_gate: RequiredGateOutcome::Failed,
+        bundle_digest: String::new(),
+    };
+    bundle.bundle_digest =
+        super::verification::verification_bundle_digest(&bundle).expect("corrected bundle digest");
+    let observation = inspect_worktree(
+        repository
+            .path()
+            .canonicalize()
+            .expect("canonical worktree"),
+    )
+    .await
+    .expect("Git observation");
+    store
+        .record_verification_bundle(&workspace_id, &checked_out, &frozen, &bundle, &observation)
+        .await
+        .expect("corrected verification evidence");
+
+    let original = verification_bundle_row(&store).await;
+    let original_bundle: VerificationBundle =
+        serde_json::from_str(&original.1).expect("corrected bundle");
+    assert_eq!(
+        original_bundle.results[0].cleanup,
+        VerificationCleanupState::Incomplete
+    );
+    assert_eq!(original_bundle.omitted_checks, bundle.omitted_checks);
+    assert_eq!(original_bundle.bundle_digest, original.0);
+    assert_eq!(
+        super::verification::verification_bundle_digest(&original_bundle)
+            .expect("recomputed corrected bundle digest"),
+        original.0
+    );
+
+    store.rebuild_projections().await.expect("corrected replay");
+
+    assert_eq!(verification_bundle_row(&store).await, original);
+}
+
+async fn verification_bundle_row(store: &CoordinationStore) -> (String, String) {
+    let connection = store.database.connect().expect("verification connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT bundle_digest, bundle_json FROM coordination_verification_runs",
+            Vec::<turso::Value>::new(),
+        )
+        .await
+        .expect("verification row query");
+    let row = rows
+        .next()
+        .await
+        .expect("verification row read")
+        .expect("verification row");
+    assert!(
+        rows.next()
+            .await
+            .expect("verification row exhaustion")
+            .is_none()
+    );
+    (
+        row.get::<String>(0).expect("bundle digest"),
+        row.get::<String>(1).expect("bundle JSON"),
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -1367,6 +1535,7 @@ async fn record_passed_lifecycle_verification(
         id: "res03-required-check".to_owned(),
         disposition: CheckDispositionInput::Required,
         class: CheckResultClass::Passed,
+        cleanup: super::role::VerificationCleanupState::NotApplicable,
         exit_code: Some(0),
         timed_out: false,
         output_truncated: false,
@@ -1393,6 +1562,7 @@ async fn record_passed_lifecycle_verification(
         role: action.role.into(),
         stage: action.stage.into(),
         results: vec![result],
+        omitted_checks: Vec::new(),
         selected_passed: true,
         required_check_count: 1,
         required_gate: RequiredGateOutcome::Passed,

@@ -185,16 +185,20 @@ impl CompactRead for VerificationBundle {
         for result in &self.results {
             let _ = writeln!(
                 output,
-                "- {} {:?} {:?} exit={:?} timeout={} truncated={} stdout={} stderr={}\n",
+                "- {} {:?} {:?} cleanup={} exit={:?} timeout={} truncated={} stdout={} stderr={}\n",
                 result.id,
                 result.disposition,
                 result.class,
+                result.cleanup.as_str(),
                 result.exit_code,
                 result.timed_out,
                 result.output_truncated,
                 result.stdout_digest,
                 result.stderr_digest
             );
+        }
+        for omitted in &self.omitted_checks {
+            let _ = writeln!(output, "- omitted {} {:?}", omitted.id, omitted.disposition);
         }
         let _ = writeln!(output, "bundle={}", self.bundle_digest);
         output
@@ -480,7 +484,10 @@ use std::fmt::Write as _;
 
 #[cfg(test)]
 mod tests {
-    use super::super::role::{RequiredGateOutcome, RoleInput, VerificationBundle};
+    use super::super::role::{
+        CheckDispositionInput, CheckResult, CheckResultClass, OmittedCheck, ProcessInvocation,
+        RequiredGateOutcome, RoleInput, VerificationBundle, VerificationCleanupState,
+    };
     use super::*;
 
     #[test]
@@ -510,6 +517,7 @@ mod tests {
                 role: RoleInput::Worker,
                 stage: super::super::role::LifecycleStageInput::Implementation,
                 results: Vec::new(),
+                omitted_checks: Vec::new(),
                 selected_passed: false,
                 required_check_count: u32::from(
                     required_gate != RequiredGateOutcome::NotApplicable,
@@ -527,5 +535,67 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn verification_outputs_expose_cleanup_and_omitted_checks() {
+        let empty_digest = super::super::sha256::digest_hex(b"");
+        let bundle = VerificationBundle {
+            workspace_id: "workspace".into(),
+            path: "P02/I01/S01/C01/T04".into(),
+            generation: 1,
+            context_digest: "sha256:context".into(),
+            policy_blob: "policy-blob".into(),
+            policy_digest: "sha256:policy".into(),
+            repository_basis: super::super::role::RepositoryBasisView {
+                repository_root: "/repo/.git".into(),
+                worktree_root: "/repo".into(),
+                branch: "refs/heads/main".into(),
+                base_commit: "base".into(),
+                base_tree: "tree".into(),
+                status_digest: "status".into(),
+                authorized_write_paths: vec!["src".into()],
+            },
+            role: RoleInput::Worker,
+            stage: super::super::role::LifecycleStageInput::Implementation,
+            results: vec![CheckResult {
+                id: "advisory-cleanup".into(),
+                disposition: CheckDispositionInput::Advisory,
+                class: CheckResultClass::TimedOut,
+                cleanup: VerificationCleanupState::Incomplete,
+                exit_code: None,
+                timed_out: true,
+                output_truncated: false,
+                stdout: String::new(),
+                stderr: String::new(),
+                stdout_digest: empty_digest.clone(),
+                stderr_digest: empty_digest,
+                command: ProcessInvocation {
+                    provider: "test".into(),
+                    executable: "test".into(),
+                    arguments: Vec::new(),
+                    working_directory: "/repo".into(),
+                    accepted_blob_id: None,
+                },
+            }],
+            omitted_checks: vec![OmittedCheck {
+                id: "required-suffix".into(),
+                disposition: CheckDispositionInput::Required,
+            }],
+            selected_passed: false,
+            required_check_count: 1,
+            required_gate: RequiredGateOutcome::Failed,
+            bundle_digest: "sha256:bundle".into(),
+        };
+
+        let compact = bundle.compact();
+        assert!(compact.contains("cleanup=incomplete"));
+        assert!(compact.contains("- omitted required-suffix Required"));
+        let structured = serde_json::to_value(&bundle).expect("verification JSON");
+        assert_eq!(structured["results"][0]["cleanup"], "incomplete");
+        assert_eq!(
+            structured["omitted_checks"],
+            serde_json::json!([{"id": "required-suffix", "disposition": "required"}])
+        );
     }
 }

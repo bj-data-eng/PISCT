@@ -135,6 +135,13 @@ impl CleanupReport {
     pub(super) const fn direct_child_reaped(&self) -> bool {
         self.direct_child_reaped
     }
+
+    pub(super) const fn is_complete(&self) -> bool {
+        self.terminator_succeeded
+            && self.direct_child_reaped
+            && self.stdout_drained
+            && self.stderr_drained
+    }
 }
 
 #[derive(Debug)]
@@ -203,6 +210,19 @@ pub(super) async fn execute(request: ProcessRequest) -> ProcessOutcome {
             terminator_budget: TERMINATOR_BUDGET,
             cleanup_budget: CLEANUP_BUDGET,
             terminator: Terminator::Platform,
+        },
+    )
+    .await
+}
+
+#[cfg(test)]
+pub(super) async fn execute_with_failed_terminator(request: ProcessRequest) -> ProcessOutcome {
+    execute_with_policy(
+        request,
+        ExecutionPolicy {
+            terminator_budget: TERMINATOR_BUDGET,
+            cleanup_budget: CLEANUP_BUDGET,
+            terminator: Terminator::Fail,
         },
     )
     .await
@@ -356,11 +376,7 @@ async fn timeout_outcome(
         cleanup_deadline,
     )
     .await;
-    let cleanup = if report.terminator_succeeded
-        && report.direct_child_reaped
-        && report.stdout_drained
-        && report.stderr_drained
-    {
+    let cleanup = if report.is_complete() {
         TimeoutCleanup::Complete(report)
     } else {
         TimeoutCleanup::Incomplete(report)

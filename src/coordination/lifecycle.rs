@@ -2710,8 +2710,11 @@ impl CoordinationStore {
         let git_observation_digest = sha256::digest_hex(git_observation_json.as_bytes());
         let required_check_count = usize::try_from(bundle.required_check_count)
             .map_err(|_| LifecycleError::IncompleteVerificationGate)?;
-        let (selected_passed, required_gate) =
-            super::verification::verification_outcome(required_check_count, &bundle.results);
+        let (selected_passed, required_gate) = super::verification::verification_outcome(
+            required_check_count,
+            &bundle.results,
+            &bundle.omitted_checks,
+        );
         if bundle.selected_passed != selected_passed || bundle.required_gate != required_gate {
             return Err(LifecycleError::IncompleteVerificationGate);
         }
@@ -2830,8 +2833,11 @@ impl CoordinationStore {
             .collect::<BTreeSet<_>>();
         let required_check_count = usize::try_from(bundle.required_check_count)
             .map_err(|_| LifecycleError::IncompleteVerificationGate)?;
-        let (selected_passed, required_gate) =
-            super::verification::verification_outcome(required_check_count, &bundle.results);
+        let (selected_passed, required_gate) = super::verification::verification_outcome(
+            required_check_count,
+            &bundle.results,
+            &bundle.omitted_checks,
+        );
         if stored_context != context.context_digest.as_str()
             || stored_policy_blob != context.policy_blob_id
             || stored_policy_digest != context.policy_digest.as_str()

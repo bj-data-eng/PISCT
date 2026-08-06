@@ -211,6 +211,47 @@ async fn router_inventory_exposes_only_the_canonical_creation_tool() {
 }
 
 #[tokio::test]
+async fn verification_schema_exposes_closed_cleanup_and_omitted_evidence() {
+    let service = provenance_bound_test_service().await;
+    let route = service
+        .tool_router
+        .map
+        .get("coordinator_verify")
+        .expect("coordinator_verify route");
+    let output = serde_json::Value::Object(
+        route
+            .attr
+            .output_schema
+            .as_ref()
+            .expect("verification output schema")
+            .as_ref()
+            .clone(),
+    );
+    assert_closed_schema(&output, "coordinator_verify output");
+    let bundle =
+        object_schema_with_property(&output, "omitted_checks").expect("verification bundle schema");
+    assert!(
+        !required_property_names(bundle).contains("omitted_checks"),
+        "legacy-empty omitted checks must remain optional"
+    );
+    let omitted = &bundle["properties"]["omitted_checks"]["items"];
+    assert_eq!(
+        object_property_names(omitted),
+        BTreeSet::from(["disposition", "id"])
+    );
+    let result = object_schema_with_property(&bundle["properties"]["results"], "cleanup")
+        .expect("check result schema");
+    assert!(
+        !required_property_names(result).contains("cleanup"),
+        "legacy-default cleanup must remain optional"
+    );
+    assert_eq!(
+        result["properties"]["cleanup"]["enum"],
+        serde_json::json!(["not_applicable", "complete", "incomplete"])
+    );
+}
+
+#[tokio::test]
 async fn create_schema_result_annotations_and_help_are_exact() {
     let service = provenance_bound_test_service().await;
     let route = service

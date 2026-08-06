@@ -583,10 +583,18 @@ pub struct VerificationBundle {
     pub role: RoleInput,
     pub stage: LifecycleStageInput,
     pub results: Vec<CheckResult>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omitted_checks: Vec<OmittedCheck>,
     pub selected_passed: bool,
     pub required_check_count: u32,
     pub required_gate: RequiredGateOutcome,
     pub bundle_digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OmittedCheck {
+    pub id: String,
+    pub disposition: CheckDispositionInput,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -614,6 +622,11 @@ pub struct CheckResult {
     pub id: String,
     pub disposition: CheckDispositionInput,
     pub class: CheckResultClass,
+    #[serde(
+        default,
+        skip_serializing_if = "VerificationCleanupState::is_not_applicable"
+    )]
+    pub cleanup: VerificationCleanupState,
     pub exit_code: Option<i32>,
     pub timed_out: bool,
     pub output_truncated: bool,
@@ -622,6 +635,29 @@ pub struct CheckResult {
     pub stdout_digest: String,
     pub stderr_digest: String,
     pub command: ProcessInvocation,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VerificationCleanupState {
+    #[default]
+    NotApplicable,
+    Complete,
+    Incomplete,
+}
+
+impl VerificationCleanupState {
+    const fn is_not_applicable(&self) -> bool {
+        matches!(self, Self::NotApplicable)
+    }
+
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotApplicable => "not_applicable",
+            Self::Complete => "complete",
+            Self::Incomplete => "incomplete",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
