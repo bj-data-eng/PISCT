@@ -1,4 +1,13 @@
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::{
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    sync::Arc,
+};
+
+#[cfg(test)]
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
 
 use rmcp::ServiceExt;
 use tokio::{
@@ -15,6 +24,7 @@ use super::{
 use crate::coordination::{
     mcp::CoordinationService,
     runtime::{CoordinationRuntime, CoordinationRuntimeConfig},
+    store::RepositoryMutationAdmissionRegistry,
 };
 
 pub(super) const COOPERATIVE_PEER_SHUTDOWN: std::time::Duration = std::time::Duration::from_secs(4);
@@ -22,9 +32,10 @@ pub(super) const ABSOLUTE_PEER_SHUTDOWN: std::time::Duration = std::time::Durati
 
 #[derive(Debug)]
 pub(super) struct LeaderRuntime {
-    runtime: Option<CoordinationRuntime>,
-    lease: Option<RuntimeLease>,
-    tasks: Option<SharedTaskSetOwner>,
+    resources: Option<LeaderResources>,
+    retention: FailClosedRetentionDestination,
+    #[cfg(test)]
+    reaper_control: Option<LeaderReaperTestControl>,
 }
 
 impl LeaderRuntime {
@@ -64,21 +75,29 @@ impl LeaderRuntime {
         let record = RuntimeRecord::new(&identity, lease.generation, endpoint);
         record.publish(&lease.paths)?;
 
+        let repository_mutations = Arc::clone(runtime.repository_mutation_registry());
         let service = runtime.service().clone();
         let accept_record = record.clone();
         let tasks = SharedTaskSetOwner::spawn(listener, service, accept_record);
         Ok(Self {
-            runtime: Some(runtime),
-            lease: Some(lease),
-            tasks: Some(tasks),
+            resources: Some(LeaderResources {
+                tasks,
+                runtime,
+                repository_mutations,
+                lease,
+            }),
+            retention: FailClosedRetentionDestination::default(),
+            #[cfg(test)]
+            reaper_control: None,
         })
     }
 
     pub(super) async fn serve_stdio(self) -> Result<(), SharedRuntimeError> {
         let service = self
-            .runtime
+            .resources
             .as_ref()
             .expect("leader runtime exists until shutdown")
+            .runtime
             .service()
             .clone();
         let result = service
@@ -96,62 +115,335 @@ impl LeaderRuntime {
         mut self,
         stdio_result: Result<(), SharedRuntimeError>,
     ) -> Result<(), SharedRuntimeError> {
-        let shutdown = self
-            .tasks
-            .as_mut()
-            .expect("leader task owner exists until shutdown")
-            .shutdown()
-            .await;
-        match shutdown {
-            Ok(()) => {
-                drop(self.tasks.take());
-                drop(self.runtime.take());
-                drop(self.lease.take());
-                stdio_result
-            }
-            Err(unresolved) => {
-                let pending_peers = unresolved.pending_peers;
-                Box::leak(Box::new(FailClosedRuntimeOwner {
-                    _runtime: self
-                        .runtime
-                        .take()
-                        .expect("failed shutdown retains the runtime"),
-                    _lease: self
-                        .lease
-                        .take()
-                        .expect("failed shutdown retains the lease"),
-                    _tasks: (
-                        self.tasks
-                            .take()
-                            .expect("failed shutdown retains the task owner"),
-                        unresolved,
-                    ),
-                }));
-                Err(SharedRuntimeError::IncompleteShutdown { pending_peers })
-            }
+        let mut resources = self
+            .resources
+            .take()
+            .expect("leader resources exist until shutdown");
+        let shutdown = resources.tasks.shutdown().await;
+        let admission_available = !resources.repository_mutations.has_fail_closed_admission();
+        if shutdown.is_ok() && admission_available {
+            resources.release_after_proven_shutdown();
+            return stdio_result;
         }
+
+        let pending_peers = shutdown
+            .as_ref()
+            .err()
+            .and_then(|unresolved| unresolved.pending_peers);
+        self.retention.retain(FailClosedRuntimeOwner {
+            _unresolved: shutdown.err(),
+            _resources: resources,
+        });
+        Err(SharedRuntimeError::IncompleteShutdown { pending_peers })
+    }
+
+    #[cfg(test)]
+    pub(super) fn install_reaper_test_control(&mut self, control: LeaderReaperTestControl) {
+        self.retention.sink = Some(control.sink());
+        self.reaper_control = Some(control);
+    }
+
+    #[cfg(test)]
+    pub(super) fn force_incomplete_peer_shutdown_for_test(&mut self) {
+        self.resources
+            .as_mut()
+            .expect("leader resources")
+            .tasks
+            .force_incomplete = true;
+    }
+
+    #[cfg(test)]
+    pub(super) fn shutdown_request_counter_for_test(&self) -> Arc<AtomicUsize> {
+        Arc::clone(
+            &self
+                .resources
+                .as_ref()
+                .expect("leader resources")
+                .tasks
+                .shutdown_requests,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn repository_mutation_registry_for_test(
+        &self,
+    ) -> &Arc<RepositoryMutationAdmissionRegistry> {
+        &self
+            .resources
+            .as_ref()
+            .expect("leader resources")
+            .repository_mutations
+    }
+
+    #[cfg(test)]
+    pub(super) fn registry_is_exact_runtime_family_for_test(&self) -> bool {
+        let resources = self.resources.as_ref().expect("leader resources");
+        resources
+            .runtime
+            .owns_exact_repository_mutation_registry(&resources.repository_mutations)
     }
 }
 
 #[derive(Debug)]
-struct FailClosedRuntimeOwner<T> {
-    _runtime: CoordinationRuntime,
-    _lease: RuntimeLease,
-    _tasks: T,
+struct LeaderResources {
+    tasks: SharedTaskSetOwner,
+    runtime: CoordinationRuntime,
+    repository_mutations: Arc<RepositoryMutationAdmissionRegistry>,
+    lease: RuntimeLease,
+}
+
+impl LeaderResources {
+    fn release_after_proven_shutdown(self) {
+        let Self {
+            tasks,
+            runtime,
+            repository_mutations,
+            lease,
+        } = self;
+        drop(tasks);
+        drop(runtime);
+        drop(repository_mutations);
+        drop(lease);
+    }
+}
+
+#[derive(Debug)]
+struct FailClosedRuntimeOwner {
+    _unresolved: Option<IncompletePeerShutdown>,
+    _resources: LeaderResources,
+}
+
+#[derive(Debug, Default)]
+struct FailClosedRetentionDestination {
+    #[cfg(test)]
+    sink: Option<FailClosedRetentionSink>,
+}
+
+impl FailClosedRetentionDestination {
+    fn retain(&self, owner: FailClosedRuntimeOwner) {
+        #[cfg(test)]
+        if let Some(sink) = &self.sink {
+            sink.retain(owner);
+            return;
+        }
+        let _ = Box::leak(Box::new(owner));
+    }
+}
+
+#[derive(Debug)]
+struct ShutdownReaperOwner {
+    resources: Option<LeaderResources>,
+    retention: FailClosedRetentionDestination,
+    #[cfg(test)]
+    control: Option<LeaderReaperTestControl>,
+}
+
+impl ShutdownReaperOwner {
+    async fn reap(mut self) {
+        #[cfg(test)]
+        if let Some(control) = &self.control {
+            control.after_ownership_transfer().await;
+        }
+
+        let shutdown = self
+            .resources
+            .as_mut()
+            .expect("reaper owns leader resources")
+            .tasks
+            .await_shutdown()
+            .await;
+        let admission_available = !self
+            .resources
+            .as_ref()
+            .expect("reaper owns leader resources")
+            .repository_mutations
+            .has_fail_closed_admission();
+        let resources = self
+            .resources
+            .take()
+            .expect("reaper releases leader resources once");
+        if shutdown.is_ok() && admission_available {
+            resources.release_after_proven_shutdown();
+        } else {
+            self.retention.retain(FailClosedRuntimeOwner {
+                _unresolved: shutdown.err(),
+                _resources: resources,
+            });
+        }
+    }
+}
+
+impl Drop for ShutdownReaperOwner {
+    fn drop(&mut self) {
+        if let Some(resources) = self.resources.take() {
+            self.retention.retain(FailClosedRuntimeOwner {
+                _unresolved: None,
+                _resources: resources,
+            });
+        }
+    }
 }
 
 impl Drop for LeaderRuntime {
     fn drop(&mut self) {
-        let retained = (self.runtime.take(), self.lease.take(), self.tasks.take());
-        if let (Some(runtime), Some(lease), Some(mut tasks)) = retained {
-            tasks.request_shutdown();
-            Box::leak(Box::new(FailClosedRuntimeOwner {
-                _runtime: runtime,
-                _lease: lease,
-                _tasks: tasks,
-            }));
+        let Some(mut resources) = self.resources.take() else {
+            return;
+        };
+        resources.tasks.request_shutdown();
+        let reaper = ShutdownReaperOwner {
+            resources: Some(resources),
+            retention: std::mem::take(&mut self.retention),
+            #[cfg(test)]
+            control: self.reaper_control.take(),
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            drop(reaper);
+            return;
+        };
+        #[cfg(test)]
+        let control = reaper.control.clone();
+        let task = runtime.spawn(reaper.reap());
+        #[cfg(test)]
+        if let Some(control) = control {
+            control.capture_reaper_task(task);
+            return;
+        }
+        drop(task);
+    }
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LeaderReaperTestMode {
+    Continue,
+    Pause,
+    Panic,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub(super) struct FailClosedRetentionSink {
+    inner: Arc<FailClosedRetentionSinkInner>,
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+struct FailClosedRetentionSinkInner {
+    owners: Mutex<Vec<FailClosedRuntimeOwner>>,
+    retained: tokio::sync::Notify,
+}
+
+#[cfg(test)]
+impl FailClosedRetentionSink {
+    pub(super) fn new() -> Self {
+        Self {
+            inner: Arc::new(FailClosedRetentionSinkInner {
+                owners: Mutex::new(Vec::new()),
+                retained: tokio::sync::Notify::new(),
+            }),
         }
     }
+
+    fn retain(&self, owner: FailClosedRuntimeOwner) {
+        lock_test(&self.inner.owners).push(owner);
+        self.inner.retained.notify_waiters();
+    }
+
+    pub(super) fn retained_count(&self) -> usize {
+        lock_test(&self.inner.owners).len()
+    }
+
+    pub(super) async fn wait_for_retained(&self) {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let retained = self.inner.retained.notified();
+                if self.retained_count() != 0 {
+                    return;
+                }
+                retained.await;
+            }
+        })
+        .await
+        .expect("fail-closed retention deadline");
+    }
+
+    pub(super) fn release_all(&self) {
+        lock_test(&self.inner.owners).clear();
+    }
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub(super) struct LeaderReaperTestControl {
+    inner: Arc<LeaderReaperTestControlInner>,
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+struct LeaderReaperTestControlInner {
+    mode: LeaderReaperTestMode,
+    sink: FailClosedRetentionSink,
+    transferred: AtomicBool,
+    transferred_event: tokio::sync::Notify,
+    reaper_task: Mutex<Option<JoinHandle<()>>>,
+}
+
+#[cfg(test)]
+impl LeaderReaperTestControl {
+    pub(super) fn new(mode: LeaderReaperTestMode, sink: FailClosedRetentionSink) -> Self {
+        Self {
+            inner: Arc::new(LeaderReaperTestControlInner {
+                mode,
+                sink,
+                transferred: AtomicBool::new(false),
+                transferred_event: tokio::sync::Notify::new(),
+                reaper_task: Mutex::new(None),
+            }),
+        }
+    }
+
+    fn sink(&self) -> FailClosedRetentionSink {
+        self.inner.sink.clone()
+    }
+
+    fn capture_reaper_task(&self, task: JoinHandle<()>) {
+        *lock_test(&self.inner.reaper_task) = Some(task);
+    }
+
+    pub(super) fn take_reaper_task(&self) -> Option<JoinHandle<()>> {
+        lock_test(&self.inner.reaper_task).take()
+    }
+
+    pub(super) async fn wait_for_ownership_transfer(&self) {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let transferred = self.inner.transferred_event.notified();
+                if self.inner.transferred.load(Ordering::SeqCst) {
+                    return;
+                }
+                transferred.await;
+            }
+        })
+        .await
+        .expect("reaper ownership-transfer deadline");
+    }
+
+    async fn after_ownership_transfer(&self) {
+        self.inner.transferred.store(true, Ordering::SeqCst);
+        self.inner.transferred_event.notify_waiters();
+        match self.inner.mode {
+            LeaderReaperTestMode::Continue => {}
+            LeaderReaperTestMode::Pause => std::future::pending::<()>().await,
+            LeaderReaperTestMode::Panic => panic!("injected reaper panic after transfer"),
+        }
+    }
+}
+
+#[cfg(test)]
+fn lock_test<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PeerShutdownDeadlines {
@@ -173,6 +465,10 @@ impl PeerShutdownDeadlines {
 struct SharedTaskSetOwner {
     shutdown: Option<oneshot::Sender<PeerShutdownDeadlines>>,
     task: JoinHandle<PeerTaskSetExit>,
+    #[cfg(test)]
+    shutdown_requests: Arc<AtomicUsize>,
+    #[cfg(test)]
+    force_incomplete: bool,
 }
 
 impl SharedTaskSetOwner {
@@ -187,19 +483,29 @@ impl SharedTaskSetOwner {
         Self {
             shutdown: Some(shutdown),
             task,
+            #[cfg(test)]
+            shutdown_requests: Arc::new(AtomicUsize::new(0)),
+            #[cfg(test)]
+            force_incomplete: false,
         }
     }
 
     fn request_shutdown(&mut self) {
-        let deadlines = PeerShutdownDeadlines::from_now();
         if let Some(shutdown) = self.shutdown.take() {
+            #[cfg(test)]
+            self.shutdown_requests.fetch_add(1, Ordering::SeqCst);
+            let deadlines = PeerShutdownDeadlines::from_now();
             let _ = shutdown.send(deadlines);
         }
     }
 
     async fn shutdown(&mut self) -> Result<(), IncompletePeerShutdown> {
         self.request_shutdown();
-        match (&mut self.task).await {
+        self.await_shutdown().await
+    }
+
+    async fn await_shutdown(&mut self) -> Result<(), IncompletePeerShutdown> {
+        let shutdown = match (&mut self.task).await {
             Ok(PeerTaskSetExit::Complete) => Ok(()),
             Ok(PeerTaskSetExit::Incomplete(tasks)) => Err(IncompletePeerShutdown {
                 pending_peers: Some(tasks.len()),
@@ -209,7 +515,17 @@ impl SharedTaskSetOwner {
                 pending_peers: None,
                 tasks: None,
             }),
+        };
+        #[cfg(test)]
+        if self.force_incomplete {
+            let mut tasks = JoinSet::new();
+            tasks.spawn(std::future::pending::<Result<(), SharedRuntimeError>>());
+            return Err(IncompletePeerShutdown {
+                pending_peers: Some(1),
+                tasks: Some(tasks),
+            });
         }
+        shutdown
     }
 }
 

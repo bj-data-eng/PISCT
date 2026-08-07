@@ -156,14 +156,19 @@ impl CoordinationRuntime {
         &self.service
     }
 
-    #[expect(
-        dead_code,
-        reason = "crate-private handoff for the reviewed C04 runtime-retention cycle"
-    )]
     pub(super) const fn repository_mutation_registry(
         &self,
     ) -> &Arc<RepositoryMutationAdmissionRegistry> {
         self.service.repository_mutation_registry()
+    }
+
+    #[cfg(test)]
+    pub(super) fn owns_exact_repository_mutation_registry(
+        &self,
+        registry: &Arc<RepositoryMutationAdmissionRegistry>,
+    ) -> bool {
+        Arc::ptr_eq(registry, self.service.repository_mutation_registry())
+            && Arc::ptr_eq(registry, self.dashboard.repository_mutation_registry())
     }
 
     #[must_use]

@@ -3,7 +3,9 @@ use std::{
     fs,
     io::{self, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr},
+    panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 
@@ -14,7 +16,10 @@ use authority::{
     RuntimeRecord, lease_generation, normalize_database_path, read_record,
     read_record_with_checkpoint, require_strict_normalized_descendant, secure_create_new,
 };
-use leader::{ABSOLUTE_PEER_SHUTDOWN, COOPERATIVE_PEER_SHUTDOWN, LeaderRuntime};
+use leader::{
+    ABSOLUTE_PEER_SHUTDOWN, COOPERATIVE_PEER_SHUTDOWN, FailClosedRetentionSink,
+    LeaderReaperTestControl, LeaderReaperTestMode, LeaderRuntime,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, duplex},
     net::TcpStream,
@@ -23,6 +28,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::coordination::runtime::CoordinationRuntimeConfig;
+use crate::coordination::store::RetainedRepositoryMutationDiagnostic;
 
 impl LeaderRuntime {
     async fn shutdown_for_test(self) -> Result<(), SharedRuntimeError> {
@@ -64,6 +70,206 @@ fn test_runtime_record(database: &Path) -> RuntimeRecord {
         LoopbackEndpoint::from_bound(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4321))
             .expect("test record endpoint"),
     )
+}
+
+async fn open_test_leader(root: &Path) -> (Box<LeaderRuntime>, RuntimePaths) {
+    let config = test_config(root);
+    let database = normalize_database_path(&config.database_path).expect("database path");
+    let paths = RuntimePaths::for_database(&database);
+    let runtime = RuntimeRole::elect(config)
+        .await
+        .expect("shared runtime leader");
+    let RuntimeRole::Leader(leader) = runtime else {
+        panic!("uncontended runtime was not leader");
+    };
+    (leader, paths)
+}
+
+async fn acquire_replacement_with_deadline(paths: &RuntimePaths) -> RuntimeLease {
+    timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(lease) = RuntimeLease::acquire(paths).expect("replacement lease probe") {
+                return lease;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("replacement lease acquisition deadline")
+}
+
+async fn assert_reacquisition_excluded(paths: &RuntimePaths) {
+    let result = timeout(Duration::from_millis(100), async {
+        loop {
+            assert!(
+                RuntimeLease::acquire(paths)
+                    .expect("retained lease probe")
+                    .is_none(),
+                "retained runtime authority permitted lease reacquisition"
+            );
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(
+        result.is_err(),
+        "bounded retained-authority probe ended unexpectedly"
+    );
+}
+
+#[tokio::test]
+async fn cancelled_leader_future_reaps_and_allows_reacquisition() {
+    let root = temporary_root("cancelled-leader-reaped");
+    fs::create_dir(&root).expect("runtime root");
+    let (mut leader, paths) = open_test_leader(&root).await;
+    let requests = leader.shutdown_request_counter_for_test();
+    let sink = FailClosedRetentionSink::new();
+    let control = LeaderReaperTestControl::new(LeaderReaperTestMode::Continue, sink.clone());
+    leader.install_reaper_test_control(control.clone());
+
+    drop(leader);
+    control.wait_for_ownership_transfer().await;
+    let replacement = acquire_replacement_with_deadline(&paths).await;
+
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        1,
+        "leader drop must request peer shutdown exactly once"
+    );
+    assert_eq!(sink.retained_count(), 0);
+    drop(replacement);
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
+#[tokio::test]
+async fn incomplete_peer_shutdown_retains_runtime_authority() {
+    let root = temporary_root("incomplete-peer-retained");
+    fs::create_dir(&root).expect("runtime root");
+    let (mut leader, paths) = open_test_leader(&root).await;
+    leader.force_incomplete_peer_shutdown_for_test();
+    let sink = FailClosedRetentionSink::new();
+    let control = LeaderReaperTestControl::new(LeaderReaperTestMode::Continue, sink.clone());
+    leader.install_reaper_test_control(control.clone());
+
+    drop(leader);
+    sink.wait_for_retained().await;
+    assert_reacquisition_excluded(&paths).await;
+
+    drop(control);
+    sink.release_all();
+    let replacement = acquire_replacement_with_deadline(&paths).await;
+    drop(replacement);
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
+#[tokio::test]
+async fn cancelled_reaper_retains_runtime_authority() {
+    for mode in [LeaderReaperTestMode::Pause, LeaderReaperTestMode::Panic] {
+        let root = temporary_root(&format!("cancelled-reaper-{mode:?}"));
+        fs::create_dir(&root).expect("runtime root");
+        let (mut leader, paths) = open_test_leader(&root).await;
+        let sink = FailClosedRetentionSink::new();
+        let control = LeaderReaperTestControl::new(mode, sink.clone());
+        leader.install_reaper_test_control(control.clone());
+
+        drop(leader);
+        control.wait_for_ownership_transfer().await;
+        let task = control.take_reaper_task().expect("captured reaper task");
+        if mode == LeaderReaperTestMode::Pause {
+            task.abort();
+        }
+        let join_error = task.await.expect_err("reaper must not complete normally");
+        assert_eq!(
+            join_error.is_cancelled(),
+            mode == LeaderReaperTestMode::Pause
+        );
+        assert_eq!(join_error.is_panic(), mode == LeaderReaperTestMode::Panic);
+        sink.wait_for_retained().await;
+        assert_reacquisition_excluded(&paths).await;
+
+        drop(control);
+        let unwind = catch_unwind(AssertUnwindSafe(|| {
+            drop(sink);
+            if mode == LeaderReaperTestMode::Panic {
+                panic!("exercise retention-sink unwind release");
+            }
+        }));
+        assert_eq!(unwind.is_err(), mode == LeaderReaperTestMode::Panic);
+        let replacement = acquire_replacement_with_deadline(&paths).await;
+        drop(replacement);
+        fs::remove_dir_all(root).expect("runtime cleanup");
+    }
+}
+
+#[tokio::test]
+async fn leader_drop_without_runtime_retains_runtime_authority() {
+    let root = temporary_root("leader-drop-without-runtime");
+    fs::create_dir(&root).expect("runtime root");
+    let (mut leader, paths) = open_test_leader(&root).await;
+    let sink = FailClosedRetentionSink::new();
+    let control = LeaderReaperTestControl::new(LeaderReaperTestMode::Continue, sink.clone());
+    leader.install_reaper_test_control(control.clone());
+
+    std::thread::spawn(move || drop(leader))
+        .join()
+        .expect("leader drop thread");
+    sink.wait_for_retained().await;
+    assert_reacquisition_excluded(&paths).await;
+
+    drop(control);
+    sink.release_all();
+    let replacement = acquire_replacement_with_deadline(&paths).await;
+    drop(replacement);
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
+#[tokio::test]
+async fn fail_closed_repository_admission_retains_runtime_authority() {
+    const AVAILABLE: &str = "/canonical/available/.git";
+    const ACTIVE: &str = "/canonical/active/.git";
+    const FAIL_CLOSED: &str = "/canonical/fail-closed/.git";
+
+    let root = temporary_root("fail-closed-admission-retained");
+    fs::create_dir(&root).expect("runtime root");
+    let (mut leader, paths) = open_test_leader(&root).await;
+    assert!(leader.registry_is_exact_runtime_family_for_test());
+    let registry = Arc::clone(leader.repository_mutation_registry_for_test());
+    let available = registry.acquire(AVAILABLE).await.expect("available slot");
+    drop(available);
+    let active = registry.acquire(ACTIVE).await.expect("active slot");
+    let release = registry.release_fail_closed_on_drop(FAIL_CLOSED);
+    let diagnostic = RetainedRepositoryMutationDiagnostic::Synthetic {
+        operation: "generated_commit",
+        evidence: "distinct retained repository slot",
+    };
+    registry
+        .acquire(FAIL_CLOSED)
+        .await
+        .expect("fail-closed slot")
+        .fail_closed(diagnostic.clone());
+    let sink = FailClosedRetentionSink::new();
+    let control = LeaderReaperTestControl::new(LeaderReaperTestMode::Continue, sink.clone());
+    leader.install_reaper_test_control(control.clone());
+
+    drop(leader);
+    sink.wait_for_retained().await;
+    assert_reacquisition_excluded(&paths).await;
+    assert_eq!(
+        registry
+            .acquire(FAIL_CLOSED)
+            .await
+            .expect_err("retained fail-closed diagnostic"),
+        diagnostic
+    );
+
+    drop(active);
+    drop(release);
+    drop(registry);
+    drop(control);
+    sink.release_all();
+    let replacement = acquire_replacement_with_deadline(&paths).await;
+    drop(replacement);
+    fs::remove_dir_all(root).expect("runtime cleanup");
 }
 
 #[test]

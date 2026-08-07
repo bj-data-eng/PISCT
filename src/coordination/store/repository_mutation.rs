@@ -151,7 +151,7 @@ impl RepositoryMutationAdmissionRegistry {
         Self::default()
     }
 
-    pub(super) async fn acquire(
+    pub(in crate::coordination) async fn acquire(
         self: &Arc<Self>,
         repository_directory: &str,
     ) -> Result<RepositoryMutationGuard, RetainedRepositoryMutationDiagnostic> {
@@ -185,6 +185,15 @@ impl RepositoryMutationAdmissionRegistry {
             }
             notified.await;
         }
+    }
+
+    pub(in crate::coordination) fn has_fail_closed_admission(&self) -> bool {
+        lock(&self.slots).values().any(|slot| {
+            matches!(
+                &*lock(&slot.state),
+                RepositoryMutationAdmissionState::FailClosed(_)
+            )
+        })
     }
 
     #[cfg(test)]
@@ -441,5 +450,41 @@ mod tests {
         drop(release);
         assert_family_released(&first_weak).await;
         assert_family_released(&second_weak).await;
+    }
+
+    #[tokio::test]
+    async fn aggregate_fail_closed_state_reports_any_retained_slot_without_moving_evidence() {
+        const AVAILABLE: &str = "/canonical/available/.git";
+        const ACTIVE: &str = "/canonical/active/.git";
+        const FAIL_CLOSED: &str = "/canonical/fail-closed/.git";
+
+        let registry = Arc::new(RepositoryMutationAdmissionRegistry::new());
+        let available = registry.acquire(AVAILABLE).await.expect("available slot");
+        drop(available);
+        let active = registry.acquire(ACTIVE).await.expect("active slot");
+        assert!(!registry.has_fail_closed_admission());
+
+        let release = registry.release_fail_closed_on_drop(FAIL_CLOSED);
+        let retained = diagnostic("aggregate predicate retained evidence");
+        registry
+            .acquire(FAIL_CLOSED)
+            .await
+            .expect("fail-closed slot")
+            .fail_closed(retained.clone());
+        let strong_count = Arc::strong_count(&registry);
+
+        assert!(registry.has_fail_closed_admission());
+        assert_eq!(Arc::strong_count(&registry), strong_count);
+        assert_eq!(
+            registry
+                .acquire(FAIL_CLOSED)
+                .await
+                .expect_err("retained aggregate diagnostic"),
+            retained
+        );
+        assert!(registry.has_fail_closed_admission());
+
+        drop(active);
+        drop(release);
     }
 }
