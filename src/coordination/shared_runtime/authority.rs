@@ -772,6 +772,18 @@ where
     ))
 }
 
+#[cfg(test)]
+pub(super) fn read_record_with_final_revalidation_error(
+    path: &Path,
+    error: io::Error,
+) -> Result<Option<RuntimeRecord>, SharedRuntimeError> {
+    record_from_descriptor_read(read_record_descriptor_with_final_revalidation_impl(
+        path,
+        |_| {},
+        |_, _| Err(error.into()),
+    ))
+}
+
 fn record_from_descriptor_read(
     result: Result<Option<(RuntimeRecord, fs::File)>, SharedRuntimeError>,
 ) -> Result<Option<RuntimeRecord>, SharedRuntimeError> {
@@ -788,6 +800,20 @@ fn read_record_descriptor_with_checkpoint_impl<F>(
 ) -> Result<Option<(RuntimeRecord, fs::File)>, SharedRuntimeError>
 where
     F: FnOnce(&Path),
+{
+    read_record_descriptor_with_final_revalidation_impl(path, checkpoint, |file, record_path| {
+        validate_record_descriptor_path(file, record_path, None)
+    })
+}
+
+fn read_record_descriptor_with_final_revalidation_impl<F, V>(
+    path: &Path,
+    checkpoint: F,
+    final_revalidation: V,
+) -> Result<Option<(RuntimeRecord, fs::File)>, SharedRuntimeError>
+where
+    F: FnOnce(&Path),
+    V: FnOnce(&fs::File, &Path) -> Result<(), SharedRuntimeError>,
 {
     let path_metadata = match inspect_record_path(path) {
         Ok(metadata) => metadata,
@@ -808,7 +834,7 @@ where
             "runtime record exceeds its byte bound".into(),
         ));
     }
-    validate_record_descriptor_path(&file, path, None)?;
+    final_revalidation(&file, path)?;
     serde_json::from_slice(&bytes)
         .map(|record| Some((record, file)))
         .map_err(|error| SharedRuntimeError::InvalidRecord(error.to_string()))

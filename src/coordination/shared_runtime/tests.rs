@@ -14,7 +14,8 @@ use authority::{
     CheckedLeaseOwner, LeaseAcquisition, LoopbackEndpoint, MAX_LEASE_BYTES, MAX_RECORD_BYTES,
     RecordPublicationCheckpoint, RuntimeGeneration, RuntimeIdentity, RuntimeLease, RuntimePaths,
     RuntimeRecord, lease_generation, normalize_database_path, read_record,
-    read_record_with_checkpoint, require_strict_normalized_descendant, secure_create_new,
+    read_record_with_checkpoint, read_record_with_final_revalidation_error,
+    require_strict_normalized_descendant, secure_create_new,
 };
 use leader::{
     ABSOLUTE_PEER_SHUTDOWN, COOPERATIVE_PEER_SHUTDOWN, FailClosedRetentionSink,
@@ -448,6 +449,36 @@ fn runtime_record_disappearance_during_descriptor_read_is_transient() {
         fs::read(&displaced).expect("displaced record bytes"),
         record,
         "transient discovery changed the displaced record"
+    );
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
+#[test]
+fn runtime_record_non_not_found_final_revalidation_error_is_strict() {
+    let root = temporary_root("runtime-record-read-final-revalidation-error");
+    fs::create_dir(&root).expect("runtime root");
+    let database = root.join("coordination.db");
+    let path = RuntimePaths::for_database(&database).record;
+    let record = serde_json::to_vec(&test_runtime_record(&database)).expect("runtime record");
+    write_owner_only(&path, &record);
+
+    let error = read_record_with_final_revalidation_error(
+        &path,
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "injected final descriptor-to-path revalidation failure",
+        ),
+    )
+    .expect_err("a non-NotFound final revalidation error must remain strict");
+
+    assert!(
+        matches!(error, SharedRuntimeError::Io(error) if error.kind() == io::ErrorKind::PermissionDenied),
+        "non-NotFound final revalidation was not preserved as its strict I/O error"
+    );
+    assert_eq!(
+        fs::read(&path).expect("unchanged runtime record bytes"),
+        record,
+        "strict final revalidation changed the runtime record"
     );
     fs::remove_dir_all(root).expect("runtime cleanup");
 }
