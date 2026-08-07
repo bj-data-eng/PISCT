@@ -756,8 +756,7 @@ fn require_single_database_link(
 }
 
 pub(super) fn read_record(path: &Path) -> Result<Option<RuntimeRecord>, SharedRuntimeError> {
-    read_record_descriptor_with_checkpoint_impl(path, |_| {})
-        .map(|record| record.map(|(record, _file)| record))
+    record_from_descriptor_read(read_record_descriptor_with_checkpoint_impl(path, |_| {}))
 }
 
 #[cfg(test)]
@@ -768,8 +767,19 @@ pub(super) fn read_record_with_checkpoint<F>(
 where
     F: FnOnce(&Path),
 {
-    read_record_descriptor_with_checkpoint_impl(path, checkpoint)
-        .map(|record| record.map(|(record, _file)| record))
+    record_from_descriptor_read(read_record_descriptor_with_checkpoint_impl(
+        path, checkpoint,
+    ))
+}
+
+fn record_from_descriptor_read(
+    result: Result<Option<(RuntimeRecord, fs::File)>, SharedRuntimeError>,
+) -> Result<Option<RuntimeRecord>, SharedRuntimeError> {
+    match result {
+        Ok(record) => Ok(record.map(|(record, _file)| record)),
+        Err(SharedRuntimeError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn read_record_descriptor_with_checkpoint_impl<F>(

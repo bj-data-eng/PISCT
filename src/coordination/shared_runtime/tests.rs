@@ -425,6 +425,34 @@ fn runtime_record_read_rejects_replacement_after_descriptor_validation() {
 }
 
 #[test]
+fn runtime_record_disappearance_during_descriptor_read_is_transient() {
+    let root = temporary_root("runtime-record-read-disappearance");
+    fs::create_dir(&root).expect("runtime root");
+    let database = root.join("coordination.db");
+    let path = RuntimePaths::for_database(&database).record;
+    let record = serde_json::to_vec(&test_runtime_record(&database)).expect("runtime record");
+    write_owner_only(&path, &record);
+    let displaced = root.join("displaced-runtime-record");
+
+    let result = read_record_with_checkpoint(&path, |record_path| {
+        fs::rename(record_path, &displaced).expect("displace validated record");
+    });
+
+    assert!(
+        result
+            .expect("a disappearing publication is transient")
+            .is_none(),
+        "a displaced descriptor must not be accepted as the published record"
+    );
+    assert_eq!(
+        fs::read(&displaced).expect("displaced record bytes"),
+        record,
+        "transient discovery changed the displaced record"
+    );
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
+#[test]
 fn runtime_record_read_rejects_descriptor_bytes_beyond_limit() {
     let root = temporary_root("runtime-record-read-growth");
     fs::create_dir(&root).expect("runtime root");
