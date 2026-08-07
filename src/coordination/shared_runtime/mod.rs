@@ -5,7 +5,6 @@ mod tests;
 
 use std::{
     fmt, io,
-    path::Path,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -13,11 +12,14 @@ use std::{
 };
 
 pub(super) use authority::RuntimeLease;
+#[cfg(not(windows))]
+use authority::normalize_existing_database_path;
 use authority::{
     CheckedLeaseOwner, LeaseAcquisition, RuntimeIdentity, RuntimePaths, RuntimeRecord,
-    ValidatedRuntimeRecord, lease_generation, normalize_database_path,
-    normalize_existing_database_path, read_record,
+    ValidatedRuntimeRecord, lease_generation, normalize_database_path, read_record,
 };
+#[cfg(windows)]
+use authority::{normalize_database_candidate_path, validate_windows_user_local_database};
 use leader::{LeaderRuntime, PeerShutdownDeadlines, PeerTaskSetExit};
 use rmcp::ServiceExt;
 use tokio::{
@@ -62,8 +64,23 @@ enum RuntimeRole {
 }
 
 impl RuntimeRole {
-    async fn elect(mut config: CoordinationRuntimeConfig) -> Result<Self, SharedRuntimeError> {
-        if config.database_path == Path::new(":memory:") {
+    async fn elect(config: CoordinationRuntimeConfig) -> Result<Self, SharedRuntimeError> {
+        #[cfg(windows)]
+        {
+            let local_app_data = std::env::var_os("LOCALAPPDATA");
+            Self::elect_windows(config, local_app_data.as_deref()).await
+        }
+        #[cfg(not(windows))]
+        {
+            Self::elect_unrestricted(config).await
+        }
+    }
+
+    #[cfg(not(windows))]
+    async fn elect_unrestricted(
+        mut config: CoordinationRuntimeConfig,
+    ) -> Result<Self, SharedRuntimeError> {
+        if config.database_path == std::path::Path::new(":memory:") {
             return Err(SharedRuntimeError::InvalidConfiguration(
                 "shared plugin runtime requires a file-backed database".into(),
             ));
@@ -82,6 +99,37 @@ impl RuntimeRole {
             },
             None => normalize_database_path(&configured_database_path)?,
         };
+        Self::elect_prepared(config, configured_database_path, pending_diagnostic).await
+    }
+
+    #[cfg(windows)]
+    async fn elect_windows(
+        mut config: CoordinationRuntimeConfig,
+        local_app_data: Option<&std::ffi::OsStr>,
+    ) -> Result<Self, SharedRuntimeError> {
+        let configured_database_path = config.database_path.clone();
+        let candidate = normalize_database_candidate_path(&configured_database_path)?;
+        validate_windows_user_local_database(&candidate, local_app_data)?;
+        config.database_path = normalize_database_path(&candidate)?;
+        validate_windows_user_local_database(&config.database_path, local_app_data)?;
+        let classification = database_family::classify(&config.database_path).await;
+        let pending_diagnostic = classification.diagnostic(&configured_database_path);
+        Self::elect_prepared(config, configured_database_path, pending_diagnostic).await
+    }
+
+    #[cfg(all(test, windows))]
+    async fn elect_windows_for_test(
+        config: CoordinationRuntimeConfig,
+        local_app_data: Option<&std::ffi::OsStr>,
+    ) -> Result<Self, SharedRuntimeError> {
+        Self::elect_windows(config, local_app_data).await
+    }
+
+    async fn elect_prepared(
+        config: CoordinationRuntimeConfig,
+        configured_database_path: std::path::PathBuf,
+        pending_diagnostic: Option<DatabaseFamilyDiagnostic>,
+    ) -> Result<Self, SharedRuntimeError> {
         let paths = RuntimePaths::for_database(&config.database_path);
         let identity = RuntimeIdentity::for_database(&config.database_path);
 

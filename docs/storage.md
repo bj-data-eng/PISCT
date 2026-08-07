@@ -8,10 +8,14 @@ Codex may launch multiple stdio MCP processes for the same database. Exactly one
 leader process owns Turso and the dashboard. Followers authenticate over
 loopback and proxy their stdio transports to that shared service without
 opening the database. The adjacent `.runtime.lock` lease and `.runtime.json`
-record are owner-only ephemeral discovery state. They contain a random token
-and runtime generation but no coordination authority or planning data.
-Database paths are canonical and may not be symbolic links or multiply linked
-files, so aliases cannot elect independent owners.
+record are owner-only ephemeral state. `.runtime.json` is the bearer-token
+authentication and discovery authority for the current shared runtime; it
+contains no planning data and does not replace the database or append-only
+ledger as coordination authority. On Windows, shared-runtime startup rejects a
+normalized database path unless it is a strict descendant of the canonical,
+existing `LOCALAPPDATA` directory, before inspecting database-family or runtime
+sidecars. Database paths are canonical and may not be symbolic links or multiply
+linked files, so aliases cannot elect independent owners.
 
 The shared transport has these exact observable bounds:
 

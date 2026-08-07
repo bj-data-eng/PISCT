@@ -12,7 +12,7 @@ use authority::{
     CheckedLeaseOwner, LeaseAcquisition, LoopbackEndpoint, MAX_LEASE_BYTES, MAX_RECORD_BYTES,
     RecordPublicationCheckpoint, RuntimeGeneration, RuntimeIdentity, RuntimeLease, RuntimePaths,
     RuntimeRecord, lease_generation, normalize_database_path, read_record,
-    read_record_with_checkpoint, secure_create_new,
+    read_record_with_checkpoint, require_strict_normalized_descendant, secure_create_new,
 };
 use leader::{ABSOLUTE_PEER_SHUTDOWN, COOPERATIVE_PEER_SHUTDOWN, LeaderRuntime};
 use tokio::{
@@ -64,6 +64,100 @@ fn test_runtime_record(database: &Path) -> RuntimeRecord {
         LoopbackEndpoint::from_bound(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4321))
             .expect("test record endpoint"),
     )
+}
+
+#[test]
+fn user_local_database_boundary_requires_strict_normalized_descendant() {
+    let user_local = temporary_root("user-local-boundary");
+    let descendant = user_local.join("surgeist-agent").join("coordination.db");
+    let sibling = user_local.with_file_name(format!(
+        "{}-shared",
+        user_local
+            .file_name()
+            .expect("user-local directory name")
+            .to_string_lossy()
+    ));
+    let traversing = user_local
+        .join("surgeist-agent")
+        .join("..")
+        .join("coordination.db");
+
+    assert!(require_strict_normalized_descendant(&descendant, &user_local).is_ok());
+    assert!(matches!(
+        require_strict_normalized_descendant(&user_local, &user_local),
+        Err(SharedRuntimeError::InvalidConfiguration(_))
+    ));
+    assert!(matches!(
+        require_strict_normalized_descendant(&sibling.join("coordination.db"), &user_local),
+        Err(SharedRuntimeError::InvalidConfiguration(_))
+    ));
+    assert!(matches!(
+        require_strict_normalized_descendant(&traversing, &user_local),
+        Err(SharedRuntimeError::InvalidConfiguration(_))
+    ));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_database_outside_localappdata_is_rejected_before_runtime_sidecar_io() {
+    let root = temporary_root("windows-user-local-election");
+    let user_local = root.join("user-local");
+    let outside = root.join("shared");
+    fs::create_dir(&root).expect("test root");
+    fs::create_dir(&user_local).expect("user-local root");
+    fs::create_dir(&outside).expect("outside root");
+
+    let database = outside.join("coordination.db");
+    let mut family_sidecar = database.as_os_str().to_os_string();
+    family_sidecar.push("-wal");
+    let family_sidecar = PathBuf::from(family_sidecar);
+    let family_sidecar_bytes = b"outside database-family probe";
+    fs::write(&family_sidecar, family_sidecar_bytes).expect("database-family sidecar fixture");
+    let paths = RuntimePaths::for_database(&database);
+    let generation = RuntimeGeneration::new();
+    write_owner_only(&paths.lease, generation.to_text().as_bytes());
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("authentication probe listener");
+    let record = RuntimeRecord::new(
+        &RuntimeIdentity::for_database(&database),
+        generation,
+        LoopbackEndpoint::from_bound(listener.local_addr().expect("probe address"))
+            .expect("loopback probe endpoint"),
+    );
+    let record_bytes = serde_json::to_vec(&record).expect("runtime record");
+    write_owner_only(&paths.record, &record_bytes);
+    let lease_bytes = fs::read(&paths.lease).expect("lease fixture bytes");
+
+    let error =
+        RuntimeRole::elect_windows_for_test(test_config(&outside), Some(user_local.as_os_str()))
+            .await
+            .expect_err("outside database must be rejected");
+
+    assert!(matches!(error, SharedRuntimeError::InvalidConfiguration(_)));
+    assert!(
+        matches!(listener.try_accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock),
+        "outside database attempted follower authentication"
+    );
+    assert!(
+        !database.exists(),
+        "outside database was opened or initialized"
+    );
+    assert_eq!(
+        fs::read(&paths.lease).expect("unchanged lease bytes"),
+        lease_bytes
+    );
+    assert_eq!(
+        fs::read(&paths.record).expect("unchanged record bytes"),
+        record_bytes
+    );
+    assert_eq!(
+        fs::read(&family_sidecar).expect("unchanged database-family sidecar"),
+        family_sidecar_bytes
+    );
+    assert!(!database.with_extension("db-shm").exists());
+
+    fs::remove_dir_all(root).expect("runtime cleanup");
 }
 
 #[test]

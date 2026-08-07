@@ -180,7 +180,9 @@ impl CoordinationRuntime {
 ///
 /// `SURGEIST_COORDINATION_DB` is an exact override. Otherwise the path is placed
 /// under the platform's local user-data directory and ends in
-/// `surgeist-agent/coordination.db`.
+/// `surgeist-agent/coordination.db`. This function only resolves the configured
+/// path; on Windows, shared-runtime startup separately requires the normalized
+/// database path to be a strict descendant of canonical `LOCALAPPDATA`.
 ///
 /// # Errors
 ///

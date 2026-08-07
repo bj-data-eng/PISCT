@@ -6,6 +6,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(any(test, windows))]
+use std::path::Component;
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -572,6 +575,128 @@ pub(super) fn normalize_database_path(path: &Path) -> Result<PathBuf, SharedRunt
         SharedRuntimeError::InvalidConfiguration("database path has no file name".into())
     })?;
     Ok(canonical_parent.join(file_name))
+}
+
+#[cfg(any(test, windows))]
+pub(super) fn require_strict_normalized_descendant(
+    database: &Path,
+    user_local: &Path,
+) -> Result<(), SharedRuntimeError> {
+    let is_normalized = |path: &Path| {
+        path.is_absolute()
+            && !path
+                .components()
+                .any(|component| matches!(component, Component::CurDir | Component::ParentDir))
+    };
+    let descendant = database
+        .strip_prefix(user_local)
+        .ok()
+        .is_some_and(|relative| !relative.as_os_str().is_empty());
+    if !is_normalized(database) || !is_normalized(user_local) || !descendant {
+        return Err(SharedRuntimeError::InvalidConfiguration(
+            "database path must be a strict normalized descendant of LOCALAPPDATA".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(super) fn normalize_database_candidate_path(
+    path: &Path,
+) -> Result<PathBuf, SharedRuntimeError> {
+    if path == Path::new(":memory:") {
+        return Err(SharedRuntimeError::InvalidConfiguration(
+            "shared plugin runtime requires a file-backed database".into(),
+        ));
+    }
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    match fs::symlink_metadata(&absolute) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                return Err(SharedRuntimeError::InvalidConfiguration(
+                    "database path must not be a symbolic link".into(),
+                ));
+            }
+            if !metadata.is_file() {
+                return Err(SharedRuntimeError::InvalidConfiguration(
+                    "database path must identify a regular file".into(),
+                ));
+            }
+            absolute.canonicalize().map_err(Into::into)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            normalize_missing_database_candidate(&absolute)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(windows)]
+fn normalize_missing_database_candidate(path: &Path) -> Result<PathBuf, SharedRuntimeError> {
+    let mut ancestor = path;
+    let mut missing = Vec::new();
+    loop {
+        match ancestor.canonicalize() {
+            Ok(mut normalized) => {
+                for component in missing.iter().rev() {
+                    normalized.push(component);
+                }
+                return Ok(normalized);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let component = ancestor.file_name().ok_or_else(|| {
+                    SharedRuntimeError::InvalidConfiguration(
+                        "database path has no existing ancestor".into(),
+                    )
+                })?;
+                missing.push(component.to_os_string());
+                ancestor = ancestor.parent().ok_or_else(|| {
+                    SharedRuntimeError::InvalidConfiguration(
+                        "database path has no existing ancestor".into(),
+                    )
+                })?;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn validate_windows_user_local_database(
+    database: &Path,
+    local_app_data: Option<&std::ffi::OsStr>,
+) -> Result<(), SharedRuntimeError> {
+    let local_app_data = local_app_data.ok_or_else(|| {
+        SharedRuntimeError::InvalidConfiguration(
+            "LOCALAPPDATA is required for the shared plugin runtime".into(),
+        )
+    })?;
+    let local_app_data = Path::new(local_app_data);
+    if !local_app_data.is_absolute() {
+        return Err(SharedRuntimeError::InvalidConfiguration(
+            "LOCALAPPDATA must be an absolute existing directory".into(),
+        ));
+    }
+    let metadata = fs::metadata(local_app_data).map_err(|_| {
+        SharedRuntimeError::InvalidConfiguration(
+            "LOCALAPPDATA must be an absolute existing directory".into(),
+        )
+    })?;
+    if !metadata.is_dir() {
+        return Err(SharedRuntimeError::InvalidConfiguration(
+            "LOCALAPPDATA must be an absolute existing directory".into(),
+        ));
+    }
+    let normalized_local_app_data = local_app_data.canonicalize().map_err(|_| {
+        SharedRuntimeError::InvalidConfiguration(
+            "LOCALAPPDATA must be an absolute existing directory".into(),
+        )
+    })?;
+    require_strict_normalized_descendant(database, &normalized_local_app_data)
 }
 
 pub(super) fn normalize_existing_database_path(path: &Path) -> Result<PathBuf, SharedRuntimeError> {
