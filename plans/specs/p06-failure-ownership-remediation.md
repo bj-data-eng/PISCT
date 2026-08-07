@@ -523,8 +523,11 @@ Required focused evidence:
    and never create another commit;
 4. publication incomplete-cleanup and executor-owner-loss injections record
    unknown external outcome and do not consume an attestation as known safe;
-5. a runtime-record replacement race cannot cause bytes from an unvalidated or
-   oversized replacement to be accepted;
+5. a runtime-record read checkpoint removes the path only after the descriptor
+   and its bytes were validated, then proves final-revalidation `NotFound`
+   returns transient absence without deserializing those predecessor bytes; a
+   neighboring injected non-`NotFound` final-revalidation I/O error remains
+   strict, and replacement or oversized bytes are never accepted;
 6. runtime-record publication rejects temporary-path and final-path replacement
    or link races without changing the replacement target or publishing an
    unvalidated bearer token;
