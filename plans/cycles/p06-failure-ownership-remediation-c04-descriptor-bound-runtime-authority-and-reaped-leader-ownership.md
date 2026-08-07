@@ -9,8 +9,8 @@
 - Reviewed specification:
   `plans/specs/p06-failure-ownership-remediation.md`
 - Specification revision: commit
-  `a826336f6d7b85ab06eb50cfca51128c0e8aab69`, normalized SHA-256
-  `059494abdf5b3202aa9cc3fe70f09e223c37fef8fd53831f153b479b088023f8`
+  `c34cf91e425f830802f249759856dfb926e2df9f`, normalized SHA-256
+  `57885690cf8d7729d63df6f2f3a7d49cae0786f1c75ba54aa9625e2b1d147ce4`
 - Specification sections: P06-S01, P06-S02, runtime rows in P06-S03,
   P06-S04.3, P06-S04.4, P06-S06.4, P06-S07, P06-S08, shared-runtime
   decomposition in P06-S12, runtime rows in P06-S13, items 5 through 9 plus
@@ -18,10 +18,9 @@
 - Reviewed sequence:
   `plans/sequences/p06-failure-ownership-remediation.md`
 - Sequence revision: commit
-  `a204d84f4dc8e97106cad4ddafbc16241d44868f`, normalized SHA-256
-  `b6d3f2880f287c251e5a547972e05e512246cde8d58655c606624eeb6195473c`
-- Sequence entry: P06-C04, Descriptor-bound runtime authority and reaped
-  leader ownership.
+  `382502c51257475f6c2a157f7a3e768c319929c2`, normalized SHA-256
+  `69879e3695f2a5a0be3d96c14eaffefe11078ba8977f3c1ef08a1a5ac92ee99f`
+- Sequence entry: P06-C04, Descriptor-bound runtime authority and reaped leader ownership.
 - Bounded outcome: runtime records are read and published only through the
   descriptor whose identity and bound were validated; Windows rejects a shared
   runtime database outside canonical `LOCALAPPDATA` before discovery or sidecar
@@ -68,9 +67,10 @@
   path inspection. Descriptor metadata must prove a regular single-link bounded
   disk file; descriptor and path identity must match before and after a bounded
   `MAX_RECORD_BYTES + 1` read. Deserialization uses only those descriptor bytes.
-- Absence is returned only when the path is absent before a descriptor opens.
-  Any replacement, link, special-file, identity, or byte-bound failure after an
-  open is an invalid record and never falls back to follower discovery bytes.
+- Absence is returned before open or when final path revalidation reports
+  `NotFound` after the descriptor remained valid; the latter discards its bytes.
+  Replacement, link, identity, bound, malformed, permission, and other I/O
+  failures remain strict and never supply follower discovery bytes.
 - Record publication creates a new temporary descriptor, validates it, writes and
   syncs through it, atomically renames it, then proves the same descriptor is the
   final path. A private `cfg(test)` checkpoint may replace the temporary or final
@@ -167,6 +167,8 @@
     post-metadata growth can bypass the path-size precheck;
   - `runtime_record_publication_rejects_temporary_and_final_replacement` fails
     because current publication does not revalidate temporary/final identity.
+  - `runtime_record_disappearance_during_descriptor_read_is_transient` exposes
+    fatal `NotFound`; the neighboring non-`NotFound` strict test lacks its seam.
 - Acceptance criteria:
   - no accepted read calls `fs::read(path)` or performs a second byte-source open;
   - Unix descriptor identity uses device/inode and exact single-link metadata;
@@ -181,14 +183,18 @@
   - temporary and final replacement fixtures preserve replacement target bytes
     and never publish an unvalidated token; an existing predecessor replaced at
     the removal/rename boundary is also byte-preserved on rejection;
-  - ordinary absent, valid, malformed, stale-generation, cleanup, and follower
-    discovery behavior remains green;
+  - final-revalidation `NotFound` after a validated read returns transient absence
+    without deserializing predecessor bytes; injected non-`NotFound` I/O remains
+    strict, and ordinary absent, valid, malformed, stale, cleanup, and discovery
+    behavior remains green;
   - no public API, dependency, schema, Windows-path policy, unrelated leader
     behavior, or unsafe change; the only leader edit removes its independent
     record-path mutation in favor of the authority-owned publication primitive.
 - Exact commands:
   - `cargo test --offline --locked --lib coordination::shared_runtime::tests::runtime_record_read_rejects_replacement_after_descriptor_validation -- --exact --nocapture`
   - `cargo test --offline --locked --lib coordination::shared_runtime::tests::runtime_record_read_rejects_descriptor_bytes_beyond_limit -- --exact --nocapture`
+  - `cargo test --offline --locked --lib coordination::shared_runtime::tests::runtime_record_disappearance_during_descriptor_read_is_transient -- --exact --nocapture`
+  - `cargo test --offline --locked --lib coordination::shared_runtime::tests::runtime_record_non_not_found_final_revalidation_error_is_strict -- --exact --nocapture`
   - `cargo test --offline --locked --lib coordination::shared_runtime::tests::runtime_record_publication_rejects_temporary_and_final_replacement -- --exact --nocapture`
   - `cargo test --offline --locked --lib coordination::shared_runtime::tests -- --nocapture`
   - `cargo fmt --check`
