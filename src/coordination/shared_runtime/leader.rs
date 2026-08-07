@@ -235,7 +235,7 @@ struct ShutdownReaperOwner {
     resources: Option<LeaderResources>,
     retention: FailClosedRetentionDestination,
     #[cfg(test)]
-    control: Option<LeaderReaperTestControl>,
+    control: Option<LeaderReaperTestProbe>,
 }
 
 impl ShutdownReaperOwner {
@@ -290,18 +290,18 @@ impl Drop for LeaderRuntime {
             return;
         };
         resources.tasks.request_shutdown();
+        #[cfg(test)]
+        let control = self.reaper_control.take();
         let reaper = ShutdownReaperOwner {
             resources: Some(resources),
             retention: std::mem::take(&mut self.retention),
             #[cfg(test)]
-            control: self.reaper_control.take(),
+            control: control.as_ref().map(LeaderReaperTestControl::reaper_probe),
         };
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             drop(reaper);
             return;
         };
-        #[cfg(test)]
-        let control = reaper.control.clone();
         let task = runtime.spawn(reaper.reap());
         #[cfg(test)]
         if let Some(control) = control {
@@ -376,6 +376,7 @@ impl FailClosedRetentionSink {
 #[derive(Debug, Clone)]
 pub(super) struct LeaderReaperTestControl {
     inner: Arc<LeaderReaperTestControlInner>,
+    cleanup: Arc<LeaderReaperTestCleanup>,
 }
 
 #[cfg(test)]
@@ -385,7 +386,18 @@ struct LeaderReaperTestControlInner {
     sink: FailClosedRetentionSink,
     transferred: AtomicBool,
     transferred_event: tokio::sync::Notify,
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+struct LeaderReaperTestCleanup {
     reaper_task: Mutex<Option<JoinHandle<()>>>,
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+struct LeaderReaperTestProbe {
+    inner: Arc<LeaderReaperTestControlInner>,
 }
 
 #[cfg(test)]
@@ -397,6 +409,8 @@ impl LeaderReaperTestControl {
                 sink,
                 transferred: AtomicBool::new(false),
                 transferred_event: tokio::sync::Notify::new(),
+            }),
+            cleanup: Arc::new(LeaderReaperTestCleanup {
                 reaper_task: Mutex::new(None),
             }),
         }
@@ -406,12 +420,18 @@ impl LeaderReaperTestControl {
         self.inner.sink.clone()
     }
 
+    fn reaper_probe(&self) -> LeaderReaperTestProbe {
+        LeaderReaperTestProbe {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+
     fn capture_reaper_task(&self, task: JoinHandle<()>) {
-        *lock_test(&self.inner.reaper_task) = Some(task);
+        *lock_test(&self.cleanup.reaper_task) = Some(task);
     }
 
     pub(super) fn take_reaper_task(&self) -> Option<JoinHandle<()>> {
-        lock_test(&self.inner.reaper_task).take()
+        lock_test(&self.cleanup.reaper_task).take()
     }
 
     pub(super) async fn wait_for_ownership_transfer(&self) {
@@ -427,7 +447,10 @@ impl LeaderReaperTestControl {
         .await
         .expect("reaper ownership-transfer deadline");
     }
+}
 
+#[cfg(test)]
+impl LeaderReaperTestProbe {
     async fn after_ownership_transfer(&self) {
         self.inner.transferred.store(true, Ordering::SeqCst);
         self.inner.transferred_event.notify_waiters();
@@ -435,6 +458,21 @@ impl LeaderReaperTestControl {
             LeaderReaperTestMode::Continue => {}
             LeaderReaperTestMode::Pause => std::future::pending::<()>().await,
             LeaderReaperTestMode::Panic => panic!("injected reaper panic after transfer"),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for LeaderReaperTestCleanup {
+    fn drop(&mut self) {
+        let Some(task) = lock_test(&self.reaper_task).take() else {
+            return;
+        };
+        task.abort();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            drop(runtime.spawn(async move {
+                let _ = task.await;
+            }));
         }
     }
 }

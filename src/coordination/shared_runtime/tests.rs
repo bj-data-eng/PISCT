@@ -202,6 +202,35 @@ async fn cancelled_reaper_retains_runtime_authority() {
 }
 
 #[tokio::test]
+async fn retained_fixture_releases_during_genuine_unwind_after_exclusion() {
+    let root = temporary_root("retained-fixture-unwind-release");
+    fs::create_dir(&root).expect("runtime root");
+    let unwind_root = root.clone();
+    let paths = RuntimePaths::for_database(
+        &normalize_database_path(&test_config(&root).database_path).expect("database path"),
+    );
+
+    let unwind = tokio::spawn(async move {
+        let (mut leader, paths) = open_test_leader(&unwind_root).await;
+        let sink = FailClosedRetentionSink::new();
+        let control = LeaderReaperTestControl::new(LeaderReaperTestMode::Pause, sink.clone());
+        leader.install_reaper_test_control(control.clone());
+
+        drop(leader);
+        control.wait_for_ownership_transfer().await;
+        assert_reacquisition_excluded(&paths).await;
+        panic!("exercise retained fixture cleanup during unwinding");
+    })
+    .await
+    .expect_err("fixture must unwind after observing exclusion");
+
+    assert!(unwind.is_panic(), "fixture task must unwind by panic");
+    let replacement = acquire_replacement_with_deadline(&paths).await;
+    drop(replacement);
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
+#[tokio::test]
 async fn leader_drop_without_runtime_retains_runtime_authority() {
     let root = temporary_root("leader-drop-without-runtime");
     fs::create_dir(&root).expect("runtime root");
