@@ -6,9 +6,9 @@
 - Reviewed specification:
   `plans/specs/p06-failure-ownership-remediation.md`
 - Reviewed specification commit:
-  `a826336f6d7b85ab06eb50cfca51128c0e8aab69`
+  `c34cf91e425f830802f249759856dfb926e2df9f`
 - Reviewed specification normalized SHA-256:
-  `059494abdf5b3202aa9cc3fe70f09e223c37fef8fd53831f153b479b088023f8`
+  `57885690cf8d7729d63df6f2f3a7d49cae0786f1c75ba54aa9625e2b1d147ce4`
 - Initiative boundary: internal-only remediation; no root integration or product
   API artifact.
 
@@ -107,8 +107,10 @@ and publish sequentially from `main`.
   reaper that releases only after proven shutdown and retains lease/runtime for
   peer, reaper, or repository-admission ambiguity; shared-runtime source and tests
   use the reviewed private module boundaries; affected documentation is accurate.
-- Exit evidence: record read/publication replacement and bound violations fail
-  closed, successful cancellation permits reacquisition, every unproven reaper or
+- Exit evidence: post-open final-revalidation disappearance returns transient
+  absence without deserializing predecessor bytes, while non-`NotFound` I/O and
+  record read/publication replacement or bound violations remain strict;
+  successful cancellation permits reacquisition, every unproven reaper or
   admission path excludes reacquisition, platform-independent checks pass, and
   the exact Windows runtime/process/leader command set is ready for execution on
   Windows.
