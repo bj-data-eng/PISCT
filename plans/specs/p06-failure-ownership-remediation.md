@@ -299,9 +299,15 @@ Runtime-record reading performs this sequence:
 7. revalidate descriptor-to-path identity before deserialization; and
 8. deserialize only the bounded bytes read from the validated descriptor.
 
-Not-found races return absence only when no descriptor was opened. Replacement,
-reparse/symlink, hard-link, special-file, and size violations return an invalid
-record and never deserialize attacker-selected replacement bytes.
+Not-found before a descriptor opens returns absence. After a descriptor opens,
+`NotFound` from the final descriptor-to-path identity revalidation also returns
+transient absence when the descriptor itself remained a regular, bounded,
+single-link file and the bounded bytes are discarded without deserialization;
+this is the publication window in which the validated predecessor disappeared
+before its replacement was installed. Replacement, identity mismatch,
+reparse/symlink, hard-link, special-file, size, malformed-record, permission,
+and every other I/O violation remain strict errors and never deserialize
+attacker-selected replacement bytes.
 
 ### P06-S07.2. Descriptor-bound publication
 
