@@ -36,12 +36,19 @@ stale runtime generation before opening Turso. Leader election therefore
 preserves one database owner while allowing independent sessions to receive the
 same MCP tool surface.
 
-The schema identity is `surgeist-agent:coordination:v5`. Before any
+The current schema identity is `surgeist-agent:coordination:v6`. Before any
 write-capable open, the primary database and its WAL/SHM sidecars are classified
-as one family. Only a completely absent family can initialize v5, and only an
-exact v5 family with a valid typed ledger can open. Every legacy, partial,
-mismatched, unavailable, or corrupt family fails closed without mutation or
-service startup. There is no compatibility reader or migration path.
+as one family. A completely absent family initializes directly as v6. An exact
+canonical v5 family with a valid typed ledger is the sole automatic predecessor:
+one immediate transaction revalidates it under the write boundary, applies the
+additive report-association catalog, validates exact v6, updates metadata last,
+and commits before a store or runtime handle is published. A failed transaction
+leaves the complete logical v5 catalog, metadata, and rows unchanged; a committed
+but unacknowledged migration reopens as exact v6 without replaying its DDL.
+Pre-v6 planning-review evidence and findings remain readable but explicitly
+unlinked because migration never invents an association. Every other legacy,
+partial, mismatched, unavailable, or corrupt family fails closed without mutation
+or service startup.
 
 The storage model contains:
 

@@ -40,7 +40,7 @@ use super::{
         CURRENT_SCHEMA_IDENTITY, CurrentSchemaContract, PROJECTION_SCHEMA_IDENTITY, SCHEMA_V5,
         SchemaContractError, install_current_schema,
     },
-    sha256,
+    schema_migration, sha256,
     transaction_boundary::{MutationClassification, MutationProcedure},
 };
 
@@ -63,6 +63,9 @@ pub enum CoordinationStoreError {
     Model(ModelError),
     DatabaseFamily(Box<DatabaseFamilyDiagnostic>),
     SchemaContract(SchemaContractError),
+    SchemaMigrationSourceMismatch,
+    SchemaMigrationResultMismatch,
+    SchemaMigrationMetadataMismatch,
     #[cfg(test)]
     UnsupportedSchema {
         found: Vec<String>,
@@ -171,6 +174,14 @@ impl fmt::Display for CoordinationStoreError {
             Self::Model(error) => error.fmt(formatter),
             Self::DatabaseFamily(diagnostic) => diagnostic.fmt(formatter),
             Self::SchemaContract(error) => error.fmt(formatter),
+            Self::SchemaMigrationSourceMismatch => formatter.write_str(
+                "coordination schema migration source changed before the migration transaction",
+            ),
+            Self::SchemaMigrationResultMismatch => formatter
+                .write_str("coordination schema migration did not produce the exact v6 catalog"),
+            Self::SchemaMigrationMetadataMismatch => formatter.write_str(
+                "coordination schema migration did not update exactly the canonical metadata",
+            ),
             #[cfg(test)]
             Self::UnsupportedSchema { found } => {
                 write!(
@@ -657,9 +668,8 @@ impl CoordinationStore {
             DatabaseFamilyState::FamilyAbsent => {
                 Self::initialize_path(path, repository_mutations).await
             }
-            DatabaseFamilyState::ExactV5 | DatabaseFamilyState::ExactV6 => {
-                Self::open_exact_path(path, repository_mutations).await
-            }
+            DatabaseFamilyState::ExactV5 => Self::migrate_v5_path(path, repository_mutations).await,
+            DatabaseFamilyState::ExactV6 => Self::open_exact_path(path, repository_mutations).await,
             _ => Err(CoordinationStoreError::DatabaseFamily(Box::new(
                 classification
                     .diagnostic(path)
@@ -700,6 +710,18 @@ impl CoordinationStore {
             .to_str()
             .ok_or_else(|| CoordinationStoreError::InvalidPath(path.to_path_buf()))?;
         let database = Builder::new_local(path_text).build().await?;
+        Ok(Self::from_open_database(database, repository_mutations))
+    }
+
+    async fn migrate_v5_path(
+        path: &Path,
+        repository_mutations: Arc<RepositoryMutationAdmissionRegistry>,
+    ) -> Result<Self, CoordinationStoreError> {
+        let path_text = path
+            .to_str()
+            .ok_or_else(|| CoordinationStoreError::InvalidPath(path.to_path_buf()))?;
+        let database = Builder::new_local(path_text).build().await?;
+        schema_migration::migrate_canonical_v5(&database).await?;
         Ok(Self::from_open_database(database, repository_mutations))
     }
 

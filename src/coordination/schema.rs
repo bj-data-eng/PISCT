@@ -124,6 +124,13 @@ pub(super) async fn install_current_schema(
     Ok(())
 }
 
+pub(super) async fn install_v6_migration_additions(
+    connection: &Connection,
+) -> Result<(), SchemaContractError> {
+    connection.sql_execute_batch(SCHEMA_V6_ADDITIONS).await?;
+    Ok(())
+}
+
 #[derive(Debug)]
 pub(super) enum SchemaContractError {
     Backend(TursoError),

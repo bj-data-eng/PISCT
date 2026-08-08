@@ -33,6 +33,7 @@ mod request_workspace;
 mod role;
 mod runtime;
 mod schema;
+mod schema_migration;
 mod search;
 mod sha256;
 mod shared_runtime;

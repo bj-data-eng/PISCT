@@ -738,6 +738,7 @@ mod tests {
         net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener},
         path::{Path, PathBuf},
         process::{Command, Stdio},
+        time::Duration,
     };
 
     use serde_json::{Value as JsonValue, json};
@@ -753,11 +754,12 @@ mod tests {
         },
         runtime::{CoordinationRuntimeConfig, DEFAULT_DASHBOARD_ADDRESS},
         schema::{
-            CURRENT_SCHEMA_IDENTITY, PREDECESSOR_SCHEMA_IDENTITY, SCHEMA_V5, SchemaContract,
-            SchemaObject,
+            CURRENT_SCHEMA_IDENTITY, CurrentSchemaContract, PREDECESSOR_SCHEMA_IDENTITY, SCHEMA_V5,
+            SchemaContract, SchemaObject,
         },
         shared_runtime,
         store::{CoordinationStore, CoordinationStoreError},
+        transaction_boundary::{InterruptionPoint, MutationClassification, with_interruption},
     };
 
     const V4_IDENTITY: &str = "surgeist-agent:coordination:v4";
@@ -1335,6 +1337,133 @@ mod tests {
         drop(database);
     }
 
+    async fn seed_legacy_review_rows(path: &Path) {
+        let database = Builder::new_local(path.to_str().expect("UTF-8 fixture path"))
+            .build()
+            .await
+            .expect("legacy review fixture database");
+        database
+            .connect()
+            .expect("legacy review fixture connection")
+            .sql_execute_batch(
+                "INSERT INTO coordination_findings (
+                    finding_id, workspace_id, finding_kind, snapshot_id, revision_id,
+                    section_id, assignment_id, severity, summary, detail, disposition,
+                    recorded_sequence, invalidated_sequence
+                 ) VALUES (
+                    'legacy-finding', 'legacy-workspace', 'planning', 'legacy-snapshot',
+                    'legacy-revision', 'legacy-section', NULL, 'high',
+                    'legacy summary', 'legacy detail — preserve bytes', 'open', 41, NULL
+                 );
+                 INSERT INTO coordination_planning_review_evidence (
+                    evidence_id, workspace_id, snapshot_id, disposition,
+                    recorded_sequence, invalidated_sequence
+                 ) VALUES (
+                    'legacy-evidence', 'legacy-workspace', 'legacy-snapshot',
+                    'changes_requested', 42, NULL
+                 );",
+            )
+            .await
+            .expect("legacy review fixture rows");
+    }
+
+    async fn query_text_rows(
+        connection: &Connection,
+        query: &str,
+        width: usize,
+    ) -> Vec<Vec<String>> {
+        let mut rows = connection
+            .sql_query(query, Vec::<Value>::new())
+            .await
+            .expect("logical row query");
+        let mut result = Vec::new();
+        while let Some(row) = rows.next().await.expect("logical row") {
+            result.push(
+                (0..width)
+                    .map(|column| row.get::<String>(column).expect("logical row value"))
+                    .collect(),
+            );
+        }
+        result
+    }
+
+    async fn legacy_review_rows(path: &Path) -> (Vec<Vec<String>>, Vec<Vec<String>>) {
+        let database = Builder::new_local(path.to_str().expect("UTF-8 fixture path"))
+            .build()
+            .await
+            .expect("legacy review read database");
+        let connection = database.connect().expect("legacy review read connection");
+        let findings = query_text_rows(
+            &connection,
+            "SELECT finding_id, workspace_id, finding_kind,
+                    COALESCE(snapshot_id, '<null>'), COALESCE(revision_id, '<null>'),
+                    COALESCE(section_id, '<null>'), COALESCE(assignment_id, '<null>'),
+                    severity, summary, detail, disposition,
+                    CAST(recorded_sequence AS TEXT),
+                    COALESCE(CAST(invalidated_sequence AS TEXT), '<null>')
+             FROM coordination_findings
+             ORDER BY finding_id",
+            13,
+        )
+        .await;
+        let evidence = query_text_rows(
+            &connection,
+            "SELECT evidence_id, workspace_id, snapshot_id, disposition,
+                    CAST(recorded_sequence AS TEXT),
+                    COALESCE(CAST(invalidated_sequence AS TEXT), '<null>')
+             FROM coordination_planning_review_evidence
+             ORDER BY evidence_id",
+            6,
+        )
+        .await;
+        (findings, evidence)
+    }
+
+    async fn assert_exact_v6_store(store: &CoordinationStore) {
+        let connection = store.database.connect().expect("exact-v6 connection");
+        let contract = CurrentSchemaContract::compiled()
+            .await
+            .expect("compiled v6 contract");
+        assert_eq!(schema_objects(&connection).await, contract.objects());
+        let metadata = query_text_rows(
+            &connection,
+            "SELECT key, value FROM coordination_schema_metadata ORDER BY key",
+            2,
+        )
+        .await;
+        assert_eq!(
+            metadata,
+            contract
+                .metadata()
+                .into_iter()
+                .map(|(key, value)| vec![key, value])
+                .collect::<Vec<_>>()
+        );
+    }
+
+    async fn report_association_count(path: &Path) -> i64 {
+        let database = Builder::new_local(path.to_str().expect("UTF-8 fixture path"))
+            .build()
+            .await
+            .expect("report association read database");
+        let connection = database
+            .connect()
+            .expect("report association read connection");
+        let mut rows = connection
+            .sql_query(
+                "SELECT COUNT(*) FROM coordination_planning_review_report_findings",
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("report association count query");
+        rows.next()
+            .await
+            .expect("report association count row")
+            .expect("report association count")
+            .get::<i64>(0)
+            .expect("report association count value")
+    }
+
     async fn create_hierarchy_ledger(path: &Path) -> CoordinationStore {
         let store = CoordinationStore::open_isolated(path)
             .await
@@ -1493,41 +1622,6 @@ mod tests {
         }
         insert_metadata(&database, &[("schema_contract_digest", contract.digest())]).await;
         drop(database);
-    }
-
-    async fn assert_exact_v5_store(store: &CoordinationStore) {
-        let connection = store.database.connect().expect("exact-v5 connection");
-        let contract = compiled_contract().await;
-        assert_eq!(schema_objects(&connection).await, contract.objects());
-        let mut rows = connection
-            .sql_query(
-                "SELECT key, value
-                 FROM coordination_schema_metadata
-                 ORDER BY key",
-                Vec::<Value>::new(),
-            )
-            .await
-            .expect("exact-v5 metadata query");
-        let mut metadata = Vec::new();
-        while let Some(row) = rows.next().await.expect("exact-v5 metadata row") {
-            metadata.push((
-                row.get::<String>(0).expect("metadata key"),
-                row.get::<String>(1).expect("metadata value"),
-            ));
-        }
-        assert_eq!(
-            metadata,
-            vec![
-                (
-                    "schema_contract_digest".to_owned(),
-                    contract.digest().to_owned()
-                ),
-                (
-                    "schema_identity".to_owned(),
-                    PREDECESSOR_SCHEMA_IDENTITY.to_owned()
-                ),
-            ]
-        );
     }
 
     #[tokio::test]
@@ -1696,14 +1790,188 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exact_v5_opens_without_initialization_effect() {
-        let root = TestRoot::new("p04-t02-exact-v5");
+    async fn canonical_v5_migrates_atomically_to_exact_v6_without_row_loss() {
+        let root = TestRoot::new("p07-c01-t02-canonical-v5-migration");
         let database = root.database();
         create_exact_v5(&database).await;
+        seed_legacy_review_rows(&database).await;
+        let before_rows = legacy_review_rows(&database).await;
+
         let store = CoordinationStore::open_isolated(&database)
             .await
-            .expect("exact-v5 family opens");
-        assert_exact_v5_store(&store).await;
+            .expect("exact-v5 family migrates");
+        assert_exact_v6_store(&store).await;
+        assert_eq!(legacy_review_rows(&database).await, before_rows);
+        drop(store);
+
+        shared_runtime::elect_for_test(CoordinationRuntimeConfig {
+            database_path: database.clone(),
+            dashboard_address: unbound_loopback_address(),
+        })
+        .await
+        .expect("migrated v6 passes runtime admission");
+
+        let cli_address = unbound_loopback_address();
+        let mut child = Command::new(binary_path())
+            .arg("serve")
+            .env("SURGEIST_COORDINATION_DB", &database)
+            .env("SURGEIST_DASHBOARD_ADDR", cli_address.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("migrated v6 CLI admission");
+        let runtime_record = runtime_sidecar(&database, ".runtime.json");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if runtime_record.exists() {
+                break;
+            }
+            if let Some(status) = child.try_wait().expect("CLI admission status") {
+                panic!("migrated v6 CLI exited before publishing its runtime record: {status}");
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "migrated v6 CLI did not publish its runtime record before the deadline"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            super::classify(&database).await.state(),
+            Some(super::DatabaseFamilyState::ExactV6)
+        );
+        child.kill().expect("terminate admitted CLI fixture");
+        child.wait().expect("reap admitted CLI fixture");
+    }
+
+    #[tokio::test]
+    async fn failed_v5_migration_rolls_back_catalog_rows_and_metadata() {
+        let root = TestRoot::new("p07-c01-t02-v5-rollback");
+        let database = root.database();
+        create_exact_v5(&database).await;
+        seed_legacy_review_rows(&database).await;
+        let before_rows = legacy_review_rows(&database).await;
+        let before_database = Builder::new_local(database.to_str().expect("UTF-8 fixture path"))
+            .build()
+            .await
+            .expect("pre-migration database");
+        let before_connection = before_database.connect().expect("pre-migration connection");
+        let before_catalog = schema_objects(&before_connection).await;
+        let before_metadata = query_text_rows(
+            &before_connection,
+            "SELECT key, value FROM coordination_schema_metadata ORDER BY key",
+            2,
+        )
+        .await;
+        drop(before_connection);
+        drop(before_database);
+
+        let error = with_interruption(
+            MutationClassification::MigrateSchema,
+            InterruptionPoint::BeforeCommit,
+            CoordinationStore::open_isolated(&database),
+        )
+        .await
+        .expect_err("interrupted migration must fail before store publication");
+        assert!(matches!(error, CoordinationStoreError::Backend(_)));
+
+        let after_database = Builder::new_local(database.to_str().expect("UTF-8 fixture path"))
+            .build()
+            .await
+            .expect("post-interruption database");
+        let after_connection = after_database
+            .connect()
+            .expect("post-interruption connection");
+        assert_eq!(schema_objects(&after_connection).await, before_catalog);
+        assert_eq!(
+            query_text_rows(
+                &after_connection,
+                "SELECT key, value FROM coordination_schema_metadata ORDER BY key",
+                2,
+            )
+            .await,
+            before_metadata
+        );
+        assert_eq!(legacy_review_rows(&database).await, before_rows);
+        assert_eq!(
+            super::classify(&database).await.state(),
+            Some(super::DatabaseFamilyState::ExactV5)
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_v5_openers_observe_only_complete_v6() {
+        let root = TestRoot::new("p07-c01-t02-concurrent-v5-openers");
+        let database = root.database();
+        create_exact_v5(&database).await;
+        seed_legacy_review_rows(&database).await;
+        let before_rows = legacy_review_rows(&database).await;
+
+        let (first, second) = tokio::join!(
+            CoordinationStore::open_isolated(&database),
+            CoordinationStore::open_isolated(&database),
+        );
+        for result in [first, second] {
+            match result {
+                Ok(store) => assert_exact_v6_store(&store).await,
+                Err(CoordinationStoreError::Backend(_)) => {
+                    let retry = CoordinationStore::open_isolated(&database)
+                        .await
+                        .expect("retryable concurrent opener recovers");
+                    assert_exact_v6_store(&retry).await;
+                }
+                Err(error) => panic!("concurrent opener returned destructive error: {error}"),
+            }
+        }
+        assert_eq!(legacy_review_rows(&database).await, before_rows);
+        assert_eq!(
+            super::classify(&database).await.state(),
+            Some(super::DatabaseFamilyState::ExactV6)
+        );
+    }
+
+    #[tokio::test]
+    async fn committed_unacknowledged_v5_migration_reopens_as_exact_v6() {
+        let root = TestRoot::new("p07-c01-t02-lost-migration-ack");
+        let database = root.database();
+        create_exact_v5(&database).await;
+        seed_legacy_review_rows(&database).await;
+        let before_rows = legacy_review_rows(&database).await;
+
+        let error = with_interruption(
+            MutationClassification::MigrateSchema,
+            InterruptionPoint::AfterCommitBeforeAcknowledge,
+            CoordinationStore::open_isolated(&database),
+        )
+        .await
+        .expect_err("committed migration acknowledgement is lost");
+        assert!(matches!(error, CoordinationStoreError::Backend(_)));
+        assert_eq!(
+            super::classify(&database).await.state(),
+            Some(super::DatabaseFamilyState::ExactV6)
+        );
+
+        let reopened = CoordinationStore::open_isolated(&database)
+            .await
+            .expect("committed migration reopens without replay");
+        assert_exact_v6_store(&reopened).await;
+        assert_eq!(legacy_review_rows(&database).await, before_rows);
+    }
+
+    #[tokio::test]
+    async fn migrated_legacy_review_rows_remain_unlinked() {
+        let root = TestRoot::new("p07-c01-t02-unlinked-legacy-review");
+        let database = root.database();
+        create_exact_v5(&database).await;
+        seed_legacy_review_rows(&database).await;
+        let before_rows = legacy_review_rows(&database).await;
+
+        let store = CoordinationStore::open_isolated(&database)
+            .await
+            .expect("legacy review database migrates");
+        assert_exact_v6_store(&store).await;
+        assert_eq!(legacy_review_rows(&database).await, before_rows);
+        assert_eq!(report_association_count(&database).await, 0);
     }
 
     #[tokio::test]

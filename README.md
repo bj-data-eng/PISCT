@@ -38,11 +38,14 @@ See [coordination authority](docs/coordination-authority.md), the
 
 ## Server-Owned Hierarchy
 
-The incompatible local schema identity is
-`surgeist-agent:coordination:v5`. Ordinary hierarchy creation has one public
-operation, `coordinator_create`; the server allocates the next canonical path
-and no caller supplies a new code or path. Parentless project creation reads
-the current allocation cursor from unscoped `coordinator_status`. Child
+The current local schema identity is `surgeist-agent:coordination:v6`. An exact
+canonical v5 database is the sole automatic predecessor: it migrates additively
+and atomically to v6 before any store or runtime handle is published. Existing
+planning-review evidence and findings remain unlinked because migration never
+guesses a historical report association. Ordinary hierarchy creation has one
+public operation, `coordinator_create`; the server allocates the next canonical
+path and no caller supplies a new code or path. Parentless project creation
+reads the current allocation cursor from unscoped `coordinator_status`. Child
 creation copies the exact authorization and live target allocation cursor from
 `coordinator_prompt`.
 
