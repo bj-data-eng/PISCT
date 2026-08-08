@@ -16,7 +16,10 @@ use turso::{
 };
 
 use super::{
-    schema::{SCHEMA_IDENTITY, SchemaContract, SchemaContractError},
+    schema::{
+        CURRENT_SCHEMA_IDENTITY, CurrentSchemaContract, PREDECESSOR_SCHEMA_IDENTITY,
+        PredecessorSchemaContract, SchemaContract, SchemaContractError,
+    },
     store::{
         CoordinationStoreError, validate_core_ledger_read_only,
         validate_specialized_receipts_read_only,
@@ -39,6 +42,7 @@ pub(super) enum DatabaseFamilyState {
     MissingIdentity,
     IdentityMismatch,
     StructureMismatch,
+    ExactV6,
     ExactV5,
 }
 
@@ -55,6 +59,7 @@ impl DatabaseFamilyState {
             Self::MissingIdentity => "missing_identity",
             Self::IdentityMismatch => "identity_mismatch",
             Self::StructureMismatch => "structure_mismatch",
+            Self::ExactV6 => "exact_v6",
             Self::ExactV5 => "exact_v5",
         }
     }
@@ -144,7 +149,10 @@ impl DatabaseFamilyClassification {
                 ))
             }
             Self::Family {
-                state: DatabaseFamilyState::FamilyAbsent | DatabaseFamilyState::ExactV5,
+                state:
+                    DatabaseFamilyState::FamilyAbsent
+                    | DatabaseFamilyState::ExactV6
+                    | DatabaseFamilyState::ExactV5,
                 ..
             } => None,
             Self::Family {
@@ -174,9 +182,9 @@ impl DatabaseFamilyClassification {
                 observed_schema,
             } => Some(DatabaseFamilyDiagnostic::Schema(SchemaDiagnostic {
                 code: "schema_mismatch",
-                message: "coordination database family is not the exact v5 schema",
+                message: "coordination database family is not the exact v6 schema",
                 retryable: false,
-                expected_schema: SCHEMA_IDENTITY,
+                expected_schema: CURRENT_SCHEMA_IDENTITY,
                 observed_schema: observed_schema.clone(),
                 database_state: state.as_str(),
                 database_path,
@@ -348,38 +356,50 @@ async fn classify_readable_family(database_path: &Path) -> DatabaseFamilyClassif
             return DatabaseFamilyClassification::new(DatabaseFamilyState::MissingIdentity);
         }
     };
-    if identity != SCHEMA_IDENTITY {
+    let exact_state = if identity == CURRENT_SCHEMA_IDENTITY {
+        let contract = match CurrentSchemaContract::compiled().await {
+            Ok(contract) => contract,
+            Err(_) => {
+                return DatabaseFamilyClassification::observed(
+                    DatabaseFamilyState::StructureMismatch,
+                    identity,
+                );
+            }
+        };
+        if objects.as_slice() != contract.objects()
+            || schema_metadata(&connection).await.ok().as_ref() != Some(&contract.metadata())
+        {
+            return DatabaseFamilyClassification::observed(
+                DatabaseFamilyState::StructureMismatch,
+                identity,
+            );
+        }
+        DatabaseFamilyState::ExactV6
+    } else if identity == PREDECESSOR_SCHEMA_IDENTITY {
+        let contract = match PredecessorSchemaContract::compiled().await {
+            Ok(contract) => contract,
+            Err(_) => {
+                return DatabaseFamilyClassification::observed(
+                    DatabaseFamilyState::StructureMismatch,
+                    identity,
+                );
+            }
+        };
+        if objects.as_slice() != contract.objects()
+            || schema_metadata(&connection).await.ok().as_ref() != Some(&contract.metadata())
+        {
+            return DatabaseFamilyClassification::observed(
+                DatabaseFamilyState::StructureMismatch,
+                identity,
+            );
+        }
+        DatabaseFamilyState::ExactV5
+    } else {
         return DatabaseFamilyClassification::observed(
             DatabaseFamilyState::IdentityMismatch,
             identity,
         );
-    }
-
-    let contract = match SchemaContract::compiled().await {
-        Ok(contract) => contract,
-        Err(_) => {
-            return DatabaseFamilyClassification::observed(
-                DatabaseFamilyState::StructureMismatch,
-                identity,
-            );
-        }
     };
-    if objects.as_slice() != contract.objects() {
-        return DatabaseFamilyClassification::observed(
-            DatabaseFamilyState::StructureMismatch,
-            identity,
-        );
-    }
-
-    match schema_metadata(&connection).await {
-        Ok(metadata) if metadata == contract.metadata() => {}
-        Ok(_) | Err(_) => {
-            return DatabaseFamilyClassification::observed(
-                DatabaseFamilyState::StructureMismatch,
-                identity,
-            );
-        }
-    }
 
     match replay_invariants_hold(&connection).await {
         Ok(true) => {}
@@ -401,7 +421,7 @@ async fn classify_readable_family(database_path: &Path) -> DatabaseFamilyClassif
         return DatabaseFamilyClassification::from_validation_error(error);
     }
     match validate_specialized_receipts_read_only(&connection).await {
-        Ok(()) => DatabaseFamilyClassification::new(DatabaseFamilyState::ExactV5),
+        Ok(()) => DatabaseFamilyClassification::new(exact_state),
         Err(error) => DatabaseFamilyClassification::from_validation_error(error),
     }
 }
@@ -732,7 +752,10 @@ mod tests {
             WorkspaceAllocationCursor, WorkspaceDisplayLabel, WorkspaceProvenanceKey,
         },
         runtime::{CoordinationRuntimeConfig, DEFAULT_DASHBOARD_ADDRESS},
-        schema::{SCHEMA_IDENTITY, SCHEMA_V5, SchemaContract, SchemaObject},
+        schema::{
+            CURRENT_SCHEMA_IDENTITY, PREDECESSOR_SCHEMA_IDENTITY, SCHEMA_V5, SchemaContract,
+            SchemaObject,
+        },
         shared_runtime,
         store::{CoordinationStore, CoordinationStoreError},
     };
@@ -843,9 +866,9 @@ mod tests {
             }),
             _ => json!({
                 "code": SCHEMA_MISMATCH,
-                "message": "coordination database family is not the exact v5 schema",
+                "message": "coordination database family is not the exact v6 schema",
                 "retryable": false,
-                "expected_schema": SCHEMA_IDENTITY,
+                "expected_schema": CURRENT_SCHEMA_IDENTITY,
                 "observed_schema": observed_schema,
                 "database_state": state,
                 "database_path": database.to_string_lossy(),
@@ -1304,7 +1327,7 @@ mod tests {
         insert_metadata(
             &database,
             &[
-                ("schema_identity", SCHEMA_IDENTITY),
+                ("schema_identity", PREDECESSOR_SCHEMA_IDENTITY),
                 ("schema_contract_digest", contract.digest()),
             ],
         )
@@ -1472,7 +1495,7 @@ mod tests {
         drop(database);
     }
 
-    async fn assert_exact_store(store: &CoordinationStore) {
+    async fn assert_exact_v5_store(store: &CoordinationStore) {
         let connection = store.database.connect().expect("exact-v5 connection");
         let contract = compiled_contract().await;
         assert_eq!(schema_objects(&connection).await, contract.objects());
@@ -1499,13 +1522,16 @@ mod tests {
                     "schema_contract_digest".to_owned(),
                     contract.digest().to_owned()
                 ),
-                ("schema_identity".to_owned(), SCHEMA_IDENTITY.to_owned()),
+                (
+                    "schema_identity".to_owned(),
+                    PREDECESSOR_SCHEMA_IDENTITY.to_owned()
+                ),
             ]
         );
     }
 
     #[tokio::test]
-    async fn family_absent_initializes_atomically_as_exact_v5() {
+    async fn family_absent_initializes_atomically_as_exact_v6() {
         let root = TestRoot::new("p04-t02-family-absent");
         let database = root.database();
         assert!(tree_snapshot(&root.path).is_empty());
@@ -1513,13 +1539,38 @@ mod tests {
         let store = CoordinationStore::open_isolated(&database)
             .await
             .expect("absent family initializes");
-        assert_exact_store(&store).await;
+        let classification = super::classify(&database).await;
+        assert_eq!(
+            classification
+                .state()
+                .map(super::DatabaseFamilyState::as_str),
+            Some("exact_v6")
+        );
         drop(store);
 
         let reopened = CoordinationStore::open_isolated(&database)
             .await
-            .expect("initialized exact-v5 family reopens");
-        assert_exact_store(&reopened).await;
+            .expect("initialized exact-v6 family reopens");
+        let connection = reopened.database.connect().expect("v6 connection");
+        let mut rows = connection
+            .sql_query(
+                "SELECT key, value
+                 FROM coordination_schema_metadata
+                 ORDER BY key",
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("v6 metadata query");
+        let mut metadata = Vec::new();
+        while let Some(row) = rows.next().await.expect("v6 metadata row") {
+            metadata.push((
+                row.get::<String>(0).expect("metadata key"),
+                row.get::<String>(1).expect("metadata value"),
+            ));
+        }
+        assert_eq!(metadata.len(), 2);
+        assert_eq!(metadata[1].0, "schema_identity");
+        assert_eq!(metadata[1].1, "surgeist-agent:coordination:v6");
     }
 
     #[tokio::test]
@@ -1639,7 +1690,7 @@ mod tests {
             &root,
             &database,
             "structure_mismatch",
-            Some(SCHEMA_IDENTITY),
+            Some(PREDECESSOR_SCHEMA_IDENTITY),
         )
         .await;
     }
@@ -1652,7 +1703,7 @@ mod tests {
         let store = CoordinationStore::open_isolated(&database)
             .await
             .expect("exact-v5 family opens");
-        assert_exact_store(&store).await;
+        assert_exact_v5_store(&store).await;
     }
 
     #[tokio::test]
@@ -1839,7 +1890,7 @@ mod tests {
         insert_metadata(
             &fixture,
             &[
-                ("schema_identity", SCHEMA_IDENTITY),
+                ("schema_identity", PREDECESSOR_SCHEMA_IDENTITY),
                 ("schema_contract_digest", contract.digest()),
             ],
         )
@@ -1849,7 +1900,7 @@ mod tests {
             &root,
             &database,
             "structure_mismatch",
-            Some(SCHEMA_IDENTITY),
+            Some(PREDECESSOR_SCHEMA_IDENTITY),
         )
         .await;
     }
@@ -1878,7 +1929,7 @@ mod tests {
             &root,
             &database,
             "structure_mismatch",
-            Some(SCHEMA_IDENTITY),
+            Some(PREDECESSOR_SCHEMA_IDENTITY),
         )
         .await;
     }
@@ -1910,7 +1961,7 @@ mod tests {
             &root,
             &database,
             "structure_mismatch",
-            Some(SCHEMA_IDENTITY),
+            Some(PREDECESSOR_SCHEMA_IDENTITY),
         )
         .await;
     }
@@ -1938,7 +1989,7 @@ mod tests {
             &root,
             &database,
             "structure_mismatch",
-            Some(SCHEMA_IDENTITY),
+            Some(PREDECESSOR_SCHEMA_IDENTITY),
         )
         .await;
     }
@@ -1968,7 +2019,7 @@ mod tests {
             &root,
             &database,
             "structure_mismatch",
-            Some(SCHEMA_IDENTITY),
+            Some(PREDECESSOR_SCHEMA_IDENTITY),
         )
         .await;
     }
@@ -1997,7 +2048,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stopped_v4_deletion_recreates_clean_exact_v5() {
+    async fn stopped_v4_deletion_recreates_clean_exact_v6() {
         let root = TestRoot::new("p04-t02-v4-recreation");
         let database = root.database();
         let v4 = create_schema_family(
@@ -2037,8 +2088,12 @@ mod tests {
 
         let store = CoordinationStore::open_isolated(&database)
             .await
-            .expect("deleted v4 family recreates as exact v5");
-        assert_exact_store(&store).await;
+            .expect("deleted v4 family recreates as exact v6");
+        assert_eq!(
+            super::classify(&database).await.state(),
+            Some(super::DatabaseFamilyState::ExactV6)
+        );
+        drop(store);
     }
 
     #[test]

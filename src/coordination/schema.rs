@@ -7,7 +7,9 @@ use turso::{Builder, Connection, Error as TursoError, Value};
 
 use super::sha256;
 
-pub(super) const SCHEMA_IDENTITY: &str = "surgeist-agent:coordination:v5";
+pub(super) const CURRENT_SCHEMA_IDENTITY: &str = "surgeist-agent:coordination:v6";
+pub(super) const PREDECESSOR_SCHEMA_IDENTITY: &str = "surgeist-agent:coordination:v5";
+pub(super) const PROJECTION_SCHEMA_IDENTITY: &str = PREDECESSOR_SCHEMA_IDENTITY;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(super) struct SchemaObject {
@@ -49,10 +51,12 @@ impl SchemaContract {
         &self.digest
     }
 
-    pub(super) async fn compiled() -> Result<Self, SchemaContractError> {
+    async fn compiled(schema: &[&str]) -> Result<Self, SchemaContractError> {
         let database = Builder::new_local(":memory:").build().await?;
         let connection = database.connect()?;
-        connection.sql_execute_batch(SCHEMA_V5).await?;
+        for ddl in schema {
+            connection.sql_execute_batch(ddl).await?;
+        }
         Self::from_sorted_objects(read_schema_objects(&connection).await?).map_err(Into::into)
     }
 
@@ -62,15 +66,62 @@ impl SchemaContract {
         read_schema_objects(connection).await
     }
 
-    pub(super) fn metadata(&self) -> Vec<(String, String)> {
+    fn metadata(&self, identity: &str) -> Vec<(String, String)> {
         vec![
             (
                 "schema_contract_digest".to_owned(),
                 self.digest().to_owned(),
             ),
-            ("schema_identity".to_owned(), SCHEMA_IDENTITY.to_owned()),
+            ("schema_identity".to_owned(), identity.to_owned()),
         ]
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CurrentSchemaContract(SchemaContract);
+
+impl CurrentSchemaContract {
+    pub(super) async fn compiled() -> Result<Self, SchemaContractError> {
+        SchemaContract::compiled(&SCHEMA_V6).await.map(Self)
+    }
+
+    pub(super) fn objects(&self) -> &[SchemaObject] {
+        self.0.objects()
+    }
+
+    pub(super) fn digest(&self) -> &str {
+        self.0.digest()
+    }
+
+    pub(super) fn metadata(&self) -> Vec<(String, String)> {
+        self.0.metadata(CURRENT_SCHEMA_IDENTITY)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PredecessorSchemaContract(SchemaContract);
+
+impl PredecessorSchemaContract {
+    pub(super) async fn compiled() -> Result<Self, SchemaContractError> {
+        SchemaContract::compiled(&[SCHEMA_V5]).await.map(Self)
+    }
+
+    pub(super) fn objects(&self) -> &[SchemaObject] {
+        self.0.objects()
+    }
+
+    pub(super) fn metadata(&self) -> Vec<(String, String)> {
+        self.0.metadata(PREDECESSOR_SCHEMA_IDENTITY)
+    }
+}
+
+pub(super) async fn install_current_schema(
+    connection: &Connection,
+) -> Result<(), SchemaContractError> {
+    for ddl in SCHEMA_V6 {
+        connection.sql_execute_batch(ddl).await?;
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -170,6 +221,7 @@ pub(super) const TABLES: &[&str] = &[
     "coordination_import_receipts",
     "coordination_lifecycle_decisions",
     "coordination_planning_review_evidence",
+    "coordination_planning_review_report_findings",
     "coordination_planning_snapshots",
     "coordination_project_planning_projection",
     "coordination_project_repository_projection",
@@ -972,3 +1024,49 @@ BEGIN
     SELECT RAISE(ABORT, 'coordination role events are append-only');
 END;
 ";
+
+const SCHEMA_V6_ADDITIONS: &str = r"
+CREATE TABLE coordination_planning_review_report_findings (
+    workspace_id TEXT NOT NULL,
+    evidence_id TEXT NOT NULL,
+    finding_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL CHECK (ordinal BETWEEN 1 AND 64),
+    PRIMARY KEY (evidence_id, ordinal),
+    UNIQUE (evidence_id, finding_id),
+    UNIQUE (finding_id)
+);
+CREATE INDEX coordination_planning_review_report_findings_workspace_evidence
+    ON coordination_planning_review_report_findings (workspace_id, evidence_id, ordinal);
+CREATE INDEX coordination_planning_review_report_findings_workspace_finding
+    ON coordination_planning_review_report_findings (workspace_id, finding_id);
+CREATE TRIGGER coordination_planning_review_report_findings_valid_links
+BEFORE INSERT ON coordination_planning_review_report_findings
+WHEN NOT EXISTS (
+    SELECT 1
+    FROM coordination_planning_review_evidence evidence
+    WHERE evidence.evidence_id = NEW.evidence_id
+      AND evidence.workspace_id = NEW.workspace_id
+)
+OR NOT EXISTS (
+    SELECT 1
+    FROM coordination_findings finding
+    WHERE finding.finding_id = NEW.finding_id
+      AND finding.workspace_id = NEW.workspace_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'planning review report association link is invalid');
+END;
+CREATE TRIGGER coordination_planning_review_report_findings_no_update
+BEFORE UPDATE ON coordination_planning_review_report_findings
+BEGIN
+    SELECT RAISE(ABORT, 'planning review report associations are immutable');
+END;
+CREATE TRIGGER coordination_planning_review_report_findings_no_delete
+BEFORE DELETE ON coordination_planning_review_report_findings
+WHEN NOT EXISTS (SELECT 1 FROM coordination_purge_guard)
+BEGIN
+    SELECT RAISE(ABORT, 'planning review report associations are immutable');
+END;
+";
+
+const SCHEMA_V6: [&str; 2] = [SCHEMA_V5, SCHEMA_V6_ADDITIONS];

@@ -689,17 +689,17 @@ async fn replay_rejects_each_valid_command_and_payload_mismatch_before_mutation(
 }
 
 #[tokio::test]
-async fn exact_v5_catalog_and_storage_contract() {
+async fn exact_v6_catalog_and_storage_contract() {
     let store = CoordinationStore::open_memory_isolated()
         .await
-        .expect("v5 store");
+        .expect("v6 store");
     let connection = store.database.connect().expect("catalog connection");
     let metadata = text_pairs(
         &connection,
         "SELECT key, value FROM coordination_schema_metadata ORDER BY key",
     )
     .await;
-    assert_eq!(metadata.len(), 2, "v5 has exactly two metadata rows");
+    assert_eq!(metadata.len(), 2, "v6 has exactly two metadata rows");
     assert_eq!(
         metadata[0],
         (
@@ -711,7 +711,7 @@ async fn exact_v5_catalog_and_storage_contract() {
         metadata[1],
         (
             "schema_identity".to_owned(),
-            "surgeist-agent:coordination:v5".to_owned()
+            "surgeist-agent:coordination:v6".to_owned()
         )
     );
     assert_eq!(store.schema_tables().await.expect("schema tables"), TABLES);
@@ -741,6 +741,11 @@ async fn exact_v5_catalog_and_storage_contract() {
             "table",
             "coordination_import_receipts",
             "coordination_import_receipts",
+        ),
+        (
+            "table",
+            "coordination_planning_review_report_findings",
+            "coordination_planning_review_report_findings",
         ),
         (
             "table",
@@ -777,10 +782,30 @@ async fn exact_v5_catalog_and_storage_contract() {
             "coordination_import_receipts_no_update",
             "coordination_import_receipts",
         ),
+        (
+            "index",
+            "coordination_planning_review_report_findings_workspace_evidence",
+            "coordination_planning_review_report_findings",
+        ),
+        (
+            "index",
+            "coordination_planning_review_report_findings_workspace_finding",
+            "coordination_planning_review_report_findings",
+        ),
+        (
+            "trigger",
+            "coordination_planning_review_report_findings_no_delete",
+            "coordination_planning_review_report_findings",
+        ),
+        (
+            "trigger",
+            "coordination_planning_review_report_findings_no_update",
+            "coordination_planning_review_report_findings",
+        ),
     ] {
         assert!(
             names.contains(&expected),
-            "missing exact v5 object {expected:?}"
+            "missing exact v6 object {expected:?}"
         );
     }
     let event_sql = &catalog
@@ -798,13 +823,134 @@ async fn exact_v5_catalog_and_storage_contract() {
         .3;
     assert!(entity_sql.contains("owner_key TEXT NOT NULL"));
     assert!(!entity_sql.contains("owner_key TEXT NOT NULL DEFAULT"));
+    let report_association_sql = &catalog
+        .iter()
+        .find(|(_, name, _, _)| name == "coordination_planning_review_report_findings")
+        .expect("report association table catalog entry")
+        .3;
+    for exact_constraint in [
+        "PRIMARY KEY (evidence_id, ordinal)",
+        "UNIQUE (evidence_id, finding_id)",
+        "UNIQUE (finding_id)",
+        "CHECK (ordinal BETWEEN 1 AND 64)",
+    ] {
+        assert!(
+            report_association_sql.contains(exact_constraint),
+            "report association table is missing {exact_constraint}"
+        );
+    }
+    let mut rows = connection
+        .sql_query(
+            "SELECT name, type, \"notnull\", pk
+             FROM pragma_table_info('coordination_planning_review_report_findings')
+             ORDER BY cid",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("report association columns");
+    let mut columns = Vec::new();
+    while let Some(row) = rows.next().await.expect("report association column row") {
+        columns.push((
+            row.get::<String>(0).expect("column name"),
+            row.get::<String>(1).expect("column type"),
+            row.get::<i64>(2).expect("column nullability"),
+            row.get::<i64>(3).expect("column primary-key ordinal"),
+        ));
+    }
+    assert_eq!(
+        columns,
+        [
+            ("workspace_id".to_owned(), "TEXT".to_owned(), 1, 0),
+            ("evidence_id".to_owned(), "TEXT".to_owned(), 1, 1),
+            ("finding_id".to_owned(), "TEXT".to_owned(), 1, 0),
+            ("ordinal".to_owned(), "INTEGER".to_owned(), 1, 1),
+        ]
+    );
 }
 
 #[tokio::test]
-async fn v5_project_projection_freezes_complete_execution_binding() {
+async fn review_report_association_rejects_invalid_links_and_mutation() {
     let store = CoordinationStore::open_memory_isolated()
         .await
-        .expect("v5 store");
+        .expect("v6 store");
+    store
+        .execute_test_sql(
+            "INSERT INTO coordination_findings (
+                finding_id, workspace_id, finding_kind, snapshot_id, revision_id,
+                section_id, assignment_id, severity, summary, detail, disposition,
+                recorded_sequence, invalidated_sequence
+             ) VALUES
+                ('finding-1', 'workspace-1', 'planning', 'snapshot-1', NULL, NULL,
+                 NULL, 'high', 'first', 'first detail', 'open', 1, NULL),
+                ('finding-2', 'workspace-1', 'planning', 'snapshot-1', NULL, NULL,
+                 NULL, 'medium', 'second', 'second detail', 'open', 1, NULL),
+                ('finding-other', 'workspace-2', 'planning', 'snapshot-2', NULL, NULL,
+                 NULL, 'low', 'other', 'other detail', 'open', 1, NULL);
+             INSERT INTO coordination_planning_review_evidence (
+                evidence_id, workspace_id, snapshot_id, disposition,
+                recorded_sequence, invalidated_sequence
+             ) VALUES
+                ('evidence-1', 'workspace-1', 'snapshot-1', 'changes_requested', 1, NULL),
+                ('evidence-2', 'workspace-1', 'snapshot-1', 'changes_requested', 1, NULL),
+                ('evidence-other', 'workspace-2', 'snapshot-2', 'changes_requested', 1, NULL);
+             INSERT INTO coordination_planning_review_report_findings (
+                workspace_id, evidence_id, finding_id, ordinal
+             ) VALUES ('workspace-1', 'evidence-1', 'finding-1', 1);",
+        )
+        .await
+        .expect("valid report association");
+
+    for invalid in [
+        "INSERT INTO coordination_planning_review_report_findings
+             (workspace_id, evidence_id, finding_id, ordinal)
+         VALUES ('workspace-1', 'missing-evidence', 'finding-2', 2);",
+        "INSERT INTO coordination_planning_review_report_findings
+             (workspace_id, evidence_id, finding_id, ordinal)
+         VALUES ('workspace-1', 'evidence-1', 'missing-finding', 2);",
+        "INSERT INTO coordination_planning_review_report_findings
+             (workspace_id, evidence_id, finding_id, ordinal)
+         VALUES ('workspace-2', 'evidence-1', 'finding-other', 2);",
+        "INSERT INTO coordination_planning_review_report_findings
+             (workspace_id, evidence_id, finding_id, ordinal)
+         VALUES ('workspace-1', 'evidence-1', 'finding-2', 0);",
+        "INSERT INTO coordination_planning_review_report_findings
+             (workspace_id, evidence_id, finding_id, ordinal)
+         VALUES ('workspace-1', 'evidence-1', 'finding-2', 65);",
+        "INSERT INTO coordination_planning_review_report_findings
+             (workspace_id, evidence_id, finding_id, ordinal)
+         VALUES ('workspace-1', 'evidence-1', 'finding-2', 1);",
+        "INSERT INTO coordination_planning_review_report_findings
+             (workspace_id, evidence_id, finding_id, ordinal)
+         VALUES ('workspace-1', 'evidence-1', 'finding-1', 2);",
+        "INSERT INTO coordination_planning_review_report_findings
+             (workspace_id, evidence_id, finding_id, ordinal)
+         VALUES ('workspace-1', 'evidence-2', 'finding-1', 1);",
+        "UPDATE coordination_planning_review_report_findings
+         SET ordinal = 2 WHERE finding_id = 'finding-1';",
+        "DELETE FROM coordination_planning_review_report_findings
+         WHERE finding_id = 'finding-1';",
+    ] {
+        assert!(
+            store.execute_test_sql(invalid).await.is_err(),
+            "invalid report association mutation succeeded: {invalid}"
+        );
+    }
+
+    store
+        .execute_test_sql(
+            "INSERT INTO coordination_purge_guard (workspace_id) VALUES ('workspace-1');
+             DELETE FROM coordination_planning_review_report_findings
+             WHERE finding_id = 'finding-1';",
+        )
+        .await
+        .expect("guarded purge can delete report associations");
+}
+
+#[tokio::test]
+async fn current_project_projection_freezes_complete_execution_binding() {
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("current store");
     let connection = store.database.connect().expect("catalog connection");
     let mut rows = connection
         .sql_query(
@@ -828,7 +974,7 @@ async fn v5_project_projection_freezes_complete_execution_binding() {
             "execution_incarnation",
             "execution_provenance_key",
         ],
-        "v5 must persist the replayable execution identity as one projection value"
+        "the current schema must persist the replayable execution identity as one projection value"
     );
 }
 
