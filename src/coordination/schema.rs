@@ -1044,14 +1044,14 @@ BEFORE INSERT ON coordination_planning_review_report_findings
 WHEN NOT EXISTS (
     SELECT 1
     FROM coordination_planning_review_evidence evidence
+    JOIN coordination_findings finding
+      ON finding.finding_id = NEW.finding_id
+     AND finding.workspace_id = evidence.workspace_id
+     AND finding.snapshot_id = evidence.snapshot_id
+     AND finding.finding_kind = 'planning'
     WHERE evidence.evidence_id = NEW.evidence_id
       AND evidence.workspace_id = NEW.workspace_id
-)
-OR NOT EXISTS (
-    SELECT 1
-    FROM coordination_findings finding
-    WHERE finding.finding_id = NEW.finding_id
-      AND finding.workspace_id = NEW.workspace_id
+      AND evidence.disposition = 'changes_requested'
 )
 BEGIN
     SELECT RAISE(ABORT, 'planning review report association link is invalid');

@@ -884,6 +884,10 @@ async fn review_report_association_rejects_invalid_links_and_mutation() {
                  NULL, 'high', 'first', 'first detail', 'open', 1, NULL),
                 ('finding-2', 'workspace-1', 'planning', 'snapshot-1', NULL, NULL,
                  NULL, 'medium', 'second', 'second detail', 'open', 1, NULL),
+                ('finding-implementation', 'workspace-1', 'implementation', 'snapshot-1', NULL,
+                 NULL, NULL, 'high', 'implementation', 'implementation detail', 'open', 1, NULL),
+                ('finding-cross-snapshot', 'workspace-1', 'planning', 'snapshot-2', NULL, NULL,
+                 NULL, 'high', 'cross snapshot', 'cross snapshot detail', 'open', 1, NULL),
                 ('finding-other', 'workspace-2', 'planning', 'snapshot-2', NULL, NULL,
                  NULL, 'low', 'other', 'other detail', 'open', 1, NULL);
              INSERT INTO coordination_planning_review_evidence (
@@ -892,6 +896,7 @@ async fn review_report_association_rejects_invalid_links_and_mutation() {
              ) VALUES
                 ('evidence-1', 'workspace-1', 'snapshot-1', 'changes_requested', 1, NULL),
                 ('evidence-2', 'workspace-1', 'snapshot-1', 'changes_requested', 1, NULL),
+                ('evidence-clean', 'workspace-1', 'snapshot-1', 'clean', 1, NULL),
                 ('evidence-other', 'workspace-2', 'snapshot-2', 'changes_requested', 1, NULL);
              INSERT INTO coordination_planning_review_report_findings (
                 workspace_id, evidence_id, finding_id, ordinal
@@ -901,6 +906,15 @@ async fn review_report_association_rejects_invalid_links_and_mutation() {
         .expect("valid report association");
 
     for invalid in [
+        "INSERT INTO coordination_planning_review_report_findings
+             (workspace_id, evidence_id, finding_id, ordinal)
+         VALUES ('workspace-1', 'evidence-clean', 'finding-2', 1);",
+        "INSERT INTO coordination_planning_review_report_findings
+             (workspace_id, evidence_id, finding_id, ordinal)
+         VALUES ('workspace-1', 'evidence-2', 'finding-implementation', 1);",
+        "INSERT INTO coordination_planning_review_report_findings
+             (workspace_id, evidence_id, finding_id, ordinal)
+         VALUES ('workspace-1', 'evidence-2', 'finding-cross-snapshot', 1);",
         "INSERT INTO coordination_planning_review_report_findings
              (workspace_id, evidence_id, finding_id, ordinal)
          VALUES ('workspace-1', 'missing-evidence', 'finding-2', 2);",
