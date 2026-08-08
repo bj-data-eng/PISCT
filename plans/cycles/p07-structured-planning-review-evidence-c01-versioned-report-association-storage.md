@@ -4,7 +4,7 @@
 
 - Cycle ID: P07-C01
 - Owning repository: `surgeist-agent`
-- Status: reviewed
+- Status: in_progress
 - Cycle base: `d4708027fb04f374af3746312780f714cbe2b3bb`
 - Reviewed specification:
   `plans/specs/p07-structured-planning-review-evidence.md`
