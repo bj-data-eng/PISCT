@@ -12,12 +12,6 @@ pub(super) const IMMEDIATE_PREDECESSOR_SCHEMA_IDENTITY: &str = "surgeist-agent:c
 pub(super) const LEGACY_PREDECESSOR_SCHEMA_IDENTITY: &str = "surgeist-agent:coordination:v5";
 pub(super) const PROJECTION_SCHEMA_IDENTITY: &str = LEGACY_PREDECESSOR_SCHEMA_IDENTITY;
 
-// These compatibility names belong only to the existing v5-to-v6 migration
-// implementation. P08-C01 keeps that behavior byte-equivalent for P08-C01-T02.
-pub(super) const CURRENT_SCHEMA_IDENTITY: &str = IMMEDIATE_PREDECESSOR_SCHEMA_IDENTITY;
-#[cfg(test)]
-pub(super) const PREDECESSOR_SCHEMA_IDENTITY: &str = LEGACY_PREDECESSOR_SCHEMA_IDENTITY;
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(super) struct SchemaObject {
     pub(super) object_type: String,
@@ -117,6 +111,7 @@ impl ImmediatePredecessorSchemaContract {
         self.0.objects()
     }
 
+    #[cfg(test)]
     pub(super) fn digest(&self) -> &str {
         self.0.digest()
     }
@@ -143,9 +138,6 @@ impl LegacyPredecessorSchemaContract {
     }
 }
 
-pub(super) type CurrentSchemaContract = ImmediatePredecessorSchemaContract;
-pub(super) type PredecessorSchemaContract = LegacyPredecessorSchemaContract;
-
 pub(super) async fn install_current_schema(
     connection: &Connection,
 ) -> Result<(), SchemaContractError> {
@@ -159,6 +151,13 @@ pub(super) async fn install_v6_migration_additions(
     connection: &Connection,
 ) -> Result<(), SchemaContractError> {
     connection.sql_execute_batch(SCHEMA_V6_ADDITIONS).await?;
+    Ok(())
+}
+
+pub(super) async fn install_v7_migration_additions(
+    connection: &Connection,
+) -> Result<(), SchemaContractError> {
+    connection.sql_execute_batch(SCHEMA_V7_ADDITIONS).await?;
     Ok(())
 }
 

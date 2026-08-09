@@ -66,6 +66,7 @@ pub enum CoordinationStoreError {
     SchemaMigrationSourceMismatch,
     SchemaMigrationResultMismatch,
     SchemaMigrationMetadataMismatch,
+    SchemaMigrationIssueMetadataMismatch,
     #[cfg(test)]
     UnsupportedSchema {
         found: Vec<String>,
@@ -178,9 +179,12 @@ impl fmt::Display for CoordinationStoreError {
                 "coordination schema migration source changed before the migration transaction",
             ),
             Self::SchemaMigrationResultMismatch => formatter
-                .write_str("coordination schema migration did not produce the exact v6 catalog"),
+                .write_str("coordination schema migration did not produce the exact v7 catalog"),
             Self::SchemaMigrationMetadataMismatch => formatter.write_str(
                 "coordination schema migration did not update exactly the canonical metadata",
+            ),
+            Self::SchemaMigrationIssueMetadataMismatch => formatter.write_str(
+                "coordination schema migration did not seed exactly one zero issue cursor per workspace",
             ),
             #[cfg(test)]
             Self::UnsupportedSchema { found } => {
@@ -669,9 +673,8 @@ impl CoordinationStore {
                 Self::initialize_path(path, repository_mutations).await
             }
             DatabaseFamilyState::ExactV5 => Self::migrate_v5_path(path, repository_mutations).await,
-            DatabaseFamilyState::ExactV6 | DatabaseFamilyState::ExactV7 => {
-                Self::open_exact_path(path, repository_mutations).await
-            }
+            DatabaseFamilyState::ExactV6 => Self::migrate_v6_path(path, repository_mutations).await,
+            DatabaseFamilyState::ExactV7 => Self::open_exact_path(path, repository_mutations).await,
             _ => Err(CoordinationStoreError::DatabaseFamily(Box::new(
                 classification
                     .diagnostic(path)
@@ -727,6 +730,18 @@ impl CoordinationStore {
         Ok(Self::from_open_database(database, repository_mutations))
     }
 
+    async fn migrate_v6_path(
+        path: &Path,
+        repository_mutations: Arc<RepositoryMutationAdmissionRegistry>,
+    ) -> Result<Self, CoordinationStoreError> {
+        let path_text = path
+            .to_str()
+            .ok_or_else(|| CoordinationStoreError::InvalidPath(path.to_path_buf()))?;
+        let database = Builder::new_local(path_text).build().await?;
+        schema_migration::migrate_canonical_v6(&database).await?;
+        Ok(Self::from_open_database(database, repository_mutations))
+    }
+
     #[cfg(test)]
     pub async fn open_memory_isolated() -> Result<Self, CoordinationStoreError> {
         Self::open_memory_in_family(Arc::new(RepositoryMutationAdmissionRegistry::new())).await
@@ -777,6 +792,14 @@ impl CoordinationStore {
             planning_transitions: Arc::new(Mutex::new(())),
             repository_mutations,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn from_test_database_without_family_admission(database: Database) -> Self {
+        Self::from_open_database(
+            database,
+            Arc::new(RepositoryMutationAdmissionRegistry::new()),
+        )
     }
 
     #[cfg(test)]
