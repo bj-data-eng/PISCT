@@ -8,8 +8,8 @@
 - Cycle base: `8cb77c9b9e4143b75fe6d0a56fe723d88c12e6a1`
 - Reviewed specification:
   `plans/specs/p08-extensible-hierarchy-and-issue-tracking.md`
-- Specification revision: commit
-  `d7661766bf0406561a9fcac8bba68e4504e31303`, normalized SHA-256
+- Specification revision: commit `d7661766bf0406561a9fcac8bba68e4504e31303`,
+  normalized SHA-256
   `6d5306547a7de47185e1daa48c26b3f433895f99400b11309186a514759dbf04`
 - Specification sections: P08-S01 parent outcome; lifecycle non-goals in
   P08-S02; P08-S03 through P08-S06; P08-S10; reauthoring rows in P08-S14;
@@ -17,8 +17,8 @@
   1 through 3.
 - Reviewed sequence:
   `plans/sequences/p08-extensible-hierarchy-and-issue-tracking.md`
-- Sequence revision: commit
-  `2122eb794d6a129e97c56da083fb9823eb03f9fb`, normalized SHA-256
+- Sequence revision: commit `2122eb794d6a129e97c56da083fb9823eb03f9fb`,
+  normalized SHA-256
   `3536c270de9495ded9244493e803755cb4b8fe9bf42fed0c04f47e06c2f80764`
 - Sequence entry: P08-C03, Parent completion and reauthoring session state.
 - Bounded outcome: current accepted evidence determines whether each P/I/S/C
@@ -26,13 +26,11 @@
   opened internally, checked out, used for strictly parent-scoped additive
   creation, read back, returned, replayed, rebuilt, and restored to its exact
   interrupted stage without exposing the incomplete public reopen tool.
-
 ## Boundary
-
 ### Current evidence
 
-- Published C02 is remotely verified at
-  `8cb77c9b9e4143b75fe6d0a56fe723d88c12e6a1`. Canonical v7 remains
+- Published C02 is remotely verified at `8cb77c9b9e4143b75fe6d0a56fe723d88c12e6a1`.
+  Canonical v7 remains
   `sha256:7063e729b54fe0b53e255872e944299ecee145b40117b37f7fb1a26dd14d3124`
   and already contains the three parent-reauthoring relations plus reserved
   `candidate_origin` and `resume_stage` planning columns.
@@ -58,7 +56,6 @@
   `reopen` status object, candidate publication/review reconciliation, dashboard
   reopen presentation, final 26-tool guidance, and raw final transport remain
   later-cycle work.
-
 ### Resolved decisions, constraints, and non-goals
 
 - Add private `parent_reauthoring` for semantic session/completion/command/result
@@ -70,9 +67,9 @@
   a positive signed-64-safe integer, begins at zero in readback when no session
   exists, and advances exactly once per successfully opened session on the exact
   parent. A normalized reason is nonempty, control-free UTF-8 up to 2,048 bytes.
-- A private normalized open command binds actor workspace/incarnation, exact
-  P/I/S/C parent path, expected reopen generation, reason, and deterministic
-  request key. The stored receipt owns the original serialized result. Exact
+- A private normalized open command binds actor workspace/incarnation, exact P/I/S/C
+  path, expected generation, reason, and deterministic request key. The receipt
+  owns the original serialized result. Exact
   receipt lookup precedes mutable completion, generation, assignment, and active-
   session guards; a changed old request has no effect.
 - Completion is derived in the same transaction from the current accepted
@@ -86,11 +83,13 @@
   Archived, unknown, wrong-workspace, snapshot-absent, invalidated, empty, and
   task inputs are ineligible. Issue state is never consulted.
 - Add the internal lifecycle stage `reauthoring` for the session author action
-  and stage transition. Because existing action/status/prompt schemas carry the
-  closed lifecycle-stage enum, add `LifecycleStageInput::Reauthoring` and update
-  only directly coupled descriptors/oracles in C03. The 25-tool inventory is
-  unchanged. The new `coordinator_reopen` method and required scoped `reopen`
-  status object remain C04.
+  and stage transition. C03 deliberately adds `LifecycleStageInput::Reauthoring`
+  to every existing enum-bearing output schema: `AssignmentView`,
+  `PromptEnvelope`, `VerificationBundle`, `PlanningStatusView.interrupted_stage`,
+  `ActionStatusView`, and `ScopedStatusView.lifecycle_stage`; directly coupled
+  compiled descriptors/fingerprints change accordingly. Runtime invariants still
+  forbid `reauthoring` as an interrupted/resume stage. Tool inventory stays 25.
+  C04 alone adds `coordinator_reopen` and the new scoped `reopen` status field.
 - Opening freezes the accepted snapshot identity/digest and observed project
   stage, creates one pending coordinator author action targeted at the exact
   parent, appends `parent_reauthoring_opened`, applies session/action/lifecycle
@@ -102,14 +101,14 @@
   assignment/action/snapshot/Git evidence is paused only by stage selection and
   is never released, rewritten, or invalidated.
 - Existing `coordinator_next` and `coordinator_prompt` may select/check out the
-  internally opened session action. Reauthoring creation permits the reopened
+  session action. Reauthoring creation permits the reopened
   parent itself as a parent, or a descendant parent created by that same session.
   It rejects siblings, ancestors, tasks as parents, and every pre-existing
   descendant other than the reopened parent. Each successful create stores its
   session identity in the canonical entity-created event and reauthoring-entity
   projection in the same create transaction.
-- A checked-out or blocked reauthoring author may use the existing return/release
-  operation. One dedicated `parent_reauthoring_returned` role event returns the
+- A checked-out or blocked reauthoring author may use existing return/release. One
+  dedicated `parent_reauthoring_returned` role event returns the
   action, releases only its reservation, archives every session-created entity,
   retains their paths/codes as immutable retired history, marks the session
   returned, and restores the exact recorded interrupted stage atomically.
@@ -123,17 +122,17 @@
 - Returned history and receipts remain immutable. A later session on the same
   parent uses the next generation and a fresh session/action identity. Retired
   hierarchy codes are not reused because canonical allocation remains monotonic.
-- Candidate snapshot publication/review/acceptance, replacement reconciliation,
-  public reopen request/result, public reopen-status readback, dashboard work,
+- Candidate publication/review/acceptance, replacement reconciliation, public
+  reopen request/result/status, dashboard work,
   final guidance, dependencies/features, root artifacts, and unsafe are out of
   scope. Preserve ignored user-owned `tmp/`; do not inspect, edit, stage, or
   publish it.
-
 ## Impacts
 
-- Public MCP: no new method; exact tool inventory remains 25. The shared closed
-  lifecycle-stage enum gains `reauthoring`, with directly coupled descriptor/help
-  updates only. `coordinator_reopen` and scoped reopen status remain C04.
+- Public MCP: no new method or result field; exact inventory remains 25. The
+  shared lifecycle-stage enum gains `reauthoring` in the six existing output
+  shapes named above, changing only their coupled descriptors/fingerprints.
+  `coordinator_reopen` and scoped `reopen` status remain C04.
 - Public Rust API: unchanged; session/completion/open/readback types remain
   private to coordination.
 - Persistence: canonical v7 identity, digest, DDL, and v5/v6 migrations remain
@@ -142,19 +141,16 @@
 - Existing evidence: accepted snapshots/actions, assignments, Git records,
   findings/reviews, issues, allocation history, and paused sibling work remain
   intact across open and return.
-- Dependencies/features/MSRV/root/generated artifacts/dashboard/guidance:
-  unchanged.
+- Dependencies/features/MSRV/root/generated artifacts/dashboard/guidance: unchanged.
 - Unsafe: prohibited in every Surgeist-owned Rust surface.
-
 ## Tasks
-
 ### P08-C03-T01. Derive closed parent completion and session contracts
 
-- Files/area: new private `src/coordination/parent_reauthoring.rs`, minimal
-  module wiring, lifecycle-stage domain/protocol conversion, focused completion
-  and model tests, and directly coupled lifecycle-stage schema assertions.
-- Intended outcome: one focused model owns session identity/state, reopen
-  generation/reason/command/result/request key, completion reasons, readback,
+- Files/area: new private `src/coordination/parent_reauthoring.rs`, minimal module
+  wiring, lifecycle-stage domain/protocol conversion, the six enum-bearing role
+  output schemas, focused tests, and coupled descriptor/fingerprint assertions.
+- Intended outcome: one focused model owns session identity/state, generation/
+  reason/command/result/request key, completion reasons, readback,
   exact parent scope, and the evidence-backed P/I/S/C completion evaluator.
 - RED evidence:
   - `completion_predicates_use_current_accepted_actions_for_each_parent_kind`
@@ -166,8 +162,8 @@
   - `reauthoring_stage_is_closed_without_adding_a_tool` fails because stage
     schemas omit `reauthoring` and the inventory remains pinned without it.
 - Acceptance criteria:
-  - actual accepted lifecycle fixtures prove P/I/S/C positive predicates and
-    each missing current task/review/holistic/sprawl/SemVer/publication boundary;
+  - accepted lifecycle fixtures prove P/I/S/C positive predicates and every
+    missing task/review/holistic/sprawl/SemVer/publication boundary;
   - snapshot membership and parsed hierarchy select current descendants without
     lexical prefix leakage; invalidated/historical actions never satisfy closure;
   - project/initiative/sequence/cycle with no required task-bearing branch is
@@ -178,10 +174,11 @@
     and signed-64 overflow;
   - request-key framing distinguishes actor incarnation, path, generation, and
     normalized reason without JSON/key ambiguity;
-  - `reauthoring` round-trips internal/persisted/protocol stage parsing while
-    `resume_stage` still rejects it; tool inventory remains exactly 25;
-  - no event, mutation, route, status field, schema, dependency, dashboard,
-    root, or unsafe change.
+  - `reauthoring` round-trips internal/persisted/protocol stage parsing; all six
+    existing enum-bearing output schemas/descriptors admit it, while
+    `resume_stage` runtime validation still rejects it and inventory stays 25;
+  - no event, mutation, method, new request/result field, dependency, dashboard,
+    root, or unsafe change; the required `reopen` status field remains C04.
 - Exact commands:
   - `cargo test --offline --locked --lib coordination::parent_reauthoring::tests -- --nocapture`
   - `cargo test --offline --locked --lib coordination::parent_reauthoring_tests::completion -- --nocapture`
@@ -190,11 +187,9 @@
   - `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`
 - Dependencies: published and remotely verified P08-C02.
 - Intended commit: `feat(reopening): model parent completion and sessions`
-
 ### P08-C03-T02. Open and replay one parent session atomically
 
-- Files/area: focused reauthoring mutation/orchestration service,
-  `parent_reauthoring_storage.rs`, new
+- Files/area: focused mutation service, `parent_reauthoring_storage.rs`, new
   `lifecycle/reducer/parent_reauthoring.rs`, minimal lifecycle/event/transaction
   dispatch, and focused opening/replay tests.
 - Intended outcome: a private open boundary commits one frozen session, author
@@ -210,26 +205,23 @@
     each fails for absent production behavior.
 - Acceptance criteria:
   - receipt lookup precedes current generation/completion/session/assignment
-    guards and returns the original serialized result after checkout or later
-    state progress; changed old intent writes nothing;
-  - open rechecks exact active entity, accepted snapshot/digest, completion,
-    generation, project stage, and exclusion guards inside one writer/immediate
-    transaction;
-  - success advances the exact parent generation once, creates fresh UUIDv7
-    session/action identities, stores state `authoring`, records opened/last
-    sequences, moves observed stage to `reauthoring`, and changes no allocation
-    or issue cursor;
+    guards, returns the original result after later progress, and changed old
+    intent writes nothing;
+  - open rechecks entity, accepted snapshot/digest, completion, generation,
+    stage, and exclusions inside one writer/immediate transaction;
+  - success advances generation once, creates fresh UUIDv7 session/action IDs,
+    stores `authoring`, records sequences, moves the observed stage to
+    `reauthoring`, and changes no allocation or issue cursor;
   - a completed C/S/I may pause a project at a later sibling-driven lifecycle
     stage; all unrelated actions/assignments/Git/review/finding/issue evidence is
     byte-equivalent and becomes merely non-current by stage selection;
-  - second active session, checked-out/blocked project action, incomplete parent,
-    archived/task/wrong-workspace path, stale generation, overflow, or backend
+  - active session/action, ineligible path, stale/overflow generation, or backend
     interruption has no partial effect;
   - before-commit failure rolls back all facts; commit-before-response exact
     retry returns the receipt; restart and full rebuild reproduce session/action/
     lifecycle/receipt state exactly;
-  - startup/replay validates strict role sequence, event/command digest, actor and
-    workspace binding, parent/project identity/path/kind, frozen completion basis,
+  - startup/replay validates strict role sequence, event/command digest, actor/
+    workspace, parent/project identity/path/kind, frozen completion basis,
     generation, stage, action, state, and receipt before applying;
   - existing issue/startup/migration/rebuild suites remain green; no create/
     return/public route/status/dashboard/dependency/root/unsafe change.
@@ -242,15 +234,13 @@
   - `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`
 - Dependencies: P08-C03-T01.
 - Intended commit: `feat(reopening): persist atomic parent sessions`
-
 ### P08-C03-T03. Enforce checked-out parent scope and creation provenance
 
-- Files/area: action selection/context/prompt boundaries, coordinator-create
-  authorization, canonical entity-created event/store replay, reauthoring entity
-  storage helpers, direct MCP/store tests, and only directly coupled descriptor
-  fingerprints caused by the new lifecycle stage.
-- Intended outcome: an internally opened author action can be selected and
-  checked out normally, but creation authority is limited to the reopened parent
+- Files/area: selection/context/prompt, coordinator-create authorization,
+  entity-created event/replay, reauthoring entity storage, direct tests, and
+  only stage-coupled descriptor fingerprints.
+- Intended outcome: an opened author action can be selected and checked out, but
+  creation authority is limited to the reopened parent
   and parents created by the same session; every created entity retains session
   provenance for replay and later retirement.
 - RED evidence:
@@ -261,20 +251,19 @@
   - `reauthoring_create_interruption_never_splits_entity_and_session_projection`
     each fails because selection and creation know no session.
 - Acceptance criteria:
-  - `coordinator_next` at project or reopened parent selects only the session
-    author; prompt/assignment stage is `reauthoring`, target is the exact parent,
+  - `coordinator_next` at project or parent selects only the session author;
+    prompt/assignment stage is `reauthoring`, target is the exact parent,
     and context digest freezes session/generation/base snapshot/stage/scope;
   - checkout is one existing atomic assignment transition and makes another open
     attempt fail the checked-out exclusion without disturbing the assignment;
   - P/I/S/C sessions may allocate only valid child kinds beneath the exact parent
     or a same-session-created non-task descendant; pre-existing descendants other
     than the reopened parent never become authority merely by ancestry;
-  - the canonical entity-created event carries an optional strict session origin;
-    initial authoring events remain byte-compatible and session-origin replay
-    validates workspace/path/entity/kind and active author authority;
-  - entity allocation, planning event, document/revision bootstrap, allocation
-    cursor/receipt, and reauthoring-entity row commit or roll back together;
-    exact coordinator-create retry does not duplicate provenance;
+  - entity-created events carry an optional strict session origin; initial events
+    remain byte-compatible and replay validates workspace/path/entity/kind and
+    active author authority;
+  - allocation, event, document bootstrap, cursor/receipt, and session-entity row
+    commit or roll back together; exact retry does not duplicate provenance;
   - restart/rebuild reproduce session-created identities in creation order;
     corruption or cross-session/cross-workspace binding fails closed;
   - issue state/cursor and all unrelated accepted actions/evidence remain
@@ -289,15 +278,13 @@
   - `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`
 - Dependencies: P08-C03-T02.
 - Intended commit: `feat(reopening): bind parent-scoped creation`
-
 ### P08-C03-T04. Return sessions and restore exact interrupted state
 
-- Files/area: dedicated return service/event/reducer branch, assignment-submit
-  integration for reauthoring author return/release, entity retirement and
-  parent-session storage, startup/rebuild admission, and focused return/corruption
-  tests.
-- Intended outcome: a checked-out or blocked session author can return the whole
-  unpublished session atomically; its entities retire permanently, its author
+- Files/area: dedicated return service/event/reducer, submit return/release
+  integration, entity retirement/session storage, startup/rebuild admission,
+  and focused return/corruption tests.
+- Intended outcome: a checked-out or blocked author can return the unpublished
+  session atomically; its entities retire permanently, its author
   reservation releases, and the exact frozen project stage and paused actions
   become current again without losing session history.
 - RED evidence:
@@ -314,16 +301,15 @@
     accepted, candidate-review, wrong action/session/workspace, and unrelated
     stages reject without effect;
   - one transaction appends `parent_reauthoring_returned`, returns the action,
-    releases only its reservation/context, archives exactly same-session-created
-    entities, marks session `returned`, records last sequence, and restores the
-    event-recorded interrupted stage;
+    releases only its reservation/context, archives same-session entities, marks
+    the session returned, and restores the event-recorded stage;
   - paused sibling actions preserve identity/state/generation/snapshot/Git and
     become selectable solely because their exact stage is restored;
   - retired paths/codes/entities remain immutable historical provenance and
     cannot execute, enter snapshots, or be reused by later allocation; a new
     valid session on the same parent uses generation +1 and fresh identities;
-  - exact retry/recovery has no duplicate return or release; before-commit failure
-    rolls back all effects; restart/rebuild is byte-equivalent;
+  - retry does not duplicate return/release; failure rolls back all effects;
+    restart/rebuild is byte-equivalent;
   - replay validates session/action state, full ordered entity set, interrupted
     stage, receipt/role sequence, archive transition, and workspace binding;
     mismatches fail startup/rebuild as `corrupt_ledger`;
@@ -342,13 +328,11 @@
   - `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`
 - Dependencies: P08-C03-T03.
 - Intended commit: `feat(reopening): return parent sessions atomically`
-
 ## Completion
-
 ### Observable cycle acceptance
 
-- Current accepted evidence derives exact P/I/S/C completion; incomplete,
-  archived, task, foreign, snapshot-absent, invalidated, and empty parents reject.
+- Accepted evidence derives exact P/I/S/C completion; incomplete, archived, task,
+  foreign, snapshot-absent, invalidated, and empty parents reject.
 - One project-exclusive session opens with exact generation/receipt semantics,
   pauses any observed later stage without rewriting its work, and survives
   interruption, restart, rebuild, and strict corruption admission.
@@ -360,11 +344,9 @@
   stage; later generations remain possible.
 - Issue state and all accepted snapshot/action/assignment/Git/review/finding
   evidence remain unchanged except for the explicit session action and stage.
-- Tool inventory stays 25; only the shared lifecycle-stage enum gains
-  `reauthoring`. Public reopen tool/status, candidate/review reconciliation,
-  dashboard, final transport/guidance, schema/dependencies/root, and unsafe remain
-  unchanged.
-
+- Tool inventory stays 25; only existing enum-bearing output schemas gain
+  `reauthoring`. Public reopen method/status, candidate/review reconciliation,
+  dashboard, final guidance, schema/dependencies/root, and unsafe stay unchanged.
 ### Final command list
 
 ```text
