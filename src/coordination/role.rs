@@ -273,6 +273,25 @@ pub struct CoordinatorSubmitRequest {
     pub context_digest: String,
     pub outcome: SubmissionOutcome,
     pub summary: Option<String>,
+    pub review_report: Option<PlanningReviewReportInput>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanningReviewReportInput {
+    pub disposition: PlanningReviewDispositionInput,
+    #[schemars(length(max = 64))]
+    pub findings: Vec<PlanningReviewFindingInput>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanningReviewFindingInput {
+    pub revision_path: String,
+    pub section_id: String,
+    pub severity: FindingSeverityInput,
+    pub summary: String,
+    pub detail: String,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -389,7 +408,19 @@ pub struct OperationResult {
     pub context_digest: Option<String>,
     pub detail: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_report: Option<PlanningReviewReceiptView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub publication_preparation: Option<PublicationPreparationView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanningReviewReceiptView {
+    pub evidence_id: String,
+    pub snapshot_id: String,
+    pub disposition: PlanningReviewDispositionInput,
+    #[schemars(length(max = 64))]
+    pub finding_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -848,7 +879,7 @@ pub enum ReviewRecordStateInput {
     Invalidated,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PlanningReviewDispositionInput {
     Clean,

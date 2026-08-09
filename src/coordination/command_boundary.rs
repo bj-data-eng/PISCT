@@ -400,6 +400,7 @@ impl CoordinationCommandBoundary {
             workspace_cursor: cursor,
             context_digest: None,
             detail: "typed edit applied".into(),
+            review_report: None,
             publication_preparation: None,
         })
     }
@@ -497,6 +498,7 @@ impl CoordinationCommandBoundary {
             workspace_cursor: cursor,
             context_digest: None,
             detail: "accepted".into(),
+            review_report: None,
             publication_preparation: None,
         })
     }

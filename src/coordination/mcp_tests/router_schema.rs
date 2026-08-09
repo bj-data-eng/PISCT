@@ -380,6 +380,121 @@ async fn create_schema_result_annotations_and_help_are_exact() {
 }
 
 #[tokio::test]
+async fn submit_schema_and_help_expose_closed_review_report_and_receipt() {
+    let service = provenance_bound_test_service().await;
+    let route = service
+        .tool_router
+        .map
+        .get("coordinator_submit")
+        .expect("coordinator_submit route");
+    let input = serde_json::Value::Object(route.attr.input_schema.as_ref().clone());
+    let output = serde_json::Value::Object(
+        route
+            .attr
+            .output_schema
+            .as_ref()
+            .expect("submit output schema")
+            .as_ref()
+            .clone(),
+    );
+
+    assert_closed_schema(&input, "coordinator_submit input");
+    assert_closed_schema(&output, "coordinator_submit output");
+    assert_eq!(input["additionalProperties"], false);
+    assert_eq!(output["additionalProperties"], false);
+    assert_eq!(
+        object_property_names(&input),
+        BTreeSet::from([
+            "context_digest",
+            "generation",
+            "outcome",
+            "path",
+            "review_report",
+            "summary",
+        ])
+    );
+    assert_eq!(
+        required_property_names(&input),
+        BTreeSet::from(["context_digest", "generation", "outcome", "path"])
+    );
+    let report = object_schema_with_property(&input["properties"]["review_report"], "findings")
+        .expect("closed review report input");
+    assert_eq!(
+        object_property_names(report),
+        BTreeSet::from(["disposition", "findings"])
+    );
+    assert_eq!(
+        required_property_names(report),
+        BTreeSet::from(["disposition", "findings"])
+    );
+    assert_eq!(report["additionalProperties"], false);
+    assert_eq!(report["properties"]["findings"]["maxItems"], 64);
+    let finding = object_schema_with_property(&report["properties"]["findings"], "revision_path")
+        .expect("closed review finding input");
+    assert_eq!(
+        object_property_names(finding),
+        BTreeSet::from([
+            "detail",
+            "revision_path",
+            "section_id",
+            "severity",
+            "summary",
+        ])
+    );
+    assert_eq!(
+        required_property_names(finding),
+        object_property_names(finding)
+    );
+    assert_eq!(finding["additionalProperties"], false);
+    assert_eq!(
+        report["properties"]["disposition"]["enum"],
+        serde_json::json!(["clean", "changes_requested"])
+    );
+    assert_eq!(
+        finding["properties"]["severity"]["enum"],
+        serde_json::json!(["low", "medium", "high", "critical"])
+    );
+
+    assert_eq!(
+        object_property_names(&output),
+        BTreeSet::from([
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "publication_preparation",
+            "review_report",
+            "workspace_cursor",
+        ])
+    );
+    assert!(!required_property_names(&output).contains("review_report"));
+    let receipt =
+        object_schema_with_property(&output["properties"]["review_report"], "evidence_id")
+            .expect("closed review receipt output");
+    assert_eq!(
+        object_property_names(receipt),
+        BTreeSet::from(["disposition", "evidence_id", "finding_ids", "snapshot_id",])
+    );
+    assert_eq!(
+        required_property_names(receipt),
+        object_property_names(receipt)
+    );
+    assert_eq!(receipt["additionalProperties"], false);
+    assert_eq!(receipt["properties"]["finding_ids"]["maxItems"], 64);
+    assert_eq!(
+        receipt["properties"]["disposition"]["enum"],
+        serde_json::json!(["clean", "changes_requested"])
+    );
+
+    let help = ToolHelpView::new(ToolName::CoordinatorSubmit, route.attr.clone());
+    assert!(help.compact().contains("review_report"));
+    let complete = serde_json::to_value(help).expect("JSON submit help");
+    assert!(complete.to_string().contains("changes_requested"));
+    assert_eq!(complete["inputSchema"], input);
+    assert_eq!(complete["outputSchema"], output);
+}
+
+#[tokio::test]
 async fn start_schema_exposes_optional_execution_workspace() {
     let service = provenance_bound_test_service().await;
     let start = service

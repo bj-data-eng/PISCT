@@ -867,6 +867,7 @@ impl CoordinationService {
             workspace_cursor: cursor,
             context_digest: None,
             detail: "accepted".into(),
+            review_report: None,
             publication_preparation: None,
         }))
     }
@@ -2201,6 +2202,7 @@ impl CoordinationService {
             context_digest,
             outcome,
             summary,
+            review_report: _review_report,
         } = request;
         let path = parse_path(&path)?;
         let workspace_id = self.resolve_workspace(caller, &path).await?;
@@ -2311,6 +2313,7 @@ impl CoordinationService {
             workspace_cursor: cursor,
             context_digest: Some(context.as_str().to_owned()),
             detail: summary.unwrap_or_else(|| format!("{:?}", decision.outcome())),
+            review_report: None,
             publication_preparation: None,
         })
     }
@@ -2497,6 +2500,7 @@ impl CoordinationService {
                         .map_err(tool_error)?,
                     context_digest: Some(frozen.context_digest.as_str().to_owned()),
                     detail: "publication operation prepared".into(),
+                    review_report: None,
                     publication_preparation: Some(PublicationPreparationView {
                         prepared_operation_digest: prepared.prepared_digest().as_str().to_owned(),
                         expected_head: prepared.expected_head().as_str().to_owned(),
@@ -2577,6 +2581,7 @@ impl CoordinationService {
                         .map_err(tool_error)?,
                     context_digest: Some(frozen.context_digest.as_str().to_owned()),
                     detail: "publication recorded".into(),
+                    review_report: None,
                     publication_preparation: None,
                 })
             }
@@ -2605,6 +2610,7 @@ impl CoordinationService {
                         context_digest: context.as_str().to_owned(),
                         outcome: SubmissionOutcome::Returned,
                         summary: Some(reason),
+                        review_report: None,
                     },
                     caller,
                 )
@@ -2629,6 +2635,7 @@ impl CoordinationService {
                     context_digest: context.as_str().to_owned(),
                     outcome: SubmissionOutcome::Returned,
                     summary: Some(reason),
+                    review_report: None,
                 };
                 self.submit(submit, caller).await
             }
@@ -3017,6 +3024,7 @@ fn operation_result(path: &HierarchyPath, operation: &str, cursor: u64) -> Opera
         workspace_cursor: cursor,
         context_digest: None,
         detail: "accepted".into(),
+        review_report: None,
         publication_preparation: None,
     }
 }

@@ -1624,6 +1624,7 @@ async fn live_cursor_refresh_preserves_authorization_and_stale_prompt_fails() {
                 context_digest: assignment.context_digest.clone(),
                 outcome: SubmissionOutcome::Blocked,
                 summary: Some("waiting".into()),
+                review_report: None,
             },
             &caller,
         )

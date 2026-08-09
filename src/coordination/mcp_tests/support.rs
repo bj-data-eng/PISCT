@@ -552,6 +552,7 @@ pub(super) async fn submit_outcome(
                 context_digest: assignment.context_digest.clone(),
                 outcome,
                 summary: None,
+                review_report: None,
             },
             &caller,
         )
