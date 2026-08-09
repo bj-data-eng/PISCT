@@ -119,6 +119,292 @@ pub struct CoordinatorCreateResult {
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct CoordinatorIssueRequest {
+    pub command: CoordinatorIssueCommandInput,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CoordinatorIssueCommandInput {
+    Create {
+        path: String,
+        #[serde(deserialize_with = "deserialize_public_cursor")]
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        expected_issue_cursor: u64,
+        #[schemars(length(min = 1, max = 512))]
+        title: String,
+        #[schemars(length(min = 1, max = 16_384))]
+        detail: String,
+        priority: IssuePriorityInput,
+    },
+    Edit {
+        path: String,
+        #[schemars(regex(
+            pattern = r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        ))]
+        issue_id: String,
+        #[serde(deserialize_with = "deserialize_public_cursor")]
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        expected_issue_cursor: u64,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        expected_revision: u64,
+        #[schemars(length(min = 1, max = 512))]
+        title: String,
+        #[schemars(length(min = 1, max = 16_384))]
+        detail: String,
+        priority: IssuePriorityInput,
+    },
+    Comment {
+        path: String,
+        #[schemars(regex(
+            pattern = r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        ))]
+        issue_id: String,
+        #[serde(deserialize_with = "deserialize_public_cursor")]
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        expected_issue_cursor: u64,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        expected_revision: u64,
+        #[schemars(length(min = 1, max = 16_384))]
+        body: String,
+    },
+    Transition {
+        path: String,
+        #[schemars(regex(
+            pattern = r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        ))]
+        issue_id: String,
+        #[serde(deserialize_with = "deserialize_public_cursor")]
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        expected_issue_cursor: u64,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        expected_revision: u64,
+        state: IssueStateInput,
+        #[schemars(length(min = 1, max = 2_048))]
+        reason: String,
+    },
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum IssuePriorityInput {
+    Low,
+    Normal,
+    High,
+    Critical,
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueStateInput {
+    Open,
+    InProgress,
+    Blocked,
+    Resolved,
+    Closed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueMutationOperationView {
+    Created,
+    Edited,
+    Commented,
+    Transitioned,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IssueMutationResult {
+    #[schemars(regex(
+        pattern = r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    ))]
+    pub issue_id: String,
+    pub path: String,
+    pub operation: IssueMutationOperationView,
+    #[serde(deserialize_with = "deserialize_public_positive")]
+    #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+    pub revision: u64,
+    #[serde(deserialize_with = "deserialize_public_cursor")]
+    #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+    pub issue_cursor: u64,
+    pub state: IssueStateInput,
+    pub priority: IssuePriorityInput,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IssueReadRequest {
+    pub path: String,
+    pub query: IssueReadQueryInput,
+    pub format: Option<ReadFormat>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum IssueReadQueryInput {
+    List {
+        include_descendants: bool,
+        #[schemars(length(min = 1, max = 5))]
+        states: Option<Vec<IssueStateInput>>,
+        #[schemars(length(min = 1, max = 4))]
+        priorities: Option<Vec<IssuePriorityInput>>,
+        #[schemars(regex(
+            pattern = r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        ))]
+        after: Option<String>,
+        #[serde(deserialize_with = "deserialize_issue_limit")]
+        #[schemars(range(min = 1, max = 128))]
+        limit: u16,
+        #[serde(default, deserialize_with = "deserialize_optional_public_cursor")]
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        issue_cursor: Option<u64>,
+    },
+    Detail {
+        #[schemars(regex(
+            pattern = r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        ))]
+        issue_id: String,
+        #[serde(default, deserialize_with = "deserialize_optional_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        history_after_revision: Option<u64>,
+        #[serde(deserialize_with = "deserialize_issue_limit")]
+        #[schemars(range(min = 1, max = 128))]
+        limit: u16,
+        #[serde(default, deserialize_with = "deserialize_optional_public_cursor")]
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        issue_cursor: Option<u64>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IssueReadResult {
+    pub path: String,
+    #[serde(deserialize_with = "deserialize_public_cursor")]
+    #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+    pub issue_cursor: u64,
+    pub result: IssueReadView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum IssueReadView {
+    List {
+        #[schemars(length(max = 128))]
+        items: Vec<IssueSummaryView>,
+        #[serde(deserialize_with = "deserialize_public_cursor")]
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        total: u64,
+        #[schemars(regex(
+            pattern = r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        ))]
+        next_issue_id: Option<String>,
+    },
+    Detail {
+        issue: IssueDetailView,
+        #[schemars(length(max = 128))]
+        history: Vec<IssueHistoryEntryView>,
+        #[serde(default, deserialize_with = "deserialize_optional_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        next_history_revision: Option<u64>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IssueSummaryView {
+    #[schemars(regex(
+        pattern = r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    ))]
+    pub issue_id: String,
+    pub path: String,
+    #[schemars(length(min = 1, max = 512))]
+    pub title: String,
+    pub priority: IssuePriorityInput,
+    pub state: IssueStateInput,
+    #[serde(deserialize_with = "deserialize_public_positive")]
+    #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+    pub revision: u64,
+    #[serde(deserialize_with = "deserialize_public_positive")]
+    #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+    pub created_role_sequence: u64,
+    #[serde(deserialize_with = "deserialize_public_positive")]
+    #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+    pub updated_role_sequence: u64,
+    #[serde(deserialize_with = "deserialize_public_cursor")]
+    #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+    pub comment_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IssueDetailView {
+    pub summary: IssueSummaryView,
+    #[schemars(length(min = 1, max = 16_384))]
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IssueHistoryEntryView {
+    #[schemars(regex(
+        pattern = r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    ))]
+    pub issue_id: String,
+    #[serde(deserialize_with = "deserialize_public_positive")]
+    #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+    pub revision: u64,
+    pub actor_workspace: WorkspaceProvenanceKey,
+    #[serde(deserialize_with = "deserialize_public_positive")]
+    #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+    pub role_event_sequence: u64,
+    #[serde(deserialize_with = "deserialize_public_positive")]
+    #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+    pub workspace_sequence: u64,
+    pub event: IssueHistoryEventView,
+    pub resulting_priority: IssuePriorityInput,
+    pub resulting_state: IssueStateInput,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub enum IssueHistoryEventView {
+    Created {
+        #[schemars(length(min = 1, max = 512))]
+        title: String,
+        #[schemars(length(min = 1, max = 16_384))]
+        detail: String,
+        priority: IssuePriorityInput,
+    },
+    Edited {
+        #[schemars(length(min = 1, max = 512))]
+        title: String,
+        #[schemars(length(min = 1, max = 16_384))]
+        detail: String,
+        priority: IssuePriorityInput,
+    },
+    Commented {
+        #[schemars(length(min = 1, max = 16_384))]
+        body: String,
+    },
+    StateChanged {
+        from: IssueStateInput,
+        to: IssueStateInput,
+        #[schemars(length(min = 1, max = 2_048))]
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CoordinatorEditRequest {
     pub path: String,
     pub expected_generation: u64,
@@ -1075,6 +1361,64 @@ where
     if value > i64::MAX as u64 {
         return Err(serde::de::Error::custom(
             "workspace cursor exceeds the public integer bound",
+        ));
+    }
+    Ok(value)
+}
+
+fn deserialize_public_positive<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = deserialize_public_cursor(deserializer)?;
+    if value == 0 {
+        return Err(serde::de::Error::custom(
+            "positive issue value must be at least one",
+        ));
+    }
+    Ok(value)
+}
+
+fn deserialize_optional_public_cursor<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<u64>::deserialize(deserializer)?
+        .map(|value| {
+            if value > i64::MAX as u64 {
+                Err(serde::de::Error::custom(
+                    "issue cursor exceeds the public integer bound",
+                ))
+            } else {
+                Ok(value)
+            }
+        })
+        .transpose()
+}
+
+fn deserialize_optional_public_positive<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_optional_public_cursor(deserializer)?.map_or(Ok(None), |value| {
+        if value == 0 {
+            Err(serde::de::Error::custom(
+                "positive issue value must be at least one",
+            ))
+        } else {
+            Ok(Some(value))
+        }
+    })
+}
+
+fn deserialize_issue_limit<'de, D>(deserializer: D) -> Result<u16, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = u16::deserialize(deserializer)?;
+    if !(1..=128).contains(&value) {
+        return Err(serde::de::Error::custom(
+            "issue page limit must be between 1 and 128",
         ));
     }
     Ok(value)

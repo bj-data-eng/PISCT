@@ -17,6 +17,11 @@ mod git_span;
 mod git_status;
 mod git_store;
 mod issue_storage;
+#[expect(
+    dead_code,
+    reason = "issue contracts are introduced before persistence and MCP routing in later cycle tasks"
+)]
+mod issues;
 mod lifecycle;
 mod mcp;
 mod mcp_support;

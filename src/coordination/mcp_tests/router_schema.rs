@@ -77,6 +77,104 @@ fn assert_closed_schema(value: &serde_json::Value, tool: &str) {
     }
 }
 
+#[test]
+fn issue_protocol_shapes_are_closed_tagged_and_bounded() {
+    use crate::coordination::role::{
+        CoordinatorIssueRequest, IssueMutationResult, IssueReadRequest, IssueReadResult,
+    };
+
+    let mutation_input = serde_json::Value::Object(
+        rmcp::handler::server::tool::schema_for_input::<CoordinatorIssueRequest>()
+            .expect("issue mutation input schema")
+            .as_ref()
+            .clone(),
+    );
+    let read_input = serde_json::Value::Object(
+        rmcp::handler::server::tool::schema_for_input::<IssueReadRequest>()
+            .expect("issue read input schema")
+            .as_ref()
+            .clone(),
+    );
+    let mutation_output = serde_json::Value::Object(
+        rmcp::handler::server::tool::schema_for_output::<IssueMutationResult>()
+            .expect("issue mutation output schema")
+            .as_ref()
+            .clone(),
+    );
+    let read_output = serde_json::Value::Object(
+        rmcp::handler::server::tool::schema_for_output::<IssueReadResult>()
+            .expect("issue read output schema")
+            .as_ref()
+            .clone(),
+    );
+
+    for schema in [&mutation_input, &read_input, &mutation_output, &read_output] {
+        assert_eq!(
+            schema.get("additionalProperties"),
+            Some(&serde_json::json!(false))
+        );
+        assert_all_object_schemas_closed(schema);
+    }
+    assert_eq!(
+        discriminator_values(&mutation_input, "operation"),
+        BTreeSet::from(["comment", "create", "edit", "transition"])
+    );
+    assert_eq!(
+        discriminator_values(&read_input, "kind"),
+        BTreeSet::from(["detail", "list"])
+    );
+    assert!(contains_string_enum(
+        &mutation_output,
+        &BTreeSet::from(["commented", "created", "edited", "transitioned"])
+    ));
+    assert_eq!(
+        discriminator_values(&read_output, "kind"),
+        BTreeSet::from(["detail", "list"])
+    );
+    assert_eq!(
+        object_schema_with_property(&mutation_input, "title").unwrap()["properties"]["title"]["maxLength"],
+        serde_json::json!(512)
+    );
+    assert_eq!(
+        object_schema_with_property(&mutation_input, "reason").unwrap()["properties"]["reason"]["maxLength"],
+        serde_json::json!(2_048)
+    );
+    let list = object_schema_with_property(&read_input, "include_descendants").unwrap();
+    assert_eq!(list["properties"]["limit"]["minimum"], serde_json::json!(1));
+    assert_eq!(
+        list["properties"]["limit"]["maximum"],
+        serde_json::json!(128)
+    );
+
+    let create = object_schema_with_property(&mutation_input, "expected_issue_cursor").unwrap();
+    assert!(!object_property_names(create).contains("issue_id"));
+    assert!(!object_property_names(create).contains("revision"));
+    assert!(!object_property_names(create).contains("workspace"));
+}
+
+fn assert_all_object_schemas_closed(value: &serde_json::Value) {
+    match value {
+        serde_json::Value::Object(object) => {
+            if object.get("type").and_then(serde_json::Value::as_str) == Some("object") {
+                assert_eq!(
+                    object.get("additionalProperties"),
+                    Some(&serde_json::Value::Bool(false)),
+                    "every issue protocol object must deny unknown fields: {value}"
+                );
+            }
+            for nested in object.values() {
+                assert_all_object_schemas_closed(nested);
+            }
+        }
+        serde_json::Value::Array(values) => {
+            for nested in values {
+                assert_all_object_schemas_closed(nested);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn object_schema_with_property<'a>(
     value: &'a serde_json::Value,
     property: &str,
@@ -97,6 +195,31 @@ fn object_schema_with_property<'a>(
             .iter()
             .find_map(|nested| object_schema_with_property(nested, property)),
         _ => None,
+    }
+}
+
+fn contains_string_enum(value: &serde_json::Value, expected: &BTreeSet<&str>) -> bool {
+    match value {
+        serde_json::Value::Object(object) => {
+            let matches_here = object
+                .get("enum")
+                .and_then(serde_json::Value::as_array)
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .collect()
+                })
+                .is_some_and(|values: BTreeSet<_>| &values == expected);
+            matches_here
+                || object
+                    .values()
+                    .any(|nested| contains_string_enum(nested, expected))
+        }
+        serde_json::Value::Array(values) => values
+            .iter()
+            .any(|nested| contains_string_enum(nested, expected)),
+        _ => false,
     }
 }
 
