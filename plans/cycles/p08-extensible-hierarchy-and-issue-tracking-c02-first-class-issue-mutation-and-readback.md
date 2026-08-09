@@ -171,6 +171,7 @@
   - `issue_transition_revision_cursor_and_comment_effects_are_exact`;
   - `issue_mutation_accepts_every_entity_state_without_lifecycle_effect`;
   - `planning_review_invalidation_does_not_modify_issue_state_or_cursor`;
+  - `zero_cursor_first_create_succeeds_after_fresh_migration_rebuild_purge_and_reincarnation`;
   - `issue_rebuild_purge_and_corrupt_replay_are_fail_closed`;
   - `issue_interruption_and_lost_ack_recover_without_duplicates` each fails for
     absent event/reducer/orchestration behavior.
@@ -186,6 +187,9 @@
     do not alter current issues, history, receipts, revisions, or issue cursor;
   - before-commit failure rolls back everything; commit-before-response retry
     recovers; rebuild is byte-equivalent; purge/reincarnation removes authority;
+  - a first create submitting cursor zero succeeds and returns cursor one after
+    fresh bootstrap, exact v6 migration, exact v5 migration, full rebuild,
+    workspace purge, and new workspace incarnation, with no stale receipt leak;
   - replay validates cursor/revision continuity, entity binding, transition,
     history, receipt, and workspace sequence before any projection mutation;
   - existing migration/rebuild/purge/planning-review suites remain green; no
@@ -213,6 +217,7 @@
   - `issue_list_pages_limits_one_128_and_129_with_exact_total_and_cursor`;
   - `issue_page_rejects_cursor_drift_and_foreign_continuations`;
   - `issue_detail_requires_exact_attachment_and_pages_history`;
+  - `zero_cursor_first_read_is_empty_after_fresh_migration_rebuild_purge_and_reincarnation`;
   - `empty_archived_and_task_scopes_have_exact_summary_json_parity` fail because
     no current/history reader exists.
 - Acceptance criteria:
@@ -221,6 +226,9 @@
   - ordering, continuation membership, total, next token, and cursor rules are
     exact at 0/1/128/129 and stable across insertion order;
   - any intervening mutation rejects continuation before rows are returned;
+  - a first read after fresh bootstrap, exact v6/v5 migration, rebuild, purge,
+    and workspace reincarnation returns cursor zero, empty items, total zero,
+    and no continuation before the corresponding first-create test advances it;
   - detail validates exact path before content/history; ancestor, descendant,
     sibling, and foreign workspace requests reveal no alternate content;
   - reader streams/counts in one deferred transaction and retains no more than
@@ -346,6 +354,7 @@ cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_issue --hel
 cargo run --offline --locked --bin surgeist-agent-mcp -- issue_read --help
 cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
 cargo doc --offline --locked --no-deps
+sh -c 'pattern='\''#\s*!?\s*\[\s*(?:(?:allow|expect)\s*\([^)]*\bunsafe_code\b|unsafe\s*\(|no_mangle\b|export_name\b)|\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)|\bstatic\s+mut\b|\bextern\s*(?:"[^\"]*")?\s*\{'\''; export pattern; { git ls-files -z -- "*.rs"; git ls-files -z --others --exclude-standard -- "*.rs"; } | xargs -0 -n 1 sh -c '\''rg -n --pcre2 "$pattern" "$1"; status=$?; test "$status" -eq 1'\'' sh'
 ```
 
 The configured generated-plans provider remains publication-stage-only. Final
