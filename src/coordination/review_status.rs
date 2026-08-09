@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use super::{
     domain::WorkspaceId,
-    path::HierarchyPath,
+    path::{HierarchyPath, RevisionPath},
     role::{
         FindingDispositionInput, FindingKindInput, FindingSeverityInput, FindingStatusView,
         PlanningReviewDispositionInput, ReviewEvidencePageView, ReviewEvidenceView,
@@ -162,7 +162,7 @@ struct FindingRow {
     path: HierarchyPath,
     kind: FindingKindInput,
     snapshot_id: Option<CanonicalUuid>,
-    revision_path: Option<String>,
+    revision_path: Option<RevisionPath>,
     section_id: Option<CanonicalUuid>,
     assignment_id: Option<CanonicalUuid>,
     evidence_id: Option<CanonicalUuid>,
@@ -432,7 +432,8 @@ async fn read_finding_rows(
                         SELECT 1 FROM coordination_revision_sections section
                         WHERE section.revision_id = finding.revision_id
                           AND section.section_id = finding.section_id
-                    ) END
+                    ) END,
+                    revision.revision_id, revision.revision_number
              FROM coordination_findings finding
              LEFT JOIN coordination_document_revisions revision
                ON revision.workspace_id = finding.workspace_id
@@ -472,14 +473,22 @@ async fn read_finding_rows(
         let evidence_id = parse_optional_uuid(row.get::<Option<String>>(13)?, "evidence_id")?;
         let revision_in_snapshot = row.get::<i64>(14)? == 1;
         let section_in_revision = row.get::<i64>(15)? == 1;
+        let persisted_revision_id =
+            parse_optional_uuid(row.get::<Option<String>>(16)?, "persisted revision_id")?;
+        let revision_number = row
+            .get::<Option<i64>>(17)?
+            .map(|value| from_i64(value, "persisted revision_number"))
+            .transpose()?;
 
-        let path_text = match kind {
+        let (path, revision_path) = match kind {
             FindingKindInput::Planning => {
                 if snapshot_id.is_none()
                     || revision_id.is_none()
                     || section_id.is_none()
                     || revision_entity_path.is_none()
                     || revision_path.is_none()
+                    || persisted_revision_id.is_none()
+                    || revision_number.is_none()
                     || !revision_in_snapshot
                     || !section_in_revision
                 {
@@ -494,7 +503,30 @@ async fn read_finding_rows(
                         finding_id.as_str()
                     )));
                 }
-                revision_entity_path.expect("validated planning path")
+                if revision_id != persisted_revision_id {
+                    return Err(ReviewStatusError::Corrupt(format!(
+                        "planning finding '{}' has an inconsistent revision identity",
+                        finding_id.as_str()
+                    )));
+                }
+                let path = parse_stored_path(
+                    &revision_entity_path.expect("validated planning entity path"),
+                    "finding revision entity path",
+                )?;
+                let revision_path = parse_stored_revision_path(
+                    &revision_path.expect("validated planning revision path"),
+                    "finding revision path",
+                )?;
+                if revision_path.document() != &path
+                    || u64::from(revision_path.revision().get())
+                        != revision_number.expect("validated planning revision number")
+                {
+                    return Err(ReviewStatusError::Corrupt(format!(
+                        "planning finding '{}' has an inconsistent revision path",
+                        finding_id.as_str()
+                    )));
+                }
+                (path, Some(revision_path))
             }
             FindingKindInput::Implementation => {
                 if snapshot_id.is_some()
@@ -502,6 +534,8 @@ async fn read_finding_rows(
                     || section_id.is_some()
                     || revision_entity_path.is_some()
                     || revision_path.is_some()
+                    || persisted_revision_id.is_some()
+                    || revision_number.is_some()
                     || assignment_id.is_none()
                     || assignment_path.is_none()
                     || evidence_id.is_some()
@@ -511,10 +545,15 @@ async fn read_finding_rows(
                         finding_id.as_str()
                     )));
                 }
-                assignment_path.expect("validated implementation path")
+                (
+                    parse_stored_path(
+                        &assignment_path.expect("validated implementation path"),
+                        "finding path",
+                    )?,
+                    None,
+                )
             }
         };
-        let path = parse_stored_path(&path_text, "finding path")?;
         if path != *scope && !path.is_descendant_of(scope) {
             continue;
         }
@@ -751,7 +790,7 @@ async fn read_finding_views(
             state: row.state(),
             invalidated_sequence: row.invalidated_sequence,
             snapshot_id: row.snapshot_id.as_ref().map(|id| id.as_str().to_owned()),
-            revision_path: row.revision_path.clone(),
+            revision_path: row.revision_path.as_ref().map(ToString::to_string),
             section_id: row.section_id.as_ref().map(|id| id.as_str().to_owned()),
         });
     }
@@ -801,6 +840,14 @@ fn parse_optional_uuid(
 
 fn parse_stored_path(value: &str, field: &'static str) -> Result<HierarchyPath, ReviewStatusError> {
     HierarchyPath::parse(value)
+        .map_err(|error| ReviewStatusError::Corrupt(format!("invalid {field}: {error}")))
+}
+
+fn parse_stored_revision_path(
+    value: &str,
+    field: &'static str,
+) -> Result<RevisionPath, ReviewStatusError> {
+    RevisionPath::parse(value)
         .map_err(|error| ReviewStatusError::Corrupt(format!("invalid {field}: {error}")))
 }
 
@@ -1169,6 +1216,46 @@ mod tests {
         .await
         .expect_err("corrupt stored finding");
         assert!(matches!(error, ReviewStatusError::Corrupt(_)));
+    }
+
+    #[tokio::test]
+    async fn review_status_rejects_invalid_persisted_planning_revision_paths() {
+        for revision_path in ["P01/I01/V1", "P01/I03/V01", "P01/I01/V02"] {
+            let fixture = fixture().await;
+            insert_planning_finding(&fixture, &id(500), false, None, 1).await;
+            let connection = fixture
+                .store
+                .database
+                .connect()
+                .expect("corrupt revision connection");
+            connection
+                .sql_execute_batch("DROP TRIGGER coordination_document_revisions_no_update;")
+                .await
+                .expect("disable revision immutability for corruption fixture");
+            connection
+                .sql_execute(
+                    "UPDATE coordination_document_revisions
+                     SET revision_path = ?
+                     WHERE revision_id = ?",
+                    vec![
+                        Value::Text(revision_path.to_owned()),
+                        Value::Text(fixture.child_revision_id.clone()),
+                    ],
+                )
+                .await
+                .expect("corrupt persisted revision path");
+
+            let error = read_review_status(
+                &fixture.store.database,
+                &fixture.workspace_id,
+                &fixture.scope,
+                ReviewPageInput::default(),
+            )
+            .await
+            .expect_err("invalid persisted revision path must fail closed");
+
+            assert!(matches!(error, ReviewStatusError::Corrupt(_)));
+        }
     }
 
     #[tokio::test]
