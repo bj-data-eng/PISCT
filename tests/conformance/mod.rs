@@ -33,6 +33,7 @@ mod scenario_report;
 mod scenario_runner;
 mod scenario_tiers;
 mod scenarios;
+mod structured_planning_review_transport;
 mod test_digest;
 
 pub(crate) use contract::{EXPECTED_RESOURCE_URI, EXPECTED_TOOLS, validate_discovery};

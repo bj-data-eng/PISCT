@@ -501,6 +501,297 @@ pub(crate) fn validate_compact_help(name: &str, text: &str) -> Result<(), String
     Ok(())
 }
 
+pub(crate) fn validate_structured_review_shapes(tools_result: &Value) -> Result<(), String> {
+    let tools = tools_result
+        .get("tools")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "tools/list omitted its tools array".to_owned())?;
+    let submit = named_tool(tools, "coordinator_submit")?;
+    let status = named_tool(tools, "coordinator_status")?;
+
+    let submit_input = submit
+        .get("inputSchema")
+        .ok_or_else(|| "coordinator_submit omitted inputSchema".to_owned())?;
+    require_property_names(
+        submit_input,
+        &[
+            "context_digest",
+            "generation",
+            "outcome",
+            "path",
+            "review_report",
+            "summary",
+        ],
+        "coordinator_submit input",
+    )?;
+    let report = object_schema_with_property(
+        submit_input
+            .get("properties")
+            .and_then(|properties| properties.get("review_report"))
+            .ok_or_else(|| "coordinator_submit input omitted review_report".to_owned())?,
+        "findings",
+    )?;
+    require_property_names(
+        report,
+        &["disposition", "findings"],
+        "coordinator_submit review_report",
+    )?;
+    require_required_names(
+        report,
+        &["disposition", "findings"],
+        "coordinator_submit review_report",
+    )?;
+    let finding = object_schema_with_property(
+        report
+            .pointer("/properties/findings/items")
+            .ok_or_else(|| "coordinator_submit report omitted finding items".to_owned())?,
+        "revision_path",
+    )?;
+    require_property_names(
+        finding,
+        &[
+            "detail",
+            "revision_path",
+            "section_id",
+            "severity",
+            "summary",
+        ],
+        "coordinator_submit finding",
+    )?;
+    require_required_names(
+        finding,
+        &[
+            "detail",
+            "revision_path",
+            "section_id",
+            "severity",
+            "summary",
+        ],
+        "coordinator_submit finding",
+    )?;
+
+    let submit_output = submit
+        .get("outputSchema")
+        .ok_or_else(|| "coordinator_submit omitted outputSchema".to_owned())?;
+    let receipt = object_schema_with_property(
+        submit_output
+            .get("properties")
+            .and_then(|properties| properties.get("review_report"))
+            .ok_or_else(|| "coordinator_submit output omitted review_report".to_owned())?,
+        "evidence_id",
+    )?;
+    require_property_names(
+        receipt,
+        &["disposition", "evidence_id", "finding_ids", "snapshot_id"],
+        "coordinator_submit review receipt",
+    )?;
+    require_required_names(
+        receipt,
+        &["disposition", "evidence_id", "finding_ids", "snapshot_id"],
+        "coordinator_submit review receipt",
+    )?;
+
+    let status_input = status
+        .get("inputSchema")
+        .ok_or_else(|| "coordinator_status omitted inputSchema".to_owned())?;
+    require_property_names(
+        status_input,
+        &["format", "path", "review_page"],
+        "coordinator_status input",
+    )?;
+    let review_page = object_schema_with_property(
+        status_input
+            .get("properties")
+            .and_then(|properties| properties.get("review_page"))
+            .ok_or_else(|| "coordinator_status input omitted review_page".to_owned())?,
+        "finding_after",
+    )?;
+    require_property_names(
+        review_page,
+        &["evidence_after", "finding_after", "limit", "review_cursor"],
+        "coordinator_status review_page",
+    )?;
+    require_required_names(
+        review_page,
+        &["evidence_after", "finding_after", "limit", "review_cursor"],
+        "coordinator_status review_page",
+    )?;
+
+    let status_output = status
+        .get("outputSchema")
+        .ok_or_else(|| "coordinator_status omitted outputSchema".to_owned())?;
+    let scope = object_schema_with_property(
+        status_output
+            .get("properties")
+            .and_then(|properties| properties.get("scope"))
+            .ok_or_else(|| "coordinator_status output omitted scope".to_owned())?,
+        "review_records",
+    )?;
+    for property in [
+        "finding_count",
+        "findings_truncated",
+        "current_clean_evidence_count",
+        "current_changes_requested_evidence_count",
+    ] {
+        if !scope
+            .get("properties")
+            .and_then(Value::as_object)
+            .is_some_and(|properties| properties.contains_key(property))
+        {
+            return Err(format!("coordinator_status scope omitted {property}"));
+        }
+    }
+    let records = object_schema_with_property(
+        scope
+            .get("properties")
+            .and_then(|properties| properties.get("review_records"))
+            .ok_or_else(|| "coordinator_status scope omitted review_records".to_owned())?,
+        "review_cursor",
+    )?;
+    require_property_names(
+        records,
+        &["evidence", "findings", "review_cursor"],
+        "coordinator_status review_records",
+    )?;
+    require_required_names(
+        records,
+        &["evidence", "findings", "review_cursor"],
+        "coordinator_status review_records",
+    )?;
+    for page in ["findings", "evidence"] {
+        let page_schema = object_schema_with_property(
+            records
+                .get("properties")
+                .and_then(|properties| properties.get(page))
+                .ok_or_else(|| format!("review_records omitted {page}"))?,
+            "items",
+        )?;
+        require_property_names(
+            page_schema,
+            &["items", "next_after", "total"],
+            &format!("coordinator_status {page} page"),
+        )?;
+        require_required_names(
+            page_schema,
+            &["items", "next_after", "total"],
+            &format!("coordinator_status {page} page"),
+        )?;
+    }
+    let finding_item = object_schema_with_property(
+        records
+            .pointer("/properties/findings/properties/items/items")
+            .ok_or_else(|| "review_records findings omitted item schema".to_owned())?,
+        "finding_id",
+    )?;
+    require_required_names(
+        finding_item,
+        &[
+            "assignment_id",
+            "detail",
+            "disposition",
+            "evidence_id",
+            "finding_id",
+            "invalidated_sequence",
+            "kind",
+            "path",
+            "recorded_sequence",
+            "revision_path",
+            "section_id",
+            "severity",
+            "snapshot_id",
+            "state",
+            "summary",
+        ],
+        "coordinator_status finding item",
+    )?;
+    let evidence_item = object_schema_with_property(
+        records
+            .pointer("/properties/evidence/properties/items/items")
+            .ok_or_else(|| "review_records evidence omitted item schema".to_owned())?,
+        "evidence_id",
+    )?;
+    require_required_names(
+        evidence_item,
+        &[
+            "disposition",
+            "evidence_id",
+            "invalidated_sequence",
+            "matching_finding_ids",
+            "recorded_sequence",
+            "snapshot_id",
+            "state",
+        ],
+        "coordinator_status evidence item",
+    )
+}
+
+fn named_tool<'a>(tools: &'a [Value], name: &str) -> Result<&'a Value, String> {
+    tools
+        .iter()
+        .find(|tool| tool.get("name").and_then(Value::as_str) == Some(name))
+        .ok_or_else(|| format!("tools/list omitted {name}"))
+}
+
+fn object_schema_with_property<'a>(schema: &'a Value, property: &str) -> Result<&'a Value, String> {
+    if schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .is_some_and(|properties| properties.contains_key(property))
+    {
+        return Ok(schema);
+    }
+    for branch in ["anyOf", "oneOf"] {
+        if let Some(found) = schema
+            .get(branch)
+            .and_then(Value::as_array)
+            .and_then(|options| {
+                options
+                    .iter()
+                    .find_map(|option| object_schema_with_property(option, property).ok())
+            })
+        {
+            return Ok(found);
+        }
+    }
+    Err(format!(
+        "schema omitted closed object property {property}: {schema}"
+    ))
+}
+
+fn require_property_names(schema: &Value, expected: &[&str], label: &str) -> Result<(), String> {
+    let observed = schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .ok_or_else(|| format!("{label} omitted properties"))?
+        .keys()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    let expected = expected.iter().copied().collect::<BTreeSet<_>>();
+    if observed != expected || schema.get("additionalProperties") != Some(&Value::Bool(false)) {
+        return Err(format!(
+            "{label} is not the expected closed shape: expected {expected:?}, observed {observed:?}"
+        ));
+    }
+    Ok(())
+}
+
+fn require_required_names(schema: &Value, expected: &[&str], label: &str) -> Result<(), String> {
+    let observed = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{label} omitted required fields"))?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<BTreeSet<_>>();
+    let expected = expected.iter().copied().collect::<BTreeSet<_>>();
+    if observed != expected {
+        return Err(format!(
+            "{label} required fields drift: expected {expected:?}, observed {observed:?}"
+        ));
+    }
+    Ok(())
+}
+
 fn expected_resource_descriptor() -> Value {
     json!({
         "uri": EXPECTED_RESOURCE_URI,

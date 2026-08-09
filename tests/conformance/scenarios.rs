@@ -41,7 +41,7 @@ cargo test --offline --locked --test mcp_conformance comprehensive \
 const STRESS_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=legacy-stress-seventeen-processes \
 cargo test --offline --locked --test mcp_conformance stress -- --ignored --exact --nocapture";
 
-const IMPERATIVE_OVERLAYS: [ImperativeScenario; 7] = [
+const IMPERATIVE_OVERLAYS: [ImperativeScenario; 8] = [
     ImperativeScenario {
         id: super::generated_lifecycle_runner::GENERATED_SCENARIO_ID,
         minimum_tier: super::scenario_model::Tier::Comprehensive,
@@ -64,6 +64,10 @@ const IMPERATIVE_OVERLAYS: [ImperativeScenario; 7] = [
     },
     ImperativeScenario {
         id: "legacy-fast-production-boundary",
+        minimum_tier: super::scenario_model::Tier::Fast,
+    },
+    ImperativeScenario {
+        id: super::structured_planning_review_transport::SCENARIO_ID,
         minimum_tier: super::scenario_model::Tier::Fast,
     },
     ImperativeScenario {
@@ -164,6 +168,10 @@ fn run_imperative_overlay(_authority: &ValidatedDispatch, id: &str) {
         "legacy-fast-production-boundary" => {
             run_legacy_fast_production_boundary();
             protocol_parser_rejects_non_json_and_non_rpc_stdout();
+        }
+        super::structured_planning_review_transport::SCENARIO_ID => {
+            super::structured_planning_review_transport::run()
+                .unwrap_or_else(|error| panic!("{error}"));
         }
         "legacy-comprehensive-observability" => {
             run_comprehensive_return_replay_lifecycle();

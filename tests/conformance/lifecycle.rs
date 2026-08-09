@@ -358,6 +358,25 @@ impl LifecycleScenario {
         )
     }
 
+    pub(crate) fn submit_review_recorded(
+        &mut self,
+        action: &Action,
+        outcome: &str,
+        review_report: Value,
+    ) -> Result<ToolCallWireRecord, String> {
+        self.call_recorded(
+            "coordinator_submit",
+            json!({
+                "path": action.path,
+                "generation": action.generation,
+                "context_digest": action.context_digest,
+                "outcome": outcome,
+                "summary": null,
+                "review_report": review_report
+            }),
+        )
+    }
+
     pub(crate) fn status(&mut self, path: &str) -> Result<Value, String> {
         self.call(
             "coordinator_status",
@@ -1085,6 +1104,12 @@ impl LifecycleScenario {
     pub(crate) fn call(&mut self, tool: &str, arguments: Value) -> Result<Value, String> {
         let client = self.client.clone();
         self.call_with_client(&client, tool, arguments)
+    }
+
+    pub(crate) fn request(&self, method: &str, params: Value) -> Result<Value, String> {
+        self.client
+            .request(method, params)
+            .map_err(|error| self.decorate(format!("{method}: {error}")))
     }
 
     pub(crate) fn call_recorded(
