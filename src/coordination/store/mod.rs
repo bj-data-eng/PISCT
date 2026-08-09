@@ -1877,7 +1877,9 @@ impl CoordinationStore {
             .await?;
         transaction
             .sql_execute_batch(
-                "DELETE FROM coordination_findings;
+                "DELETE FROM coordination_planning_review_report_findings;
+                 DELETE FROM coordination_planning_review_evidence;
+                 DELETE FROM coordination_findings;
                  DELETE FROM coordination_verification_runs;
                  DELETE FROM coordination_role_assignment_context;
                  DELETE FROM coordination_action_dependencies;

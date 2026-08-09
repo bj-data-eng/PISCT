@@ -1,6 +1,18 @@
 use super::transaction_boundary::StoreSql as _;
 
+#[expect(
+    dead_code,
+    reason = "T02 persists the private structured decision boundary before T03 routes the public adapter"
+)]
+mod planning_review_orchestration;
 mod reducer;
+
+#[cfg(test)]
+pub(super) use planning_review_orchestration::planning_review_retry_key;
+#[cfg(test)]
+pub(super) use reducer::planning_review::{
+    PlanningReviewReducerCheckpoint, with_checkpoint as with_planning_review_checkpoint,
+};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -89,6 +101,7 @@ pub(super) enum LifecycleError {
     ReplanningUnavailable(LifecycleStage),
     PlanningCandidateActive(HierarchyPath),
     InvalidDependencyEdit(String),
+    InvalidPlanningReview(String),
     InvalidReviewPage(String),
     StaleReviewCursor {
         expected: u64,
@@ -169,6 +182,9 @@ impl fmt::Display for LifecycleError {
             ),
             Self::InvalidDependencyEdit(reason) => {
                 write!(formatter, "dependency edit is invalid: {reason}")
+            }
+            Self::InvalidPlanningReview(reason) => {
+                write!(formatter, "planning review is invalid: {reason}")
             }
             Self::InvalidReviewPage(reason) => write!(formatter, "invalid review page: {reason}"),
             Self::StaleReviewCursor { expected, observed } => write!(
@@ -531,6 +547,12 @@ enum RoleEventPayload {
         replacement_actions: Vec<ActionRecord>,
         lifecycle_advance: LifecycleAdvance,
     },
+    PlanningSnapshotReturnedWithReview {
+        decision: Box<planning_review_orchestration::PlanningSnapshotReturnedWithReview>,
+    },
+    PlanningSnapshotAcceptedWithReview {
+        decision: Box<planning_review_orchestration::PlanningSnapshotAcceptedWithReview>,
+    },
     ReturnedRetried {
         returned_action_id: String,
         new_action: ActionRecord,
@@ -591,6 +613,12 @@ impl RoleEventPayload {
             Self::PlanningSnapshotAccepted { .. } => {
                 MutationClassification::LifecyclePlanningSnapshotAccepted
             }
+            Self::PlanningSnapshotReturnedWithReview { .. } => {
+                MutationClassification::LifecyclePlanningSnapshotReturned
+            }
+            Self::PlanningSnapshotAcceptedWithReview { .. } => {
+                MutationClassification::LifecyclePlanningSnapshotAccepted
+            }
             Self::ReturnedRetried { .. } => MutationClassification::LifecycleReturnedRetried,
             Self::LifecycleTransitioned { .. } => MutationClassification::LifecycleTransitioned,
             Self::DependenciesEdited { .. } => MutationClassification::LifecycleDependenciesEdited,
@@ -599,6 +627,17 @@ impl RoleEventPayload {
             Self::VerificationRecorded { .. } => {
                 MutationClassification::LifecycleVerificationRecorded
             }
+        }
+    }
+
+    #[cfg(test)]
+    fn authored_planning_review_command(
+        &self,
+    ) -> Option<&planning_review_orchestration::AuthoredPlanningReviewCommand> {
+        match self {
+            Self::PlanningSnapshotReturnedWithReview { decision } => Some(&decision.command),
+            Self::PlanningSnapshotAcceptedWithReview { decision } => Some(&decision.command),
+            _ => None,
         }
     }
 }
@@ -619,7 +658,7 @@ pub(super) async fn read_role_events(
     let connection = database.connect()?;
     let mut rows = connection
         .sql_query(
-            "SELECT sequence, workspace_sequence, workspace_id, command_json,
+            "SELECT sequence, workspace_sequence, workspace_id, command_kind, command_json,
                     command_digest, payload_json
              FROM coordination_role_events ORDER BY sequence",
             Vec::<Value>::new(),
@@ -652,15 +691,27 @@ pub(super) async fn read_role_events(
             )));
         }
         workspace_sequences.insert(workspace_id.clone(), workspace_sequence);
-        let command_json = row.get::<String>(3)?;
-        let command_digest = row.get::<String>(4)?;
+        let command_kind = row.get::<String>(3)?;
+        let command_json = row.get::<String>(4)?;
+        let command_digest = row.get::<String>(5)?;
         if sha256::digest_hex(command_json.as_bytes()) != command_digest {
             return Err(LifecycleError::Corrupt(format!(
                 "role command digest mismatch at sequence {sequence}"
             )));
         }
-        let payload_json = row.get::<String>(5)?;
-        if command_json != payload_json {
+        let payload_json = row.get::<String>(6)?;
+        let payload = serde_json::from_str::<RoleEventPayload>(&payload_json)?;
+        if let Some(authored_command) = payload.authored_planning_review_command() {
+            if !matches!(
+                command_kind.as_str(),
+                "planning_snapshot_returned_with_review" | "planning_snapshot_accepted_with_review"
+            ) || serde_json::to_string(authored_command)? != command_json
+            {
+                return Err(LifecycleError::Corrupt(format!(
+                    "structured role command and payload differ at sequence {sequence}"
+                )));
+            }
+        } else if command_json != payload_json {
             return Err(LifecycleError::Corrupt(format!(
                 "role command and payload differ at sequence {sequence}"
             )));
@@ -669,7 +720,7 @@ pub(super) async fn read_role_events(
             sequence,
             workspace_sequence,
             workspace_id,
-            payload: serde_json::from_str(&payload_json)?,
+            payload,
         });
     }
     Ok(events)
@@ -712,6 +763,63 @@ pub(super) async fn corrupt_latest_dependency_event_for_test(
              WHERE sequence = ?",
             vec![
                 Value::Text(payload_json.clone()),
+                Value::Text(payload_json),
+                Value::Text(command_digest),
+                Value::Integer(to_i64(sequence)?),
+            ],
+        )
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) async fn corrupt_latest_structured_review_result_for_test(
+    database: &Database,
+) -> Result<(), LifecycleError> {
+    let connection = database.connect()?;
+    let mut rows = connection
+        .sql_query(
+            "SELECT sequence, payload_json
+             FROM coordination_role_events
+             WHERE command_kind IN (
+                'planning_snapshot_returned_with_review',
+                'planning_snapshot_accepted_with_review'
+             ) ORDER BY sequence DESC LIMIT 1",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("test fixture has no structured review event".into())
+    })?;
+    let sequence = from_i64(row.get::<i64>(0)?)?;
+    let mut payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(1)?)?;
+    let result = match &mut payload {
+        RoleEventPayload::PlanningSnapshotReturnedWithReview { decision } => &mut decision.result,
+        RoleEventPayload::PlanningSnapshotAcceptedWithReview { decision } => &mut decision.result,
+        _ => {
+            return Err(LifecycleError::Corrupt(
+                "test fixture selected a non-structured review event".into(),
+            ));
+        }
+    };
+    result.review_report.snapshot_id = PlanningSnapshotId::generate().to_string();
+    let command_json = serde_json::to_string(
+        payload
+            .authored_planning_review_command()
+            .expect("structured review test payload"),
+    )?;
+    let payload_json = serde_json::to_string(&payload)?;
+    let command_digest = sha256::digest_hex(command_json.as_bytes());
+    connection
+        .sql_execute_batch("DROP TRIGGER coordination_role_events_no_update;")
+        .await?;
+    connection
+        .sql_execute(
+            "UPDATE coordination_role_events
+             SET command_json = ?, payload_json = ?, command_digest = ?
+             WHERE sequence = ?",
+            vec![
+                Value::Text(command_json),
                 Value::Text(payload_json),
                 Value::Text(command_digest),
                 Value::Integer(to_i64(sequence)?),
@@ -3343,6 +3451,11 @@ async fn append_role_event_in_transaction<C: Serialize>(
         )
         .await?;
     apply_role_payload(connection, workspace_id, payload, event_sequence).await?;
+    reducer::planning_review::before_projection_metadata(matches!(
+        payload,
+        RoleEventPayload::PlanningSnapshotReturnedWithReview { .. }
+            | RoleEventPayload::PlanningSnapshotAcceptedWithReview { .. }
+    ))?;
     connection
         .sql_execute(
             "INSERT INTO coordination_role_projection_metadata (
@@ -3504,6 +3617,24 @@ async fn apply_role_payload(
                     replacement_actions,
                     lifecycle_advance,
                 },
+                event_sequence,
+            )
+            .await?;
+        }
+        RoleEventPayload::PlanningSnapshotReturnedWithReview { decision } => {
+            reducer::planning_review::apply_returned_with_review(
+                connection,
+                workspace_id,
+                decision,
+                event_sequence,
+            )
+            .await?;
+        }
+        RoleEventPayload::PlanningSnapshotAcceptedWithReview { decision } => {
+            reducer::planning_review::apply_accepted_with_review(
+                connection,
+                workspace_id,
+                decision,
                 event_sequence,
             )
             .await?;

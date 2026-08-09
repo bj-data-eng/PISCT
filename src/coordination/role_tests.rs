@@ -1154,7 +1154,7 @@ async fn reopening_accepted_task_rewinds_its_recursive_dependency_closure() {
     assert_eq!(second_replacement.generation, 2);
 }
 
-struct PolicyRepository {
+pub(super) struct PolicyRepository {
     root: PathBuf,
 }
 
@@ -1171,7 +1171,7 @@ impl PolicyRepository {
         Self { root }
     }
 
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         &self.root
     }
 
@@ -1255,7 +1255,7 @@ fn zero_applicable_lifecycle_policy() -> &'static [u8] {
     }"#
 }
 
-async fn lifecycle_store() -> (
+pub(super) async fn lifecycle_store() -> (
     CoordinationStore,
     WorkspaceId,
     HierarchyPath,
@@ -1419,7 +1419,7 @@ async fn accept_initial_imported_planning(
         .expect("planning review acceptance");
 }
 
-async fn checkout_lifecycle_action(
+pub(super) async fn checkout_lifecycle_action(
     store: &CoordinationStore,
     repository: &PolicyRepository,
     action: super::lifecycle::ActionRecord,
@@ -1479,7 +1479,7 @@ async fn prepare_lifecycle_checkout(
     (context, frozen, authority)
 }
 
-async fn reserve_lifecycle_git_assignment(
+pub(super) async fn reserve_lifecycle_git_assignment(
     store: &CoordinationStore,
     repository: &PolicyRepository,
     action: &super::lifecycle::ActionRecord,

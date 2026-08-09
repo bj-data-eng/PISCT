@@ -1,0 +1,460 @@
+use super::{
+    domain::{ContextDigest, WorkspaceId},
+    lifecycle::{
+        PlanningReviewReducerCheckpoint, StoredAssignmentState,
+        corrupt_latest_structured_review_result_for_test, planning_review_retry_key,
+        with_planning_review_checkpoint,
+    },
+    path::HierarchyPath,
+    planning_review::NormalizedPlanningReviewReport,
+    review_status::read_review_status,
+    role::{
+        FindingSeverityInput, PlanningReviewDispositionInput, PlanningReviewFindingInput,
+        PlanningReviewReportInput, ReviewPageInput, ReviewRecordStateInput, SubmissionOutcome,
+    },
+    role_tests::{checkout_lifecycle_action, lifecycle_store, reserve_lifecycle_git_assignment},
+    transaction_boundary::StoreSql as _,
+};
+use turso::Value;
+
+#[test]
+fn structured_review_retry_key_uses_exact_domain_framing() {
+    let workspace = WorkspaceId::parse("0198a2b0-e21f-7ba1-8fe9-51e43ca1b483")
+        .expect("canonical workspace UUID");
+    let path = HierarchyPath::parse("P07/I03/S08/C02/T09").expect("canonical assignment path");
+    let context = ContextDigest::parse(
+        "sha256:f09e172203f48bad7c64bf1ffaf4c3d2de8f5328fc663ec4e5cafb2511de461f",
+    )
+    .expect("canonical context digest");
+
+    assert_eq!(
+        planning_review_retry_key(&workspace, &path, 0x0102_0304_0506_0708, &context),
+        "sha256:8d050417ae9c2312e8622ffc938c113218521311f1cc80e19f051f4a5278d58d"
+    );
+}
+
+fn clean_report() -> NormalizedPlanningReviewReport {
+    NormalizedPlanningReviewReport::for_submission(
+        super::domain::LifecycleStage::PlanningReview,
+        SubmissionOutcome::Accepted,
+        None,
+        Some(PlanningReviewReportInput {
+            disposition: PlanningReviewDispositionInput::Clean,
+            findings: Vec::new(),
+        }),
+    )
+    .expect("valid clean report")
+    .expect("present clean report")
+}
+
+async fn changes_requested_report(
+    store: &super::store::CoordinationStore,
+    snapshot_id: &super::domain::PlanningSnapshotId,
+    summary: &str,
+) -> NormalizedPlanningReviewReport {
+    let connection = store.database.connect().expect("fixture connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT revision.revision_path, section.section_id
+             FROM coordination_snapshot_revisions selection
+             JOIN coordination_document_revisions revision
+               ON revision.revision_id = selection.revision_id
+             JOIN coordination_revision_sections section
+               ON section.revision_id = revision.revision_id
+              AND section.archived = 0
+             WHERE selection.snapshot_id = ?
+             ORDER BY revision.revision_path, section.ordinal LIMIT 1",
+            vec![Value::Text(snapshot_id.to_string())],
+        )
+        .await
+        .expect("fixture target query");
+    let row = rows
+        .next()
+        .await
+        .expect("fixture row read")
+        .expect("candidate section");
+    NormalizedPlanningReviewReport::for_submission(
+        super::domain::LifecycleStage::PlanningReview,
+        SubmissionOutcome::Returned,
+        None,
+        Some(PlanningReviewReportInput {
+            disposition: PlanningReviewDispositionInput::ChangesRequested,
+            findings: vec![PlanningReviewFindingInput {
+                revision_path: row.get::<String>(0).expect("revision path"),
+                section_id: row.get::<String>(1).expect("section identity"),
+                severity: FindingSeverityInput::High,
+                summary: summary.into(),
+                detail: "The selected section contradicts its stated invariant.".into(),
+            }],
+        }),
+    )
+    .expect("valid changes-requested report")
+    .expect("present changes-requested report")
+}
+
+async fn report_row_counts(
+    store: &super::store::CoordinationStore,
+) -> (u64, u64, u64, u64, u64, u64, u64, u64) {
+    let connection = store.database.connect().expect("count connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT
+                (SELECT COUNT(*) FROM coordination_role_events),
+                (SELECT COUNT(*) FROM coordination_planning_review_evidence),
+                (SELECT COUNT(*) FROM coordination_findings),
+                (SELECT COUNT(*) FROM coordination_planning_review_report_findings),
+                (SELECT COUNT(*) FROM coordination_git_worktrees
+                 WHERE active_assignment_id IS NOT NULL),
+                (SELECT COUNT(*) FROM coordination_action_projection),
+                (SELECT COUNT(*) FROM coordination_lifecycle_decisions),
+                (SELECT COALESCE(MAX(last_workspace_sequence), 0)
+                 FROM coordination_role_projection_metadata)",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("count query");
+    let row = rows
+        .next()
+        .await
+        .expect("count row read")
+        .expect("count row");
+    (
+        u64::try_from(row.get::<i64>(0).expect("event count")).expect("event count domain"),
+        u64::try_from(row.get::<i64>(1).expect("evidence count")).expect("evidence count domain"),
+        u64::try_from(row.get::<i64>(2).expect("finding count")).expect("finding count domain"),
+        u64::try_from(row.get::<i64>(3).expect("link count")).expect("link count domain"),
+        u64::try_from(row.get::<i64>(4).expect("reservation count"))
+            .expect("reservation count domain"),
+        u64::try_from(row.get::<i64>(5).expect("action count")).expect("action count domain"),
+        u64::try_from(row.get::<i64>(6).expect("lifecycle count")).expect("lifecycle count domain"),
+        u64::try_from(row.get::<i64>(7).expect("role cursor")).expect("role cursor domain"),
+    )
+}
+
+#[tokio::test]
+async fn structured_review_event_commits_report_and_reconciliation_atomically() {
+    let (store, workspace_id, project, repository) = lifecycle_store().await;
+    let action = store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("planning review action");
+    let context = checkout_lifecycle_action(&store, &repository, action.clone(), 701).await;
+    store
+        .transition_assignment(
+            &workspace_id,
+            &project,
+            action.generation,
+            &context,
+            SubmissionOutcome::Completed,
+        )
+        .await
+        .expect("planning review completion");
+    let result = store
+        .transition_structured_planning_review(
+            &workspace_id,
+            &project,
+            action.generation,
+            &context,
+            SubmissionOutcome::Accepted,
+            clean_report(),
+        )
+        .await
+        .expect("atomic clean decision");
+
+    let receipt = result.review_report.expect("structured receipt");
+    assert_eq!(receipt.disposition, PlanningReviewDispositionInput::Clean);
+    assert!(receipt.finding_ids.is_empty());
+    assert_eq!(report_row_counts(&store).await.1, 1);
+    let child_scope = HierarchyPath::parse("P02/I01").expect("selected descendant scope");
+    let child_status = read_review_status(
+        &store.database,
+        &workspace_id,
+        &child_scope,
+        ReviewPageInput::default(),
+    )
+    .await
+    .expect("authored clean descendant status");
+    assert_eq!(child_status.review_records.evidence.items.len(), 1);
+    assert_eq!(
+        child_status.review_records.evidence.items[0].state,
+        ReviewRecordStateInput::Current
+    );
+    assert_eq!(
+        child_status.review_records.evidence.items[0].evidence_id,
+        receipt.evidence_id
+    );
+    let next = store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("post-acceptance implementation action");
+    assert_eq!(next.state, StoredAssignmentState::Pending);
+}
+
+#[tokio::test]
+async fn structured_review_retry_recovers_exact_receipt_before_state_validation() {
+    let (store, workspace_id, project, repository) = lifecycle_store().await;
+    let action = store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("planning review action");
+    let context = checkout_lifecycle_action(&store, &repository, action.clone(), 702).await;
+    store
+        .transition_assignment(
+            &workspace_id,
+            &project,
+            action.generation,
+            &context,
+            SubmissionOutcome::Completed,
+        )
+        .await
+        .expect("planning review completion");
+    let first = store
+        .transition_structured_planning_review(
+            &workspace_id,
+            &project,
+            action.generation,
+            &context,
+            SubmissionOutcome::Accepted,
+            clean_report(),
+        )
+        .await
+        .expect("first clean decision");
+    let counts = report_row_counts(&store).await;
+    let retried = store
+        .transition_structured_planning_review(
+            &workspace_id,
+            &project,
+            action.generation,
+            &context,
+            SubmissionOutcome::Accepted,
+            clean_report(),
+        )
+        .await
+        .expect("exact retry after assignment changed state");
+
+    assert_eq!(retried, first);
+    assert_eq!(report_row_counts(&store).await, counts);
+
+    let (returned_store, returned_workspace, returned_project, returned_repository) =
+        lifecycle_store().await;
+    let returned_action = returned_store
+        .next_action(&returned_workspace, &returned_project)
+        .await
+        .expect("returned planning review action");
+    let returned_context = checkout_lifecycle_action(
+        &returned_store,
+        &returned_repository,
+        returned_action.clone(),
+        712,
+    )
+    .await;
+    let (_, frozen) = returned_store
+        .current_action_for_request(
+            &returned_workspace,
+            &returned_project,
+            returned_action.generation,
+            &returned_context,
+        )
+        .await
+        .expect("returned checked-out review");
+    reserve_lifecycle_git_assignment(
+        &returned_store,
+        &returned_repository,
+        &returned_action,
+        &frozen,
+    )
+    .await;
+    let snapshot_id = returned_action
+        .planning_snapshot_id
+        .as_ref()
+        .expect("returned snapshot identity");
+    returned_store
+        .transition_structured_planning_review(
+            &returned_workspace,
+            &returned_project,
+            returned_action.generation,
+            &returned_context,
+            SubmissionOutcome::Returned,
+            changes_requested_report(&returned_store, snapshot_id, "First issue").await,
+        )
+        .await
+        .expect("first changes-requested decision");
+    let returned_counts = report_row_counts(&returned_store).await;
+    let error = returned_store
+        .transition_structured_planning_review(
+            &returned_workspace,
+            &returned_project,
+            returned_action.generation,
+            &returned_context,
+            SubmissionOutcome::Returned,
+            changes_requested_report(&returned_store, snapshot_id, "Changed issue").await,
+        )
+        .await
+        .expect_err("changed request under occupied retry key");
+    assert!(matches!(
+        error,
+        super::lifecycle::LifecycleError::ReplayConflict
+    ));
+    assert_eq!(report_row_counts(&returned_store).await, returned_counts);
+}
+
+#[tokio::test]
+async fn structured_review_rebuild_validates_receipt_links_and_bindings() {
+    let (store, workspace_id, project, repository) = lifecycle_store().await;
+    let action = store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("planning review action");
+    let context = checkout_lifecycle_action(&store, &repository, action.clone(), 703).await;
+    let (_, frozen) = store
+        .current_action_for_request(&workspace_id, &project, action.generation, &context)
+        .await
+        .expect("checked-out planning review");
+    reserve_lifecycle_git_assignment(&store, &repository, &action, &frozen).await;
+    let report = changes_requested_report(
+        &store,
+        action
+            .planning_snapshot_id
+            .as_ref()
+            .expect("planning snapshot identity"),
+        "Frozen candidate issue",
+    )
+    .await;
+    store
+        .transition_structured_planning_review(
+            &workspace_id,
+            &project,
+            action.generation,
+            &context,
+            SubmissionOutcome::Returned,
+            report,
+        )
+        .await
+        .expect("changes-requested decision");
+    let stable = store
+        .role_projection_bytes()
+        .await
+        .expect("stable role projection");
+    store
+        .rebuild_projections()
+        .await
+        .expect("strict valid replay");
+    assert_eq!(
+        store
+            .role_projection_bytes()
+            .await
+            .expect("replayed role projection"),
+        stable
+    );
+
+    corrupt_latest_structured_review_result_for_test(&store.database)
+        .await
+        .expect("corrupt receipt binding");
+    let before_failed_rebuild = store
+        .role_projection_bytes()
+        .await
+        .expect("projection before corrupt replay");
+    let error = store
+        .rebuild_projections()
+        .await
+        .expect_err("corrupt receipt must fail closed");
+    assert!(error.to_string().contains("receipt") || error.to_string().contains("result"));
+    assert_eq!(
+        store
+            .role_projection_bytes()
+            .await
+            .expect("projection after rejected rebuild"),
+        before_failed_rebuild
+    );
+}
+
+#[tokio::test]
+async fn structured_review_reducer_boundaries_roll_back_without_partial_state() {
+    for point in [
+        PlanningReviewReducerCheckpoint::EvidenceInserted,
+        PlanningReviewReducerCheckpoint::OneFindingInserted,
+        PlanningReviewReducerCheckpoint::AssignmentTransitioned,
+        PlanningReviewReducerCheckpoint::BeforeProjectionMetadataUpdate,
+    ] {
+        let (store, workspace_id, project, repository) = lifecycle_store().await;
+        let action = store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("planning review action");
+        let context = checkout_lifecycle_action(&store, &repository, action.clone(), 704).await;
+        let outcome = if point == PlanningReviewReducerCheckpoint::OneFindingInserted {
+            SubmissionOutcome::Returned
+        } else {
+            SubmissionOutcome::Accepted
+        };
+        let report = if outcome == SubmissionOutcome::Returned {
+            let (_, frozen) = store
+                .current_action_for_request(&workspace_id, &project, action.generation, &context)
+                .await
+                .expect("checked-out planning review");
+            reserve_lifecycle_git_assignment(&store, &repository, &action, &frozen).await;
+            changes_requested_report(
+                &store,
+                action
+                    .planning_snapshot_id
+                    .as_ref()
+                    .expect("planning snapshot identity"),
+                "Frozen candidate issue",
+            )
+            .await
+        } else {
+            store
+                .transition_assignment(
+                    &workspace_id,
+                    &project,
+                    action.generation,
+                    &context,
+                    SubmissionOutcome::Completed,
+                )
+                .await
+                .expect("planning review completion");
+            clean_report()
+        };
+        let before_counts = report_row_counts(&store).await;
+        let before_projection = store
+            .role_projection_bytes()
+            .await
+            .expect("projection before interruption");
+        with_planning_review_checkpoint(
+            point,
+            store.transition_structured_planning_review(
+                &workspace_id,
+                &project,
+                action.generation,
+                &context,
+                outcome,
+                report,
+            ),
+        )
+        .await
+        .expect_err("checkpoint must abort the decision transaction");
+        assert_eq!(report_row_counts(&store).await, before_counts, "{point:?}");
+        assert_eq!(
+            store
+                .role_projection_bytes()
+                .await
+                .expect("projection after interruption"),
+            before_projection,
+            "{point:?}"
+        );
+        let current = store
+            .current_action_for_request(&workspace_id, &project, action.generation, &context)
+            .await
+            .expect("assignment remains current after rollback")
+            .0;
+        assert_eq!(
+            current.state,
+            if outcome == SubmissionOutcome::Accepted {
+                StoredAssignmentState::Completed
+            } else {
+                StoredAssignmentState::CheckedOut
+            },
+            "{point:?}"
+        );
+    }
+}

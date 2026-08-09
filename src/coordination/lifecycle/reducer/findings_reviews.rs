@@ -16,6 +16,7 @@ use super::super::{
 };
 use crate::coordination::transaction_boundary::StoreSql as _;
 
+#[derive(Clone, Copy)]
 struct PlanningReviewReturnRef<'a> {
     action: &'a ActionRecord,
     accepted_snapshot: Option<&'a SnapshotBasis>,
@@ -26,6 +27,7 @@ struct PlanningReviewReturnRef<'a> {
     lifecycle_resume: &'a LifecycleAdvance,
 }
 
+#[derive(Clone, Copy)]
 pub(in crate::coordination::lifecycle) struct PlanningSnapshotReturnRef<'a> {
     pub(in crate::coordination::lifecycle) action: &'a ActionRecord,
     pub(in crate::coordination::lifecycle) accepted_snapshot: Option<&'a SnapshotBasis>,
@@ -59,6 +61,28 @@ pub(in crate::coordination::lifecycle) async fn apply_planning_snapshot_returned
     .await
 }
 
+pub(in crate::coordination::lifecycle) async fn validate_planning_snapshot_returned(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    returned: PlanningSnapshotReturnRef<'_>,
+) -> Result<(), LifecycleError> {
+    validate_planning_review_return(
+        connection,
+        workspace_id,
+        PlanningReviewReturnRef {
+            action: returned.action,
+            accepted_snapshot: returned.accepted_snapshot,
+            candidate_snapshot: returned.candidate_snapshot,
+            interrupted_stage: returned.interrupted_stage,
+            discarded_action_ids: returned.discarded_action_ids,
+            replacement_author: returned.replacement_author,
+            lifecycle_resume: returned.lifecycle_resume,
+        },
+    )
+    .await
+}
+
+#[derive(Clone, Copy)]
 pub(in crate::coordination::lifecycle) struct PlanningSnapshotAcceptanceRef<'a> {
     pub(in crate::coordination::lifecycle) action: &'a ActionRecord,
     pub(in crate::coordination::lifecycle) prior_accepted_snapshot: Option<&'a SnapshotBasis>,
@@ -78,6 +102,72 @@ pub(in crate::coordination::lifecycle) async fn apply_planning_snapshot_accepted
     workspace_id: &WorkspaceId,
     accepted: PlanningSnapshotAcceptanceRef<'_>,
     event_sequence: u64,
+) -> Result<(), LifecycleError> {
+    validate_planning_snapshot_accepted(
+        connection,
+        workspace_id,
+        PlanningSnapshotAcceptanceRef {
+            action: accepted.action,
+            prior_accepted_snapshot: accepted.prior_accepted_snapshot,
+            candidate_snapshot: accepted.candidate_snapshot,
+            interrupted_stage: accepted.interrupted_stage,
+            invalidated_action_ids: accepted.invalidated_action_ids,
+            preserved_action_ids: accepted.preserved_action_ids,
+            released_assignment_ids: accepted.released_assignment_ids,
+            invalidated_planning_finding_ids: accepted.invalidated_planning_finding_ids,
+            invalidated_planning_review_evidence_ids: accepted
+                .invalidated_planning_review_evidence_ids,
+            replacement_actions: accepted.replacement_actions,
+            lifecycle_advance: accepted.lifecycle_advance,
+        },
+    )
+    .await?;
+    upsert_action(connection, accepted.action, event_sequence).await?;
+    super::planning_review::after_assignment_transition()?;
+    invalidate_actions(
+        connection,
+        workspace_id,
+        accepted.invalidated_action_ids,
+        event_sequence,
+    )
+    .await?;
+    for replacement in accepted.replacement_actions {
+        upsert_action(connection, replacement, event_sequence).await?;
+    }
+    invalidate_planning_evidence(
+        connection,
+        workspace_id,
+        accepted.invalidated_planning_finding_ids,
+        accepted.invalidated_planning_review_evidence_ids,
+        event_sequence,
+    )
+    .await?;
+    write_planning_projection(
+        connection,
+        workspace_id,
+        &accepted.action.project_path,
+        &PlanningProjectionState {
+            accepted: Some(accepted.candidate_snapshot.clone()),
+            candidate: None,
+            interrupted_stage: None,
+        },
+        event_sequence,
+    )
+    .await?;
+    insert_lifecycle_advance(
+        connection,
+        workspace_id,
+        &accepted.action.project_path,
+        accepted.lifecycle_advance,
+        event_sequence,
+    )
+    .await
+}
+
+pub(in crate::coordination::lifecycle) async fn validate_planning_snapshot_accepted(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    accepted: PlanningSnapshotAcceptanceRef<'_>,
 ) -> Result<(), LifecycleError> {
     validate_planning_review_action(
         connection,
@@ -128,45 +218,7 @@ pub(in crate::coordination::lifecycle) async fn apply_planning_snapshot_accepted
             "accepted planning candidate has an invalid resume contract".into(),
         ));
     }
-    upsert_action(connection, accepted.action, event_sequence).await?;
-    invalidate_actions(
-        connection,
-        workspace_id,
-        accepted.invalidated_action_ids,
-        event_sequence,
-    )
-    .await?;
-    for replacement in accepted.replacement_actions {
-        upsert_action(connection, replacement, event_sequence).await?;
-    }
-    invalidate_planning_evidence(
-        connection,
-        workspace_id,
-        accepted.invalidated_planning_finding_ids,
-        accepted.invalidated_planning_review_evidence_ids,
-        event_sequence,
-    )
-    .await?;
-    write_planning_projection(
-        connection,
-        workspace_id,
-        &accepted.action.project_path,
-        &PlanningProjectionState {
-            accepted: Some(accepted.candidate_snapshot.clone()),
-            candidate: None,
-            interrupted_stage: None,
-        },
-        event_sequence,
-    )
-    .await?;
-    insert_lifecycle_advance(
-        connection,
-        workspace_id,
-        &accepted.action.project_path,
-        accepted.lifecycle_advance,
-        event_sequence,
-    )
-    .await
+    Ok(())
 }
 
 pub(in crate::coordination::lifecycle) struct AcceptedReopenRef<'a> {
@@ -319,6 +371,44 @@ async fn apply_planning_review_return(
     correction: PlanningReviewReturnRef<'_>,
     event_sequence: u64,
 ) -> Result<(), LifecycleError> {
+    validate_planning_review_return(connection, workspace_id, correction).await?;
+    upsert_action(connection, correction.action, event_sequence).await?;
+    super::planning_review::after_assignment_transition()?;
+    let mut closed_action_ids = correction.discarded_action_ids.to_vec();
+    closed_action_ids.push(correction.action.action_id.clone());
+    invalidate_actions(connection, workspace_id, &closed_action_ids, event_sequence).await?;
+    if let Some(author) = correction.replacement_author {
+        require_fresh_action_id(connection, workspace_id, author).await?;
+        require_fresh_unpublished_snapshot_id(connection, workspace_id, author).await?;
+        upsert_action(connection, author, event_sequence).await?;
+    }
+    write_planning_projection(
+        connection,
+        workspace_id,
+        &correction.action.project_path,
+        &PlanningProjectionState {
+            accepted: correction.accepted_snapshot.cloned(),
+            candidate: None,
+            interrupted_stage: None,
+        },
+        event_sequence,
+    )
+    .await?;
+    insert_lifecycle_advance(
+        connection,
+        workspace_id,
+        &correction.action.project_path,
+        correction.lifecycle_resume,
+        event_sequence,
+    )
+    .await
+}
+
+async fn validate_planning_review_return(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    correction: PlanningReviewReturnRef<'_>,
+) -> Result<(), LifecycleError> {
     validate_planning_review_action(
         connection,
         workspace_id,
@@ -370,35 +460,7 @@ async fn apply_planning_review_return(
             "returned planning candidate has an invalid author replacement".into(),
         ));
     }
-    upsert_action(connection, correction.action, event_sequence).await?;
-    let mut closed_action_ids = correction.discarded_action_ids.to_vec();
-    closed_action_ids.push(correction.action.action_id.clone());
-    invalidate_actions(connection, workspace_id, &closed_action_ids, event_sequence).await?;
-    if let Some(author) = correction.replacement_author {
-        require_fresh_action_id(connection, workspace_id, author).await?;
-        require_fresh_unpublished_snapshot_id(connection, workspace_id, author).await?;
-        upsert_action(connection, author, event_sequence).await?;
-    }
-    write_planning_projection(
-        connection,
-        workspace_id,
-        &correction.action.project_path,
-        &PlanningProjectionState {
-            accepted: correction.accepted_snapshot.cloned(),
-            candidate: None,
-            interrupted_stage: None,
-        },
-        event_sequence,
-    )
-    .await?;
-    insert_lifecycle_advance(
-        connection,
-        workspace_id,
-        &correction.action.project_path,
-        correction.lifecycle_resume,
-        event_sequence,
-    )
-    .await
+    Ok(())
 }
 
 async fn validate_planning_review_action(

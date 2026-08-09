@@ -203,6 +203,7 @@ struct EvidenceBase {
     disposition: PlanningReviewDispositionInput,
     recorded_sequence: u64,
     invalidated_sequence: Option<u64>,
+    authored_clean: bool,
 }
 
 #[derive(Debug)]
@@ -578,11 +579,16 @@ async fn read_evidence_rows(
         .sql_query(
             "SELECT evidence.evidence_id, evidence.snapshot_id, snapshot.scope_path,
                     evidence.disposition, evidence.recorded_sequence,
-                    evidence.invalidated_sequence
+                    evidence.invalidated_sequence,
+                    CASE WHEN authored.sequence IS NULL THEN 0 ELSE 1 END
              FROM coordination_planning_review_evidence evidence
              LEFT JOIN coordination_planning_snapshots snapshot
-               ON snapshot.workspace_id = evidence.workspace_id
+              ON snapshot.workspace_id = evidence.workspace_id
               AND snapshot.snapshot_id = evidence.snapshot_id
+             LEFT JOIN coordination_role_events authored
+               ON authored.workspace_id = evidence.workspace_id
+              AND authored.sequence = evidence.recorded_sequence
+              AND authored.command_kind = 'planning_snapshot_accepted_with_review'
              WHERE evidence.workspace_id = ?
              ORDER BY evidence.evidence_id COLLATE BINARY",
             vec![Value::Text(workspace_id.to_string())],
@@ -608,6 +614,13 @@ async fn read_evidence_rows(
             review_cursor,
             "evidence invalidated_sequence",
         )?;
+        let authored_clean = row.get::<i64>(6)? == 1;
+        if authored_clean && disposition != PlanningReviewDispositionInput::Clean {
+            return Err(ReviewStatusError::Corrupt(format!(
+                "evidence '{}' has invalid authored-clean provenance",
+                evidence_id.as_str()
+            )));
+        }
         bases.push(EvidenceBase {
             evidence_id,
             snapshot_id,
@@ -615,6 +628,7 @@ async fn read_evidence_rows(
             disposition,
             recorded_sequence,
             invalidated_sequence,
+            authored_clean,
         });
     }
 
@@ -633,6 +647,12 @@ async fn read_evidence_rows(
             .map(|link| link.finding_id.as_str().to_owned())
             .collect::<Vec<_>>();
         let belongs = match base.disposition {
+            PlanningReviewDispositionInput::Clean if base.authored_clean => {
+                base.snapshot_scope == *scope
+                    || (scope.is_descendant_of(&base.snapshot_scope)
+                        && snapshot_selects_scope(transaction, base.snapshot_id.as_str(), scope)
+                            .await?)
+            }
             PlanningReviewDispositionInput::Clean => base.snapshot_scope == *scope,
             PlanningReviewDispositionInput::ChangesRequested if report_links.is_empty() => {
                 base.snapshot_scope == *scope
@@ -652,6 +672,24 @@ async fn read_evidence_rows(
     }
     result.sort_by(|left, right| left.evidence_id.as_str().cmp(right.evidence_id.as_str()));
     Ok(result)
+}
+
+async fn snapshot_selects_scope(
+    transaction: &Transaction<'_>,
+    snapshot_id: &str,
+    scope: &HierarchyPath,
+) -> Result<bool, ReviewStatusError> {
+    let mut rows = transaction
+        .sql_query(
+            "SELECT 1 FROM coordination_snapshot_revisions
+             WHERE snapshot_id = ? AND entity_path = ? LIMIT 1",
+            vec![
+                Value::Text(snapshot_id.to_owned()),
+                Value::Text(scope.to_string()),
+            ],
+        )
+        .await?;
+    Ok(rows.next().await?.is_some())
 }
 
 async fn read_report_links(
@@ -1399,6 +1437,99 @@ mod tests {
         assert_eq!(
             walked_evidence_ids.into_iter().collect::<BTreeSet<_>>(),
             expected_evidence_ids
+        );
+    }
+
+    #[tokio::test]
+    async fn authored_clean_evidence_covers_selected_descendants_only() {
+        let fixture = fixture().await;
+        let legacy = id(210);
+        let authored = id(211);
+        insert_evidence(&fixture, &legacy, "clean", 5).await;
+        insert_evidence(&fixture, &authored, "clean", 6).await;
+        fixture
+            .store
+            .database
+            .connect()
+            .expect("authored provenance connection")
+            .sql_execute(
+                "INSERT INTO coordination_role_events (
+                    sequence, event_id, workspace_sequence, workspace_id, command_digest,
+                    command_kind, subject_path, command_json, payload_json
+                 ) VALUES (6, ?, 6, ?, 'sha256:provenance-test',
+                    'planning_snapshot_accepted_with_review', 'P01', '{}', '{}')",
+                vec![
+                    Value::Text(id(9_000)),
+                    Value::Text(fixture.workspace_id.to_string()),
+                ],
+            )
+            .await
+            .expect("authored provenance role event");
+
+        let child = read_review_status(
+            &fixture.store.database,
+            &fixture.workspace_id,
+            &fixture.scope,
+            ReviewPageInput::default(),
+        )
+        .await
+        .expect("selected child review status");
+        assert_eq!(
+            child
+                .review_records
+                .evidence
+                .items
+                .iter()
+                .map(|row| row.evidence_id.as_str())
+                .collect::<Vec<_>>(),
+            [authored.as_str()]
+        );
+        let sibling = read_review_status(
+            &fixture.store.database,
+            &fixture.workspace_id,
+            &fixture.sibling,
+            ReviewPageInput::default(),
+        )
+        .await
+        .expect("selected sibling review status");
+        assert_eq!(sibling.review_records.evidence.items.len(), 1);
+        assert_eq!(
+            sibling.review_records.evidence.items[0].evidence_id,
+            authored
+        );
+
+        let unselected = HierarchyPath::parse("P01/I03").expect("unselected descendant scope");
+        assert!(
+            read_review_status(
+                &fixture.store.database,
+                &fixture.workspace_id,
+                &unselected,
+                ReviewPageInput::default(),
+            )
+            .await
+            .expect("unselected descendant review status")
+            .review_records
+            .evidence
+            .items
+            .is_empty()
+        );
+
+        let project = read_review_status(
+            &fixture.store.database,
+            &fixture.workspace_id,
+            &fixture.project,
+            ReviewPageInput::default(),
+        )
+        .await
+        .expect("exact project review status");
+        assert_eq!(project.review_records.evidence.items.len(), 2);
+        assert!(
+            project
+                .review_records
+                .evidence
+                .items
+                .iter()
+                .all(|row| row.state == ReviewRecordStateInput::Current)
         );
     }
 

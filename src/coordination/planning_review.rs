@@ -333,6 +333,22 @@ impl NormalizedPlanningReviewFinding {
         &self.detail
     }
 
+    #[must_use]
+    pub(super) fn to_input(&self) -> PlanningReviewFindingInput {
+        PlanningReviewFindingInput {
+            revision_path: self.revision_path.to_string(),
+            section_id: self.section_id.to_string(),
+            severity: match self.severity {
+                FindingSeverity::Low => FindingSeverityInput::Low,
+                FindingSeverity::Medium => FindingSeverityInput::Medium,
+                FindingSeverity::High => FindingSeverityInput::High,
+                FindingSeverity::Critical => FindingSeverityInput::Critical,
+            },
+            summary: self.summary.as_str().to_owned(),
+            detail: self.detail.as_str().to_owned(),
+        }
+    }
+
     const fn severity_rank(&self) -> u8 {
         match self.severity {
             FindingSeverity::Low => 0,
@@ -479,6 +495,18 @@ impl NormalizedPlanningReviewReport {
             summary: None,
             review_report: self,
         })
+    }
+
+    #[must_use]
+    pub(super) fn to_input(&self) -> PlanningReviewReportInput {
+        PlanningReviewReportInput {
+            disposition: self.disposition.as_input(),
+            findings: self
+                .findings
+                .iter()
+                .map(NormalizedPlanningReviewFinding::to_input)
+                .collect(),
+        }
     }
 }
 

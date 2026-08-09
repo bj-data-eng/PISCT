@@ -20,10 +20,6 @@ mod lifecycle;
 mod mcp;
 mod mcp_support;
 mod path;
-#[expect(
-    dead_code,
-    reason = "the planning-review model is introduced before lifecycle callers migrate in the next task"
-)]
 mod planning_review;
 mod planning_store;
 #[expect(
@@ -65,6 +61,8 @@ mod git_generated_operation_tests;
 mod git_publication_tests;
 #[cfg(test)]
 mod git_tests;
+#[cfg(test)]
+mod planning_review_replay_tests;
 #[cfg(test)]
 mod renderer_tests;
 #[cfg(test)]
