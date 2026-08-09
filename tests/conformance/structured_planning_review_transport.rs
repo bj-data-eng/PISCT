@@ -216,7 +216,8 @@ pub(super) fn run() -> Result<(), String> {
         1,
     )?;
 
-    let compact = scenario.call("coordinator_status", json!({"path": "P01"}))?;
+    let compact_record = scenario.call_recorded("coordinator_status", json!({"path": "P01"}))?;
+    let compact = successful_tool_result(&scenario, &compact_record, "coordinator_status")?;
     if compact.get("structuredContent").is_some() {
         return Err(scenario.decorate("compact status returned authored structured detail"));
     }
@@ -249,19 +250,35 @@ pub(super) fn run() -> Result<(), String> {
         }
     }
 
-    let before_rejections = scenario.status("P01")?;
-    let mut changed_report = reordered_report;
-    changed_report["findings"][0]["severity"] = json!("critical");
-    let changed = scenario.submit_review_recorded(&review, "returned", changed_report)?;
-    validate_tool_failure(&scenario, &changed, "coordination_rejected")?;
-    let after_changed = scenario.status("P01")?;
-    require_unchanged_status(
-        &scenario,
-        &before_rejections,
-        &after_changed,
-        "changed retry",
+    let mut changed_severity = reordered_report.clone();
+    changed_severity["findings"][0]["severity"] = json!("critical");
+    reject_changed_retry_without_public_effect(
+        &mut scenario,
+        &review,
+        "returned",
+        changed_severity,
+        "changed-severity retry",
     )?;
 
+    let mut changed_text = reordered_report.clone();
+    changed_text["findings"][0]["detail"] = json!("Changed project detail");
+    reject_changed_retry_without_public_effect(
+        &mut scenario,
+        &review,
+        "returned",
+        changed_text,
+        "changed-text retry",
+    )?;
+
+    reject_changed_retry_without_public_effect(
+        &mut scenario,
+        &review,
+        "accepted",
+        json!({"disposition": "clean", "findings": []}),
+        "changed-outcome retry",
+    )?;
+
+    let before_invalid = scenario.status("P01")?;
     let invalid = scenario.submit_review_recorded(
         &review,
         "returned",
@@ -269,7 +286,7 @@ pub(super) fn run() -> Result<(), String> {
     )?;
     validate_tool_failure(&scenario, &invalid, "invalid_input")?;
     let after_invalid = scenario.status("P01")?;
-    require_unchanged_status(&scenario, &after_changed, &after_invalid, "invalid report")?;
+    require_unchanged_status(&scenario, &before_invalid, &after_invalid, "invalid report")?;
 
     let revised_author = scenario.next("P01")?;
     require_action(
@@ -456,28 +473,7 @@ fn successful_structured<'a>(
     scenario: &LifecycleScenario,
     record: &'a ToolCallWireRecord,
 ) -> Result<&'a Value, String> {
-    if record.request_method != "tools/call" || record.tool_name != "coordinator_submit" {
-        return Err(scenario.decorate(format!("unexpected submit wire record: {record:?}")));
-    }
-    let result = match &record.outcome {
-        ToolCallOutcome::Success(result) => result,
-        ToolCallOutcome::Failure(error) => {
-            return Err(scenario.decorate(format!("expected submit success: {error}")));
-        }
-    };
-    if record.raw_response.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
-        || record.raw_response.get("error").is_some()
-        || record.raw_response.get("result") != Some(result)
-        || result
-            .get("isError")
-            .and_then(Value::as_bool)
-            .is_some_and(|is_error| is_error)
-    {
-        return Err(scenario.decorate(format!(
-            "submit success escaped JSON-RPC/MCP framing: {}",
-            record.raw_response
-        )));
-    }
+    let result = successful_tool_result(scenario, record, "coordinator_submit")?;
     let structured = result.get("structuredContent").ok_or_else(|| {
         scenario.decorate(format!(
             "submit success omitted structuredContent: {result}"
@@ -495,6 +491,35 @@ fn successful_structured<'a>(
         )));
     }
     Ok(structured)
+}
+
+fn successful_tool_result<'a>(
+    scenario: &LifecycleScenario,
+    record: &'a ToolCallWireRecord,
+    expected_tool: &str,
+) -> Result<&'a Value, String> {
+    if record.request_method != "tools/call" || record.tool_name != expected_tool {
+        return Err(scenario.decorate(format!(
+            "unexpected {expected_tool} wire record: {record:?}"
+        )));
+    }
+    let result = match &record.outcome {
+        ToolCallOutcome::Success(result) => result,
+        ToolCallOutcome::Failure(error) => {
+            return Err(scenario.decorate(format!("expected {expected_tool} success: {error}")));
+        }
+    };
+    if record.raw_response.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+        || record.raw_response.get("error").is_some()
+        || record.raw_response.get("result") != Some(result)
+        || !has_valid_success_is_error(result)
+    {
+        return Err(scenario.decorate(format!(
+            "{expected_tool} success escaped JSON-RPC/MCP framing: {}",
+            record.raw_response
+        )));
+    }
+    Ok(result)
 }
 
 fn closed_review_result<'a>(
@@ -570,22 +595,11 @@ fn status_page(
             }
         }),
     )?;
-    match record.outcome {
-        ToolCallOutcome::Success(result)
-            if record.raw_response.get("error").is_none()
-                && record.raw_response.get("result") == Some(&result)
-                && !result
-                    .get("isError")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false) =>
-        {
-            Ok(result)
-        }
-        outcome => Err(scenario.decorate(format!(
-            "review page escaped success framing: raw={} outcome={outcome:?}",
-            record.raw_response
-        ))),
-    }
+    successful_tool_result(scenario, &record, "coordinator_status").cloned()
+}
+
+fn has_valid_success_is_error(result: &Value) -> bool {
+    matches!(result.get("isError"), None | Some(Value::Bool(false)))
 }
 
 fn validate_finding_row(
@@ -762,6 +776,20 @@ fn require_unchanged_status(
     Ok(())
 }
 
+fn reject_changed_retry_without_public_effect(
+    scenario: &mut LifecycleScenario,
+    review: &Action,
+    outcome: &str,
+    report: Value,
+    label: &str,
+) -> Result<(), String> {
+    let before = scenario.status("P01")?;
+    let rejected = scenario.submit_review_recorded(review, outcome, report)?;
+    validate_tool_failure(scenario, &rejected, "coordination_rejected")?;
+    let after = scenario.status("P01")?;
+    require_unchanged_status(scenario, &before, &after, label)
+}
+
 fn require_action(
     scenario: &LifecycleScenario,
     action: &Action,
@@ -860,4 +888,22 @@ fn require_fields(
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn success_is_error_accepts_only_absent_or_boolean_false() {
+        assert!(has_valid_success_is_error(&json!({})));
+        assert!(has_valid_success_is_error(&json!({"isError": false})));
+
+        for invalid in [Value::Null, Value::Bool(true), json!(0), json!("false")] {
+            assert!(
+                !has_valid_success_is_error(&json!({"isError": invalid})),
+                "accepted invalid success isError marker {invalid}"
+            );
+        }
+    }
 }
