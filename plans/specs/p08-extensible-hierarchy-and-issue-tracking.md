@@ -551,6 +551,12 @@ Every issue begins `open` at revision one. Every successful edit, comment, or
 state transition advances its monotonic positive revision exactly once and
 advances the workspace's independent issue cursor exactly once.
 
+Every workspace issue cursor begins at zero. The first valid issue create must
+submit `expected_issue_cursor: 0` and returns cursor one. An issue read on a
+workspace with no issue events returns cursor zero, an empty page, total zero,
+and no continuation. Issue cursors occupy the existing nonnegative signed-64-bit
+persistence domain and reject overflow before mutation.
+
 Allowed state transitions are:
 
 | From | To |
@@ -654,6 +660,16 @@ mutation returns a structured stale-cursor failure instead of mixing page
 epochs. An item/history cursor that does not belong to the selected scope and
 filter is invalid input.
 
+A detail query is exact-scope: the supplied `path` must equal the issue's
+immutable attachment path. An ancestor path does not implicitly grant a detail
+query descendant scope; callers list with `include_descendants: true` and then
+use the returned exact item path. A known same-workspace issue submitted with an
+ancestor, descendant, or sibling path returns `coordination_rejected` without
+revealing alternate attachment content. An issue outside the resolved workspace
+uses the existing not-found/authorization failure and reveals no existence.
+History continuation validates the same exact attachment before returning any
+entry.
+
 JSON list results contain cursor, bounded items, total, and next token. Each
 summary contains issue ID, path, title, priority, state, revision, created and
 updated role sequence, and comment count. Detail adds full detail plus bounded
@@ -730,6 +746,16 @@ No user row, event, finding/evidence association, receipt, allocation record,
 document, snapshot, Git evidence, runtime binding, or projection is lost or
 rewritten.
 
+The v7 additions insert one `coordination_issue_metadata` row at cursor zero for
+every existing workspace. Normal workspace bootstrap creates that zero row in
+the same transaction as the workspace projection. Rebuild recreates zero rows
+from the rebuilt workspace projection before replaying issue events, then
+requires each issue payload's expected/result cursor to advance contiguously by
+one. A workspace with no issue event therefore remains at zero after fresh
+initialization, v5/v6 migration, restart, or full rebuild. Purge removes its
+metadata with the workspace; a later new incarnation starts again at zero and
+cannot resolve receipts from the purged incarnation.
+
 A concurrent opener that observed v5/v6 before another process committed
 migration reclassifies the committed exact v7 state and succeeds without
 reapplying DDL. A commit whose acknowledgement is lost reopens as exact v7.
@@ -743,9 +769,15 @@ rollback, concurrent-open, and full row-equivalence evidence is required.
 
 The dashboard projection adds issue summaries as a separate model from review
 findings. It loads bounded current rows per project and globally, reports total
-and truncation, and orders unresolved states first, then priority, update
-sequence, and IssueId. It does not load full issue history into the project
-snapshot.
+and truncation, and uses this complete ascending sort tuple:
+
+1. state rank: `blocked` 0, `in_progress` 1, `open` 2, `resolved` 3,
+   `closed` 4;
+2. priority rank: `critical` 0, `high` 1, `normal` 2, `low` 3;
+3. updated role-event sequence in descending order; and
+4. canonical IssueId in ascending order.
+
+It does not load full issue history into the project snapshot.
 
 The UI provides an Issues view/filter for P/I/S/C/T selection, showing title,
 state, priority, attachment, revision, comment count, and truncation. Existing
@@ -807,6 +839,9 @@ eligible normalized one-task brief.
 | item/history continuation with matching cursor | next non-overlapping page |
 | mutation between pages | stale issue cursor |
 | unknown cursor in selected result set | invalid input |
+| detail with exact attachment path | bounded issue and history page |
+| detail with ancestor/descendant/sibling path | `coordination_rejected`, no content |
+| detail with issue in another workspace | not-found/authorization failure, no existence leak |
 | task descendant query | exact task issues only |
 | archived item | normal readback |
 | more dashboard rows than budget | bounded prefix plus exact total/truncation |
@@ -890,6 +925,10 @@ Named focused tests must prove:
   restart, rebuild, and purge;
 - exact/descendant scope, sibling/workspace isolation, filters, 0/1/128/129
   paging boundaries, stable continuation, and cursor drift;
+- zero-cursor first read/create across fresh, migrated, rebuilt, purged, and
+  re-created workspace incarnations;
+- exact-path issue detail plus rejected ancestor, descendant, sibling, and
+  other-workspace detail requests;
 - migration from canonical v5 and v6 with row/event preservation;
 - dashboard ordering, bounds, totals, truncation, and separation from findings;
   and
