@@ -36,19 +36,30 @@ stale runtime generation before opening Turso. Leader election therefore
 preserves one database owner while allowing independent sessions to receive the
 same MCP tool surface.
 
-The current schema identity is `surgeist-agent:coordination:v6`. Before any
+The current schema identity is `surgeist-agent:coordination:v7`. Before any
 write-capable open, the primary database and its WAL/SHM sidecars are classified
-as one family. A completely absent family initializes directly as v6. An exact
-canonical v5 family with a valid typed ledger is the sole automatic predecessor:
-one immediate transaction revalidates it under the write boundary, applies the
-additive report-association catalog, validates exact v6, updates metadata last,
-and commits before a store or runtime handle is published. A failed transaction
-leaves the complete logical v5 catalog, metadata, and rows unchanged; a committed
-but unacknowledged migration reopens as exact v6 without replaying its DDL.
-Pre-v6 planning-review evidence and findings remain readable but explicitly
-unlinked because migration never invents an association. Every other legacy,
-partial, mismatched, unavailable, or corrupt family fails closed without mutation
-or service startup.
+as one family. A completely absent family initializes directly as v7. Exact
+canonical v6 and v5 families with valid typed ledgers are the automatic
+predecessors: one immediate transaction revalidates the source under the write
+boundary, applies the compiled v7 addition to v6 or the compiled v6 and v7
+additions in order to v5, validates exact v7, updates metadata last, and commits
+before a store or runtime handle is published. Migration creates exactly one
+zero issue cursor for every existing workspace. A failed transaction leaves the
+complete predecessor catalog, metadata, and rows unchanged; a committed but
+unacknowledged migration reopens as exact v7 without replaying DDL. Pre-v6
+planning-review evidence and findings remain readable but explicitly unlinked
+because migration never invents an association. Every other legacy, partial,
+mismatched, unavailable, or corrupt family fails closed without mutation or
+service startup.
+
+Normal workspace bootstrap inserts its zero issue cursor in the same transaction
+as the workspace projection. Projection rebuild clears all v7 extension current,
+history, and receipt rows under the purge guard, replays the base workspace
+projection, and reseeds one zero cursor per workspace before later extension
+events can be replayed. Whole-workspace purge removes every extension row before
+the workspace row, so a later incarnation starts at zero and cannot observe an
+old receipt. Interruption rolls back the extension rows and workspace state as
+one boundary.
 
 The storage model contains:
 

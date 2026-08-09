@@ -550,6 +550,13 @@ struct EventApplication<'a> {
     incarnation: &'a WorkspaceIncarnationId,
     previous_allocation_cursor: Option<WorkspaceAllocationCursor>,
     allocation_cursor: Option<WorkspaceAllocationCursor>,
+    mode: EventApplicationMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EventApplicationMode {
+    Live,
+    ProjectionRebuild,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1797,6 +1804,7 @@ async fn execute_bound_command(
         incarnation: &incarnation,
         previous_allocation_cursor,
         allocation_cursor,
+        mode: EventApplicationMode::Live,
     };
     apply_payload(
         transaction,
@@ -1893,13 +1901,9 @@ impl CoordinationStore {
             MutationClassification::RebuildProjections,
         )
         .await?;
-        transaction
-            .sql_execute(
-                "INSERT INTO coordination_purge_guard (workspace_id)
-                 VALUES ('surgeist-projection-rebuild')",
-                Vec::<Value>::new(),
-            )
-            .await?;
+        super::transaction_boundary::enter_projection_rebuild_guard(&transaction).await?;
+        super::reauthoring_storage::clear_for_rebuild(&transaction).await?;
+        super::issue_storage::clear_for_rebuild(&transaction).await?;
         transaction
             .sql_execute_batch(
                 "DELETE FROM coordination_planning_review_report_findings;
@@ -1933,6 +1937,7 @@ impl CoordinationStore {
             )
             .await?;
         apply_replay_events(&transaction, &events).await?;
+        super::issue_storage::seed_rebuilt_workspaces(&transaction).await?;
         validate_specialized_receipts_read_only(&transaction).await?;
         super::lifecycle::apply_role_events(&transaction, role_events)
             .await
@@ -1947,13 +1952,7 @@ impl CoordinationStore {
                 sequence: 0,
                 reason: error.to_string(),
             })?;
-        transaction
-            .sql_execute(
-                "DELETE FROM coordination_purge_guard
-                 WHERE workspace_id = 'surgeist-projection-rebuild'",
-                Vec::<Value>::new(),
-            )
-            .await?;
+        super::transaction_boundary::leave_projection_rebuild_guard(&transaction).await?;
         transaction.commit().await?;
         Ok(())
     }
@@ -2226,6 +2225,13 @@ async fn apply_payload(
                     bootstrap.canonical_repository(),
                 )
                 .await?;
+                if application.mode == EventApplicationMode::Live {
+                    super::issue_storage::initialize_workspace(
+                        connection,
+                        bootstrap.workspace_id(),
+                    )
+                    .await?;
+                }
             }
             if let PlanningEventPayload::BootstrapImported(event) = payload
                 && let Some(bootstrap) = event.workspace_bootstrap()
@@ -2251,6 +2257,13 @@ async fn apply_payload(
                     bootstrap.canonical_repository(),
                 )
                 .await?;
+                if application.mode == EventApplicationMode::Live {
+                    super::issue_storage::initialize_workspace(
+                        connection,
+                        bootstrap.workspace_id(),
+                    )
+                    .await?;
+                }
             }
             apply_planning_event(connection, payload, event_sequence).await?;
             if let Some(cursor) = application.allocation_cursor {
@@ -3448,6 +3461,7 @@ async fn apply_replay_events(
             incarnation: &event.envelope.incarnation,
             previous_allocation_cursor,
             allocation_cursor: event.envelope.allocation_cursor,
+            mode: EventApplicationMode::ProjectionRebuild,
         };
         if let Err(error) = apply_payload(
             connection,

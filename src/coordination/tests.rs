@@ -390,6 +390,220 @@ async fn committed_but_unacknowledged_retry_returns_the_durable_receipt() {
 }
 
 #[tokio::test]
+async fn workspace_bootstrap_initializes_issue_cursor_zero_atomically() {
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
+    let interrupted = canonical_project_intent(
+        "/workspace/issue-cursor-interrupted",
+        "Interrupted project",
+        0,
+    );
+
+    with_interruption(
+        MutationClassification::CreateHierarchy,
+        InterruptionPoint::BeforeCommit,
+        store.create(interrupted),
+    )
+    .await
+    .expect_err("workspace bootstrap interruption");
+
+    let connection = store.database.connect().expect("bootstrap readback");
+    assert_eq!(
+        extension_workspace_counts(&connection, None).await,
+        [0, 0, 0, 0, 0, 0, 0],
+        "a failed bootstrap must publish no issue metadata or other extension row"
+    );
+    assert_eq!(
+        optional_i64(
+            &connection,
+            "SELECT COUNT(*) FROM coordination_workspace_projection",
+            Vec::new(),
+        )
+        .await,
+        Some(0),
+        "a failed bootstrap must publish no workspace projection"
+    );
+
+    let workspace_id =
+        canonical_project(&store, "/workspace/issue-cursor", "Cursor project", 0).await;
+    assert_eq!(
+        optional_i64(
+            &connection,
+            "SELECT issue_cursor FROM coordination_issue_metadata WHERE workspace_id = ?",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await,
+        Some(0),
+        "workspace bootstrap must atomically seed exactly one zero issue cursor"
+    );
+}
+
+#[tokio::test]
+async fn projection_rebuild_reseeds_zero_issue_cursor_for_every_workspace() {
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
+    let first = canonical_project(&store, "/workspace/rebuild-first", "First", 0).await;
+    let second = canonical_project(&store, "/workspace/rebuild-second", "Second", 0).await;
+    let connection = store.database.connect().expect("rebuild fixture");
+    insert_extension_fixture(&connection, &first, 7).await;
+    connection
+        .sql_execute(
+            "UPDATE coordination_issue_metadata SET issue_cursor = 9 WHERE workspace_id = ?",
+            vec![Value::Text(second.to_string())],
+        )
+        .await
+        .expect("second issue cursor fixture");
+
+    store
+        .rebuild_projections()
+        .await
+        .expect("projection rebuild");
+
+    let mut rows = connection
+        .sql_query(
+            "SELECT workspace_id, issue_cursor
+             FROM coordination_issue_metadata
+             ORDER BY workspace_id",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("rebuilt cursor query");
+    let mut cursors = Vec::new();
+    while let Some(row) = rows.next().await.expect("rebuilt cursor row") {
+        cursors.push((
+            row.get::<String>(0).expect("rebuilt workspace"),
+            row.get::<i64>(1).expect("rebuilt cursor"),
+        ));
+    }
+    assert_eq!(
+        cursors,
+        [(first.to_string(), 0), (second.to_string(), 0)]
+            .into_iter()
+            .collect::<std::collections::BTreeMap<_, _>>()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        "rebuild must derive one zero cursor from every replayed workspace"
+    );
+    assert_eq!(
+        extension_workspace_counts(&connection, Some(&first)).await,
+        [0, 0, 0, 1, 0, 0, 0],
+        "rebuild must clear projection-only extension state before later event replay"
+    );
+}
+
+#[tokio::test]
+async fn workspace_purge_removes_all_extension_rows_and_receipts() {
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
+    let workspace_id = canonical_project(&store, "/workspace/purge-v7", "Purge v7", 0).await;
+    let connection = store.database.connect().expect("purge fixture");
+    insert_extension_fixture(&connection, &workspace_id, 3).await;
+    assert_eq!(
+        extension_workspace_counts(&connection, Some(&workspace_id)).await,
+        [1, 1, 1, 1, 1, 1, 1],
+        "fixture must populate every v7 extension relation"
+    );
+
+    store
+        .purge_workspace(&workspace_id)
+        .await
+        .expect("workspace purge");
+
+    assert_eq!(
+        extension_workspace_counts(&connection, Some(&workspace_id)).await,
+        [0, 0, 0, 0, 0, 0, 0],
+        "purge must remove every reauthoring and issue row"
+    );
+}
+
+#[tokio::test]
+async fn purged_workspace_reincarnation_starts_issue_cursor_at_zero() {
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
+    let repository = "/workspace/reincarnated-v7";
+    let old_workspace = canonical_project(&store, repository, "Old project", 0).await;
+    let connection = store.database.connect().expect("reincarnation fixture");
+    insert_extension_fixture(&connection, &old_workspace, 12).await;
+
+    store
+        .purge_workspace(&old_workspace)
+        .await
+        .expect("old workspace purge");
+    let new_workspace = canonical_project(&store, repository, "New project", 0).await;
+
+    assert_ne!(
+        new_workspace, old_workspace,
+        "reincarnation owns a fresh identity"
+    );
+    assert_eq!(
+        extension_workspace_counts(&connection, Some(&old_workspace)).await,
+        [0, 0, 0, 0, 0, 0, 0],
+        "the new incarnation must not resolve old sessions, issues, history, or receipts"
+    );
+    assert_eq!(
+        extension_workspace_counts(&connection, Some(&new_workspace)).await,
+        [0, 0, 0, 1, 0, 0, 0],
+        "the new incarnation must start with only its zero issue cursor"
+    );
+    assert_eq!(
+        optional_i64(
+            &connection,
+            "SELECT issue_cursor FROM coordination_issue_metadata WHERE workspace_id = ?",
+            vec![Value::Text(new_workspace.to_string())],
+        )
+        .await,
+        Some(0)
+    );
+}
+
+#[tokio::test]
+async fn extension_projection_maintenance_rolls_back_as_one_boundary() {
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
+    let workspace_id = canonical_project(&store, "/workspace/rollback-v7", "Rollback", 0).await;
+    let connection = store.database.connect().expect("rollback fixture");
+    insert_extension_fixture(&connection, &workspace_id, 4).await;
+
+    with_interruption(
+        MutationClassification::LifecyclePurgeWorkspace,
+        InterruptionPoint::BeforeCommit,
+        store.purge_workspace(&workspace_id),
+    )
+    .await
+    .expect_err("purge interruption");
+
+    assert_eq!(
+        extension_workspace_counts(&connection, Some(&workspace_id)).await,
+        [1, 1, 1, 1, 1, 1, 1],
+        "an interrupted purge must retain the complete extension projection"
+    );
+    assert_eq!(
+        optional_i64(
+            &connection,
+            "SELECT COUNT(*) FROM coordination_workspace_projection WHERE workspace_id = ?",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await,
+        Some(1),
+        "extension rows and workspace state must roll back together"
+    );
+
+    store
+        .purge_workspace(&workspace_id)
+        .await
+        .expect("purge retry");
+    assert_eq!(
+        extension_workspace_counts(&connection, Some(&workspace_id)).await,
+        [0, 0, 0, 0, 0, 0, 0]
+    );
+}
+
+#[tokio::test]
 async fn repeated_repository_creation_reuses_one_workspace() {
     let store = CoordinationStore::open_memory_isolated()
         .await
@@ -2264,6 +2478,161 @@ async fn optional_i64(
         .await
         .expect("optional integer row")
         .and_then(|row| row.get::<Option<i64>>(0).expect("optional integer value"))
+}
+
+async fn insert_extension_fixture(
+    connection: &turso::Connection,
+    workspace_id: &WorkspaceId,
+    issue_cursor: i64,
+) {
+    let workspace = workspace_id.to_string();
+    let incarnation = format!("incarnation-{workspace}");
+    let parent_entity = entity_identity(connection, workspace_id, "P01").await;
+    connection
+        .sql_execute(
+            "INSERT INTO coordination_parent_reauthoring_projection (
+                workspace_id, project_entity_id, parent_entity_id, session_id,
+                parent_path, parent_kind, generation, accepted_snapshot_id,
+                accepted_snapshot_digest, interrupted_stage, author_action_id,
+                state, opened_sequence, last_sequence
+             ) VALUES (?, ?, ?, ?, 'P01', 'project', 1, ?, ?, 'complete', ?,
+                       'returned', 1, 1)",
+            vec![
+                Value::Text(workspace.clone()),
+                Value::Text(parent_entity.clone()),
+                Value::Text(parent_entity.clone()),
+                Value::Text(format!("session-{workspace}")),
+                Value::Text(format!("snapshot-{workspace}")),
+                Value::Text(format!("sha256:{:0>64}", "1")),
+                Value::Text(format!("action-{workspace}")),
+            ],
+        )
+        .await
+        .expect("reauthoring projection fixture");
+    connection
+        .sql_execute(
+            "INSERT INTO coordination_parent_reauthoring_entities (
+                workspace_id, session_id, entity_id, canonical_path,
+                entity_kind, creation_sequence
+             ) VALUES (?, ?, ?, 'P01/I99', 'initiative', 1)",
+            vec![
+                Value::Text(workspace.clone()),
+                Value::Text(format!("session-{workspace}")),
+                Value::Text(format!("entity-{workspace}")),
+            ],
+        )
+        .await
+        .expect("reauthoring entity fixture");
+    connection
+        .sql_execute(
+            "INSERT INTO coordination_parent_reauthoring_receipts (
+                actor_workspace_id, actor_incarnation, request_key, workspace_id,
+                incarnation, parent_entity_id, session_id, event_id,
+                event_sequence, workspace_sequence, result_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, '{}')",
+            vec![
+                Value::Text(workspace.clone()),
+                Value::Text(incarnation.clone()),
+                Value::Text(format!("reopen-{workspace}")),
+                Value::Text(workspace.clone()),
+                Value::Text(incarnation.clone()),
+                Value::Text(parent_entity.clone()),
+                Value::Text(format!("session-{workspace}")),
+                Value::Text(format!("reopen-event-{workspace}")),
+            ],
+        )
+        .await
+        .expect("reauthoring receipt fixture");
+    connection
+        .sql_execute(
+            "UPDATE coordination_issue_metadata SET issue_cursor = ? WHERE workspace_id = ?",
+            vec![Value::Integer(issue_cursor), Value::Text(workspace.clone())],
+        )
+        .await
+        .expect("issue metadata fixture");
+    connection
+        .sql_execute(
+            "INSERT INTO coordination_issues (
+                issue_id, workspace_id, entity_id, canonical_path, entity_kind,
+                title, detail, priority, state, revision, comment_count,
+                created_sequence, updated_sequence
+             ) VALUES (?, ?, ?, 'P01', 'project', 'Issue', 'Detail', 'normal',
+                       'open', 1, 0, 1, 1)",
+            vec![
+                Value::Text(format!("issue-{workspace}")),
+                Value::Text(workspace.clone()),
+                Value::Text(parent_entity),
+            ],
+        )
+        .await
+        .expect("current issue fixture");
+    connection
+        .sql_execute(
+            "INSERT INTO coordination_issue_history (
+                issue_id, revision, workspace_id, operation, actor_workspace_id,
+                actor_incarnation, event_id, event_sequence, workspace_sequence,
+                payload_json, resulting_priority, resulting_state
+             ) VALUES (?, 1, ?, 'created', ?, ?, ?, 1, 1, '{}', 'normal', 'open')",
+            vec![
+                Value::Text(format!("issue-{workspace}")),
+                Value::Text(workspace.clone()),
+                Value::Text(workspace.clone()),
+                Value::Text(incarnation.clone()),
+                Value::Text(format!("issue-history-event-{workspace}")),
+            ],
+        )
+        .await
+        .expect("issue history fixture");
+    connection
+        .sql_execute(
+            "INSERT INTO coordination_issue_receipts (
+                actor_workspace_id, actor_incarnation, request_key, workspace_id,
+                incarnation, event_id, issue_id, operation, result_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, 'create', '{}')",
+            vec![
+                Value::Text(workspace.clone()),
+                Value::Text(incarnation.clone()),
+                Value::Text(format!("issue-request-{workspace}")),
+                Value::Text(workspace.clone()),
+                Value::Text(incarnation),
+                Value::Text(format!("issue-receipt-event-{workspace}")),
+                Value::Text(format!("issue-{workspace}")),
+            ],
+        )
+        .await
+        .expect("issue receipt fixture");
+}
+
+async fn extension_workspace_counts(
+    connection: &turso::Connection,
+    workspace_id: Option<&WorkspaceId>,
+) -> [i64; 7] {
+    let workspace = workspace_id.map(ToString::to_string);
+    let mut counts = [0; 7];
+    for (index, table) in [
+        "coordination_parent_reauthoring_projection",
+        "coordination_parent_reauthoring_entities",
+        "coordination_parent_reauthoring_receipts",
+        "coordination_issue_metadata",
+        "coordination_issues",
+        "coordination_issue_history",
+        "coordination_issue_receipts",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (sql, parameters) = match &workspace {
+            Some(workspace) => (
+                format!("SELECT COUNT(*) FROM {table} WHERE workspace_id = ?"),
+                vec![Value::Text(workspace.clone())],
+            ),
+            None => (format!("SELECT COUNT(*) FROM {table}"), Vec::new()),
+        };
+        counts[index] = optional_i64(connection, &sql, parameters)
+            .await
+            .expect("extension count");
+    }
+    counts
 }
 
 async fn entity_identity(

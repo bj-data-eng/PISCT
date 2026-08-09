@@ -3105,6 +3105,8 @@ impl CoordinationStore {
                 vec![workspace.clone()],
             )
             .await?;
+        super::reauthoring_storage::purge_workspace(&transaction, workspace_id).await?;
+        super::issue_storage::purge_workspace(&transaction, workspace_id).await?;
         for statement in [
             "DELETE FROM coordination_create_receipts
              WHERE actor_workspace_id = ? OR target_workspace_id = ?",

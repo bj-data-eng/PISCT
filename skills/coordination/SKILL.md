@@ -13,12 +13,15 @@ publication, purge, or direct-database authority.
 
 - Turso documents and their immutable revisions own planning semantics.
 - The append-only command ledger owns accepted coordination history.
-- The local store uses exact `surgeist-agent:coordination:v6`, with compiled
+- The local store uses exact `surgeist-agent:coordination:v7`, with compiled
   schema contract digest
-  `sha256:ecd732b7f72f120dd1ca11204f87a90635ff11211be9e93cc7098516c46ca490`.
-  An exact canonical v5 database is its sole automatic predecessor and migrates
-  additively before a store or runtime handle is published. Other schema states
-  fail closed.
+  `sha256:7063e729b54fe0b53e255872e944299ecee145b40117b37f7fb1a26dd14d3124`.
+  Exact canonical v6 and v5 databases are its automatic predecessors and migrate
+  atomically through compiled additions before a store or runtime handle is
+  published. Fresh workspace bootstrap and rebuild seed one zero issue cursor per
+  workspace; purge removes all extension rows so a new incarnation starts at
+  zero. Failed migration or projection maintenance publishes no partial state,
+  and every other schema family fails closed.
 - Rebuildable projections own current lifecycle, assignment, evidence, and
   dashboard views.
 - Git owns source objects, topology, repository history, and commit identity.

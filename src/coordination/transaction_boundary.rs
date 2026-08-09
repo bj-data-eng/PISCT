@@ -289,6 +289,40 @@ pub(super) async fn begin_deferred_read(
         .await
 }
 
+#[cfg(test)]
+pub(super) async fn enter_projection_rebuild_guard(
+    connection: &Connection,
+) -> Result<(), TursoError> {
+    let installed = connection
+        .sql_execute(
+            "INSERT INTO coordination_purge_guard (workspace_id)
+             SELECT 'surgeist-projection-rebuild'
+             WHERE NOT EXISTS (SELECT 1 FROM coordination_purge_guard)",
+            Vec::<turso::Value>::new(),
+        )
+        .await?;
+    if installed != 1 {
+        return Err(TursoError::Misuse(
+            "projection rebuild requires an empty purge guard".to_owned(),
+        ));
+    }
+    connection
+        .sql_execute_batch(
+            "INSERT OR IGNORE INTO coordination_purge_guard (workspace_id)
+             SELECT workspace_id FROM coordination_workspace_projection;",
+        )
+        .await
+}
+
+#[cfg(test)]
+pub(super) async fn leave_projection_rebuild_guard(
+    connection: &Connection,
+) -> Result<(), TursoError> {
+    connection
+        .sql_execute_batch("DELETE FROM coordination_purge_guard;")
+        .await
+}
+
 pub(super) trait StoreSql {
     async fn sql_query(
         &self,
