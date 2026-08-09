@@ -11,7 +11,8 @@ use super::{
         all_cross_axis_pairs,
     },
     generated_lifecycle_templates::{
-        CapabilityCell, GeneratedTemplates, GenerationError, generated_templates,
+        COORDINATOR_STATUS_SCOPE_KEYS, CapabilityCell, GeneratedTemplates, GenerationError,
+        generated_templates,
     },
     lifecycle_oracle::{
         ActionKind, EligibleAction, IntentLowering, LifecycleAction as OracleAction,
@@ -1218,19 +1219,7 @@ fn full_readback_contract(contract: PublicCallContract<'_>, target: Option<PathK
     };
     !contradictory_full_readback_value
         && has_exact_object_keys("/structuredContent", &["scope", "workspace"])
-        && has_exact_object_keys(
-            "/structuredContent/scope",
-            &[
-                "actions",
-                "findings",
-                "generated_operation",
-                "git_evidence",
-                "lifecycle_stage",
-                "planning",
-                "publication",
-                "scope",
-            ],
-        )
+        && has_exact_object_keys("/structuredContent/scope", COORDINATOR_STATUS_SCOPE_KEYS)
         && contract.readback_only()
         && contract.tool() == "coordinator_status"
         && contract.expected() == ExpectedResult::Success

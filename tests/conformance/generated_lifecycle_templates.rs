@@ -11,6 +11,22 @@ use super::{
     scenario_model::{MAX_STEPS, ValidatedScenario},
 };
 
+pub(super) const COORDINATOR_STATUS_SCOPE_KEYS: &[&str] = &[
+    "actions",
+    "current_changes_requested_evidence_count",
+    "current_clean_evidence_count",
+    "finding_count",
+    "findings",
+    "findings_truncated",
+    "generated_operation",
+    "git_evidence",
+    "lifecycle_stage",
+    "planning",
+    "publication",
+    "review_records",
+    "scope",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum PublicOperation {
     CoordinatorStart,
@@ -760,16 +776,7 @@ fn capability_readback(id: &str, client: &str, path: &str, lifecycle_stage: &str
     assertions.push(json!({
         "kind": "object_keys",
         "pointer": "/structuredContent/scope",
-        "keys": [
-            "actions",
-            "findings",
-            "generated_operation",
-            "git_evidence",
-            "lifecycle_stage",
-            "planning",
-            "publication",
-            "scope"
-        ]
+        "keys": COORDINATOR_STATUS_SCOPE_KEYS
     }));
     for pointer in [
         "/structuredContent/workspace",

@@ -188,12 +188,22 @@ struct StrictScopedStatus {
     lifecycle_stage: String,
     planning: StrictPlanningStatus,
     actions: Vec<StrictActionStatus>,
+    #[serde(rename = "current_changes_requested_evidence_count")]
+    _current_changes_requested_evidence_count: u64,
+    #[serde(rename = "current_clean_evidence_count")]
+    _current_clean_evidence_count: u64,
+    #[serde(rename = "finding_count")]
+    _finding_count: u64,
     findings: Vec<StrictFindingStatus>,
+    #[serde(rename = "findings_truncated")]
+    _findings_truncated: bool,
     git_evidence: StrictGitEvidence,
     #[serde(deserialize_with = "deserialize_required_nullable")]
     generated_operation: RequiredNullable<StrictGitOperation>,
     #[serde(deserialize_with = "deserialize_required_nullable")]
     publication: RequiredNullable<StrictGitOperation>,
+    #[serde(rename = "review_records")]
+    _review_records: Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

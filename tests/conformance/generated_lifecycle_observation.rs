@@ -8,6 +8,7 @@ use super::{
         ObservedLifecycleTuple, PathKind, ResultClass, Role, Stage,
     },
     generated_lifecycle_receipt_projection::ReceiptObservationProjection,
+    generated_lifecycle_templates::COORDINATOR_STATUS_SCOPE_KEYS,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2053,20 +2054,8 @@ fn validate_public_scope(
     target: &str,
 ) -> Result<(), ReceiptMismatch> {
     let scope = object(scope, ReceiptMismatch::Closure)?;
-    if !exact_keys(
-        scope,
-        &[
-            "actions",
-            "findings",
-            "generated_operation",
-            "git_evidence",
-            "lifecycle_stage",
-            "planning",
-            "publication",
-            "scope",
-        ],
-        &[],
-    ) || scope.get("lifecycle_stage") != oracle.get("public_readback_stage")
+    if !exact_keys(scope, COORDINATOR_STATUS_SCOPE_KEYS, &[])
+        || scope.get("lifecycle_stage") != oracle.get("public_readback_stage")
         || scope.get("scope").and_then(Value::as_str) != Some(target)
     {
         return Err(ReceiptMismatch::Closure);
