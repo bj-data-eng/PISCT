@@ -9,7 +9,7 @@ P07 Structured Planning-Review Evidence is the only active planning authority.
 | `plans/specs/p07-structured-planning-review-evidence.md` | reviewed | `3ea522041632a43b49719f6cf491536fcf68d9937bca85fe36161d7f39188096` | `44c5d40bb97cc345278951c29dee67a1b5932fc1` |
 | `plans/sequences/p07-structured-planning-review-evidence.md` | reviewed | `5734060e8379ec9b8dce1e6964bffbe488089ec12d2d401ba214b106ce45da56` | `1fb074dbd09c0ac28d6f67120294029eeb7d4b6d` |
 | `plans/cycles/p07-structured-planning-review-evidence-c01-versioned-report-association-storage.md` | complete | `c79aedc40881af02a24f1ff11a12bf64a6e18f0f585454617ae8f696482c4511` | `ee7468fc59339fa0ea9b6d851d2a8ca82e96c24a` |
-| `plans/cycles/p07-structured-planning-review-evidence-c02-attributable-bounded-review-readback.md` | in_progress | `ed322c428438148ad0ff28ff102f384c93b1879649750b8e3b8f6376fabdd90f` | `67d5ad4f65325419446d813fd1dbdf1940d6b7d3` |
+| `plans/cycles/p07-structured-planning-review-evidence-c02-attributable-bounded-review-readback.md` | in_progress | `b667aa7371b52d1efb310e129eac67954f28d7ebe66ec8be77b26639e52cc344` | `a89baa52e218e45d6c920352fc4e0dd91f52cab3` |
 
 P07 carries forward the still-required product outcome as one structured,
 durable planning-review report contract. It does not revive a planning kernel,
