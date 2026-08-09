@@ -861,7 +861,9 @@ pub struct ReviewFindingView {
     pub finding_id: String,
     pub path: String,
     pub kind: FindingKindInput,
+    #[schemars(required)]
     pub assignment_id: Option<String>,
+    #[schemars(required)]
     pub evidence_id: Option<String>,
     pub severity: FindingSeverityInput,
     pub summary: String,
@@ -869,9 +871,13 @@ pub struct ReviewFindingView {
     pub disposition: FindingDispositionInput,
     pub recorded_sequence: u64,
     pub state: ReviewRecordStateInput,
+    #[schemars(required)]
     pub invalidated_sequence: Option<u64>,
+    #[schemars(required)]
     pub snapshot_id: Option<String>,
+    #[schemars(required)]
     pub revision_path: Option<String>,
+    #[schemars(required)]
     pub section_id: Option<String>,
 }
 
@@ -884,6 +890,7 @@ pub struct ReviewEvidenceView {
     pub recorded_sequence: u64,
     pub state: ReviewRecordStateInput,
     pub matching_finding_ids: Vec<String>,
+    #[schemars(required)]
     pub invalidated_sequence: Option<u64>,
 }
 
@@ -892,6 +899,7 @@ pub struct ReviewEvidenceView {
 pub struct ReviewFindingPageView {
     pub items: Vec<ReviewFindingView>,
     pub total: u64,
+    #[schemars(required)]
     pub next_after: Option<String>,
 }
 
@@ -900,6 +908,7 @@ pub struct ReviewFindingPageView {
 pub struct ReviewEvidencePageView {
     pub items: Vec<ReviewEvidenceView>,
     pub total: u64,
+    #[schemars(required)]
     pub next_after: Option<String>,
 }
 

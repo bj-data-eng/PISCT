@@ -12,8 +12,10 @@ use super::{
     domain::WorkspaceProvenanceKey,
     mcp::{ToolError, ToolFailure, invalid},
     role::{
-        CoordinatorEditRequest, DashboardInfo, DocumentReadRequest, DocumentSearchInput,
-        StatusRequest,
+        ActionStatusView, CoordinatorEditRequest, DashboardInfo, DocumentReadRequest,
+        DocumentSearchInput, FindingStatusView, GitEvidenceView, GitOperationStatusView,
+        LifecycleStageInput, PlanningStatusView, ScopedStatusView, StatusRequest, StatusView,
+        WorkspaceStatusView,
     },
     store::CoordinationStore,
 };
@@ -270,7 +272,7 @@ async fn status_route(
         Ok(scope) => scope,
         Err(error) => return command_response::<()>(Err(error)),
     };
-    command_response(
+    dashboard_status_response(
         boundary
             .status(
                 &scope.workspace,
@@ -283,6 +285,62 @@ async fn status_route(
             )
             .await,
     )
+}
+
+#[derive(Debug, Serialize)]
+struct DashboardStatusView {
+    workspace: WorkspaceStatusView,
+    scope: Option<DashboardScopedStatusView>,
+}
+
+#[derive(Debug, Serialize)]
+struct DashboardScopedStatusView {
+    scope: String,
+    lifecycle_stage: LifecycleStageInput,
+    planning: PlanningStatusView,
+    actions: Vec<ActionStatusView>,
+    findings: Vec<FindingStatusView>,
+    git_evidence: GitEvidenceView,
+    generated_operation: Option<GitOperationStatusView>,
+    publication: Option<GitOperationStatusView>,
+}
+
+impl From<StatusView> for DashboardStatusView {
+    fn from(value: StatusView) -> Self {
+        let StatusView { workspace, scope } = value;
+        let scope = scope.map(|scope| {
+            let ScopedStatusView {
+                scope,
+                lifecycle_stage,
+                planning,
+                actions,
+                findings,
+                finding_count: _,
+                findings_truncated: _,
+                current_clean_evidence_count: _,
+                current_changes_requested_evidence_count: _,
+                review_records: _,
+                git_evidence,
+                generated_operation,
+                publication,
+            } = scope;
+            DashboardScopedStatusView {
+                scope,
+                lifecycle_stage,
+                planning,
+                actions,
+                findings,
+                git_evidence,
+                generated_operation,
+                publication,
+            }
+        });
+        Self { workspace, scope }
+    }
+}
+
+fn dashboard_status_response(result: Result<StatusView, ToolError>) -> HttpResponse {
+    command_response(result.map(DashboardStatusView::from))
 }
 
 async fn edit_route(boundary: &CoordinationCommandBoundary, request: &HttpRequest) -> HttpResponse {
@@ -1401,6 +1459,114 @@ mod tests {
                 .iter()
                 .all(|finding| !finding.summary.starts_with("P10-"))
         );
+    }
+
+    #[tokio::test]
+    async fn dashboard_status_route_preserves_summary_only_shape_without_review_history() {
+        let (store, workspace_id, provenance_key) = same_repository_projects(&["P07"]).await;
+        let connection = store.database.connect().expect("review fixture connection");
+        let assignment_id = "018f2000-0000-7000-8000-000000000700";
+        connection
+            .sql_execute(
+                "INSERT INTO coordination_assignments (
+                     assignment_id, workspace_id, target_path, generation, role, action_kind,
+                     state, context_digest, planning_snapshot_id, git_basis_id, last_sequence
+                 ) VALUES (?, ?, 'P07/I01', 1, 'worker', 'implement', 'completed',
+                           'dashboard-review-context',
+                           '018f2000-0000-7000-8000-000000000710',
+                           'dashboard-review-basis', 1)",
+                vec![
+                    Value::Text(assignment_id.into()),
+                    Value::Text(workspace_id.to_string()),
+                ],
+            )
+            .await
+            .expect("review fixture assignment");
+        connection
+            .sql_execute(
+                "UPDATE coordination_role_projection_metadata
+                 SET last_workspace_sequence = 2 WHERE workspace_id = ?",
+                vec![Value::Text(workspace_id.to_string())],
+            )
+            .await
+            .expect("review fixture cursor");
+        connection
+            .sql_execute(
+                "INSERT INTO coordination_findings (
+                     finding_id, workspace_id, finding_kind, snapshot_id, revision_id,
+                     section_id, assignment_id, severity, summary, detail, disposition,
+                     recorded_sequence, invalidated_sequence
+                 ) VALUES
+                     ('018f2000-0000-7000-8000-000000000701', ?, 'implementation', NULL,
+                      NULL, NULL, ?, 'high', 'dashboard current summary',
+                      'dashboard authored current detail', 'open', 1, NULL),
+                     ('018f2000-0000-7000-8000-000000000702', ?, 'implementation', NULL,
+                      NULL, NULL, ?, 'medium', 'dashboard invalidated history summary',
+                      'dashboard authored invalidated detail', 'resolved', 1, 2)",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(assignment_id.into()),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(assignment_id.into()),
+                ],
+            )
+            .await
+            .expect("review fixture findings");
+        let server =
+            DashboardServer::bind(store, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+                .await
+                .expect("dashboard");
+        let raw = format!(
+            "GET /api/status?workspace={provenance_key}&project=P07 HTTP/1.1\r\nHost: \
+             localhost\r\nConnection: close\r\n\r\n"
+        );
+
+        let response = request(&server, raw.as_bytes()).await;
+
+        assert!(
+            response.starts_with("HTTP/1.1 200 OK\r\n"),
+            "unexpected dashboard response: {response}"
+        );
+        let body = response.split_once("\r\n\r\n").expect("response body").1;
+        let status: serde_json::Value = serde_json::from_str(body).expect("status JSON");
+        assert_eq!(
+            status["scope"]
+                .as_object()
+                .expect("scoped dashboard status")
+                .keys()
+                .map(String::as_str)
+                .collect::<std::collections::BTreeSet<_>>(),
+            std::collections::BTreeSet::from([
+                "actions",
+                "findings",
+                "generated_operation",
+                "git_evidence",
+                "lifecycle_stage",
+                "planning",
+                "publication",
+                "scope",
+            ])
+        );
+        assert_eq!(
+            status["scope"]["findings"].as_array().map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(
+            status["scope"]["findings"][0]["summary"],
+            "dashboard current summary"
+        );
+        for private_history in [
+            "review_records",
+            "dashboard authored current detail",
+            "dashboard invalidated history summary",
+            "dashboard authored invalidated detail",
+            "018f2000-0000-7000-8000-000000000702",
+        ] {
+            assert!(
+                !body.contains(private_history),
+                "dashboard status exposed {private_history}"
+            );
+        }
     }
 
     #[tokio::test]

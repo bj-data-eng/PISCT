@@ -819,6 +819,10 @@ fn help_and_inline_closed_schemas_are_final() {
         object_property_names(review_records),
         BTreeSet::from(["evidence", "findings", "review_cursor"])
     );
+    assert_eq!(
+        required_property_names(review_records),
+        BTreeSet::from(["evidence", "findings", "review_cursor"])
+    );
     assert!(has_cursor_bounds(
         &review_records["properties"]["review_cursor"]
     ));
@@ -829,7 +833,53 @@ fn help_and_inline_closed_schemas_are_final() {
             object_property_names(page),
             BTreeSet::from(["items", "next_after", "total"])
         );
+        assert_eq!(
+            required_property_names(page),
+            BTreeSet::from(["items", "next_after", "total"])
+        );
     }
+    let finding_item = object_schema_with_property(
+        &review_records["properties"]["findings"]["properties"]["items"]["items"],
+        "finding_id",
+    )
+    .expect("review finding item");
+    assert_eq!(
+        required_property_names(finding_item),
+        BTreeSet::from([
+            "assignment_id",
+            "detail",
+            "disposition",
+            "evidence_id",
+            "finding_id",
+            "invalidated_sequence",
+            "kind",
+            "path",
+            "recorded_sequence",
+            "revision_path",
+            "section_id",
+            "severity",
+            "snapshot_id",
+            "state",
+            "summary",
+        ])
+    );
+    let evidence_item = object_schema_with_property(
+        &review_records["properties"]["evidence"]["properties"]["items"]["items"],
+        "evidence_id",
+    )
+    .expect("review evidence item");
+    assert_eq!(
+        required_property_names(evidence_item),
+        BTreeSet::from([
+            "disposition",
+            "evidence_id",
+            "invalidated_sequence",
+            "matching_finding_ids",
+            "recorded_sequence",
+            "snapshot_id",
+            "state",
+        ])
+    );
 }
 
 #[tokio::test]
