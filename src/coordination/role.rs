@@ -400,6 +400,7 @@ pub struct AdminPurgeRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct OperationResult {
     pub path: String,
     pub operation: String,
