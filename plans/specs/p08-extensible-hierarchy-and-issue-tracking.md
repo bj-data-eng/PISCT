@@ -228,7 +228,61 @@ The event records all server-derived identities and the exact prior stage so
 replay never re-evaluates mutable hierarchy or action state to guess the
 transition.
 
-### P08-S06.3. Author return and candidate return
+The project-stage transition is exactly:
+
+```text
+<observed completed-parent stage> -> reauthoring
+```
+
+At `reauthoring`, `coordinator_next` selects only the session's coordinator
+author action. Every pre-existing project action is paused by stage selection
+but retains its state, assignment-free reservation state, generation, snapshot
+basis, and evidence. Replay requires the event's observed stage to equal the
+pre-event project projection and its completion definition to identify the
+submitted parent at the recorded accepted snapshot.
+
+### P08-S06.3. Candidate publication and review transition
+
+Candidate snapshot publication while the project is at `reauthoring` validates
+the complete additive branch and records the candidate against the active
+session, but it does not change project stage or create an eligible review
+action. The current author must then submit the normal two transitions:
+
+```text
+checked_out -> completed -> accepted
+```
+
+Author completion leaves the project at `reauthoring`. Author acceptance
+atomically performs:
+
+```text
+project stage: reauthoring -> planning_review
+session state: authoring -> candidate_review
+author action: completed -> accepted
+planning-review action: new pending action at stage planning_review
+```
+
+The planning-review action is bound to the candidate snapshot, accepted base
+snapshot, session identity, reopened parent identity/generation, and original
+pre-reopen project stage. At `planning_review`, `coordinator_next` selects only
+that review action. No pre-existing project action becomes current merely
+because its own stage equals the recorded pre-reopen stage.
+
+Canonical v7 stores two distinct facts instead of overloading the existing
+planning projection's `interrupted_stage` field:
+
+- `candidate_origin`, the closed value `initial | active_replan |
+  parent_reauthoring`; and
+- `resume_stage`, the exact project stage observed before an active replan or
+  parent reauthoring opened, null only for initial planning.
+
+For a parent-reauthoring candidate, `candidate_origin` is
+`parent_reauthoring` and `resume_stage` is the session's original pre-reopen
+stage. `reauthoring` is never stored as `resume_stage`. The active session keeps
+the same original stage independently so event/reducer validation can prove the
+planning projection and session agree.
+
+### P08-S06.4. Author return and candidate return
 
 Returning a reauthoring assignment before a candidate snapshot is accepted
 appends a dedicated session-return event, releases any reservation, invalidates
@@ -243,14 +297,57 @@ author generation scoped to the same parent and session. It does not create a
 new reopen generation. The accepted base snapshot and interrupted stage remain
 frozen until a replacement is accepted or the session is returned.
 
-### P08-S06.4. Completion of a session
+The exact changes-requested transition is:
 
-The session becomes `resumed` only when the replacement planning snapshot is
-accepted and reconciliation commits. Subsequent implementation and review
-actions use the normal project lifecycle. Session history remains linked to the
-replacement snapshot. Finishing the affected review/version/generation/
-publication closure does not delete the session; it makes the parent's next
-reopen generation eligible when its completion predicate again holds.
+```text
+project stage: planning_review -> reauthoring
+session state: candidate_review -> authoring
+review action: checked_out or completed -> returned with structured report
+candidate projection: cleared as current, retained as immutable history
+author action: fresh pending generation at stage reauthoring
+```
+
+The session's original `resume_stage` is unchanged. A report-free
+administrative return/release of the planning reviewer does not return to
+authoring: it leaves the project at `planning_review`, keeps the session in
+`candidate_review`, and creates or permits a fresh reviewer generation under
+the existing recovery contract.
+
+A full session return is valid only from its `reauthoring` author action in
+`checked_out` or `blocked` state. It performs:
+
+```text
+project stage: reauthoring -> <session resume_stage>
+session state: authoring -> returned
+author action: checked_out or blocked -> returned
+candidate projection: cleared if one was published but not accepted
+```
+
+It archives session-created entities, clears `candidate_origin` and
+`resume_stage` from the current planning projection, releases the session
+reservation, and makes the previously paused actions selectable under the
+restored stage. A completed author must either be accepted into planning review
+or be handled by an existing explicitly modeled administrative recovery; it
+cannot use the ordinary session-return transition.
+
+### P08-S06.5. Acceptance and completion of a session
+
+Planning-review acceptance atomically performs:
+
+```text
+project stage: planning_review -> implementation
+session state: candidate_review -> resumed
+review action: completed -> accepted
+candidate snapshot: promoted to accepted
+candidate_origin/resume_stage: cleared from current planning projection
+reconciliation: applied in the same event transaction
+```
+
+The event retains the original stage and candidate origin as immutable history.
+Subsequent implementation and review actions use the normal project lifecycle.
+Finishing the affected review/version/generation/publication closure does not
+delete the session; it makes the parent's next reopen generation eligible when
+its completion predicate again holds.
 
 ## P08-S07. Public parent-reopen contract
 
