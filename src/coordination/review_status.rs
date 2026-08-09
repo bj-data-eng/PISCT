@@ -140,13 +140,6 @@ impl TryFrom<ReviewPageInput> for NormalizedReviewPage {
 }
 
 #[derive(Debug)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the complete capture is consumed by the scoped status adapter in P07-C02-T02"
-    )
-)]
 pub(super) struct ReviewStatusCapture {
     pub(super) findings: Vec<FindingStatusView>,
     pub(super) finding_count: u64,

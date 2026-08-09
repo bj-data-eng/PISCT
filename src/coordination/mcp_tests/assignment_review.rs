@@ -1984,6 +1984,7 @@ async fn scoped_status_exposes_recovery_state_without_full_hierarchy_reads() {
                 Parameters(StatusRequest {
                     path: Some(fixture.assignment.path.clone()),
                     format: Some(ReadFormat::Json),
+                    review_page: None,
                 }),
                 caller_metadata(&fixture.repository.canonical_path()),
             )
@@ -2000,6 +2001,7 @@ async fn scoped_status_exposes_recovery_state_without_full_hierarchy_reads() {
             Parameters(StatusRequest {
                 path: Some(fixture.assignment.path.clone()),
                 format: None,
+                review_page: None,
             }),
             caller_metadata(&fixture.repository.canonical_path()),
         )
@@ -2128,6 +2130,7 @@ async fn workspace_and_scoped_status_reject_project_overflow_before_building_vie
                 Parameters(StatusRequest {
                     path,
                     format: Some(ReadFormat::Json),
+                    review_page: None,
                 }),
                 caller_metadata(&fixture.repository.canonical_path()),
             )
@@ -2292,6 +2295,7 @@ async fn resolving_reserved_planning_finding_requests_authored_correction() {
             Parameters(StatusRequest {
                 path: Some(project.to_string()),
                 format: Some(ReadFormat::Json),
+                review_page: None,
             }),
             caller_metadata(&repository.canonical_path()),
         )
@@ -2342,6 +2346,7 @@ async fn status_json(fixture: &AcceptedRecoveryFixture) -> serde_json::Value {
             Parameters(StatusRequest {
                 path: Some(fixture.assignment.path.clone()),
                 format: Some(ReadFormat::Json),
+                review_page: None,
             }),
             caller_metadata(&fixture.repository.canonical_path()),
         )

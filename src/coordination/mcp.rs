@@ -1385,7 +1385,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Read non-creating caller-workspace discovery when path is omitted, or bounded lifecycle, planning, assignment, finding, verification, Git, and recovery state for one canonical scope.",
+        description = "Read non-creating caller-workspace discovery when path is omitted, or bounded lifecycle, planning, assignment, finding, verification, Git, recovery, and cursor-pinned review-record state for one canonical scope; review_page requires format json.",
         output_schema = read_output_schema::<StatusView>(),
         annotations(
             read_only_hint = true,
@@ -3444,6 +3444,30 @@ pub(super) fn lifecycle_error(error: LifecycleError) -> ToolError {
         authority_error(error, None, None, None)
     } else {
         tool_error(error)
+    }
+}
+
+pub(super) fn status_error(error: LifecycleError, path: &HierarchyPath) -> ToolError {
+    match error {
+        LifecycleError::InvalidReviewPage(reason) => create_failure(
+            "invalid_input",
+            reason,
+            false,
+            Some(path),
+            None,
+            None,
+            (None, None),
+        ),
+        LifecycleError::StaleReviewCursor { expected, observed } => create_failure(
+            "stale_review_cursor",
+            format!("review cursor is stale: expected {expected}, observed {observed}"),
+            true,
+            Some(path),
+            Some(expected),
+            Some(observed),
+            (None, None),
+        ),
+        error => lifecycle_error(error),
     }
 }
 

@@ -292,6 +292,7 @@ pub struct StatusRequest {
     /// Optional canonical P/I/S/C/T scope. Omit for non-creating workspace discovery.
     pub path: Option<String>,
     pub format: Option<ReadFormat>,
+    pub review_page: Option<ReviewPageInput>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -816,11 +817,16 @@ pub enum FindingDispositionInput {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewPageInput {
+    #[serde(deserialize_with = "deserialize_required_option")]
+    #[schemars(required)]
     pub finding_after: Option<String>,
+    #[serde(deserialize_with = "deserialize_required_option")]
+    #[schemars(required)]
     pub evidence_after: Option<String>,
     #[schemars(range(min = 1, max = 128))]
     pub limit: u16,
-    #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+    #[serde(deserialize_with = "deserialize_required_option")]
+    #[schemars(required, range(min = 0, max = 9_223_372_036_854_775_807_u64))]
     pub review_cursor: Option<u64>,
 }
 
@@ -900,6 +906,7 @@ pub struct ReviewEvidencePageView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewRecordsView {
+    #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
     pub review_cursor: u64,
     pub findings: ReviewFindingPageView,
     pub evidence: ReviewEvidencePageView,
@@ -978,6 +985,11 @@ pub struct ScopedStatusView {
     pub planning: PlanningStatusView,
     pub actions: Vec<ActionStatusView>,
     pub findings: Vec<FindingStatusView>,
+    pub finding_count: u64,
+    pub findings_truncated: bool,
+    pub current_clean_evidence_count: u64,
+    pub current_changes_requested_evidence_count: u64,
+    pub review_records: ReviewRecordsView,
     pub git_evidence: GitEvidenceView,
     pub generated_operation: Option<GitOperationStatusView>,
     pub publication: Option<GitOperationStatusView>,
@@ -1025,6 +1037,14 @@ where
         ));
     }
     Ok(value)
+}
+
+fn deserialize_required_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]

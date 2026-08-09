@@ -89,6 +89,11 @@ pub(super) enum LifecycleError {
     ReplanningUnavailable(LifecycleStage),
     PlanningCandidateActive(HierarchyPath),
     InvalidDependencyEdit(String),
+    InvalidReviewPage(String),
+    StaleReviewCursor {
+        expected: u64,
+        observed: u64,
+    },
     UnknownFinding(String),
     IncompleteVerificationGate,
     AuthorizationDenied(String),
@@ -165,6 +170,11 @@ impl fmt::Display for LifecycleError {
             Self::InvalidDependencyEdit(reason) => {
                 write!(formatter, "dependency edit is invalid: {reason}")
             }
+            Self::InvalidReviewPage(reason) => write!(formatter, "invalid review page: {reason}"),
+            Self::StaleReviewCursor { expected, observed } => write!(
+                formatter,
+                "review cursor is stale: expected {expected}, observed {observed}"
+            ),
             Self::UnknownFinding(id) => {
                 write!(formatter, "finding '{id}' does not exist or is closed")
             }
@@ -2495,10 +2505,21 @@ impl CoordinationStore {
         }
     }
 
+    #[cfg(test)]
     pub(super) async fn lifecycle_status(
         &self,
         workspace_id: &WorkspaceId,
         scope: &HierarchyPath,
+    ) -> Result<StatusView, LifecycleError> {
+        self.lifecycle_status_with_review_page(workspace_id, scope, ReviewPageInput::default())
+            .await
+    }
+
+    pub(super) async fn lifecycle_status_with_review_page(
+        &self,
+        workspace_id: &WorkspaceId,
+        scope: &HierarchyPath,
+        review_page: ReviewPageInput,
     ) -> Result<StatusView, LifecycleError> {
         let connection = self.database.connect()?;
         let project = project_of(scope);
@@ -2513,14 +2534,9 @@ impl CoordinationStore {
         }
         let planning_state = planning_projection_state(&connection, workspace_id, &project).await?;
         let planning = planning_status_view(&planning_state);
-        let review_status = read_review_status(
-            &self.database,
-            workspace_id,
-            scope,
-            ReviewPageInput::default(),
-        )
-        .await
-        .map_err(lifecycle_review_status_error)?;
+        let review_status = read_review_status(&self.database, workspace_id, scope, review_page)
+            .await
+            .map_err(lifecycle_review_status_error)?;
         let generated_operation =
             current_git_operation(&connection, workspace_id, &project, "generated_plans").await?;
         let publication =
@@ -2535,6 +2551,12 @@ impl CoordinationStore {
                 planning,
                 actions: action_views,
                 findings: review_status.findings,
+                finding_count: review_status.finding_count,
+                findings_truncated: review_status.findings_truncated,
+                current_clean_evidence_count: review_status.current_clean_evidence_count,
+                current_changes_requested_evidence_count: review_status
+                    .current_changes_requested_evidence_count,
+                review_records: review_status.review_records,
                 git_evidence,
                 generated_operation,
                 publication,
@@ -6545,12 +6567,10 @@ fn lifecycle_review_status_error(error: ReviewStatusError) -> LifecycleError {
     match error {
         ReviewStatusError::Backend(error) => LifecycleError::Backend(error),
         ReviewStatusError::Corrupt(reason) => LifecycleError::Corrupt(reason),
-        ReviewStatusError::InvalidInput(reason) => LifecycleError::Corrupt(format!(
-            "default review-status request was rejected: {reason}"
-        )),
-        ReviewStatusError::StaleReviewCursor { expected, observed } => LifecycleError::Corrupt(
-            format!("default review-status cursor was stale: {expected} != {observed}"),
-        ),
+        ReviewStatusError::InvalidInput(reason) => LifecycleError::InvalidReviewPage(reason),
+        ReviewStatusError::StaleReviewCursor { expected, observed } => {
+            LifecycleError::StaleReviewCursor { expected, observed }
+        }
     }
 }
 

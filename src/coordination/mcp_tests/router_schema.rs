@@ -757,6 +757,27 @@ fn help_and_inline_closed_schemas_are_final() {
             .compact()
             .contains("project-creation allocation cursor")
     );
+    let status_input = serde_json::Value::Object(status_help.tool().input_schema.as_ref().clone());
+    assert_eq!(
+        object_property_names(&status_input),
+        BTreeSet::from(["format", "path", "review_page"])
+    );
+    let review_page =
+        object_schema_with_property(&status_input["properties"]["review_page"], "finding_after")
+            .expect("review page object");
+    assert_eq!(
+        object_property_names(review_page),
+        BTreeSet::from(["evidence_after", "finding_after", "limit", "review_cursor",])
+    );
+    assert_eq!(
+        required_property_names(review_page),
+        BTreeSet::from(["evidence_after", "finding_after", "limit", "review_cursor",])
+    );
+    assert_eq!(review_page["properties"]["limit"]["minimum"], 1);
+    assert_eq!(review_page["properties"]["limit"]["maximum"], 128);
+    assert!(has_cursor_bounds(
+        &review_page["properties"]["review_cursor"]
+    ));
     let status_output = serde_json::Value::Object(
         status_help
             .tool()
@@ -770,6 +791,45 @@ fn help_and_inline_closed_schemas_are_final() {
     assert!(has_cursor_bounds(
         &status_output["properties"]["workspace"]["properties"]["cursor"]
     ));
+    let scope =
+        object_schema_with_property(&status_output["properties"]["scope"], "review_records")
+            .expect("scoped status object");
+    assert_eq!(
+        object_property_names(scope),
+        BTreeSet::from([
+            "actions",
+            "current_changes_requested_evidence_count",
+            "current_clean_evidence_count",
+            "finding_count",
+            "findings",
+            "findings_truncated",
+            "generated_operation",
+            "git_evidence",
+            "lifecycle_stage",
+            "planning",
+            "publication",
+            "review_records",
+            "scope",
+        ])
+    );
+    let review_records =
+        object_schema_with_property(&scope["properties"]["review_records"], "review_cursor")
+            .expect("review records object");
+    assert_eq!(
+        object_property_names(review_records),
+        BTreeSet::from(["evidence", "findings", "review_cursor"])
+    );
+    assert!(has_cursor_bounds(
+        &review_records["properties"]["review_cursor"]
+    ));
+    for page_name in ["findings", "evidence"] {
+        let page = object_schema_with_property(&review_records["properties"][page_name], "items")
+            .expect("review record page");
+        assert_eq!(
+            object_property_names(page),
+            BTreeSet::from(["items", "next_after", "total"])
+        );
+    }
 }
 
 #[tokio::test]

@@ -447,6 +447,7 @@ async fn rollback_code_and_cursor_exhaustion_have_no_effect() {
             Parameters(StatusRequest {
                 path: None,
                 format: Some(ReadFormat::Json),
+                review_page: None,
             }),
             caller_metadata(&repository.canonical_path()),
         )
@@ -515,6 +516,7 @@ async fn rollback_code_and_cursor_exhaustion_have_no_effect() {
             Parameters(StatusRequest {
                 path: None,
                 format: Some(ReadFormat::Json),
+                review_page: None,
             }),
             caller_metadata(&repository.canonical_path()),
         )
@@ -550,6 +552,7 @@ async fn rollback_code_and_cursor_exhaustion_have_no_effect() {
             Parameters(StatusRequest {
                 path: None,
                 format: Some(ReadFormat::Json),
+                review_page: None,
             }),
             caller_metadata(&repository.canonical_path()),
         )
@@ -634,6 +637,7 @@ async fn rollback_code_and_cursor_exhaustion_have_no_effect() {
             Parameters(StatusRequest {
                 path: None,
                 format: Some(ReadFormat::Json),
+                review_page: None,
             }),
             caller_metadata(&repository.canonical_path()),
         )
@@ -1042,6 +1046,7 @@ async fn coordinator_prompt_wraps_creation_context_and_status_cursor() {
             Parameters(StatusRequest {
                 path: None,
                 format: Some(ReadFormat::Json),
+                review_page: None,
             }),
             caller_metadata(&repository.canonical_path()),
         )
@@ -1060,6 +1065,7 @@ async fn coordinator_prompt_wraps_creation_context_and_status_cursor() {
             Parameters(StatusRequest {
                 path: None,
                 format: Some(ReadFormat::Json),
+                review_page: None,
             }),
             caller_metadata(&repository.canonical_path()),
         )
@@ -1078,6 +1084,7 @@ async fn coordinator_prompt_wraps_creation_context_and_status_cursor() {
             Parameters(StatusRequest {
                 path: None,
                 format: Some(ReadFormat::Summary),
+                review_page: None,
             }),
             caller_metadata(&repository.canonical_path()),
         )

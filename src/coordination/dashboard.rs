@@ -278,6 +278,7 @@ async fn status_route(
                 StatusRequest {
                     path: Some(scope.project),
                     format: None,
+                    review_page: None,
                 },
             )
             .await,
@@ -1344,6 +1345,62 @@ mod tests {
             );
         }
         assert!(!path_belongs_to_project("P070", "P07"));
+    }
+
+    #[tokio::test]
+    async fn dashboard_keeps_existing_bounded_current_finding_summary() {
+        let (store, workspace_id, _) = same_repository_projects(&["P07", "P10"]).await;
+        seed_project_evidence(&store, &workspace_id, "P07").await;
+        seed_project_evidence(&store, &workspace_id, "P10").await;
+        let connection = store.database.connect().expect("finding connection");
+        connection
+            .sql_execute(
+                "UPDATE coordination_findings SET invalidated_sequence = 14
+                 WHERE finding_id = 'finding-P10-planning'",
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("invalidate dashboard finding");
+        let rows = (0..98)
+            .map(|offset| {
+                format!(
+                    "('dashboard-current-{offset:03}', '{}', 'implementation', NULL, NULL, NULL, \
+                     'assignment-P07', 'low', 'P07 current {offset:03}', 'bounded detail', \
+                     'open', 13, NULL)",
+                    workspace_id
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        connection
+            .sql_execute_batch(format!(
+                "INSERT INTO coordination_findings (
+                     finding_id, workspace_id, finding_kind, snapshot_id, revision_id,
+                     section_id, assignment_id, severity, summary, detail, disposition,
+                     recorded_sequence, invalidated_sequence
+                 ) VALUES {rows};"
+            ))
+            .await
+            .expect("bounded dashboard findings");
+
+        let snapshot = CoordinationCommandBoundary::new(store)
+            .snapshot()
+            .await
+            .expect("dashboard snapshot");
+        let workspace = snapshot.workspaces.first().expect("workspace");
+        let project = workspace
+            .projects
+            .iter()
+            .find(|project| project.path == "P07")
+            .expect("P07 project");
+
+        assert_eq!(project.findings.len(), 100);
+        assert!(
+            project
+                .findings
+                .iter()
+                .all(|finding| !finding.summary.starts_with("P10-"))
+        );
     }
 
     #[tokio::test]

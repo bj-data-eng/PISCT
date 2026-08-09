@@ -295,6 +295,18 @@ impl CompactRead for StatusView {
         );
         append_snapshot(&mut output, "accepted", scope.planning.accepted.as_ref());
         append_snapshot(&mut output, "candidate", scope.planning.candidate.as_ref());
+        let _ = writeln!(
+            output,
+            "findings current={} shown={} truncated={}",
+            scope.finding_count,
+            scope.findings.len(),
+            scope.findings_truncated
+        );
+        let _ = writeln!(
+            output,
+            "evidence current_clean={} current_changes_requested={}",
+            scope.current_clean_evidence_count, scope.current_changes_requested_evidence_count
+        );
         for action in &scope.actions {
             let _ = writeln!(
                 output,

@@ -150,8 +150,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 23] = [
         false,
         true,
         false,
-        0x62f7_aa51_a136_f72f,
-        0x7ffd_116e_be17_2449,
+        0x19eb_ba82_fd57_533d,
+        0x15bf_8a4c_e9d7_0a3d,
     ),
     expected_tool(
         "coordinator_submit",

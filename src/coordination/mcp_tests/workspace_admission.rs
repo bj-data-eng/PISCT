@@ -1143,6 +1143,7 @@ async fn full_key_collision_is_corrupt_and_display_label_is_not_authority() {
             Parameters(StatusRequest {
                 path: None,
                 format: Some(ReadFormat::Json),
+                review_page: None,
             }),
             caller_metadata(&repository.canonical_path()),
         )
@@ -2043,6 +2044,7 @@ async fn coordinator_status_without_path_never_registers_the_caller_workspace() 
             Parameters(StatusRequest {
                 path: None,
                 format: None,
+                review_page: None,
             }),
             caller_metadata(&worktree_root),
         )
@@ -2061,6 +2063,7 @@ async fn coordinator_status_without_path_never_registers_the_caller_workspace() 
             Parameters(StatusRequest {
                 path: None,
                 format: Some(ReadFormat::Json),
+                review_page: None,
             }),
             caller_metadata(&worktree_root),
         )

@@ -4,6 +4,7 @@ mod assignment_review;
 mod dashboard_runtime;
 mod hierarchy_lifecycle;
 mod router_schema;
+mod status_readback;
 mod support;
 mod verification_git;
 mod workspace_admission;

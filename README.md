@@ -75,6 +75,23 @@ descriptor for any operation; the development binary exposes the same contract
 through `<operation> --help`. Role prompts and submissions retain their exact
 generation and context digest.
 
+Scoped JSON `coordinator_status` also returns `scope.review_records`, with
+independent finding and evidence pages pinned to the returned role-ledger
+`review_cursor`. Omitted or JSON-null `review_page` starts at both null item
+cursors with limit 128; a non-null page object is accepted only with a canonical
+path and `"format": "json"`. Continue with the returned cursor, or restart with
+that still-current cursor and null item cursors. A role mutation makes the
+cursor stale and returns retryable `stale_review_cursor`, requiring a fresh
+first page. Review rows retain explicit report associations and nullable legacy
+links without inferring historical attribution.
+
+The existing `scope.findings` list is a deterministic current-only prefix of at
+most 128 rows. `finding_count` and `findings_truncated` describe the complete
+current partition. Compact status reports those values plus current clean and
+changes-requested evidence counts, while complete authored finding detail stays
+in JSON review pages. The loopback dashboard remains its existing bounded,
+read-only current-state consumer and does not own review history.
+
 The `dashboard_open` tool returns a service-owned loopback URL. A scoped URL
 contains one full workspace provenance key, one project path, and one focus
 path. The single MCP widget resource,

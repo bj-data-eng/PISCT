@@ -83,6 +83,54 @@ all worker and reviewer assignments reject a changed planning snapshot.
 generated-plans manifest v2, including retired allocation history, and applies
 one receipt-backed transaction or no state.
 
+## Scoped Review Readback
+
+Scoped JSON `coordinator_status` accepts this optional closed page input:
+
+```json
+{
+  "path": "P07/I02",
+  "format": "json",
+  "review_page": {
+    "finding_after": null,
+    "evidence_after": null,
+    "limit": 128,
+    "review_cursor": null
+  }
+}
+```
+
+Omitting `review_page` or sending JSON `null` uses the values shown above. A
+non-null page is forbidden for compact status and pathless workspace discovery;
+limits outside 1 through 128, non-canonical lowercase UUIDs, item cursors without
+a review cursor, and cursors outside the selected parsed hierarchy scope return
+non-retryable `invalid_input` without mutation.
+
+The response adds `scope.review_records.review_cursor` and independent
+`findings` and `evidence` pages. Each page contains `items`, a total that ignores
+its item cursor, and nullable `next_after`. Continue both walks with the returned
+review cursor. A still-current cursor with both item cursors null restarts the
+walk; after any role-ledger mutation, `stale_review_cursor` is retryable and the
+caller must request a fresh first page.
+
+Finding items include complete authored summary/detail, current or invalidated
+state, nullable legacy assignment/evidence links, and nullable planning-only
+snapshot/revision/section bindings. Evidence items expose disposition, state,
+and only the report-linked finding IDs that belong to the selected scope, in
+report order. Clean ancestor evidence can cover a selected child;
+changes-requested evidence requires a matching linked finding; unlinked legacy
+evidence is included only at its exact snapshot scope and never receives an
+inferred association. Workspace, project, and sibling records remain isolated.
+
+`scope.findings` keeps its existing item shape and deterministic current-only
+order, but is now an at-most-128 prefix. `finding_count` is the complete current
+count and `findings_truncated` says whether the prefix is partial. Compact status
+adds only current finding count/shown/truncation and current clean and
+changes-requested evidence counts; it does not emit authored detail. Complete
+text is available through the JSON pages. These reads expose the v6 projection;
+they do not imply a public structured report-submission path, and the dashboard
+remains a separate bounded read-only summary.
+
 ## Project Start And Execution
 
 `coordinator_start` is owner-only. Its request is a project path plus optional

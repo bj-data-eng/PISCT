@@ -15,14 +15,14 @@ use super::{
     lifecycle::project_of,
     mcp::{
         ToolError, dependency_edit_error, document_view, invalid, lifecycle_error,
-        parse_document_address, parse_path, tool_error,
+        parse_document_address, parse_path, status_error, tool_error,
     },
     path::HierarchyPath,
     role::{
         CoordinatorEditRequest, DependencyEditInput, DocumentEditInput, DocumentReadRequest,
         DocumentSearchInput, DocumentSearchMatchView, DocumentSearchView, DocumentView,
-        GitEvidenceRequest, GitEvidenceView, OperationResult, SectionKindInput, StatusRequest,
-        StatusView,
+        GitEvidenceRequest, GitEvidenceView, OperationResult, ReadFormat, SectionKindInput,
+        StatusRequest, StatusView,
     },
     search::DocumentSearchRequest,
     store::CoordinationStore,
@@ -546,7 +546,18 @@ impl CoordinationCommandBoundary {
         canonical_repository: Option<&str>,
         request: StatusRequest,
     ) -> Result<StatusView, ToolError> {
-        let Some(path) = request.path else {
+        let StatusRequest {
+            path,
+            format,
+            review_page,
+        } = request;
+        if review_page.is_some() && (path.is_none() || format != Some(ReadFormat::Json)) {
+            return Err(invalid(
+                "review_page requires a canonical path and format json",
+            ));
+        }
+        let review_page = review_page.unwrap_or_default();
+        let Some(path) = path else {
             let canonical_repository = canonical_repository.ok_or_else(|| {
                 invalid("workspace discovery requires canonical caller repository metadata")
             })?;
@@ -578,9 +589,9 @@ impl CoordinationCommandBoundary {
         let workspace_id = runtime.workspace_id();
         self.require_project_registered(workspace_id, &path).await?;
         self.store
-            .lifecycle_status(workspace_id, &path)
+            .lifecycle_status_with_review_page(workspace_id, &path, review_page)
             .await
-            .map_err(lifecycle_error)
+            .map_err(|error| status_error(error, &path))
     }
 
     pub(super) async fn git_evidence(
