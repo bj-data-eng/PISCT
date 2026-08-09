@@ -10,7 +10,7 @@ P07 Structured Planning-Review Evidence is the only active planning authority.
 | `plans/sequences/p07-structured-planning-review-evidence.md` | reviewed | `5734060e8379ec9b8dce1e6964bffbe488089ec12d2d401ba214b106ce45da56` | `1fb074dbd09c0ac28d6f67120294029eeb7d4b6d` |
 | `plans/cycles/p07-structured-planning-review-evidence-c01-versioned-report-association-storage.md` | complete | `c79aedc40881af02a24f1ff11a12bf64a6e18f0f585454617ae8f696482c4511` | `ee7468fc59339fa0ea9b6d851d2a8ca82e96c24a` |
 | `plans/cycles/p07-structured-planning-review-evidence-c02-attributable-bounded-review-readback.md` | complete | `b667aa7371b52d1efb310e129eac67954f28d7ebe66ec8be77b26639e52cc344` | `a89baa52e218e45d6c920352fc4e0dd91f52cab3` |
-| `plans/cycles/p07-structured-planning-review-evidence-c03-atomic-structured-review-decisions.md` | reviewed | `1d6c11f7fe457e1c5474232d1f0c9f8ae68af17f8331f8817349b88383026a0b` | `c2ddb7b3534e41b9c64d26004cf16bd15a7ebe9c` |
+| `plans/cycles/p07-structured-planning-review-evidence-c03-atomic-structured-review-decisions.md` | complete | `1d6c11f7fe457e1c5474232d1f0c9f8ae68af17f8331f8817349b88383026a0b` | `c2ddb7b3534e41b9c64d26004cf16bd15a7ebe9c` |
 
 P07 carries forward the still-required product outcome as one structured,
 durable planning-review report contract. It does not revive a planning kernel,
@@ -23,7 +23,8 @@ published and remotely verified at
 `28279fe7870aa1155c6fe7c49d81a5ae20a3b563`; C02 is published and remotely
 verified at `acc99d9b20a73de2911a186c431780d219713a1e`. C03 is the only current
 detailed cycle plan and uses that published C02 candidate as its cycle base;
-implementation may begin from the clean reviewed plan.
+all implementation tasks are clean, and final cycle verification and holistic
+review remain before publication.
 
 The former standalone P04 packet and its C07 `in_progress` marker are superseded
 planning evidence, not active instructions. Its completed behavior remains
