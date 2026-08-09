@@ -37,7 +37,7 @@ use super::{
     },
     role::{CoordinatorCreateKind, CoordinatorCreateResult, ImportResult},
     schema::{
-        CURRENT_SCHEMA_IDENTITY, CurrentSchemaContract, PROJECTION_SCHEMA_IDENTITY, SCHEMA_V5,
+        CANONICAL_SCHEMA_IDENTITY, CanonicalSchemaContract, PROJECTION_SCHEMA_IDENTITY, SCHEMA_V5,
         SchemaContractError, install_current_schema,
     },
     schema_migration, sha256,
@@ -669,7 +669,9 @@ impl CoordinationStore {
                 Self::initialize_path(path, repository_mutations).await
             }
             DatabaseFamilyState::ExactV5 => Self::migrate_v5_path(path, repository_mutations).await,
-            DatabaseFamilyState::ExactV6 => Self::open_exact_path(path, repository_mutations).await,
+            DatabaseFamilyState::ExactV6 | DatabaseFamilyState::ExactV7 => {
+                Self::open_exact_path(path, repository_mutations).await
+            }
             _ => Err(CoordinationStoreError::DatabaseFamily(Box::new(
                 classification
                     .diagnostic(path)
@@ -742,7 +744,7 @@ impl CoordinationStore {
         database: Database,
         repository_mutations: Arc<RepositoryMutationAdmissionRegistry>,
     ) -> Result<Self, CoordinationStoreError> {
-        let contract = CurrentSchemaContract::compiled().await?;
+        let contract = CanonicalSchemaContract::compiled().await?;
         let mut connection = database.connect()?;
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
@@ -756,7 +758,7 @@ impl CoordinationStore {
                 "INSERT INTO coordination_schema_metadata (key, value)
                  VALUES ('schema_identity', ?), ('schema_contract_digest', ?)",
                 vec![
-                    Value::Text(CURRENT_SCHEMA_IDENTITY.to_owned()),
+                    Value::Text(CANONICAL_SCHEMA_IDENTITY.to_owned()),
                     Value::Text(contract.digest().to_owned()),
                 ],
             )
@@ -787,7 +789,7 @@ impl CoordinationStore {
         if found_schema.is_empty() {
             return Self::initialize_fresh(database, repository_mutations).await;
         }
-        let contract = CurrentSchemaContract::compiled().await?;
+        let contract = CanonicalSchemaContract::compiled().await?;
         if found_schema.as_slice() != contract.objects() {
             return Err(CoordinationStoreError::UnsupportedSchema {
                 found: found_schema.iter().map(SchemaObject::diagnostic).collect(),

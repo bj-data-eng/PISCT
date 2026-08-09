@@ -689,17 +689,17 @@ async fn replay_rejects_each_valid_command_and_payload_mismatch_before_mutation(
 }
 
 #[tokio::test]
-async fn exact_v6_catalog_and_storage_contract() {
+async fn base_catalog_and_storage_contract_survives_v7_extension() {
     let store = CoordinationStore::open_memory_isolated()
         .await
-        .expect("v6 store");
+        .expect("v7 store");
     let connection = store.database.connect().expect("catalog connection");
     let metadata = text_pairs(
         &connection,
         "SELECT key, value FROM coordination_schema_metadata ORDER BY key",
     )
     .await;
-    assert_eq!(metadata.len(), 2, "v6 has exactly two metadata rows");
+    assert_eq!(metadata.len(), 2, "v7 has exactly two metadata rows");
     assert_eq!(
         metadata[0],
         (
@@ -711,7 +711,7 @@ async fn exact_v6_catalog_and_storage_contract() {
         metadata[1],
         (
             "schema_identity".to_owned(),
-            "surgeist-agent:coordination:v6".to_owned()
+            "surgeist-agent:coordination:v7".to_owned()
         )
     );
     assert_eq!(store.schema_tables().await.expect("schema tables"), TABLES);
@@ -805,7 +805,7 @@ async fn exact_v6_catalog_and_storage_contract() {
     ] {
         assert!(
             names.contains(&expected),
-            "missing exact v6 object {expected:?}"
+            "missing retained base object {expected:?}"
         );
     }
     let event_sql = &catalog
@@ -866,6 +866,322 @@ async fn exact_v6_catalog_and_storage_contract() {
             ("ordinal".to_owned(), "INTEGER".to_owned(), 1, 1),
         ]
     );
+}
+
+#[tokio::test]
+async fn exact_v7_catalog_contains_bounded_extension_storage() {
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("v7 store");
+    let connection = store.database.connect().expect("catalog connection");
+    let metadata = text_pairs(
+        &connection,
+        "SELECT key, value FROM coordination_schema_metadata ORDER BY key",
+    )
+    .await;
+    assert_eq!(
+        metadata,
+        [
+            (
+                "schema_contract_digest".to_owned(),
+                "sha256:7063e729b54fe0b53e255872e944299ecee145b40117b37f7fb1a26dd14d3124"
+                    .to_owned(),
+            ),
+            (
+                "schema_identity".to_owned(),
+                "surgeist-agent:coordination:v7".to_owned(),
+            ),
+        ]
+    );
+    assert_eq!(metadata[0].1, catalog_digest(&connection).await);
+
+    let catalog = schema_description(&connection).await;
+    let names = catalog
+        .iter()
+        .map(|(object_type, name, table, _)| (object_type.as_str(), name.as_str(), table.as_str()))
+        .collect::<Vec<_>>();
+    for table in [
+        "coordination_parent_reauthoring_projection",
+        "coordination_parent_reauthoring_entities",
+        "coordination_parent_reauthoring_receipts",
+        "coordination_issue_metadata",
+        "coordination_issues",
+        "coordination_issue_history",
+        "coordination_issue_receipts",
+    ] {
+        assert!(
+            names.contains(&("table", table, table)),
+            "missing exact v7 relation {table}"
+        );
+    }
+    for (object_type, name, table) in [
+        (
+            "index",
+            "coordination_parent_reauthoring_active_project",
+            "coordination_parent_reauthoring_projection",
+        ),
+        (
+            "index",
+            "coordination_parent_reauthoring_parent_generation",
+            "coordination_parent_reauthoring_projection",
+        ),
+        (
+            "index",
+            "coordination_parent_reauthoring_entities_session",
+            "coordination_parent_reauthoring_entities",
+        ),
+        ("index", "coordination_issues_scope", "coordination_issues"),
+        (
+            "index",
+            "coordination_issues_state_priority",
+            "coordination_issues",
+        ),
+        (
+            "index",
+            "coordination_issues_canonical_order",
+            "coordination_issues",
+        ),
+        (
+            "index",
+            "coordination_issue_history_revisions",
+            "coordination_issue_history",
+        ),
+        (
+            "trigger",
+            "coordination_parent_reauthoring_receipts_no_update",
+            "coordination_parent_reauthoring_receipts",
+        ),
+        (
+            "trigger",
+            "coordination_parent_reauthoring_receipts_no_delete",
+            "coordination_parent_reauthoring_receipts",
+        ),
+        (
+            "trigger",
+            "coordination_issue_history_no_update",
+            "coordination_issue_history",
+        ),
+        (
+            "trigger",
+            "coordination_issue_history_no_delete",
+            "coordination_issue_history",
+        ),
+        (
+            "trigger",
+            "coordination_issue_receipts_no_update",
+            "coordination_issue_receipts",
+        ),
+        (
+            "trigger",
+            "coordination_issue_receipts_no_delete",
+            "coordination_issue_receipts",
+        ),
+    ] {
+        assert!(
+            names.contains(&(object_type, name, table)),
+            "missing exact v7 object {object_type}:{name}:{table}"
+        );
+    }
+
+    let planning_columns = text_pairs(
+        &connection,
+        "SELECT name, type
+         FROM pragma_table_info('coordination_project_planning_projection')
+         WHERE name IN ('candidate_origin', 'resume_stage')
+         ORDER BY cid",
+    )
+    .await;
+    assert_eq!(
+        planning_columns,
+        [
+            ("candidate_origin".to_owned(), "TEXT".to_owned()),
+            ("resume_stage".to_owned(), "TEXT".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn extension_storage_rejects_invalid_domains_and_immutable_row_mutation() {
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("v7 store");
+    store
+        .execute_test_sql(
+            "INSERT INTO coordination_parent_reauthoring_projection (
+                workspace_id, project_entity_id, parent_entity_id, session_id,
+                parent_path, parent_kind, generation, accepted_snapshot_id,
+                accepted_snapshot_digest, interrupted_stage, author_action_id,
+                state, opened_sequence, last_sequence
+             ) VALUES (
+                'workspace-1', 'project-1', 'parent-1', 'session-1',
+                'P01/I01/S01/C01', 'cycle', 1, 'snapshot-1', 'sha256:snapshot-1',
+                'complete', 'action-1', 'authoring', 1, 1
+             );
+             INSERT INTO coordination_parent_reauthoring_entities (
+                workspace_id, session_id, entity_id, canonical_path, entity_kind,
+                creation_sequence
+             ) VALUES (
+                'workspace-1', 'session-1', 'entity-1',
+                'P01/I01/S01/C01/T02', 'task', 2
+             );
+             INSERT INTO coordination_parent_reauthoring_receipts (
+                actor_workspace_id, actor_incarnation, request_key, workspace_id,
+                incarnation, parent_entity_id, session_id, event_id, event_sequence,
+                workspace_sequence, result_json
+             ) VALUES (
+                'actor-1', 'actor-incarnation-1', 'reopen-request-1', 'workspace-1',
+                'incarnation-1', 'parent-1', 'session-1', 'event-1', 1, 1, '{}'
+             );
+             INSERT INTO coordination_issue_metadata (workspace_id, issue_cursor)
+             VALUES ('workspace-1', 1);
+             INSERT INTO coordination_issues (
+                issue_id, workspace_id, entity_id, canonical_path, entity_kind,
+                title, detail, priority, state, revision, comment_count,
+                created_sequence, updated_sequence
+             ) VALUES (
+                '00000000-0000-7000-8000-000000000001', 'workspace-1', 'entity-1',
+                'P01/I01/S01/C01/T02', 'task', 'Issue title', 'Issue detail',
+                'normal', 'open', 1, 0, 2, 2
+             );
+             INSERT INTO coordination_issue_history (
+                issue_id, revision, workspace_id, operation, actor_workspace_id,
+                actor_incarnation, event_id, event_sequence, workspace_sequence,
+                payload_json, resulting_priority, resulting_state
+             ) VALUES (
+                '00000000-0000-7000-8000-000000000001', 1, 'workspace-1',
+                'created', 'actor-1', 'actor-incarnation-1', 'event-2', 2, 2,
+                '{}', 'normal', 'open'
+             );
+             INSERT INTO coordination_issue_receipts (
+                actor_workspace_id, actor_incarnation, request_key, workspace_id,
+                incarnation, event_id, issue_id, operation, result_json
+             ) VALUES (
+                'actor-1', 'actor-incarnation-1', 'issue-request-1', 'workspace-1',
+                'incarnation-1', 'event-2',
+                '00000000-0000-7000-8000-000000000001', 'create', '{}'
+             );",
+        )
+        .await
+        .expect("valid bounded extension rows");
+
+    for invalid in [
+        "INSERT INTO coordination_parent_reauthoring_projection
+             SELECT workspace_id, project_entity_id, 'parent-invalid-kind', 'session-invalid-kind',
+                    'P01/I01/S01/C02', 'task', 1, accepted_snapshot_id,
+                    accepted_snapshot_digest, interrupted_stage, 'action-invalid-kind',
+                    'resumed', 2, 2
+             FROM coordination_parent_reauthoring_projection WHERE session_id = 'session-1';",
+        "INSERT INTO coordination_parent_reauthoring_projection
+             SELECT workspace_id, project_entity_id, 'parent-zero-generation',
+                    'session-zero-generation', 'P01/I01/S01/C05', 'cycle', 0,
+                    accepted_snapshot_id, accepted_snapshot_digest, interrupted_stage,
+                    'action-zero-generation', 'resumed', 2, 2
+             FROM coordination_parent_reauthoring_projection WHERE session_id = 'session-1';",
+        "INSERT INTO coordination_parent_reauthoring_projection
+             SELECT workspace_id, project_entity_id, 'parent-invalid-state', 'session-invalid-state',
+                    'P01/I01/S01/C03', 'cycle', 1, accepted_snapshot_id,
+                    accepted_snapshot_digest, interrupted_stage, 'action-invalid-state',
+                    'invalid', 2, 2
+             FROM coordination_parent_reauthoring_projection WHERE session_id = 'session-1';",
+        "INSERT INTO coordination_parent_reauthoring_projection
+             SELECT workspace_id, project_entity_id, 'parent-second-active', 'session-second-active',
+                    'P01/I01/S01/C04', 'cycle', 1, accepted_snapshot_id,
+                    accepted_snapshot_digest, interrupted_stage, 'action-second-active',
+                    'candidate_review', 2, 2
+             FROM coordination_parent_reauthoring_projection WHERE session_id = 'session-1';",
+        "INSERT INTO coordination_parent_reauthoring_entities
+             (workspace_id, session_id, entity_id, canonical_path, entity_kind, creation_sequence)
+         VALUES ('workspace-1', 'session-1', 'entity-invalid-kind', 'P01/X01', 'unknown', 2);",
+        "INSERT INTO coordination_issue_metadata (workspace_id, issue_cursor)
+         VALUES ('workspace-negative', -1);",
+        "INSERT INTO coordination_issue_metadata (workspace_id, issue_cursor)
+         VALUES ('workspace-overflow', 9223372036854775808);",
+        "INSERT INTO coordination_issues
+             (issue_id, workspace_id, entity_id, canonical_path, entity_kind, title, detail,
+              priority, state, revision, comment_count, created_sequence, updated_sequence)
+         VALUES ('issue-invalid-kind', 'workspace-1', 'entity-1', 'P01', 'unknown',
+                 'Title', 'Detail', 'normal', 'open', 1, 0, 1, 1);",
+        "INSERT INTO coordination_issues
+             (issue_id, workspace_id, entity_id, canonical_path, entity_kind, title, detail,
+              priority, state, revision, comment_count, created_sequence, updated_sequence)
+         VALUES ('issue-invalid-priority', 'workspace-1', 'entity-1', 'P01', 'project',
+                 'Title', 'Detail', 'urgent', 'open', 1, 0, 1, 1);",
+        "INSERT INTO coordination_issues
+             (issue_id, workspace_id, entity_id, canonical_path, entity_kind, title, detail,
+              priority, state, revision, comment_count, created_sequence, updated_sequence)
+         VALUES ('issue-invalid-state', 'workspace-1', 'entity-1', 'P01', 'project',
+                 'Title', 'Detail', 'normal', 'invalid', 1, 0, 1, 1);",
+        "INSERT INTO coordination_issues
+             (issue_id, workspace_id, entity_id, canonical_path, entity_kind, title, detail,
+              priority, state, revision, comment_count, created_sequence, updated_sequence)
+         VALUES ('issue-zero-revision', 'workspace-1', 'entity-1', 'P01', 'project',
+                 'Title', 'Detail', 'normal', 'open', 0, 0, 1, 1);",
+        "INSERT INTO coordination_issue_history
+             (issue_id, revision, workspace_id, operation, actor_workspace_id,
+              actor_incarnation, event_id, event_sequence, workspace_sequence,
+              payload_json, resulting_priority, resulting_state)
+         VALUES ('issue-invalid-operation', 1, 'workspace-1', 'invalid', 'actor-1',
+                 'actor-incarnation-1', 'event-invalid-operation', 1, 1, '{}',
+                 'normal', 'open');",
+        "INSERT INTO coordination_issue_history
+             (issue_id, revision, workspace_id, operation, actor_workspace_id,
+              actor_incarnation, event_id, event_sequence, workspace_sequence,
+              payload_json, resulting_priority, resulting_state)
+         VALUES ('issue-invalid-sequence', 1, 'workspace-1', 'created', 'actor-1',
+                 'actor-incarnation-1', 'event-invalid-sequence', 0, 1, '{}',
+                 'normal', 'open');",
+        "INSERT INTO coordination_issue_history
+             SELECT issue_id, revision, workspace_id, operation, actor_workspace_id,
+                    actor_incarnation, 'event-duplicate-revision', 3, 3, payload_json,
+                    resulting_priority, resulting_state
+             FROM coordination_issue_history
+             WHERE issue_id = '00000000-0000-7000-8000-000000000001';",
+        "INSERT INTO coordination_parent_reauthoring_receipts
+             SELECT actor_workspace_id, actor_incarnation, request_key, workspace_id,
+                    incarnation, parent_entity_id, session_id, 'event-duplicate-reopen-receipt',
+                    3, 3, result_json
+             FROM coordination_parent_reauthoring_receipts
+             WHERE request_key = 'reopen-request-1';",
+        "UPDATE coordination_parent_reauthoring_receipts
+         SET result_json = '{\"changed\":true}' WHERE request_key = 'reopen-request-1';",
+        "DELETE FROM coordination_parent_reauthoring_receipts
+         WHERE request_key = 'reopen-request-1';",
+        "UPDATE coordination_issue_history SET payload_json = '{\"changed\":true}'
+         WHERE issue_id = '00000000-0000-7000-8000-000000000001';",
+        "DELETE FROM coordination_issue_history
+         WHERE issue_id = '00000000-0000-7000-8000-000000000001';",
+        "UPDATE coordination_issue_receipts SET result_json = '{\"changed\":true}'
+         WHERE request_key = 'issue-request-1';",
+        "DELETE FROM coordination_issue_receipts WHERE request_key = 'issue-request-1';",
+        "INSERT INTO coordination_issue_receipts
+             SELECT actor_workspace_id, actor_incarnation, request_key, workspace_id,
+                    incarnation, 'event-duplicate-issue-receipt', issue_id, operation,
+                    result_json
+             FROM coordination_issue_receipts WHERE request_key = 'issue-request-1';",
+        "INSERT INTO coordination_issue_receipts
+             (actor_workspace_id, actor_incarnation, request_key, workspace_id,
+              incarnation, event_id, issue_id, operation, result_json)
+         VALUES ('actor-1', 'actor-incarnation-1', 'issue-request-invalid-operation',
+                 'workspace-1', 'incarnation-1', 'event-invalid-receipt-operation',
+                 '00000000-0000-7000-8000-000000000001', 'invalid', '{}');",
+    ] {
+        assert!(
+            store.execute_test_sql(invalid).await.is_err(),
+            "invalid extension storage mutation succeeded: {invalid}"
+        );
+    }
+
+    store
+        .execute_test_sql(
+            "INSERT INTO coordination_purge_guard (workspace_id) VALUES ('workspace-1');
+             DELETE FROM coordination_parent_reauthoring_receipts
+             WHERE request_key = 'reopen-request-1';
+             DELETE FROM coordination_issue_history
+             WHERE issue_id = '00000000-0000-7000-8000-000000000001';
+             DELETE FROM coordination_issue_receipts WHERE request_key = 'issue-request-1';",
+        )
+        .await
+        .expect("workspace purge guard permits immutable extension row deletion");
 }
 
 #[tokio::test]
