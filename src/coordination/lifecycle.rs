@@ -30,14 +30,14 @@ use super::{
     git_store::{GitStoreError, ReservationRelease, release_git_reservation_in_transaction},
     path::{EntityKind, HierarchyPath},
     prompt::{PromptError, planning_context_digest_with_connection},
+    review_status::{ReviewStatusError, read_review_status},
     role::{
         ActionInput, ActionStatusView, AssignmentStateInput, AssignmentView, DependencyEdgeView,
-        FindingDispositionInput, FindingKindInput, FindingSeverityInput, FindingStatusView,
         GitOperationKindInput, GitOperationStateInput, GitOperationStatusView, LifecycleStageInput,
         PersistedGateView, PlanningReadbackView, PlanningStatusView,
         PublicationAttestationStateInput, RecoveryStateInput, RepositoryBasisView,
-        ReservationStatusView, RoleInput, ScopedStatusView, SnapshotBasisView, StatusView,
-        SubmissionOutcome, WorkspaceStatusView,
+        ReservationStatusView, ReviewPageInput, RoleInput, ScopedStatusView, SnapshotBasisView,
+        StatusView, SubmissionOutcome, WorkspaceStatusView,
     },
     store::{
         CommandResult, CoordinationStore, CoordinationStoreError, execute_in_transaction,
@@ -2513,7 +2513,14 @@ impl CoordinationStore {
         }
         let planning_state = planning_projection_state(&connection, workspace_id, &project).await?;
         let planning = planning_status_view(&planning_state);
-        let findings = scoped_findings(&connection, workspace_id, scope).await?;
+        let review_status = read_review_status(
+            &self.database,
+            workspace_id,
+            scope,
+            ReviewPageInput::default(),
+        )
+        .await
+        .map_err(lifecycle_review_status_error)?;
         let generated_operation =
             current_git_operation(&connection, workspace_id, &project, "generated_plans").await?;
         let publication =
@@ -2527,7 +2534,7 @@ impl CoordinationStore {
                 lifecycle_stage: stage.into(),
                 planning,
                 actions: action_views,
-                findings,
+                findings: review_status.findings,
                 git_evidence,
                 generated_operation,
                 publication,
@@ -6534,56 +6541,17 @@ fn planning_status_view(state: &PlanningProjectionState) -> PlanningStatusView {
     }
 }
 
-async fn scoped_findings(
-    connection: &Connection,
-    workspace_id: &WorkspaceId,
-    scope: &HierarchyPath,
-) -> Result<Vec<FindingStatusView>, LifecycleError> {
-    let mut rows = connection
-        .sql_query(
-            "SELECT finding.finding_id,
-                    COALESCE(revision.entity_path, assignment.target_path),
-                    finding.finding_kind, finding.severity, finding.summary,
-                    finding.disposition
-             FROM coordination_findings finding
-             LEFT JOIN coordination_document_revisions revision
-               ON revision.workspace_id = finding.workspace_id
-              AND revision.revision_id = finding.revision_id
-             LEFT JOIN coordination_assignments assignment
-               ON assignment.workspace_id = finding.workspace_id
-              AND assignment.assignment_id = finding.assignment_id
-             WHERE finding.workspace_id = ?
-               AND finding.invalidated_sequence IS NULL
-               AND (
-                   COALESCE(revision.entity_path, assignment.target_path) = ?
-                   OR COALESCE(revision.entity_path, assignment.target_path) LIKE ?
-               )
-             ORDER BY finding.recorded_sequence, finding.finding_id
-             LIMIT 129",
-            vec![
-                Value::Text(workspace_id.to_string()),
-                Value::Text(scope.to_string()),
-                Value::Text(format!("{scope}/%")),
-            ],
-        )
-        .await?;
-    let mut findings = Vec::new();
-    while let Some(row) = rows.next().await? {
-        findings.push(FindingStatusView {
-            finding_id: row.get::<String>(0)?,
-            path: row.get::<String>(1)?,
-            kind: parse_finding_kind(&row.get::<String>(2)?)?,
-            severity: parse_finding_severity(&row.get::<String>(3)?)?,
-            summary: row.get::<String>(4)?,
-            disposition: parse_finding_disposition(&row.get::<String>(5)?)?,
-        });
+fn lifecycle_review_status_error(error: ReviewStatusError) -> LifecycleError {
+    match error {
+        ReviewStatusError::Backend(error) => LifecycleError::Backend(error),
+        ReviewStatusError::Corrupt(reason) => LifecycleError::Corrupt(reason),
+        ReviewStatusError::InvalidInput(reason) => LifecycleError::Corrupt(format!(
+            "default review-status request was rejected: {reason}"
+        )),
+        ReviewStatusError::StaleReviewCursor { expected, observed } => LifecycleError::Corrupt(
+            format!("default review-status cursor was stale: {expected} != {observed}"),
+        ),
     }
-    if findings.len() > 128 {
-        return Err(LifecycleError::Corrupt(
-            "status scope exceeds the 128-finding read bound".into(),
-        ));
-    }
-    Ok(findings)
 }
 
 async fn current_git_operation(
@@ -6806,39 +6774,6 @@ fn parse_state(value: &str) -> Result<StoredAssignmentState, LifecycleError> {
         "accepted" => Ok(StoredAssignmentState::Accepted),
         "returned" => Ok(StoredAssignmentState::Returned),
         _ => Err(LifecycleError::Corrupt(format!("unknown state '{value}'"))),
-    }
-}
-
-fn parse_finding_kind(value: &str) -> Result<FindingKindInput, LifecycleError> {
-    match value {
-        "planning" => Ok(FindingKindInput::Planning),
-        "implementation" => Ok(FindingKindInput::Implementation),
-        _ => Err(LifecycleError::Corrupt(format!(
-            "unknown finding kind '{value}'"
-        ))),
-    }
-}
-
-fn parse_finding_severity(value: &str) -> Result<FindingSeverityInput, LifecycleError> {
-    match value {
-        "low" => Ok(FindingSeverityInput::Low),
-        "medium" => Ok(FindingSeverityInput::Medium),
-        "high" => Ok(FindingSeverityInput::High),
-        "critical" => Ok(FindingSeverityInput::Critical),
-        _ => Err(LifecycleError::Corrupt(format!(
-            "unknown finding severity '{value}'"
-        ))),
-    }
-}
-
-fn parse_finding_disposition(value: &str) -> Result<FindingDispositionInput, LifecycleError> {
-    match value {
-        "open" => Ok(FindingDispositionInput::Open),
-        "resolved" => Ok(FindingDispositionInput::Resolved),
-        "rejected" => Ok(FindingDispositionInput::Rejected),
-        _ => Err(LifecycleError::Corrupt(format!(
-            "unknown finding disposition '{value}'"
-        ))),
     }
 }
 

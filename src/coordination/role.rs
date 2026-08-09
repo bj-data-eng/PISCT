@@ -813,6 +813,98 @@ pub enum FindingDispositionInput {
     Rejected,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewPageInput {
+    pub finding_after: Option<String>,
+    pub evidence_after: Option<String>,
+    #[schemars(range(min = 1, max = 128))]
+    pub limit: u16,
+    #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+    pub review_cursor: Option<u64>,
+}
+
+impl Default for ReviewPageInput {
+    fn default() -> Self {
+        Self {
+            finding_after: None,
+            evidence_after: None,
+            limit: 128,
+            review_cursor: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewRecordStateInput {
+    Current,
+    Invalidated,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanningReviewDispositionInput {
+    Clean,
+    ChangesRequested,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewFindingView {
+    pub finding_id: String,
+    pub path: String,
+    pub kind: FindingKindInput,
+    pub assignment_id: Option<String>,
+    pub evidence_id: Option<String>,
+    pub severity: FindingSeverityInput,
+    pub summary: String,
+    pub detail: String,
+    pub disposition: FindingDispositionInput,
+    pub recorded_sequence: u64,
+    pub state: ReviewRecordStateInput,
+    pub invalidated_sequence: Option<u64>,
+    pub snapshot_id: Option<String>,
+    pub revision_path: Option<String>,
+    pub section_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewEvidenceView {
+    pub evidence_id: String,
+    pub snapshot_id: String,
+    pub disposition: PlanningReviewDispositionInput,
+    pub recorded_sequence: u64,
+    pub state: ReviewRecordStateInput,
+    pub matching_finding_ids: Vec<String>,
+    pub invalidated_sequence: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewFindingPageView {
+    pub items: Vec<ReviewFindingView>,
+    pub total: u64,
+    pub next_after: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewEvidencePageView {
+    pub items: Vec<ReviewEvidenceView>,
+    pub total: u64,
+    pub next_after: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewRecordsView {
+    pub review_cursor: u64,
+    pub findings: ReviewFindingPageView,
+    pub evidence: ReviewEvidencePageView,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FindingStatusView {
