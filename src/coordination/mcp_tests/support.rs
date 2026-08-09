@@ -500,7 +500,7 @@ pub(super) async fn tamper_role_event_payload(
     let connection = store.database.connect().expect("connection");
     let mut rows = connection
         .sql_query(
-            "SELECT sequence, payload_json FROM coordination_role_events
+            "SELECT sequence, payload_json, command_json FROM coordination_role_events
              WHERE command_kind = ? ORDER BY sequence DESC LIMIT 1",
             vec![Value::Text(command_kind.to_owned())],
         )
@@ -517,7 +517,16 @@ pub(super) async fn tamper_role_event_payload(
             .expect("role payload JSON");
     mutate(&mut payload);
     let payload_json = serde_json::to_string(&payload).expect("tampered role payload JSON");
-    let command_digest = super::super::super::sha256::digest_hex(payload_json.as_bytes());
+    let command_json = if matches!(
+        command_kind,
+        "planning_snapshot_returned_with_review" | "planning_snapshot_accepted_with_review"
+    ) {
+        row.get::<String>(2)
+            .expect("structured review command JSON")
+    } else {
+        payload_json.clone()
+    };
+    let command_digest = super::super::super::sha256::digest_hex(command_json.as_bytes());
     connection
         .sql_execute_batch("DROP TRIGGER coordination_role_events_no_update;")
         .await
@@ -528,7 +537,7 @@ pub(super) async fn tamper_role_event_payload(
              SET command_json = ?, payload_json = ?, command_digest = ?
              WHERE sequence = ?",
             vec![
-                Value::Text(payload_json.clone()),
+                Value::Text(command_json),
                 Value::Text(payload_json),
                 Value::Text(command_digest),
                 Value::Integer(sequence),
@@ -544,6 +553,29 @@ pub(super) async fn submit_outcome(
     outcome: SubmissionOutcome,
 ) -> Result<OperationResult, ToolError> {
     let caller = caller_workspace(Path::new(&assignment.repository.worktree_root)).await;
+    if assignment.stage == LifecycleStageInput::PlanningReview
+        && outcome == SubmissionOutcome::Returned
+    {
+        return service
+            .correct(
+                AdminCorrectionRequest {
+                    correction: AdminCorrectionOperation::ReturnAssignment {
+                        path: assignment.path.clone(),
+                        generation: assignment.generation,
+                        context_digest: assignment.context_digest.clone(),
+                        reason: "planning-review test recovery".into(),
+                    },
+                },
+                &caller,
+            )
+            .await;
+    }
+    let review_report = (assignment.stage == LifecycleStageInput::PlanningReview
+        && outcome == SubmissionOutcome::Accepted)
+        .then_some(crate::coordination::role::PlanningReviewReportInput {
+            disposition: crate::coordination::role::PlanningReviewDispositionInput::Clean,
+            findings: Vec::new(),
+        });
     service
         .submit(
             CoordinatorSubmitRequest {
@@ -552,7 +584,7 @@ pub(super) async fn submit_outcome(
                 context_digest: assignment.context_digest.clone(),
                 outcome,
                 summary: None,
-                review_report: None,
+                review_report,
             },
             &caller,
         )

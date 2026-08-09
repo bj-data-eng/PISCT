@@ -775,7 +775,14 @@ fn parse_verify(
 fn parse_submit(arguments: &Value) -> Result<ParsedIntent, IntentRejectionCode> {
     let object = exact_object(
         arguments,
-        &["path", "generation", "context_digest", "outcome", "summary"],
+        &[
+            "path",
+            "generation",
+            "context_digest",
+            "outcome",
+            "summary",
+            "review_report",
+        ],
         &["path", "generation", "context_digest", "outcome"],
     )?;
     let path = canonical_path(nonempty_string(object, "path")?)?;
@@ -2401,18 +2408,22 @@ fn expected_raw_success(
             .map(|action| action.key().value())
             .unwrap_or(Value::Null),
     };
+    let submit_detail = arguments
+        .pointer("/review_report/disposition")
+        .and_then(Value::as_str)
+        .or_else(|| branch.expected_submit_detail());
     RawSuccessWireExpectation {
         expected: json!({
             "is_error": false,
             "path": request_path(branch, arguments),
             "operation": branch.expected_operation(),
-            "detail": branch.expected_submit_detail(),
+            "detail": submit_detail,
             "prompt_assignment": prompt,
         }),
         kind: RawSuccessWireKind::Generic {
             path_key: branch.has_raw_result_path().then_some("path"),
             operation_key: branch.expected_operation().map(|_| "operation"),
-            detail_key: branch.expected_submit_detail().map(|_| "detail"),
+            detail_key: submit_detail.map(|_| "detail"),
             prompt: branch.prompt_shape(),
         },
         selects_assignment: branch == IntentBranch::CoordinatorNext,

@@ -1006,6 +1006,7 @@ async fn load_findings(
               ON finding.assignment_id = assignment.assignment_id
              AND finding.workspace_id = assignment.workspace_id
              AND finding.finding_kind = 'implementation'
+             AND finding.invalidated_sequence IS NULL
             UNION ALL
             SELECT DISTINCT project.workspace_id, project.project_path,
                    project.project_ordinal, finding.finding_id, finding.finding_kind,
@@ -1033,6 +1034,7 @@ async fn load_findings(
              AND (entity.canonical_path = project.project_path
                   OR entity.canonical_path LIKE project.project_path || '/%')
             WHERE finding.finding_kind = 'planning'
+              AND finding.invalidated_sequence IS NULL
         ), finding_candidates AS (
             SELECT finding.*,
                    ROW_NUMBER() OVER (

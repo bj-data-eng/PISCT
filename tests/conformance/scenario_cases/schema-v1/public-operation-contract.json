@@ -4578,7 +4578,7 @@
         {
           "kind": "pointer_equals",
           "pointer": "/structuredContent/operation",
-          "value": "coordinator_submit"
+          "value": "planning_review_administratively_returned"
         },
         {
           "kind": "pointer_equals",
@@ -4593,7 +4593,7 @@
         {
           "kind": "pointer_equals",
           "pointer": "/structuredContent/detail",
-          "value": "return blocked review"
+          "value": "planning review administratively returned"
         },
         {
           "kind": "pointer_absent",
@@ -5300,7 +5300,11 @@
         "context_digest": {
           "$ref": "planning-review-four-context"
         },
-        "outcome": "accepted"
+        "outcome": "accepted",
+        "review_report": {
+          "disposition": "clean",
+          "findings": []
+        }
       },
       "expected": "success",
       "assertions": [

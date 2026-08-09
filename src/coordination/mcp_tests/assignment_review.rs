@@ -916,7 +916,7 @@ async fn returned_candidate_preserves_accepted_execution_and_rejects_nested_publ
         .sql_execute_batch(
             "CREATE TRIGGER fail_planning_return
              BEFORE INSERT ON coordination_role_events
-             WHEN NEW.command_kind = 'planning_snapshot_returned'
+             WHEN NEW.command_kind = 'planning_snapshot_administratively_returned'
              BEGIN
                  SELECT RAISE(ABORT, 'forced planning return failure');
              END;",
@@ -1067,12 +1067,16 @@ async fn returned_candidate_preserves_accepted_execution_and_rejects_nested_publ
         .expect("assignments before corrupt return replay");
     let basis_before_corrupt_rebuild =
         planning_basis(&service.store, &workspace_id, &project).await;
-    tamper_role_event_payload(&service.store, "planning_snapshot_returned", |payload| {
-        payload["discarded_action_ids"]
-            .as_array_mut()
-            .expect("discarded action array")
-            .push(serde_json::json!(worker_action_id));
-    })
+    tamper_role_event_payload(
+        &service.store,
+        "planning_snapshot_administratively_returned",
+        |payload| {
+            payload["recovery"]["discarded_action_ids"]
+                .as_array_mut()
+                .expect("discarded action array")
+                .push(serde_json::json!(worker_action_id));
+        },
+    )
     .await;
     let replay_error = service
         .store
@@ -1175,7 +1179,7 @@ async fn candidate_acceptance_rolls_back_invalidation_and_reservation_together()
         .sql_execute_batch(
             "CREATE TRIGGER fail_planning_promotion
              BEFORE INSERT ON coordination_role_events
-             WHEN NEW.command_kind = 'planning_snapshot_accepted'
+             WHEN NEW.command_kind = 'planning_snapshot_accepted_with_review'
              BEGIN
                  SELECT RAISE(ABORT, 'forced planning promotion failure');
              END;",
@@ -1251,9 +1255,13 @@ async fn candidate_acceptance_rolls_back_invalidation_and_reservation_together()
         .expect("assignments before corrupt promotion replay");
     let basis_before_corrupt_rebuild =
         planning_basis(&service.store, &workspace_id, &project).await;
-    tamper_role_event_payload(&service.store, "planning_snapshot_accepted", |payload| {
-        payload["invalidated_action_ids"] = serde_json::Value::Array(Vec::new());
-    })
+    tamper_role_event_payload(
+        &service.store,
+        "planning_snapshot_accepted_with_review",
+        |payload| {
+            payload["decision"]["invalidated_action_ids"] = serde_json::Value::Array(Vec::new());
+        },
+    )
     .await;
     let replay_error = service
         .store

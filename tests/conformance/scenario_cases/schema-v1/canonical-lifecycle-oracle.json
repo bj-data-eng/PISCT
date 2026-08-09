@@ -1927,7 +1927,11 @@
         "context_digest": {
           "$ref": "planning-review-context"
         },
-        "outcome": "accepted"
+        "outcome": "accepted",
+        "review_report": {
+          "disposition": "clean",
+          "findings": []
+        }
       },
       "expected": "success",
       "assertions": [

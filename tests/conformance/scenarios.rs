@@ -4620,7 +4620,18 @@ fn run_comprehensive_replanning_and_correction_preserve_only_unaffected_work() {
         .prompt(&returned_review)
         .expect("returned candidate prompt");
     scenario
-        .submit(&returned_review, "returned")
+        .call(
+            "admin_correct",
+            json!({
+                "correction": {
+                    "operation": "return_assignment",
+                    "path": returned_review.path.clone(),
+                    "generation": returned_review.generation,
+                    "context_digest": returned_review.context_digest.clone(),
+                    "reason": "return candidate review"
+                }
+            }),
+        )
         .expect("candidate return");
     let after_return = scenario.status("P01").expect("status after return");
     let returned_task_actions =

@@ -56,6 +56,32 @@ pub(in crate::coordination::lifecycle) async fn apply_planning_snapshot_returned
             replacement_author: returned.replacement_author,
             lifecycle_resume: returned.lifecycle_resume,
         },
+        &[],
+        event_sequence,
+    )
+    .await
+}
+
+pub(in crate::coordination::lifecycle) async fn apply_planning_snapshot_returned_preserving_findings(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    returned: PlanningSnapshotReturnRef<'_>,
+    preserved_finding_ids: &[String],
+    event_sequence: u64,
+) -> Result<(), LifecycleError> {
+    apply_planning_review_return(
+        connection,
+        workspace_id,
+        PlanningReviewReturnRef {
+            action: returned.action,
+            accepted_snapshot: returned.accepted_snapshot,
+            candidate_snapshot: returned.candidate_snapshot,
+            interrupted_stage: returned.interrupted_stage,
+            discarded_action_ids: returned.discarded_action_ids,
+            replacement_author: returned.replacement_author,
+            lifecycle_resume: returned.lifecycle_resume,
+        },
+        preserved_finding_ids,
         event_sequence,
     )
     .await
@@ -128,6 +154,7 @@ pub(in crate::coordination::lifecycle) async fn apply_planning_snapshot_accepted
         connection,
         workspace_id,
         accepted.invalidated_action_ids,
+        &[],
         event_sequence,
     )
     .await?;
@@ -275,6 +302,7 @@ pub(in crate::coordination::lifecycle) async fn apply_accepted_reopened(
         connection,
         workspace_id,
         reopened.invalidated_action_ids,
+        &[],
         event_sequence,
     )
     .await?;
@@ -358,6 +386,7 @@ pub(in crate::coordination::lifecycle) async fn apply_finding_resolved(
                 replacement_author: correction.replacement_author.as_ref(),
                 lifecycle_resume: &correction.lifecycle_resume,
             },
+            &[],
             event_sequence,
         )
         .await?;
@@ -369,6 +398,7 @@ async fn apply_planning_review_return(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     correction: PlanningReviewReturnRef<'_>,
+    preserved_finding_ids: &[String],
     event_sequence: u64,
 ) -> Result<(), LifecycleError> {
     validate_planning_review_return(connection, workspace_id, correction).await?;
@@ -376,7 +406,14 @@ async fn apply_planning_review_return(
     super::planning_review::after_assignment_transition()?;
     let mut closed_action_ids = correction.discarded_action_ids.to_vec();
     closed_action_ids.push(correction.action.action_id.clone());
-    invalidate_actions(connection, workspace_id, &closed_action_ids, event_sequence).await?;
+    invalidate_actions(
+        connection,
+        workspace_id,
+        &closed_action_ids,
+        preserved_finding_ids,
+        event_sequence,
+    )
+    .await?;
     if let Some(author) = correction.replacement_author {
         require_fresh_action_id(connection, workspace_id, author).await?;
         require_fresh_unpublished_snapshot_id(connection, workspace_id, author).await?;
@@ -652,6 +689,7 @@ async fn invalidate_actions(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     action_ids: &[String],
+    preserved_finding_ids: &[String],
     event_sequence: u64,
 ) -> Result<(), LifecycleError> {
     for action_id in action_ids {
@@ -682,11 +720,14 @@ async fn invalidate_actions(
                 WHERE action_id IN (
                     SELECT value FROM json_each(?)
                 )
+             ) AND finding_id NOT IN (
+                SELECT value FROM json_each(?)
              ) AND invalidated_sequence IS NULL",
             vec![
                 Value::Integer(to_i64(event_sequence)?),
                 Value::Text(workspace_id.to_string()),
                 Value::Text(serde_json::to_string(action_ids)?),
+                Value::Text(serde_json::to_string(preserved_finding_ids)?),
             ],
         )
         .await?;

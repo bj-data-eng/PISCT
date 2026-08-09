@@ -290,6 +290,39 @@ async fn public_result(
 }
 
 impl CoordinationStore {
+    pub(in crate::coordination) async fn structured_planning_review_retry(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        generation: u64,
+        context_digest: &ContextDigest,
+        outcome: SubmissionOutcome,
+        report: &NormalizedPlanningReviewReport,
+    ) -> Result<Option<OperationResult>, LifecycleError> {
+        let command = normalized_command(
+            workspace_id,
+            path,
+            generation,
+            context_digest,
+            outcome,
+            report,
+        )?;
+        let connection = self.database.connect()?;
+        match lookup_receipt(
+            &connection,
+            workspace_id,
+            path,
+            &command.retry_key,
+            &command.request_digest,
+        )
+        .await?
+        {
+            ReceiptLookup::Missing => Ok(None),
+            ReceiptLookup::Exact(result) => Ok(Some(result.to_public())),
+            ReceiptLookup::Conflict => Err(LifecycleError::ReplayConflict),
+        }
+    }
+
     pub(in crate::coordination) async fn transition_structured_planning_review(
         &self,
         workspace_id: &WorkspaceId,

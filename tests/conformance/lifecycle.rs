@@ -315,13 +315,21 @@ impl LifecycleScenario {
     }
 
     pub(crate) fn submit(&mut self, action: &Action, outcome: &str) -> Result<Value, String> {
+        let review_report =
+            (action.stage == "planning_review" && outcome == "accepted").then(|| {
+                json!({
+                    "disposition": "clean",
+                    "findings": []
+                })
+            });
         self.call(
             "coordinator_submit",
             json!({
                 "path": action.path,
                 "generation": action.generation,
                 "context_digest": action.context_digest,
-                "outcome": outcome
+                "outcome": outcome,
+                "review_report": review_report
             }),
         )
     }
@@ -331,13 +339,21 @@ impl LifecycleScenario {
         action: &Action,
         outcome: &str,
     ) -> Result<ToolCallWireRecord, String> {
+        let review_report =
+            (action.stage == "planning_review" && outcome == "accepted").then(|| {
+                json!({
+                    "disposition": "clean",
+                    "findings": []
+                })
+            });
         self.call_recorded(
             "coordinator_submit",
             json!({
                 "path": action.path,
                 "generation": action.generation,
                 "context_digest": action.context_digest,
-                "outcome": outcome
+                "outcome": outcome,
+                "review_report": review_report
             }),
         )
     }

@@ -23,8 +23,7 @@ use crate::coordination::{
 
 use super::findings_reviews::{
     PlanningSnapshotAcceptanceRef, PlanningSnapshotReturnRef, apply_planning_snapshot_accepted,
-    apply_planning_snapshot_returned, validate_planning_snapshot_accepted,
-    validate_planning_snapshot_returned,
+    validate_planning_snapshot_accepted, validate_planning_snapshot_returned,
 };
 
 pub(in crate::coordination::lifecycle) async fn resolve_finding_bindings(
@@ -366,7 +365,20 @@ pub(in crate::coordination::lifecycle) async fn apply_returned_with_review(
         event_sequence,
     )
     .await?;
-    apply_planning_snapshot_returned(connection, workspace_id, returned, event_sequence).await?;
+    let preserved_finding_ids = validated
+        .receipt
+        .finding_ids()
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    super::findings_reviews::apply_planning_snapshot_returned_preserving_findings(
+        connection,
+        workspace_id,
+        returned,
+        &preserved_finding_ids,
+        event_sequence,
+    )
+    .await?;
     Ok(())
 }
 
@@ -496,14 +508,6 @@ pub(in crate::coordination::lifecycle) async fn validate_accepted_with_review(
         ));
     }
     validate_planning_snapshot_accepted(connection, workspace_id, accepted).await?;
-    require_no_retained_open_findings(
-        connection,
-        workspace_id,
-        &decision.candidate_snapshot,
-        &decision.invalidated_planning_finding_ids,
-    )
-    .await
-    .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
     Ok(())
 }
 

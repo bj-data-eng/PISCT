@@ -1,9 +1,6 @@
 use super::transaction_boundary::StoreSql as _;
 
-#[expect(
-    dead_code,
-    reason = "T02 persists the private structured decision boundary before T03 routes the public adapter"
-)]
+mod planning_review_administration;
 mod planning_review_orchestration;
 mod reducer;
 
@@ -553,6 +550,9 @@ enum RoleEventPayload {
     PlanningSnapshotAcceptedWithReview {
         decision: Box<planning_review_orchestration::PlanningSnapshotAcceptedWithReview>,
     },
+    PlanningSnapshotAdministrativelyReturned {
+        recovery: Box<planning_review_administration::PlanningSnapshotAdministrativeReturn>,
+    },
     ReturnedRetried {
         returned_action_id: String,
         new_action: ActionRecord,
@@ -618,6 +618,9 @@ impl RoleEventPayload {
             }
             Self::PlanningSnapshotAcceptedWithReview { .. } => {
                 MutationClassification::LifecyclePlanningSnapshotAccepted
+            }
+            Self::PlanningSnapshotAdministrativelyReturned { .. } => {
+                MutationClassification::LifecyclePlanningSnapshotReturned
             }
             Self::ReturnedRetried { .. } => MutationClassification::LifecycleReturnedRetried,
             Self::LifecycleTransitioned { .. } => MutationClassification::LifecycleTransitioned,
@@ -3639,6 +3642,15 @@ async fn apply_role_payload(
             )
             .await?;
         }
+        RoleEventPayload::PlanningSnapshotAdministrativelyReturned { recovery } => {
+            planning_review_administration::apply_administrative_return(
+                connection,
+                workspace_id,
+                recovery,
+                event_sequence,
+            )
+            .await?;
+        }
         RoleEventPayload::ReturnedRetried {
             returned_action_id,
             new_action,
@@ -4518,14 +4530,81 @@ async fn initial_planning_reconciliation(
         })
         .collect::<Vec<_>>();
     replacement_actions.sort_by(action_order);
+    let (invalidated_planning_finding_ids, invalidated_planning_review_evidence_ids) =
+        initial_planning_evidence_invalidations(
+            connection,
+            workspace_id,
+            project_path,
+            candidate_snapshot,
+        )
+        .await?;
     Ok(PlanningReconciliation {
         invalidated_action_ids: Vec::new(),
         preserved_action_ids,
         released_assignment_ids: Vec::new(),
-        invalidated_planning_finding_ids: Vec::new(),
-        invalidated_planning_review_evidence_ids: Vec::new(),
+        invalidated_planning_finding_ids,
+        invalidated_planning_review_evidence_ids,
         replacement_actions,
     })
+}
+
+async fn initial_planning_evidence_invalidations(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    candidate_snapshot: &SnapshotBasis,
+) -> Result<(Vec<String>, Vec<String>), LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT finding.finding_id
+             FROM coordination_findings finding
+             JOIN coordination_document_revisions revision
+               ON revision.workspace_id = finding.workspace_id
+              AND revision.revision_id = finding.revision_id
+             LEFT JOIN coordination_snapshot_revisions selected
+               ON selected.snapshot_id = ?
+              AND selected.revision_id = finding.revision_id
+             WHERE finding.workspace_id = ? AND finding.finding_kind = 'planning'
+               AND finding.invalidated_sequence IS NULL
+               AND (revision.entity_path = ? OR revision.entity_path LIKE ?)
+               AND selected.revision_id IS NULL
+             ORDER BY finding.finding_id",
+            vec![
+                Value::Text(candidate_snapshot.id.to_string()),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project_path.to_string()),
+                Value::Text(format!("{project_path}/%")),
+            ],
+        )
+        .await?;
+    let mut finding_ids = Vec::new();
+    while let Some(row) = rows.next().await? {
+        finding_ids.push(row.get::<String>(0)?);
+    }
+
+    let mut rows = connection
+        .sql_query(
+            "SELECT evidence.evidence_id
+             FROM coordination_planning_review_evidence evidence
+             JOIN coordination_planning_snapshots snapshot
+               ON snapshot.workspace_id = evidence.workspace_id
+              AND snapshot.snapshot_id = evidence.snapshot_id
+             WHERE evidence.workspace_id = ? AND snapshot.scope_path = ?
+               AND evidence.snapshot_id <> ?
+               AND evidence.invalidated_sequence IS NULL
+             ORDER BY evidence.evidence_id",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project_path.to_string()),
+                Value::Text(candidate_snapshot.id.to_string()),
+            ],
+        )
+        .await?;
+    let mut evidence_ids = Vec::new();
+    while let Some(row) = rows.next().await? {
+        evidence_ids.push(row.get::<String>(0)?);
+    }
+    Ok((finding_ids, evidence_ids))
 }
 
 #[expect(

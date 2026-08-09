@@ -1,3 +1,6 @@
+use super::planning_review_support::{
+    changes_report, planning_review_fixture, public_status, submit_planning_decision,
+};
 use super::support::*;
 use super::*;
 
@@ -43,6 +46,137 @@ async fn register_dashboard_workspace(
         .await
         .expect("dashboard workspace import");
     workspace_id
+}
+
+#[tokio::test]
+async fn public_planning_review_submission_and_selective_invalidation_reach_dashboard_summary() {
+    let fixture = planning_review_fixture().await;
+    let invalidated_target = fixture
+        .targets
+        .iter()
+        .find(|(revision, _)| revision.starts_with("P02/V"))
+        .cloned()
+        .expect("project revision target");
+    let report = changes_report(&[invalidated_target]);
+    let result = submit_planning_decision(&fixture, SubmissionOutcome::Returned, report.clone())
+        .await
+        .expect("public planning-review submission");
+    let receipt = result.review_report.expect("public review receipt");
+    let snapshot = CoordinationCommandBoundary::new(fixture.service.store.clone())
+        .snapshot()
+        .await
+        .expect("dashboard snapshot");
+    let project = snapshot
+        .workspaces
+        .iter()
+        .find(|workspace| workspace.workspace_id == fixture.workspace_id.to_string())
+        .and_then(|workspace| {
+            workspace
+                .projects
+                .iter()
+                .find(|project| project.path == fixture.project.to_string())
+        })
+        .expect("dashboard project");
+    assert_eq!(project.findings.len(), 1);
+    assert_eq!(project.findings[0].finding_id, receipt.finding_ids[0]);
+    assert_eq!(project.findings[0].summary, report.findings[0].summary);
+    assert_eq!(project.findings[0].detail, report.findings[0].detail);
+
+    let caller = caller_workspace(&fixture.repository.canonical_path()).await;
+    let author = fixture
+        .service
+        .store
+        .next_action(&fixture.workspace_id, &fixture.project)
+        .await
+        .expect("corrected planning author");
+    let author_assignment = fixture
+        .service
+        .checkout_action(author, &caller)
+        .await
+        .expect("corrected planning author checkout");
+    let revisions = prepare_revised_document_snapshot(
+        &fixture.service,
+        &caller,
+        &fixture.workspace_id,
+        &fixture.project,
+        "P02",
+        "Corrected project objective.",
+    )
+    .await;
+    fixture
+        .service
+        .publish(
+            CoordinatorPublishRequest {
+                command: CoordinatorPublishOperation::PlanningSnapshot {
+                    path: fixture.project.to_string(),
+                    revisions,
+                },
+            },
+            &caller,
+        )
+        .await
+        .expect("publish corrected candidate");
+    submit_outcome(
+        &fixture.service,
+        &author_assignment,
+        SubmissionOutcome::Completed,
+    )
+    .await
+    .expect("complete corrected authoring");
+    submit_outcome(
+        &fixture.service,
+        &author_assignment,
+        SubmissionOutcome::Accepted,
+    )
+    .await
+    .expect("accept corrected authoring");
+    let review = fixture
+        .service
+        .store
+        .next_action(&fixture.workspace_id, &fixture.project)
+        .await
+        .expect("corrected candidate review");
+    let review_assignment = fixture
+        .service
+        .checkout_action(review, &caller)
+        .await
+        .expect("corrected candidate review checkout");
+    submit_outcome(
+        &fixture.service,
+        &review_assignment,
+        SubmissionOutcome::Completed,
+    )
+    .await
+    .expect("complete corrected candidate review");
+    submit_outcome(
+        &fixture.service,
+        &review_assignment,
+        SubmissionOutcome::Accepted,
+    )
+    .await
+    .expect("clean corrected candidate acceptance");
+
+    let status = public_status(&fixture, &fixture.project.to_string()).await;
+    assert_eq!(
+        status["scope"]["review_records"]["findings"]["items"][0]["state"],
+        "invalidated"
+    );
+    let snapshot = CoordinationCommandBoundary::new(fixture.service.store.clone())
+        .snapshot()
+        .await
+        .expect("dashboard snapshot after selective invalidation");
+    let project = snapshot
+        .workspaces
+        .iter()
+        .find(|workspace| workspace.workspace_id == fixture.workspace_id.to_string())
+        .and_then(|workspace| {
+            workspace
+                .projects
+                .iter()
+                .find(|project| project.path == fixture.project.to_string())
+        })
+        .expect("dashboard project after selective invalidation");
+    assert!(project.findings.is_empty());
 }
 
 async fn register_dashboard_project(

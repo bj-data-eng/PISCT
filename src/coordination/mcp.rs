@@ -49,6 +49,7 @@ use super::{
         widget_meta,
     },
     path::{EntityKind, HierarchyPath, RevisionPath},
+    planning_review::NormalizedPlanningReviewReport,
     prompt::compile_prompt,
     read_output::{CompactRead, read_response},
     request_workspace::{CallerMetadata, CallerWorkspace, CallerWorkspaceError},
@@ -2202,12 +2203,43 @@ impl CoordinationService {
             context_digest,
             outcome,
             summary,
-            review_report: _review_report,
+            review_report,
         } = request;
         let path = parse_path(&path)?;
         let workspace_id = self.resolve_workspace(caller, &path).await?;
         let _planning_transition = self.store.planning_transition_guard().await;
         let context = parse_context(&context_digest)?;
+        let structured_report = review_report
+            .map(|review_report| {
+                NormalizedPlanningReviewReport::for_submission(
+                    LifecycleStage::PlanningReview,
+                    outcome,
+                    summary.as_deref(),
+                    Some(review_report),
+                )
+                .map_err(invalid)
+                .and_then(|report| {
+                    report
+                        .ok_or_else(|| invalid("planning-review decisions require a review report"))
+                })
+            })
+            .transpose()?;
+        if let Some(report) = structured_report.as_ref()
+            && let Some(result) = self
+                .store
+                .structured_planning_review_retry(
+                    &workspace_id,
+                    &path,
+                    generation,
+                    &context,
+                    outcome,
+                    report,
+                )
+                .await
+                .map_err(planning_review_submission_error)?
+        {
+            return Ok(result);
+        }
         let validated = validate_frozen_assignment(
             &self.store,
             &workspace_id,
@@ -2220,6 +2252,44 @@ impl CoordinationService {
         .map_err(|error| assignment_validation_error(error, &path))?;
         require_same_worktree(&validated.frozen, caller)?;
         let action = validated.action;
+        if let Some(report) = structured_report {
+            if action.stage != LifecycleStage::PlanningReview
+                || action.role != CoordinationRole::Reviewer
+                || action.action != StoredActionKind::Review
+            {
+                return Err(invalid("a review report is forbidden for this submission"));
+            }
+            self.store
+                .require_action_mutation_allowed(&action)
+                .await
+                .map_err(tool_error)?;
+            let decision = SubmissionMutationDecision::select(outcome, action.role, action.stage);
+            if decision.requires_verification() {
+                self.store
+                    .require_terminal_verification_gate(&action, &validated.frozen)
+                    .await
+                    .map_err(tool_error)?;
+            }
+            return self
+                .store
+                .transition_structured_planning_review(
+                    &workspace_id,
+                    &path,
+                    generation,
+                    &context,
+                    outcome,
+                    report,
+                )
+                .await
+                .map_err(planning_review_submission_error);
+        }
+        NormalizedPlanningReviewReport::for_submission(
+            action.stage,
+            outcome,
+            summary.as_deref(),
+            None,
+        )
+        .map_err(invalid)?;
         self.store
             .require_action_mutation_allowed(&action)
             .await
@@ -2602,7 +2672,33 @@ impl CoordinationService {
                 reason,
             } => {
                 let path = parse_path(&path)?;
+                let workspace_id = self.resolve_workspace(caller, &path).await?;
                 let context = parse_context(&context_digest)?;
+                let validated = validate_frozen_assignment(
+                    &self.store,
+                    &workspace_id,
+                    &path,
+                    None,
+                    generation,
+                    &context,
+                )
+                .await
+                .map_err(|error| assignment_validation_error(error, &path))?;
+                require_same_worktree(&validated.frozen, caller)?;
+                if validated.action.stage == LifecycleStage::PlanningReview {
+                    let _planning_transition = self.store.planning_transition_guard().await;
+                    return self
+                        .store
+                        .administratively_return_planning_review(
+                            &workspace_id,
+                            &path,
+                            generation,
+                            &context,
+                            reason,
+                        )
+                        .await
+                        .map_err(planning_review_submission_error);
+                }
                 self.submit(
                     CoordinatorSubmitRequest {
                         path: path.to_string(),
@@ -2623,12 +2719,27 @@ impl CoordinationService {
             } => {
                 let path = parse_path(&path)?;
                 let workspace_id = self.resolve_workspace(caller, &path).await?;
-                let (_, frozen) = self
+                let (action, frozen) = self
                     .store
                     .current_action_any_role(&workspace_id, &path)
                     .await
                     .map_err(tool_error)?;
+                require_same_worktree(&frozen, caller)?;
                 let context = frozen.context_digest;
+                if action.stage == LifecycleStage::PlanningReview {
+                    let _planning_transition = self.store.planning_transition_guard().await;
+                    return self
+                        .store
+                        .administratively_return_planning_review(
+                            &workspace_id,
+                            &path,
+                            generation,
+                            &context,
+                            reason,
+                        )
+                        .await
+                        .map_err(planning_review_submission_error);
+                }
                 let submit = CoordinatorSubmitRequest {
                     path: path.to_string(),
                     generation,
@@ -3452,6 +3563,22 @@ pub(super) fn lifecycle_error(error: LifecycleError) -> ToolError {
         authority_error(error, None, None, None)
     } else {
         tool_error(error)
+    }
+}
+
+fn planning_review_submission_error(error: LifecycleError) -> ToolError {
+    match error {
+        LifecycleError::InvalidPlanningReview(reason) => invalid(reason),
+        error @ LifecycleError::StaleGeneration { expected, observed } => create_failure(
+            "stale_generation",
+            error,
+            true,
+            None,
+            Some(expected),
+            Some(observed),
+            (None, None),
+        ),
+        error => lifecycle_error(error),
     }
 }
 

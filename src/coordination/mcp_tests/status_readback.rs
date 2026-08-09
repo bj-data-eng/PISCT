@@ -1,3 +1,6 @@
+use super::planning_review_support::{
+    changes_report, planning_review_fixture, public_status, submit_planning_decision,
+};
 use super::support::*;
 use super::*;
 
@@ -363,6 +366,24 @@ async fn status_json(
                 .structured_content
                 .expect("structured coordinator status")
         })
+}
+
+#[tokio::test]
+async fn public_planning_review_submission_reaches_c02_status_readback() {
+    let fixture = planning_review_fixture().await;
+    let report = changes_report(&fixture.targets[..1]);
+    let result = submit_planning_decision(&fixture, SubmissionOutcome::Returned, report.clone())
+        .await
+        .expect("public planning-review submission");
+    let receipt = result.review_report.expect("public review receipt");
+    let status = public_status(&fixture, &fixture.project.to_string()).await;
+    let finding = &status["scope"]["review_records"]["findings"]["items"][0];
+    assert_eq!(finding["finding_id"], receipt.finding_ids[0]);
+    assert_eq!(finding["evidence_id"], receipt.evidence_id);
+    assert_eq!(finding["revision_path"], report.findings[0].revision_path);
+    assert_eq!(finding["section_id"], report.findings[0].section_id);
+    assert_eq!(finding["summary"], report.findings[0].summary);
+    assert_eq!(finding["detail"], report.findings[0].detail);
 }
 
 #[tokio::test]

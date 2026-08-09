@@ -859,6 +859,25 @@ fn submit_step(id: &str, client: &str, assignment: &str, outcome: &str) -> Value
     )
 }
 
+fn clean_planning_review_submit_step(id: &str, client: &str, assignment: &str) -> Value {
+    call(
+        id,
+        client,
+        "coordinator_submit",
+        json!({
+            "path": captured(&format!("{assignment}-path")),
+            "generation": captured(&format!("{assignment}-generation")),
+            "context_digest": captured(&format!("{assignment}-context")),
+            "outcome": "accepted",
+            "review_report": {
+                "disposition": "clean",
+                "findings": []
+            }
+        }),
+        effect("P01"),
+    )
+}
+
 fn assignment_read(
     id: &str,
     client: &str,
@@ -1546,11 +1565,10 @@ fn authored_publication() -> AuthoredTemplate {
             "publication-planning-review",
             "completed",
         ),
-        submit_step(
+        clean_planning_review_submit_step(
             "publication-planning-review-accept",
             "primary",
             "publication-planning-review",
-            "accepted",
         ),
         reserve_step("publication-worker", "primary"),
         readback("publication-worker-readback", "primary", "P01"),
