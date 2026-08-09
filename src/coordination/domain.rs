@@ -980,6 +980,7 @@ pub enum GitObjectFormat {
 pub enum LifecycleStage {
     Directive,
     AuthoredPlanning,
+    Reauthoring,
     PlanningReview,
     Implementation,
     TaskReview,

@@ -1,0 +1,1379 @@
+use std::{collections::BTreeSet, fmt};
+
+use serde::{Deserialize, Deserializer, Serialize, de};
+use uuid::Uuid;
+
+use super::{
+    domain::{
+        ActionKind, AssignmentId, ContentDigest, EntityId, LifecycleStage, PlanningSnapshotId,
+        WorkspaceId, WorkspaceIncarnationId,
+    },
+    path::{EntityKind, HierarchyPath, PathError},
+    sha256,
+};
+
+const MAX_SIGNED_STORAGE_VALUE: u64 = i64::MAX as u64;
+const MAX_REASON_BYTES: usize = 2_048;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ParentReauthoringModelError {
+    InvalidSessionIdentity,
+    InvalidGeneration,
+    InvalidGenerationCursor,
+    InvalidActionGeneration,
+    GenerationExhausted,
+    InvalidSequence,
+    EmptyReason,
+    ReasonTooLong { observed: usize },
+    InvalidReasonControl,
+    InvalidParentKind,
+    InvalidInterruptedStage,
+    InvalidRequestKey,
+    InvalidCompletionEvidence,
+    Path(PathError),
+}
+
+impl fmt::Display for ParentReauthoringModelError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidSessionIdentity => formatter
+                .write_str("parent reauthoring session identity must be a canonical UUIDv7"),
+            Self::InvalidGeneration => formatter.write_str(
+                "parent reauthoring generation must be positive and fit the signed 64-bit storage domain",
+            ),
+            Self::InvalidGenerationCursor => formatter.write_str(
+                "parent reauthoring expected/readback generation must fit the signed 64-bit storage domain",
+            ),
+            Self::InvalidActionGeneration => formatter.write_str(
+                "parent reauthoring author-action generation must be positive and fit the signed 64-bit storage domain",
+            ),
+            Self::GenerationExhausted => {
+                formatter.write_str("parent reauthoring generation is exhausted")
+            }
+            Self::InvalidSequence => formatter.write_str(
+                "parent reauthoring sequence must be positive and fit the signed 64-bit storage domain",
+            ),
+            Self::EmptyReason => formatter.write_str("parent reauthoring reason must not be empty"),
+            Self::ReasonTooLong { observed } => write!(
+                formatter,
+                "parent reauthoring reason exceeds its {MAX_REASON_BYTES}-byte limit (observed {observed} bytes)"
+            ),
+            Self::InvalidReasonControl => formatter
+                .write_str("parent reauthoring reason contains a disallowed control character"),
+            Self::InvalidParentKind => {
+                formatter.write_str("parent reauthoring scope must be a project, initiative, sequence, or cycle")
+            }
+            Self::InvalidInterruptedStage => formatter
+                .write_str("reauthoring cannot be stored as an interrupted or resume stage"),
+            Self::InvalidRequestKey => formatter
+                .write_str("parent reauthoring request key must be a canonical sha256 digest"),
+            Self::InvalidCompletionEvidence => {
+                formatter.write_str("parent completion evidence is inconsistent")
+            }
+            Self::Path(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for ParentReauthoringModelError {}
+
+impl From<PathError> for ParentReauthoringModelError {
+    fn from(error: PathError) -> Self {
+        Self::Path(error)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub(super) struct ParentReauthoringSessionId(String);
+
+impl ParentReauthoringSessionId {
+    pub(super) fn generate() -> Self {
+        Self(Uuid::now_v7().to_string())
+    }
+
+    pub(super) fn parse(authored: impl Into<String>) -> Result<Self, ParentReauthoringModelError> {
+        let authored = authored.into();
+        let parsed = Uuid::parse_str(&authored)
+            .map_err(|_| ParentReauthoringModelError::InvalidSessionIdentity)?;
+        if parsed.get_version_num() != 7 || parsed.to_string() != authored {
+            return Err(ParentReauthoringModelError::InvalidSessionIdentity);
+        }
+        Ok(Self(authored))
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for ParentReauthoringSessionId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Self::parse(String::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub(super) struct ParentReauthoringGeneration(u64);
+
+impl ParentReauthoringGeneration {
+    pub(super) fn new(value: u64) -> Result<Self, ParentReauthoringModelError> {
+        if !(1..=MAX_SIGNED_STORAGE_VALUE).contains(&value) {
+            Err(ParentReauthoringModelError::InvalidGeneration)
+        } else {
+            Ok(Self(value))
+        }
+    }
+
+    pub(super) const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for ParentReauthoringGeneration {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Self::new(u64::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub(super) struct ParentReauthoringGenerationCursor(u64);
+
+impl ParentReauthoringGenerationCursor {
+    pub(super) fn new(value: u64) -> Result<Self, ParentReauthoringModelError> {
+        if value > MAX_SIGNED_STORAGE_VALUE {
+            Err(ParentReauthoringModelError::InvalidGenerationCursor)
+        } else {
+            Ok(Self(value))
+        }
+    }
+
+    pub(super) const fn get(self) -> u64 {
+        self.0
+    }
+
+    pub(super) fn advance(
+        self,
+    ) -> Result<ParentReauthoringGeneration, ParentReauthoringModelError> {
+        self.0
+            .checked_add(1)
+            .filter(|value| *value <= MAX_SIGNED_STORAGE_VALUE)
+            .map(ParentReauthoringGeneration)
+            .ok_or(ParentReauthoringModelError::GenerationExhausted)
+    }
+}
+
+impl From<ParentReauthoringGeneration> for ParentReauthoringGenerationCursor {
+    fn from(value: ParentReauthoringGeneration) -> Self {
+        Self(value.get())
+    }
+}
+
+impl<'de> Deserialize<'de> for ParentReauthoringGenerationCursor {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Self::new(u64::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub(super) struct ParentReauthoringActionGeneration(u64);
+
+impl ParentReauthoringActionGeneration {
+    pub(super) fn new(value: u64) -> Result<Self, ParentReauthoringModelError> {
+        if !(1..=MAX_SIGNED_STORAGE_VALUE).contains(&value) {
+            Err(ParentReauthoringModelError::InvalidActionGeneration)
+        } else {
+            Ok(Self(value))
+        }
+    }
+
+    pub(super) const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for ParentReauthoringActionGeneration {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Self::new(u64::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub(super) struct ParentReauthoringSequence(u64);
+
+impl ParentReauthoringSequence {
+    pub(super) fn new(value: u64) -> Result<Self, ParentReauthoringModelError> {
+        if !(1..=MAX_SIGNED_STORAGE_VALUE).contains(&value) {
+            Err(ParentReauthoringModelError::InvalidSequence)
+        } else {
+            Ok(Self(value))
+        }
+    }
+
+    pub(super) const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for ParentReauthoringSequence {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Self::new(u64::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub(super) struct ParentReauthoringReason(String);
+
+impl ParentReauthoringReason {
+    pub(super) fn normalize(
+        authored: impl Into<String>,
+    ) -> Result<Self, ParentReauthoringModelError> {
+        let normalized = authored.into().trim().to_owned();
+        if normalized.is_empty() {
+            return Err(ParentReauthoringModelError::EmptyReason);
+        }
+        if normalized.chars().any(char::is_control) {
+            return Err(ParentReauthoringModelError::InvalidReasonControl);
+        }
+        if normalized.len() > MAX_REASON_BYTES {
+            return Err(ParentReauthoringModelError::ReasonTooLong {
+                observed: normalized.len(),
+            });
+        }
+        Ok(Self(normalized))
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for ParentReauthoringReason {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let authored = String::deserialize(deserializer)?;
+        let normalized = Self::normalize(authored.clone()).map_err(de::Error::custom)?;
+        if normalized.as_str() != authored {
+            return Err(de::Error::custom(
+                "parent reauthoring reason is not normalized",
+            ));
+        }
+        Ok(normalized)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub(super) struct ParentReauthoringScope(HierarchyPath);
+
+impl ParentReauthoringScope {
+    pub(super) fn parse(authored: &str) -> Result<Self, ParentReauthoringModelError> {
+        Self::new(HierarchyPath::parse(authored)?)
+    }
+
+    pub(super) fn new(parent: HierarchyPath) -> Result<Self, ParentReauthoringModelError> {
+        if parent.kind() == EntityKind::Task {
+            Err(ParentReauthoringModelError::InvalidParentKind)
+        } else {
+            Ok(Self(parent))
+        }
+    }
+
+    pub(super) const fn parent(&self) -> &HierarchyPath {
+        &self.0
+    }
+
+    pub(super) fn project(&self) -> HierarchyPath {
+        let mut project = self.0.clone();
+        while let Some(parent) = project.parent() {
+            project = parent;
+        }
+        project
+    }
+
+    pub(super) fn contains_exact(&self, candidate: &HierarchyPath) -> bool {
+        candidate == &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for ParentReauthoringScope {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Self::new(HierarchyPath::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub(super) struct ParentInterruptedStage(LifecycleStage);
+
+impl ParentInterruptedStage {
+    pub(super) fn new(stage: LifecycleStage) -> Result<Self, ParentReauthoringModelError> {
+        if stage == LifecycleStage::Reauthoring {
+            Err(ParentReauthoringModelError::InvalidInterruptedStage)
+        } else {
+            Ok(Self(stage))
+        }
+    }
+
+    pub(super) const fn get(self) -> LifecycleStage {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for ParentInterruptedStage {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Self::new(LifecycleStage::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub(super) struct ParentReauthoringRequestKey(String);
+
+impl ParentReauthoringRequestKey {
+    fn for_command(command: &ParentReauthoringOpenCommand) -> Self {
+        let mut material = RequestKeyMaterial::new();
+        material.field("contract", b"surgeist.parent-reauthoring.open.v1");
+        material.field(
+            "actor_workspace_id",
+            command.actor_workspace_id.as_str().as_bytes(),
+        );
+        material.field(
+            "actor_incarnation",
+            command.actor_incarnation.as_str().as_bytes(),
+        );
+        material.field("parent_path", command.scope.parent().to_string().as_bytes());
+        material.number("expected_generation", command.expected_generation.get());
+        material.field("reason", command.reason.as_str().as_bytes());
+        Self(sha256::digest_hex(&material.0))
+    }
+
+    pub(super) fn parse(authored: impl Into<String>) -> Result<Self, ParentReauthoringModelError> {
+        let authored = authored.into();
+        let Some(hex) = authored.strip_prefix("sha256:") else {
+            return Err(ParentReauthoringModelError::InvalidRequestKey);
+        };
+        if hex.len() != 64
+            || !hex
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(ParentReauthoringModelError::InvalidRequestKey);
+        }
+        Ok(Self(authored))
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for ParentReauthoringRequestKey {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Self::parse(String::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+struct RequestKeyMaterial(Vec<u8>);
+
+impl RequestKeyMaterial {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    fn field(&mut self, name: &str, value: &[u8]) {
+        self.0.extend_from_slice(&(name.len() as u64).to_be_bytes());
+        self.0.extend_from_slice(name.as_bytes());
+        self.0
+            .extend_from_slice(&(value.len() as u64).to_be_bytes());
+        self.0.extend_from_slice(value);
+    }
+
+    fn number(&mut self, name: &str, value: u64) {
+        self.field(name, &value.to_be_bytes());
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ParentReauthoringOpenCommand {
+    actor_workspace_id: WorkspaceId,
+    actor_incarnation: WorkspaceIncarnationId,
+    scope: ParentReauthoringScope,
+    expected_generation: ParentReauthoringGenerationCursor,
+    reason: ParentReauthoringReason,
+}
+
+impl ParentReauthoringOpenCommand {
+    pub(super) fn normalize(
+        actor_workspace_id: WorkspaceId,
+        actor_incarnation: WorkspaceIncarnationId,
+        authored_path: &str,
+        expected_generation: u64,
+        authored_reason: impl Into<String>,
+    ) -> Result<Self, ParentReauthoringModelError> {
+        Ok(Self {
+            actor_workspace_id,
+            actor_incarnation,
+            scope: ParentReauthoringScope::parse(authored_path)?,
+            expected_generation: ParentReauthoringGenerationCursor::new(expected_generation)?,
+            reason: ParentReauthoringReason::normalize(authored_reason)?,
+        })
+    }
+
+    pub(super) const fn actor_workspace_id(&self) -> &WorkspaceId {
+        &self.actor_workspace_id
+    }
+
+    pub(super) const fn actor_incarnation(&self) -> &WorkspaceIncarnationId {
+        &self.actor_incarnation
+    }
+
+    pub(super) const fn scope(&self) -> &ParentReauthoringScope {
+        &self.scope
+    }
+
+    pub(super) const fn expected_generation(&self) -> ParentReauthoringGenerationCursor {
+        self.expected_generation
+    }
+
+    pub(super) const fn reason(&self) -> &ParentReauthoringReason {
+        &self.reason
+    }
+
+    pub(super) fn request_key(&self) -> ParentReauthoringRequestKey {
+        ParentReauthoringRequestKey::for_command(self)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ParentReauthoringSessionState {
+    Authoring,
+    CandidateReview,
+    Resumed,
+    Returned,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ParentReauthoringReadbackState {
+    Incomplete,
+    Eligible,
+    Reauthoring,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ParentReauthoringReadback {
+    state: ParentReauthoringReadbackState,
+    generation: ParentReauthoringGenerationCursor,
+    session_id: Option<ParentReauthoringSessionId>,
+    interrupted_stage: Option<ParentInterruptedStage>,
+    opened_sequence: Option<ParentReauthoringSequence>,
+}
+
+impl ParentReauthoringReadback {
+    pub(super) const fn incomplete(generation: ParentReauthoringGenerationCursor) -> Self {
+        Self {
+            state: ParentReauthoringReadbackState::Incomplete,
+            generation,
+            session_id: None,
+            interrupted_stage: None,
+            opened_sequence: None,
+        }
+    }
+
+    pub(super) const fn eligible(generation: ParentReauthoringGenerationCursor) -> Self {
+        Self {
+            state: ParentReauthoringReadbackState::Eligible,
+            generation,
+            session_id: None,
+            interrupted_stage: None,
+            opened_sequence: None,
+        }
+    }
+
+    pub(super) fn reauthoring(
+        generation: ParentReauthoringGeneration,
+        session_id: ParentReauthoringSessionId,
+        interrupted_stage: ParentInterruptedStage,
+        opened_sequence: ParentReauthoringSequence,
+    ) -> Self {
+        Self {
+            state: ParentReauthoringReadbackState::Reauthoring,
+            generation: generation.into(),
+            session_id: Some(session_id),
+            interrupted_stage: Some(interrupted_stage),
+            opened_sequence: Some(opened_sequence),
+        }
+    }
+
+    pub(super) const fn state(&self) -> ParentReauthoringReadbackState {
+        self.state
+    }
+
+    pub(super) const fn generation(&self) -> ParentReauthoringGenerationCursor {
+        self.generation
+    }
+}
+
+impl<'de> Deserialize<'de> for ParentReauthoringReadback {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            state: ParentReauthoringReadbackState,
+            generation: ParentReauthoringGenerationCursor,
+            session_id: Option<ParentReauthoringSessionId>,
+            interrupted_stage: Option<ParentInterruptedStage>,
+            opened_sequence: Option<ParentReauthoringSequence>,
+        }
+
+        let wire = Wire::deserialize(deserializer)?;
+        match (
+            wire.state,
+            wire.session_id,
+            wire.interrupted_stage,
+            wire.opened_sequence,
+        ) {
+            (ParentReauthoringReadbackState::Incomplete, None, None, None) => {
+                Ok(Self::incomplete(wire.generation))
+            }
+            (ParentReauthoringReadbackState::Eligible, None, None, None) => {
+                Ok(Self::eligible(wire.generation))
+            }
+            (
+                ParentReauthoringReadbackState::Reauthoring,
+                Some(session_id),
+                Some(interrupted_stage),
+                Some(opened_sequence),
+            ) => Ok(Self::reauthoring(
+                ParentReauthoringGeneration::new(wire.generation.get())
+                    .map_err(de::Error::custom)?,
+                session_id,
+                interrupted_stage,
+                opened_sequence,
+            )),
+            _ => Err(de::Error::custom(
+                "parent reauthoring readback state and active-session fields disagree",
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ParentReauthoringOpenResult {
+    session_id: ParentReauthoringSessionId,
+    parent_path: HierarchyPath,
+    generation: ParentReauthoringGeneration,
+    state: ParentReauthoringSessionState,
+    interrupted_stage: ParentInterruptedStage,
+    opened_sequence: ParentReauthoringSequence,
+}
+
+impl ParentReauthoringOpenResult {
+    pub(super) fn opened(
+        session_id: ParentReauthoringSessionId,
+        scope: &ParentReauthoringScope,
+        generation: ParentReauthoringGeneration,
+        interrupted_stage: ParentInterruptedStage,
+        opened_sequence: ParentReauthoringSequence,
+    ) -> Self {
+        Self {
+            session_id,
+            parent_path: scope.parent().clone(),
+            generation,
+            state: ParentReauthoringSessionState::Authoring,
+            interrupted_stage,
+            opened_sequence,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ParentReauthoringOpenResult {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session_id: ParentReauthoringSessionId,
+            parent_path: HierarchyPath,
+            generation: ParentReauthoringGeneration,
+            state: ParentReauthoringSessionState,
+            interrupted_stage: ParentInterruptedStage,
+            opened_sequence: ParentReauthoringSequence,
+        }
+
+        let wire = Wire::deserialize(deserializer)?;
+        if wire.state != ParentReauthoringSessionState::Authoring {
+            return Err(de::Error::custom(
+                "parent reauthoring open result must have authoring state",
+            ));
+        }
+        let scope = ParentReauthoringScope::new(wire.parent_path).map_err(de::Error::custom)?;
+        Ok(Self::opened(
+            wire.session_id,
+            &scope,
+            wire.generation,
+            wire.interrupted_stage,
+            wire.opened_sequence,
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ParentReauthoringSession {
+    session_id: ParentReauthoringSessionId,
+    workspace_id: WorkspaceId,
+    project_entity_id: EntityId,
+    parent_entity_id: EntityId,
+    scope: ParentReauthoringScope,
+    generation: ParentReauthoringGeneration,
+    completion_basis: ParentCompletionBasis,
+    interrupted_stage: ParentInterruptedStage,
+    reason: ParentReauthoringReason,
+    author_action_id: AssignmentId,
+    author_action_generation: ParentReauthoringActionGeneration,
+    opened_sequence: ParentReauthoringSequence,
+    created_entity_ids: Vec<EntityId>,
+    state: ParentReauthoringSessionState,
+}
+
+impl ParentReauthoringSession {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "opening validates one complete immutable session definition"
+    )]
+    pub(super) fn open(
+        session_id: ParentReauthoringSessionId,
+        command: &ParentReauthoringOpenCommand,
+        project_entity_id: EntityId,
+        parent_entity_id: EntityId,
+        completion_basis: ParentCompletionBasis,
+        interrupted_stage: ParentInterruptedStage,
+        author_action_id: AssignmentId,
+        author_action_generation: ParentReauthoringActionGeneration,
+        opened_sequence: ParentReauthoringSequence,
+    ) -> Result<Self, ParentReauthoringModelError> {
+        let generation = command.expected_generation.advance()?;
+        if completion_basis.workspace_id != command.actor_workspace_id
+            || completion_basis.parent_path != *command.scope.parent()
+        {
+            return Err(ParentReauthoringModelError::InvalidCompletionEvidence);
+        }
+        Ok(Self {
+            session_id,
+            workspace_id: command.actor_workspace_id.clone(),
+            project_entity_id,
+            parent_entity_id,
+            scope: command.scope.clone(),
+            generation,
+            completion_basis,
+            interrupted_stage,
+            reason: command.reason.clone(),
+            author_action_id,
+            author_action_generation,
+            opened_sequence,
+            created_entity_ids: Vec::new(),
+            state: ParentReauthoringSessionState::Authoring,
+        })
+    }
+
+    pub(super) fn result(&self) -> ParentReauthoringOpenResult {
+        ParentReauthoringOpenResult::opened(
+            self.session_id.clone(),
+            &self.scope,
+            self.generation,
+            self.interrupted_stage,
+            self.opened_sequence,
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ParentCompletionEntity {
+    workspace_id: WorkspaceId,
+    path: HierarchyPath,
+    archived: bool,
+}
+
+impl ParentCompletionEntity {
+    pub(super) const fn new(
+        workspace_id: WorkspaceId,
+        path: HierarchyPath,
+        archived: bool,
+    ) -> Self {
+        Self {
+            workspace_id,
+            path,
+            archived,
+        }
+    }
+
+    pub(super) const fn path(&self) -> &HierarchyPath {
+        &self.path
+    }
+
+    #[cfg(test)]
+    pub(super) fn archive(&mut self) {
+        self.archived = true;
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct AcceptedParentSnapshot {
+    workspace_id: WorkspaceId,
+    snapshot_id: PlanningSnapshotId,
+    snapshot_digest: ContentDigest,
+    members: BTreeSet<HierarchyPath>,
+}
+
+impl AcceptedParentSnapshot {
+    pub(super) fn new(
+        workspace_id: WorkspaceId,
+        snapshot_id: PlanningSnapshotId,
+        snapshot_digest: ContentDigest,
+        members: impl IntoIterator<Item = HierarchyPath>,
+    ) -> Result<Self, ParentReauthoringModelError> {
+        let members = members.into_iter().collect::<BTreeSet<_>>();
+        let projects = members.iter().map(project_of).collect::<BTreeSet<_>>();
+        if members.is_empty() || projects.len() != 1 {
+            return Err(ParentReauthoringModelError::InvalidCompletionEvidence);
+        }
+        Ok(Self {
+            workspace_id,
+            snapshot_id,
+            snapshot_digest,
+            members,
+        })
+    }
+}
+
+fn project_of(path: &HierarchyPath) -> HierarchyPath {
+    let mut project = path.clone();
+    while let Some(parent) = project.parent() {
+        project = parent;
+    }
+    project
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CompletionActionEvidence {
+    action_id: String,
+    workspace_id: WorkspaceId,
+    target_path: HierarchyPath,
+    generation: u64,
+    action: ActionKind,
+    stage: LifecycleStage,
+    accepted: bool,
+    invalidated: bool,
+}
+
+impl CompletionActionEvidence {
+    pub(super) fn current(
+        action_id: impl Into<String>,
+        workspace_id: WorkspaceId,
+        target_path: HierarchyPath,
+        generation: u64,
+        action: ActionKind,
+        stage: LifecycleStage,
+        accepted: bool,
+    ) -> Result<Self, ParentReauthoringModelError> {
+        let action_id = action_id.into();
+        if action_id.is_empty()
+            || !(1..=MAX_SIGNED_STORAGE_VALUE).contains(&generation)
+            || stage == LifecycleStage::Reauthoring
+        {
+            return Err(ParentReauthoringModelError::InvalidCompletionEvidence);
+        }
+        Ok(Self {
+            action_id,
+            workspace_id,
+            target_path,
+            generation,
+            action,
+            stage,
+            accepted,
+            invalidated: false,
+        })
+    }
+
+    pub(super) fn action_id(&self) -> &str {
+        &self.action_id
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_accepted(&mut self, accepted: bool) {
+        self.accepted = accepted;
+    }
+
+    #[cfg(test)]
+    pub(super) fn invalidate(&mut self) {
+        self.invalidated = true;
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ParentCompletionBasis {
+    workspace_id: WorkspaceId,
+    parent_path: HierarchyPath,
+    snapshot_id: PlanningSnapshotId,
+    snapshot_digest: ContentDigest,
+    required_member_paths: Vec<HierarchyPath>,
+    required_action_ids: Vec<String>,
+}
+
+impl ParentCompletionBasis {
+    pub(super) const fn workspace_id(&self) -> &WorkspaceId {
+        &self.workspace_id
+    }
+
+    pub(super) const fn parent_path(&self) -> &HierarchyPath {
+        &self.parent_path
+    }
+
+    pub(super) const fn snapshot_id(&self) -> &PlanningSnapshotId {
+        &self.snapshot_id
+    }
+
+    pub(super) const fn snapshot_digest(&self) -> &ContentDigest {
+        &self.snapshot_digest
+    }
+
+    pub(super) fn required_member_paths(&self) -> &[HierarchyPath] {
+        &self.required_member_paths
+    }
+
+    pub(super) fn required_action_ids(&self) -> &[String] {
+        &self.required_action_ids
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ParentCompletionReason {
+    UnknownParent,
+    ForeignWorkspace,
+    ArchivedParent,
+    TaskNotEligible,
+    AcceptedSnapshotAbsent,
+    ParentAbsentFromAcceptedSnapshot,
+    NoTaskBearingDescendant,
+    ProjectStageNotComplete,
+    TaskImplementationNotAccepted(HierarchyPath),
+    TaskReviewNotAccepted(HierarchyPath),
+    CycleHolisticReviewNotAccepted(HierarchyPath),
+    InitiativeSprawlReviewNotAccepted(HierarchyPath),
+    InitiativeSemverNotAccepted(HierarchyPath),
+    AuthorizedPublicationNotAccepted(HierarchyPath),
+}
+
+impl ParentCompletionReason {
+    pub(super) const fn code(&self) -> &'static str {
+        match self {
+            Self::UnknownParent => "unknown_parent",
+            Self::ForeignWorkspace => "foreign_workspace",
+            Self::ArchivedParent => "archived_parent",
+            Self::TaskNotEligible => "task_not_eligible",
+            Self::AcceptedSnapshotAbsent => "accepted_snapshot_absent",
+            Self::ParentAbsentFromAcceptedSnapshot => "parent_absent_from_accepted_snapshot",
+            Self::NoTaskBearingDescendant => "no_task_bearing_descendant",
+            Self::ProjectStageNotComplete => "project_stage_not_complete",
+            Self::TaskImplementationNotAccepted(_) => "task_implementation_not_accepted",
+            Self::TaskReviewNotAccepted(_) => "task_review_not_accepted",
+            Self::CycleHolisticReviewNotAccepted(_) => "cycle_holistic_review_not_accepted",
+            Self::InitiativeSprawlReviewNotAccepted(_) => "initiative_sprawl_review_not_accepted",
+            Self::InitiativeSemverNotAccepted(_) => "initiative_semver_not_accepted",
+            Self::AuthorizedPublicationNotAccepted(_) => "authorized_publication_not_accepted",
+        }
+    }
+
+    pub(super) const fn missing_action_path(&self) -> Option<&HierarchyPath> {
+        match self {
+            Self::TaskImplementationNotAccepted(path)
+            | Self::TaskReviewNotAccepted(path)
+            | Self::CycleHolisticReviewNotAccepted(path)
+            | Self::InitiativeSprawlReviewNotAccepted(path)
+            | Self::InitiativeSemverNotAccepted(path)
+            | Self::AuthorizedPublicationNotAccepted(path) => Some(path),
+            Self::UnknownParent
+            | Self::ForeignWorkspace
+            | Self::ArchivedParent
+            | Self::TaskNotEligible
+            | Self::AcceptedSnapshotAbsent
+            | Self::ParentAbsentFromAcceptedSnapshot
+            | Self::NoTaskBearingDescendant
+            | Self::ProjectStageNotComplete => None,
+        }
+    }
+}
+
+pub(super) struct ParentCompletionEvaluator;
+
+impl ParentCompletionEvaluator {
+    pub(super) fn evaluate(
+        workspace_id: &WorkspaceId,
+        parent_path: &HierarchyPath,
+        entity: Option<&ParentCompletionEntity>,
+        accepted_snapshot: Option<&AcceptedParentSnapshot>,
+        project_stage: Option<LifecycleStage>,
+        actions: &[CompletionActionEvidence],
+    ) -> Result<ParentCompletionBasis, ParentCompletionReason> {
+        let entity = entity.ok_or(ParentCompletionReason::UnknownParent)?;
+        if &entity.workspace_id != workspace_id || &entity.path != parent_path {
+            return Err(ParentCompletionReason::ForeignWorkspace);
+        }
+        if entity.archived {
+            return Err(ParentCompletionReason::ArchivedParent);
+        }
+        if parent_path.kind() == EntityKind::Task {
+            return Err(ParentCompletionReason::TaskNotEligible);
+        }
+        let snapshot = accepted_snapshot.ok_or(ParentCompletionReason::AcceptedSnapshotAbsent)?;
+        if &snapshot.workspace_id != workspace_id {
+            return Err(ParentCompletionReason::ForeignWorkspace);
+        }
+        if !snapshot.members.contains(parent_path) {
+            return Err(ParentCompletionReason::ParentAbsentFromAcceptedSnapshot);
+        }
+
+        let tasks = snapshot
+            .members
+            .iter()
+            .filter(|member| {
+                member.kind() == EntityKind::Task && member.is_descendant_of(parent_path)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        if tasks.is_empty() {
+            return Err(ParentCompletionReason::NoTaskBearingDescendant);
+        }
+
+        let cycles = snapshot
+            .members
+            .iter()
+            .filter(|member| {
+                member.kind() == EntityKind::Cycle
+                    && (*member == parent_path || member.is_descendant_of(parent_path))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        if matches!(parent_path.kind(), EntityKind::Sequence | EntityKind::Cycle)
+            && !cycles.iter().any(|cycle| {
+                tasks
+                    .iter()
+                    .any(|task| task.parent().as_ref() == Some(cycle))
+            })
+        {
+            return Err(ParentCompletionReason::NoTaskBearingDescendant);
+        }
+
+        let mut required_action_ids = Vec::new();
+        match parent_path.kind() {
+            EntityKind::Project => {
+                if project_stage != Some(LifecycleStage::Complete) {
+                    return Err(ParentCompletionReason::ProjectStageNotComplete);
+                }
+                required_action_ids.push(
+                    accepted_action_id(
+                        actions,
+                        workspace_id,
+                        parent_path,
+                        ActionKind::Publish,
+                        LifecycleStage::AuthorizedPublication,
+                    )
+                    .ok_or_else(|| {
+                        ParentCompletionReason::AuthorizedPublicationNotAccepted(
+                            parent_path.clone(),
+                        )
+                    })?,
+                );
+            }
+            EntityKind::Initiative | EntityKind::Sequence | EntityKind::Cycle => {
+                for task in &tasks {
+                    required_action_ids.push(
+                        accepted_action_id(
+                            actions,
+                            workspace_id,
+                            task,
+                            ActionKind::Implement,
+                            LifecycleStage::Implementation,
+                        )
+                        .ok_or_else(|| {
+                            ParentCompletionReason::TaskImplementationNotAccepted(task.clone())
+                        })?,
+                    );
+                    required_action_ids.push(
+                        accepted_action_id(
+                            actions,
+                            workspace_id,
+                            task,
+                            ActionKind::Review,
+                            LifecycleStage::TaskReview,
+                        )
+                        .ok_or_else(|| {
+                            ParentCompletionReason::TaskReviewNotAccepted(task.clone())
+                        })?,
+                    );
+                }
+                for cycle in &cycles {
+                    required_action_ids.push(
+                        accepted_action_id(
+                            actions,
+                            workspace_id,
+                            cycle,
+                            ActionKind::Review,
+                            LifecycleStage::HolisticCycleReview,
+                        )
+                        .ok_or_else(|| {
+                            ParentCompletionReason::CycleHolisticReviewNotAccepted(cycle.clone())
+                        })?,
+                    );
+                }
+                if parent_path.kind() == EntityKind::Initiative {
+                    required_action_ids.push(
+                        accepted_action_id(
+                            actions,
+                            workspace_id,
+                            parent_path,
+                            ActionKind::Review,
+                            LifecycleStage::InitiativeSprawlReview,
+                        )
+                        .ok_or_else(|| {
+                            ParentCompletionReason::InitiativeSprawlReviewNotAccepted(
+                                parent_path.clone(),
+                            )
+                        })?,
+                    );
+                    required_action_ids.push(
+                        accepted_action_id(
+                            actions,
+                            workspace_id,
+                            parent_path,
+                            ActionKind::Verify,
+                            LifecycleStage::SemverClassification,
+                        )
+                        .ok_or_else(|| {
+                            ParentCompletionReason::InitiativeSemverNotAccepted(parent_path.clone())
+                        })?,
+                    );
+                }
+            }
+            EntityKind::Task => return Err(ParentCompletionReason::TaskNotEligible),
+        }
+        required_action_ids.sort();
+        required_action_ids.dedup();
+        let mut required_member_paths = tasks;
+        if matches!(
+            parent_path.kind(),
+            EntityKind::Initiative | EntityKind::Sequence | EntityKind::Cycle
+        ) {
+            required_member_paths.extend(cycles);
+        }
+        required_member_paths.sort();
+        required_member_paths.dedup();
+        Ok(ParentCompletionBasis {
+            workspace_id: workspace_id.clone(),
+            parent_path: parent_path.clone(),
+            snapshot_id: snapshot.snapshot_id.clone(),
+            snapshot_digest: snapshot.snapshot_digest.clone(),
+            required_member_paths,
+            required_action_ids,
+        })
+    }
+}
+
+fn accepted_action_id(
+    actions: &[CompletionActionEvidence],
+    workspace_id: &WorkspaceId,
+    target_path: &HierarchyPath,
+    action_kind: ActionKind,
+    stage: LifecycleStage,
+) -> Option<String> {
+    let current_generation = actions
+        .iter()
+        .filter(|action| {
+            !action.invalidated
+                && &action.workspace_id == workspace_id
+                && &action.target_path == target_path
+                && action.action == action_kind
+                && action.stage == stage
+        })
+        .map(|action| action.generation)
+        .max()?;
+    let current = actions
+        .iter()
+        .filter(|action| {
+            !action.invalidated
+                && &action.workspace_id == workspace_id
+                && &action.target_path == target_path
+                && action.action == action_kind
+                && action.stage == stage
+                && action.generation == current_generation
+        })
+        .collect::<Vec<_>>();
+    match current.as_slice() {
+        [action] if action.accepted => Some(action.action_id.clone()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coordination::{
+        domain::{
+            AssignmentId, ContentDigest, EntityId, LifecycleStage, PlanningSnapshotId, WorkspaceId,
+            WorkspaceIncarnationId,
+        },
+        lifecycle::{parse_stage, stage_text},
+        path::HierarchyPath,
+        role::LifecycleStageInput,
+    };
+
+    #[test]
+    fn parent_reauthoring_model_normalizes_reason_generation_and_request_keys() {
+        let exact_ascii = "a".repeat(2_048);
+        let exact_multibyte = "é".repeat(1_024);
+        assert_eq!(
+            ParentReauthoringReason::normalize(format!("  {exact_ascii}  "))
+                .expect("trimmed exact ASCII reason")
+                .as_str(),
+            exact_ascii
+        );
+        assert_eq!(
+            ParentReauthoringReason::normalize(exact_multibyte.clone())
+                .expect("exact multibyte reason")
+                .as_str(),
+            exact_multibyte
+        );
+        assert!(ParentReauthoringReason::normalize("").is_err());
+        assert!(ParentReauthoringReason::normalize(" \t ").is_err());
+        assert!(ParentReauthoringReason::normalize(format!("{}a", "é".repeat(1_024))).is_err());
+        assert!(ParentReauthoringReason::normalize("line one\r\nline two").is_err());
+        assert!(ParentReauthoringReason::normalize("reason\0").is_err());
+
+        assert!(ParentReauthoringGeneration::new(0).is_err());
+        assert!(ParentReauthoringGeneration::new(i64::MAX as u64).is_ok());
+        assert!(ParentReauthoringGeneration::new(i64::MAX as u64 + 1).is_err());
+        let zero = ParentReauthoringGenerationCursor::new(0).expect("zero readback generation");
+        assert_eq!(zero.advance().expect("first generation").get(), 1);
+        assert!(
+            ParentReauthoringGenerationCursor::new(i64::MAX as u64)
+                .expect("maximum cursor")
+                .advance()
+                .is_err()
+        );
+
+        let workspace = WorkspaceId::generate();
+        let incarnation = WorkspaceIncarnationId::generate();
+        let base = ParentReauthoringOpenCommand::normalize(
+            workspace.clone(),
+            incarnation.clone(),
+            "P01/I01/S01/C01",
+            0,
+            "  add follow-up coverage  ",
+        )
+        .expect("normalized command");
+        assert_eq!(base.reason().as_str(), "add follow-up coverage");
+        assert_eq!(base.scope().parent().to_string(), "P01/I01/S01/C01");
+        assert_eq!(base.expected_generation().get(), 0);
+        let base_json = serde_json::to_string(&base).expect("serialize normalized open command");
+        let decoded_base = serde_json::from_str::<ParentReauthoringOpenCommand>(&base_json)
+            .expect("deserialize normalized open command");
+        assert_eq!(decoded_base, base);
+        assert_eq!(decoded_base.request_key(), base.request_key());
+
+        let changed_incarnation = ParentReauthoringOpenCommand::normalize(
+            workspace.clone(),
+            WorkspaceIncarnationId::generate(),
+            "P01/I01/S01/C01",
+            0,
+            "add follow-up coverage",
+        )
+        .expect("changed incarnation");
+        let changed_path = ParentReauthoringOpenCommand::normalize(
+            workspace.clone(),
+            incarnation.clone(),
+            "P01/I01/S02",
+            0,
+            "add follow-up coverage",
+        )
+        .expect("changed path");
+        let changed_generation = ParentReauthoringOpenCommand::normalize(
+            workspace.clone(),
+            incarnation.clone(),
+            "P01/I01/S01/C01",
+            1,
+            "add follow-up coverage",
+        )
+        .expect("changed generation");
+        let changed_reason = ParentReauthoringOpenCommand::normalize(
+            workspace,
+            incarnation,
+            "P01/I01/S01/C01",
+            0,
+            "add another branch",
+        )
+        .expect("changed reason");
+        let keys = [
+            base.request_key(),
+            changed_incarnation.request_key(),
+            changed_path.request_key(),
+            changed_generation.request_key(),
+            changed_reason.request_key(),
+        ];
+        assert_eq!(
+            keys.iter().collect::<std::collections::BTreeSet<_>>().len(),
+            keys.len()
+        );
+        assert!(keys.iter().all(|key| key.as_str().starts_with("sha256:")));
+
+        assert!(ParentReauthoringScope::parse("P01/I01/S01/C01/T01").is_err());
+        assert!(serde_json::from_str::<ParentReauthoringScope>("\"P01/I01/S01/C01/T01\"").is_err());
+        assert!(ParentInterruptedStage::new(LifecycleStage::Reauthoring).is_err());
+        let scope = ParentReauthoringScope::parse("P01/I01").expect("parent scope");
+        assert!(scope.contains_exact(&HierarchyPath::parse("P01/I01").unwrap()));
+        assert!(!scope.contains_exact(&HierarchyPath::parse("P01/I01/S01").unwrap()));
+    }
+
+    #[test]
+    fn session_identity_state_result_and_readback_round_trip_closed_values() {
+        let session_id = ParentReauthoringSessionId::generate();
+        assert_eq!(
+            ParentReauthoringSessionId::parse(session_id.as_str()).expect("UUIDv7 round trip"),
+            session_id
+        );
+        assert!(ParentReauthoringSessionId::parse(uuid::Uuid::new_v4().to_string()).is_err());
+        assert_eq!(stage_text(LifecycleStage::Reauthoring), "reauthoring");
+        assert_eq!(
+            parse_stage("reauthoring").unwrap(),
+            LifecycleStage::Reauthoring
+        );
+        assert_eq!(
+            serde_json::to_string(&LifecycleStageInput::Reauthoring).unwrap(),
+            "\"reauthoring\""
+        );
+        assert_eq!(
+            LifecycleStageInput::from(LifecycleStage::Reauthoring),
+            LifecycleStageInput::Reauthoring
+        );
+
+        for state in [
+            ParentReauthoringSessionState::Authoring,
+            ParentReauthoringSessionState::CandidateReview,
+            ParentReauthoringSessionState::Resumed,
+            ParentReauthoringSessionState::Returned,
+        ] {
+            let encoded = serde_json::to_string(&state).expect("serialize state");
+            assert_eq!(
+                serde_json::from_str::<ParentReauthoringSessionState>(&encoded)
+                    .expect("deserialize state"),
+                state
+            );
+        }
+
+        let readback =
+            ParentReauthoringReadback::eligible(ParentReauthoringGenerationCursor::new(7).unwrap());
+        assert_eq!(readback.generation().get(), 7);
+        assert_eq!(readback.state(), ParentReauthoringReadbackState::Eligible);
+        let active = ParentReauthoringReadback::reauthoring(
+            ParentReauthoringGeneration::new(8).unwrap(),
+            session_id.clone(),
+            ParentInterruptedStage::new(LifecycleStage::Complete).unwrap(),
+            ParentReauthoringSequence::new(11).unwrap(),
+        );
+        let active_json = serde_json::to_string(&active).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ParentReauthoringReadback>(&active_json).unwrap(),
+            active
+        );
+        assert!(
+            serde_json::from_value::<ParentReauthoringReadback>(serde_json::json!({
+                "state": "eligible",
+                "generation": 8,
+                "session_id": session_id,
+                "interrupted_stage": null,
+                "opened_sequence": null
+            }))
+            .is_err()
+        );
+
+        let workspace = WorkspaceId::generate();
+        let command = ParentReauthoringOpenCommand::normalize(
+            workspace.clone(),
+            WorkspaceIncarnationId::generate(),
+            "P01/I01/S01/C01",
+            7,
+            "add one task",
+        )
+        .unwrap();
+        let basis = ParentCompletionBasis {
+            workspace_id: workspace,
+            parent_path: HierarchyPath::parse("P01/I01/S01/C01").unwrap(),
+            snapshot_id: PlanningSnapshotId::generate(),
+            snapshot_digest: ContentDigest::parse(format!("sha256:{}", "d".repeat(64))).unwrap(),
+            required_member_paths: vec![HierarchyPath::parse("P01/I01/S01/C01/T01").unwrap()],
+            required_action_ids: vec!["accepted-action".into()],
+        };
+        let session = ParentReauthoringSession::open(
+            ParentReauthoringSessionId::generate(),
+            &command,
+            EntityId::generate(),
+            EntityId::generate(),
+            basis,
+            ParentInterruptedStage::new(LifecycleStage::Complete).unwrap(),
+            AssignmentId::generate(),
+            ParentReauthoringActionGeneration::new(1).unwrap(),
+            ParentReauthoringSequence::new(11).unwrap(),
+        )
+        .unwrap();
+        let result = session.result();
+        let result_json = serde_json::to_value(&result).unwrap();
+        assert_eq!(result_json["generation"], 8);
+        assert_eq!(
+            serde_json::from_value::<ParentReauthoringOpenResult>(result_json.clone()).unwrap(),
+            result
+        );
+        let mut invalid_result = result_json;
+        invalid_result["state"] = serde_json::json!("returned");
+        assert!(serde_json::from_value::<ParentReauthoringOpenResult>(invalid_result).is_err());
+    }
+}

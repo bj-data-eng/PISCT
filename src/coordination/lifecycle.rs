@@ -6581,7 +6581,7 @@ async fn lifecycle_advance_after(
         | LifecycleStage::SemverClassification
         | LifecycleStage::GeneratedPlanningSnapshot
         | LifecycleStage::AuthorizedPublication => action.state == StoredAssignmentState::Accepted,
-        LifecycleStage::Directive | LifecycleStage::Complete => false,
+        LifecycleStage::Directive | LifecycleStage::Reauthoring | LifecycleStage::Complete => false,
     };
     if !triggered {
         return Ok(None);
@@ -6653,6 +6653,7 @@ const fn next_lifecycle_stage(stage: LifecycleStage) -> Option<LifecycleStage> {
     match stage {
         LifecycleStage::Directive => Some(LifecycleStage::AuthoredPlanning),
         LifecycleStage::AuthoredPlanning => Some(LifecycleStage::PlanningReview),
+        LifecycleStage::Reauthoring => None,
         LifecycleStage::PlanningReview => Some(LifecycleStage::Implementation),
         LifecycleStage::Implementation => Some(LifecycleStage::HolisticCycleReview),
         LifecycleStage::TaskReview => Some(LifecycleStage::HolisticCycleReview),
@@ -7368,10 +7369,11 @@ fn parse_role(value: &str) -> Result<CoordinationRole, LifecycleError> {
     }
 }
 
-const fn stage_text(stage: LifecycleStage) -> &'static str {
+pub(super) const fn stage_text(stage: LifecycleStage) -> &'static str {
     match stage {
         LifecycleStage::Directive => "directive",
         LifecycleStage::AuthoredPlanning => "authored_planning",
+        LifecycleStage::Reauthoring => "reauthoring",
         LifecycleStage::PlanningReview => "planning_review",
         LifecycleStage::Implementation => "implementation",
         LifecycleStage::TaskReview => "task_review",
@@ -7384,10 +7386,11 @@ const fn stage_text(stage: LifecycleStage) -> &'static str {
     }
 }
 
-fn parse_stage(value: &str) -> Result<LifecycleStage, LifecycleError> {
+pub(super) fn parse_stage(value: &str) -> Result<LifecycleStage, LifecycleError> {
     match value {
         "directive" => Ok(LifecycleStage::Directive),
         "authored_planning" => Ok(LifecycleStage::AuthoredPlanning),
+        "reauthoring" => Ok(LifecycleStage::Reauthoring),
         "planning_review" => Ok(LifecycleStage::PlanningReview),
         "implementation" => Ok(LifecycleStage::Implementation),
         "task_review" => Ok(LifecycleStage::TaskReview),
@@ -7542,6 +7545,7 @@ impl From<LifecycleStage> for LifecycleStageInput {
         match value {
             LifecycleStage::Directive => Self::Directive,
             LifecycleStage::AuthoredPlanning => Self::AuthoredPlanning,
+            LifecycleStage::Reauthoring => Self::Reauthoring,
             LifecycleStage::PlanningReview => Self::PlanningReview,
             LifecycleStage::Implementation => Self::Implementation,
             LifecycleStage::TaskReview => Self::TaskReview,

@@ -123,7 +123,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 25] = [
         false,
         true,
         false,
-        0xa8e2_a9fb_720d_60d3,
+        0xba2b_19d7_2963_f07d,
         0xfd28_c153_eade_7cd6,
     ),
     expected_tool(
@@ -132,7 +132,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 25] = [
         false,
         true,
         false,
-        0x1e79_5055_3f4d_8f7c,
+        0xe8ba_f8ff_c697_ef3e,
         0xa9f0_0369_2d39_07a6,
     ),
     expected_tool(
@@ -159,7 +159,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 25] = [
         false,
         true,
         false,
-        0x723a_da93_8f08_2872,
+        0x03bb_ec59_cd07_4c26,
         0x15bf_8a4c_e9d7_0a3d,
     ),
     expected_tool(
@@ -177,7 +177,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 25] = [
         false,
         true,
         false,
-        0x14db_4232_3633_9ffd,
+        0xd651_1565_c9e9_9acf,
         0xa44d_1cb9_0d4e_2143,
     ),
     expected_tool(
@@ -195,7 +195,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 25] = [
         false,
         true,
         false,
-        0x5404_6357_a9db_1f3c,
+        0xd76e_82f7_c7ac_8a62,
         0xcf62_152c_e934_6788,
     ),
     expected_tool(
@@ -231,7 +231,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 25] = [
         false,
         true,
         false,
-        0x4ad3_2b69_6fa2_8a58,
+        0xd176_8ee5_3a86_655e,
         0x9f30_5306_ac08_cea3,
     ),
     expected_tool(
@@ -240,7 +240,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 25] = [
         false,
         true,
         false,
-        0x1a80_a24d_0c9c_328b,
+        0x12eb_b396_04e2_1e99,
         0xc736_78d1_c4dc_8771,
     ),
     expected_tool(
@@ -258,7 +258,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 25] = [
         false,
         true,
         false,
-        0x2bac_71ca_3e8f_be9f,
+        0xad84_bb51_2814_47b1,
         0xcf49_26d4_91ab_8bcf,
     ),
     expected_tool(
@@ -267,7 +267,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 25] = [
         false,
         true,
         false,
-        0x689c_9e4d_f9ea_1d69,
+        0x3169_de38_e2aa_ca13,
         0x056f_ac88_465d_c53d,
     ),
 ];

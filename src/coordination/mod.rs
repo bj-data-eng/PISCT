@@ -27,6 +27,11 @@ mod issues;
 mod lifecycle;
 mod mcp;
 mod mcp_support;
+#[expect(
+    dead_code,
+    reason = "parent reauthoring contracts precede their lifecycle and persistence consumers in later cycle tasks"
+)]
+mod parent_reauthoring;
 mod path;
 mod planning_review;
 mod planning_store;
@@ -72,6 +77,8 @@ mod git_publication_tests;
 mod git_tests;
 #[cfg(test)]
 mod issue_tests;
+#[cfg(test)]
+mod parent_reauthoring_tests;
 #[cfg(test)]
 mod planning_review_replay_tests;
 #[cfg(test)]

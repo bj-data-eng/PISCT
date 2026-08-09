@@ -503,6 +503,7 @@ pub enum CoordinatorPublishOperation {
 pub enum LifecycleStageInput {
     Directive,
     AuthoredPlanning,
+    Reauthoring,
     PlanningReview,
     Implementation,
     TaskReview,

@@ -223,6 +223,81 @@ fn contains_string_enum(value: &serde_json::Value, expected: &BTreeSet<&str>) ->
     }
 }
 
+#[tokio::test]
+async fn reauthoring_stage_is_closed_without_adding_a_tool() {
+    use crate::coordination::role::{
+        ActionStatusView, AssignmentView, PlanningStatusView, PromptEnvelope, ScopedStatusView,
+        VerificationBundle,
+    };
+
+    fn output_schema<T: schemars::JsonSchema + 'static>() -> serde_json::Value {
+        serde_json::Value::Object(
+            rmcp::handler::server::tool::schema_for_output::<T>()
+                .expect("output schema")
+                .as_ref()
+                .clone(),
+        )
+    }
+
+    let lifecycle_stages = BTreeSet::from([
+        "directive",
+        "authored_planning",
+        "reauthoring",
+        "planning_review",
+        "implementation",
+        "task_review",
+        "holistic_cycle_review",
+        "initiative_sprawl_review",
+        "semver_classification",
+        "generated_planning_snapshot",
+        "authorized_publication",
+        "complete",
+    ]);
+    for (name, schema) in [
+        ("AssignmentView", output_schema::<AssignmentView>()),
+        ("PromptEnvelope", output_schema::<PromptEnvelope>()),
+        ("VerificationBundle", output_schema::<VerificationBundle>()),
+        ("PlanningStatusView", output_schema::<PlanningStatusView>()),
+        ("ActionStatusView", output_schema::<ActionStatusView>()),
+        ("ScopedStatusView", output_schema::<ScopedStatusView>()),
+    ] {
+        assert!(
+            contains_string_enum(&schema, &lifecycle_stages),
+            "{name} must expose the complete lifecycle-stage enum"
+        );
+    }
+
+    let scoped = output_schema::<ScopedStatusView>();
+    assert_eq!(
+        object_property_names(&scoped),
+        BTreeSet::from([
+            "actions",
+            "current_changes_requested_evidence_count",
+            "current_clean_evidence_count",
+            "finding_count",
+            "findings",
+            "findings_truncated",
+            "generated_operation",
+            "git_evidence",
+            "lifecycle_stage",
+            "planning",
+            "publication",
+            "review_records",
+            "scope",
+        ])
+    );
+    assert_eq!(ToolName::ALL.len(), 25);
+    assert!("coordinator_reopen".parse::<ToolName>().is_err());
+    let service = provenance_bound_test_service().await;
+    assert_eq!(service.routed_tool_names().len(), 25);
+    assert!(
+        !service
+            .routed_tool_names()
+            .iter()
+            .any(|name| name == "coordinator_reopen")
+    );
+}
+
 fn discriminator_values<'a>(
     value: &'a serde_json::Value,
     discriminator: &str,
