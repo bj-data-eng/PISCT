@@ -1,12 +1,12 @@
 use std::{fs, path::PathBuf};
 
-use turso::{Builder, Value};
+use turso::{Builder, Connection, Value};
 use uuid::Uuid;
 
 use super::{create, edit, issue_store, mutate};
 use crate::coordination::{
-    issues::IssueMutationReceipt, role::IssueMutationResult, store::CoordinationStore,
-    store::CoordinationStoreError, transaction_boundary::StoreSql as _,
+    issues::IssueMutationReceipt, path::HierarchyPath, role::IssueMutationResult,
+    store::CoordinationStore, store::CoordinationStoreError, transaction_boundary::StoreSql as _,
 };
 
 #[tokio::test]
@@ -267,6 +267,188 @@ async fn file_backed_restart_rejects_issue_projection_mismatch_as_corrupt_ledger
 }
 
 #[tokio::test]
+async fn file_backed_restart_rejects_global_role_sequence_gap_with_matching_issue_projection() {
+    let repository = "/workspace/issue-global-sequence-gap-restart";
+    let database = FileBackedDatabase::new();
+    {
+        let store = CoordinationStore::open_isolated(database.path())
+            .await
+            .expect("file-backed issue store");
+        let workspace_id = crate::coordination::bootstrap_tests::canonical_project(
+            &store,
+            repository,
+            "Global sequence gap restart project",
+            0,
+        )
+        .await;
+        store
+            .start_project_lifecycle(
+                &workspace_id,
+                &HierarchyPath::parse("P01").expect("project path"),
+            )
+            .await
+            .expect("start project lifecycle");
+        mutate(&store, repository, create("P01", 0)).await;
+    }
+
+    let direct = Builder::new_local(database.path().to_str().expect("UTF-8 database path"))
+        .build()
+        .await
+        .expect("direct global-gap database");
+    let connection = direct.connect().expect("direct global-gap connection");
+    let before = crate::coordination::issue_storage::projection_bytes(&connection)
+        .await
+        .expect("issue projection before global sequence tampering");
+    let trigger_sql = role_event_update_trigger(&connection).await;
+    connection
+        .sql_execute_batch("DROP TRIGGER coordination_role_events_no_update;")
+        .await
+        .expect("remove immutable event trigger for global-gap fixture");
+    connection
+        .sql_execute(
+            "UPDATE coordination_role_events
+             SET sequence = (SELECT MAX(sequence) + 1 FROM coordination_role_events)
+             WHERE sequence = 1 AND command_kind NOT LIKE 'issue_%'",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("create global role sequence gap");
+    connection
+        .sql_execute_batch(&trigger_sql)
+        .await
+        .expect("restore immutable event trigger after global-gap fixture");
+    let after = crate::coordination::issue_storage::projection_bytes(&connection)
+        .await
+        .expect("issue projection after global sequence tampering");
+    assert_eq!(after, before, "role sequence tampering changed issue state");
+    drop(connection);
+    drop(direct);
+
+    let error = CoordinationStore::open_isolated(database.path())
+        .await
+        .expect_err("global role sequence gap must fail startup");
+    assert!(
+        matches!(
+            error,
+            CoordinationStoreError::CorruptLedger { sequence: 2, .. }
+        ),
+        "unexpected startup failure: {error}"
+    );
+}
+
+#[tokio::test]
+async fn file_backed_restart_rejects_workspace_role_sequence_regression_with_matching_issue_projection()
+ {
+    let repository = "/workspace/issue-workspace-sequence-regression-restart";
+    let database = FileBackedDatabase::new();
+    {
+        let store = CoordinationStore::open_isolated(database.path())
+            .await
+            .expect("file-backed issue store");
+        let workspace_id = crate::coordination::bootstrap_tests::canonical_project(
+            &store,
+            repository,
+            "Workspace sequence regression restart project",
+            0,
+        )
+        .await;
+        crate::coordination::bootstrap_tests::canonical_project(
+            &store,
+            repository,
+            "Second workspace sequence restart project",
+            1,
+        )
+        .await;
+        store
+            .start_project_lifecycle(
+                &workspace_id,
+                &HierarchyPath::parse("P01").expect("first project path"),
+            )
+            .await
+            .expect("start first project lifecycle");
+        store
+            .start_project_lifecycle(
+                &workspace_id,
+                &HierarchyPath::parse("P02").expect("second project path"),
+            )
+            .await
+            .expect("start second project lifecycle");
+        mutate(&store, repository, create("P01", 0)).await;
+    }
+
+    let direct = Builder::new_local(database.path().to_str().expect("UTF-8 database path"))
+        .build()
+        .await
+        .expect("direct workspace-regression database");
+    let connection = direct
+        .connect()
+        .expect("direct workspace-regression connection");
+    let before = crate::coordination::issue_storage::projection_bytes(&connection)
+        .await
+        .expect("issue projection before workspace sequence tampering");
+    let mut role_rows = connection
+        .sql_query(
+            "SELECT sequence, workspace_sequence, command_kind
+             FROM coordination_role_events ORDER BY sequence",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("read role events before workspace sequence tampering");
+    let mut role_events = Vec::new();
+    while let Some(row) = role_rows.next().await.expect("role event row") {
+        role_events.push((
+            row.get::<i64>(0).unwrap(),
+            row.get::<i64>(1).unwrap(),
+            row.get::<String>(2).unwrap(),
+        ));
+    }
+    assert_eq!(
+        role_events,
+        vec![
+            (1, 1, "project_started".into()),
+            (2, 2, "project_started".into()),
+            (3, 3, "issue_created".into()),
+        ]
+    );
+    let trigger_sql = role_event_update_trigger(&connection).await;
+    connection
+        .sql_execute_batch(
+            "DROP TRIGGER coordination_role_events_no_update;
+             PRAGMA ignore_check_constraints = ON;
+             UPDATE coordination_role_events SET workspace_sequence = 0 WHERE sequence = 1;
+             UPDATE coordination_role_events SET workspace_sequence = 1 WHERE sequence = 2;
+             UPDATE coordination_role_events SET workspace_sequence = 2 WHERE sequence = 1;
+             PRAGMA ignore_check_constraints = OFF;",
+        )
+        .await
+        .expect("swap first workspace role sequences");
+    connection
+        .sql_execute_batch(&trigger_sql)
+        .await
+        .expect("restore immutable event trigger after workspace-regression fixture");
+    let after = crate::coordination::issue_storage::projection_bytes(&connection)
+        .await
+        .expect("issue projection after workspace sequence tampering");
+    assert_eq!(
+        after, before,
+        "workspace sequence tampering changed issue state"
+    );
+    drop(connection);
+    drop(direct);
+
+    let error = CoordinationStore::open_isolated(database.path())
+        .await
+        .expect_err("workspace role sequence regression must fail startup");
+    assert!(
+        matches!(
+            error,
+            CoordinationStoreError::CorruptLedger { sequence: 1, .. }
+        ),
+        "unexpected startup failure: {error}"
+    );
+}
+
+#[tokio::test]
 async fn issue_rebuild_purge_and_corrupt_replay_are_fail_closed() {
     let repository = "/workspace/issue-replay";
     let store = issue_store(repository).await;
@@ -331,4 +513,24 @@ impl Drop for FileBackedDatabase {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+async fn role_event_update_trigger(connection: &Connection) -> String {
+    let mut rows = connection
+        .sql_query(
+            "SELECT sql FROM sqlite_schema
+             WHERE type = 'trigger' AND name = 'coordination_role_events_no_update'",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("read immutable event trigger");
+    let trigger = rows
+        .next()
+        .await
+        .expect("immutable event trigger row")
+        .expect("immutable event trigger")
+        .get::<String>(0)
+        .expect("immutable event trigger SQL");
+    assert!(rows.next().await.unwrap().is_none());
+    trigger
 }

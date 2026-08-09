@@ -724,6 +724,55 @@ struct IssueRoleLedgerEvent {
     payload: RoleEventPayload,
 }
 
+#[derive(Debug)]
+struct StrictRoleSequenceValidator {
+    expected_sequence: u64,
+    workspace_sequences: BTreeMap<WorkspaceId, u64>,
+}
+
+impl StrictRoleSequenceValidator {
+    fn new() -> Self {
+        Self {
+            expected_sequence: 1,
+            workspace_sequences: BTreeMap::new(),
+        }
+    }
+
+    fn observe(
+        &mut self,
+        sequence: u64,
+        workspace_id: &WorkspaceId,
+        workspace_sequence: u64,
+    ) -> Result<(), String> {
+        if sequence != self.expected_sequence {
+            return Err(format!(
+                "role event sequence gap: expected {}, observed {sequence}",
+                self.expected_sequence
+            ));
+        }
+        self.expected_sequence = self
+            .expected_sequence
+            .checked_add(1)
+            .ok_or_else(|| "role event sequence overflow".to_owned())?;
+
+        let expected_workspace = self
+            .workspace_sequences
+            .get(workspace_id)
+            .copied()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| "role workspace cursor overflow".to_owned())?;
+        if workspace_sequence != expected_workspace {
+            return Err(format!(
+                "role workspace sequence gap: expected {expected_workspace}, observed {workspace_sequence}"
+            ));
+        }
+        self.workspace_sequences
+            .insert(workspace_id.clone(), workspace_sequence);
+        Ok(())
+    }
+}
+
 pub(super) async fn validate_issue_ledger_read_only(
     source: &Connection,
 ) -> Result<(), CoordinationStoreError> {
@@ -786,9 +835,17 @@ async fn read_issue_role_events(
         )
         .await?;
     let mut events = Vec::new();
+    let mut sequences = StrictRoleSequenceValidator::new();
     while let Some(row) = rows.next().await? {
         let sequence =
             u64::try_from(row.get::<i64>(0)?).map_err(|error| issue_ledger_corrupt(0, error))?;
+        let workspace_sequence = u64::try_from(row.get::<i64>(2)?)
+            .map_err(|error| issue_ledger_corrupt(sequence, error))?;
+        let workspace_id = WorkspaceId::parse(row.get::<String>(3)?)
+            .map_err(|error| issue_ledger_corrupt(sequence, error))?;
+        sequences
+            .observe(sequence, &workspace_id, workspace_sequence)
+            .map_err(|error| issue_ledger_corrupt(sequence, error))?;
         let command_kind = row.get::<String>(4)?;
         let payload_json = row.get::<String>(8)?;
         let parsed_payload = serde_json::from_str::<serde_json::Value>(&payload_json);
@@ -818,10 +875,6 @@ async fn read_issue_role_events(
             ));
         };
         let event_id = EventId::parse(row.get::<String>(1)?)
-            .map_err(|error| issue_ledger_corrupt(sequence, error))?;
-        let workspace_sequence = u64::try_from(row.get::<i64>(2)?)
-            .map_err(|error| issue_ledger_corrupt(sequence, error))?;
-        let workspace_id = WorkspaceId::parse(row.get::<String>(3)?)
             .map_err(|error| issue_ledger_corrupt(sequence, error))?;
         let subject_path = row.get::<String>(5)?;
         let command_json = row.get::<String>(6)?;
@@ -936,33 +989,15 @@ pub(super) async fn read_role_events(
         )
         .await?;
     let mut events = Vec::new();
-    let mut expected_sequence = 1;
-    let mut workspace_sequences = std::collections::BTreeMap::<WorkspaceId, u64>::new();
+    let mut sequences = StrictRoleSequenceValidator::new();
     while let Some(row) = rows.next().await? {
         let sequence = from_i64(row.get::<i64>(0)?)?;
-        if sequence != expected_sequence {
-            return Err(LifecycleError::Corrupt(format!(
-                "role event sequence gap: expected {expected_sequence}, observed {sequence}"
-            )));
-        }
-        expected_sequence = expected_sequence
-            .checked_add(1)
-            .ok_or_else(|| LifecycleError::Corrupt("role event sequence overflow".into()))?;
-        let event_id = EventId::parse(row.get::<String>(1)?)?;
         let workspace_sequence = from_i64(row.get::<i64>(2)?)?;
         let workspace_id = WorkspaceId::parse(row.get::<String>(3)?)?;
-        let expected_workspace = workspace_sequences
-            .get(&workspace_id)
-            .copied()
-            .unwrap_or(0)
-            .checked_add(1)
-            .ok_or_else(|| LifecycleError::Corrupt("role workspace cursor overflow".into()))?;
-        if workspace_sequence != expected_workspace {
-            return Err(LifecycleError::Corrupt(format!(
-                "role workspace sequence gap: expected {expected_workspace}, observed {workspace_sequence}"
-            )));
-        }
-        workspace_sequences.insert(workspace_id.clone(), workspace_sequence);
+        sequences
+            .observe(sequence, &workspace_id, workspace_sequence)
+            .map_err(LifecycleError::Corrupt)?;
+        let event_id = EventId::parse(row.get::<String>(1)?)?;
         let command_kind = row.get::<String>(4)?;
         let subject_path = row.get::<String>(5)?;
         let command_json = row.get::<String>(6)?;
