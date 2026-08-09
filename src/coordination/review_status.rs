@@ -887,6 +887,8 @@ fn parse_evidence_disposition(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use turso::Value;
 
     use super::{NormalizedReviewPage, ReviewStatusError, read_review_status};
@@ -1182,7 +1184,11 @@ mod tests {
         .expect("empty review capture");
         assert_eq!(empty.finding_count, 0);
         assert_eq!(empty.review_records.findings.total, 0);
+        assert!(empty.review_records.findings.items.is_empty());
+        assert_eq!(empty.review_records.findings.next_after, None);
         assert_eq!(empty.review_records.evidence.total, 0);
+        assert!(empty.review_records.evidence.items.is_empty());
+        assert_eq!(empty.review_records.evidence.next_after, None);
 
         insert_implementation_finding(&fixture, &id(1_000), 1).await;
         insert_evidence(&fixture, &id(2_000), "clean", 1).await;
@@ -1201,10 +1207,32 @@ mod tests {
         assert_eq!(single.review_records.evidence.items.len(), 1);
         assert_eq!(single.review_records.evidence.next_after, None);
 
-        for offset in 1..129_u64 {
+        for offset in 1..128_u64 {
             insert_implementation_finding(&fixture, &id(1_000 + offset), offset + 1).await;
             insert_evidence(&fixture, &id(2_000 + offset), "clean", offset + 1).await;
         }
+
+        let exact_page = read_review_status(
+            &fixture.store.database,
+            &fixture.workspace_id,
+            &fixture.scope,
+            ReviewPageInput::default(),
+        )
+        .await
+        .expect("exactly full pages");
+        assert_eq!(exact_page.finding_count, 128);
+        assert_eq!(exact_page.findings.len(), 128);
+        assert!(!exact_page.findings_truncated);
+        assert_eq!(exact_page.review_records.findings.total, 128);
+        assert_eq!(exact_page.review_records.findings.items.len(), 128);
+        assert_eq!(exact_page.review_records.findings.next_after, None);
+        assert_eq!(exact_page.review_records.evidence.total, 128);
+        assert_eq!(exact_page.review_records.evidence.items.len(), 128);
+        assert_eq!(exact_page.review_records.evidence.next_after, None);
+        assert_eq!(exact_page.current_clean_evidence_count, 128);
+
+        insert_implementation_finding(&fixture, &id(1_128), 129).await;
+        insert_evidence(&fixture, &id(2_128), "clean", 129).await;
 
         let first = read_review_status(
             &fixture.store.database,
@@ -1260,6 +1288,40 @@ mod tests {
         assert_eq!(evidence_tail.review_records.evidence.total, 129);
         assert_eq!(evidence_tail.review_records.evidence.items.len(), 1);
         assert_eq!(evidence_tail.review_records.evidence.next_after, None);
+
+        let walked_finding_ids = first
+            .review_records
+            .findings
+            .items
+            .iter()
+            .chain(&finding_tail.review_records.findings.items)
+            .map(|finding| finding.finding_id.clone())
+            .collect::<Vec<_>>();
+        let expected_finding_ids = (0..129_u64)
+            .map(|offset| id(1_000 + offset))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(walked_finding_ids.len(), expected_finding_ids.len());
+        assert_eq!(
+            walked_finding_ids.into_iter().collect::<BTreeSet<_>>(),
+            expected_finding_ids
+        );
+
+        let walked_evidence_ids = first
+            .review_records
+            .evidence
+            .items
+            .iter()
+            .chain(&evidence_tail.review_records.evidence.items)
+            .map(|evidence| evidence.evidence_id.clone())
+            .collect::<Vec<_>>();
+        let expected_evidence_ids = (0..129_u64)
+            .map(|offset| id(2_000 + offset))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(walked_evidence_ids.len(), expected_evidence_ids.len());
+        assert_eq!(
+            walked_evidence_ids.into_iter().collect::<BTreeSet<_>>(),
+            expected_evidence_ids
+        );
     }
 
     #[tokio::test]

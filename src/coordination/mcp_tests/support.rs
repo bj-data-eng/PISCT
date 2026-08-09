@@ -185,7 +185,7 @@ pub(super) async fn accepted_recovery_fixture() -> AcceptedRecoveryFixture {
         .recovery_action_for_request(&workspace_id, &path, assignment.generation, &context)
         .await
         .expect("accepted recovery action");
-    let finding_id = format!("finding-{}", uuid::Uuid::now_v7());
+    let finding_id = "018f0000-0000-7000-8000-000000900001".to_owned();
     super::assignment_review::insert_implementation_finding(
         &service.store,
         &workspace_id,
