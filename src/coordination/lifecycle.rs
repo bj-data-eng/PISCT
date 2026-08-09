@@ -37,6 +37,8 @@ use super::{
     },
     git_adapter::{RepositoryObservation, inspect_worktree},
     git_store::{GitStoreError, ReservationRelease, release_git_reservation_in_transaction},
+    issue_mutation::IssueMutationEvent,
+    issues::{IssueId, IssueModelError, IssueOperation},
     path::{EntityKind, HierarchyPath},
     prompt::{PromptError, planning_context_digest_with_connection},
     review_status::{ReviewStatusError, read_review_status},
@@ -113,6 +115,34 @@ pub(super) enum LifecycleError {
         active: bool,
     },
     ExecutionWorkspaceStale(WorkspaceProvenanceKey),
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "private issue mutation failures precede public MCP mapping in T04"
+        )
+    )]
+    StaleIssueCursor {
+        expected: u64,
+        observed: u64,
+    },
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "private issue mutation failures precede public MCP mapping in T04"
+        )
+    )]
+    StaleIssueRevision {
+        expected: u64,
+        observed: u64,
+    },
+    UnknownIssue(IssueId),
+    IssueAttachmentMismatch {
+        issue_id: IssueId,
+        requested: HierarchyPath,
+    },
+    Issue(IssueModelError),
     ReplayConflict,
     Corrupt(String),
 }
@@ -213,6 +243,26 @@ impl fmt::Display for LifecycleError {
                 formatter,
                 "execution workspace '{provenance}' no longer matches the frozen project binding"
             ),
+            Self::StaleIssueCursor { expected, observed } => write!(
+                formatter,
+                "issue cursor is stale: expected {expected}, observed {observed}"
+            ),
+            Self::StaleIssueRevision { expected, observed } => write!(
+                formatter,
+                "issue revision is stale: expected {expected}, observed {observed}"
+            ),
+            Self::UnknownIssue(issue_id) => {
+                write!(formatter, "issue '{}' does not exist", issue_id.as_str())
+            }
+            Self::IssueAttachmentMismatch {
+                issue_id,
+                requested,
+            } => write!(
+                formatter,
+                "issue '{}' is not attached to scope '{requested}'",
+                issue_id.as_str()
+            ),
+            Self::Issue(error) => error.fmt(formatter),
             Self::ReplayConflict => {
                 formatter.write_str("role command was replayed with conflicting content")
             }
@@ -267,6 +317,12 @@ impl From<super::domain::ModelError> for LifecycleError {
 impl From<super::path::PathError> for LifecycleError {
     fn from(error: super::path::PathError) -> Self {
         Self::Model(super::domain::ModelError::from(error))
+    }
+}
+
+impl From<IssueModelError> for LifecycleError {
+    fn from(error: IssueModelError) -> Self {
+        Self::Issue(error)
     }
 }
 
@@ -581,6 +637,18 @@ enum RoleEventPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         planning_review_correction: Option<Box<PlanningReviewCorrection>>,
     },
+    IssueCreated {
+        mutation: Box<IssueMutationEvent>,
+    },
+    IssueEdited {
+        mutation: Box<IssueMutationEvent>,
+    },
+    IssueCommented {
+        mutation: Box<IssueMutationEvent>,
+    },
+    IssueStateChanged {
+        mutation: Box<IssueMutationEvent>,
+    },
     VerificationRecorded {
         run_id: String,
         assignment_id: AssignmentId,
@@ -627,6 +695,10 @@ impl RoleEventPayload {
             Self::DependenciesEdited { .. } => MutationClassification::LifecycleDependenciesEdited,
             Self::AcceptedReopened { .. } => MutationClassification::LifecycleAcceptedReopened,
             Self::FindingResolved { .. } => MutationClassification::LifecycleFindingResolved,
+            Self::IssueCreated { .. }
+            | Self::IssueEdited { .. }
+            | Self::IssueCommented { .. }
+            | Self::IssueStateChanged { .. } => MutationClassification::LifecycleIssueMutation,
             Self::VerificationRecorded { .. } => {
                 MutationClassification::LifecycleVerificationRecorded
             }
@@ -643,12 +715,26 @@ impl RoleEventPayload {
             _ => None,
         }
     }
+
+    #[cfg(test)]
+    fn issue_command_relation(&self) -> Option<(&'static str, &HierarchyPath)> {
+        match self {
+            Self::IssueCreated { mutation } => Some(("issue_created", mutation.command.path())),
+            Self::IssueEdited { mutation } => Some(("issue_edited", mutation.command.path())),
+            Self::IssueCommented { mutation } => Some(("issue_commented", mutation.command.path())),
+            Self::IssueStateChanged { mutation } => {
+                Some(("issue_state_changed", mutation.command.path()))
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug)]
 #[cfg(test)]
 pub(super) struct RoleLedgerEvent {
     sequence: u64,
+    event_id: EventId,
     workspace_sequence: u64,
     workspace_id: WorkspaceId,
     payload: RoleEventPayload,
@@ -661,8 +747,8 @@ pub(super) async fn read_role_events(
     let connection = database.connect()?;
     let mut rows = connection
         .sql_query(
-            "SELECT sequence, workspace_sequence, workspace_id, command_kind, command_json,
-                    command_digest, payload_json
+            "SELECT sequence, event_id, workspace_sequence, workspace_id, command_kind,
+                    subject_path, command_json, command_digest, payload_json
              FROM coordination_role_events ORDER BY sequence",
             Vec::<Value>::new(),
         )
@@ -680,8 +766,9 @@ pub(super) async fn read_role_events(
         expected_sequence = expected_sequence
             .checked_add(1)
             .ok_or_else(|| LifecycleError::Corrupt("role event sequence overflow".into()))?;
-        let workspace_sequence = from_i64(row.get::<i64>(1)?)?;
-        let workspace_id = WorkspaceId::parse(row.get::<String>(2)?)?;
+        let event_id = EventId::parse(row.get::<String>(1)?)?;
+        let workspace_sequence = from_i64(row.get::<i64>(2)?)?;
+        let workspace_id = WorkspaceId::parse(row.get::<String>(3)?)?;
         let expected_workspace = workspace_sequences
             .get(&workspace_id)
             .copied()
@@ -694,15 +781,16 @@ pub(super) async fn read_role_events(
             )));
         }
         workspace_sequences.insert(workspace_id.clone(), workspace_sequence);
-        let command_kind = row.get::<String>(3)?;
-        let command_json = row.get::<String>(4)?;
-        let command_digest = row.get::<String>(5)?;
+        let command_kind = row.get::<String>(4)?;
+        let subject_path = row.get::<String>(5)?;
+        let command_json = row.get::<String>(6)?;
+        let command_digest = row.get::<String>(7)?;
         if sha256::digest_hex(command_json.as_bytes()) != command_digest {
             return Err(LifecycleError::Corrupt(format!(
                 "role command digest mismatch at sequence {sequence}"
             )));
         }
-        let payload_json = row.get::<String>(6)?;
+        let payload_json = row.get::<String>(8)?;
         let payload = serde_json::from_str::<RoleEventPayload>(&payload_json)?;
         if let Some(authored_command) = payload.authored_planning_review_command() {
             if !matches!(
@@ -714,6 +802,15 @@ pub(super) async fn read_role_events(
                     "structured role command and payload differ at sequence {sequence}"
                 )));
             }
+        } else if let Some((expected_kind, expected_subject)) = payload.issue_command_relation() {
+            if command_kind != expected_kind
+                || subject_path != expected_subject.to_string()
+                || command_json != payload_json
+            {
+                return Err(LifecycleError::Corrupt(format!(
+                    "issue role command and payload differ at sequence {sequence}"
+                )));
+            }
         } else if command_json != payload_json {
             return Err(LifecycleError::Corrupt(format!(
                 "role command and payload differ at sequence {sequence}"
@@ -721,6 +818,7 @@ pub(super) async fn read_role_events(
         }
         events.push(RoleLedgerEvent {
             sequence,
+            event_id,
             workspace_sequence,
             workspace_id,
             payload,
@@ -842,7 +940,9 @@ pub(super) async fn apply_role_events(
             connection,
             &event.workspace_id,
             &event.payload,
+            &event.event_id,
             event.sequence,
+            event.workspace_sequence,
         )
         .await?;
         connection
@@ -3224,6 +3324,54 @@ impl CoordinationStore {
     }
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "private issue mutation orchestration precedes public MCP routing in T04"
+    )
+)]
+pub(super) async fn append_issue_event_in_transaction(
+    connection: &Connection,
+    mutation: &IssueMutationEvent,
+) -> Result<u64, LifecycleError> {
+    let (command_kind, payload) = match mutation.operation() {
+        IssueOperation::Create => (
+            "issue_created",
+            RoleEventPayload::IssueCreated {
+                mutation: Box::new(mutation.clone()),
+            },
+        ),
+        IssueOperation::Edit => (
+            "issue_edited",
+            RoleEventPayload::IssueEdited {
+                mutation: Box::new(mutation.clone()),
+            },
+        ),
+        IssueOperation::Comment => (
+            "issue_commented",
+            RoleEventPayload::IssueCommented {
+                mutation: Box::new(mutation.clone()),
+            },
+        ),
+        IssueOperation::Transition => (
+            "issue_state_changed",
+            RoleEventPayload::IssueStateChanged {
+                mutation: Box::new(mutation.clone()),
+            },
+        ),
+    };
+    append_role_event_in_transaction(
+        connection,
+        &mutation.workspace_id,
+        command_kind,
+        mutation.command.path(),
+        &payload,
+        &payload,
+    )
+    .await
+}
+
 async fn begin_role_event_mutation<'connection>(
     connection: &'connection mut Connection,
     classification: MutationClassification,
@@ -3436,6 +3584,7 @@ async fn append_role_event_in_transaction<C: Serialize>(
         Vec::new(),
     )
     .await?;
+    let event_id = EventId::generate();
     connection
         .sql_execute(
             "INSERT INTO coordination_role_events (
@@ -3444,7 +3593,7 @@ async fn append_role_event_in_transaction<C: Serialize>(
              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             vec![
                 Value::Integer(to_i64(event_sequence)?),
-                Value::Text(EventId::generate().to_string()),
+                Value::Text(event_id.to_string()),
                 Value::Integer(to_i64(workspace_sequence)?),
                 Value::Text(workspace_id.to_string()),
                 Value::Text(command_digest),
@@ -3455,7 +3604,15 @@ async fn append_role_event_in_transaction<C: Serialize>(
             ],
         )
         .await?;
-    apply_role_payload(connection, workspace_id, payload, event_sequence).await?;
+    apply_role_payload(
+        connection,
+        workspace_id,
+        payload,
+        &event_id,
+        event_sequence,
+        workspace_sequence,
+    )
+    .await?;
     reducer::planning_review::before_projection_metadata(matches!(
         payload,
         RoleEventPayload::PlanningSnapshotReturnedWithReview { .. }
@@ -3483,7 +3640,9 @@ async fn apply_role_payload(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     payload: &RoleEventPayload,
+    event_id: &EventId,
     event_sequence: u64,
+    workspace_sequence: u64,
 ) -> Result<(), LifecycleError> {
     match payload {
         RoleEventPayload::ProjectStarted {
@@ -3729,6 +3888,54 @@ async fn apply_role_payload(
                 path,
                 planning_review_correction.as_deref(),
                 event_sequence,
+            )
+            .await?;
+        }
+        RoleEventPayload::IssueCreated { mutation } => {
+            reducer::issues::apply_issue_mutation(
+                connection,
+                workspace_id,
+                mutation,
+                IssueOperation::Create,
+                event_id,
+                event_sequence,
+                workspace_sequence,
+            )
+            .await?;
+        }
+        RoleEventPayload::IssueEdited { mutation } => {
+            reducer::issues::apply_issue_mutation(
+                connection,
+                workspace_id,
+                mutation,
+                IssueOperation::Edit,
+                event_id,
+                event_sequence,
+                workspace_sequence,
+            )
+            .await?;
+        }
+        RoleEventPayload::IssueCommented { mutation } => {
+            reducer::issues::apply_issue_mutation(
+                connection,
+                workspace_id,
+                mutation,
+                IssueOperation::Comment,
+                event_id,
+                event_sequence,
+                workspace_sequence,
+            )
+            .await?;
+        }
+        RoleEventPayload::IssueStateChanged { mutation } => {
+            reducer::issues::apply_issue_mutation(
+                connection,
+                workspace_id,
+                mutation,
+                IssueOperation::Transition,
+                event_id,
+                event_sequence,
+                workspace_sequence,
             )
             .await?;
         }

@@ -779,6 +779,8 @@ mod tests {
             CanonicalRepositoryRoot, CommandId, EntityId, NormalizedCommand, Title,
             WorkspaceAllocationCursor, WorkspaceDisplayLabel, WorkspaceProvenanceKey,
         },
+        issues::NormalizedIssueMutation,
+        role::{CoordinatorIssueCommandInput, CoordinatorIssueRequest, IssuePriorityInput},
         runtime::{CoordinationRuntimeConfig, DEFAULT_DASHBOARD_ADDRESS},
         schema::{
             CANONICAL_SCHEMA_IDENTITY, CanonicalSchemaContract,
@@ -1535,6 +1537,30 @@ mod tests {
         .await;
     }
 
+    async fn assert_zero_cursor_first_issue_create(store: &CoordinationStore, repository: &str) {
+        let runtime = store
+            .workspace_for_repository(repository)
+            .await
+            .expect("migrated workspace lookup")
+            .expect("migrated issue workspace");
+        let mutation = NormalizedIssueMutation::try_from(CoordinatorIssueRequest {
+            command: CoordinatorIssueCommandInput::Create {
+                path: "P01".into(),
+                expected_issue_cursor: 0,
+                title: "First migrated issue".into(),
+                detail: "The predecessor cursor begins at zero".into(),
+                priority: IssuePriorityInput::Normal,
+            },
+        })
+        .expect("migrated issue command");
+        let result: super::super::role::IssueMutationResult = store
+            .mutate_issue(&runtime, mutation)
+            .await
+            .map(Into::into)
+            .expect("first migrated issue create");
+        assert_eq!((result.revision, result.issue_cursor), (1, 1));
+    }
+
     async fn expected_zero_issue_cursors(path: &Path) -> Vec<Vec<String>> {
         let database = Builder::new_local(path.to_str().expect("UTF-8 fixture path"))
             .build()
@@ -2116,6 +2142,7 @@ mod tests {
             before_logical_rows,
             "v6-to-v7 migration changed predecessor logical rows"
         );
+        assert_zero_cursor_first_issue_create(&store, "/workspace/v6-row-preservation").await;
         drop(store);
 
         shared_runtime::elect_for_test(CoordinationRuntimeConfig {
@@ -2194,6 +2221,7 @@ mod tests {
             before_logical_rows,
             "v5-to-v7 migration changed predecessor logical rows"
         );
+        assert_zero_cursor_first_issue_create(&store, "/workspace/v5-row-preservation").await;
     }
 
     #[tokio::test]

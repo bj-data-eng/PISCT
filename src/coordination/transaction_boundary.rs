@@ -15,6 +15,7 @@ pub(super) enum MutationProcedure {
     PublishPlanningSnapshot,
     TransitionPlanningSnapshotReview,
     ReopenAcceptedAction,
+    MutateIssue,
     PurgeWorkspace,
     AppendRoleEvent,
     #[cfg(test)]
@@ -71,6 +72,7 @@ pub(super) enum MutationClassification {
     LifecycleTransitioned,
     LifecycleDependenciesEdited,
     LifecycleAcceptedReopened,
+    LifecycleIssueMutation,
     LifecycleFindingResolved,
     LifecycleVerificationRecorded,
     LifecyclePurgeWorkspace,
@@ -125,6 +127,7 @@ impl MutationClassification {
                 Procedure::TransitionPlanningSnapshotReview
             }
             Self::LifecycleAcceptedReopened => Procedure::ReopenAcceptedAction,
+            Self::LifecycleIssueMutation => Procedure::MutateIssue,
             Self::LifecyclePurgeWorkspace => Procedure::PurgeWorkspace,
             Self::LifecycleAssignmentCheckedOut
             | Self::LifecycleAssignmentTransitioned

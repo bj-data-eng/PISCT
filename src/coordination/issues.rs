@@ -249,7 +249,7 @@ pub(super) enum IssuePriority {
 impl IssuePriority {
     pub(super) const ALL: [Self; 4] = [Self::Low, Self::Normal, Self::High, Self::Critical];
 
-    fn as_str(self) -> &'static str {
+    pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::Low => "low",
             Self::Normal => "normal",
@@ -322,7 +322,7 @@ impl IssueState {
         }
     }
 
-    fn as_str(self) -> &'static str {
+    pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::Open => "open",
             Self::InProgress => "in_progress",
@@ -604,6 +604,24 @@ impl IssueMutationCommand {
             Self::Transition(_) => IssueOperation::Transition,
         }
     }
+
+    pub(super) const fn path(&self) -> &HierarchyPath {
+        match self {
+            Self::Create(command) => command.path(),
+            Self::Edit(command) => command.path(),
+            Self::Comment(command) => command.path(),
+            Self::Transition(command) => command.path(),
+        }
+    }
+
+    pub(super) const fn expected_cursor(&self) -> IssueCursor {
+        match self {
+            Self::Create(command) => command.expected_cursor(),
+            Self::Edit(command) => command.expected_cursor(),
+            Self::Comment(command) => command.expected_cursor(),
+            Self::Transition(command) => command.expected_cursor(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -611,7 +629,7 @@ impl IssueMutationCommand {
 pub(super) struct IssueRequestKey(String);
 
 impl IssueRequestKey {
-    fn for_command(command: &IssueMutationCommand) -> Self {
+    pub(super) fn for_command(command: &IssueMutationCommand) -> Self {
         let mut material = RequestKeyMaterial::new();
         material.field("contract", b"surgeist.issue.request.v1");
         match command {
@@ -711,6 +729,10 @@ impl NormalizedIssueMutation {
     }
     pub(super) const fn command(&self) -> &IssueMutationCommand {
         &self.command
+    }
+
+    pub(super) fn into_parts(self) -> (IssueRequestKey, IssueMutationCommand) {
+        (self.request_key, self.command)
     }
 }
 
@@ -889,7 +911,8 @@ fn normalize_filter<T: Ord>(
     Ok(Some(normalized))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct IssueMutationReceipt {
     issue_id: IssueId,
     path: HierarchyPath,
@@ -898,6 +921,56 @@ pub(super) struct IssueMutationReceipt {
     issue_cursor: IssueCursor,
     state: IssueState,
     priority: IssuePriority,
+}
+
+impl IssueMutationReceipt {
+    pub(super) const fn new(
+        issue_id: IssueId,
+        path: HierarchyPath,
+        operation: IssueOperation,
+        revision: IssueRevision,
+        issue_cursor: IssueCursor,
+        state: IssueState,
+        priority: IssuePriority,
+    ) -> Self {
+        Self {
+            issue_id,
+            path,
+            operation,
+            revision,
+            issue_cursor,
+            state,
+            priority,
+        }
+    }
+
+    pub(super) const fn issue_id(&self) -> &IssueId {
+        &self.issue_id
+    }
+
+    pub(super) const fn path(&self) -> &HierarchyPath {
+        &self.path
+    }
+
+    pub(super) const fn operation(&self) -> IssueOperation {
+        self.operation
+    }
+
+    pub(super) const fn revision(&self) -> IssueRevision {
+        self.revision
+    }
+
+    pub(super) const fn issue_cursor(&self) -> IssueCursor {
+        self.issue_cursor
+    }
+
+    pub(super) const fn state(&self) -> IssueState {
+        self.state
+    }
+
+    pub(super) const fn priority(&self) -> IssuePriority {
+        self.priority
+    }
 }
 
 impl From<IssueMutationReceipt> for IssueMutationResult {

@@ -1,6 +1,509 @@
 use turso::{Connection, Error as TursoError, Value};
 
-use super::{domain::WorkspaceId, transaction_boundary::StoreSql as _};
+use super::{
+    domain::{
+        CanonicalRepositoryRoot, EntityId, EventId, WorkspaceId, WorkspaceIncarnationId,
+        WorkspaceProvenanceKey,
+    },
+    issue_mutation::{IssueAttachment, IssueMutationEvent},
+    issues::{
+        IssueCommentCount, IssueContent, IssueCursor, IssueDetail, IssueHistoryOperation, IssueId,
+        IssueMutationReceipt, IssueOperation, IssuePriority, IssueRequestKey, IssueRevision,
+        IssueState, IssueTitle,
+    },
+    lifecycle::LifecycleError,
+    path::{EntityKind, HierarchyPath},
+    transaction_boundary::StoreSql as _,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StoredIssue {
+    pub(super) issue_id: IssueId,
+    pub(super) workspace_id: WorkspaceId,
+    pub(super) attachment: IssueAttachment,
+    pub(super) content: IssueContent,
+    pub(super) state: IssueState,
+    pub(super) revision: IssueRevision,
+    pub(super) comment_count: IssueCommentCount,
+}
+
+pub(super) async fn read_receipt(
+    connection: &Connection,
+    actor_workspace_id: &WorkspaceId,
+    actor_incarnation: &WorkspaceIncarnationId,
+    request_key: &IssueRequestKey,
+) -> Result<Option<IssueMutationReceipt>, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT workspace_id, incarnation, event_id, issue_id, operation, result_json
+             FROM coordination_issue_receipts
+             WHERE actor_workspace_id = ? AND actor_incarnation = ? AND request_key = ?
+             LIMIT 2",
+            vec![
+                Value::Text(actor_workspace_id.to_string()),
+                Value::Text(actor_incarnation.to_string()),
+                Value::Text(request_key.as_str().to_owned()),
+            ],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    let workspace_id = WorkspaceId::parse(row.get::<String>(0)?)?;
+    let incarnation = WorkspaceIncarnationId::parse(row.get::<String>(1)?)?;
+    let _event_id = EventId::parse(row.get::<String>(2)?)?;
+    let issue_id = IssueId::parse(row.get::<String>(3)?)?;
+    let operation = parse_operation(&row.get::<String>(4)?)?;
+    let receipt = serde_json::from_str::<IssueMutationReceipt>(&row.get::<String>(5)?)?;
+    if rows.next().await?.is_some()
+        || workspace_id != *actor_workspace_id
+        || incarnation != *actor_incarnation
+        || receipt.issue_id() != &issue_id
+        || receipt.operation() != operation
+    {
+        return Err(LifecycleError::Corrupt(
+            "issue receipt identity or result is inconsistent".into(),
+        ));
+    }
+    Ok(Some(receipt))
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "live issue mutation is private until its public MCP route is added in T04"
+    )
+)]
+pub(super) async fn require_live_workspace(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    incarnation: &WorkspaceIncarnationId,
+    provenance: &WorkspaceProvenanceKey,
+    repository: &CanonicalRepositoryRoot,
+) -> Result<(), LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT incarnation, provenance_key, canonical_repository
+             FROM coordination_workspace_runtime
+             WHERE workspace_id = ? LIMIT 2",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Err(LifecycleError::AuthorizationDenied(
+            "issue workspace is not active".into(),
+        ));
+    };
+    let stored_incarnation = WorkspaceIncarnationId::parse(row.get::<String>(0)?)?;
+    let stored_provenance = WorkspaceProvenanceKey::parse(row.get::<String>(1)?)?;
+    let stored_repository = CanonicalRepositoryRoot::normalize(row.get::<String>(2)?)?;
+    if rows.next().await?.is_some()
+        || stored_incarnation != *incarnation
+        || stored_provenance != *provenance
+        || stored_repository != *repository
+        || stored_provenance != WorkspaceProvenanceKey::for_repository(&stored_repository)
+    {
+        return Err(LifecycleError::AuthorizationDenied(
+            "issue workspace identity is stale or ambiguous".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) async fn require_workspace_incarnation(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    incarnation: &WorkspaceIncarnationId,
+) -> Result<(), LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT incarnation FROM coordination_workspace_runtime
+             WHERE workspace_id = ? LIMIT 2",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| LifecycleError::Corrupt("issue event workspace is missing".into()))?;
+    if WorkspaceIncarnationId::parse(row.get::<String>(0)?)? != *incarnation
+        || rows.next().await?.is_some()
+    {
+        return Err(LifecycleError::Corrupt(
+            "issue event workspace incarnation is inconsistent".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) async fn resolve_attachment(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    path: &HierarchyPath,
+) -> Result<IssueAttachment, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT entity_id, canonical_path, kind
+             FROM coordination_entity_projection
+             WHERE workspace_id = ? AND canonical_path = ?
+             LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(path.to_string()),
+            ],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Err(LifecycleError::UnknownScope(path.clone()));
+    };
+    let attachment = IssueAttachment {
+        entity_id: EntityId::parse(row.get::<String>(0)?)?,
+        canonical_path: HierarchyPath::parse(&row.get::<String>(1)?)?,
+        entity_kind: parse_entity_kind(&row.get::<String>(2)?)?,
+    };
+    if rows.next().await?.is_some()
+        || attachment.canonical_path != *path
+        || attachment.entity_kind != path.kind()
+    {
+        return Err(LifecycleError::Corrupt(
+            "issue attachment entity projection is ambiguous or inconsistent".into(),
+        ));
+    }
+    Ok(attachment)
+}
+
+pub(super) async fn read_cursor(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+) -> Result<IssueCursor, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT issue_cursor FROM coordination_issue_metadata
+             WHERE workspace_id = ? LIMIT 2",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| LifecycleError::Corrupt("workspace has no issue cursor".into()))?;
+    let cursor = IssueCursor::new(from_i64(row.get::<i64>(0)?)?)?;
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "workspace has ambiguous issue metadata".into(),
+        ));
+    }
+    Ok(cursor)
+}
+
+pub(super) async fn read_bound_issue(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    issue_id: &IssueId,
+    expected_attachment: &IssueAttachment,
+) -> Result<StoredIssue, LifecycleError> {
+    let issue = read_issue(connection, issue_id)
+        .await?
+        .ok_or_else(|| LifecycleError::UnknownIssue(issue_id.clone()))?;
+    if issue.workspace_id != *workspace_id {
+        return Err(LifecycleError::UnknownIssue(issue_id.clone()));
+    }
+    if issue.attachment != *expected_attachment {
+        return Err(LifecycleError::IssueAttachmentMismatch {
+            issue_id: issue_id.clone(),
+            requested: expected_attachment.canonical_path.clone(),
+        });
+    }
+    Ok(issue)
+}
+
+pub(super) async fn read_issue(
+    connection: &Connection,
+    issue_id: &IssueId,
+) -> Result<Option<StoredIssue>, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT workspace_id, entity_id, canonical_path, entity_kind, title, detail,
+                    priority, state, revision, comment_count
+             FROM coordination_issues WHERE issue_id = ? LIMIT 2",
+            vec![Value::Text(issue_id.as_str().to_owned())],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    let stored = StoredIssue {
+        issue_id: issue_id.clone(),
+        workspace_id: WorkspaceId::parse(row.get::<String>(0)?)?,
+        attachment: IssueAttachment {
+            entity_id: EntityId::parse(row.get::<String>(1)?)?,
+            canonical_path: HierarchyPath::parse(&row.get::<String>(2)?)?,
+            entity_kind: parse_entity_kind(&row.get::<String>(3)?)?,
+        },
+        content: IssueContent::new(
+            parse_normalized_title(row.get::<String>(4)?)?,
+            parse_normalized_detail(row.get::<String>(5)?)?,
+            parse_priority(&row.get::<String>(6)?)?,
+        ),
+        state: parse_state(&row.get::<String>(7)?)?,
+        revision: IssueRevision::new(from_i64(row.get::<i64>(8)?)?)?,
+        comment_count: IssueCommentCount::new(from_i64(row.get::<i64>(9)?)?)?,
+    };
+    if rows.next().await?.is_some()
+        || stored.attachment.canonical_path.kind() != stored.attachment.entity_kind
+    {
+        return Err(LifecycleError::Corrupt(
+            "stored issue identity or attachment is inconsistent".into(),
+        ));
+    }
+    Ok(Some(stored))
+}
+
+pub(super) async fn persist_event(
+    connection: &Connection,
+    event: &IssueMutationEvent,
+    event_id: &EventId,
+    event_sequence: u64,
+    workspace_sequence: u64,
+) -> Result<(), LifecycleError> {
+    let event_sequence = to_i64(event_sequence)?;
+    let workspace_sequence = to_i64(workspace_sequence)?;
+    let values = vec![
+        Value::Text(event.issue_id.as_str().to_owned()),
+        Value::Text(event.workspace_id.to_string()),
+        Value::Text(event.attachment.entity_id.to_string()),
+        Value::Text(event.attachment.canonical_path.to_string()),
+        Value::Text(entity_kind_text(event.attachment.entity_kind).to_owned()),
+        Value::Text(event.resulting_content.title().as_str().to_owned()),
+        Value::Text(event.resulting_content.detail().as_str().to_owned()),
+        Value::Text(event.resulting_content.priority().as_str().to_owned()),
+        Value::Text(event.resulting_state.as_str().to_owned()),
+        Value::Integer(to_i64(event.result_revision.get())?),
+        Value::Integer(to_i64(event.resulting_comment_count.get())?),
+        Value::Integer(event_sequence),
+    ];
+    match event.operation() {
+        IssueOperation::Create => {
+            let mut insert = values;
+            insert.push(Value::Integer(event_sequence));
+            let changed = connection
+                .sql_execute(
+                    "INSERT INTO coordination_issues (
+                        issue_id, workspace_id, entity_id, canonical_path, entity_kind,
+                        title, detail, priority, state, revision, comment_count,
+                        created_sequence, updated_sequence
+                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    insert,
+                )
+                .await?;
+            if changed != 1 {
+                return Err(LifecycleError::Corrupt(
+                    "issue insert did not affect exactly one current row".into(),
+                ));
+            }
+        }
+        IssueOperation::Edit | IssueOperation::Comment | IssueOperation::Transition => {
+            let changed = connection
+                .sql_execute(
+                    "UPDATE coordination_issues SET
+                        title = ?, detail = ?, priority = ?, state = ?, revision = ?,
+                        comment_count = ?, updated_sequence = ?
+                     WHERE issue_id = ? AND workspace_id = ?",
+                    vec![
+                        values[5].clone(),
+                        values[6].clone(),
+                        values[7].clone(),
+                        values[8].clone(),
+                        values[9].clone(),
+                        values[10].clone(),
+                        Value::Integer(event_sequence),
+                        values[0].clone(),
+                        values[1].clone(),
+                    ],
+                )
+                .await?;
+            if changed != 1 {
+                return Err(LifecycleError::Corrupt(
+                    "issue update did not affect exactly one current row".into(),
+                ));
+            }
+        }
+    }
+    let changed = connection
+        .sql_execute(
+            "INSERT INTO coordination_issue_history (
+                issue_id, revision, workspace_id, operation, actor_workspace_id,
+                actor_incarnation, event_id, event_sequence, workspace_sequence,
+                payload_json, resulting_priority, resulting_state
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            vec![
+                Value::Text(event.issue_id.as_str().to_owned()),
+                Value::Integer(to_i64(event.result_revision.get())?),
+                Value::Text(event.workspace_id.to_string()),
+                Value::Text(history_operation_text(&event.history).to_owned()),
+                Value::Text(event.actor_workspace_id.to_string()),
+                Value::Text(event.actor_incarnation.to_string()),
+                Value::Text(event_id.to_string()),
+                Value::Integer(event_sequence),
+                Value::Integer(workspace_sequence),
+                Value::Text(serde_json::to_string(&event.history)?),
+                Value::Text(event.resulting_content.priority().as_str().to_owned()),
+                Value::Text(event.resulting_state.as_str().to_owned()),
+            ],
+        )
+        .await?;
+    if changed != 1 {
+        return Err(LifecycleError::Corrupt(
+            "issue history insert did not affect exactly one row".into(),
+        ));
+    }
+    let changed = connection
+        .sql_execute(
+            "INSERT INTO coordination_issue_receipts (
+                actor_workspace_id, actor_incarnation, request_key, workspace_id,
+                incarnation, event_id, issue_id, operation, result_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            vec![
+                Value::Text(event.actor_workspace_id.to_string()),
+                Value::Text(event.actor_incarnation.to_string()),
+                Value::Text(event.request_key.as_str().to_owned()),
+                Value::Text(event.workspace_id.to_string()),
+                Value::Text(event.workspace_incarnation.to_string()),
+                Value::Text(event_id.to_string()),
+                Value::Text(event.issue_id.as_str().to_owned()),
+                Value::Text(operation_text(event.operation()).to_owned()),
+                Value::Text(serde_json::to_string(&event.receipt)?),
+            ],
+        )
+        .await?;
+    if changed != 1 {
+        return Err(LifecycleError::Corrupt(
+            "issue receipt insert did not affect exactly one row".into(),
+        ));
+    }
+    let changed = connection
+        .sql_execute(
+            "UPDATE coordination_issue_metadata SET issue_cursor = ? WHERE workspace_id = ?",
+            vec![
+                Value::Integer(to_i64(event.result_cursor.get())?),
+                Value::Text(event.workspace_id.to_string()),
+            ],
+        )
+        .await?;
+    if changed != 1 {
+        return Err(LifecycleError::Corrupt(
+            "issue cursor update did not affect exactly one metadata row".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn parse_normalized_title(value: String) -> Result<IssueTitle, LifecycleError> {
+    let normalized = IssueTitle::normalize(value.clone())?;
+    if normalized.as_str() != value {
+        return Err(LifecycleError::Corrupt(
+            "stored issue title is not normalized".into(),
+        ));
+    }
+    Ok(normalized)
+}
+
+fn parse_normalized_detail(value: String) -> Result<IssueDetail, LifecycleError> {
+    let normalized = IssueDetail::normalize(value.clone())?;
+    if normalized.as_str() != value {
+        return Err(LifecycleError::Corrupt(
+            "stored issue detail is not normalized".into(),
+        ));
+    }
+    Ok(normalized)
+}
+
+fn parse_priority(value: &str) -> Result<IssuePriority, LifecycleError> {
+    match value {
+        "low" => Ok(IssuePriority::Low),
+        "normal" => Ok(IssuePriority::Normal),
+        "high" => Ok(IssuePriority::High),
+        "critical" => Ok(IssuePriority::Critical),
+        _ => Err(LifecycleError::Corrupt(
+            "stored issue priority is invalid".into(),
+        )),
+    }
+}
+
+fn parse_state(value: &str) -> Result<IssueState, LifecycleError> {
+    match value {
+        "open" => Ok(IssueState::Open),
+        "in_progress" => Ok(IssueState::InProgress),
+        "blocked" => Ok(IssueState::Blocked),
+        "resolved" => Ok(IssueState::Resolved),
+        "closed" => Ok(IssueState::Closed),
+        _ => Err(LifecycleError::Corrupt(
+            "stored issue state is invalid".into(),
+        )),
+    }
+}
+
+fn parse_operation(value: &str) -> Result<IssueOperation, LifecycleError> {
+    match value {
+        "create" => Ok(IssueOperation::Create),
+        "edit" => Ok(IssueOperation::Edit),
+        "comment" => Ok(IssueOperation::Comment),
+        "transition" => Ok(IssueOperation::Transition),
+        _ => Err(LifecycleError::Corrupt(
+            "stored issue receipt operation is invalid".into(),
+        )),
+    }
+}
+
+const fn operation_text(operation: IssueOperation) -> &'static str {
+    match operation {
+        IssueOperation::Create => "create",
+        IssueOperation::Edit => "edit",
+        IssueOperation::Comment => "comment",
+        IssueOperation::Transition => "transition",
+    }
+}
+
+const fn history_operation_text(operation: &IssueHistoryOperation) -> &'static str {
+    match operation {
+        IssueHistoryOperation::Created { .. } => "created",
+        IssueHistoryOperation::Edited { .. } => "edited",
+        IssueHistoryOperation::Commented { .. } => "commented",
+        IssueHistoryOperation::StateChanged { .. } => "state_changed",
+    }
+}
+
+fn parse_entity_kind(value: &str) -> Result<EntityKind, LifecycleError> {
+    match value {
+        "project" => Ok(EntityKind::Project),
+        "initiative" => Ok(EntityKind::Initiative),
+        "sequence" => Ok(EntityKind::Sequence),
+        "cycle" => Ok(EntityKind::Cycle),
+        "task" => Ok(EntityKind::Task),
+        _ => Err(LifecycleError::Corrupt(
+            "stored issue entity kind is invalid".into(),
+        )),
+    }
+}
+
+const fn entity_kind_text(kind: EntityKind) -> &'static str {
+    match kind {
+        EntityKind::Project => "project",
+        EntityKind::Initiative => "initiative",
+        EntityKind::Sequence => "sequence",
+        EntityKind::Cycle => "cycle",
+        EntityKind::Task => "task",
+    }
+}
+
+fn from_i64(value: i64) -> Result<u64, LifecycleError> {
+    u64::try_from(value).map_err(|_| LifecycleError::Corrupt("negative issue value".into()))
+}
+
+fn to_i64(value: u64) -> Result<i64, LifecycleError> {
+    i64::try_from(value).map_err(|_| LifecycleError::Corrupt("issue value overflow".into()))
+}
 
 pub(super) async fn initialize_workspace(
     connection: &Connection,

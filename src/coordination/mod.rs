@@ -16,10 +16,18 @@ mod git_publication;
 mod git_span;
 mod git_status;
 mod git_store;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the private issue mutation service precedes its public MCP route in T04"
+    )
+)]
+mod issue_mutation;
 mod issue_storage;
 #[expect(
     dead_code,
-    reason = "issue contracts are introduced before persistence and MCP routing in later cycle tasks"
+    reason = "issue read contracts are introduced before their reader and MCP routing in later cycle tasks"
 )]
 mod issues;
 mod lifecycle;
@@ -68,6 +76,8 @@ mod git_generated_operation_tests;
 mod git_publication_tests;
 #[cfg(test)]
 mod git_tests;
+#[cfg(test)]
+mod issue_tests;
 #[cfg(test)]
 mod planning_review_replay_tests;
 #[cfg(test)]

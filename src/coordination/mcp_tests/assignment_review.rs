@@ -1,5 +1,9 @@
 use super::support::*;
 use super::*;
+use crate::coordination::{
+    issues::NormalizedIssueMutation,
+    role::{CoordinatorIssueCommandInput, CoordinatorIssueRequest, IssuePriorityInput},
+};
 
 #[tokio::test]
 async fn newer_planning_snapshot_rejects_submit_before_role_or_git_mutation() {
@@ -1308,6 +1312,37 @@ async fn accepted_candidate_invalidates_ancestor_and_dependency_closures() {
         &ancestor_caller,
     )
     .await;
+    let issue_runtime = ancestor_service
+        .store
+        .workspace_for_identity(
+            ancestor_caller.provenance_key(),
+            ancestor_caller.repository_directory(),
+        )
+        .await
+        .expect("issue workspace lookup")
+        .expect("issue workspace");
+    ancestor_service
+        .store
+        .mutate_issue(
+            &issue_runtime,
+            NormalizedIssueMutation::try_from(CoordinatorIssueRequest {
+                command: CoordinatorIssueCommandInput::Create {
+                    path: "P02/I01/S01/C01/T01".into(),
+                    expected_issue_cursor: 0,
+                    title: "Independent planning issue".into(),
+                    detail: "Planning invalidation must not rewrite issue state".into(),
+                    priority: IssuePriorityInput::Normal,
+                },
+            })
+            .expect("planning-independent issue command"),
+        )
+        .await
+        .expect("planning-independent issue create");
+    let issue_before = ancestor_service
+        .store
+        .issue_projection_bytes()
+        .await
+        .expect("issues before planning invalidation");
     let ancestor_first = active_action_identifier(
         &ancestor_service.store,
         &ancestor_workspace,
@@ -1340,6 +1375,14 @@ async fn accepted_candidate_invalidates_ancestor_and_dependency_closures() {
     .await;
     assert!(action_is_invalidated(&ancestor_service.store, &ancestor_first).await);
     assert!(action_is_invalidated(&ancestor_service.store, &ancestor_second).await);
+    assert_eq!(
+        ancestor_service
+            .store
+            .issue_projection_bytes()
+            .await
+            .expect("issues after planning invalidation"),
+        issue_before
+    );
     assert_eq!(
         active_action(
             &ancestor_service.store,
