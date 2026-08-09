@@ -78,11 +78,14 @@
   truth. SQL may narrow candidates only when the reader still parses and confirms
   every returned scope relation. Numeric hierarchy ordering is not used for UUID
   pages.
-- Evidence inclusion and `matching_finding_ids` follow P07-S10 exactly: clean
-  snapshot ancestry, changes-requested linked in-scope findings, report ordinal
-  order, sibling exclusion, and exact-scope-only unlinked legacy evidence.
-  Finding rows preserve nullable legacy assignment/evidence links and never infer
-  an association.
+- C02 can prove report provenance only from the v6 association. A linked
+  changes-requested row follows its in-scope findings in report ordinal order;
+  every evidence row with no report link, including migrated clean evidence, is
+  exact-scope-only. The reader must not guess that an unlinked clean row was
+  authored by a future P07 event or scan role-event JSON to infer provenance.
+  C03 must add the durable new-event discriminator before enabling P07-S10's
+  clean-snapshot ancestor coverage. Finding rows preserve nullable legacy
+  assignment/evidence links and never infer an association.
 - Existing `scope.findings` item shape and deterministic order remain unchanged.
   It becomes an at-most-128 current prefix with exact `finding_count` and
   `findings_truncated`; compact output adds only current finding and clean/
@@ -98,7 +101,8 @@
 - C02 may seed exact v6 rows to prove the C01 read projection because the public
   structured report writer belongs to C03. It must not claim public-submission
   coverage, add event variants, write report rows, alter correction/promotion,
-  or implement C03 retry/replay behavior.
+  or implement C03 retry/replay behavior. Seeded unlinked clean rows exercise the
+  legacy exact-scope contract, not future authored-clean provenance.
 - Preserve the dashboard route and view shape; add only compatibility evidence
   for its existing bounded current-finding summary. Do not add report detail,
   editing, submission, or historical paging to the dashboard.
@@ -155,13 +159,13 @@
     partition, deterministic first-128 finding summary, and both page results;
   - a changed role cursor is distinguished from invalid page input, while a
     current non-null cursor can restart with null item cursors;
-  - parsed parent/child scope includes exact descendant findings, clean ancestor
-    evidence, and linked changes-requested evidence; sibling reports and sibling
-    finding IDs never leak;
+  - parsed parent/child scope includes exact descendant findings and linked
+    changes-requested evidence; sibling reports and sibling finding IDs never
+    leak, and every unlinked evidence row is excluded from descendants;
   - repeated reports against one snapshot remain distinct by evidence identity
-    and link set; association order is ordinal; migrated/unlinked evidence is
-    exact-scope-only with an empty matching list and legacy finding link fields
-    remain null;
+    and link set; association order is ordinal; migrated/unlinked clean and
+    changes-requested evidence are exact-scope-only with an empty matching list,
+    and legacy finding link fields remain null;
   - stored enum, hierarchy, UUID, sequence, and nullability drift fails closed;
     result construction is bounded before authored strings are materialized;
   - `lifecycle.rs` no longer owns scoped finding SQL, and no public adapter,
@@ -214,6 +218,8 @@
   - JSON returns complete authored fields, exact current/invalidated state,
     independent totals and `next_after`, and no cross-workspace/project/sibling
     rows or association identities;
+  - public child-scope readback excludes an ancestor unlinked clean evidence row
+    while exact-scope readback retains it with an empty matching list;
   - ordinary JSON and compact status accept 129 current findings, retain exactly
     the prior deterministic first 128 summary items, and expose count 129 plus
     truncation true; compact current evidence counts equal the JSON partition
@@ -248,9 +254,9 @@
 - Scoped JSON walks complete finding and evidence sets independently at the exact
   captured current role cursor with stable totals, canonical UUID cursors, and
   explicit stale-restart behavior.
-- Parsed scope, disposition-aware evidence inclusion, and immutable report links
-  preserve child attribution, exclude siblings/workspaces/projects, distinguish
-  repeated reports, and leave migrated records explicitly unlinked.
+- Parsed scope and immutable report links preserve attributable child findings,
+  exclude siblings/workspaces/projects, distinguish repeated reports, and keep
+  every currently unlinked evidence row explicit and exact-scope-only.
 - Existing status summaries succeed beyond 128 current findings as an exact
   first-128 prefix with count/truncation; compact counts and JSON current-state
   partitions agree without exposing authored detail.
@@ -294,7 +300,8 @@ Publish and remotely verify the clean C02 candidate from `main`. Report the
 candidate and observed remote-main SHA, additive review-page request/result
 schema, role-cursor and stale-restart contract, report-association read
 vocabulary, bounded summary/count behavior, unchanged v6/API/dependency/root
-effects, and C03's ready production-write entry state.
+effects, and C03's obligation to add durable authored-clean provenance before
+clean evidence may cover descendant scopes.
 
 ### Genuine blockers
 
