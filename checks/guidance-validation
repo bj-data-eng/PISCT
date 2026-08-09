@@ -37,7 +37,7 @@ allowed = {
 }
 
 
-def git_names(*arguments: str) -> set[str]:
+def git_lines(*arguments: str) -> list[str]:
     result = subprocess.run(
         ["git", *arguments],
         cwd=root,
@@ -45,13 +45,38 @@ def git_names(*arguments: str) -> set[str]:
         stdout=subprocess.PIPE,
         text=True,
     )
-    return {line for line in result.stdout.splitlines() if line}
+    return [line for line in result.stdout.splitlines() if line]
 
 
-changed = git_names("diff", "--name-only", "--diff-filter=ACDMRTUXB", f"{base}..HEAD")
-changed |= git_names("diff", "--name-only", "--diff-filter=ACDMRTUXB", "HEAD")
-untracked = git_names("ls-files", "--others", "--exclude-standard")
-changed |= {path for path in untracked if not path.startswith("tmp/")}
+changed: set[str] = set()
+for commit in git_lines("rev-list", "--reverse", "--topo-order", f"{base}..HEAD"):
+    commit_paths = set(
+        git_lines(
+            "diff-tree",
+            "--no-commit-id",
+            "--name-only",
+            "--diff-filter=ACDMRTUXB",
+            "-r",
+            f"{commit}^",
+            commit,
+        )
+    )
+    owned_paths = commit_paths & allowed
+    if not owned_paths:
+        continue
+    outside_paths = commit_paths - allowed
+    if outside_paths:
+        raise SystemExit(
+            "owned-artifact commit changed outside path: "
+            f"commit={commit}, outside={sorted(outside_paths)}"
+        )
+    changed.update(owned_paths)
+
+worktree_paths = set(
+    git_lines("diff", "--name-only", "--diff-filter=ACDMRTUXB", "HEAD")
+)
+untracked_paths = set(git_lines("ls-files", "--others", "--exclude-standard"))
+changed.update((worktree_paths | untracked_paths) & allowed)
 
 print("ARTIFACT INVENTORY")
 for path in sorted(changed):
