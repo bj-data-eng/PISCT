@@ -24,10 +24,10 @@ branches. The parent-reopening branch proceeds through C02 and C03: first
 establish completion/session/replay state, then close scoped additive authoring,
 replacement review, reconciliation, and the public operation. In parallel, C04
 uses the published C01 issue ledger/cursor foundation without depending on or
-coupling issue state to lifecycle. C05 is the explicit join: it starts only from
-clean candidates for both C03 and C04 and integrates both outcomes into the
-dashboard, raw MCP contract, documentation, plugin metadata, and coordinator
-guidance.
+coupling issue state to lifecycle. C05 is the explicit join: it receives the
+exact clean C03 and C04 candidates, owns their reconciliation into one verified
+leaf source, and then integrates both outcomes into the dashboard, raw MCP
+contract, documentation, plugin metadata, and coordinator guidance.
 
 ## P08-C01. Canonical v7 persistence foundation
 
@@ -142,25 +142,33 @@ guidance.
 - Specification sections: P08-S01 and P08-S02 complete boundary; P08-S04 public
   compatibility; readback portions of P08-S05; public contracts in P08-S07,
   P08-S12, and P08-S13; P08-S16 through P08-S21.
-- Prerequisites: clean P08-C03 and P08-C04 candidates are published and remotely
-  verified from their declared branches; both product outcomes are available
-  through direct production MCP boundaries and integrated before C05 work
-  begins.
-- Entry state: focused behavior exists, while dashboard issue/reopen views, raw
-  stdio coverage, compiled 26-tool inventory/fingerprints, complete lifecycle
-  oracle, repository/plugin documentation, and persistent-one-task-brief
-  coordinator guidance are not yet reconciled as one release candidate.
-- Bounded outcome: dashboard projections and UI show deterministic bounded
-  issue and reopen state without conflating findings; raw MCP stdio and compiled
-  discovery expose the exact three new tools and additive stage/status shapes;
-  conformance covers completed-parent reopening and issue behavior; repository,
-  plugin, and bundled guidance describe v7, issues, and reusable project
-  extension from source without making issue text implementation authority.
-- Exit evidence: direct and raw transport behavior agree, compiled schema/help
-  fingerprints and the 26-tool inventory agree with source, dashboard bounds and
-  ordering are exact, guidance validators and documentation links are clean,
-  the complete repository verification contract passes, and the leaf handoff
-  names the exact public/persistence effects without root mutation.
+- Prerequisites: exact clean P08-C03 and P08-C04 candidates are published and
+  remotely verified from their declared branches. The C05 cycle plan records
+  both immutable heads, selects the C03 head as its single cycle base, and names
+  the C04 head as the second integration input; neither candidate is presumed
+  to contain the other.
+- Entry state: two independently clean product candidates exist, but no unified
+  candidate exists yet. Dashboard issue/reopen views, raw stdio coverage,
+  compiled 26-tool inventory/fingerprints, complete lifecycle oracle,
+  repository/plugin documentation, and persistent-one-task-brief coordinator
+  guidance are also not yet reconciled as one release candidate.
+- Bounded outcome: C05 first integrates the exact C04 range onto its recorded
+  C03 cycle base, resolves only interactions between the reviewed candidates,
+  and proves the unified direct behavior before presentation work. Dashboard
+  projections and UI then show deterministic bounded issue and reopen state
+  without conflating findings; raw MCP stdio and compiled discovery expose the
+  exact three new tools and additive stage/status shapes; conformance covers
+  completed-parent reopening and issue behavior; repository, plugin, and
+  bundled guidance describe v7, issues, and reusable project extension from
+  source without making issue text implementation authority.
+- Exit evidence: the C05 range identifies both immutable inputs and the exact
+  integration commit; focused parent-reopen and issue suites pass immediately
+  after integration; direct and raw transport behavior agree; compiled
+  schema/help fingerprints and the 26-tool inventory agree with source;
+  dashboard bounds and ordering are exact; guidance validators and
+  documentation links are clean; the complete repository verification contract
+  passes; and the leaf handoff names the exact public/persistence effects
+  without root mutation.
 - Handoff: publish and remotely verify the clean C05 candidate; provide its
   immutable SHA, v7/tool-contract impacts, and separately owned root follow-up.
 
@@ -169,8 +177,9 @@ guidance.
 P08 sequence completion requires five clean, published, remotely verified leaf
 cycles in dependency order: C01 first; C02 then C03 on the parent-reopening
 branch; C04 independently after C01; and C05 only after both C03 and C04 are
-clean and integrated. The final leaf source satisfies P08-S21 with canonical
-v7, 26 exact MCP tools, extensible completed P/I/S/C parents, first-class issues
-on P/I/S/C/T, deterministic dashboard/readback, no new dependency or unsafe
-code, and no root mutation. Any root gitlink or generated product API refresh
-remains a separately authorized root integration cycle.
+clean, with C05 itself owning their unified candidate. The final leaf source
+satisfies P08-S21 with canonical v7, 26 exact MCP tools, extensible completed
+P/I/S/C parents, first-class issues on P/I/S/C/T, deterministic
+dashboard/readback, no new dependency or unsafe code, and no root mutation. Any
+root gitlink or generated product API refresh remains a separately authorized
+root integration cycle.
