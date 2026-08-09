@@ -22,8 +22,8 @@ publication, purge, or direct-database authority.
   workspace; purge removes all extension rows so a new incarnation starts at
   zero. Failed migration or projection maintenance publishes no partial state,
   and every other schema family fails closed.
-- Rebuildable projections own current lifecycle, assignment, evidence, and
-  dashboard views.
+- Rebuildable projections own current lifecycle, assignment, evidence, issue,
+  and dashboard views.
 - Git owns source objects, topology, repository history, and commit identity.
 - `plans/Pxx-*` is a deterministic Git projection of one reviewed planning
   snapshot, never an editing surface or mutable status record.
@@ -80,7 +80,7 @@ distinct registered worktrees.
 
 ## Tool Discovery
 
-The finalized router and `tools/list` own exactly 23 tools with no aliases.
+The finalized router and `tools/list` own exactly 25 tools with no aliases.
 Treat any mismatch between discovery and an expected operation as a contract
 failure. Compact text is the default for reads; request typed JSON only when the
 current decision requires fields omitted from the compact view.
@@ -90,6 +90,35 @@ name before acting. Its compact response states parameters, accepted path kinds,
 preconditions, effects, next action, recovery, and a minimal example;
 `format: "json"` returns the exact finalized descriptor exposed by `tools/list`.
 Never inspect repository source or the database to discover an MCP contract.
+
+## First-Class Issue Flow
+
+Use `coordinator_issue` to create, edit, comment on, or transition an issue on
+any existing P/I/S/C/T attachment, including a completed or archived entity.
+Creation supplies the current workspace issue cursor. Every later mutation also
+supplies the server-owned issue ID and current positive revision. Preserve the
+normalized request until its response is confirmed: an exact retry returns the
+original byte-equivalent receipt even after its guards become old. A changed
+request with a stale issue cursor or revision returns retryable
+`stale_generation` without effect; call `issue_read`, then rebuild the request
+from the returned cursor and revision.
+
+Use `issue_read` at the smallest exact scope. A list can include parsed
+descendants and filter by the closed state and priority sets. A detail read must
+use the issue's immutable attachment path and returns current content plus
+immutable history. Limits are 1 through 128. Omit `issue_cursor` only on a first
+page; list and history continuations require the cursor returned by that page.
+Reuse it until completion. If any issue mutation makes it stale, restart from a
+fresh first page. Summary is the default; JSON returns the complete structured
+result without duplicate text.
+
+An issue is not a planning-review finding, task, or document. Findings remain
+immutable review evidence, while tasks and structured documents own lifecycle
+and implementation direction. Issue text is never implementation authority.
+Convert accepted issue intent into canonical planning and task authoring before
+implementation. No issue mutation advances, blocks, reopens, invalidates, or
+otherwise changes lifecycle, assignments, action eligibility, planning-review
+evidence, or findings.
 
 ## Normal Coordinator Flow
 

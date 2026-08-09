@@ -16,7 +16,8 @@ registry, case total, digest, or planning ledger.
 
 Fast conformance is part of the ordinary all-targets gate. It executes the
 registered fast cases and fast imperative behavior, including compiled
-discovery/help parity and structured planning-review transport:
+discovery/help parity, the exact 25-tool inventory, closed issue schemas, and
+structured planning-review and first-class issue transport:
 
 ```sh
 cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
@@ -71,6 +72,17 @@ changed retry rejection, invalid report rejection, cursor-pinned JSON pages,
 compact counts, and no-effect public readback. The harness does not derive
 acceptance from test names, source parsing, planning identifiers, or a prose
 checklist.
+
+First-class issue transport proves `coordinator_issue` creation, exact retry,
+changed stale rejection, compact `issue_read` listing, and JSON detail/history
+readback through public stdio. Discovery also proves the two closed issue schemas
+and their place in the exact inventory. Focused service contracts outside this
+executable harness cover edit, comment, state transition, cursor-pinned
+continuation, compact/JSON parity, and P/I/S/C/T attachment, including
+completed and archived entities. They also cover exact-versus-descendant scope,
+structured error framing, and
+no lifecycle, assignment, planning-review, or finding effect. The running router
+and observed responses, not issue prose, remain the contract authority.
 
 ## Diagnostics And Cleanup
 

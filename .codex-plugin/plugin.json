@@ -1,7 +1,7 @@
 {
   "name": "surgeist-agent",
-  "version": "0.8.0+codex.20260728184404",
-  "description": "Server-owned hierarchy coordination, role prompts, verification, and disciplined Surgeist delivery.",
+  "version": "0.8.0+codex.20260809213156",
+  "description": "Server-owned hierarchy and issue coordination, role prompts, verification, and disciplined Surgeist delivery.",
   "author": {
     "name": "bj-data-eng",
     "url": "https://github.com/bj-data-eng"
@@ -20,7 +20,7 @@
   "interface": {
     "displayName": "Surgeist Agent",
     "shortDescription": "Coordinate server-owned canonical paths",
-    "longDescription": "Use the exact local v7 coordination plane for server-owned hierarchy, frozen role prompts, structured planning-review reports with retryable receipts and paged readback, report-free administrative recovery, strict manifest v2 import, and the compiled 23-tool contract.",
+    "longDescription": "Use the exact local v7 coordination plane and compiled 25-tool contract for server-owned hierarchy, first-class issue mutation and cursor-pinned readback, frozen role prompts, structured planning-review reports, report-free administrative recovery, and strict manifest v2 import.",
     "developerName": "bj-data-eng",
     "category": "Developer Tools",
     "capabilities": [

@@ -15,8 +15,9 @@ Turso owns:
 
 - structured project, initiative, sequence, cycle, and task documents;
 - immutable document revisions and generated planning snapshots;
-- current lifecycle, assignment, dependency, finding, verification, generation,
-  publication, and purge state;
+- current lifecycle, assignment, dependency, finding, issue, verification,
+  generation, publication, and purge state;
+- receipt-backed issue mutations plus immutable issue attachment and history;
 - append-only coordination and Git event ledgers; and
 - rebuildable current-state projections.
 
@@ -74,7 +75,7 @@ remains ineligible until that task review is accepted.
 
 ## MCP And Dashboard Contract
 
-The exact no-alias 23-tool inventory is stated once in the
+The exact no-alias 25-tool inventory is stated once in the
 [MCP reference](docs/mcp-reference.md) and checked against the compiled router.
 Requests and results are typed Rust models with generated, fully inlined MCP
 schemas. Read operations default to compact text and accept `"format": "json"`
@@ -127,6 +128,43 @@ in JSON review pages. The loopback dashboard remains a bounded, read-only
 current-finding consumer. It is not authority for authored report history,
 review cleanliness, paging, finding resolution, or submission.
 
+### First-Class Issues
+
+Issues are independent coordination records attached immutably to any existing
+project, initiative, sequence, cycle, or task, including completed and archived
+entities. `coordinator_issue` creates a server-identified issue and edits,
+comments on, or transitions that same issue through its closed state model.
+Every request carries the current workspace issue cursor; edits, comments, and
+transitions also carry the current issue revision. A successful mutation
+advances the issue revision and workspace issue cursor exactly once and appends
+immutable history without changing the attachment.
+
+Receipt lookup precedes live concurrency guards. Repeating the same normalized
+request therefore returns the original byte-equivalent result even when its
+submitted cursor and revision are now old. A changed request with a stale issue
+cursor or revision returns retryable `stale_generation` with the failed guard's
+expected and observed values and writes nothing. Re-read before rebuilding that
+request; do not guess either guard.
+
+`issue_read` lists issues at one exact P/I/S/C/T scope or its parsed descendants
+with optional state and priority filters, and reads exact issue detail plus
+immutable history only at the issue's attachment path. List rows use canonical
+issue-ID order. Pages are limited to 1 through 128 items and return an exact
+total, continuation, and pinned issue cursor. A first page may omit the cursor;
+`after` and history continuations require the cursor returned by the first page.
+Any intervening issue mutation makes that continuation stale. Compact summary
+is the default; `"format": "json"` returns structured detail and paging fields
+without duplicate text.
+
+An issue is not a planning-review finding, lifecycle task, or structured
+document. Findings remain immutable review evidence tied to frozen planning
+revisions; tasks and documents remain the implementation authority.
+Issue text is never implementation authority: convert accepted issue intent
+into the canonical planning documents and task flow before implementing it.
+Creating, editing, commenting on, transitioning, or resolving an issue does not advance,
+block, reopen, invalidate, or otherwise drive lifecycle, assignment, planning
+review, finding, or action-eligibility state.
+
 The `dashboard_open` tool returns a service-owned loopback URL. A scoped URL
 contains one full workspace provenance key, one project path, and one focus
 path. The single MCP widget resource,
@@ -161,6 +199,8 @@ checks/node-tests
 cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
 cargo build --offline --locked --release --bin surgeist-agent-mcp
 cargo run --offline --locked --bin surgeist-agent-mcp -- --help
+cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_issue --help
+cargo run --offline --locked --bin surgeist-agent-mcp -- issue_read --help
 cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
 cargo doc --offline --locked --no-deps
 ```

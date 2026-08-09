@@ -13,6 +13,7 @@ inlined before discovery.
 | `coordinator_next` | Return or reserve the next dependency-eligible action. |
 | `coordinator_prompt` | Compile the frozen coordinator prompt for one path. |
 | `coordinator_create` | Allocate one server-owned project or authorized child path. |
+| `coordinator_issue` | Create, edit, comment on, or transition one first-class issue attached to an existing P/I/S/C/T entity. |
 | `coordinator_edit` | Atomically edit structured sections and action dependencies. |
 | `coordinator_publish` | Publish a revision or snapshot, or prepare and attest a publication operation. |
 | `coordinator_verify` | Run and persist coordinator-owned verification evidence. |
@@ -25,6 +26,7 @@ inlined before discovery.
 | `reviewer_verify` | Run bounded reviewer verification without writing coordination state. |
 | `document_read` | Read one draft or immutable revision with bounded sections. |
 | `document_search` | Search bounded headings and bodies under a canonical scope. |
+| `issue_read` | Read one cursor-pinned bounded issue list or exact detail and immutable history page. |
 | `git_evidence` | Read bounded direct and recursive Git evidence for one canonical scope. |
 | `commit_validate` | Validate a Surgeist commit message without reading Git or Turso. |
 | `dashboard_open` | Return the service-owned loopback dashboard URL. |
@@ -33,7 +35,7 @@ inlined before discovery.
 | `admin_import` | Validate and atomically import the canonical bootstrap packet. |
 | `admin_purge` | Preview or execute one confirmation-bound whole-workspace purge selected by project path. |
 
-The inventory is fixed at exactly twenty-three (23) tools. This table is the
+The inventory is fixed at exactly twenty-five (25) tools. This table is the
 sole human-maintained inventory and is checked against the compiled
 `ToolName::ALL` registry.
 
@@ -49,6 +51,65 @@ For development of this crate, pass one operation name followed by `--help` to
 `surgeist-agent-mcp`. The binary renders the same compact contract without
 opening Turso or starting the runtime. An operation name without `--help` is
 rejected.
+
+## First-Class Issues
+
+`coordinator_issue` accepts one closed `command` variant:
+
+| Operation | Required concurrency fields | Effect |
+| --- | --- | --- |
+| `create` | `path`, `expected_issue_cursor` | Create one server-owned UUIDv7 issue with normalized title, detail, and priority. |
+| `edit` | `path`, `issue_id`, `expected_issue_cursor`, `expected_revision` | Replace normalized title, detail, and priority; a no-op is rejected. |
+| `comment` | `path`, `issue_id`, `expected_issue_cursor`, `expected_revision` | Append one normalized immutable comment history entry. |
+| `transition` | `path`, `issue_id`, `expected_issue_cursor`, `expected_revision` | Apply one allowed state transition with a non-empty reason. |
+
+Priority is one of `low`, `normal`, `high`, or `critical`. State is one of
+`open`, `in_progress`, `blocked`, `resolved`, or `closed`. Attachments accept
+every existing project, initiative, sequence, cycle, and task, including
+completed or archived entities. The server fixes the workspace, entity ID,
+canonical path, and kind at creation; later mutation cannot move an issue.
+Each successful operation advances the issue revision and the workspace issue
+cursor once and appends immutable history in the same receipt-backed
+transaction.
+
+The request receipt is resolved before live cursor and revision guards. An
+exact normalized retry returns the original byte-equivalent result. A changed
+request using an old issue cursor or revision returns retryable
+`stale_generation`; its `ToolFailure` message names the failed issue guard and
+its existing expected/observed generation fields carry the submitted and live
+values. A stale, no-op, invalid transition, mismatched attachment, or malformed
+request has no mutation effect.
+
+`issue_read` has two closed query variants:
+
+- `list` reads the exact `path` or its parsed descendants when
+  `include_descendants` is true. Optional `states` and `priorities` filters must
+  be non-empty and contain no duplicates. Results use canonical issue-ID order
+  and return `items`, the exact filtered `total`, nullable `next_issue_id`, and
+  the pinned `issue_cursor`.
+- `detail` requires the issue's exact immutable attachment path and returns full
+  current content plus immutable history in revision order and nullable
+  `next_history_revision`. Ancestor, descendant, and sibling paths cannot read
+  alternate detail.
+
+Both variants use limits from 1 through 128. The first page may omit
+`issue_cursor`; list `after` and `history_after_revision` continuations require
+the cursor returned by that first page. Reuse the same cursor on every page.
+Any intervening issue mutation returns retryable `stale_generation` before rows
+are returned, so restart from a fresh first page. Summary is the default and
+reports the cursor, count, and continuation facts; `"format": "json"` returns
+only the complete structured list or detail result. Foreign-workspace requests
+retain non-leaking authority/not-found framing, while a same-workspace detail
+path mismatch returns `coordination_rejected`.
+
+Issues, planning-review findings, tasks, and documents are distinct. Findings
+are immutable reviewer evidence against frozen revisions. Tasks and structured
+documents own lifecycle and implementation direction. Issue text is never
+implementation authority; translate accepted issue intent into canonical
+planning and task authoring before implementation. Issue creation, editing,
+comments, transitions, and reads do not advance, block, reopen, invalidate, or
+otherwise change lifecycle, assignments, action eligibility, planning-review
+evidence, or findings.
 
 ## Structured Authoring
 
@@ -188,7 +249,8 @@ order, but is now an at-most-128 prefix. `finding_count` is the complete current
 count and `findings_truncated` says whether the prefix is partial. Compact status
 adds only current finding count/shown/truncation and current clean and
 changes-requested evidence counts; it does not emit authored detail. Complete
-text is available through the JSON pages. These reads expose the v6 projection
+text is available through the JSON pages. These reads expose the current
+planning-review projection
 and the records created by structured planning-review submission. The dashboard
 remains a bounded current-finding consumer; it is not authority for report
 history, review cleanliness, page traversal, finding resolution, or mutation.
