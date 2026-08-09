@@ -24,6 +24,9 @@ the coordinator.
    `../workflow/references/review-rubrics.md`. Apply only the universal protocol
    and the section selected by the profile:
 
+   For task, holistic-cycle, or root-integration review involving behavior or
+   test evidence, also load `../workflow/references/testing.md`.
+
 | Profile | Scope |
 | --- | --- |
 | `surgeist-planning-reviewer` | one planning snapshot or document action |

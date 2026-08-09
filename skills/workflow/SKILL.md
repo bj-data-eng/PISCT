@@ -22,7 +22,8 @@ decision; mutable task data comes from frozen coordination prompt envelopes.
 3. Inspect status only in scoped repositories and preserve unrelated work. If it
    cannot be isolated, stop with exact evidence.
 4. Load `references/invariants.md` and `references/canonical-gate.md`. Load
-   `references/debugging-and-testing.md` for defects,
+   `references/debugging.md` for defects, `references/testing.md` whenever
+   implementation changes behavior or tests,
    `references/design-and-writing.md` for planning or instruction work,
    `references/review-rubrics.md` for review, and
    `references/handoff-contracts.md` for cross-repository transfer.

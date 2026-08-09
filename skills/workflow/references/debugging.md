@@ -1,4 +1,4 @@
-# Surgeist Debugging And Test Evidence
+# Surgeist Debugging Evidence
 
 Use this reference for every reported defect, failing check, intermittent test,
 unexpected integration result, or corrective implementation that did not remove
@@ -50,19 +50,11 @@ existing non-mutating observability at the narrowest owning boundary. If new
 instrumentation is necessary, follow step 5; do not silently widen a diagnosis or
 ship a speculative correction merely because it is plausible.
 
-## 2. Corrective-Implementation Loop
+## 2. Failed-Correction Gate
 
-Only a confirmed cause enters implementation:
-
-1. create the smallest behavior-revealing regression test through the owning
-   front door;
-2. run it and prove RED for the confirmed cause rather than setup, timing noise, or
-   a different failure;
-3. implement the smallest complete correction;
-4. prove focused GREEN, run affected regression evidence, then refactor while the
-   focused behavior remains green;
-5. if the original symptom or RED persists, remove unsupported corrective changes
-   from the candidate range and return to the root-cause gate with the new evidence.
+When the original symptom or focused RED persists after a corrective implementation,
+remove unsupported corrective changes from the candidate range and return to the
+root-cause gate with the new evidence.
 
 A **failed correction** is one committed or reviewable code change intended to
 remove the same reproduced symptom that does not do so or creates a materially
@@ -73,47 +65,10 @@ applicable specification. This is an architecture/specification review, not an
 automatic user question. Ask the user only if that review exposes materially
 different product outcomes requiring undelegated authority.
 
-## 3. Test-Double Discipline
-
-- Exercise real implementation and public or crate front-door behavior by default.
-- Never add a public, feature-gated, or otherwise production-visible API solely to
-  let a test inspect internals. Move the assertion to observable behavior or use a
-  private test harness inside the owning module.
-- Before replacing a dependency, enumerate the side effects and semantics relevant
-  to the behavior: validation, mutation, ordering, lifecycle, events, errors,
-  cancellation, capability checks, and cleanup.
-- Use the narrowest typed fake or recorder that preserves those relevant semantics.
-  A mock that returns convenient values while bypassing the behavior under test is
-  not evidence.
-- Assert a call, count, or command only when that interaction is itself the owned
-  observable contract. Otherwise assert the resulting state, event, error, or
-  externally visible effect.
-- Keep fake and production paths aligned on normalized commands, validation, state
-  transitions, events, failures, and capabilities. A deliberate difference must be
-  named in the test contract.
-- Name tests for the triggering condition and observable outcome, not the function
-  or mock method they happen to exercise.
-
-## 4. Asynchronous And Timing Evidence
-
-Wait for an observable condition, not elapsed hope.
-
-Preferred order:
-
-1. subscribe to the owned event or completion notification before triggering work;
-2. await a state transition or count through the owning test harness;
-3. use bounded polling only when no notification exists, re-reading fresh state on
-   every attempt.
-
-Every wait has a deadline derived from the test environment and reports the last
-observed state, relevant events, and elapsed time on timeout. Do not cache the
-predicate before polling. An arbitrary sleep is allowed only when elapsed timing is
-the behavior under test; place it after the triggering condition and document the
-interval, tolerance, and reason.
-
-## 5. Debugging Completion Evidence
+## 3. Debugging Completion Evidence
 
 Report the reproduction, confirmed cause and owner, hypothesis/probe evidence,
-regression RED and GREEN, affected command matrix, correction-attempt count, and
-whether temporary instrumentation was removed. “Could not reproduce,” “seems
-fixed,” or a passing broad suite without focused evidence is not completion.
+required regression behavior, correction-attempt count, and whether temporary
+instrumentation was removed. “Could not reproduce” or “seems fixed” is not
+completion. Corrective implementation additionally requires the evidence owned by
+`testing.md`.

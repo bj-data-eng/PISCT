@@ -26,8 +26,8 @@ root integration.
    commands, and full SHAs where applicable.
 
 For a failure, intermittent test, or unexpected result, load
-`../workflow/references/debugging-and-testing.md` and complete only its
-read-only root-cause gate. If a probe requires mutation, return the exact proposed
+`../workflow/references/debugging.md` and complete only its read-only root-cause
+gate. If a probe requires mutation, return the exact proposed
 mutation as a scope-authority blocker for the coordinator. For Rust type, state,
 conversion, ownership, or error-model analysis, use
 `$surgeist-agent:rust-modeling`.

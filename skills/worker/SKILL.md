@@ -19,7 +19,8 @@ Implement exactly one canonical action path in its owning repository.
 3. Read the repository's applicable `AGENTS.md`, manifest, and directly relevant
    source, tests, and local guidance. Load
    `../workflow/references/invariants.md`; for defects also load
-   `../workflow/references/debugging-and-testing.md`. Use
+   `../workflow/references/debugging.md`; whenever behavior or tests change,
+   load `../workflow/references/testing.md`. Use
    `$surgeist-agent:rust-modeling` when the envelope requires Rust model or API
    work.
 4. Confirm the worktree, base, status, and write scope match the envelope before
