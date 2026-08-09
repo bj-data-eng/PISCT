@@ -19,13 +19,15 @@
 
 Both outcomes require one canonical v7 persistence foundation. The exact schema
 and v5/v6 migration chain land first so later lifecycle and issue events never
-target a provisional catalog. Parent reopening is the blocking lifecycle defect
-and proceeds next in two cycles: first establish completion/session/replay state,
-then close scoped additive authoring, replacement review, reconciliation, and
-the public operation. Issue mutation and readback then use the already-published
-v7 ledger/cursor foundation without coupling issue state to lifecycle. The final
-cycle integrates both outcomes into the dashboard, raw MCP contract,
-documentation, plugin metadata, and coordinator guidance.
+target a provisional catalog. After C01, delivery splits into two independent
+branches. The parent-reopening branch proceeds through C02 and C03: first
+establish completion/session/replay state, then close scoped additive authoring,
+replacement review, reconciliation, and the public operation. In parallel, C04
+uses the published C01 issue ledger/cursor foundation without depending on or
+coupling issue state to lifecycle. C05 is the explicit join: it starts only from
+clean candidates for both C03 and C04 and integrates both outcomes into the
+dashboard, raw MCP contract, documentation, plugin metadata, and coordinator
+guidance.
 
 ## P08-C01. Canonical v7 persistence foundation
 
@@ -48,7 +50,8 @@ documentation, plugin metadata, and coordinator guidance.
   and corrupt-family behavior is observable through production database-family
   and store opening; applicable repository checks pass.
 - Handoff: publish the clean C01 candidate and provide its verified remote SHA,
-  v7 identity/digest, exact migration bases, and projection contracts to C02.
+  v7 identity/digest, exact migration bases, reauthoring projection contracts
+  to C02, and issue relation/cursor contracts to the independent C04 branch.
 
 ## P08-C02. Parent completion and reauthoring session state
 
@@ -103,7 +106,7 @@ documentation, plugin metadata, and coordinator guidance.
   replanning compatibility; applicable repository checks pass.
 - Handoff: publish the clean C03 candidate and provide its verified remote SHA,
   finalized reopen schemas/help, lifecycle-stage/status shape, and end-to-end
-  project evidence to C04.
+  project evidence to the C05 integration join.
 
 ## P08-C04. First-class issue mutation and readback
 
@@ -112,8 +115,9 @@ documentation, plugin metadata, and coordinator guidance.
   issue ownership/evidence in P08-S03 and P08-S04; P08-S11 through P08-S15;
   P08-S17.1 and P08-S17.2; P08-S18; P08-S19.2 and public portions of
   P08-S19.3; applicable P08-S20; P08-S21 clauses 4 through 6.
-- Prerequisites: P08-C03 is published and remotely verified; canonical v7 and
-  the complete hierarchy/workspace authority model are current.
+- Prerequisites: P08-C01 is published and remotely verified with canonical v7,
+  issue relations/cursors/receipts, and the existing hierarchy/workspace
+  authority model available. C04 has no dependency on P08-C02 or P08-C03.
 - Entry state: the schema has reserved issue relations but no issue semantic
   model, role events/reducers, mutation receipts, cursor-pinned reader, or
   public issue tools.
@@ -138,8 +142,10 @@ documentation, plugin metadata, and coordinator guidance.
 - Specification sections: P08-S01 and P08-S02 complete boundary; P08-S04 public
   compatibility; readback portions of P08-S05; public contracts in P08-S07,
   P08-S12, and P08-S13; P08-S16 through P08-S21.
-- Prerequisites: P08-C04 is published and remotely verified with both product
-  outcomes available through direct production MCP boundaries.
+- Prerequisites: clean P08-C03 and P08-C04 candidates are published and remotely
+  verified from their declared branches; both product outcomes are available
+  through direct production MCP boundaries and integrated before C05 work
+  begins.
 - Entry state: focused behavior exists, while dashboard issue/reopen views, raw
   stdio coverage, compiled 26-tool inventory/fingerprints, complete lifecycle
   oracle, repository/plugin documentation, and persistent-one-task-brief
@@ -161,8 +167,10 @@ documentation, plugin metadata, and coordinator guidance.
 ## Completion boundary
 
 P08 sequence completion requires five clean, published, remotely verified leaf
-cycles in the stated order. The final leaf source satisfies P08-S21 with
-canonical v7, 26 exact MCP tools, extensible completed P/I/S/C parents,
-first-class issues on P/I/S/C/T, deterministic dashboard/readback, no new
-dependency or unsafe code, and no root mutation. Any root gitlink or generated
-product API refresh remains a separately authorized root integration cycle.
+cycles in dependency order: C01 first; C02 then C03 on the parent-reopening
+branch; C04 independently after C01; and C05 only after both C03 and C04 are
+clean and integrated. The final leaf source satisfies P08-S21 with canonical
+v7, 26 exact MCP tools, extensible completed P/I/S/C parents, first-class issues
+on P/I/S/C/T, deterministic dashboard/readback, no new dependency or unsafe
+code, and no root mutation. Any root gitlink or generated product API refresh
+remains a separately authorized root integration cycle.
