@@ -100,6 +100,9 @@
   Opening rejects any checked-out or blocked action in that project. Existing
   assignment/action/snapshot/Git evidence is paused only by stage selection and
   is never released, rewritten, or invalidated.
+- Until C04 adds candidate-gated completion, generic submit rejects `completed`
+  and `accepted` for a reauthoring author with no event, state, reservation, or
+  lifecycle effect. Only normal blocking and the modeled full return are admitted.
 - Existing `coordinator_next` and `coordinator_prompt` may select/check out the
   session action. Reauthoring creation permits the reopened
   parent itself as a parent, or a descendant parent created by that same session.
@@ -290,16 +293,17 @@
 - RED evidence:
   - `author_return_restores_exact_stage_and_releases_only_session_assignment`;
   - `return_archives_session_entities_without_reusing_paths_or_codes`;
+  - `reauthoring_submit_rejects_completed_and_accepted_before_candidate_support`;
   - `return_rejects_pending_completed_candidate_review_and_foreign_actions`;
   - `returned_parent_can_open_next_generation_with_immutable_prior_history`;
   - `return_interruption_lost_ack_restart_and_rebuild_are_deterministic`;
   - `return_replay_rejects_stage_action_entity_session_and_receipt_corruption`
     each fails for absent return behavior.
 - Acceptance criteria:
-  - ordinary return/release dispatches to the dedicated branch only for a
-    reauthoring author in checked-out or blocked state; pending, completed,
-    accepted, candidate-review, wrong action/session/workspace, and unrelated
-    stages reject without effect;
+  - generic submit cannot complete or accept a reauthoring author before C04;
+    return/release dispatches only for its checked-out or blocked state; pending,
+    completed, accepted, candidate-review, foreign, and unrelated actions reject
+    without any event, action, reservation, session, or lifecycle effect;
   - one transaction appends `parent_reauthoring_returned`, returns the action,
     releases only its reservation/context, archives same-session entities, marks
     the session returned, and restores the event-recorded stage;
@@ -370,12 +374,10 @@ cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
 cargo doc --offline --locked --no-deps
 sh -c 'pattern='\''#\s*!?\s*\[\s*(?:(?:allow|expect)\s*\([^)]*\bunsafe_code\b|unsafe\s*\(|no_mangle\b|export_name\b)|\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)|\bstatic\s+mut\b|\bextern\s*(?:"[^\"]*")?\s*\{'\''; export pattern; { git ls-files -z -- "*.rs"; git ls-files -z --others --exclude-standard -- "*.rs"; } | xargs -0 -n 1 sh -c '\''rg -n --pcre2 "$pattern" "$1"; status=$?; test "$status" -eq 1'\'' sh'
 ```
-
 The configured generated-plans provider remains publication-stage-only. Final
 evidence also includes the exact cycle diff, tracked inventory excluding ignored
 `tmp/`, stage/tool descriptor readback, task reviews, one clean holistic review,
 and exact remote SHA readback after publication.
-
 ### Handoff
 
 Publish and remotely verify the clean C03 candidate from authority `main`.
@@ -383,7 +385,6 @@ Report candidate/remote SHA, completion predicate and ineligibility vocabulary,
 session/open/return event and receipt vocabulary, exact parent-author scope,
 retirement/non-reuse semantics, preserved issue/evidence state, unchanged v7
 digest and 25-tool inventory, and C04's clean public-reopen entry state.
-
 ### Genuine blockers
 
 - A required change would introduce Surgeist-owned `unsafe`.
