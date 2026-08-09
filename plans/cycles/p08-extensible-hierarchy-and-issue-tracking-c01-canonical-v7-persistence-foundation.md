@@ -4,7 +4,7 @@
 
 - Cycle ID: P08-C01
 - Owning repository: `surgeist-agent`
-- Status: draft
+- Status: reviewed
 - Cycle base: `426f058c9e98a358217875a3a459d553909a2829`
 - Reviewed specification:
   `plans/specs/p08-extensible-hierarchy-and-issue-tracking.md`
