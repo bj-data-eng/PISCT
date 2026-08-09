@@ -387,7 +387,7 @@ async fn coordinator_status_pages_review_records_from_current_cursor() {
     let records = &first["scope"]["review_records"];
     let cursor = records["review_cursor"].as_u64().expect("review cursor");
     assert_eq!(records["findings"]["total"], 4);
-    assert_eq!(records["evidence"]["total"], 3);
+    assert_eq!(records["evidence"]["total"], 1);
     assert_eq!(records["findings"]["items"][0]["finding_id"], id(100));
     assert_eq!(records["findings"]["items"][0]["evidence_id"], id(300));
     assert_eq!(
@@ -425,8 +425,8 @@ async fn coordinator_status_pages_review_records_from_current_cursor() {
         "invalidated"
     );
     assert_eq!(
-        second["scope"]["review_records"]["evidence"]["items"][1]["state"],
-        "invalidated"
+        second["scope"]["review_records"]["evidence"]["items"][0]["evidence_id"],
+        id(300)
     );
 
     let third = status_json(
@@ -436,7 +436,7 @@ async fn coordinator_status_pages_review_records_from_current_cursor() {
             "format": "json",
             "review_page": {
                 "finding_after": second["scope"]["review_records"]["findings"]["next_after"],
-                "evidence_after": second["scope"]["review_records"]["evidence"]["items"][1]["evidence_id"],
+                "evidence_after": null,
                 "limit": 2,
                 "review_cursor": cursor
             }
@@ -477,6 +477,62 @@ async fn coordinator_status_pages_review_records_from_current_cursor() {
             "leaked isolated row {isolated}"
         );
     }
+}
+
+#[tokio::test]
+async fn unlinked_clean_evidence_is_visible_only_at_its_exact_scope() {
+    let fixture = fixture().await;
+    let (snapshot, _, _) = imported_binding(&fixture, "P02/I01").await;
+    let evidence_id = id(310);
+    insert_evidence(&fixture, &evidence_id, &snapshot, "clean", 1, None).await;
+
+    let exact = status_json(
+        &fixture,
+        status_request(json!({"path": fixture.project.to_string(), "format": "json"})),
+    )
+    .await
+    .expect("exact-scope status");
+    assert_eq!(exact["scope"]["review_records"]["evidence"]["total"], 1);
+    assert_eq!(
+        exact["scope"]["review_records"]["evidence"]["items"][0]["evidence_id"],
+        evidence_id
+    );
+    assert_eq!(
+        exact["scope"]["review_records"]["evidence"]["items"][0]["matching_finding_ids"],
+        json!([])
+    );
+    assert_eq!(exact["scope"]["current_clean_evidence_count"], 1);
+
+    let child = status_json(
+        &fixture,
+        status_request(json!({"path": fixture.scope.to_string(), "format": "json"})),
+    )
+    .await
+    .expect("child-scope status");
+    assert_eq!(child["scope"]["review_records"]["evidence"]["total"], 0);
+    assert_eq!(child["scope"]["current_clean_evidence_count"], 0);
+    assert_eq!(
+        child["scope"]["current_changes_requested_evidence_count"],
+        0
+    );
+
+    let compact = fixture
+        .service
+        .coordinator_status(
+            Parameters(status_request(json!({
+                "path": fixture.scope.to_string(),
+                "format": "summary"
+            }))),
+            caller_metadata(&fixture.repository.canonical_path()),
+        )
+        .await
+        .expect("child compact status")
+        .content[0]
+        .as_text()
+        .expect("child compact status text")
+        .text
+        .clone();
+    assert!(compact.contains("evidence current_clean=0 current_changes_requested=0"));
 }
 
 #[tokio::test]
@@ -647,9 +703,9 @@ async fn compact_status_counts_match_json_current_partition() {
     let scope = &json_status["scope"];
     assert_eq!(scope["finding_count"], 3);
     assert_eq!(scope["findings_truncated"], false);
-    assert_eq!(scope["current_clean_evidence_count"], 1);
+    assert_eq!(scope["current_clean_evidence_count"], 0);
     assert_eq!(scope["current_changes_requested_evidence_count"], 1);
     assert!(compact.contains("findings current=3 shown=3 truncated=false"));
-    assert!(compact.contains("evidence current_clean=1 current_changes_requested=1"));
+    assert!(compact.contains("evidence current_clean=0 current_changes_requested=1"));
     assert!(!compact.contains("authored detail"));
 }

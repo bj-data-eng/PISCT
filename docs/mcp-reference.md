@@ -117,10 +117,11 @@ Finding items include complete authored summary/detail, current or invalidated
 state, nullable legacy assignment/evidence links, and nullable planning-only
 snapshot/revision/section bindings. Evidence items expose disposition, state,
 and only the report-linked finding IDs that belong to the selected scope, in
-report order. Clean ancestor evidence can cover a selected child;
-changes-requested evidence requires a matching linked finding; unlinked legacy
-evidence is included only at its exact snapshot scope and never receives an
-inferred association. Workspace, project, and sibling records remain isolated.
+report order. Linked changes-requested evidence follows its matching report
+links. Unlinked evidence, including clean evidence, is included only at its
+exact snapshot scope and never receives an inferred association. Clean evidence
+cannot cover descendants until C03 adds durable authored-clean event provenance.
+Workspace, project, and sibling records remain isolated.
 
 `scope.findings` keeps its existing item shape and deterministic current-only
 order, but is now an at-most-128 prefix. `finding_count` is the complete current
