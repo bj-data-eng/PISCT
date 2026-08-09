@@ -174,7 +174,7 @@ test("two stdio clients share one coordination service and recover after leader 
     leader.resources(),
     follower.resources()
   ]);
-  assert.equal(leaderTools.length, 23);
+  assert.equal(leaderTools.length, 25);
   assert.deepEqual(followerTools, leaderTools);
   assert.equal(leaderResources.length, 1);
   assert.deepEqual(followerResources, leaderResources);
@@ -260,7 +260,7 @@ test("seventeen plugin processes converge on one recorded leader", async (t) => 
   await Promise.all(clients.map((client) => client.initialize()));
   const inventories = await Promise.all(clients.map((client) => client.tools()));
   for (const inventory of inventories) {
-    assert.equal(inventory.length, 23);
+    assert.equal(inventory.length, 25);
   }
 
   const creates = await Promise.allSettled(

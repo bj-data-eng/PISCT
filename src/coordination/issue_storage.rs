@@ -67,6 +67,74 @@ pub(super) struct IssueListSelection<'a> {
     pub(super) limit: usize,
 }
 
+pub(super) async fn projection_bytes(connection: &Connection) -> Result<Vec<u8>, LifecycleError> {
+    let metadata = collect_rows(
+        connection,
+        "SELECT workspace_id, issue_cursor FROM coordination_issue_metadata
+         ORDER BY workspace_id",
+        2,
+    )
+    .await?;
+    let current = collect_rows(
+        connection,
+        "SELECT issue_id, workspace_id, entity_id, canonical_path, entity_kind, title,
+                detail, priority, state, revision, comment_count, created_sequence,
+                updated_sequence
+         FROM coordination_issues ORDER BY issue_id",
+        13,
+    )
+    .await?;
+    let history = collect_rows(
+        connection,
+        "SELECT issue_id, revision, workspace_id, operation, actor_workspace_id,
+                actor_incarnation, event_id, event_sequence, workspace_sequence,
+                payload_json, resulting_priority, resulting_state
+         FROM coordination_issue_history ORDER BY issue_id, revision",
+        12,
+    )
+    .await?;
+    let receipts = collect_rows(
+        connection,
+        "SELECT actor_workspace_id, actor_incarnation, request_key, workspace_id,
+                incarnation, event_id, issue_id, operation, result_json
+         FROM coordination_issue_receipts
+         ORDER BY actor_workspace_id, actor_incarnation, request_key",
+        9,
+    )
+    .await?;
+    serde_json::to_vec(&serde_json::json!({
+        "metadata": metadata,
+        "current": current,
+        "history": history,
+        "receipts": receipts,
+    }))
+    .map_err(LifecycleError::Serialize)
+}
+
+async fn collect_rows(
+    connection: &Connection,
+    sql: &str,
+    columns: usize,
+) -> Result<Vec<Vec<serde_json::Value>>, LifecycleError> {
+    let mut rows = connection.sql_query(sql, ()).await?;
+    let mut collected = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let mut values = Vec::with_capacity(columns);
+        for index in 0..columns {
+            let value = row.get_value(index)?;
+            values.push(match value {
+                Value::Null => serde_json::Value::Null,
+                Value::Integer(value) => serde_json::json!(value),
+                Value::Real(value) => serde_json::json!(value),
+                Value::Text(value) => serde_json::Value::String(value),
+                Value::Blob(value) => serde_json::json!(value),
+            });
+        }
+        collected.push(values);
+    }
+    Ok(collected)
+}
+
 pub(super) async fn read_receipt(
     connection: &Connection,
     actor_workspace_id: &WorkspaceId,

@@ -431,10 +431,15 @@ async fn classify_readable_family(database_path: &Path) -> DatabaseFamilyClassif
     if let Err(error) = validate_core_ledger_read_only(&connection).await {
         return DatabaseFamilyClassification::from_validation_error(error);
     }
-    match validate_specialized_receipts_read_only(&connection).await {
-        Ok(()) => DatabaseFamilyClassification::new(exact_state),
-        Err(error) => DatabaseFamilyClassification::from_validation_error(error),
+    if let Err(error) = validate_specialized_receipts_read_only(&connection).await {
+        return DatabaseFamilyClassification::from_validation_error(error);
     }
+    if exact_state == DatabaseFamilyState::ExactV7
+        && let Err(error) = super::lifecycle::validate_issue_ledger_read_only(&connection).await
+    {
+        return DatabaseFamilyClassification::from_validation_error(error);
+    }
+    DatabaseFamilyClassification::new(exact_state)
 }
 
 pub(super) async fn validate_relational_ledger_read_only(

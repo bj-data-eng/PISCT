@@ -1,12 +1,12 @@
 use std::{fs, path::PathBuf};
 
-use turso::Value;
+use turso::{Builder, Value};
 use uuid::Uuid;
 
 use super::{create, edit, issue_store, mutate};
 use crate::coordination::{
     issues::IssueMutationReceipt, role::IssueMutationResult, store::CoordinationStore,
-    transaction_boundary::StoreSql as _,
+    store::CoordinationStoreError, transaction_boundary::StoreSql as _,
 };
 
 #[tokio::test]
@@ -143,6 +143,126 @@ async fn file_backed_post_create_mutation_survives_restart_and_exact_retry_has_n
             row.get::<i64>(4).unwrap(),
         ),
         (2, 1, 2, 2, 2)
+    );
+}
+
+#[tokio::test]
+async fn file_backed_restart_rejects_malformed_issue_role_event_as_corrupt_ledger() {
+    let repository = "/workspace/issue-corrupt-event-restart";
+    let database = FileBackedDatabase::new();
+    {
+        let store = CoordinationStore::open_isolated(database.path())
+            .await
+            .expect("file-backed issue store");
+        crate::coordination::bootstrap_tests::canonical_project(
+            &store,
+            repository,
+            "Corrupt event restart project",
+            0,
+        )
+        .await;
+        mutate(&store, repository, create("P01", 0)).await;
+    }
+
+    let direct = Builder::new_local(database.path().to_str().expect("UTF-8 database path"))
+        .build()
+        .await
+        .expect("direct corrupt-event database");
+    let connection = direct.connect().expect("direct corrupt-event connection");
+    let mut trigger_rows = connection
+        .sql_query(
+            "SELECT sql FROM sqlite_schema
+             WHERE type = 'trigger' AND name = 'coordination_role_events_no_update'",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("read immutable event trigger");
+    let trigger_sql = trigger_rows
+        .next()
+        .await
+        .expect("immutable event trigger row")
+        .expect("immutable event trigger")
+        .get::<String>(0)
+        .expect("immutable event trigger SQL");
+    assert!(trigger_rows.next().await.unwrap().is_none());
+    drop(trigger_rows);
+    connection
+        .sql_execute_batch("DROP TRIGGER coordination_role_events_no_update;")
+        .await
+        .expect("remove immutable event trigger for corruption fixture");
+    let malformed = "{";
+    connection
+        .sql_execute(
+            "UPDATE coordination_role_events
+             SET command_json = ?, payload_json = ?, command_digest = ?
+             WHERE command_kind = 'issue_created'",
+            vec![
+                Value::Text(malformed.to_owned()),
+                Value::Text(malformed.to_owned()),
+                Value::Text(crate::coordination::sha256::digest_hex(
+                    malformed.as_bytes(),
+                )),
+            ],
+        )
+        .await
+        .expect("corrupt issue event payload");
+    connection
+        .sql_execute_batch(&trigger_sql)
+        .await
+        .expect("restore immutable event trigger after corruption fixture");
+    drop(connection);
+    drop(direct);
+
+    let error = CoordinationStore::open_isolated(database.path())
+        .await
+        .expect_err("malformed historical issue event must fail startup");
+    assert!(
+        matches!(error, CoordinationStoreError::CorruptLedger { sequence, .. } if sequence > 0),
+        "unexpected startup failure: {error}"
+    );
+}
+
+#[tokio::test]
+async fn file_backed_restart_rejects_issue_projection_mismatch_as_corrupt_ledger() {
+    let repository = "/workspace/issue-corrupt-projection-restart";
+    let database = FileBackedDatabase::new();
+    {
+        let store = CoordinationStore::open_isolated(database.path())
+            .await
+            .expect("file-backed issue store");
+        crate::coordination::bootstrap_tests::canonical_project(
+            &store,
+            repository,
+            "Corrupt projection restart project",
+            0,
+        )
+        .await;
+        mutate(&store, repository, create("P01", 0)).await;
+    }
+
+    let direct = Builder::new_local(database.path().to_str().expect("UTF-8 database path"))
+        .build()
+        .await
+        .expect("direct corrupt-projection database");
+    let connection = direct
+        .connect()
+        .expect("direct corrupt-projection connection");
+    connection
+        .sql_execute(
+            "UPDATE coordination_issues SET title = 'Projection drift'",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("corrupt issue projection");
+    drop(connection);
+    drop(direct);
+
+    let error = CoordinationStore::open_isolated(database.path())
+        .await
+        .expect_err("issue projection drift must fail startup");
+    assert!(
+        matches!(error, CoordinationStoreError::CorruptLedger { .. }),
+        "unexpected startup failure: {error}"
     );
 }
 

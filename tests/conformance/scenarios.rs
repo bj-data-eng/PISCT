@@ -4955,6 +4955,19 @@ fn assert_public_rejection_contract(scenario: &mut LifecycleScenario) -> Result<
             }),
         ),
         (
+            "coordinator_issue",
+            json!({
+                "command": {
+                    "operation": "create",
+                    "path": invalid_path,
+                    "expected_issue_cursor": 0,
+                    "title": "Rejected issue",
+                    "detail": "Reject a non-canonical attachment path.",
+                    "priority": "normal"
+                }
+            }),
+        ),
+        (
             "coordinator_edit",
             json!({
                 "path": invalid_path,
@@ -5024,6 +5037,22 @@ fn assert_public_rejection_contract(scenario: &mut LifecycleScenario) -> Result<
         (
             "git_evidence",
             json!({"path": invalid_path, "format": "json"}),
+        ),
+        (
+            "issue_read",
+            json!({
+                "path": invalid_path,
+                "query": {
+                    "kind": "list",
+                    "include_descendants": false,
+                    "states": null,
+                    "priorities": null,
+                    "after": null,
+                    "limit": 1,
+                    "issue_cursor": null
+                },
+                "format": "json"
+            }),
         ),
         (
             "reviewer_prompt",
