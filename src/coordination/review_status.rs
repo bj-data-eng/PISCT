@@ -633,9 +633,7 @@ async fn read_evidence_rows(
             .map(|link| link.finding_id.as_str().to_owned())
             .collect::<Vec<_>>();
         let belongs = match base.disposition {
-            PlanningReviewDispositionInput::Clean => {
-                base.snapshot_scope == *scope || scope.is_descendant_of(&base.snapshot_scope)
-            }
+            PlanningReviewDispositionInput::Clean => base.snapshot_scope == *scope,
             PlanningReviewDispositionInput::ChangesRequested if report_links.is_empty() => {
                 base.snapshot_scope == *scope
             }
@@ -1257,7 +1255,7 @@ mod tests {
         let empty = read_review_status(
             &fixture.store.database,
             &fixture.workspace_id,
-            &fixture.scope,
+            &fixture.project,
             ReviewPageInput::default(),
         )
         .await
@@ -1275,7 +1273,7 @@ mod tests {
         let single = read_review_status(
             &fixture.store.database,
             &fixture.workspace_id,
-            &fixture.scope,
+            &fixture.project,
             ReviewPageInput::default(),
         )
         .await
@@ -1295,7 +1293,7 @@ mod tests {
         let exact_page = read_review_status(
             &fixture.store.database,
             &fixture.workspace_id,
-            &fixture.scope,
+            &fixture.project,
             ReviewPageInput::default(),
         )
         .await
@@ -1317,7 +1315,7 @@ mod tests {
         let first = read_review_status(
             &fixture.store.database,
             &fixture.workspace_id,
-            &fixture.scope,
+            &fixture.project,
             ReviewPageInput::default(),
         )
         .await
@@ -1338,7 +1336,7 @@ mod tests {
         let finding_tail = read_review_status(
             &fixture.store.database,
             &fixture.workspace_id,
-            &fixture.scope,
+            &fixture.project,
             page(Some(id(1_127)), None, 128, Some(1024)),
         )
         .await
@@ -1355,7 +1353,7 @@ mod tests {
         let evidence_tail = read_review_status(
             &fixture.store.database,
             &fixture.workspace_id,
-            &fixture.scope,
+            &fixture.project,
             page(None, Some(id(2_127)), 1, Some(1024)),
         )
         .await
@@ -1437,9 +1435,11 @@ mod tests {
         let mixed = id(200);
         let sibling_only = id(201);
         let clean_ancestor = id(202);
+        let unlinked_changes_ancestor = id(203);
         insert_evidence(&fixture, &mixed, "changes_requested", 4).await;
         insert_evidence(&fixture, &sibling_only, "changes_requested", 5).await;
         insert_evidence(&fixture, &clean_ancestor, "clean", 6).await;
+        insert_evidence(&fixture, &unlinked_changes_ancestor, "changes_requested", 7).await;
         link(&fixture, &mixed, &sibling_finding, 1).await;
         link(&fixture, &mixed, &child_finding, 2).await;
         link(&fixture, &sibling_only, &sibling_only_finding, 1).await;
@@ -1502,10 +1502,7 @@ mod tests {
                     item.matching_finding_ids.as_slice()
                 ))
                 .collect::<Vec<_>>(),
-            [
-                (mixed.as_str(), [child_finding.clone()].as_slice()),
-                (clean_ancestor.as_str(), [].as_slice()),
-            ]
+            [(mixed.as_str(), [child_finding.clone()].as_slice())]
         );
         assert!(
             capture
@@ -1514,6 +1511,35 @@ mod tests {
                 .items
                 .iter()
                 .all(|item| item.evidence_id != sibling_only)
+        );
+
+        let exact_capture = read_review_status(
+            &fixture.store.database,
+            &fixture.workspace_id,
+            &fixture.project,
+            ReviewPageInput::default(),
+        )
+        .await
+        .expect("exact ancestor-scoped review capture");
+        assert_eq!(
+            exact_capture
+                .review_records
+                .evidence
+                .items
+                .iter()
+                .filter(|item| {
+                    item.evidence_id == clean_ancestor
+                        || item.evidence_id == unlinked_changes_ancestor
+                })
+                .map(|item| (
+                    item.evidence_id.as_str(),
+                    item.matching_finding_ids.as_slice()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (clean_ancestor.as_str(), [].as_slice()),
+                (unlinked_changes_ancestor.as_str(), [].as_slice()),
+            ]
         );
     }
 
