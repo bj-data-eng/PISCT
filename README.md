@@ -38,7 +38,9 @@ See [coordination authority](docs/coordination-authority.md), the
 
 ## Server-Owned Hierarchy
 
-The current local schema identity is `surgeist-agent:coordination:v6`. An exact
+The current local schema identity is `surgeist-agent:coordination:v6`, with
+compiled schema contract digest
+`sha256:ecd732b7f72f120dd1ca11204f87a90635ff11211be9e93cc7098516c46ca490`. An exact
 canonical v5 database is the sole automatic predecessor: it migrates additively
 and atomically to v6 before any store or runtime handle is published. Existing
 planning-review evidence and findings remain unlinked because migration never
@@ -72,8 +74,34 @@ Requests and results are typed Rust models with generated, fully inlined MCP
 schemas. Read operations default to compact text and accept `"format": "json"`
 for complete structured output. `tool_help` reads the finalized router
 descriptor for any operation; the development binary exposes the same contract
-through `<operation> --help`. Role prompts and submissions retain their exact
+through an operation name followed by `--help`. Role prompts and submissions retain their exact
 generation and context digest.
+
+At the planning-review decision boundary, `coordinator_submit` requires a closed
+`review_report`. An accepted decision carries `disposition: "clean"` with no
+findings; a returned decision carries `disposition: "changes_requested"` with
+one through 64 findings. Decision `summary` must be omitted or JSON null. The
+normal clean flow first completes the review assignment without a report, then
+submits the accepted clean decision; changes requested returns the checked-out
+assignment directly. Each finding
+targets an immutable revision and section from the assignment's frozen planning
+snapshot and carries a severity, bounded summary, and bounded detail. The server
+normalizes finding order, owns evidence and finding identities, and returns a
+`review_report` receipt containing `evidence_id`, `snapshot_id`, `disposition`,
+and normalized `finding_ids`.
+
+Repeating the same normalized decision for the same path, generation, and
+context digest returns the original byte-equivalent structured result, including
+its cursor and identities. Changing the outcome or report for that occupied
+retry key returns non-retryable `coordination_rejected` without mutation.
+Invalid reports return non-retryable `invalid_input`; stale review-page cursors
+return retryable `stale_review_cursor`. Domain failures use the structured
+`ToolFailure` result with MCP `isError: true` rather than a protocol error.
+
+Administrative `return_assignment` and `release_reservation` recovery for a
+planning reviewer is deliberately report-free. It returns
+`planning_review_administratively_returned`, creates no review evidence or
+findings, and has no review receipt.
 
 Scoped JSON `coordinator_status` also returns `scope.review_records`, with
 independent finding and evidence pages pinned to the returned role-ledger
@@ -89,8 +117,9 @@ The existing `scope.findings` list is a deterministic current-only prefix of at
 most 128 rows. `finding_count` and `findings_truncated` describe the complete
 current partition. Compact status reports those values plus current clean and
 changes-requested evidence counts, while complete authored finding detail stays
-in JSON review pages. The loopback dashboard remains its existing bounded,
-read-only current-state consumer and does not own review history.
+in JSON review pages. The loopback dashboard remains a bounded, read-only
+current-finding consumer. It is not authority for authored report history,
+review cleanliness, paging, finding resolution, or submission.
 
 The `dashboard_open` tool returns a service-owned loopback URL. A scoped URL
 contains one full workspace provenance key, one project path, and one focus
@@ -101,7 +130,7 @@ through the host link capability.
 The package manifests are product source: `.mcp.json` registers the MCP server,
 and `.codex-plugin/plugin.json` registers the bundled skills and MCP manifest.
 MCP-facing custom profiles are maintained only under `agent-profiles/`; this
-repository does not define a `.codex/agents/` profile set.
+repository defines no second custom-profile directory.
 
 Path-based calls resolve exactly one caller worktree from trusted request
 metadata, validate it with `gix`, and map its Git common directory to the
@@ -110,6 +139,9 @@ is rejected before mutation. The process directory, repository basename,
 display label, and project code provide no caller authority.
 
 ## Verification
+
+The package is `surgeist-agent 0.8.0`, compiled with Rust 1.97 and edition 2024.
+`Cargo.toml` is authoritative for these values.
 
 All commands use the checked-in lockfile and already-present dependencies:
 
@@ -139,52 +171,17 @@ and authorized publication.
 
 Surgeist-owned Rust forbids `unsafe` code.
 
-The ordinary Rust gate directly executes every validated fast MCP scenario.
-Comprehensive directly executes the fast and comprehensive scenario sets;
-stress directly executes only the stress scenarios. All named runners select
-one stable ID with `SURGEIST_CONFORMANCE_SCENARIO` and print its exact filter.
-Tier membership,
-frozen C03 handoff IDs, C04 executed generated-pair and transition evidence,
-exact seed/prefix reproduction, measured costs, failure-only fixture retention
-and cleanup, imperative/Node parity boundaries, and platform-specific
-repository-task behavior are documented in the
-[conformance guide](docs/conformance.md).
+The conformance guide documents current runner tiers, exact filtering, bounded
+diagnostics, and cleanup from the executable harness. Scenario membership and
+expected behavior come from current harness source, not a copied catalog or
+planning ledger.
 
-C05 adds one comprehensive imperative overlay,
-`replanning-dependency-topology`, for the exact 32-row authority
-`TOP-01..10`, `NEG-01..14`, `RPL-01..03`, `RES-03`, and `COV-01..04`.
-It executes 28 committed operational receipts through their real public or
-cataloged interruption paths, then derives `COV-01`, `COV-03`, and `COV-04`
-from their owned authorities and derives `COV-02` only after the completed
-non-`COV-02` authority renders byte-identically under reorder. The final report
-digest is exactly
-`sha256:ded8a7e98216edb7941de6bf2000e628ad1340ea7b6b44008a83f0ff73018ba9`.
-The canonical report is rendered in matrix block order and links every row to
-its actual result, normalized pre/post public readback, required-readback
-binding, and zero-residue cleanup closure; equal evidence renders
-byte-identically regardless of input order, while every named receipt, report,
-count, ownership, order, digest, and submission-credit mutation is rejected.
-Typed canonical receipt material substitutes only exact values admitted by a
-sealed runtime provenance record. Its `FixtureIdentity` binds the program's
-fixture definition to the prepared workspace and initial Git anchors, while its
-per-phase, per-slot facts come from the independently prepared fixture/execution
-expectation before candidate observation normalization. The receipt receives
-and retains that record; it never derives provenance by copying its candidate.
-Unmarked Git and digest evidence remains verbatim and changes the receipt link,
-missing, stale, or tampered provenance fails closed, and every `COV` row requires
-its matching opaque proof.
-Run the exact overlay with:
+## Root Integration Boundary
 
-```sh
-SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
-```
-
-The fast, comprehensive, and stress commands above remain mandatory tier
-contracts. C05 comprehensive evidence supplements and cannot replace mandatory
-fast rows; stress remains supplementary. Every successful C05 run requires
-zero residue: no live or reaper-owned child, retained fixture, database sidecar,
-or temporary fixture root.
-
-The pre-publication C06 handoff freezes `RPL-04..07`, `REC-01..09`, and
-`RES-01/02/04/05` for the C06 structured review-report writer.
-No detailed C06 plan exists before C05 publication.
+This leaf repository owns the MCP implementation, local storage contract,
+bundled guidance, tests, and published `main` candidate. The root `surgeist`
+repository separately owns its gitlink, public facade composition, product API
+generator, and generated API audit artifacts. A leaf change does not authorize
+root mutation. After a reviewed leaf candidate is published, hand off its exact
+commit and additive MCP contract effects; root promotion and API refresh require
+a separately authorized root integration cycle.

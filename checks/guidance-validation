@@ -1,0 +1,245 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 1 ]; then
+    echo "usage: checks/guidance-validation BASE_FULL_SHA" >&2
+    exit 2
+fi
+
+base_sha=$1
+case "$base_sha" in
+    *[!0-9a-f]* | "" )
+        echo "base must be a full lowercase Git SHA" >&2
+        exit 2
+        ;;
+esac
+test "${#base_sha}" -eq 40
+test "$(git cat-file -t "$base_sha")" = commit
+git merge-base --is-ancestor "$base_sha" HEAD
+
+python3 - "$base_sha" <<'PY'
+import json
+import pathlib
+import re
+import subprocess
+import sys
+import tomllib
+
+root = pathlib.Path.cwd().resolve()
+base = sys.argv[1]
+allowed = {
+    ".codex-plugin/plugin.json",
+    "README.md",
+    "checks/guidance-validation",
+    "docs/conformance.md",
+    "docs/mcp-reference.md",
+    "skills/coordination/SKILL.md",
+}
+
+
+def git_names(*arguments: str) -> set[str]:
+    result = subprocess.run(
+        ["git", *arguments],
+        cwd=root,
+        check=True,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    return {line for line in result.stdout.splitlines() if line}
+
+
+changed = git_names("diff", "--name-only", "--diff-filter=ACDMRTUXB", f"{base}..HEAD")
+changed |= git_names("diff", "--name-only", "--diff-filter=ACDMRTUXB", "HEAD")
+untracked = git_names("ls-files", "--others", "--exclude-standard")
+changed |= {path for path in untracked if not path.startswith("tmp/")}
+
+print("ARTIFACT INVENTORY")
+for path in sorted(changed):
+    print(path)
+if changed != allowed:
+    missing = sorted(allowed - changed)
+    extra = sorted(changed - allowed)
+    raise SystemExit(f"changed artifact mismatch: missing={missing}, extra={extra}")
+for path in allowed:
+    if not (root / path).is_file():
+        raise SystemExit(f"required artifact is not a file: {path}")
+
+decoded: dict[str, str] = {}
+for path in sorted(allowed):
+    data = (root / path).read_bytes()
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise SystemExit(f"invalid UTF-8 in {path}: {error}") from error
+    if b"\r" in data:
+        raise SystemExit(f"non-LF line ending in {path}")
+    if not data.endswith(b"\n") or data.endswith(b"\n\n"):
+        raise SystemExit(f"expected exactly one final newline in {path}")
+    for number, line in enumerate(text.splitlines(), start=1):
+        if line.endswith((" ", "\t")):
+            raise SystemExit(f"trailing whitespace in {path}:{number}")
+    decoded[path] = text
+print("PASS formatting")
+
+word_markers = ["TO" + "DO", "T" + "BD", "FIX" + "ME"]
+value_markers = [
+    "REPLACE" + "_ME",
+    "YOUR" + "_VALUE",
+    "EXAMPLE" + "_VALUE",
+    "example" + ".invalid",
+]
+angle_marker = re.compile(r"<[A-Za-z][A-Za-z0-9_-]*(?: [A-Za-z0-9_-]+)*>")
+for path, text in decoded.items():
+    for marker in word_markers:
+        if re.search(rf"\b{re.escape(marker)}\b", text, re.IGNORECASE):
+            raise SystemExit(f"unresolved marker in {path}: {marker}")
+    if "?" * 3 in text:
+        raise SystemExit(f"unresolved question marker in {path}")
+    for marker in value_markers:
+        if marker.lower() in text.lower():
+            raise SystemExit(f"unresolved value marker in {path}: {marker}")
+    match = angle_marker.search(text)
+    if match:
+        raise SystemExit(f"unresolved template bracket in {path}: {match.group(0)}")
+    if re.search(r"\[[^]]+\]\(\s*\)", text):
+        raise SystemExit(f"missing Markdown link target in {path}")
+print("PASS placeholders")
+
+markdown_link = re.compile(r"(?<!!)\[[^]]+\]\(([^)]+)\)")
+for path, text in decoded.items():
+    source_dir = (root / path).parent
+    for raw_target in markdown_link.findall(text):
+        target = raw_target.strip()
+        if target.startswith("<") and target.endswith(">"):
+            target = target[1:-1]
+        if target.startswith(("https://", "http://", "mailto:", "#")):
+            continue
+        file_target = target.split("#", 1)[0]
+        if not file_target:
+            continue
+        resolved = (source_dir / file_target).resolve()
+        try:
+            resolved.relative_to(root)
+        except ValueError as error:
+            raise SystemExit(f"Markdown link escapes repository in {path}: {target}") from error
+        if not resolved.exists():
+            raise SystemExit(f"missing Markdown link target in {path}: {target}")
+print("PASS links")
+
+code_span = re.compile(r"`([^`\n]+)`")
+path_prefixes = (
+    ".codex-plugin/",
+    ".surgeist/",
+    "agent-profiles/",
+    "assets/",
+    "checks/",
+    "docs/",
+    "skills/",
+    "src/",
+    "tests/",
+)
+standalone_paths = {".mcp.json", "Cargo.lock", "Cargo.toml"}
+named_checks: set[str] = set()
+for path, text in decoded.items():
+    named_checks.update(re.findall(r"(?<![A-Za-z0-9_.-])(checks/[a-z0-9-]+)", text))
+    for token in code_span.findall(text):
+        candidate = token.rstrip("/.,:;")
+        if not (candidate.startswith(path_prefixes) or candidate in standalone_paths):
+            continue
+        if any(character in candidate for character in "*?{}[]"):
+            raise SystemExit(f"documented repository path is not exact in {path}: {candidate}")
+        if not (root / candidate).exists():
+            raise SystemExit(f"documented repository path does not exist in {path}: {candidate}")
+for check in named_checks:
+    target = root / check
+    if not target.is_file() or not target.stat().st_mode & 0o111:
+        raise SystemExit(f"named check is not executable: {check}")
+print("PASS paths-commands")
+
+plugin = json.loads(decoded[".codex-plugin/plugin.json"])
+if not isinstance(plugin, dict):
+    raise SystemExit("plugin manifest root must be an object")
+print("PASS plugin JSON")
+
+manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+package = manifest["package"]
+expected_package = {
+    "name": "surgeist-agent",
+    "version": "0.8.0",
+    "edition": "2024",
+    "rust-version": "1.97",
+}
+if {key: package.get(key) for key in expected_package} != expected_package:
+    raise SystemExit("Cargo package authority changed; reconcile guidance")
+if manifest.get("bin") != [{"name": "surgeist-agent-mcp", "path": "src/main.rs"}]:
+    raise SystemExit("compiled binary target changed; reconcile guidance")
+
+schema_identity = "surgeist-agent:coordination:v6"
+schema_digest = "sha256:ecd732b7f72f120dd1ca11204f87a90635ff11211be9e93cc7098516c46ca490"
+required_anchors = {
+    "README.md": [
+        schema_identity,
+        schema_digest,
+        "surgeist-agent 0.8.0",
+        "Rust 1.97",
+        "edition 2024",
+        "review_report",
+        "planning_review_administratively_returned",
+        "Root Integration Boundary",
+    ],
+    "docs/mcp-reference.md": [
+        "Structured Planning-Review Decisions",
+        "review_report",
+        "coordination_rejected",
+        "invalid_input",
+        "stale_review_cursor",
+        "planning_review_administratively_returned",
+        "ToolFailure",
+    ],
+    "skills/coordination/SKILL.md": [
+        schema_identity,
+        schema_digest,
+        "Planning-review report procedure",
+        "review_cursor",
+        "planning_review",
+    ],
+}
+for path, anchors in required_anchors.items():
+    missing = [anchor for anchor in anchors if anchor not in decoded[path]]
+    if missing:
+        raise SystemExit(f"authority anchors missing from {path}: {missing}")
+if plugin.get("name") != package["name"]:
+    raise SystemExit("plugin/package name mismatch")
+if not str(plugin.get("version", "")).startswith(package["version"] + "+"):
+    raise SystemExit("plugin/package version mismatch")
+long_description = plugin.get("interface", {}).get("longDescription", "")
+if "exact local v6 coordination plane" not in long_description:
+    raise SystemExit("plugin does not advertise the exact v6 contract")
+print("PASS authority comparisons (manifest and guidance anchors)")
+PY
+
+cargo test --offline --locked --lib \
+    coordination::tests::exact_v6_catalog_and_storage_contract -- --exact
+cargo test --offline --locked --lib \
+    coordination::mcp::tests::router_schema::submit_schema_and_help_expose_closed_review_report_and_receipt -- --exact
+cargo test --offline --locked --lib \
+    coordination::mcp::tests::router_schema::help_and_inline_closed_schemas_are_final -- --exact
+cargo test --offline --locked --lib \
+    coordination::mcp::tests::router_schema::tool_help_reads_the_exact_finalized_router_descriptor -- --exact
+
+root_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- --help)
+submit_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_submit --help)
+status_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_status --help)
+database_path=$(cargo run --offline --locked --bin surgeist-agent-mcp -- print-path)
+
+printf '%s\n' "$root_help" | grep -F 'coordinator_submit' >/dev/null
+printf '%s\n' "$root_help" | grep -F 'coordinator_status' >/dev/null
+printf '%s\n' "$root_help" | grep -F 'print-path' >/dev/null
+printf '%s\n' "$submit_help" | grep -F 'review_report' >/dev/null
+printf '%s\n' "$status_help" | grep -F 'review_page' >/dev/null
+case "$database_path" in
+    /*) ;;
+    *) echo "print-path did not return an absolute path" >&2; exit 1 ;;
+esac
+
+echo "PASS authority comparisons (v6 storage contract, compiled discovery/help, executable commands)"

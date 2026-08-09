@@ -45,9 +45,10 @@ preconditions, effects, next action, recovery, one minimal JSON example, and
 router behavior annotations. `"format": "json"` returns the exact finalized
 descriptor exposed by `tools/list`.
 
-For development of this crate, `surgeist-agent-mcp <operation> --help` renders
-the same compact contract without opening Turso or starting the runtime. An
-operation name without `--help` is rejected.
+For development of this crate, pass one operation name followed by `--help` to
+`surgeist-agent-mcp`. The binary renders the same compact contract without
+opening Turso or starting the runtime. An operation name without `--help` is
+rejected.
 
 ## Structured Authoring
 
@@ -82,6 +83,65 @@ all worker and reviewer assignments reject a changed planning snapshot.
 `admin_import` is the sole explicit-path creation surface. It accepts strict
 generated-plans manifest v2, including retired allocation history, and applies
 one receipt-backed transaction or no state.
+
+## Structured Planning-Review Decisions
+
+`coordinator_submit` changes a planning-review assignment only through one of
+two closed authored decisions. Both require `summary` to be omitted or JSON
+null. A normal clean flow first submits `completed` without a report, then
+submits the accepted clean decision against that completed assignment. A
+changes-requested decision returns the checked-out assignment directly.
+
+| Outcome | Required report | Result detail |
+| --- | --- | --- |
+| `accepted` | `{"disposition":"clean","findings":[]}` | `clean` |
+| `returned` | `changes_requested` with one through 64 closed finding objects | `changes_requested` |
+
+Each changes-requested finding requires `revision_path`, `section_id`,
+`severity`, `summary`, and `detail`. Severity is `low`, `medium`, `high`, or
+`critical`. Obtain each immutable revision path and section ID from the
+reviewer's frozen planning snapshot and its immutable documents. Do not invent
+an identifier, select an equal-looking section outside that snapshot, or submit
+an internal evidence, finding, assignment, or snapshot identity.
+
+The server normalizes newlines and finding order, rejects duplicate revision and
+section targets, and binds the report to the frozen candidate. Summary text is
+trimmed and limited to 512 UTF-8 bytes. Detail is limited to 16,384 UTF-8 bytes
+after CRLF and CR normalization to LF. The complete normalized report is limited
+to 1 MiB. A clean report must have no findings; a changes-requested report must
+have at least one.
+
+Success returns the ordinary `OperationResult` plus this closed receipt shape:
+
+```text
+review_report: {
+  evidence_id: server-owned canonical UUID,
+  snapshot_id: server-owned canonical UUID,
+  disposition: clean or changes_requested,
+  finding_ids: server-owned UUIDs in normalized order
+}
+```
+
+The receipt fields are non-null when present, and clean has an empty
+`finding_ids` array. Repeating a semantically equal request for the same path,
+generation, and context digest returns the original byte-equivalent structured
+result, including its cursor and identities. Wire-order changes alone do not
+change the normalized request. A changed outcome, severity, text, or target for
+that occupied retry key returns non-retryable `coordination_rejected` without
+effect.
+
+Missing, forbidden, mismatched, duplicate, out-of-snapshot, or out-of-bounds
+report content returns non-retryable `invalid_input` without effect. Domain
+failures are MCP tool results with `isError: true` and a bounded structured
+`ToolFailure`; parameter-decoding failures remain protocol errors.
+
+`admin_correct.return_assignment` and `admin_correct.release_reservation` are
+separate report-free recovery operations. When either returns a mutable
+planning-review assignment, the result operation is
+`planning_review_administratively_returned`; the transition records no review
+disposition, evidence, findings, or review receipt. Administrative recovery is
+not a substitute for an authored reviewer decision and does not gain exact
+receipt retry semantics.
 
 ## Scoped Review Readback
 
@@ -118,19 +178,20 @@ state, nullable legacy assignment/evidence links, and nullable planning-only
 snapshot/revision/section bindings. Evidence items expose disposition, state,
 and only the report-linked finding IDs that belong to the selected scope, in
 report order. Linked changes-requested evidence follows its matching report
-links. Unlinked evidence, including clean evidence, is included only at its
-exact snapshot scope and never receives an inferred association. Clean evidence
-cannot cover descendants until C03 adds durable authored-clean event provenance.
-Workspace, project, and sibling records remain isolated.
+links. Authored clean evidence belongs to its frozen candidate snapshot and
+every selected descendant scope. Historical unlinked evidence belongs only to
+its exact snapshot scope and never receives an inferred association. Workspace,
+project, and sibling records remain isolated.
 
 `scope.findings` keeps its existing item shape and deterministic current-only
 order, but is now an at-most-128 prefix. `finding_count` is the complete current
 count and `findings_truncated` says whether the prefix is partial. Compact status
 adds only current finding count/shown/truncation and current clean and
 changes-requested evidence counts; it does not emit authored detail. Complete
-text is available through the JSON pages. These reads expose the v6 projection;
-they do not imply a public structured report-submission path, and the dashboard
-remains a separate bounded read-only summary.
+text is available through the JSON pages. These reads expose the v6 projection
+and the records created by structured planning-review submission. The dashboard
+remains a bounded current-finding consumer; it is not authority for report
+history, review cleanliness, page traversal, finding resolution, or mutation.
 
 ## Project Start And Execution
 

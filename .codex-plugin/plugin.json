@@ -20,7 +20,7 @@
   "interface": {
     "displayName": "Surgeist Agent",
     "shortDescription": "Coordinate server-owned canonical paths",
-    "longDescription": "Use the local v5 coordination plane for the server-owned hierarchy through canonical coordinator_create, strict import of manifest v2, full-provenance workspace selection, allocation cursor refresh, frozen role prompts, immediate task review, and the exact 23-tool contract.",
+    "longDescription": "Use the exact local v6 coordination plane for server-owned hierarchy, frozen role prompts, structured planning-review reports with retryable receipts and paged readback, report-free administrative recovery, strict manifest v2 import, and the compiled 23-tool contract.",
     "developerName": "bj-data-eng",
     "category": "Developer Tools",
     "capabilities": [

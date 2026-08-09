@@ -13,9 +13,12 @@ publication, purge, or direct-database authority.
 
 - Turso documents and their immutable revisions own planning semantics.
 - The append-only command ledger owns accepted coordination history.
-- The local store accepts only exact
-  `surgeist-agent:coordination:v5`; it provides no compatibility or migration
-  surface.
+- The local store uses exact `surgeist-agent:coordination:v6`, with compiled
+  schema contract digest
+  `sha256:ecd732b7f72f120dd1ca11204f87a90635ff11211be9e93cc7098516c46ca490`.
+  An exact canonical v5 database is its sole automatic predecessor and migrates
+  additively before a store or runtime handle is published. Other schema states
+  fail closed.
 - Rebuildable projections own current lifecycle, assignment, evidence, and
   dashboard views.
 - Git owns source objects, topology, repository history, and commit identity.
@@ -120,9 +123,10 @@ Never inspect repository source or the database to discover an MCP contract.
    coordinator-gate evidence, or `coordinator_generate` for deterministic
    generated-plan preview/application.
 6. Consume the role result and call `coordinator_submit` with the envelope's
-   generation and context guards. Submission derives the repository observation,
-   changed paths, commit span, and attribution from the reserved worktree. Never
-   ask an agent to author that Git evidence.
+   generation and context guards. For a planning-review decision, also follow
+   the closed report procedure below. Submission derives the repository
+   observation, changed paths, commit span, and attribution from the reserved
+   worktree. Never ask an agent to author that Git evidence.
 7. Read fresh status or select the next action. Do not reconstruct state from
    chat, generated planning files, prior responses, or local bookkeeping.
 
@@ -161,6 +165,40 @@ non-persisting bounded evidence. They never mutate the plane, source, or Git.
 They do not need coordinator workspace metadata: the exact active path and
 reviewer role resolve the assignment or return an ambiguity blocker.
 
+### Planning-review report procedure
+
+A planning reviewer evaluates only immutable revision paths and section IDs in
+the assignment's frozen planning snapshot. Read the frozen prompt and immutable
+documents to obtain those targets. Never invent a revision, section, evidence,
+finding, assignment, or snapshot identity, and never move a finding to an
+equal-looking section outside the snapshot.
+
+Submit exactly one closed authored decision with `summary` omitted or JSON null:
+
+- Clean first submits outcome `completed` with no report, then uses outcome
+  `accepted`, disposition `clean`, and an empty findings array against the
+  completed assignment.
+- Changes requested uses outcome `returned`, disposition
+  `changes_requested`, and one through 64 findings. Each finding supplies its
+  frozen `revision_path`, `section_id`, severity, bounded summary, and bounded
+  detail.
+
+The server normalizes report order and owns evidence/finding IDs. Preserve the
+exact path, generation, context digest, outcome, and authored report until the
+response is confirmed. If a success response is lost, resend that semantically
+equal request; an equal retry returns the original byte-equivalent structured
+result. Do not alter severity, text, target, disposition, or outcome for the
+occupied retry key: a changed retry returns non-retryable
+`coordination_rejected` without mutation.
+
+After success, call scoped `coordinator_status` with `format: "json"` and use
+`scope.review_records` for authoritative readback. Continue independent finding
+and evidence pages with the returned `review_cursor`; if it becomes stale,
+restart from a fresh first page. Compact status supplies bounded current counts,
+not authored report detail. The dashboard is only a bounded current-finding
+consumer and is never authority for report history, review cleanliness, page
+traversal, resolution, or submission.
+
 The coordinator dispatches every child with the exact checked-in custom profile
 required by the prompt and uses a fresh context. A role result is evidence for
 `coordinator_submit`; it is not a plane mutation by the child.
@@ -198,7 +236,11 @@ from the task path, repository layout, prior work, or source implementation.
 ## Administrative Boundary
 
 - `admin_correct` performs only a modeled recovery transition guarded by exact
-  path, generation, and context. It exposes no raw database mutation.
+  path, generation, and context. Planning-review `return_assignment` and
+  `release_reservation` are report-free administrative recovery: they create no
+  review disposition, evidence, findings, or receipt, and a success reports
+  `planning_review_administratively_returned`. They never substitute for an
+  authored reviewer decision. The tool exposes no raw database mutation.
 - `admin_import` accepts one canonical PISCT project folder with strict manifest v2
   as an atomic bootstrap. It validates complete active and retired allocation
   history before writing, creates the hierarchy and immutable initial revisions
@@ -209,7 +251,7 @@ from the task path, repository layout, prior work, or source implementation.
   confirmation contract is satisfied.
 
 Use `dashboard_open` for the loopback visual front end. It grants no alternate
-business rules or direct SQL surface.
+business rules, review authority, report-history surface, or direct SQL surface.
 
 If required tools are unavailable, the accepted Git basis conflicts with the
 requested scope, one worktree is already reserved, or a frozen result is stale,
