@@ -11,7 +11,7 @@ P07 Structured Planning-Review Evidence is the only active planning authority.
 | `plans/cycles/p07-structured-planning-review-evidence-c01-versioned-report-association-storage.md` | complete | `c79aedc40881af02a24f1ff11a12bf64a6e18f0f585454617ae8f696482c4511` | `ee7468fc59339fa0ea9b6d851d2a8ca82e96c24a` |
 | `plans/cycles/p07-structured-planning-review-evidence-c02-attributable-bounded-review-readback.md` | complete | `b667aa7371b52d1efb310e129eac67954f28d7ebe66ec8be77b26639e52cc344` | `a89baa52e218e45d6c920352fc4e0dd91f52cab3` |
 | `plans/cycles/p07-structured-planning-review-evidence-c03-atomic-structured-review-decisions.md` | complete | `1d6c11f7fe457e1c5474232d1f0c9f8ae68af17f8331f8817349b88383026a0b` | `c2ddb7b3534e41b9c64d26004cf16bd15a7ebe9c` |
-| `plans/cycles/p07-structured-planning-review-evidence-c04-production-contract-closure.md` | complete | `084249965fd4e8ca290c23f2f1afc1bfbdbae84b7ba32c92e0eb4d1c6848480d` | `6d7c07280446e1f3e27d8dd2fba6c470f3587c88` |
+| `plans/cycles/p07-structured-planning-review-evidence-c04-production-contract-closure.md` | in progress | `084249965fd4e8ca290c23f2f1afc1bfbdbae84b7ba32c92e0eb4d1c6848480d` | `6d7c07280446e1f3e27d8dd2fba6c470f3587c88` |
 
 P07 carries forward the still-required product outcome as one structured,
 durable planning-review report contract. It does not revive a planning kernel,
@@ -27,8 +27,8 @@ remotely verified at `fce332910342396ad705934a968d0330117a236c`. C04 is the only
 current detailed cycle plan and uses that published C03 candidate as its cycle
 base. Its reviewed boundary closes real stdio evidence and source-accurate
 agent-facing guidance without changing C01-C03 production behavior or mutating
-the root repository. Both implementation tasks are clean; final cycle
-verification and holistic review remain before publication and leaf handoff.
+the root repository. T01 and the initial T02 range are clean; final validation
+returned a bounded validator-lifecycle correction to T02 before holistic review.
 
 The former standalone P04 packet and its C07 `in_progress` marker are superseded
 planning evidence, not active instructions. Its completed behavior remains
