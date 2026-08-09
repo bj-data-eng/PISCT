@@ -39,6 +39,7 @@ use super::{
     git_publication::{PublicationTarget, RemoteName},
     git_span::AuthorizedWriteSet,
     git_store::{GitCheckoutRequest, ReservationRelease},
+    issues::{IssueModelError, NormalizedIssueMutation, NormalizedIssueRead},
     lifecycle::{
         ActionRecord, CoordinatorCreateResolutionRequest, ForeignProjectResolution,
         FrozenAssignmentContext, LifecycleError, StoredActionKind, StoredAssignmentState,
@@ -57,11 +58,12 @@ use super::{
         AdminCorrectionOperation, AdminCorrectionRequest, AdminImportRequest, AdminPurgeRequest,
         AssignmentView, CoordinatorCreateReference, CoordinatorCreateRequest,
         CoordinatorCreateResult, CoordinatorCreationContext, CoordinatorEditRequest,
-        CoordinatorGenerateRequest, CoordinatorPromptRequest, CoordinatorPromptResult,
-        CoordinatorPublishOperation, CoordinatorPublishRequest, CoordinatorStartRequest,
-        CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult, DocumentReadRequest,
-        DocumentSearchInput, DocumentSearchView, DocumentSectionView, DocumentView, GenerationMode,
-        GenerationResult, GitEvidenceRequest, GitEvidenceView, ImportResult, OpenDashboardRequest,
+        CoordinatorGenerateRequest, CoordinatorIssueRequest, CoordinatorPromptRequest,
+        CoordinatorPromptResult, CoordinatorPublishOperation, CoordinatorPublishRequest,
+        CoordinatorStartRequest, CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult,
+        DocumentReadRequest, DocumentSearchInput, DocumentSearchView, DocumentSectionView,
+        DocumentView, GenerationMode, GenerationResult, GitEvidenceRequest, GitEvidenceView,
+        ImportResult, IssueMutationResult, IssueReadRequest, IssueReadResult, OpenDashboardRequest,
         OperationResult, PathRequest, PromptEnvelope, PromptRequest, PublicationPreparationView,
         PublicationTargetInput, PurgePreview, StatusRequest, StatusView, SubmissionOutcome,
         VerificationBundle, VerifyRequest,
@@ -1261,6 +1263,37 @@ impl CoordinationService {
     }
 
     #[tool(
+        description = "Create, edit, comment on, or transition one immutable-attached issue on any existing P/I/S/C/T entity, with exact receipt retry and issue cursor/revision guards.",
+        output_schema = read_output_schema::<IssueMutationResult>(),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn coordinator_issue(
+        &self,
+        Parameters(request): Parameters<CoordinatorIssueRequest>,
+        metadata: CallerMetadata,
+    ) -> Result<Json<IssueMutationResult>, ToolError> {
+        let mutation = NormalizedIssueMutation::try_from(request).map_err(invalid)?;
+        let path = mutation.command().path().clone();
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(|error| create_caller_workspace_error(error, Some(&path)))?;
+        let actor_workspace = caller.provenance_key().clone();
+        let runtime = self.resolve_workspace_runtime(&caller, &path).await?;
+        let target_workspace = runtime.provenance_key().clone();
+        self.store
+            .mutate_issue(&runtime, mutation)
+            .await
+            .map(IssueMutationResult::from)
+            .map(Json)
+            .map_err(|error| issue_error(error, &path, actor_workspace, target_workspace))
+    }
+
+    #[tool(
         description = "Apply one generation-checked batch of typed document section edits and recorded dependency operations to an existing entity.",
         annotations(
             read_only_hint = false,
@@ -1585,6 +1618,39 @@ impl CoordinationService {
             .search(runtime.workspace_key(), request)
             .await?;
         read_response(format, &view).map_err(ToolError::Protocol)
+    }
+
+    #[tool(
+        description = "Read one cursor-pinned bounded issue list or exact issue detail/history page; compact summary is default and format json returns structured content only.",
+        output_schema = read_output_schema::<IssueReadResult>(),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn issue_read(
+        &self,
+        Parameters(request): Parameters<IssueReadRequest>,
+        metadata: CallerMetadata,
+    ) -> Result<CallToolResult, ToolError> {
+        let format = request.format;
+        let path = HierarchyPath::parse(&request.path).map_err(invalid)?;
+        let read = NormalizedIssueRead::try_from(request).map_err(invalid)?;
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(|error| create_caller_workspace_error(error, Some(&path)))?;
+        let actor_workspace = caller.provenance_key().clone();
+        let runtime = self.resolve_workspace_runtime(&caller, &path).await?;
+        let target_workspace = runtime.provenance_key().clone();
+        let result = self
+            .store
+            .read_issue_page(&runtime, read)
+            .await
+            .map(IssueReadResult::from)
+            .map_err(|error| issue_error(error, &path, actor_workspace, target_workspace))?;
+        read_response(format, &result).map_err(ToolError::Protocol)
     }
 
     #[tool(
@@ -3337,6 +3403,129 @@ fn create_lifecycle_error(
             None,
             None,
             (actor_workspace, target_workspace),
+        ),
+    }
+}
+
+fn issue_error(
+    error: LifecycleError,
+    path: &HierarchyPath,
+    actor_workspace: WorkspaceProvenanceKey,
+    target_workspace: WorkspaceProvenanceKey,
+) -> ToolError {
+    let workspaces = || {
+        (
+            Some(actor_workspace.clone()),
+            Some(target_workspace.clone()),
+        )
+    };
+    match error {
+        LifecycleError::StaleIssueCursor { expected, observed } => create_failure(
+            "stale_generation",
+            format!("issue cursor is stale: expected {expected}, observed {observed}"),
+            true,
+            Some(path),
+            Some(expected),
+            Some(observed),
+            workspaces(),
+        ),
+        LifecycleError::StaleIssueRevision { expected, observed } => create_failure(
+            "stale_generation",
+            format!("issue revision is stale: expected {expected}, observed {observed}"),
+            true,
+            Some(path),
+            Some(expected),
+            Some(observed),
+            workspaces(),
+        ),
+        error @ LifecycleError::UnknownIssue(_) => create_failure(
+            "authorization_denied",
+            error,
+            false,
+            Some(path),
+            None,
+            None,
+            workspaces(),
+        ),
+        error @ LifecycleError::IssueAttachmentMismatch { .. } => create_failure(
+            "coordination_rejected",
+            error,
+            false,
+            Some(path),
+            None,
+            None,
+            workspaces(),
+        ),
+        LifecycleError::Issue(IssueModelError::CursorExhausted) => create_failure(
+            "cursor_exhausted",
+            IssueModelError::CursorExhausted,
+            false,
+            Some(path),
+            Some(i64::MAX as u64),
+            Some(i64::MAX as u64),
+            workspaces(),
+        ),
+        error @ LifecycleError::Issue(
+            IssueModelError::InvalidContinuation { .. }
+            | IssueModelError::ContinuationRequiresCursor { .. }
+            | IssueModelError::EmptyFilter { .. }
+            | IssueModelError::DuplicateFilter { .. }
+            | IssueModelError::InvalidPageLimit,
+        ) => create_failure(
+            "invalid_input",
+            error,
+            false,
+            Some(path),
+            None,
+            None,
+            workspaces(),
+        ),
+        LifecycleError::Store(error) => create_store_error(
+            error,
+            Some(path),
+            Some(actor_workspace.clone()),
+            Some(target_workspace.clone()),
+        ),
+        error @ (LifecycleError::Backend(_)
+        | LifecycleError::Git(_)
+        | LifecycleError::Prompt(_)) => create_failure(
+            "backend_error",
+            error,
+            true,
+            Some(path),
+            None,
+            None,
+            workspaces(),
+        ),
+        error @ (LifecycleError::Corrupt(_)
+        | LifecycleError::Serialize(_)
+        | LifecycleError::Model(_)
+        | LifecycleError::ReplayConflict) => create_failure(
+            "corrupt_ledger",
+            error,
+            false,
+            Some(path),
+            None,
+            None,
+            workspaces(),
+        ),
+        error @ LifecycleError::AuthorizationDenied(_) => create_failure(
+            "authorization_denied",
+            error,
+            false,
+            Some(path),
+            None,
+            None,
+            workspaces(),
+        ),
+        error => create_failure(
+            "coordination_rejected",
+            error,
+            false,
+            Some(path),
+            None,
+            None,
+            workspaces(),
         ),
     }
 }

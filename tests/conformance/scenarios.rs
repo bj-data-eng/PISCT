@@ -7,7 +7,8 @@ use std::{
 
 use super::contract::{
     EXPECTED_PROTOCOL_VERSION, validate_compact_help, validate_help_descriptor,
-    validate_initialization, validate_resource_read, validate_resource_templates,
+    validate_initialization, validate_issue_shapes, validate_resource_read,
+    validate_resource_templates,
 };
 use super::error::HarnessError;
 use super::metrics::ScenarioMetrics;
@@ -197,11 +198,127 @@ fn run_imperative_overlay(_authority: &ValidatedDispatch, id: &str) {
 
 fn run_legacy_fast_production_boundary() {
     run_fast_contract_baseline();
+    run_fast_issue_transport();
     run_fast_normal_hierarchy_and_workspace_isolation();
     run_fast_strict_import_and_exclusivity();
     run_fast_candidate_and_immediate_task_review();
     run_fast_authorized_cross_workspace_actor_target();
     run_fast_non_allocation_public_cursor_stability();
+}
+
+fn run_fast_issue_transport() {
+    let mut scenario =
+        LifecycleScenario::new("fast-issue-transport", FAST_COMMAND).expect("issue scenario");
+    scenario
+        .create_project("P01", "Issue Transport")
+        .expect("issue project");
+    let create_arguments = json!({
+        "command": {
+            "operation": "create",
+            "path": "P01",
+            "expected_issue_cursor": 0,
+            "title": "Transport issue",
+            "detail": "Raw MCP mutation and readback",
+            "priority": "high"
+        }
+    });
+    let created = scenario
+        .call("coordinator_issue", create_arguments.clone())
+        .expect("coordinator_issue create");
+    let receipt = created
+        .get("structuredContent")
+        .expect("structured issue receipt");
+    scenario_assert_eq!(scenario, receipt["path"], "P01");
+    scenario_assert_eq!(scenario, receipt["revision"], 1);
+    scenario_assert_eq!(scenario, receipt["issue_cursor"], 1);
+    let issue_id = receipt["issue_id"]
+        .as_str()
+        .expect("server issue identity")
+        .to_owned();
+
+    let retry = scenario
+        .call("coordinator_issue", create_arguments)
+        .expect("exact issue retry");
+    scenario_assert_eq!(scenario, retry, created);
+
+    let compact = scenario
+        .call(
+            "issue_read",
+            json!({
+                "path": "P01",
+                "query": {
+                    "kind": "list",
+                    "include_descendants": false,
+                    "states": null,
+                    "priorities": null,
+                    "after": null,
+                    "limit": 1,
+                    "issue_cursor": null
+                }
+            }),
+        )
+        .expect("compact issue list");
+    scenario_assert!(scenario, compact.get("structuredContent").is_none());
+    scenario_assert!(
+        scenario,
+        compact
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .is_some_and(|text| text.contains("list total=1 shown=1 next=-"))
+    );
+
+    let detail = scenario
+        .call(
+            "issue_read",
+            json!({
+                "path": "P01",
+                "query": {
+                    "kind": "detail",
+                    "issue_id": issue_id,
+                    "history_after_revision": null,
+                    "limit": 1,
+                    "issue_cursor": null
+                },
+                "format": "json"
+            }),
+        )
+        .expect("JSON issue detail");
+    scenario_assert_eq!(
+        scenario,
+        detail
+            .pointer("/structuredContent/result/history/0/event/operation")
+            .and_then(Value::as_str),
+        Some("created")
+    );
+    scenario_assert!(
+        scenario,
+        detail
+            .get("content")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+    );
+
+    let changed = scenario
+        .call_rejected(
+            "coordinator_issue",
+            json!({
+                "command": {
+                    "operation": "create",
+                    "path": "P01",
+                    "expected_issue_cursor": 0,
+                    "title": "Changed transport issue",
+                    "detail": "Must not replace the receipt",
+                    "priority": "low"
+                }
+            }),
+        )
+        .expect("changed stale issue request");
+    let failure = require_tool_failure(&scenario, &changed, "stale_generation", true)
+        .expect("stale issue ToolFailure");
+    scenario_assert_eq!(scenario, failure["expected_generation"], 1);
+    scenario_assert_eq!(scenario, failure["observed_generation"], 0);
+
+    scenario.finish().expect("issue scenario cleanup");
 }
 
 fn run_fast_contract_baseline() {
@@ -243,6 +360,7 @@ fn run_fast_contract_baseline() {
         .expect("resources/list thread")
         .expect("resources/list");
     validate_discovery(&tools, &resources).expect("exact discovery contract");
+    validate_issue_shapes(&tools).expect("exact issue schema contract");
     let templates = client
         .request("resources/templates/list", json!({}))
         .expect("resources/templates/list");

@@ -108,13 +108,6 @@ pub(super) async fn read_receipt(
     Ok(Some(receipt))
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "live issue mutation is private until its public MCP route is added in T04"
-    )
-)]
 pub(super) async fn require_live_workspace(
     connection: &Connection,
     workspace_id: &WorkspaceId,

@@ -16,21 +16,7 @@ mod git_publication;
 mod git_span;
 mod git_status;
 mod git_store;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the private issue mutation service precedes its public MCP route in T04"
-    )
-)]
 mod issue_mutation;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the private cursor-pinned issue reader precedes its public MCP route in T04"
-    )
-)]
 mod issue_status;
 mod issue_storage;
 #[expect(

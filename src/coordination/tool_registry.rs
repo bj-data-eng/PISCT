@@ -40,6 +40,11 @@ pub enum ToolName {
     CoordinatorCreate,
     #[cfg_attr(
         doc,
+        doc = "Creates or mutates one first-class attached issue (`coordinator_issue`)."
+    )]
+    CoordinatorIssue,
+    #[cfg_attr(
+        doc,
         doc = "Applies a validated edit to structured coordination content (`coordinator_edit`)."
     )]
     CoordinatorEdit,
@@ -97,6 +102,11 @@ pub enum ToolName {
     DocumentSearch,
     #[cfg_attr(
         doc,
+        doc = "Reads one cursor-pinned issue list, detail, or history page (`issue_read`)."
+    )]
+    IssueRead,
+    #[cfg_attr(
+        doc,
         doc = "Reads bounded Git evidence for a coordination scope (`git_evidence`)."
     )]
     GitEvidence,
@@ -134,11 +144,12 @@ impl ToolName {
     ///
     /// Each member's [`std::fmt::Display`] value is the corresponding MCP method
     /// name returned by [`crate::CoordinationService::declared_tool_names`].
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 25] = [
         Self::CoordinatorStart,
         Self::CoordinatorNext,
         Self::CoordinatorPrompt,
         Self::CoordinatorCreate,
+        Self::CoordinatorIssue,
         Self::CoordinatorEdit,
         Self::CoordinatorPublish,
         Self::CoordinatorVerify,
@@ -151,6 +162,7 @@ impl ToolName {
         Self::ReviewerVerify,
         Self::DocumentRead,
         Self::DocumentSearch,
+        Self::IssueRead,
         Self::GitEvidence,
         Self::CommitValidate,
         Self::DashboardOpen,
@@ -167,6 +179,7 @@ impl ToolName {
             Self::CoordinatorNext => "coordinator_next",
             Self::CoordinatorPrompt => "coordinator_prompt",
             Self::CoordinatorCreate => "coordinator_create",
+            Self::CoordinatorIssue => "coordinator_issue",
             Self::CoordinatorEdit => "coordinator_edit",
             Self::CoordinatorPublish => "coordinator_publish",
             Self::CoordinatorVerify => "coordinator_verify",
@@ -179,6 +192,7 @@ impl ToolName {
             Self::ReviewerVerify => "reviewer_verify",
             Self::DocumentRead => "document_read",
             Self::DocumentSearch => "document_search",
+            Self::IssueRead => "issue_read",
             Self::GitEvidence => "git_evidence",
             Self::CommitValidate => "commit_validate",
             Self::DashboardOpen => "dashboard_open",
@@ -371,6 +385,14 @@ const COORDINATOR_CREATE_USAGE: ToolUsage = ToolUsage::new(
     "Exact retries return the original result. Re-read unscoped coordinator_status for project creation or coordinator_prompt for child creation after a retryable stale cursor.",
     r#"{"parent":"P01","title":"Initiative","expected_workspace_cursor":1,"authorization":{"path":"P01","generation":1,"context_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}}"#,
 );
+const COORDINATOR_ISSUE_USAGE: ToolUsage = ToolUsage::new(
+    "Any existing canonical P/I/S/C/T attachment, including completed or archived entities.",
+    "Trusted caller metadata resolves the submitted path to one exact live workspace; the request carries the current issue cursor and, for updates, the exact issue identity and revision.",
+    "Creates, edits, comments on, or transitions one immutable-attached issue in a single receipt-backed event/current/history/cursor transaction without changing lifecycle state.",
+    "Call issue_read on the exact attachment path with the returned issue_cursor to inspect current content and immutable history.",
+    "Exact retries return the original result. A changed stale request returns stale_generation; re-read the issue page and rebuild the request with the current cursor and revision.",
+    r#"{"command":{"operation":"create","path":"P01/I01","expected_issue_cursor":0,"title":"Track integration gap","detail":"The adapter contract needs resolution.","priority":"high"}}"#,
+);
 const COORDINATOR_EDIT_USAGE: ToolUsage = ToolUsage::new(
     "Existing P/I/S/C/T document path.",
     "The caller workspace is registered and expected_generation matches the document or dependency state.",
@@ -467,6 +489,14 @@ const DOCUMENT_SEARCH_USAGE: ToolUsage = ToolUsage::new(
     "Narrow the scope, query, result limit, or excerpt bound and retry.",
     r#"{"path":"P01","query":"dependency"}"#,
 );
+const ISSUE_READ_USAGE: ToolUsage = ToolUsage::new(
+    "Any existing canonical P/I/S/C/T scope; detail requires the issue's exact immutable attachment path.",
+    "Trusted caller metadata resolves the path to one exact live workspace. Limit is 1 through 128; every item or history continuation includes the pinned issue_cursor returned by its first page.",
+    "Reads a bounded canonical issue list or exact issue detail/history page without mutation; summary is default and format json returns only the complete structured result.",
+    "Use returned issue IDs and exact paths for detail reads, or continue with next_issue_id/next_history_revision and the same issue_cursor.",
+    "Restart from a first page after stale_generation. Correct invalid filters, attachment paths, limits, or continuations before retrying.",
+    r#"{"path":"P01/I01","query":{"kind":"list","include_descendants":true,"states":["open","blocked"],"priorities":null,"after":null,"limit":128,"issue_cursor":null},"format":"json"}"#,
+);
 const GIT_EVIDENCE_USAGE: ToolUsage = ToolUsage::new(
     "Canonical P/I/S/C/T evidence scope.",
     "The caller repository resolves to the owning registered workspace and the scope belongs to one registered project.",
@@ -531,6 +561,7 @@ impl ToolName {
             Self::CoordinatorNext => &COORDINATOR_NEXT_USAGE,
             Self::CoordinatorPrompt => &COORDINATOR_PROMPT_USAGE,
             Self::CoordinatorCreate => &COORDINATOR_CREATE_USAGE,
+            Self::CoordinatorIssue => &COORDINATOR_ISSUE_USAGE,
             Self::CoordinatorEdit => &COORDINATOR_EDIT_USAGE,
             Self::CoordinatorPublish => &COORDINATOR_PUBLISH_USAGE,
             Self::CoordinatorVerify => &COORDINATOR_VERIFY_USAGE,
@@ -543,6 +574,7 @@ impl ToolName {
             Self::ReviewerVerify => &REVIEWER_VERIFY_USAGE,
             Self::DocumentRead => &DOCUMENT_READ_USAGE,
             Self::DocumentSearch => &DOCUMENT_SEARCH_USAGE,
+            Self::IssueRead => &ISSUE_READ_USAGE,
             Self::GitEvidence => &GIT_EVIDENCE_USAGE,
             Self::CommitValidate => &COMMIT_VALIDATE_USAGE,
             Self::DashboardOpen => &DASHBOARD_OPEN_USAGE,

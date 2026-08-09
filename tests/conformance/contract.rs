@@ -44,7 +44,7 @@ const fn expected_tool(
     }
 }
 
-pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 23] = [
+pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 25] = [
     expected_tool(
         "admin_correct",
         false,
@@ -89,6 +89,15 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 23] = [
         false,
         0x3cab_87e8_ef1c_50cf,
         0x2a03_2b01_51b9_2d27,
+    ),
+    expected_tool(
+        "coordinator_issue",
+        false,
+        false,
+        true,
+        false,
+        0x421e_070d_04a7_a8d2,
+        0x691b_2c97_62b0_daab,
     ),
     expected_tool(
         "coordinator_edit",
@@ -208,6 +217,15 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 23] = [
         0x585b_714a_4bf1_cc0b,
     ),
     expected_tool(
+        "issue_read",
+        true,
+        false,
+        true,
+        false,
+        0xe238_d434_9301_af66,
+        0x06e0_9239_5c46_66fe,
+    ),
+    expected_tool(
         "reviewer_prompt",
         true,
         false,
@@ -231,8 +249,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 23] = [
         false,
         true,
         false,
-        0x1133_a19b_c28e_a3a5,
-        0xeb33_d537_31b6_e5fe,
+        0xf3df_0efa_e09e_932b,
+        0xd86c_6cd7_d0c2_832a,
     ),
     expected_tool(
         "worker_prompt",
@@ -725,6 +743,98 @@ pub(crate) fn validate_structured_review_shapes(tools_result: &Value) -> Result<
     )
 }
 
+pub(crate) fn validate_issue_shapes(tools_result: &Value) -> Result<(), String> {
+    let tools = tools_result
+        .get("tools")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "tools/list omitted its tools array".to_owned())?;
+    let mutation = named_tool(tools, "coordinator_issue")?;
+    let read = named_tool(tools, "issue_read")?;
+
+    let mutation_input = mutation
+        .get("inputSchema")
+        .ok_or_else(|| "coordinator_issue omitted inputSchema".to_owned())?;
+    require_property_names(mutation_input, &["command"], "coordinator_issue input")?;
+    require_required_names(mutation_input, &["command"], "coordinator_issue input")?;
+    let command = mutation_input
+        .pointer("/properties/command")
+        .ok_or_else(|| "coordinator_issue omitted command schema".to_owned())?;
+    require_discriminator_values(
+        command,
+        "operation",
+        &["comment", "create", "edit", "transition"],
+        "coordinator_issue command",
+    )?;
+    let create = object_schema_with_property(command, "title")?;
+    if create
+        .pointer("/properties/title/maxLength")
+        .and_then(Value::as_u64)
+        != Some(512)
+        || create
+            .pointer("/properties/detail/maxLength")
+            .and_then(Value::as_u64)
+            != Some(16_384)
+    {
+        return Err("coordinator_issue content bounds drift".to_owned());
+    }
+    let mutation_output = mutation
+        .get("outputSchema")
+        .ok_or_else(|| "coordinator_issue omitted outputSchema".to_owned())?;
+    require_property_names(
+        mutation_output,
+        &[
+            "issue_cursor",
+            "issue_id",
+            "operation",
+            "path",
+            "priority",
+            "revision",
+            "state",
+        ],
+        "coordinator_issue output",
+    )?;
+
+    let read_input = read
+        .get("inputSchema")
+        .ok_or_else(|| "issue_read omitted inputSchema".to_owned())?;
+    require_property_names(read_input, &["format", "path", "query"], "issue_read input")?;
+    require_required_names(read_input, &["path", "query"], "issue_read input")?;
+    let query = read_input
+        .pointer("/properties/query")
+        .ok_or_else(|| "issue_read omitted query schema".to_owned())?;
+    require_discriminator_values(query, "kind", &["detail", "list"], "issue_read query")?;
+    for property in ["include_descendants", "history_after_revision"] {
+        let branch = object_schema_with_property(query, property)?;
+        if branch
+            .pointer("/properties/limit/minimum")
+            .and_then(Value::as_u64)
+            != Some(1)
+            || branch
+                .pointer("/properties/limit/maximum")
+                .and_then(Value::as_u64)
+                != Some(128)
+        {
+            return Err(format!("issue_read {property} limit bounds drift"));
+        }
+    }
+    let read_output = read
+        .get("outputSchema")
+        .ok_or_else(|| "issue_read omitted outputSchema".to_owned())?;
+    require_property_names(
+        read_output,
+        &["issue_cursor", "path", "result"],
+        "issue_read output",
+    )?;
+    require_discriminator_values(
+        read_output
+            .pointer("/properties/result")
+            .ok_or_else(|| "issue_read output omitted result schema".to_owned())?,
+        "kind",
+        &["detail", "list"],
+        "issue_read result",
+    )
+}
+
 fn named_tool<'a>(tools: &'a [Value], name: &str) -> Result<&'a Value, String> {
     tools
         .iter()
@@ -756,6 +866,47 @@ fn object_schema_with_property<'a>(schema: &'a Value, property: &str) -> Result<
     Err(format!(
         "schema omitted closed object property {property}: {schema}"
     ))
+}
+
+fn require_discriminator_values(
+    schema: &Value,
+    property: &str,
+    expected: &[&str],
+    label: &str,
+) -> Result<(), String> {
+    fn collect<'a>(value: &'a Value, property: &str, values: &mut BTreeSet<&'a str>) {
+        match value {
+            Value::Object(object) => {
+                if let Some(value) = object
+                    .get("properties")
+                    .and_then(|properties| properties.get(property))
+                    .and_then(|property| property.get("const"))
+                    .and_then(Value::as_str)
+                {
+                    values.insert(value);
+                }
+                for nested in object.values() {
+                    collect(nested, property, values);
+                }
+            }
+            Value::Array(array) => {
+                for nested in array {
+                    collect(nested, property, values);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut observed = BTreeSet::new();
+    collect(schema, property, &mut observed);
+    let expected = expected.iter().copied().collect::<BTreeSet<_>>();
+    if observed != expected {
+        return Err(format!(
+            "{label} discriminator drift: expected {expected:?}, observed {observed:?}"
+        ));
+    }
+    Ok(())
 }
 
 fn require_property_names(schema: &Value, expected: &[&str], label: &str) -> Result<(), String> {

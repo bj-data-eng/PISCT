@@ -3,6 +3,7 @@ pub(super) use super::*;
 mod assignment_review;
 mod dashboard_runtime;
 mod hierarchy_lifecycle;
+mod issue_tools;
 mod planning_review_recovery;
 mod planning_review_submit;
 mod planning_review_support;

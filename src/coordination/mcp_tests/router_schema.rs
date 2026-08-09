@@ -289,7 +289,7 @@ fn role_path_rejects_document_revision_with_actionable_guidance() {
 }
 
 #[tokio::test]
-async fn router_inventory_exposes_only_the_canonical_creation_tool() {
+async fn router_inventory_exposes_the_exact_canonical_issue_tools_without_aliases() {
     let service = provenance_bound_test_service().await;
     let expected = BTreeSet::from([
         "admin_correct",
@@ -297,6 +297,7 @@ async fn router_inventory_exposes_only_the_canonical_creation_tool() {
         "admin_purge",
         "commit_validate",
         "coordinator_create",
+        "coordinator_issue",
         "coordinator_edit",
         "coordinator_generate",
         "coordinator_next",
@@ -310,6 +311,7 @@ async fn router_inventory_exposes_only_the_canonical_creation_tool() {
         "document_read",
         "document_search",
         "git_evidence",
+        "issue_read",
         "reviewer_prompt",
         "reviewer_verify",
         "tool_help",
@@ -1156,6 +1158,7 @@ async fn router_schemas_are_inlined_closed_and_truthfully_annotated() {
             name_text,
             "coordinator_prompt"
                 | "coordinator_status"
+                | "issue_read"
                 | "worker_prompt"
                 | "worker_verify"
                 | "reviewer_prompt"
@@ -1214,6 +1217,72 @@ async fn router_schemas_are_inlined_closed_and_truthfully_annotated() {
             "publication_prepare",
         ])
     );
+}
+
+#[tokio::test]
+async fn issue_tools_have_closed_inline_schemas_annotations_and_help() {
+    let service = provenance_bound_test_service().await;
+    let mutation = service
+        .tool_router
+        .map
+        .get("coordinator_issue")
+        .expect("coordinator_issue route");
+    let read = service
+        .tool_router
+        .map
+        .get("issue_read")
+        .expect("issue_read route");
+
+    for (name, route, read_only) in [
+        ("coordinator_issue", mutation, false),
+        ("issue_read", read, true),
+    ] {
+        let input = serde_json::Value::Object(route.attr.input_schema.as_ref().clone());
+        let output = serde_json::Value::Object(
+            route
+                .attr
+                .output_schema
+                .as_ref()
+                .expect("issue route output schema")
+                .as_ref()
+                .clone(),
+        );
+        assert_closed_schema(&input, name);
+        assert_closed_schema(&output, name);
+        assert_all_object_schemas_closed(&input);
+        assert_all_object_schemas_closed(&output);
+        let annotations = route.attr.annotations.as_ref().expect("annotations");
+        assert_eq!(annotations.read_only_hint, Some(read_only));
+        assert_eq!(annotations.destructive_hint, Some(false));
+        assert_eq!(annotations.idempotent_hint, Some(true));
+        assert_eq!(annotations.open_world_hint, Some(false));
+    }
+
+    let mutation_input = serde_json::Value::Object(mutation.attr.input_schema.as_ref().clone());
+    assert_eq!(
+        discriminator_values(&mutation_input, "operation"),
+        BTreeSet::from(["comment", "create", "edit", "transition"])
+    );
+    let read_input = serde_json::Value::Object(read.attr.input_schema.as_ref().clone());
+    assert_eq!(
+        discriminator_values(&read_input, "kind"),
+        BTreeSet::from(["detail", "list"])
+    );
+
+    for (tool, required_help) in [
+        (
+            ToolName::CoordinatorIssue,
+            "Exact retries return the original result",
+        ),
+        (ToolName::IssueRead, "issue_cursor"),
+    ] {
+        let help = service
+            .tool_help(Parameters(ToolHelpRequest { tool, format: None }))
+            .await
+            .expect("issue tool help");
+        let text = help.content[0].as_text().expect("compact help");
+        assert!(text.text.contains(required_help), "{}", tool.as_str());
+    }
 }
 
 #[tokio::test]

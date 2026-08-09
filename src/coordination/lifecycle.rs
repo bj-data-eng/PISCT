@@ -115,24 +115,10 @@ pub(super) enum LifecycleError {
         active: bool,
     },
     ExecutionWorkspaceStale(WorkspaceProvenanceKey),
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "private issue mutation failures precede public MCP mapping in T04"
-        )
-    )]
     StaleIssueCursor {
         expected: u64,
         observed: u64,
     },
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "private issue mutation failures precede public MCP mapping in T04"
-        )
-    )]
     StaleIssueRevision {
         expected: u64,
         observed: u64,
@@ -3324,13 +3310,6 @@ impl CoordinationStore {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "private issue mutation orchestration precedes public MCP routing in T04"
-    )
-)]
 pub(super) async fn append_issue_event_in_transaction(
     connection: &Connection,
     mutation: &IssueMutationEvent,

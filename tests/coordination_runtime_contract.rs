@@ -4,11 +4,12 @@ use std::{process::Command, str::FromStr as _};
 
 use surgeist_agent::{CoordinationService, ToolName};
 
-const EXPECTED_TOOLS: [&str; 23] = [
+const EXPECTED_TOOLS: [&str; 25] = [
     "coordinator_start",
     "coordinator_next",
     "coordinator_prompt",
     "coordinator_create",
+    "coordinator_issue",
     "coordinator_edit",
     "coordinator_publish",
     "coordinator_verify",
@@ -21,6 +22,7 @@ const EXPECTED_TOOLS: [&str; 23] = [
     "reviewer_verify",
     "document_read",
     "document_search",
+    "issue_read",
     "git_evidence",
     "commit_validate",
     "dashboard_open",
