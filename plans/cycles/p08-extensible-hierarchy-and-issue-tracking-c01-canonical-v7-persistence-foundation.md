@@ -43,6 +43,9 @@
 - Workspace bootstrap writes `coordination_workspace_projection` without an
   issue metadata row. Projection rebuild and workspace purge contain long
   in-place table inventories and know nothing about P08 relations.
+- `skills/coordination/SKILL.md` tells MCP-facing coordinators that v6 is current
+  and canonical v5 is its sole automatic predecessor. That product guidance
+  becomes false as soon as C01 publishes v7.
 - Canonical v6 has no parent-session, session-created-entity, reopen-receipt,
   issue-metadata, issue-current, issue-history, or issue-receipt relation.
 - Existing family tests already cover absent initialization, exact catalog
@@ -99,9 +102,10 @@
   purge behavior from the large store/lifecycle functions into focused private
   storage modules. Later cycles add semantic events and readers there; C01 adds
   no placeholder public command, event variant, or permissive decoder.
-- Update only current storage/schema facts in `README.md`, `docs/storage.md`, and
-  the plugin manifest description if it names v6. Complete tool, lifecycle,
-  dashboard, and coordinator guidance remains C05 work.
+- Update only current storage/schema facts in `README.md`, `docs/storage.md`,
+  `skills/coordination/SKILL.md`, and the plugin manifest description if it
+  names v6. Complete tool, lifecycle, dashboard, and coordinator workflow
+  guidance remains C05 work.
 - Preserve ignored user-owned `tmp/`; do not inspect, edit, stage, or publish it.
   Use installed locked/offline tooling only. Surgeist-owned Rust contains no
   `unsafe`.
@@ -112,8 +116,8 @@
   lifecycle stage, status shape, resource, or help change.
 - Dependencies/features: unchanged.
 - Generated artifacts/snapshots: unchanged; no root-owned API artifact.
-- Documentation/examples: storage identity and automatic v5/v6 migration facts
-  only; no issue or reopen usage instructions.
+- Documentation/examples: repository and bundled-skill storage identity plus
+  automatic v5/v6 migration facts only; no issue or reopen usage instructions.
 - MSRV: unchanged at the value declared in `Cargo.toml`.
 - Schema/migrations/serialization: canonical v7 replaces v6; exact v6 and v5
   are migration inputs. Role-event serialization remains byte-equivalent.
@@ -226,7 +230,8 @@
 - Files/area: focused new private issue/reauthoring storage-maintenance modules,
   minimal wiring in `src/coordination/store/mod.rs` and
   `src/coordination/lifecycle.rs`, `src/coordination/transaction_boundary.rs`,
-  focused lifecycle/store tests, `README.md`, `docs/storage.md`, and only the
+  focused lifecycle/store tests, `README.md`, `docs/storage.md`, the narrowly
+  scoped storage paragraph in `skills/coordination/SKILL.md`, and only the
   schema wording in `.codex-plugin/plugin.json` when applicable.
 - Intended behavior/outcome: workspace bootstrap, projection rebuild, purge,
   and reincarnation own all P08 rows through focused helpers and preserve the
@@ -242,6 +247,9 @@
     cursor lifecycle is not modeled;
   - `extension_projection_maintenance_rolls_back_as_one_boundary` fails when an
     injected error leaves extension rows out of sync with workspace state.
+  - `test "$(rg -c 'surgeist-agent:coordination:v7' skills/coordination/SKILL.md)" -eq 1`
+    fails because bundled product guidance still names v6 as current and v5 as
+    the sole automatic predecessor.
 - Acceptance criteria:
   - new workspace creation inserts its zero metadata row in the same transaction
     as the workspace projection, with duplicate or partial bootstrap rejected;
@@ -260,6 +268,9 @@
   - storage documentation names canonical v7, exact v6 and v5 automatic
     predecessors, zero-cursor initialization, atomic failure, and fail-closed
     unknown families without documenting not-yet-public issue/reopen workflows;
+  - the bundled coordination skill states the same v7/v6/v5 storage facts and
+    changes no tool inventory, lifecycle instruction, issue workflow, reopen
+    workflow, publication authority, or other C05-owned guidance;
   - all existing rebuild, purge, runtime admission, and plugin validation tests
     remain green; no public API, event serialization, dependency, root artifact,
     or unsafe change lands.
@@ -270,6 +281,8 @@
   - `cargo test --offline --locked --lib coordination::tests::purged_workspace_reincarnation_starts_issue_cursor_at_zero -- --exact --nocapture`
   - `cargo test --offline --locked --lib coordination::tests::extension_projection_maintenance_rolls_back_as_one_boundary -- --exact --nocapture`
   - `cargo test --offline --locked --lib coordination::tests -- --nocapture`
+  - `test "$(rg -c 'surgeist-agent:coordination:v7' skills/coordination/SKILL.md)" -eq 1`
+  - `test "$(rg -c 'canonical v6 and v5 databases are its automatic predecessors' skills/coordination/SKILL.md)" -eq 1`
   - `checks/plugin-validation`
   - `cargo test --offline --locked --all-targets`
   - `cargo fmt --check`
@@ -313,6 +326,8 @@ cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
 cargo build --offline --locked --release --bin surgeist-agent-mcp
 checks/node-tests
 checks/plugin-validation
+test "$(rg -c 'surgeist-agent:coordination:v7' skills/coordination/SKILL.md)" -eq 1
+test "$(rg -c 'canonical v6 and v5 databases are its automatic predecessors' skills/coordination/SKILL.md)" -eq 1
 git fsck --full --strict
 cargo run --offline --locked --bin surgeist-agent-mcp -- --help
 cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
