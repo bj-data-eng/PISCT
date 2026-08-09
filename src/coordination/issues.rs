@@ -53,6 +53,12 @@ pub(super) enum IssueModelError {
         field: &'static str,
     },
     InvalidPageLimit,
+    ContinuationRequiresCursor {
+        field: &'static str,
+    },
+    InvalidContinuation {
+        field: &'static str,
+    },
     InvalidRequestKey,
     Path(PathError),
 }
@@ -110,6 +116,15 @@ impl fmt::Display for IssueModelError {
             }
             Self::InvalidPageLimit => {
                 formatter.write_str("issue page limit must be between 1 and 128")
+            }
+            Self::ContinuationRequiresCursor { field } => {
+                write!(formatter, "{field} requires issue_cursor")
+            }
+            Self::InvalidContinuation { field } => {
+                write!(
+                    formatter,
+                    "{field} does not belong to the selected issue result set"
+                )
             }
             Self::InvalidRequestKey => {
                 formatter.write_str("issue request key must be a canonical sha256 digest")
@@ -861,35 +876,53 @@ impl TryFrom<IssueReadRequest> for NormalizedIssueRead {
                 after,
                 limit,
                 issue_cursor,
-            } => NormalizedIssueReadQuery::List {
-                include_descendants,
-                states: normalize_filter(states, "states")?
-                    .map(|values| values.into_iter().map(Into::into).collect()),
-                priorities: normalize_filter(priorities, "priorities")?
-                    .map(|values| values.into_iter().map(Into::into).collect()),
-                after: after.map(IssueId::parse).transpose()?,
-                limit: IssuePageLimit::new(limit)?,
-                issue_cursor: issue_cursor.map(IssueCursor::new).transpose()?,
-            },
+            } => {
+                if after.is_some() && issue_cursor.is_none() {
+                    return Err(IssueModelError::ContinuationRequiresCursor { field: "after" });
+                }
+                NormalizedIssueReadQuery::List {
+                    include_descendants,
+                    states: normalize_filter(states, "states")?
+                        .map(|values| values.into_iter().map(Into::into).collect()),
+                    priorities: normalize_filter(priorities, "priorities")?
+                        .map(|values| values.into_iter().map(Into::into).collect()),
+                    after: after.map(IssueId::parse).transpose()?,
+                    limit: IssuePageLimit::new(limit)?,
+                    issue_cursor: issue_cursor.map(IssueCursor::new).transpose()?,
+                }
+            }
             IssueReadQueryInput::Detail {
                 issue_id,
                 history_after_revision,
                 limit,
                 issue_cursor,
-            } => NormalizedIssueReadQuery::Detail {
-                issue_id: IssueId::parse(issue_id)?,
-                history_after_revision: history_after_revision
-                    .map(IssueRevision::new)
-                    .transpose()?,
-                limit: IssuePageLimit::new(limit)?,
-                issue_cursor: issue_cursor.map(IssueCursor::new).transpose()?,
-            },
+            } => {
+                if history_after_revision.is_some() && issue_cursor.is_none() {
+                    return Err(IssueModelError::ContinuationRequiresCursor {
+                        field: "history_after_revision",
+                    });
+                }
+                NormalizedIssueReadQuery::Detail {
+                    issue_id: IssueId::parse(issue_id)?,
+                    history_after_revision: history_after_revision
+                        .map(IssueRevision::new)
+                        .transpose()?,
+                    limit: IssuePageLimit::new(limit)?,
+                    issue_cursor: issue_cursor.map(IssueCursor::new).transpose()?,
+                }
+            }
         };
         Ok(Self {
             path,
             query,
             format: request.format.unwrap_or_default(),
         })
+    }
+}
+
+impl NormalizedIssueRead {
+    pub(super) fn into_parts(self) -> (HierarchyPath, NormalizedIssueReadQuery, ReadFormat) {
+        (self.path, self.query, self.format)
     }
 }
 
@@ -1021,6 +1054,36 @@ impl From<IssueSummary> for IssueSummaryView {
     }
 }
 
+impl IssueSummary {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the constructor preserves the complete persisted issue summary contract"
+    )]
+    pub(super) const fn new(
+        issue_id: IssueId,
+        path: HierarchyPath,
+        title: IssueTitle,
+        priority: IssuePriority,
+        state: IssueState,
+        revision: IssueRevision,
+        created_role_sequence: IssueSequence,
+        updated_role_sequence: IssueSequence,
+        comment_count: IssueCommentCount,
+    ) -> Self {
+        Self {
+            issue_id,
+            path,
+            title,
+            priority,
+            state,
+            revision,
+            created_role_sequence,
+            updated_role_sequence,
+            comment_count,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct IssueHistoryEntry {
     issue_id: IssueId,
@@ -1070,6 +1133,38 @@ impl From<IssueHistoryEntry> for IssueHistoryEntryView {
     }
 }
 
+impl IssueHistoryEntry {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the constructor preserves the complete immutable issue history contract"
+    )]
+    pub(super) const fn new(
+        issue_id: IssueId,
+        revision: IssueRevision,
+        actor_workspace: WorkspaceProvenanceKey,
+        role_event_sequence: IssueSequence,
+        workspace_sequence: IssueSequence,
+        operation: IssueHistoryOperation,
+        resulting_priority: IssuePriority,
+        resulting_state: IssueState,
+    ) -> Self {
+        Self {
+            issue_id,
+            revision,
+            actor_workspace,
+            role_event_sequence,
+            workspace_sequence,
+            operation,
+            resulting_priority,
+            resulting_state,
+        }
+    }
+
+    pub(super) const fn revision(&self) -> IssueRevision {
+        self.revision
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum IssueReadPage {
     List {
@@ -1090,6 +1185,20 @@ pub(super) struct IssueReadPageResult {
     path: HierarchyPath,
     issue_cursor: IssueCursor,
     page: IssueReadPage,
+}
+
+impl IssueReadPageResult {
+    pub(super) const fn new(
+        path: HierarchyPath,
+        issue_cursor: IssueCursor,
+        page: IssueReadPage,
+    ) -> Self {
+        Self {
+            path,
+            issue_cursor,
+            page,
+        }
+    }
 }
 
 impl From<IssueReadPageResult> for IssueReadResult {

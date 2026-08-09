@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use turso::{Connection, Error as TursoError, Value};
 
 use super::{
@@ -7,9 +9,9 @@ use super::{
     },
     issue_mutation::{IssueAttachment, IssueMutationEvent},
     issues::{
-        IssueCommentCount, IssueContent, IssueCursor, IssueDetail, IssueHistoryOperation, IssueId,
-        IssueMutationReceipt, IssueOperation, IssuePriority, IssueRequestKey, IssueRevision,
-        IssueState, IssueTitle,
+        IssueCommentCount, IssueContent, IssueCursor, IssueDetail, IssueHistoryEntry,
+        IssueHistoryOperation, IssueId, IssueModelError, IssueMutationReceipt, IssueOperation,
+        IssuePriority, IssueRequestKey, IssueRevision, IssueSequence, IssueState, IssueTitle,
     },
     lifecycle::LifecycleError,
     path::{EntityKind, HierarchyPath},
@@ -25,6 +27,44 @@ pub(super) struct StoredIssue {
     pub(super) state: IssueState,
     pub(super) revision: IssueRevision,
     pub(super) comment_count: IssueCommentCount,
+    pub(super) created_sequence: IssueSequence,
+    pub(super) updated_sequence: IssueSequence,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StoredIssueSummary {
+    pub(super) issue_id: IssueId,
+    pub(super) path: HierarchyPath,
+    pub(super) title: IssueTitle,
+    pub(super) priority: IssuePriority,
+    pub(super) state: IssueState,
+    pub(super) revision: IssueRevision,
+    pub(super) comment_count: IssueCommentCount,
+    pub(super) created_sequence: IssueSequence,
+    pub(super) updated_sequence: IssueSequence,
+}
+
+#[derive(Debug)]
+pub(super) struct StoredIssueListPage {
+    pub(super) items: Vec<StoredIssueSummary>,
+    pub(super) total: u64,
+    pub(super) next_issue_id: Option<IssueId>,
+}
+
+#[derive(Debug)]
+pub(super) struct StoredIssueHistoryPage {
+    pub(super) entries: Vec<IssueHistoryEntry>,
+    pub(super) next_revision: Option<IssueRevision>,
+}
+
+pub(super) struct IssueListSelection<'a> {
+    pub(super) workspace_id: &'a WorkspaceId,
+    pub(super) scope: &'a HierarchyPath,
+    pub(super) include_descendants: bool,
+    pub(super) states: Option<&'a BTreeSet<IssueState>>,
+    pub(super) priorities: Option<&'a BTreeSet<IssuePriority>>,
+    pub(super) after: Option<&'a IssueId>,
+    pub(super) limit: usize,
 }
 
 pub(super) async fn read_receipt(
@@ -224,9 +264,16 @@ pub(super) async fn read_issue(
 ) -> Result<Option<StoredIssue>, LifecycleError> {
     let mut rows = connection
         .sql_query(
-            "SELECT workspace_id, entity_id, canonical_path, entity_kind, title, detail,
-                    priority, state, revision, comment_count
-             FROM coordination_issues WHERE issue_id = ? LIMIT 2",
+            "SELECT issue.workspace_id, issue.entity_id, issue.canonical_path,
+                    issue.entity_kind, issue.title, issue.detail, issue.priority, issue.state,
+                    issue.revision, issue.comment_count, issue.created_sequence,
+                    issue.updated_sequence,
+                    (SELECT COUNT(*) FROM coordination_entity_projection entity
+                     WHERE entity.entity_id = issue.entity_id
+                       AND entity.workspace_id = issue.workspace_id
+                       AND entity.canonical_path = issue.canonical_path
+                       AND entity.kind = issue.entity_kind)
+             FROM coordination_issues issue WHERE issue.issue_id = ? LIMIT 2",
             vec![Value::Text(issue_id.as_str().to_owned())],
         )
         .await?;
@@ -249,15 +296,218 @@ pub(super) async fn read_issue(
         state: parse_state(&row.get::<String>(7)?)?,
         revision: IssueRevision::new(from_i64(row.get::<i64>(8)?)?)?,
         comment_count: IssueCommentCount::new(from_i64(row.get::<i64>(9)?)?)?,
+        created_sequence: IssueSequence::new(from_i64(row.get::<i64>(10)?)?)?,
+        updated_sequence: IssueSequence::new(from_i64(row.get::<i64>(11)?)?)?,
     };
     if rows.next().await?.is_some()
         || stored.attachment.canonical_path.kind() != stored.attachment.entity_kind
+        || row.get::<i64>(12)? != 1
+        || stored.updated_sequence < stored.created_sequence
     {
         return Err(LifecycleError::Corrupt(
             "stored issue identity or attachment is inconsistent".into(),
         ));
     }
     Ok(Some(stored))
+}
+
+pub(super) async fn read_issue_list_page(
+    connection: &Connection,
+    selection: IssueListSelection<'_>,
+) -> Result<StoredIssueListPage, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT issue.issue_id, issue.workspace_id, issue.entity_id,
+                    issue.canonical_path, issue.entity_kind, issue.title, issue.priority,
+                    issue.state, issue.revision, issue.comment_count, issue.created_sequence,
+                    issue.updated_sequence,
+                    (SELECT COUNT(*) FROM coordination_entity_projection entity
+                     WHERE entity.entity_id = issue.entity_id
+                       AND entity.workspace_id = issue.workspace_id
+                       AND entity.canonical_path = issue.canonical_path
+                       AND entity.kind = issue.entity_kind)
+             FROM coordination_issues issue
+             WHERE issue.workspace_id = ?
+             ORDER BY issue.issue_id",
+            vec![Value::Text(selection.workspace_id.to_string())],
+        )
+        .await?;
+    let mut items = Vec::with_capacity(selection.limit);
+    let mut total = 0_u64;
+    let mut after_found = selection.after.is_none();
+    let mut has_more = false;
+    while let Some(row) = rows.next().await? {
+        let issue_id = IssueId::parse(row.get::<String>(0)?)?;
+        let stored_workspace = WorkspaceId::parse(row.get::<String>(1)?)?;
+        let _stored_entity = EntityId::parse(row.get::<String>(2)?)?;
+        let path = HierarchyPath::parse(&row.get::<String>(3)?)?;
+        let kind = parse_entity_kind(&row.get::<String>(4)?)?;
+        let stored = StoredIssueSummary {
+            issue_id: issue_id.clone(),
+            path,
+            title: parse_normalized_title(row.get::<String>(5)?)?,
+            priority: parse_priority(&row.get::<String>(6)?)?,
+            state: parse_state(&row.get::<String>(7)?)?,
+            revision: IssueRevision::new(from_i64(row.get::<i64>(8)?)?)?,
+            comment_count: IssueCommentCount::new(from_i64(row.get::<i64>(9)?)?)?,
+            created_sequence: IssueSequence::new(from_i64(row.get::<i64>(10)?)?)?,
+            updated_sequence: IssueSequence::new(from_i64(row.get::<i64>(11)?)?)?,
+        };
+        if stored_workspace != *selection.workspace_id
+            || stored.path.kind() != kind
+            || row.get::<i64>(12)? != 1
+            || stored.updated_sequence < stored.created_sequence
+        {
+            return Err(LifecycleError::Corrupt(
+                "stored issue list row is inconsistent".into(),
+            ));
+        }
+        let in_scope = stored.path == *selection.scope
+            || (selection.include_descendants && stored.path.is_descendant_of(selection.scope));
+        let selected = in_scope
+            && selection
+                .states
+                .is_none_or(|values| values.contains(&stored.state))
+            && selection
+                .priorities
+                .is_none_or(|values| values.contains(&stored.priority));
+        if !selected {
+            continue;
+        }
+        total = total
+            .checked_add(1)
+            .ok_or(IssueModelError::TotalCountExhausted)?;
+        if selection.after.is_some_and(|after| after == &issue_id) {
+            after_found = true;
+            continue;
+        }
+        if !after_found {
+            continue;
+        }
+        if items.len() < selection.limit {
+            items.push(stored);
+        } else {
+            has_more = true;
+        }
+    }
+    if !after_found {
+        return Err(IssueModelError::InvalidContinuation { field: "after" }.into());
+    }
+    let next_issue_id = has_more.then(|| {
+        items
+            .last()
+            .expect("a full issue page has a final item")
+            .issue_id
+            .clone()
+    });
+    Ok(StoredIssueListPage {
+        items,
+        total,
+        next_issue_id,
+    })
+}
+
+pub(super) async fn read_issue_history_page(
+    connection: &Connection,
+    issue: &StoredIssue,
+    after: Option<IssueRevision>,
+    limit: usize,
+) -> Result<StoredIssueHistoryPage, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT history.issue_id, history.revision, history.workspace_id,
+                    history.operation, runtime.provenance_key, history.event_sequence,
+                    history.workspace_sequence, history.payload_json,
+                    history.resulting_priority, history.resulting_state,
+                    history.actor_incarnation
+             FROM coordination_issue_history history
+             LEFT JOIN coordination_workspace_runtime runtime
+               ON runtime.workspace_id = history.actor_workspace_id
+              AND runtime.incarnation = history.actor_incarnation
+             WHERE history.issue_id = ? AND history.workspace_id = ?
+             ORDER BY history.revision",
+            vec![
+                Value::Text(issue.issue_id.as_str().to_owned()),
+                Value::Text(issue.workspace_id.to_string()),
+            ],
+        )
+        .await?;
+    let mut entries = Vec::with_capacity(limit);
+    let mut after_found = after.is_none();
+    let mut has_more = false;
+    let mut expected_revision = 1_u64;
+    while let Some(row) = rows.next().await? {
+        let issue_id = IssueId::parse(row.get::<String>(0)?)?;
+        let revision = IssueRevision::new(from_i64(row.get::<i64>(1)?)?)?;
+        let workspace_id = WorkspaceId::parse(row.get::<String>(2)?)?;
+        let operation_text = row.get::<String>(3)?;
+        let provenance = row.get::<Option<String>>(4)?.ok_or_else(|| {
+            LifecycleError::Corrupt("issue history actor workspace is missing".into())
+        })?;
+        let _actor_incarnation = WorkspaceIncarnationId::parse(row.get::<String>(10)?)?;
+        let operation = serde_json::from_str::<IssueHistoryOperation>(&row.get::<String>(7)?)?;
+        if issue_id != issue.issue_id
+            || workspace_id != issue.workspace_id
+            || revision.get() != expected_revision
+            || operation_text != history_operation_text(&operation)
+        {
+            return Err(LifecycleError::Corrupt(
+                "stored issue history row is inconsistent".into(),
+            ));
+        }
+        expected_revision = expected_revision
+            .checked_add(1)
+            .ok_or(IssueModelError::RevisionExhausted)?;
+        let entry = IssueHistoryEntry::new(
+            issue_id,
+            revision,
+            WorkspaceProvenanceKey::parse(provenance)?,
+            IssueSequence::new(from_i64(row.get::<i64>(5)?)?)?,
+            IssueSequence::new(from_i64(row.get::<i64>(6)?)?)?,
+            operation,
+            parse_priority(&row.get::<String>(8)?)?,
+            parse_state(&row.get::<String>(9)?)?,
+        );
+        if after.is_some_and(|after| after == revision) {
+            after_found = true;
+            continue;
+        }
+        if !after_found {
+            continue;
+        }
+        if entries.len() < limit {
+            entries.push(entry);
+        } else {
+            has_more = true;
+        }
+    }
+    if expected_revision
+        != issue
+            .revision
+            .get()
+            .checked_add(1)
+            .ok_or(IssueModelError::RevisionExhausted)?
+    {
+        return Err(LifecycleError::Corrupt(
+            "issue history does not cover the current revision".into(),
+        ));
+    }
+    if !after_found {
+        return Err(IssueModelError::InvalidContinuation {
+            field: "history_after_revision",
+        }
+        .into());
+    }
+    let next_revision = has_more.then(|| {
+        entries
+            .last()
+            .expect("a full history page has a final entry")
+            .revision()
+    });
+    Ok(StoredIssueHistoryPage {
+        entries,
+        next_revision,
+    })
 }
 
 pub(super) async fn persist_event(

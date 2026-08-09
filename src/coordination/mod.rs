@@ -24,6 +24,14 @@ mod git_store;
     )
 )]
 mod issue_mutation;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the private cursor-pinned issue reader precedes its public MCP route in T04"
+    )
+)]
+mod issue_status;
 mod issue_storage;
 #[expect(
     dead_code,

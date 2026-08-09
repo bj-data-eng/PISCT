@@ -9,8 +9,9 @@ use super::{
     commit_message::CommitMessageValidationResult,
     role::{
         AssignmentView, CoordinatorPromptResult, DocumentSearchView, DocumentView,
-        GitEvidenceSetView, GitEvidenceView, PromptEnvelope, ReadFormat, StatusView,
-        VerificationBundle,
+        GitEvidenceSetView, GitEvidenceView, IssueHistoryEventView, IssuePriorityInput,
+        IssueReadResult, IssueReadView, IssueStateInput, IssueSummaryView, PromptEnvelope,
+        ReadFormat, StatusView, VerificationBundle,
     },
 };
 
@@ -363,6 +364,137 @@ impl CompactRead for StatusView {
     }
 }
 
+impl CompactRead for IssueReadResult {
+    fn compact(&self) -> String {
+        let mut output = format!("path={} issue_cursor={}\n", self.path, self.issue_cursor);
+        match &self.result {
+            IssueReadView::List {
+                items,
+                total,
+                next_issue_id,
+            } => {
+                let _ = writeln!(
+                    output,
+                    "list total={} shown={} next={}",
+                    total,
+                    items.len(),
+                    next_issue_id.as_deref().unwrap_or("-")
+                );
+                for issue in items {
+                    append_issue_summary(&mut output, issue);
+                }
+            }
+            IssueReadView::Detail {
+                issue,
+                history,
+                next_history_revision,
+            } => {
+                let _ = writeln!(
+                    output,
+                    "detail history_shown={} next_history_revision={}",
+                    history.len(),
+                    next_history_revision.map_or_else(|| "-".into(), |value| value.to_string())
+                );
+                append_issue_summary(&mut output, &issue.summary);
+                let _ = writeln!(output, "  detail={}", encode_compact_field(&issue.detail));
+                for entry in history {
+                    let _ = write!(
+                        output,
+                        "- history issue={} revision={} actor={} role_sequence={} workspace_sequence={} priority={} state={} ",
+                        entry.issue_id,
+                        entry.revision,
+                        entry.actor_workspace,
+                        entry.role_event_sequence,
+                        entry.workspace_sequence,
+                        issue_priority_text(entry.resulting_priority),
+                        issue_state_text(entry.resulting_state)
+                    );
+                    match &entry.event {
+                        IssueHistoryEventView::Created {
+                            title,
+                            detail,
+                            priority,
+                        } => {
+                            let _ = writeln!(
+                                output,
+                                "operation=created title={} detail={} priority={}",
+                                encode_compact_field(title),
+                                encode_compact_field(detail),
+                                issue_priority_text(*priority)
+                            );
+                        }
+                        IssueHistoryEventView::Edited {
+                            title,
+                            detail,
+                            priority,
+                        } => {
+                            let _ = writeln!(
+                                output,
+                                "operation=edited title={} detail={} priority={}",
+                                encode_compact_field(title),
+                                encode_compact_field(detail),
+                                issue_priority_text(*priority)
+                            );
+                        }
+                        IssueHistoryEventView::Commented { body } => {
+                            let _ = writeln!(
+                                output,
+                                "operation=commented body={}",
+                                encode_compact_field(body)
+                            );
+                        }
+                        IssueHistoryEventView::StateChanged { from, to, reason } => {
+                            let _ = writeln!(
+                                output,
+                                "operation=state_changed from={} to={} reason={}",
+                                issue_state_text(*from),
+                                issue_state_text(*to),
+                                encode_compact_field(reason)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        output
+    }
+}
+
+fn append_issue_summary(output: &mut String, issue: &IssueSummaryView) {
+    let _ = writeln!(
+        output,
+        "- issue={} path={} priority={} state={} revision={} comments={} created={} updated={} title={}",
+        issue.issue_id,
+        issue.path,
+        issue_priority_text(issue.priority),
+        issue_state_text(issue.state),
+        issue.revision,
+        issue.comment_count,
+        issue.created_role_sequence,
+        issue.updated_role_sequence,
+        encode_compact_field(&issue.title)
+    );
+}
+
+const fn issue_priority_text(priority: IssuePriorityInput) -> &'static str {
+    match priority {
+        IssuePriorityInput::Low => "low",
+        IssuePriorityInput::Normal => "normal",
+        IssuePriorityInput::High => "high",
+        IssuePriorityInput::Critical => "critical",
+    }
+}
+
+const fn issue_state_text(state: IssueStateInput) -> &'static str {
+    match state {
+        IssueStateInput::Open => "open",
+        IssueStateInput::InProgress => "in_progress",
+        IssueStateInput::Blocked => "blocked",
+        IssueStateInput::Resolved => "resolved",
+        IssueStateInput::Closed => "closed",
+    }
+}
+
 impl CompactRead for CommitMessageValidationResult {
     fn compact(&self) -> String {
         let mut output = format!(
@@ -608,6 +740,45 @@ mod tests {
         assert_eq!(
             structured["omitted_checks"],
             serde_json::json!([{"id": "required-suffix", "disposition": "required"}])
+        );
+    }
+
+    #[test]
+    fn issue_reads_preserve_summary_json_cursor_and_truncation_facts() {
+        use super::super::role::{
+            IssuePriorityInput, IssueReadResult, IssueReadView, IssueStateInput, IssueSummaryView,
+        };
+
+        let result = IssueReadResult {
+            path: "P01".into(),
+            issue_cursor: 9,
+            result: IssueReadView::List {
+                items: vec![IssueSummaryView {
+                    issue_id: "018f22d2-0c9a-7cc8-99b3-a0b5546a34c1".into(),
+                    path: "P01/I01".into(),
+                    title: "Bounded issue".into(),
+                    priority: IssuePriorityInput::High,
+                    state: IssueStateInput::Blocked,
+                    revision: 3,
+                    created_role_sequence: 4,
+                    updated_role_sequence: 8,
+                    comment_count: 1,
+                }],
+                total: 3,
+                next_issue_id: Some("018f22d2-0c9a-7cc8-99b3-a0b5546a34c1".into()),
+            },
+        };
+
+        let compact = result.compact();
+        let structured = serde_json::to_value(&result).expect("issue read JSON");
+        assert!(compact.contains("path=P01 issue_cursor=9"));
+        assert!(compact.contains("total=3 shown=1 next=018f22d2-0c9a-7cc8-99b3-a0b5546a34c1"));
+        assert_eq!(structured["issue_cursor"], 9);
+        assert_eq!(structured["result"]["total"], 3);
+        assert_eq!(structured["result"]["items"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            structured["result"]["next_issue_id"],
+            "018f22d2-0c9a-7cc8-99b3-a0b5546a34c1"
         );
     }
 }
