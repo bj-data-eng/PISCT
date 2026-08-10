@@ -4,7 +4,7 @@
 
 - Cycle ID: P08-C05
 - Owning repository: `surgeist-agent`
-- Status: in_progress
+- Status: draft
 - Cycle base: `ce30ab9f9c1fb889f2fc306f0ba8cad337eeaf95`
 - Reviewed specification:
   `plans/specs/p08-extensible-hierarchy-and-issue-tracking.md`
@@ -143,8 +143,9 @@ an unverified process or start a competing gate.
 - Acceptance criteria:
   - load current issue rows with the exact state/priority/sequence/IssueId tuple;
   - preserve exact numeric hierarchy ordering and parsed P/I/S/C/T attachment;
-  - apply explicit per-project and global summary bounds, while returning exact
-    pre-bound totals and truncation flags;
+  - sort the complete selected set before retaining at most 100 issue summaries
+    per project and 1,024 issue summaries globally, while returning exact totals
+    over the pre-bound selected set and exact truncation flags;
   - include title, state, priority, attachment, revision, comment count, and
     updated sequence, but never detail text or full history;
   - preserve findings byte-for-byte as an independently named collection;
@@ -186,8 +187,9 @@ an unverified process or start a competing gate.
     state; T and ineligible states are explicit and non-actionable;
   - empty, exact-bound, truncated, escaped-content, narrow-window, and selection
     changes are behaviorally tested;
-  - dashboard HTTP routes remain loopback/read-only and expose no issue or reopen
-    mutation endpoint;
+  - the new issue/reopen presentation is loopback/read-only and exposes no issue
+    or reopen mutation endpoint; existing dashboard document edit and revision-
+    publication routes remain unchanged;
   - dashboard routing, shared-runtime recovery, numeric hierarchy order, and
     existing verification/Git evidence presentation remain green;
   - no schema, MCP behavior, docs, plugin, dependency, root, or unsafe change.
@@ -243,7 +245,7 @@ an unverified process or start a competing gate.
 - Dependencies: P08-C05-T02.
 - Intended commit: `test(mcp): close issue and reopen transport`
 
-### P08-C05-T04. Reconcile guidance and publish the final leaf handoff
+### P08-C05-T04. Reconcile guidance and validator closure
 
 - Files/area: `README.md`, `docs/mcp-reference.md`, `docs/storage.md`,
   `docs/dashboard.md`, `docs/conformance.md`, `.codex-plugin/plugin.json`,
@@ -252,6 +254,8 @@ an unverified process or start a competing gate.
 - Intended outcome: every source-owned explanation and validator describes the
   implemented v7, exact 26-tool surface, issues, completed-parent reopening,
   dashboard readback, and reusable one-task-brief project pattern accurately.
+  Publication and immutable-SHA handoff remain cycle-completion responsibilities
+  after independent task and holistic review.
 - RED evidence:
   - guidance validation rejects the C05 publication range because required
     artifacts still name 25 tools or omit reopen/dashboard behavior;
@@ -278,10 +282,10 @@ an unverified process or start a competing gate.
     and executable CLI output rather than self-consistent prose alone;
   - plugin JSON, links, paths, commands, release help, print-path, and docs build
     are clean;
-  - final handoff names immutable leaf SHA, persistence v7, additive MCP methods,
-    breaking three-variant exhaustive `ToolName` expansion, unchanged deps/MSRV/
-    unsafe, and separately authorized root pointer/API-audit work; root is not
-    mutated here.
+  - guidance classifies persistence v7, additive MCP methods, the breaking
+    three-variant exhaustive `ToolName` expansion, unchanged dependencies/MSRV/
+    unsafe, and separately authorized root pointer/API-audit work without
+    claiming a not-yet-published immutable leaf SHA or mutating root.
 - Exact commands:
   - `checks/guidance-validation ce30ab9f9c1fb889f2fc306f0ba8cad337eeaf95`
   - `checks/plugin-validation`
@@ -325,6 +329,7 @@ cargo run --offline --locked --bin surgeist-agent-mcp -- issue_read --help
 cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
 cargo doc --offline --locked --no-deps
 git fsck --full --strict
+sh -c 'pattern='\''#\s*!?\s*\[\s*(?:(?:allow|expect)\s*\([^)]*\bunsafe_code\b|unsafe\s*\(|no_mangle\b|export_name\b)|\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)|\bstatic\s+mut\b|\bextern\s*(?:"[^\"]*")?\s*\{'\''; export pattern; { git ls-files -z -- "*.rs"; git ls-files -z --others --exclude-standard -- "*.rs"; } | xargs -0 -n 1 sh -c '\''rg -n --pcre2 "$pattern" "$1"; status=$?; test "$status" -eq 1'\'' sh'
 ```
 
 5. run the canonical repository-owned Rust unsafe-absence scan and the exact
