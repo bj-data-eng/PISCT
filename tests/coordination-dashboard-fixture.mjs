@@ -240,6 +240,29 @@ async function main() {
     const created = await client.tool("coordinator_create", createRequest);
     assert.equal(created.path, "P01");
     await client.tool("coordinator_start", { path: "P01" });
+    const escapedIssueTitle = "<img src=x onerror=alert(1)> & dashboard";
+    const createdIssue = await client.tool("coordinator_issue", {
+      command: {
+        operation: "create",
+        path: "P01",
+        expected_issue_cursor: 0,
+        title: escapedIssueTitle,
+        detail: "Dashboard summaries must omit this authored detail.",
+        priority: "critical"
+      }
+    });
+    const issueRead = await client.tool("issue_read", {
+      path: "P01",
+      query: {
+        kind: "detail",
+        issue_id: createdIssue.issue_id,
+        history_after_revision: null,
+        limit: 1,
+        issue_cursor: null
+      },
+      format: "json"
+    });
+    const authoritativeIssueSummary = issueRead.result.issue.summary;
     const opened = await client.tool("dashboard_open", { format: "json" });
     const url = opened.dashboard.dashboard_url;
     const dashboardUrl = new URL(url);
@@ -261,7 +284,27 @@ async function main() {
       dashboardUrl.searchParams.get("workspace")
     );
     assert.equal(body.workspaces[0].title, "surgeist-agent");
-    assert.equal(body.workspaces[0].projects[0].path, "P01");
+    const project = body.workspaces[0].projects[0];
+    assert.equal(project.path, "P01");
+    assert.equal(project.issue_total, 1);
+    assert.equal(project.issues_truncated, false);
+    assert.deepEqual(project.issues, [{
+      issue_id: createdIssue.issue_id,
+      title: escapedIssueTitle,
+      state: "open",
+      priority: "critical",
+      attachment: "P01",
+      revision: 1,
+      comment_count: 0,
+      updated_sequence: authoritativeIssueSummary.updated_role_sequence
+    }]);
+    assert.equal(JSON.stringify(project.issues).includes("authored detail"), false);
+    assert.deepEqual(project.entities[0].reopen, {
+      state: "incomplete",
+      generation: 0,
+      interrupted_stage: null,
+      opened_sequence: null
+    });
     process.stdout.write(`${url}\n`);
   } finally {
     await cleanup();

@@ -36,9 +36,96 @@
     };
   }
 
+  function issueRowsForSelection(project, entityPath, stateFilter) {
+    var issues = project && Array.isArray(project.issues) ? project.issues : [];
+    return issues.filter(function (issue) {
+      return issue.attachment === entityPath
+        && (stateFilter === "all" || issue.state === stateFilter);
+    });
+  }
+
+  function issueCountPresentation(project) {
+    var retained = project && Array.isArray(project.issues) ? project.issues.length : 0;
+    var total = project && Number.isSafeInteger(project.issue_total)
+      ? project.issue_total
+      : retained;
+    var truncated = Boolean(project && project.issues_truncated);
+    return {
+      label: truncated
+        ? "Showing " + retained + " of " + total + " project issues"
+        : total + " project issues",
+      truncated: truncated
+    };
+  }
+
+  function issueLayout(viewportWidth) {
+    return viewportWidth <= 680 ? "narrow" : "wide";
+  }
+
+  function reopenPresentation(entity) {
+    var kind = String(entity && entity.kind || "item").toLowerCase();
+    var reopen = entity && entity.reopen;
+    if (kind === "task" || !reopen) {
+      return {
+        state: "not_available",
+        label: "Not available",
+        detail: kind === "task"
+          ? "Tasks are leaf items and cannot be reopened."
+          : "Reopen state is unavailable for this item.",
+        generation: null,
+        active: false
+      };
+    }
+    if (reopen.state === "incomplete") {
+      return {
+        state: "incomplete",
+        label: "Ineligible",
+        detail: "This " + kind + " is not complete and cannot be reopened.",
+        generation: reopen.generation,
+        active: false
+      };
+    }
+    if (reopen.state === "eligible") {
+      return {
+        state: "eligible",
+        label: "Eligible",
+        detail: "This " + kind
+          + " is complete and eligible for explicit reopening through MCP.",
+        generation: reopen.generation,
+        active: false
+      };
+    }
+    if (reopen.state === "reauthoring") {
+      var interrupted = reopen.interrupted_stage
+        ? String(reopen.interrupted_stage).replaceAll("_", " ")
+        : "its prior stage";
+      var sequence = reopen.opened_sequence === null
+        ? "an unknown role sequence"
+        : "role sequence " + reopen.opened_sequence;
+      return {
+        state: "reauthoring",
+        label: "Active session",
+        detail: "Reauthoring is active from " + interrupted + " at " + sequence + ".",
+        generation: reopen.generation,
+        active: true
+      };
+    }
+    return {
+      state: "unknown",
+      label: "Unavailable",
+      detail: "Reopen state is unavailable for this item.",
+      generation: reopen.generation,
+      active: false
+    };
+  }
+
   return {
+    issueCountPresentation: issueCountPresentation,
+    issueLayout: issueLayout,
+    issueRowsForSelection: issueRowsForSelection,
     isCanonicalProjectPath: isCanonicalProjectPath,
     isWorkspaceProvenanceKey: isWorkspaceProvenanceKey,
+    reopenPresentation: reopenPresentation,
     statusPresentation: statusPresentation
   };
 }));

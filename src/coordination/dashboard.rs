@@ -724,6 +724,46 @@ mod tests {
         assert!(content_type.starts_with("HTTP/1.1 415 Unsupported Media Type\r\n"));
     }
 
+    #[tokio::test]
+    async fn issue_and_reopen_views_add_no_dashboard_mutation_routes() {
+        let store = CoordinationStore::open_memory_isolated()
+            .await
+            .expect("store");
+        let server =
+            DashboardServer::bind(store, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+                .await
+                .expect("dashboard");
+
+        for path in [
+            "/api/coordinator/issue",
+            "/api/coordinator/reopen",
+            "/api/issues",
+            "/api/reopen",
+        ] {
+            let request_bytes = format!(
+                "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: \
+                 application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            );
+            let response = request(&server, request_bytes.as_bytes()).await;
+            assert!(
+                response.starts_with("HTTP/1.1 404 Not Found\r\n"),
+                "unexpected dashboard mutation route {path}: {response}"
+            );
+        }
+
+        for path in ["/api/coordinator/edit", "/api/coordinator/publish-revision"] {
+            let request_bytes = format!(
+                "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\n\
+                 Content-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            );
+            let response = request(&server, request_bytes.as_bytes()).await;
+            assert!(
+                response.starts_with("HTTP/1.1 415 Unsupported Media Type\r\n"),
+                "existing dashboard route changed or disappeared for {path}: {response}"
+            );
+        }
+    }
+
     async fn same_repository_fixture() -> (CoordinationStore, WorkspaceProvenanceKey) {
         let (store, _, provenance_key) = same_repository_projects(&["P02", "P03"]).await;
         (store, provenance_key)
