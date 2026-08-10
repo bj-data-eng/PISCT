@@ -18,6 +18,7 @@ pub(super) enum MutationProcedure {
     MutateIssue,
     PurgeWorkspace,
     AppendRoleEvent,
+    OpenParentReauthoring,
     #[cfg(test)]
     RegisterGitWorktree,
     #[cfg(test)]
@@ -73,6 +74,7 @@ pub(super) enum MutationClassification {
     LifecycleDependenciesEdited,
     LifecycleAcceptedReopened,
     LifecycleIssueMutation,
+    LifecycleParentReauthoringOpened,
     LifecycleFindingResolved,
     LifecycleVerificationRecorded,
     LifecyclePurgeWorkspace,
@@ -128,6 +130,7 @@ impl MutationClassification {
             }
             Self::LifecycleAcceptedReopened => Procedure::ReopenAcceptedAction,
             Self::LifecycleIssueMutation => Procedure::MutateIssue,
+            Self::LifecycleParentReauthoringOpened => Procedure::OpenParentReauthoring,
             Self::LifecyclePurgeWorkspace => Procedure::PurgeWorkspace,
             Self::LifecycleAssignmentCheckedOut
             | Self::LifecycleAssignmentTransitioned

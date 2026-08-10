@@ -1894,6 +1894,9 @@ impl CoordinationStore {
                 sequence: 0,
                 reason: error.to_string(),
             })?;
+        let validation_connection = self.database.connect()?;
+        super::lifecycle::validate_parent_reauthoring_rebuild_read_only(&validation_connection)
+            .await?;
         let mut connection = self.database.connect()?;
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
@@ -1902,7 +1905,7 @@ impl CoordinationStore {
         )
         .await?;
         super::transaction_boundary::enter_projection_rebuild_guard(&transaction).await?;
-        super::reauthoring_storage::clear_for_rebuild(&transaction).await?;
+        super::parent_reauthoring_storage::clear_for_rebuild(&transaction).await?;
         super::issue_storage::clear_for_rebuild(&transaction).await?;
         transaction
             .sql_execute_batch(

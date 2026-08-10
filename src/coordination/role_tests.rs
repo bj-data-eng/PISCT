@@ -1268,6 +1268,26 @@ pub(super) async fn lifecycle_store() -> (
     lifecycle_store_with_task_count(1).await
 }
 
+pub(super) async fn lifecycle_store_isolated(
+    database_path: &Path,
+) -> (
+    CoordinationStore,
+    WorkspaceId,
+    HierarchyPath,
+    PolicyRepository,
+) {
+    let store = CoordinationStore::open_isolated(database_path)
+        .await
+        .expect("file-backed coordination store");
+    let (store, workspace_id, project, repository) =
+        lifecycle_unstarted_store_from(store, 1, false).await;
+    store
+        .start_project_lifecycle(&workspace_id, &project)
+        .await
+        .expect("lifecycle start");
+    (store, workspace_id, project, repository)
+}
+
 async fn lifecycle_store_with_task_count(
     task_count: usize,
 ) -> (
@@ -1307,12 +1327,25 @@ async fn lifecycle_unstarted_store_with_task_count_and_dependencies(
     HierarchyPath,
     PolicyRepository,
 ) {
-    let repository = PolicyRepository::new();
-    repository.write_policy(zero_applicable_lifecycle_policy());
-    repository.commit("lifecycle policy");
     let store = CoordinationStore::open_memory_isolated()
         .await
         .expect("coordination store");
+    lifecycle_unstarted_store_from(store, task_count, has_dependency).await
+}
+
+async fn lifecycle_unstarted_store_from(
+    store: CoordinationStore,
+    task_count: usize,
+    has_dependency: bool,
+) -> (
+    CoordinationStore,
+    WorkspaceId,
+    HierarchyPath,
+    PolicyRepository,
+) {
+    let repository = PolicyRepository::new();
+    repository.write_policy(zero_applicable_lifecycle_policy());
+    repository.commit("lifecycle policy");
     let canonical_repository = repository
         .path()
         .join(".git")

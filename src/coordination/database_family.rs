@@ -439,6 +439,12 @@ async fn classify_readable_family(database_path: &Path) -> DatabaseFamilyClassif
     {
         return DatabaseFamilyClassification::from_validation_error(error);
     }
+    if exact_state == DatabaseFamilyState::ExactV7
+        && let Err(error) =
+            super::lifecycle::validate_parent_reauthoring_ledger_read_only(&connection).await
+    {
+        return DatabaseFamilyClassification::from_validation_error(error);
+    }
     DatabaseFamilyClassification::new(exact_state)
 }
 

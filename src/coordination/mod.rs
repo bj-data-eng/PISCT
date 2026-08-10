@@ -32,6 +32,7 @@ mod mcp_support;
     reason = "parent reauthoring contracts precede their lifecycle and persistence consumers in later cycle tasks"
 )]
 mod parent_reauthoring;
+mod parent_reauthoring_storage;
 mod path;
 mod planning_review;
 mod planning_store;
@@ -42,7 +43,6 @@ mod planning_store;
 mod process;
 mod prompt;
 mod read_output;
-mod reauthoring_storage;
 mod renderer;
 mod request_workspace;
 mod review_status;

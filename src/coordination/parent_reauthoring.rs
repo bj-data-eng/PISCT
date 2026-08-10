@@ -624,6 +624,26 @@ impl ParentReauthoringOpenResult {
             opened_sequence,
         }
     }
+
+    pub(super) const fn session_id(&self) -> &ParentReauthoringSessionId {
+        &self.session_id
+    }
+
+    pub(super) const fn parent_path(&self) -> &HierarchyPath {
+        &self.parent_path
+    }
+
+    pub(super) const fn generation(&self) -> ParentReauthoringGeneration {
+        self.generation
+    }
+
+    pub(super) const fn interrupted_stage(&self) -> ParentInterruptedStage {
+        self.interrupted_stage
+    }
+
+    pub(super) const fn opened_sequence(&self) -> ParentReauthoringSequence {
+        self.opened_sequence
+    }
 }
 
 impl<'de> Deserialize<'de> for ParentReauthoringOpenResult {
@@ -659,7 +679,8 @@ impl<'de> Deserialize<'de> for ParentReauthoringOpenResult {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct ParentReauthoringSession {
     session_id: ParentReauthoringSessionId,
     workspace_id: WorkspaceId,
@@ -725,6 +746,112 @@ impl ParentReauthoringSession {
             self.interrupted_stage,
             self.opened_sequence,
         )
+    }
+
+    pub(super) const fn session_id(&self) -> &ParentReauthoringSessionId {
+        &self.session_id
+    }
+
+    pub(super) const fn workspace_id(&self) -> &WorkspaceId {
+        &self.workspace_id
+    }
+
+    pub(super) const fn project_entity_id(&self) -> &EntityId {
+        &self.project_entity_id
+    }
+
+    pub(super) const fn parent_entity_id(&self) -> &EntityId {
+        &self.parent_entity_id
+    }
+
+    pub(super) const fn scope(&self) -> &ParentReauthoringScope {
+        &self.scope
+    }
+
+    pub(super) const fn generation(&self) -> ParentReauthoringGeneration {
+        self.generation
+    }
+
+    pub(super) const fn completion_basis(&self) -> &ParentCompletionBasis {
+        &self.completion_basis
+    }
+
+    pub(super) const fn interrupted_stage(&self) -> ParentInterruptedStage {
+        self.interrupted_stage
+    }
+
+    pub(super) const fn reason(&self) -> &ParentReauthoringReason {
+        &self.reason
+    }
+
+    pub(super) const fn author_action_id(&self) -> &AssignmentId {
+        &self.author_action_id
+    }
+
+    pub(super) const fn author_action_generation(&self) -> ParentReauthoringActionGeneration {
+        self.author_action_generation
+    }
+
+    pub(super) const fn opened_sequence(&self) -> ParentReauthoringSequence {
+        self.opened_sequence
+    }
+
+    pub(super) const fn state(&self) -> ParentReauthoringSessionState {
+        self.state
+    }
+}
+
+impl<'de> Deserialize<'de> for ParentReauthoringSession {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session_id: ParentReauthoringSessionId,
+            workspace_id: WorkspaceId,
+            project_entity_id: EntityId,
+            parent_entity_id: EntityId,
+            scope: ParentReauthoringScope,
+            generation: ParentReauthoringGeneration,
+            completion_basis: ParentCompletionBasis,
+            interrupted_stage: ParentInterruptedStage,
+            reason: ParentReauthoringReason,
+            author_action_id: AssignmentId,
+            author_action_generation: ParentReauthoringActionGeneration,
+            opened_sequence: ParentReauthoringSequence,
+            created_entity_ids: Vec<EntityId>,
+            state: ParentReauthoringSessionState,
+        }
+
+        let wire = Wire::deserialize(deserializer)?;
+        if wire.state != ParentReauthoringSessionState::Authoring
+            || !wire.created_entity_ids.is_empty()
+            || wire.workspace_id != *wire.completion_basis.workspace_id()
+            || wire.scope.parent() != wire.completion_basis.parent_path()
+            || wire.author_action_generation.get() == 0
+        {
+            return Err(de::Error::custom(
+                "opened parent reauthoring session fields disagree",
+            ));
+        }
+        Ok(Self {
+            session_id: wire.session_id,
+            workspace_id: wire.workspace_id,
+            project_entity_id: wire.project_entity_id,
+            parent_entity_id: wire.parent_entity_id,
+            scope: wire.scope,
+            generation: wire.generation,
+            completion_basis: wire.completion_basis,
+            interrupted_stage: wire.interrupted_stage,
+            reason: wire.reason,
+            author_action_id: wire.author_action_id,
+            author_action_generation: wire.author_action_generation,
+            opened_sequence: wire.opened_sequence,
+            created_entity_ids: wire.created_entity_ids,
+            state: wire.state,
+        })
     }
 }
 
@@ -836,6 +963,33 @@ impl CompletionActionEvidence {
         })
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "durable completion evidence retains one complete action projection"
+    )]
+    pub(super) fn persisted(
+        action_id: impl Into<String>,
+        workspace_id: WorkspaceId,
+        target_path: HierarchyPath,
+        generation: u64,
+        action: ActionKind,
+        stage: LifecycleStage,
+        accepted: bool,
+        invalidated: bool,
+    ) -> Result<Self, ParentReauthoringModelError> {
+        let mut evidence = Self::current(
+            action_id,
+            workspace_id,
+            target_path,
+            generation,
+            action,
+            stage,
+            accepted,
+        )?;
+        evidence.invalidated = invalidated;
+        Ok(evidence)
+    }
+
     pub(super) fn action_id(&self) -> &str {
         &self.action_id
     }
@@ -851,7 +1005,8 @@ impl CompletionActionEvidence {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct ParentCompletionBasis {
     workspace_id: WorkspaceId,
     parent_path: HierarchyPath,
@@ -859,6 +1014,52 @@ pub(super) struct ParentCompletionBasis {
     snapshot_digest: ContentDigest,
     required_member_paths: Vec<HierarchyPath>,
     required_action_ids: Vec<String>,
+}
+
+impl<'de> Deserialize<'de> for ParentCompletionBasis {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            workspace_id: WorkspaceId,
+            parent_path: HierarchyPath,
+            snapshot_id: PlanningSnapshotId,
+            snapshot_digest: ContentDigest,
+            required_member_paths: Vec<HierarchyPath>,
+            required_action_ids: Vec<String>,
+        }
+
+        let wire = Wire::deserialize(deserializer)?;
+        let mut members = wire.required_member_paths.clone();
+        members.sort();
+        members.dedup();
+        let mut actions = wire.required_action_ids.clone();
+        actions.sort();
+        actions.dedup();
+        if ParentReauthoringScope::new(wire.parent_path.clone()).is_err()
+            || members.is_empty()
+            || actions.is_empty()
+            || members != wire.required_member_paths
+            || actions != wire.required_action_ids
+            || members.iter().any(|member| {
+                member != &wire.parent_path && !member.is_descendant_of(&wire.parent_path)
+            })
+            || actions.iter().any(String::is_empty)
+        {
+            return Err(de::Error::custom("invalid parent completion basis"));
+        }
+        Ok(Self {
+            workspace_id: wire.workspace_id,
+            parent_path: wire.parent_path,
+            snapshot_id: wire.snapshot_id,
+            snapshot_digest: wire.snapshot_digest,
+            required_member_paths: wire.required_member_paths,
+            required_action_ids: wire.required_action_ids,
+        })
+    }
 }
 
 impl ParentCompletionBasis {

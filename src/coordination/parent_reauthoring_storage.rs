@@ -1,0 +1,505 @@
+#[cfg(test)]
+use serde::Serialize;
+use turso::{Connection, Error as TursoError, Value};
+
+use super::{
+    domain::{EventId, WorkspaceId},
+    lifecycle::{
+        ActionRecord, LifecycleAdvance, LifecycleError, StoredActionKind, StoredAssignmentState,
+        stage_text, to_i64,
+    },
+    parent_reauthoring::{
+        ParentReauthoringOpenCommand, ParentReauthoringOpenResult, ParentReauthoringSession,
+    },
+    path::EntityKind,
+    transaction_boundary::StoreSql as _,
+};
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "receipt lookup is consumed by the private open service before its C04 route"
+    )
+)]
+pub(super) async fn find_receipt(
+    connection: &Connection,
+    command: &ParentReauthoringOpenCommand,
+) -> Result<Option<ParentReauthoringOpenResult>, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT result_json FROM coordination_parent_reauthoring_receipts
+             WHERE actor_workspace_id = ? AND actor_incarnation = ? AND request_key = ?
+             LIMIT 2",
+            vec![
+                Value::Text(command.actor_workspace_id().to_string()),
+                Value::Text(command.actor_incarnation().to_string()),
+                Value::Text(command.request_key().as_str().to_owned()),
+            ],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    let result = serde_json::from_str(&row.get::<String>(0)?)?;
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "parent reauthoring receipt lookup is ambiguous".into(),
+        ));
+    }
+    Ok(Some(result))
+}
+
+pub(super) async fn current_generation(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    parent_entity_id: &str,
+) -> Result<u64, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT generation FROM coordination_parent_reauthoring_projection
+             WHERE workspace_id = ? AND parent_entity_id = ? LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(parent_entity_id.to_owned()),
+            ],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(0);
+    };
+    let generation = u64::try_from(row.get::<i64>(0)?)
+        .map_err(|_| LifecycleError::Corrupt("negative reauthoring generation".into()))?;
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "parent reauthoring generation is ambiguous".into(),
+        ));
+    }
+    Ok(generation)
+}
+
+pub(super) async fn active_project_session(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_entity_id: &str,
+) -> Result<Option<String>, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT session_id FROM coordination_parent_reauthoring_projection
+             WHERE workspace_id = ? AND project_entity_id = ?
+               AND state IN ('authoring', 'candidate_review') LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project_entity_id.to_owned()),
+            ],
+        )
+        .await?;
+    let result = rows
+        .next()
+        .await?
+        .map(|row| row.get::<String>(0))
+        .transpose()?;
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "project has multiple active parent reauthoring sessions".into(),
+        ));
+    }
+    Ok(result)
+}
+
+pub(super) async fn insert_opened(
+    connection: &Connection,
+    command: &ParentReauthoringOpenCommand,
+    session: &ParentReauthoringSession,
+    event_id: &EventId,
+    event_sequence: u64,
+    workspace_sequence: u64,
+    result_json: &str,
+) -> Result<(), LifecycleError> {
+    connection
+        .sql_execute(
+            "INSERT INTO coordination_parent_reauthoring_projection (
+                workspace_id, project_entity_id, parent_entity_id, session_id,
+                parent_path, parent_kind, generation, accepted_snapshot_id,
+                accepted_snapshot_digest, interrupted_stage, author_action_id,
+                state, opened_sequence, last_sequence
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'authoring', ?, ?)",
+            vec![
+                Value::Text(session.workspace_id().to_string()),
+                Value::Text(session.project_entity_id().to_string()),
+                Value::Text(session.parent_entity_id().to_string()),
+                Value::Text(session.session_id().as_str().to_owned()),
+                Value::Text(session.scope().parent().to_string()),
+                Value::Text(kind_text(session.scope().parent().kind()).to_owned()),
+                Value::Integer(to_i64(session.generation().get())?),
+                Value::Text(session.completion_basis().snapshot_id().to_string()),
+                Value::Text(
+                    session
+                        .completion_basis()
+                        .snapshot_digest()
+                        .as_str()
+                        .to_owned(),
+                ),
+                Value::Text(stage_text(session.interrupted_stage().get()).to_owned()),
+                Value::Text(session.author_action_id().to_string()),
+                Value::Integer(to_i64(session.opened_sequence().get())?),
+                Value::Integer(to_i64(event_sequence)?),
+            ],
+        )
+        .await?;
+    connection
+        .sql_execute(
+            "INSERT INTO coordination_parent_reauthoring_receipts (
+                actor_workspace_id, actor_incarnation, request_key, workspace_id,
+                incarnation, parent_entity_id, session_id, event_id, event_sequence,
+                workspace_sequence, result_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            vec![
+                Value::Text(command.actor_workspace_id().to_string()),
+                Value::Text(command.actor_incarnation().to_string()),
+                Value::Text(command.request_key().as_str().to_owned()),
+                Value::Text(session.workspace_id().to_string()),
+                Value::Text(command.actor_incarnation().to_string()),
+                Value::Text(session.parent_entity_id().to_string()),
+                Value::Text(session.session_id().as_str().to_owned()),
+                Value::Text(event_id.to_string()),
+                Value::Integer(to_i64(event_sequence)?),
+                Value::Integer(to_i64(workspace_sequence)?),
+                Value::Text(result_json.to_owned()),
+            ],
+        )
+        .await?;
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "startup compares one complete immutable open envelope"
+)]
+pub(super) async fn validate_persisted_opened(
+    connection: &Connection,
+    command: &ParentReauthoringOpenCommand,
+    session: &ParentReauthoringSession,
+    action: &ActionRecord,
+    advance: &LifecycleAdvance,
+    event_id: &EventId,
+    event_sequence: u64,
+    workspace_sequence: u64,
+) -> Result<(), LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT project_entity_id, parent_entity_id, session_id, parent_path,
+                    parent_kind, generation, accepted_snapshot_id,
+                    accepted_snapshot_digest, interrupted_stage, author_action_id,
+                    state, opened_sequence, last_sequence
+             FROM coordination_parent_reauthoring_projection
+             WHERE workspace_id = ? AND parent_entity_id = ? LIMIT 2",
+            vec![
+                Value::Text(session.workspace_id().to_string()),
+                Value::Text(session.parent_entity_id().to_string()),
+            ],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("parent reauthoring projection is missing".into())
+    })?;
+    let projection_matches = row.get::<String>(0)? == session.project_entity_id().to_string()
+        && row.get::<String>(1)? == session.parent_entity_id().to_string()
+        && row.get::<String>(2)? == session.session_id().as_str()
+        && row.get::<String>(3)? == session.scope().parent().to_string()
+        && row.get::<String>(4)? == kind_text(session.scope().parent().kind())
+        && u64::try_from(row.get::<i64>(5)?).ok() == Some(session.generation().get())
+        && row.get::<String>(6)? == session.completion_basis().snapshot_id().to_string()
+        && row.get::<String>(7)? == session.completion_basis().snapshot_digest().as_str()
+        && row.get::<String>(8)? == stage_text(session.interrupted_stage().get())
+        && row.get::<String>(9)? == session.author_action_id().to_string()
+        && row.get::<String>(10)? == "authoring"
+        && u64::try_from(row.get::<i64>(11)?).ok() == Some(workspace_sequence)
+        && u64::try_from(row.get::<i64>(12)?).ok() == Some(event_sequence)
+        && rows.next().await?.is_none();
+    if !projection_matches {
+        return Err(LifecycleError::Corrupt(
+            "parent reauthoring projection disagrees with its opened event".into(),
+        ));
+    }
+
+    let result_json = serde_json::to_string(&session.result())?;
+    let mut rows = connection
+        .sql_query(
+            "SELECT workspace_id, incarnation, parent_entity_id, session_id, event_id,
+                    event_sequence, workspace_sequence, result_json
+             FROM coordination_parent_reauthoring_receipts
+             WHERE actor_workspace_id = ? AND actor_incarnation = ? AND request_key = ?
+             LIMIT 2",
+            vec![
+                Value::Text(command.actor_workspace_id().to_string()),
+                Value::Text(command.actor_incarnation().to_string()),
+                Value::Text(command.request_key().as_str().to_owned()),
+            ],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| LifecycleError::Corrupt("parent reauthoring receipt is missing".into()))?;
+    let receipt_matches = row.get::<String>(0)? == session.workspace_id().to_string()
+        && row.get::<String>(1)? == command.actor_incarnation().to_string()
+        && row.get::<String>(2)? == session.parent_entity_id().to_string()
+        && row.get::<String>(3)? == session.session_id().as_str()
+        && row.get::<String>(4)? == event_id.to_string()
+        && u64::try_from(row.get::<i64>(5)?).ok() == Some(event_sequence)
+        && u64::try_from(row.get::<i64>(6)?).ok() == Some(workspace_sequence)
+        && row.get::<String>(7)? == result_json
+        && rows.next().await?.is_none();
+    if !receipt_matches {
+        return Err(LifecycleError::Corrupt(
+            "parent reauthoring receipt disagrees with its opened event".into(),
+        ));
+    }
+
+    let mut rows = connection
+        .sql_query(
+            "SELECT workspace_id, project_path, target_path, generation, role,
+                    action_kind, lifecycle_stage, state, precedence, assignment_id,
+                    planning_snapshot_id, planning_snapshot_digest, invalidated_sequence,
+                    last_sequence
+             FROM coordination_action_projection WHERE action_id = ? LIMIT 2",
+            vec![Value::Text(action.action_id.clone())],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("parent reauthoring author action is missing".into())
+    })?;
+    let action_matches = row.get::<String>(0)? == action.workspace_id.to_string()
+        && row.get::<String>(1)? == action.project_path.to_string()
+        && row.get::<String>(2)? == action.target_path.to_string()
+        && u64::try_from(row.get::<i64>(3)?).ok() == Some(action.generation)
+        && row.get::<String>(4)? == role_text(action.role)
+        && row.get::<String>(5)? == action_text(action.action)
+        && row.get::<String>(6)? == stage_text(action.stage)
+        && row.get::<String>(7)? == state_text(action.state)
+        && u32::try_from(row.get::<i64>(8)?).ok() == Some(action.precedence)
+        && row.get::<Option<String>>(9)? == action.assignment_id.as_ref().map(ToString::to_string)
+        && row.get::<Option<String>>(10)?
+            == action
+                .planning_snapshot_id
+                .as_ref()
+                .map(ToString::to_string)
+        && row.get::<Option<String>>(11)?
+            == action
+                .planning_snapshot_digest
+                .as_ref()
+                .map(|digest| digest.as_str().to_owned())
+        && row.get::<Option<i64>>(12)?.is_none()
+        && u64::try_from(row.get::<i64>(13)?).ok() == Some(event_sequence)
+        && rows.next().await?.is_none();
+    if !action_matches {
+        return Err(LifecycleError::Corrupt(
+            "parent reauthoring author action disagrees with its opened event".into(),
+        ));
+    }
+
+    let mut rows = connection
+        .sql_query(
+            "SELECT workspace_id, project_path, from_stage, to_stage, basis_digest,
+                    recorded_sequence
+             FROM coordination_lifecycle_decisions WHERE decision_id = ? LIMIT 2",
+            vec![Value::Text(advance.decision_id.clone())],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("parent reauthoring lifecycle transition is missing".into())
+    })?;
+    let lifecycle_matches = row.get::<String>(0)? == session.workspace_id().to_string()
+        && row.get::<String>(1)? == session.scope().project().to_string()
+        && row.get::<String>(2)? == stage_text(advance.from)
+        && row.get::<String>(3)? == stage_text(advance.to)
+        && row.get::<String>(4)? == advance.basis_digest.as_str()
+        && u64::try_from(row.get::<i64>(5)?).ok() == Some(event_sequence)
+        && rows.next().await?.is_none();
+    if !lifecycle_matches {
+        return Err(LifecycleError::Corrupt(
+            "parent reauthoring lifecycle transition disagrees with its opened event".into(),
+        ));
+    }
+    Ok(())
+}
+
+const fn role_text(role: super::domain::CoordinationRole) -> &'static str {
+    match role {
+        super::domain::CoordinationRole::Coordinator => "coordinator",
+        super::domain::CoordinationRole::Worker => "worker",
+        super::domain::CoordinationRole::Reviewer => "reviewer",
+    }
+}
+
+const fn action_text(action: StoredActionKind) -> &'static str {
+    match action {
+        StoredActionKind::Author => "author",
+        StoredActionKind::Implement => "implement",
+        StoredActionKind::Review => "review",
+        StoredActionKind::Verify => "verify",
+        StoredActionKind::Generate => "generate",
+        StoredActionKind::Publish => "publish",
+        StoredActionKind::Complete => "complete",
+    }
+}
+
+const fn state_text(state: StoredAssignmentState) -> &'static str {
+    match state {
+        StoredAssignmentState::Pending => "pending",
+        StoredAssignmentState::CheckedOut => "checked_out",
+        StoredAssignmentState::Blocked => "blocked",
+        StoredAssignmentState::Completed => "completed",
+        StoredAssignmentState::Accepted => "accepted",
+        StoredAssignmentState::Returned => "returned",
+    }
+}
+
+const fn kind_text(kind: EntityKind) -> &'static str {
+    match kind {
+        EntityKind::Project => "project",
+        EntityKind::Initiative => "initiative",
+        EntityKind::Sequence => "sequence",
+        EntityKind::Cycle => "cycle",
+        EntityKind::Task => "task",
+    }
+}
+
+#[cfg(test)]
+pub(super) async fn projection_bytes(connection: &Connection) -> Result<Vec<u8>, LifecycleError> {
+    let projection = rows_json(
+        connection,
+        "SELECT workspace_id, project_entity_id, parent_entity_id, session_id,
+                parent_path, parent_kind, generation, accepted_snapshot_id,
+                accepted_snapshot_digest, interrupted_stage, author_action_id, state,
+                opened_sequence, last_sequence
+         FROM coordination_parent_reauthoring_projection
+         ORDER BY workspace_id, parent_path",
+        14,
+    )
+    .await?;
+    let receipts = rows_json(
+        connection,
+        "SELECT actor_workspace_id, actor_incarnation, request_key, workspace_id,
+                incarnation, parent_entity_id, session_id, event_id, event_sequence,
+                workspace_sequence, result_json
+         FROM coordination_parent_reauthoring_receipts
+         ORDER BY actor_workspace_id, actor_incarnation, request_key",
+        11,
+    )
+    .await?;
+    let actions = rows_json(
+        connection,
+        "SELECT action.action_id, action.workspace_id, action.project_path,
+                action.target_path, action.generation, action.role, action.action_kind,
+                action.lifecycle_stage, action.state, action.precedence,
+                action.assignment_id, action.planning_snapshot_id,
+                action.planning_snapshot_digest, action.invalidated_sequence,
+                action.last_sequence
+         FROM coordination_action_projection action
+         JOIN coordination_parent_reauthoring_projection session
+           ON session.workspace_id = action.workspace_id
+          AND session.author_action_id = action.action_id
+         ORDER BY action.workspace_id, action.action_id",
+        15,
+    )
+    .await?;
+    let lifecycle = rows_json(
+        connection,
+        "SELECT decision.decision_id, decision.workspace_id, decision.project_path,
+                decision.from_stage, decision.to_stage, decision.basis_digest,
+                decision.recorded_sequence
+         FROM coordination_lifecycle_decisions decision
+         JOIN coordination_parent_reauthoring_receipts receipt
+           ON receipt.workspace_id = decision.workspace_id
+          AND receipt.event_sequence = decision.recorded_sequence
+         WHERE decision.to_stage = 'reauthoring'
+         ORDER BY decision.workspace_id, decision.recorded_sequence",
+        7,
+    )
+    .await?;
+    if projection.is_empty() && receipts.is_empty() && actions.is_empty() && lifecycle.is_empty() {
+        return Ok(Vec::new());
+    }
+    serialize(&serde_json::json!({
+        "projection": projection,
+        "receipts": receipts,
+        "actions": actions,
+        "lifecycle": lifecycle,
+    }))
+}
+
+#[cfg(test)]
+pub(super) async fn projection_bytes_from_database(
+    database: &turso::Database,
+) -> Result<Vec<u8>, LifecycleError> {
+    let connection = database.connect()?;
+    projection_bytes(&connection).await
+}
+
+#[cfg(test)]
+async fn rows_json(
+    connection: &Connection,
+    query: &str,
+    width: usize,
+) -> Result<Vec<Vec<serde_json::Value>>, LifecycleError> {
+    let mut rows = connection.sql_query(query, Vec::<Value>::new()).await?;
+    let mut output = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let mut values = Vec::with_capacity(width);
+        for column in 0..width {
+            values.push(sql_value_json(row.get_value(column)?));
+        }
+        output.push(values);
+    }
+    Ok(output)
+}
+
+#[cfg(test)]
+fn sql_value_json(value: Value) -> serde_json::Value {
+    match value {
+        Value::Null => serde_json::Value::Null,
+        Value::Integer(value) => value.into(),
+        Value::Real(value) => serde_json::Number::from_f64(value)
+            .map_or(serde_json::Value::Null, serde_json::Value::Number),
+        Value::Text(value) => value.into(),
+        Value::Blob(value) => value.into_iter().map(serde_json::Value::from).collect(),
+    }
+}
+
+#[cfg(test)]
+fn serialize(value: &impl Serialize) -> Result<Vec<u8>, LifecycleError> {
+    serde_json::to_vec(value).map_err(LifecycleError::Serialize)
+}
+
+#[cfg(test)]
+pub(super) async fn clear_for_rebuild(connection: &Connection) -> Result<(), TursoError> {
+    connection
+        .sql_execute_batch(
+            "DELETE FROM coordination_parent_reauthoring_entities;
+             DELETE FROM coordination_parent_reauthoring_receipts;
+             DELETE FROM coordination_parent_reauthoring_projection;",
+        )
+        .await
+}
+
+pub(super) async fn purge_workspace(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+) -> Result<(), TursoError> {
+    let workspace = Value::Text(workspace_id.to_string());
+    for table in [
+        "coordination_parent_reauthoring_entities",
+        "coordination_parent_reauthoring_receipts",
+        "coordination_parent_reauthoring_projection",
+    ] {
+        connection
+            .sql_execute(
+                format!("DELETE FROM {table} WHERE workspace_id = ?"),
+                vec![workspace.clone()],
+            )
+            .await?;
+    }
+    Ok(())
+}

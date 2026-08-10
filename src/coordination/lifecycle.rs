@@ -1,5 +1,13 @@
 use super::transaction_boundary::StoreSql as _;
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the private parent-open service precedes its public C04 route"
+    )
+)]
+mod parent_reauthoring_mutation;
 mod planning_review_administration;
 mod planning_review_orchestration;
 mod reducer;
@@ -39,6 +47,7 @@ use super::{
     git_store::{GitStoreError, ReservationRelease, release_git_reservation_in_transaction},
     issue_mutation::IssueMutationEvent,
     issues::{IssueId, IssueModelError, IssueOperation},
+    parent_reauthoring::{ParentReauthoringOpenCommand, ParentReauthoringSession},
     path::{EntityKind, HierarchyPath},
     prompt::{PromptError, planning_context_digest_with_connection},
     review_status::{ReviewStatusError, read_review_status},
@@ -129,6 +138,27 @@ pub(super) enum LifecycleError {
         requested: HierarchyPath,
     },
     Issue(IssueModelError),
+    ParentReauthoring(super::parent_reauthoring::ParentReauthoringModelError),
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the private parent-open service precedes its public C04 route"
+        )
+    )]
+    ParentIncomplete {
+        path: HierarchyPath,
+        reason: super::parent_reauthoring::ParentCompletionReason,
+    },
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the private parent-open service precedes its public C04 route"
+        )
+    )]
+    ParentReauthoringActive(HierarchyPath),
+    ParentReauthoringAssignmentActive(HierarchyPath),
     ReplayConflict,
     Corrupt(String),
 }
@@ -249,6 +279,28 @@ impl fmt::Display for LifecycleError {
                 issue_id.as_str()
             ),
             Self::Issue(error) => error.fmt(formatter),
+            Self::ParentReauthoring(error) => error.fmt(formatter),
+            Self::ParentIncomplete { path, reason } => {
+                write!(
+                    formatter,
+                    "parent '{path}' is incomplete: {}",
+                    reason.code()
+                )
+            }
+            Self::ParentReauthoringActive(path) => {
+                write!(
+                    formatter,
+                    "project '{}' already has an active parent reauthoring session",
+                    project_of(path)
+                )
+            }
+            Self::ParentReauthoringAssignmentActive(path) => {
+                write!(
+                    formatter,
+                    "project '{}' has a checked-out or blocked action",
+                    project_of(path)
+                )
+            }
             Self::ReplayConflict => {
                 formatter.write_str("role command was replayed with conflicting content")
             }
@@ -309,6 +361,12 @@ impl From<super::path::PathError> for LifecycleError {
 impl From<IssueModelError> for LifecycleError {
     fn from(error: IssueModelError) -> Self {
         Self::Issue(error)
+    }
+}
+
+impl From<super::parent_reauthoring::ParentReauthoringModelError> for LifecycleError {
+    fn from(error: super::parent_reauthoring::ParentReauthoringModelError) -> Self {
+        Self::ParentReauthoring(error)
     }
 }
 
@@ -502,11 +560,11 @@ pub(super) enum ForeignProjectResolution {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct LifecycleAdvance {
-    decision_id: String,
-    from: LifecycleStage,
-    to: LifecycleStage,
-    basis_digest: ContextDigest,
+pub(super) struct LifecycleAdvance {
+    pub(super) decision_id: String,
+    pub(super) from: LifecycleStage,
+    pub(super) to: LifecycleStage,
+    pub(super) basis_digest: ContextDigest,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -532,6 +590,15 @@ struct PlanningReviewCorrection {
     discarded_action_ids: Vec<String>,
     replacement_author: Option<ActionRecord>,
     lifecycle_resume: LifecycleAdvance,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ParentReauthoringOpening {
+    pub(super) command: ParentReauthoringOpenCommand,
+    pub(super) session: ParentReauthoringSession,
+    pub(super) author_action: ActionRecord,
+    pub(super) lifecycle_advance: LifecycleAdvance,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -623,6 +690,9 @@ enum RoleEventPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         planning_review_correction: Option<Box<PlanningReviewCorrection>>,
     },
+    ParentReauthoringOpened {
+        opening: Box<ParentReauthoringOpening>,
+    },
     IssueCreated {
         mutation: Box<IssueMutationEvent>,
     },
@@ -681,6 +751,9 @@ impl RoleEventPayload {
             Self::DependenciesEdited { .. } => MutationClassification::LifecycleDependenciesEdited,
             Self::AcceptedReopened { .. } => MutationClassification::LifecycleAcceptedReopened,
             Self::FindingResolved { .. } => MutationClassification::LifecycleFindingResolved,
+            Self::ParentReauthoringOpened { .. } => {
+                MutationClassification::LifecycleParentReauthoringOpened
+            }
             Self::IssueCreated { .. }
             | Self::IssueEdited { .. }
             | Self::IssueCommented { .. }
@@ -691,7 +764,6 @@ impl RoleEventPayload {
         }
     }
 
-    #[cfg(test)]
     fn authored_planning_review_command(
         &self,
     ) -> Option<&planning_review_orchestration::AuthoredPlanningReviewCommand> {
@@ -709,6 +781,17 @@ impl RoleEventPayload {
             Self::IssueCommented { mutation } => Some(("issue_commented", mutation.command.path())),
             Self::IssueStateChanged { mutation } => {
                 Some(("issue_state_changed", mutation.command.path()))
+            }
+            _ => None,
+        }
+    }
+
+    fn parent_reauthoring_command(
+        &self,
+    ) -> Option<(&ParentReauthoringOpenCommand, &HierarchyPath)> {
+        match self {
+            Self::ParentReauthoringOpened { opening } => {
+                Some((&opening.command, opening.command.scope().parent()))
             }
             _ => None,
         }
@@ -821,6 +904,76 @@ pub(super) async fn validate_issue_ledger_read_only(
         ));
     }
     Ok(())
+}
+
+pub(super) async fn validate_parent_reauthoring_ledger_read_only(
+    source: &Connection,
+) -> Result<(), CoordinationStoreError> {
+    let events = decode_role_events(source)
+        .await
+        .map_err(|error| parent_reauthoring_ledger_corrupt(0, error))?;
+    let mut opened = 0_u64;
+    for event in &events {
+        let RoleEventPayload::ParentReauthoringOpened { opening } = &event.payload else {
+            continue;
+        };
+        opened = opened
+            .checked_add(1)
+            .ok_or_else(|| parent_reauthoring_ledger_corrupt(event.sequence, "event overflow"))?;
+        reducer::parent_reauthoring::validate_persisted_opened(
+            source,
+            &event.workspace_id,
+            opening,
+            &event.event_id,
+            event.sequence,
+            event.workspace_sequence,
+        )
+        .await
+        .map_err(|error| parent_reauthoring_ledger_corrupt(event.sequence, error))?;
+    }
+    for table in [
+        "coordination_parent_reauthoring_projection",
+        "coordination_parent_reauthoring_receipts",
+    ] {
+        let observed = scalar_u64(source, &format!("SELECT COUNT(*) FROM {table}"), Vec::new())
+            .await
+            .map_err(|error| parent_reauthoring_ledger_corrupt(0, error))?;
+        if observed != opened {
+            return Err(parent_reauthoring_ledger_corrupt(
+                0,
+                format!("{table} row count {observed} disagrees with {opened} opened events"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) async fn validate_parent_reauthoring_rebuild_read_only(
+    source: &Connection,
+) -> Result<(), CoordinationStoreError> {
+    let opened = scalar_u64(
+        source,
+        "SELECT COUNT(*) FROM coordination_role_events
+         WHERE command_kind = 'parent_reauthoring_opened'",
+        Vec::new(),
+    )
+    .await
+    .map_err(|error| parent_reauthoring_ledger_corrupt(0, error))?;
+    if opened == 0 {
+        return Ok(());
+    }
+    validate_parent_reauthoring_ledger_read_only(source).await
+}
+
+fn parent_reauthoring_ledger_corrupt(
+    sequence: u64,
+    reason: impl fmt::Display,
+) -> CoordinationStoreError {
+    CoordinationStoreError::CorruptLedger {
+        sequence,
+        reason: format!("parent reauthoring ledger is corrupt: {reason}"),
+    }
 }
 
 async fn read_issue_role_events(
@@ -966,7 +1119,6 @@ fn issue_ledger_corrupt(sequence: u64, reason: impl fmt::Display) -> Coordinatio
 }
 
 #[derive(Debug)]
-#[cfg(test)]
 pub(super) struct RoleLedgerEvent {
     sequence: u64,
     event_id: EventId,
@@ -980,6 +1132,12 @@ pub(super) async fn read_role_events(
     database: &Database,
 ) -> Result<Vec<RoleLedgerEvent>, LifecycleError> {
     let connection = database.connect()?;
+    decode_role_events(&connection).await
+}
+
+async fn decode_role_events(
+    connection: &Connection,
+) -> Result<Vec<RoleLedgerEvent>, LifecycleError> {
     let mut rows = connection
         .sql_query(
             "SELECT sequence, event_id, workspace_sequence, workspace_id, command_kind,
@@ -1026,6 +1184,15 @@ pub(super) async fn read_role_events(
             {
                 return Err(LifecycleError::Corrupt(format!(
                     "issue role command and payload differ at sequence {sequence}"
+                )));
+            }
+        } else if let Some((command, expected_subject)) = payload.parent_reauthoring_command() {
+            if command_kind != "parent_reauthoring_opened"
+                || subject_path != expected_subject.to_string()
+                || serde_json::to_string(command)? != command_json
+            {
+                return Err(LifecycleError::Corrupt(format!(
+                    "parent reauthoring role command and payload differ at sequence {sequence}"
                 )));
             }
         } else if command_json != payload_json {
@@ -3422,7 +3589,7 @@ impl CoordinationStore {
                 vec![workspace.clone()],
             )
             .await?;
-        super::reauthoring_storage::purge_workspace(&transaction, workspace_id).await?;
+        super::parent_reauthoring_storage::purge_workspace(&transaction, workspace_id).await?;
         super::issue_storage::purge_workspace(&transaction, workspace_id).await?;
         for statement in [
             "DELETE FROM coordination_create_receipts
@@ -4098,6 +4265,17 @@ async fn apply_role_payload(
                 path,
                 planning_review_correction.as_deref(),
                 event_sequence,
+            )
+            .await?;
+        }
+        RoleEventPayload::ParentReauthoringOpened { opening } => {
+            reducer::parent_reauthoring::apply_opened(
+                connection,
+                workspace_id,
+                opening,
+                event_id,
+                event_sequence,
+                workspace_sequence,
             )
             .await?;
         }
@@ -7572,7 +7750,7 @@ async fn scalar_u64(
     from_i64(row.get::<i64>(0)?)
 }
 
-fn to_i64(value: u64) -> Result<i64, LifecycleError> {
+pub(super) fn to_i64(value: u64) -> Result<i64, LifecycleError> {
     i64::try_from(value).map_err(|_| LifecycleError::Corrupt("integer overflow".into()))
 }
 
