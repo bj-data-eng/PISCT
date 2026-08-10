@@ -961,7 +961,10 @@ coverage catalog, or completion inventory exists.
 - Dependencies/features: unchanged.
 - MSRV: unchanged at the value declared by `Cargo.toml`.
 - Generated artifacts: repository planning generation consumes replacement
-  snapshots normally; no root-owned API artifact is edited here.
+  snapshots normally; no root-owned API artifact is edited here. The final leaf
+  candidate handoff classifies the `ToolName` expansion as breaking and requires
+  a separately authorized root integration cycle after leaf publication to
+  promote the exact leaf pointer and refresh root-owned API audit artifacts.
 - Dashboard: additive issue and reopen presentation, no alternate mutation
   authority.
 - Documentation/plugin: source-aligned inventory, schema, lifecycle, and usage
