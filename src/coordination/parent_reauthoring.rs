@@ -443,18 +443,20 @@ impl ParentReauthoringReconciliation {
             return Err(ParentReauthoringModelError::InvalidReconciliationScope);
         }
         let parent = authority.scope().parent();
-        let affected_cycle_paths = replacement_paths
+        let mut affected_cycle_paths = replacement_paths
             .iter()
             .filter(|path| {
                 path.kind() == EntityKind::Cycle
-                    && (*path == parent || path.is_descendant_of(parent))
+                    && !prior_paths.contains(*path)
+                    && path.is_descendant_of(parent)
             })
             .cloned()
-            .collect::<Vec<_>>();
-        if affected_cycle_paths.is_empty()
-            || (parent.kind() == EntityKind::Cycle
-                && affected_cycle_paths.as_slice() != [parent.clone()])
-        {
+            .collect::<BTreeSet<_>>();
+        if parent.kind() == EntityKind::Cycle {
+            affected_cycle_paths.insert(parent.clone());
+        }
+        let affected_cycle_paths = affected_cycle_paths.into_iter().collect::<Vec<_>>();
+        if affected_cycle_paths.is_empty() {
             return Err(ParentReauthoringModelError::InvalidReconciliationScope);
         }
         let affected_initiative_paths = affected_cycle_paths

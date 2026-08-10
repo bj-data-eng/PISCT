@@ -6187,6 +6187,8 @@ async fn prepare_planning_reconciliation(
     let actions = read_actions(connection, workspace_id, project_path).await?;
     let desired =
         seed_planned_actions(connection, workspace_id, project_path, replacement_snapshot).await?;
+    let parent_scope =
+        parent_reauthoring_reconciliation_scope(connection, workspace_id, project_path).await?;
     let mut invalidated = BTreeSet::new();
     let mut changed_paths = BTreeSet::new();
     for action in &actions {
@@ -6198,6 +6200,14 @@ async fn prepare_planning_reconciliation(
         }
         let candidate = desired_contract_for(action, &desired);
         let changed = match candidate {
+            Some(candidate) if parent_scope.is_some() => {
+                action.dependencies != candidate.dependencies
+                    || parent_scope.as_ref().is_some_and(|parent| {
+                        parent.kind() == EntityKind::Cycle
+                            && action.stage == LifecycleStage::HolisticCycleReview
+                            && action.target_path == *parent
+                    })
+            }
             Some(candidate) => {
                 planning_action_inputs_changed(
                     connection,
@@ -6304,6 +6314,36 @@ async fn prepare_planning_reconciliation(
         invalidated_planning_review_evidence_ids,
         replacement_actions,
     })
+}
+
+async fn parent_reauthoring_reconciliation_scope(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+) -> Result<Option<HierarchyPath>, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT parent_path FROM coordination_parent_reauthoring_projection
+             WHERE workspace_id = ? AND state = 'candidate_review'
+               AND (parent_path = ? OR parent_path LIKE ?)
+             ORDER BY parent_path LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project_path.to_string()),
+                Value::Text(format!("{project_path}/%")),
+            ],
+        )
+        .await?;
+    let parent = match rows.next().await? {
+        Some(row) => Some(HierarchyPath::parse(&row.get::<String>(0)?)?),
+        None => None,
+    };
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "multiple parent sessions own one reconciliation".into(),
+        ));
+    }
+    Ok(parent)
 }
 
 async fn validate_parent_reauthoring_reconciliation_matrix(
