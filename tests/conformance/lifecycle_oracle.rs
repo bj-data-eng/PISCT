@@ -263,6 +263,7 @@ pub(crate) enum MutationEffect {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StableErrorCode {
+    InvalidInput,
     CoordinationRejected,
     StaleGeneration,
     AuthorizationDenied,
@@ -271,6 +272,7 @@ pub(crate) enum StableErrorCode {
 impl StableErrorCode {
     pub(crate) const fn public_code(self) -> &'static str {
         match self {
+            Self::InvalidInput => "invalid_input",
             Self::CoordinationRejected => "coordination_rejected",
             Self::StaleGeneration => "stale_generation",
             Self::AuthorizationDenied => "authorization_denied",
@@ -398,6 +400,7 @@ pub(crate) enum IntentRejectionCode {
     UnknownTool,
     UnknownDiscriminator,
     MalformedArguments,
+    InvalidInput,
     CoordinationRejected,
     StaleGeneration,
     AuthorizationDenied,
@@ -421,6 +424,7 @@ impl IntentRejection {
 
     pub(crate) const fn stable_rejection(&self) -> Option<StableRejection> {
         let code = match self.code {
+            IntentRejectionCode::InvalidInput => StableErrorCode::InvalidInput,
             IntentRejectionCode::CoordinationRejected => StableErrorCode::CoordinationRejected,
             IntentRejectionCode::StaleGeneration => StableErrorCode::StaleGeneration,
             IntentRejectionCode::AuthorizationDenied => StableErrorCode::AuthorizationDenied,
@@ -562,7 +566,7 @@ fn parse_reopen(arguments: &Value) -> Result<ParsedIntent, IntentRejectionCode> 
     )?;
     let path = canonical_path(nonempty_string(object, "path")?)?;
     if matches!(path, Path::TaskOne | Path::TaskTwo) {
-        return Err(IntentRejectionCode::CoordinationRejected);
+        return Err(IntentRejectionCode::InvalidInput);
     }
     let generation = unsigned(object, "expected_generation")?;
     nonempty_string(object, "reason")?;
@@ -4478,6 +4482,38 @@ mod tests {
         oracle.task_one = TaskProgress::ReviewAccepted;
         oracle.publication_attested = true;
         oracle
+    }
+
+    #[test]
+    fn task_reopen_expects_exact_invalid_input_tool_failure() {
+        let complete = completed_project();
+        let request = json!({
+            "path": "P01/I01/S01/C01/T01",
+            "expected_generation": 0,
+            "reason": "reject a task as a parent reauthoring scope"
+        });
+        let expectation = complete.prepare_request(
+            "coordinator_reopen",
+            &request,
+            FixtureRequestAuthority::CanonicalWorkspace("fixture"),
+        );
+        let LifecycleRequestOutcome::Rejected { expectation, .. } = expectation.outcome() else {
+            panic!("task reopen must produce an exact raw rejection: {expectation:?}");
+        };
+
+        assert_eq!(
+            expectation.expected(),
+            &json!({
+                "code": "invalid_input",
+                "message": "<nonempty>",
+                "retryable": false,
+                "path": null,
+                "expected_generation": null,
+                "observed_generation": null,
+                "actor_workspace": null,
+                "target_workspace": null
+            })
+        );
     }
 
     #[test]

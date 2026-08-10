@@ -4811,6 +4811,17 @@ fn close_completed_parent_reopen_transport(scenario: &mut LifecycleScenario) -> 
     scenario
         .call_rejected("coordinator_next", json!({"path": "P01"}))
         .map_err(|error| scenario.decorate(error))?;
+    let task_reopen = scenario.call_rejected(
+        "coordinator_reopen",
+        json!({
+            "path": "P01/I01/S01/C01/T01",
+            "expected_generation": 0,
+            "reason": "reject a task as a parent reauthoring scope"
+        }),
+    )?;
+    require_tool_failure(scenario, &task_reopen, "invalid_input", false)?;
+    let after_task_reopen = scenario.status("P01")?;
+    scenario_assert_eq!(scenario, after_task_reopen, after_start);
 
     let mut revisions = revision_paths("P01", 1, 1);
     close_completed_parent_reopen_case(

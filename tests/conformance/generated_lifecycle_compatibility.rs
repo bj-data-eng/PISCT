@@ -1131,6 +1131,7 @@ fn transition_result_class(transition: &LifecycleMatrixCase) -> Option<ResultCla
         return Some(ResultClass::Success);
     }
     match transition.expected_rejection()?.code() {
+        StableErrorCode::InvalidInput => None,
         StableErrorCode::CoordinationRejected => Some(ResultClass::CoordinationRejected),
         StableErrorCode::StaleGeneration => Some(ResultClass::StaleGeneration),
         StableErrorCode::AuthorizationDenied => Some(ResultClass::AuthorizationDenied),
