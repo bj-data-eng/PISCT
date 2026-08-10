@@ -18,6 +18,10 @@ use super::{
 };
 use crate::coordination::{
     dashboard::DashboardServer,
+    parent_reauthoring::ParentReauthoringOpenCommand,
+    parent_reauthoring_tests::opening::complete_project,
+    path::HierarchyPath,
+    role_tests::lifecycle_store,
     store::{CoordinationStore, CoordinationStoreError},
     transaction_boundary::StoreSql as _,
 };
@@ -116,6 +120,480 @@ async fn ordinary_fixture_preserves_dashboard_json_meaning_after_extraction() {
 }
 
 #[tokio::test]
+async fn dashboard_issue_projection_orders_bounds_and_separates_findings() {
+    let store = empty_store_with_projects(11).await;
+    insert_linked_assignments(&store, 0, 1).await;
+    insert_findings(&store, 0, 0, 1).await;
+    let findings_before = serde_json::to_value(expect_snapshot(&store).await)
+        .expect("before issue JSON")["workspaces"][0]["projects"][0]["findings"]
+        .clone();
+
+    insert_issue(
+        &store,
+        0,
+        IssueFixture {
+            serial: 1,
+            path: "P01",
+            title: "Blocked tie one",
+            priority: "critical",
+            state: "blocked",
+            revision: 2,
+            comment_count: 1,
+            updated_sequence: 8,
+        },
+    )
+    .await;
+    insert_issue(
+        &store,
+        0,
+        IssueFixture {
+            serial: 2,
+            path: "P01",
+            title: "Blocked tie two",
+            priority: "critical",
+            state: "blocked",
+            revision: 3,
+            comment_count: 2,
+            updated_sequence: 8,
+        },
+    )
+    .await;
+    insert_issue(
+        &store,
+        0,
+        IssueFixture {
+            serial: 3,
+            path: "P01",
+            title: "Newest blocked critical",
+            priority: "critical",
+            state: "blocked",
+            revision: 4,
+            comment_count: 3,
+            updated_sequence: 9,
+        },
+    )
+    .await;
+    insert_issue(
+        &store,
+        0,
+        IssueFixture {
+            serial: 4,
+            path: "P01",
+            title: "Blocked high",
+            priority: "high",
+            state: "blocked",
+            revision: 1,
+            comment_count: 0,
+            updated_sequence: 99,
+        },
+    )
+    .await;
+    insert_issue(
+        &store,
+        0,
+        IssueFixture {
+            serial: 5,
+            path: "P01",
+            title: "Blocked low",
+            priority: "low",
+            state: "blocked",
+            revision: 1,
+            comment_count: 0,
+            updated_sequence: 100,
+        },
+    )
+    .await;
+    insert_issue(
+        &store,
+        0,
+        IssueFixture {
+            serial: 6,
+            path: "P01",
+            title: "In progress",
+            priority: "critical",
+            state: "in_progress",
+            revision: 1,
+            comment_count: 0,
+            updated_sequence: 1_000,
+        },
+    )
+    .await;
+    insert_issue(
+        &store,
+        0,
+        IssueFixture {
+            serial: 7,
+            path: "P01",
+            title: "Open",
+            priority: "critical",
+            state: "open",
+            revision: 1,
+            comment_count: 0,
+            updated_sequence: 2_000,
+        },
+    )
+    .await;
+    insert_project_issue_batch(
+        &store,
+        ProjectIssueBatch {
+            workspace_index: 0,
+            project_index: 0,
+            serial_start: 8,
+            count: 98,
+            state: "closed",
+            priority: "low",
+            updated_sequence_start: 1,
+        },
+    )
+    .await;
+    let per_project_bound =
+        serde_json::to_value(expect_snapshot(&store).await).expect("per-project issue JSON");
+    assert_eq!(
+        per_project_bound["workspaces"][0]["projects"][0]["issues"]
+            .as_array()
+            .unwrap()
+            .len(),
+        100
+    );
+    assert_eq!(
+        per_project_bound["workspaces"][0]["projects"][0]["issue_total"],
+        105
+    );
+    assert_eq!(
+        per_project_bound["workspaces"][0]["projects"][0]["issues_truncated"],
+        true
+    );
+    for project in 1..11 {
+        insert_project_issue_batch(
+            &store,
+            ProjectIssueBatch {
+                workspace_index: 0,
+                project_index: project,
+                serial_start: 10_000 + project * 1_000,
+                count: 100,
+                state: "closed",
+                priority: "low",
+                updated_sequence_start: 1,
+            },
+        )
+        .await;
+    }
+    insert_issue(
+        &store,
+        0,
+        IssueFixture {
+            serial: 999_999,
+            path: "P11",
+            title: "Globally ranked blocked issue",
+            priority: "critical",
+            state: "blocked",
+            revision: 1,
+            comment_count: 0,
+            updated_sequence: 1,
+        },
+    )
+    .await;
+
+    let projected = serde_json::to_value(expect_snapshot(&store).await).expect("issue JSON");
+    let projects = projected["workspaces"][0]["projects"]
+        .as_array()
+        .expect("projects");
+    let first = &projects[0];
+    let first_issues = first["issues"].as_array().expect("bounded issues");
+
+    assert_eq!(first["issue_total"], 105);
+    assert_eq!(first["issues_truncated"], true);
+    assert!(first_issues.len() <= 100);
+    assert_eq!(
+        first_issues
+            .iter()
+            .take(7)
+            .map(|issue| issue["issue_id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            issue_id(3),
+            issue_id(1),
+            issue_id(2),
+            issue_id(4),
+            issue_id(5),
+            issue_id(6),
+            issue_id(7),
+        ]
+    );
+    assert_eq!(first["findings"], findings_before);
+    assert_eq!(first_issues[0]["attachment"], "P01");
+    assert_eq!(first_issues[0]["revision"], 4);
+    assert_eq!(first_issues[0]["comment_count"], 3);
+    assert_eq!(first_issues[0]["updated_sequence"], 9);
+    assert!(first_issues[0].get("detail").is_none());
+    assert!(first_issues[0].get("history").is_none());
+
+    assert_eq!(
+        projects
+            .iter()
+            .map(|project| project["issue_total"].as_u64().unwrap())
+            .sum::<u64>(),
+        1_106
+    );
+    assert_eq!(
+        projects
+            .iter()
+            .map(|project| project["issues"].as_array().unwrap().len())
+            .sum::<usize>(),
+        1_024
+    );
+    assert_eq!(projects[10]["issue_total"], 101);
+    assert!(projects[10]["issues"].as_array().unwrap().len() <= 100);
+    assert_eq!(projects[10]["issues_truncated"], true);
+    assert!(
+        projects[10]["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["issue_id"] == issue_id(999_999))
+    );
+}
+
+#[tokio::test]
+async fn dashboard_issue_projection_isolates_projects_and_hierarchy_scope() {
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
+    insert_workspaces(&store, 0, 2).await;
+    insert_projects(&store, 0, 0, 2).await;
+    insert_projects(&store, 1, 0, 1).await;
+    insert_issue_hierarchy(&store, 0, 0).await;
+    insert_issue_hierarchy(&store, 0, 1).await;
+    insert_issue_hierarchy(&store, 1, 0).await;
+    insert_issue(
+        &store,
+        0,
+        IssueFixture {
+            serial: 201,
+            path: "P01/I01/S01/C01/T01",
+            title: "Workspace zero task",
+            priority: "normal",
+            state: "open",
+            revision: 1,
+            comment_count: 0,
+            updated_sequence: 1,
+        },
+    )
+    .await;
+    insert_issue(
+        &store,
+        0,
+        IssueFixture {
+            serial: 202,
+            path: "P02/I01",
+            title: "Workspace zero project two",
+            priority: "normal",
+            state: "open",
+            revision: 1,
+            comment_count: 0,
+            updated_sequence: 2,
+        },
+    )
+    .await;
+    insert_issue(
+        &store,
+        1,
+        IssueFixture {
+            serial: 203,
+            path: "P01/I01/S01",
+            title: "Workspace one sequence",
+            priority: "normal",
+            state: "open",
+            revision: 1,
+            comment_count: 0,
+            updated_sequence: 3,
+        },
+    )
+    .await;
+
+    let projected = serde_json::to_value(expect_snapshot(&store).await).expect("issue JSON");
+    let workspaces = projected["workspaces"].as_array().unwrap();
+    let workspace_zero = workspaces
+        .iter()
+        .find(|workspace| workspace["workspace_id"] == "workspace-0000")
+        .unwrap();
+    let workspace_one = workspaces
+        .iter()
+        .find(|workspace| workspace["workspace_id"] == "workspace-0001")
+        .unwrap();
+
+    assert_eq!(
+        workspace_zero["projects"][0]["issues"][0]["attachment"],
+        "P01/I01/S01/C01/T01"
+    );
+    assert_eq!(workspace_zero["projects"][0]["issue_total"], 1);
+    assert_eq!(
+        workspace_zero["projects"][1]["issues"][0]["attachment"],
+        "P02/I01"
+    );
+    assert_eq!(workspace_zero["projects"][1]["issue_total"], 1);
+    assert_eq!(
+        workspace_one["projects"][0]["issues"][0]["attachment"],
+        "P01/I01/S01"
+    );
+    assert_eq!(workspace_one["projects"][0]["issue_total"], 1);
+}
+
+#[tokio::test]
+async fn dashboard_reopen_projection_matches_status_for_p_i_s_c_t() {
+    let (store, workspace, project, repository) = lifecycle_store().await;
+    let paths = [
+        "P02",
+        "P02/I01",
+        "P02/I01/S01",
+        "P02/I01/S01/C01",
+        "P02/I01/S01/C01/T01",
+    ];
+
+    for path in paths {
+        assert_dashboard_reopen_matches_status(&store, &workspace.to_string(), path).await;
+    }
+
+    complete_project(&store, &workspace, &project, &repository).await;
+    for path in paths {
+        assert_dashboard_reopen_matches_status(&store, &workspace.to_string(), path).await;
+    }
+
+    let repository_identity = repository
+        .path()
+        .join(".git")
+        .canonicalize()
+        .expect("canonical repository identity");
+    let runtime = store
+        .workspace_for_repository(&repository_identity.to_string_lossy())
+        .await
+        .expect("workspace lookup")
+        .expect("workspace runtime");
+    let command = ParentReauthoringOpenCommand::normalize(
+        workspace.clone(),
+        runtime.incarnation_id().clone(),
+        "P02/I01/S01/C01",
+        0,
+        "extend cycle",
+    )
+    .expect("reopen command");
+    store
+        .open_parent_reauthoring(command)
+        .await
+        .expect("open parent reauthoring");
+
+    for path in paths {
+        assert_dashboard_reopen_matches_status(&store, &workspace.to_string(), path).await;
+    }
+    let active = dashboard_entity_json(&store, &workspace.to_string(), "P02/I01/S01/C01").await;
+    assert_eq!(active["reopen"]["state"], "reauthoring");
+    assert_eq!(active["reopen"]["generation"], 1);
+    assert_eq!(active["reopen"]["interrupted_stage"], "complete");
+    assert!(active["reopen"]["opened_sequence"].as_u64().is_some());
+}
+
+#[tokio::test]
+async fn dashboard_issue_projection_rejects_corrupt_rows_without_partial_output() {
+    for corruption in ["issue_id", "path", "title", "revision"] {
+        let store = empty_store_with_projects(1).await;
+        insert_issue(
+            &store,
+            0,
+            IssueFixture {
+                serial: 301,
+                path: "P01",
+                title: "Valid title",
+                priority: "normal",
+                state: "open",
+                revision: 1,
+                comment_count: 0,
+                updated_sequence: 1,
+            },
+        )
+        .await;
+        let sql = match corruption {
+            "issue_id" => "UPDATE coordination_issues SET issue_id = 'not-a-uuid'",
+            "path" => "UPDATE coordination_issues SET canonical_path = 'P0001'",
+            "title" => "UPDATE coordination_issues SET title = '  not normalized  '",
+            "revision" => {
+                "PRAGMA ignore_check_constraints = ON; \
+                 UPDATE coordination_issues SET revision = -1"
+            }
+            _ => unreachable!(),
+        };
+        store
+            .database
+            .connect()
+            .expect("corruption fixture connection")
+            .sql_execute_batch(sql)
+            .await
+            .expect("corruption fixture");
+
+        assert!(
+            matches!(
+                non_expiring_snapshot(&store).await,
+                Err(DashboardSnapshotError::Store(
+                    CoordinationStoreError::CorruptPlanningData(_)
+                ))
+            ),
+            "dashboard accepted corrupt issue {corruption}"
+        );
+        timeout(
+            DIAGNOSTIC_DEADLINE,
+            store
+                .database
+                .connect()
+                .expect("post-corruption writer connection")
+                .sql_execute(
+                    "UPDATE coordination_workspace_projection SET title = 'released'",
+                    Vec::<Value>::new(),
+                ),
+        )
+        .await
+        .expect("corrupt projection failure must release its transaction")
+        .expect("post-corruption writer");
+    }
+}
+
+async fn assert_dashboard_reopen_matches_status(
+    store: &CoordinationStore,
+    workspace_id: &str,
+    path: &str,
+) {
+    let status = store
+        .lifecycle_status(
+            &crate::coordination::domain::WorkspaceId::parse(workspace_id.to_owned()).unwrap(),
+            &HierarchyPath::parse(path).unwrap(),
+        )
+        .await
+        .expect("scoped status");
+    let expected = serde_json::to_value(status.scope.unwrap().reopen).expect("status reopen JSON");
+    let entity = dashboard_entity_json(store, workspace_id, path).await;
+    assert_eq!(entity["reopen"], expected, "reopen mismatch for {path}");
+}
+
+async fn dashboard_entity_json(
+    store: &CoordinationStore,
+    workspace_id: &str,
+    path: &str,
+) -> serde_json::Value {
+    let snapshot = serde_json::to_value(expect_snapshot(store).await).expect("dashboard JSON");
+    snapshot["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|workspace| workspace["workspace_id"] == workspace_id)
+        .unwrap()["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|project| project["entities"].as_array().unwrap())
+        .find(|entity| entity["path"] == path)
+        .cloned()
+        .expect("dashboard entity")
+}
+
+#[tokio::test]
 async fn dependency_query_count_is_constant_with_assignment_count() {
     let zero = CoordinationStore::open_memory_isolated()
         .await
@@ -180,12 +658,16 @@ async fn selected_project_payload_query_count_is_fixed_at_maximum_population() {
             assignments: 1,
             dependencies: 1,
             findings: 1,
+            issue_validation: 2,
+            issue_totals: 1,
+            issues: 1,
             verification: 1,
             git_bases: 1,
             git_spans: 1,
             generation: 1,
             lifecycle_stage: 1,
-            payload_queries: 10,
+            reopen: 1,
+            payload_queries: 15,
         }
     );
     assert_eq!(one_queries, maximum_queries);

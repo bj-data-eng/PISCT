@@ -123,6 +123,9 @@ pub(in crate::coordination) struct DashboardProject {
     pub entities: Vec<DashboardEntity>,
     pub assignments: Vec<DashboardAssignment>,
     pub findings: Vec<DashboardFinding>,
+    pub issues: Vec<DashboardIssue>,
+    pub issue_total: u64,
+    pub issues_truncated: bool,
     pub verification: Vec<JsonValue>,
     pub git: DashboardGit,
     pub generation: Vec<DashboardGeneration>,
@@ -137,6 +140,15 @@ pub(in crate::coordination) struct DashboardEntity {
     pub archived: bool,
     pub generation: u64,
     pub revisions: Vec<String>,
+    pub reopen: Option<DashboardReopen>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(in crate::coordination) struct DashboardReopen {
+    pub state: String,
+    pub generation: u64,
+    pub interrupted_stage: Option<String>,
+    pub opened_sequence: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -160,6 +172,18 @@ pub(in crate::coordination) struct DashboardFinding {
     pub detail: String,
     pub disposition: String,
     pub stale: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(in crate::coordination) struct DashboardIssue {
+    pub issue_id: String,
+    pub title: String,
+    pub state: String,
+    pub priority: String,
+    pub attachment: String,
+    pub revision: u64,
+    pub comment_count: u64,
+    pub updated_sequence: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

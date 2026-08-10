@@ -8673,6 +8673,15 @@ async fn parent_reopen_status_view(
         }));
     }
 
+    if scope.kind() == EntityKind::Project && stage != LifecycleStage::Complete {
+        return Ok(Some(ParentReopenStatusView {
+            state: ParentReopenStateInput::Incomplete,
+            generation: current_generation,
+            interrupted_stage: None,
+            opened_sequence: None,
+        }));
+    }
+
     let accepted = if let Some(snapshot) = planning.accepted.as_ref() {
         let mut member_rows = connection
             .sql_query(
@@ -8720,6 +8729,26 @@ async fn parent_reopen_status_view(
         interrupted_stage: None,
         opened_sequence: None,
     }))
+}
+
+pub(in crate::coordination) async fn dashboard_parent_reopen_status_view(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    scope: &HierarchyPath,
+) -> Result<Option<ParentReopenStatusView>, LifecycleError> {
+    if scope.kind() == EntityKind::Task {
+        return Ok(None);
+    }
+    let project = project_of(scope);
+    let stage = project_stage(connection, workspace_id, &project)
+        .await?
+        .ok_or_else(|| {
+            LifecycleError::Corrupt(format!(
+                "dashboard reopen scope '{scope}' belongs to a started project without a lifecycle decision"
+            ))
+        })?;
+    let planning = planning_projection_state(connection, workspace_id, &project).await?;
+    parent_reopen_status_view(connection, workspace_id, scope, &project, stage, &planning).await
 }
 
 async fn workspace_status_by_id(

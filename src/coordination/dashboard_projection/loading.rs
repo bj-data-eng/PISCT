@@ -9,11 +9,20 @@ use super::{
     DashboardSnapshotError, ProjectionBudget, dashboard_u64, dashboard_workspace_key,
     model::{
         DashboardAssignment, DashboardEntity, DashboardFinding, DashboardGeneration, DashboardGit,
-        DashboardProject, DashboardSnapshot, DashboardWorkspace,
+        DashboardIssue, DashboardProject, DashboardReopen, DashboardSnapshot, DashboardWorkspace,
     },
 };
 use crate::coordination::{
-    path::HierarchyPath, store::CoordinationStoreError, transaction_boundary::StoreSql as _,
+    domain::WorkspaceId,
+    issues::{
+        IssueCommentCount, IssueId, IssuePriority, IssueRevision, IssueSequence, IssueState,
+        IssueTitle,
+    },
+    lifecycle::{self, LifecycleError},
+    path::{EntityKind, HierarchyPath},
+    role::{LifecycleStageInput, ParentReopenStateInput, ParentReopenStatusView},
+    store::CoordinationStoreError,
+    transaction_boundary::StoreSql as _,
 };
 
 pub(super) struct FieldByteBudget {
@@ -81,6 +90,8 @@ pub(super) const DEPENDENCIES_TOTAL: SnapshotLimit =
 pub(super) const FINDINGS_PER_PROJECT: SnapshotLimit =
     SnapshotLimit::new("findings per project", 100);
 pub(super) const FINDINGS_TOTAL: SnapshotLimit = SnapshotLimit::new("findings total", 1_024);
+pub(super) const ISSUES_PER_PROJECT: SnapshotLimit = SnapshotLimit::new("issues per project", 100);
+pub(super) const ISSUES_TOTAL: SnapshotLimit = SnapshotLimit::new("issues total", 1_024);
 pub(super) const VERIFICATION_PER_PROJECT: SnapshotLimit =
     SnapshotLimit::new("verification records per project", 20);
 pub(super) const VERIFICATION_TOTAL: SnapshotLimit =
@@ -103,11 +114,15 @@ pub(super) enum ProjectionQueryKind {
     Assignments,
     AssignmentDependencies,
     Findings,
+    IssueValidation,
+    IssueTotals,
+    Issues,
     Verification,
     GitBases,
     GitSpans,
     Generation,
     LifecycleStage,
+    Reopen,
 }
 
 pub(super) struct ProjectionQueries<'connection> {
@@ -168,6 +183,8 @@ struct ProjectPayload {
     entities: Vec<DashboardEntity>,
     assignments: Vec<DashboardAssignment>,
     findings: Vec<DashboardFinding>,
+    issues: Vec<DashboardIssue>,
+    issue_total: u64,
     verification: Vec<JsonValue>,
     git: DashboardGit,
     generation: Vec<DashboardGeneration>,
@@ -220,6 +237,11 @@ impl Selection {
                     entities: payload.entities,
                     assignments: payload.assignments,
                     findings: payload.findings,
+                    issues_truncated: payload.issue_total
+                        > u64::try_from(payload.issues.len())
+                            .expect("dashboard issue limit fits u64"),
+                    issue_total: payload.issue_total,
+                    issues: payload.issues,
                     verification: payload.verification,
                     git: payload.git,
                     generation: payload.generation,
@@ -508,10 +530,12 @@ pub(super) async fn load_snapshot(
     )
     .await?;
     load_findings(&queries, &selection, &mut payloads, budget, field_budget).await?;
+    load_issues(&queries, &selection, &mut payloads, budget, field_budget).await?;
     load_verification(&queries, &selection, &mut payloads, budget, field_budget).await?;
     load_git(&queries, &selection, &mut payloads, budget, field_budget).await?;
     load_generation(&queries, &selection, &mut payloads, budget, field_budget).await?;
     load_lifecycle_stages(&queries, &selection, &mut payloads, budget, field_budget).await?;
+    load_reopen_states(&queries, &selection, &mut payloads, budget, field_budget).await?;
     #[cfg(test)]
     if let Some(control) = control.as_mut() {
         control
@@ -596,6 +620,7 @@ async fn load_entities(
                 archived: row.get::<i64>(7)? != 0,
                 generation: dashboard_u64(row.get::<i64>(8)?, "document generation")?,
                 revisions: Vec::new(),
+                reopen: None,
             },
         });
     }
@@ -1108,6 +1133,290 @@ async fn load_findings(
     Ok(())
 }
 
+fn issue_model_error(field: &str, error: impl std::fmt::Display) -> DashboardSnapshotError {
+    corrupt(format!("dashboard issue {field} is invalid: {error}"))
+}
+
+fn parse_issue_priority(value: &str) -> Result<IssuePriority, DashboardSnapshotError> {
+    serde_json::from_value(JsonValue::String(value.to_owned()))
+        .map_err(|error| issue_model_error("priority", error))
+}
+
+fn parse_issue_state(value: &str) -> Result<IssueState, DashboardSnapshotError> {
+    serde_json::from_value(JsonValue::String(value.to_owned()))
+        .map_err(|error| issue_model_error("state", error))
+}
+
+fn entity_kind_text(kind: EntityKind) -> &'static str {
+    match kind {
+        EntityKind::Project => "project",
+        EntityKind::Initiative => "initiative",
+        EntityKind::Sequence => "sequence",
+        EntityKind::Cycle => "cycle",
+        EntityKind::Task => "task",
+    }
+}
+
+async fn load_issues(
+    queries: &ProjectionQueries<'_>,
+    selection: &Selection,
+    payloads: &mut [ProjectPayload],
+    budget: &ProjectionBudget,
+    field_budget: &mut FieldByteBudget,
+) -> Result<(), DashboardSnapshotError> {
+    let validation_sql = format!(
+        r#"{}
+        SELECT 1
+          FROM selected_projects project
+          JOIN coordination_entity_projection entity
+            ON entity.workspace_id = project.workspace_id
+           AND (entity.canonical_path = project.project_path
+                OR entity.canonical_path LIKE project.project_path || '/%')
+          JOIN coordination_issues issue
+            ON issue.workspace_id = entity.workspace_id
+           AND issue.entity_id = entity.entity_id
+         WHERE entity.canonical_path <> issue.canonical_path
+            OR entity.kind <> issue.entity_kind
+            OR issue.state NOT IN ('blocked', 'in_progress', 'open', 'resolved', 'closed')
+            OR issue.priority NOT IN ('critical', 'high', 'normal', 'low')
+            OR issue.revision < 1
+            OR issue.comment_count < 0
+            OR issue.updated_sequence < issue.created_sequence
+            OR issue.issue_id NOT GLOB '????????-????-7???-[89ab]???-????????????'
+            OR replace(issue.issue_id, '-', '') GLOB '*[^0-9a-f]*'
+            OR issue.title <> trim(issue.title)
+         LIMIT 1"#,
+        payload_cte(),
+    );
+    let mut invalid_rows = queries
+        .query(
+            ProjectionQueryKind::IssueValidation,
+            &validation_sql,
+            Vec::new(),
+        )
+        .await?;
+    if invalid_rows.next().await?.is_some() {
+        return Err(corrupt(
+            "dashboard issue projection contains an inconsistent current row",
+        ));
+    }
+    let missing_entity_sql = format!(
+        r#"{}
+        SELECT 1
+          FROM selected_projects project
+          JOIN coordination_issues issue
+            ON issue.workspace_id = project.workspace_id
+           AND (issue.canonical_path = project.project_path
+                OR issue.canonical_path LIKE project.project_path || '/%')
+          LEFT JOIN coordination_entity_projection entity
+            ON entity.workspace_id = issue.workspace_id
+           AND entity.entity_id = issue.entity_id
+         WHERE entity.entity_id IS NULL
+         LIMIT 1"#,
+        payload_cte(),
+    );
+    let mut missing_entities = queries
+        .query(
+            ProjectionQueryKind::IssueValidation,
+            &missing_entity_sql,
+            Vec::new(),
+        )
+        .await?;
+    if missing_entities.next().await?.is_some() {
+        return Err(corrupt(
+            "dashboard issue projection references a missing hierarchy entity",
+        ));
+    }
+
+    let totals_sql = format!(
+        r#"{}
+        SELECT project.workspace_id, project.project_path, project.project_ordinal,
+               COUNT(issue.issue_id) AS issue_total
+          FROM selected_projects project
+          LEFT JOIN coordination_issues issue
+            ON issue.workspace_id = project.workspace_id
+           AND (issue.canonical_path = project.project_path
+                OR issue.canonical_path LIKE project.project_path || '/%')
+         GROUP BY project.workspace_id, project.project_path, project.project_ordinal
+         ORDER BY project.project_ordinal"#,
+        payload_cte(),
+    );
+    let mut total_rows = queries
+        .query(ProjectionQueryKind::IssueTotals, &totals_sql, Vec::new())
+        .await?;
+    let mut seen_totals = BTreeSet::new();
+    while let Some(row) = total_rows.next().await? {
+        budget.check()?;
+        let workspace_id = row.get::<String>(0)?;
+        let project_path = row.get::<String>(1)?;
+        let project_index = selection.project_index(
+            workspace_id.clone(),
+            project_path.clone(),
+            row.get::<i64>(2)?,
+        )?;
+        let key = ProjectKey {
+            workspace: WorkspaceIdentity(workspace_id),
+            path: project_path,
+        };
+        if !seen_totals.insert(key) {
+            return Err(corrupt("dashboard selected duplicate issue total identity"));
+        }
+        payloads[project_index].issue_total = dashboard_u64(row.get::<i64>(3)?, "issue total")?;
+    }
+    if seen_totals.len() != selection.projects.len() {
+        return Err(corrupt(
+            "dashboard issue totals do not cover every selected project",
+        ));
+    }
+
+    let issues_sql = format!(
+        r#"{}
+        , issue_candidates AS (
+            SELECT project.workspace_id, project.project_path, project.project_ordinal,
+                   issue.issue_id, issue.canonical_path, issue.entity_kind, issue.entity_id,
+                   entity.canonical_path AS entity_path, entity.kind AS projected_entity_kind,
+                   issue.title, issue.priority, issue.state, issue.revision,
+                   issue.comment_count, issue.updated_sequence,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY project.workspace_id, project.project_path
+                       ORDER BY
+                           CASE issue.state
+                               WHEN 'blocked' THEN 0 WHEN 'in_progress' THEN 1
+                               WHEN 'open' THEN 2 WHEN 'resolved' THEN 3
+                               WHEN 'closed' THEN 4 ELSE -1
+                           END,
+                           CASE issue.priority
+                               WHEN 'critical' THEN 0 WHEN 'high' THEN 1
+                               WHEN 'normal' THEN 2 WHEN 'low' THEN 3 ELSE -1
+                           END,
+                           issue.updated_sequence DESC,
+                           issue.issue_id COLLATE BINARY
+                   ) AS collection_row
+              FROM selected_projects project
+              JOIN coordination_issues issue
+                ON issue.workspace_id = project.workspace_id
+               AND (issue.canonical_path = project.project_path
+                    OR issue.canonical_path LIKE project.project_path || '/%')
+              LEFT JOIN coordination_entity_projection entity
+                ON entity.workspace_id = issue.workspace_id
+               AND entity.entity_id = issue.entity_id
+        )
+        SELECT workspace_id, project_path, project_ordinal, issue_id, canonical_path,
+               entity_kind, entity_id, entity_path, projected_entity_kind, title,
+               priority, state, revision, comment_count, updated_sequence, collection_row
+          FROM issue_candidates
+         WHERE collection_row <= {per_project}
+         ORDER BY
+               CASE state
+                   WHEN 'blocked' THEN 0 WHEN 'in_progress' THEN 1
+                   WHEN 'open' THEN 2 WHEN 'resolved' THEN 3
+                   WHEN 'closed' THEN 4 ELSE -1
+               END,
+               CASE priority
+                   WHEN 'critical' THEN 0 WHEN 'high' THEN 1
+                   WHEN 'normal' THEN 2 WHEN 'low' THEN 3 ELSE -1
+               END,
+               updated_sequence DESC,
+               issue_id COLLATE BINARY
+         LIMIT {global}
+        "#,
+        payload_cte(),
+        per_project = ISSUES_PER_PROJECT.maximum,
+        global = ISSUES_TOTAL.maximum,
+    );
+    let mut rows = queries
+        .query(ProjectionQueryKind::Issues, &issues_sql, Vec::new())
+        .await?;
+    let mut seen = BTreeSet::new();
+    let mut previous_rank = vec![0_usize; selection.projects.len()];
+    let mut retained = 0_usize;
+    while let Some(row) = rows.next().await? {
+        budget.check()?;
+        if retained == ISSUES_TOTAL.maximum {
+            return Err(ISSUES_TOTAL.exceeded());
+        }
+        let workspace_id = row.get::<String>(0)?;
+        let project_path = row.get::<String>(1)?;
+        let project_index = selection.project_index(
+            workspace_id.clone(),
+            project_path.clone(),
+            row.get::<i64>(2)?,
+        )?;
+        let rank = positive_ordinal(row.get::<i64>(15)?, "issue collection row")?;
+        if rank > ISSUES_PER_PROJECT.maximum || rank <= previous_rank[project_index] {
+            return Err(corrupt(
+                "dashboard issue collection rank is out of range or unstable",
+            ));
+        }
+        previous_rank[project_index] = rank;
+
+        let issue_id = row.get::<String>(3)?;
+        IssueId::parse(issue_id.clone()).map_err(|error| issue_model_error("identity", error))?;
+        if !seen.insert(issue_id.clone()) {
+            return Err(corrupt("dashboard selected a duplicate issue identity"));
+        }
+        let attachment = row.get::<String>(4)?;
+        let attachment_path = parse_dashboard_path(&attachment, "issues", "attachment path")?;
+        let project = lifecycle::project_of(&attachment_path);
+        if project.to_string() != project_path
+            || entity_kind_text(attachment_path.kind()) != row.get::<String>(5)?
+            || row.get::<String>(7)? != attachment
+            || row.get::<String>(8)? != entity_kind_text(attachment_path.kind())
+        {
+            return Err(corrupt(
+                "dashboard issue attachment escaped or disagrees with its hierarchy entity",
+            ));
+        }
+        let _entity_id = row.get::<String>(6)?;
+        let title = row.get::<String>(9)?;
+        let normalized = IssueTitle::normalize(title.clone())
+            .map_err(|error| issue_model_error("title", error))?;
+        if normalized.as_str() != title {
+            return Err(corrupt("dashboard issue title is not normalized"));
+        }
+        let priority = parse_issue_priority(&row.get::<String>(10)?)?;
+        let state = parse_issue_state(&row.get::<String>(11)?)?;
+        let revision = IssueRevision::new(dashboard_u64(row.get::<i64>(12)?, "issue revision")?)
+            .map_err(|error| issue_model_error("revision", error))?;
+        let comment_count =
+            IssueCommentCount::new(dashboard_u64(row.get::<i64>(13)?, "issue comment count")?)
+                .map_err(|error| issue_model_error("comment count", error))?;
+        let updated_sequence = IssueSequence::new(dashboard_u64(
+            row.get::<i64>(14)?,
+            "issue updated sequence",
+        )?)
+        .map_err(|error| issue_model_error("updated sequence", error))?;
+        let issue = DashboardIssue {
+            issue_id,
+            title,
+            state: state.as_str().to_owned(),
+            priority: priority.as_str().to_owned(),
+            attachment,
+            revision: revision.get(),
+            comment_count: comment_count.get(),
+            updated_sequence: updated_sequence.get(),
+        };
+        field_budget.charge(&issue.issue_id)?;
+        field_budget.charge(&issue.title)?;
+        field_budget.charge(&issue.state)?;
+        field_budget.charge(&issue.priority)?;
+        field_budget.charge(&issue.attachment)?;
+        payloads[project_index].issues.push(issue);
+        retained += 1;
+    }
+    for (index, payload) in payloads.iter().enumerate() {
+        if u64::try_from(payload.issues.len()).expect("issue limit fits u64") > payload.issue_total
+            || payload.issues.len() > ISSUES_PER_PROJECT.maximum
+            || previous_rank[index] > ISSUES_PER_PROJECT.maximum
+        {
+            return Err(corrupt(
+                "dashboard issue totals and retained collection disagree",
+            ));
+        }
+    }
+    Ok(())
+}
+
 async fn load_verification(
     queries: &ProjectionQueries<'_>,
     selection: &Selection,
@@ -1537,6 +1846,150 @@ async fn load_lifecycle_stages(
     }
     for payload in payloads.iter() {
         field_budget.charge_optional(payload.lifecycle_stage.as_deref())?;
+    }
+    Ok(())
+}
+
+fn reopen_state_text(state: ParentReopenStateInput) -> &'static str {
+    match state {
+        ParentReopenStateInput::Incomplete => "incomplete",
+        ParentReopenStateInput::Eligible => "eligible",
+        ParentReopenStateInput::Reauthoring => "reauthoring",
+    }
+}
+
+fn lifecycle_stage_input_text(stage: LifecycleStageInput) -> &'static str {
+    match stage {
+        LifecycleStageInput::Directive => "directive",
+        LifecycleStageInput::AuthoredPlanning => "authored_planning",
+        LifecycleStageInput::Reauthoring => "reauthoring",
+        LifecycleStageInput::PlanningReview => "planning_review",
+        LifecycleStageInput::Implementation => "implementation",
+        LifecycleStageInput::TaskReview => "task_review",
+        LifecycleStageInput::HolisticCycleReview => "holistic_cycle_review",
+        LifecycleStageInput::InitiativeSprawlReview => "initiative_sprawl_review",
+        LifecycleStageInput::SemverClassification => "semver_classification",
+        LifecycleStageInput::GeneratedPlanningSnapshot => "generated_planning_snapshot",
+        LifecycleStageInput::AuthorizedPublication => "authorized_publication",
+        LifecycleStageInput::Complete => "complete",
+    }
+}
+
+fn dashboard_reopen(view: ParentReopenStatusView) -> DashboardReopen {
+    DashboardReopen {
+        state: reopen_state_text(view.state).to_owned(),
+        generation: view.generation,
+        interrupted_stage: view
+            .interrupted_stage
+            .map(lifecycle_stage_input_text)
+            .map(str::to_owned),
+        opened_sequence: view.opened_sequence,
+    }
+}
+
+fn lifecycle_projection_error(error: LifecycleError) -> DashboardSnapshotError {
+    match error {
+        LifecycleError::Backend(error) => error.into(),
+        LifecycleError::Store(error) => error.into(),
+        other => corrupt(format!(
+            "dashboard reopen projection disagrees with lifecycle status: {other}"
+        )),
+    }
+}
+
+async fn load_reopen_states(
+    queries: &ProjectionQueries<'_>,
+    selection: &Selection,
+    payloads: &mut [ProjectPayload],
+    budget: &ProjectionBudget,
+    field_budget: &mut FieldByteBudget,
+) -> Result<(), DashboardSnapshotError> {
+    let sql = format!(
+        r#"{}
+        , latest_decisions AS (
+            SELECT decision.workspace_id, decision.project_path, decision.to_stage,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY decision.workspace_id, decision.project_path
+                       ORDER BY decision.recorded_sequence DESC
+                   ) AS decision_row
+              FROM coordination_lifecycle_decisions decision
+        )
+        SELECT project.workspace_id, project.project_path, project.project_ordinal,
+               decision.to_stage
+          FROM selected_projects project
+          LEFT JOIN latest_decisions decision
+            ON decision.workspace_id = project.workspace_id
+           AND decision.project_path = project.project_path
+           AND decision.decision_row = 1
+         ORDER BY project.project_ordinal"#,
+        payload_cte(),
+    );
+    let mut rows = queries
+        .query(ProjectionQueryKind::Reopen, &sql, Vec::new())
+        .await?;
+    let mut started_projects = BTreeSet::new();
+    let mut covered_projects = BTreeSet::new();
+    while let Some(row) = rows.next().await? {
+        budget.check()?;
+        let project_index = selection.project_index(
+            row.get::<String>(0)?,
+            row.get::<String>(1)?,
+            row.get::<i64>(2)?,
+        )?;
+        if !covered_projects.insert(project_index) {
+            return Err(corrupt(
+                "dashboard reopen projection selected a duplicate project",
+            ));
+        }
+        if let Some(stage) = row.get::<Option<String>>(3)? {
+            lifecycle::parse_stage(&stage).map_err(lifecycle_projection_error)?;
+            started_projects.insert(project_index);
+        }
+    }
+    if covered_projects.len() != selection.projects.len() {
+        return Err(corrupt(
+            "dashboard reopen projection does not cover every selected project",
+        ));
+    }
+    for (project_index, selected) in selection.projects.iter().enumerate() {
+        budget.check()?;
+        let started = started_projects.contains(&project_index);
+        let workspace_id = started
+            .then(|| WorkspaceId::parse(selected.identity.key.workspace.0.clone()))
+            .transpose()
+            .map_err(|error| {
+                corrupt(format!("dashboard workspace identity is invalid: {error}"))
+            })?;
+        for entity in &mut payloads[project_index].entities {
+            budget.check()?;
+            let path = parse_dashboard_path(&entity.path, "reopen", "entity path")?;
+            let reopen = if path.kind() == EntityKind::Task {
+                None
+            } else if started {
+                lifecycle::dashboard_parent_reopen_status_view(
+                    queries.connection,
+                    workspace_id
+                        .as_ref()
+                        .expect("started dashboard project has a parsed workspace identity"),
+                    &path,
+                )
+                .await
+                .map_err(lifecycle_projection_error)?
+                .map(dashboard_reopen)
+            } else {
+                Some(DashboardReopen {
+                    state: "incomplete".to_owned(),
+                    generation: 0,
+                    interrupted_stage: None,
+                    opened_sequence: None,
+                })
+            };
+            if let Some(reopen) = reopen.as_ref() {
+                field_budget.charge(&reopen.state)?;
+                field_budget.charge_optional(reopen.interrupted_stage.as_deref())?;
+            }
+            entity.reopen = reopen;
+        }
     }
     Ok(())
 }

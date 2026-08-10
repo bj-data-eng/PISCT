@@ -99,11 +99,15 @@ struct ProjectionQueryRecorder {
     assignments: Cell<usize>,
     dependencies: Cell<usize>,
     findings: Cell<usize>,
+    issue_validation: Cell<usize>,
+    issue_totals: Cell<usize>,
+    issues: Cell<usize>,
     verification: Cell<usize>,
     git_bases: Cell<usize>,
     git_spans: Cell<usize>,
     generation: Cell<usize>,
     lifecycle_stage: Cell<usize>,
+    reopen: Cell<usize>,
     payload_queries: Cell<usize>,
 }
 
@@ -116,11 +120,15 @@ impl ProjectionQueryRecorder {
             ProjectionQueryKind::Assignments => Some(&self.assignments),
             ProjectionQueryKind::AssignmentDependencies => Some(&self.dependencies),
             ProjectionQueryKind::Findings => Some(&self.findings),
+            ProjectionQueryKind::IssueValidation => Some(&self.issue_validation),
+            ProjectionQueryKind::IssueTotals => Some(&self.issue_totals),
+            ProjectionQueryKind::Issues => Some(&self.issues),
             ProjectionQueryKind::Verification => Some(&self.verification),
             ProjectionQueryKind::GitBases => Some(&self.git_bases),
             ProjectionQueryKind::GitSpans => Some(&self.git_spans),
             ProjectionQueryKind::Generation => Some(&self.generation),
             ProjectionQueryKind::LifecycleStage => Some(&self.lifecycle_stage),
+            ProjectionQueryKind::Reopen => Some(&self.reopen),
         };
         if let Some(category) = category {
             category.set(category.get() + 1);
@@ -136,11 +144,15 @@ pub(super) struct RecordedProjectionQueries {
     pub(super) assignments: usize,
     pub(super) dependencies: usize,
     pub(super) findings: usize,
+    pub(super) issue_validation: usize,
+    pub(super) issue_totals: usize,
+    pub(super) issues: usize,
     pub(super) verification: usize,
     pub(super) git_bases: usize,
     pub(super) git_spans: usize,
     pub(super) generation: usize,
     pub(super) lifecycle_stage: usize,
+    pub(super) reopen: usize,
     pub(super) payload_queries: usize,
 }
 
@@ -169,11 +181,15 @@ where
                 assignments: recorder.assignments.get(),
                 dependencies: recorder.dependencies.get(),
                 findings: recorder.findings.get(),
+                issue_validation: recorder.issue_validation.get(),
+                issue_totals: recorder.issue_totals.get(),
+                issues: recorder.issues.get(),
                 verification: recorder.verification.get(),
                 git_bases: recorder.git_bases.get(),
                 git_spans: recorder.git_spans.get(),
                 generation: recorder.generation.get(),
                 lifecycle_stage: recorder.lifecycle_stage.get(),
+                reopen: recorder.reopen.get(),
                 payload_queries: recorder.payload_queries.get(),
             });
             (output, counts)
@@ -304,6 +320,173 @@ pub(super) fn task_path(project_index: usize, task_index: usize) -> String {
         project_path(project_index),
         task_index + 1
     ))
+}
+
+pub(super) fn issue_id(serial: usize) -> String {
+    format!("018f0000-0000-7000-8000-{serial:012x}")
+}
+
+pub(super) async fn insert_issue_hierarchy(
+    store: &CoordinationStore,
+    workspace_index: usize,
+    project_index: usize,
+) {
+    let workspace = workspace_id(workspace_index);
+    let project = project_path(project_index);
+    let project_entity = format!("project-w{workspace_index:04}-p{project_index:04}");
+    let paths = [
+        ("initiative", format!("{project}/I01")),
+        ("sequence", format!("{project}/I01/S01")),
+        ("cycle", format!("{project}/I01/S01/C01")),
+        ("task", format!("{project}/I01/S01/C01/T01")),
+    ];
+    let mut parent = project_entity;
+    let connection = store.database.connect().expect("fixture connection");
+    for (offset, (kind, path)) in paths.into_iter().enumerate() {
+        let entity_id =
+            format!("issue-scope-w{workspace_index:04}-p{project_index:04}-e{offset:02}");
+        connection
+            .sql_execute(
+                "INSERT INTO coordination_entity_projection (
+                     entity_id, workspace_id, kind, parent_entity_id, owner_key,
+                     canonical_path, numeric_code, title, archived, last_sequence
+                 ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, 0, 0)",
+                vec![
+                    Value::Text(entity_id.clone()),
+                    Value::Text(workspace.clone()),
+                    Value::Text(kind.to_owned()),
+                    Value::Text(parent.clone()),
+                    Value::Text(parent.clone()),
+                    Value::Text(path),
+                    Value::Text(format!("Issue scope {kind}")),
+                ],
+            )
+            .await
+            .expect("issue scope entity fixture");
+        connection
+            .sql_execute(
+                "INSERT INTO coordination_document_projection (
+                     document_id, workspace_id, entity_id, generation, title, last_sequence
+                 ) VALUES (?, ?, ?, 0, ?, 0)",
+                vec![
+                    Value::Text(format!(
+                        "issue-scope-document-w{workspace_index:04}-p{project_index:04}-e{offset:02}"
+                    )),
+                    Value::Text(workspace.clone()),
+                    Value::Text(entity_id.clone()),
+                    Value::Text(format!("Issue scope {kind}")),
+                ],
+            )
+            .await
+            .expect("issue scope document fixture");
+        parent = entity_id;
+    }
+}
+
+pub(super) struct IssueFixture<'a> {
+    pub(super) serial: usize,
+    pub(super) path: &'a str,
+    pub(super) title: &'a str,
+    pub(super) priority: &'a str,
+    pub(super) state: &'a str,
+    pub(super) revision: i64,
+    pub(super) comment_count: i64,
+    pub(super) updated_sequence: i64,
+}
+
+pub(super) async fn insert_issue(
+    store: &CoordinationStore,
+    workspace_index: usize,
+    fixture: IssueFixture<'_>,
+) {
+    let path = HierarchyPath::parse(fixture.path).expect("issue fixture path");
+    let kind = match path.kind() {
+        crate::coordination::path::EntityKind::Project => "project",
+        crate::coordination::path::EntityKind::Initiative => "initiative",
+        crate::coordination::path::EntityKind::Sequence => "sequence",
+        crate::coordination::path::EntityKind::Cycle => "cycle",
+        crate::coordination::path::EntityKind::Task => "task",
+    };
+    let workspace = workspace_id(workspace_index);
+    store
+        .database
+        .connect()
+        .expect("fixture connection")
+        .sql_execute(
+            "INSERT INTO coordination_issues (
+                 issue_id, workspace_id, entity_id, canonical_path, entity_kind, title,
+                 detail, priority, state, revision, comment_count, created_sequence,
+                 updated_sequence
+             ) SELECT ?, ?, entity_id, canonical_path, kind, ?, ?, ?, ?, ?, ?, 1, ?
+               FROM coordination_entity_projection
+              WHERE workspace_id = ? AND canonical_path = ? AND kind = ?",
+            vec![
+                Value::Text(issue_id(fixture.serial)),
+                Value::Text(workspace.clone()),
+                Value::Text(fixture.title.to_owned()),
+                Value::Text(format!("private detail for issue {}", fixture.serial)),
+                Value::Text(fixture.priority.to_owned()),
+                Value::Text(fixture.state.to_owned()),
+                Value::Integer(fixture.revision),
+                Value::Integer(fixture.comment_count),
+                Value::Integer(fixture.updated_sequence),
+                Value::Text(workspace),
+                Value::Text(path.to_string()),
+                Value::Text(kind.to_owned()),
+            ],
+        )
+        .await
+        .expect("issue fixture");
+}
+
+pub(super) struct ProjectIssueBatch<'a> {
+    pub(super) workspace_index: usize,
+    pub(super) project_index: usize,
+    pub(super) serial_start: usize,
+    pub(super) count: usize,
+    pub(super) state: &'a str,
+    pub(super) priority: &'a str,
+    pub(super) updated_sequence_start: usize,
+}
+
+pub(super) async fn insert_project_issue_batch(
+    store: &CoordinationStore,
+    fixture: ProjectIssueBatch<'_>,
+) {
+    if fixture.count == 0 {
+        return;
+    }
+    let workspace = workspace_id(fixture.workspace_index);
+    let project = project_path(fixture.project_index);
+    let entity_id = format!(
+        "project-w{:04}-p{:04}",
+        fixture.workspace_index, fixture.project_index
+    );
+    let rows = fixture_rows((0..fixture.count).map(|offset| {
+        let serial = fixture.serial_start + offset;
+        let updated_sequence = fixture.updated_sequence_start + offset;
+        let priority = fixture.priority;
+        let state = fixture.state;
+        format!(
+            "('{}', '{workspace}', '{entity_id}', '{project}', 'project', \
+             'Issue {serial}', 'private detail {serial}', '{priority}', '{state}', \
+             1, 0, 1, {updated_sequence})",
+            issue_id(serial)
+        )
+    }));
+    store
+        .database
+        .connect()
+        .expect("fixture connection")
+        .sql_execute_batch(format!(
+            "INSERT INTO coordination_issues (
+                 issue_id, workspace_id, entity_id, canonical_path, entity_kind, title,
+                 detail, priority, state, revision, comment_count, created_sequence,
+                 updated_sequence
+             ) VALUES {rows};"
+        ))
+        .await
+        .expect("project issue batch fixture");
 }
 
 pub(super) async fn insert_workspaces(store: &CoordinationStore, start: usize, count: usize) {
@@ -960,12 +1143,14 @@ pub(super) async fn store_with_canonical_width_boundary_field_bytes(
     ];
     let dependency_fields = [assignment_99.as_str(), assignment_100.as_str()];
     let lifecycle_fields = ["execution"];
+    let reopen_fields = ["incomplete", "incomplete", "incomplete"];
     let fixed_bytes = selection_fields
         .iter()
         .chain(&entity_fields)
         .chain(&assignment_fields)
         .chain(&dependency_fields)
         .chain(&lifecycle_fields)
+        .chain(&reopen_fields)
         .map(|value| value.len())
         .sum::<usize>();
     let filler_bytes = SNAPSHOT_FIELD_BYTE_BUDGET
