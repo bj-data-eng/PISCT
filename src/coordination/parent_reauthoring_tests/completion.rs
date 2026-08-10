@@ -146,7 +146,13 @@ impl CompletionFixture {
             Some(project_stage),
             &self.actions,
         )
-        .map(|basis| basis.required_action_ids().to_vec())
+        .map(|basis| {
+            basis
+                .required_actions()
+                .iter()
+                .map(|action| action.action_id().to_owned())
+                .collect()
+        })
     }
 }
 

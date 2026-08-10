@@ -5,8 +5,8 @@ use uuid::Uuid;
 
 use super::{
     domain::{
-        ActionKind, AssignmentId, ContentDigest, EntityId, LifecycleStage, PlanningSnapshotId,
-        WorkspaceId, WorkspaceIncarnationId,
+        ActionKind, AssignmentId, ContentDigest, ContextDigest, EntityId, LifecycleStage,
+        PlanningSnapshotId, WorkspaceId, WorkspaceIncarnationId,
     },
     path::{EntityKind, HierarchyPath, PathError},
     sha256,
@@ -932,6 +932,8 @@ pub(super) struct CompletionActionEvidence {
     stage: LifecycleStage,
     accepted: bool,
     invalidated: bool,
+    planning_snapshot_id: Option<PlanningSnapshotId>,
+    planning_snapshot_digest: Option<ContentDigest>,
 }
 
 impl CompletionActionEvidence {
@@ -960,6 +962,8 @@ impl CompletionActionEvidence {
             stage,
             accepted,
             invalidated: false,
+            planning_snapshot_id: None,
+            planning_snapshot_digest: None,
         })
     }
 
@@ -976,7 +980,12 @@ impl CompletionActionEvidence {
         stage: LifecycleStage,
         accepted: bool,
         invalidated: bool,
+        planning_snapshot_id: Option<PlanningSnapshotId>,
+        planning_snapshot_digest: Option<ContentDigest>,
     ) -> Result<Self, ParentReauthoringModelError> {
+        if planning_snapshot_id.is_some() != planning_snapshot_digest.is_some() {
+            return Err(ParentReauthoringModelError::InvalidCompletionEvidence);
+        }
         let mut evidence = Self::current(
             action_id,
             workspace_id,
@@ -987,6 +996,8 @@ impl CompletionActionEvidence {
             accepted,
         )?;
         evidence.invalidated = invalidated;
+        evidence.planning_snapshot_id = planning_snapshot_id;
+        evidence.planning_snapshot_digest = planning_snapshot_digest;
         Ok(evidence)
     }
 
@@ -1005,6 +1016,72 @@ impl CompletionActionEvidence {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ParentCompletionActionEvidence {
+    action_id: String,
+    target_path: HierarchyPath,
+    action_kind: ActionKind,
+    lifecycle_stage: LifecycleStage,
+    generation: u64,
+    accepted: bool,
+    noninvalidated: bool,
+    planning_snapshot_id: Option<PlanningSnapshotId>,
+    planning_snapshot_digest: Option<ContentDigest>,
+}
+
+impl ParentCompletionActionEvidence {
+    fn frozen(action: &CompletionActionEvidence) -> Self {
+        Self {
+            action_id: action.action_id.clone(),
+            target_path: action.target_path.clone(),
+            action_kind: action.action,
+            lifecycle_stage: action.stage,
+            generation: action.generation,
+            accepted: action.accepted,
+            noninvalidated: !action.invalidated,
+            planning_snapshot_id: action.planning_snapshot_id.clone(),
+            planning_snapshot_digest: action.planning_snapshot_digest.clone(),
+        }
+    }
+
+    pub(super) fn action_id(&self) -> &str {
+        &self.action_id
+    }
+
+    pub(super) const fn target_path(&self) -> &HierarchyPath {
+        &self.target_path
+    }
+
+    pub(super) const fn action_kind(&self) -> ActionKind {
+        self.action_kind
+    }
+
+    pub(super) const fn lifecycle_stage(&self) -> LifecycleStage {
+        self.lifecycle_stage
+    }
+
+    pub(super) const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub(super) const fn accepted(&self) -> bool {
+        self.accepted
+    }
+
+    pub(super) const fn noninvalidated(&self) -> bool {
+        self.noninvalidated
+    }
+
+    pub(super) const fn planning_snapshot_id(&self) -> Option<&PlanningSnapshotId> {
+        self.planning_snapshot_id.as_ref()
+    }
+
+    pub(super) const fn planning_snapshot_digest(&self) -> Option<&ContentDigest> {
+        self.planning_snapshot_digest.as_ref()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ParentCompletionBasis {
@@ -1013,7 +1090,8 @@ pub(super) struct ParentCompletionBasis {
     snapshot_id: PlanningSnapshotId,
     snapshot_digest: ContentDigest,
     required_member_paths: Vec<HierarchyPath>,
-    required_action_ids: Vec<String>,
+    required_actions: Vec<ParentCompletionActionEvidence>,
+    required_actions_digest: ContextDigest,
 }
 
 impl<'de> Deserialize<'de> for ParentCompletionBasis {
@@ -1029,25 +1107,41 @@ impl<'de> Deserialize<'de> for ParentCompletionBasis {
             snapshot_id: PlanningSnapshotId,
             snapshot_digest: ContentDigest,
             required_member_paths: Vec<HierarchyPath>,
-            required_action_ids: Vec<String>,
+            required_actions: Vec<ParentCompletionActionEvidence>,
+            required_actions_digest: ContextDigest,
         }
 
         let wire = Wire::deserialize(deserializer)?;
         let mut members = wire.required_member_paths.clone();
         members.sort();
         members.dedup();
-        let mut actions = wire.required_action_ids.clone();
-        actions.sort();
-        actions.dedup();
+        let mut actions = wire.required_actions.clone();
+        sort_completion_actions(&mut actions);
+        let mut action_ids = actions
+            .iter()
+            .map(|action| action.action_id.as_str())
+            .collect::<Vec<_>>();
+        action_ids.sort_unstable();
+        action_ids.dedup();
         if ParentReauthoringScope::new(wire.parent_path.clone()).is_err()
             || members.is_empty()
             || actions.is_empty()
             || members != wire.required_member_paths
-            || actions != wire.required_action_ids
+            || actions != wire.required_actions
+            || action_ids.len() != actions.len()
+            || completion_actions_digest(&actions) != wire.required_actions_digest
             || members.iter().any(|member| {
                 member != &wire.parent_path && !member.is_descendant_of(&wire.parent_path)
             })
-            || actions.iter().any(String::is_empty)
+            || actions.iter().any(|action| {
+                action.action_id.is_empty()
+                    || !(1..=MAX_SIGNED_STORAGE_VALUE).contains(&action.generation)
+                    || !action.accepted
+                    || !action.noninvalidated
+                    || action.lifecycle_stage == LifecycleStage::Reauthoring
+                    || action.planning_snapshot_id.is_some()
+                        != action.planning_snapshot_digest.is_some()
+            })
         {
             return Err(de::Error::custom("invalid parent completion basis"));
         }
@@ -1057,7 +1151,8 @@ impl<'de> Deserialize<'de> for ParentCompletionBasis {
             snapshot_id: wire.snapshot_id,
             snapshot_digest: wire.snapshot_digest,
             required_member_paths: wire.required_member_paths,
-            required_action_ids: wire.required_action_ids,
+            required_actions: wire.required_actions,
+            required_actions_digest: wire.required_actions_digest,
         })
     }
 }
@@ -1083,9 +1178,44 @@ impl ParentCompletionBasis {
         &self.required_member_paths
     }
 
-    pub(super) fn required_action_ids(&self) -> &[String] {
-        &self.required_action_ids
+    pub(super) fn required_actions(&self) -> &[ParentCompletionActionEvidence] {
+        &self.required_actions
     }
+
+    pub(super) const fn required_actions_digest(&self) -> &ContextDigest {
+        &self.required_actions_digest
+    }
+}
+
+fn sort_completion_actions(actions: &mut [ParentCompletionActionEvidence]) {
+    actions.sort_by(|left, right| {
+        left.target_path
+            .cmp(&right.target_path)
+            .then_with(|| {
+                action_kind_order(left.action_kind).cmp(&action_kind_order(right.action_kind))
+            })
+            .then_with(|| left.lifecycle_stage.cmp(&right.lifecycle_stage))
+            .then_with(|| left.generation.cmp(&right.generation))
+            .then_with(|| left.action_id.cmp(&right.action_id))
+    });
+}
+
+const fn action_kind_order(action: ActionKind) -> u8 {
+    match action {
+        ActionKind::Author => 0,
+        ActionKind::Implement => 1,
+        ActionKind::Review => 2,
+        ActionKind::Verify => 3,
+        ActionKind::Generate => 4,
+        ActionKind::Publish => 5,
+    }
+}
+
+fn completion_actions_digest(actions: &[ParentCompletionActionEvidence]) -> ContextDigest {
+    ContextDigest::parse(sha256::digest_hex(
+        &serde_json::to_vec(actions).expect("completion action evidence is always serializable"),
+    ))
+    .expect("sha256 produces a canonical context digest")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1206,14 +1336,14 @@ impl ParentCompletionEvaluator {
             return Err(ParentCompletionReason::NoTaskBearingDescendant);
         }
 
-        let mut required_action_ids = Vec::new();
+        let mut required_actions = Vec::new();
         match parent_path.kind() {
             EntityKind::Project => {
                 if project_stage != Some(LifecycleStage::Complete) {
                     return Err(ParentCompletionReason::ProjectStageNotComplete);
                 }
-                required_action_ids.push(
-                    accepted_action_id(
+                required_actions.push(
+                    accepted_action_evidence(
                         actions,
                         workspace_id,
                         parent_path,
@@ -1229,8 +1359,8 @@ impl ParentCompletionEvaluator {
             }
             EntityKind::Initiative | EntityKind::Sequence | EntityKind::Cycle => {
                 for task in &tasks {
-                    required_action_ids.push(
-                        accepted_action_id(
+                    required_actions.push(
+                        accepted_action_evidence(
                             actions,
                             workspace_id,
                             task,
@@ -1241,8 +1371,8 @@ impl ParentCompletionEvaluator {
                             ParentCompletionReason::TaskImplementationNotAccepted(task.clone())
                         })?,
                     );
-                    required_action_ids.push(
-                        accepted_action_id(
+                    required_actions.push(
+                        accepted_action_evidence(
                             actions,
                             workspace_id,
                             task,
@@ -1255,8 +1385,8 @@ impl ParentCompletionEvaluator {
                     );
                 }
                 for cycle in &cycles {
-                    required_action_ids.push(
-                        accepted_action_id(
+                    required_actions.push(
+                        accepted_action_evidence(
                             actions,
                             workspace_id,
                             cycle,
@@ -1269,8 +1399,8 @@ impl ParentCompletionEvaluator {
                     );
                 }
                 if parent_path.kind() == EntityKind::Initiative {
-                    required_action_ids.push(
-                        accepted_action_id(
+                    required_actions.push(
+                        accepted_action_evidence(
                             actions,
                             workspace_id,
                             parent_path,
@@ -1283,8 +1413,8 @@ impl ParentCompletionEvaluator {
                             )
                         })?,
                     );
-                    required_action_ids.push(
-                        accepted_action_id(
+                    required_actions.push(
+                        accepted_action_evidence(
                             actions,
                             workspace_id,
                             parent_path,
@@ -1299,8 +1429,8 @@ impl ParentCompletionEvaluator {
             }
             EntityKind::Task => return Err(ParentCompletionReason::TaskNotEligible),
         }
-        required_action_ids.sort();
-        required_action_ids.dedup();
+        sort_completion_actions(&mut required_actions);
+        required_actions.dedup();
         let mut required_member_paths = tasks;
         if matches!(
             parent_path.kind(),
@@ -1310,24 +1440,26 @@ impl ParentCompletionEvaluator {
         }
         required_member_paths.sort();
         required_member_paths.dedup();
+        let required_actions_digest = completion_actions_digest(&required_actions);
         Ok(ParentCompletionBasis {
             workspace_id: workspace_id.clone(),
             parent_path: parent_path.clone(),
             snapshot_id: snapshot.snapshot_id.clone(),
             snapshot_digest: snapshot.snapshot_digest.clone(),
             required_member_paths,
-            required_action_ids,
+            required_actions,
+            required_actions_digest,
         })
     }
 }
 
-fn accepted_action_id(
+fn accepted_action_evidence(
     actions: &[CompletionActionEvidence],
     workspace_id: &WorkspaceId,
     target_path: &HierarchyPath,
     action_kind: ActionKind,
     stage: LifecycleStage,
-) -> Option<String> {
+) -> Option<ParentCompletionActionEvidence> {
     let current_generation = actions
         .iter()
         .filter(|action| {
@@ -1351,7 +1483,7 @@ fn accepted_action_id(
         })
         .collect::<Vec<_>>();
     match current.as_slice() {
-        [action] if action.accepted => Some(action.action_id.clone()),
+        [action] if action.accepted => Some(ParentCompletionActionEvidence::frozen(action)),
         _ => None,
     }
 }
@@ -1546,13 +1678,27 @@ mod tests {
             "add one task",
         )
         .unwrap();
+        let required_actions = vec![ParentCompletionActionEvidence::frozen(
+            &CompletionActionEvidence::current(
+                "accepted-action",
+                workspace.clone(),
+                HierarchyPath::parse("P01/I01/S01/C01/T01").unwrap(),
+                1,
+                ActionKind::Review,
+                LifecycleStage::TaskReview,
+                true,
+            )
+            .unwrap(),
+        )];
+        let required_actions_digest = completion_actions_digest(&required_actions);
         let basis = ParentCompletionBasis {
             workspace_id: workspace,
             parent_path: HierarchyPath::parse("P01/I01/S01/C01").unwrap(),
             snapshot_id: PlanningSnapshotId::generate(),
             snapshot_digest: ContentDigest::parse(format!("sha256:{}", "d".repeat(64))).unwrap(),
             required_member_paths: vec![HierarchyPath::parse("P01/I01/S01/C01/T01").unwrap()],
-            required_action_ids: vec!["accepted-action".into()],
+            required_actions,
+            required_actions_digest,
         };
         let session = ParentReauthoringSession::open(
             ParentReauthoringSessionId::generate(),

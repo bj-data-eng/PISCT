@@ -909,6 +909,13 @@ pub(super) async fn validate_issue_ledger_read_only(
 pub(super) async fn validate_parent_reauthoring_ledger_read_only(
     source: &Connection,
 ) -> Result<(), CoordinationStoreError> {
+    validate_parent_reauthoring_entity_origins_read_only(source).await?;
+    validate_parent_reauthoring_opened_events_read_only(source).await
+}
+
+async fn validate_parent_reauthoring_opened_events_read_only(
+    source: &Connection,
+) -> Result<(), CoordinationStoreError> {
     let events = decode_role_events(source)
         .await
         .map_err(|error| parent_reauthoring_ledger_corrupt(0, error))?;
@@ -948,10 +955,34 @@ pub(super) async fn validate_parent_reauthoring_ledger_read_only(
     Ok(())
 }
 
+async fn validate_parent_reauthoring_entity_origins_read_only(
+    source: &Connection,
+) -> Result<(), CoordinationStoreError> {
+    // T02 has no event that can originate an entity row. T03 replaces this one
+    // authority boundary with replayed entity origins instead of bypassing it.
+    let observed = scalar_u64(
+        source,
+        "SELECT COUNT(*) FROM coordination_parent_reauthoring_entities",
+        Vec::new(),
+    )
+    .await
+    .map_err(|error| parent_reauthoring_ledger_corrupt(0, error))?;
+    if observed != 0 {
+        return Err(parent_reauthoring_ledger_corrupt(
+            0,
+            format!(
+                "coordination_parent_reauthoring_entities contains {observed} rows without replayed entity origins"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(super) async fn validate_parent_reauthoring_rebuild_read_only(
     source: &Connection,
 ) -> Result<(), CoordinationStoreError> {
+    validate_parent_reauthoring_entity_origins_read_only(source).await?;
     let opened = scalar_u64(
         source,
         "SELECT COUNT(*) FROM coordination_role_events
@@ -963,7 +994,6 @@ pub(super) async fn validate_parent_reauthoring_rebuild_read_only(
     if opened == 0 {
         for table in [
             "coordination_parent_reauthoring_projection",
-            "coordination_parent_reauthoring_entities",
             "coordination_parent_reauthoring_receipts",
         ] {
             let observed = scalar_u64(source, &format!("SELECT COUNT(*) FROM {table}"), Vec::new())
@@ -978,7 +1008,7 @@ pub(super) async fn validate_parent_reauthoring_rebuild_read_only(
         }
         return Ok(());
     }
-    validate_parent_reauthoring_ledger_read_only(source).await
+    validate_parent_reauthoring_opened_events_read_only(source).await
 }
 
 fn parent_reauthoring_ledger_corrupt(

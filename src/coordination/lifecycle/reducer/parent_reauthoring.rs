@@ -6,7 +6,7 @@ use super::super::{
     workspace_runtime_by_id,
 };
 use crate::coordination::{
-    domain::{CoordinationRole, EventId, LifecycleStage, WorkspaceId},
+    domain::{ActionKind, CoordinationRole, EventId, LifecycleStage, WorkspaceId},
     parent_reauthoring::{ParentCompletionBasis, ParentReauthoringGenerationCursor},
     parent_reauthoring_storage,
     path::{EntityKind, HierarchyPath},
@@ -75,6 +75,7 @@ pub(in crate::coordination::lifecycle) async fn apply_opened(
         command.scope().parent(),
         &project_path,
         session.completion_basis(),
+        CompletionProjectionMoment::OpeningPreState,
     )
     .await?;
     let observed_stage = project_stage(connection, workspace_id, &project_path)
@@ -219,6 +220,7 @@ pub(in crate::coordination::lifecycle) async fn validate_persisted_opened(
         command.scope().parent(),
         &project_path,
         session.completion_basis(),
+        CompletionProjectionMoment::PersistedActiveSession,
     )
     .await?;
     let action = &opening.author_action;
@@ -272,12 +274,33 @@ pub(in crate::coordination::lifecycle) async fn validate_persisted_opened(
     .await
 }
 
+#[derive(Clone, Copy)]
+enum CompletionProjectionMoment {
+    // Replay observes the exact projection immediately before the open event.
+    OpeningPreState,
+    // T02 persists only active `authoring` sessions, so exact-v7 startup may
+    // compare their prerequisite evidence with the current projection. Later
+    // terminal-session replay must use the frozen event facts at its opening
+    // point instead of requiring historical actions to remain current.
+    PersistedActiveSession,
+}
+
+impl CompletionProjectionMoment {
+    const fn description(self) -> &'static str {
+        match self {
+            Self::OpeningPreState => "opening pre-state",
+            Self::PersistedActiveSession => "active-session current projection",
+        }
+    }
+}
+
 async fn validate_recorded_completion_basis(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     parent_path: &HierarchyPath,
     project_path: &HierarchyPath,
     basis: &ParentCompletionBasis,
+    projection_moment: CompletionProjectionMoment,
 ) -> Result<(), LifecycleError> {
     if basis.workspace_id() != workspace_id || basis.parent_path() != parent_path {
         return Err(LifecycleError::Corrupt(
@@ -400,26 +423,17 @@ async fn validate_recorded_completion_basis(
             ));
         }
     }
-    for action_id in basis.required_action_ids() {
-        let mut rows = connection
-            .sql_query(
-                "SELECT workspace_id, target_path, action_kind, lifecycle_stage
-                 FROM coordination_action_projection WHERE action_id = ? LIMIT 2",
-                vec![Value::Text(action_id.clone())],
-            )
-            .await?;
-        let row = rows.next().await?.ok_or_else(|| {
-            LifecycleError::Corrupt("recorded parent completion action is missing".into())
-        })?;
-        if row.get::<String>(0)? != workspace_id.to_string() || rows.next().await?.is_some() {
+    for evidence in basis.required_actions() {
+        if !evidence.accepted() || !evidence.noninvalidated() {
             return Err(LifecycleError::Corrupt(
-                "recorded parent completion action workspace disagrees".into(),
+                "recorded parent completion action was not frozen as accepted and noninvalidated"
+                    .into(),
             ));
         }
         let observed = (
-            HierarchyPath::parse(&row.get::<String>(1)?)?,
-            action_kind(&row.get::<String>(2)?)?,
-            lifecycle_stage(&row.get::<String>(3)?)?,
+            evidence.target_path().clone(),
+            stored_action_kind(evidence.action_kind()),
+            evidence.lifecycle_stage(),
         );
         let Some(index) = expected_actions
             .iter()
@@ -430,6 +444,73 @@ async fn validate_recorded_completion_basis(
             ));
         };
         expected_actions.remove(index);
+
+        let mut rows = connection
+            .sql_query(
+                "SELECT workspace_id, target_path, generation, action_kind,
+                        lifecycle_stage, state, planning_snapshot_id,
+                        planning_snapshot_digest, invalidated_sequence
+                 FROM coordination_action_projection WHERE action_id = ? LIMIT 2",
+                vec![Value::Text(evidence.action_id().to_owned())],
+            )
+            .await?;
+        let row = rows.next().await?.ok_or_else(|| {
+            LifecycleError::Corrupt("recorded parent completion action is missing".into())
+        })?;
+        let snapshot_id = row.get::<Option<String>>(6)?;
+        let snapshot_digest = row.get::<Option<String>>(7)?;
+        if row.get::<String>(0)? != workspace_id.to_string()
+            || row.get::<String>(1)? != evidence.target_path().to_string()
+            || u64::try_from(row.get::<i64>(2)?).ok() != Some(evidence.generation())
+            || action_kind(&row.get::<String>(3)?)? != stored_action_kind(evidence.action_kind())
+            || lifecycle_stage(&row.get::<String>(4)?)? != evidence.lifecycle_stage()
+            || row.get::<String>(5)? != "accepted"
+            || snapshot_id.as_deref()
+                != evidence
+                    .planning_snapshot_id()
+                    .map(ToString::to_string)
+                    .as_deref()
+            || snapshot_digest.as_deref()
+                != evidence
+                    .planning_snapshot_digest()
+                    .map(|digest| digest.as_str().to_owned())
+                    .as_deref()
+            || row.get::<Option<i64>>(8)?.is_some()
+            || rows.next().await?.is_some()
+        {
+            return Err(LifecycleError::Corrupt(format!(
+                "recorded parent completion action disagrees with the {}",
+                projection_moment.description()
+            )));
+        }
+
+        let mut rows = connection
+            .sql_query(
+                "SELECT MAX(generation) FROM coordination_action_projection
+                 WHERE workspace_id = ? AND target_path = ? AND action_kind = ?
+                   AND lifecycle_stage = ? AND invalidated_sequence IS NULL",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(evidence.target_path().to_string()),
+                    Value::Text(action_kind_text(evidence.action_kind()).to_owned()),
+                    Value::Text(super::super::stage_text(evidence.lifecycle_stage()).to_owned()),
+                ],
+            )
+            .await?;
+        let highest_generation = rows
+            .next()
+            .await?
+            .ok_or_else(|| {
+                LifecycleError::Corrupt("completion action query returned no row".into())
+            })?
+            .get::<Option<i64>>(0)?
+            .and_then(|generation| u64::try_from(generation).ok());
+        if highest_generation != Some(evidence.generation()) || rows.next().await?.is_some() {
+            return Err(LifecycleError::Corrupt(format!(
+                "recorded parent completion action is not highest-generation in the {}",
+                projection_moment.description()
+            )));
+        }
     }
     if !expected_actions.is_empty() {
         return Err(LifecycleError::Corrupt(
@@ -437,6 +518,28 @@ async fn validate_recorded_completion_basis(
         ));
     }
     Ok(())
+}
+
+const fn stored_action_kind(value: ActionKind) -> StoredActionKind {
+    match value {
+        ActionKind::Author => StoredActionKind::Author,
+        ActionKind::Implement => StoredActionKind::Implement,
+        ActionKind::Review => StoredActionKind::Review,
+        ActionKind::Verify => StoredActionKind::Verify,
+        ActionKind::Generate => StoredActionKind::Generate,
+        ActionKind::Publish => StoredActionKind::Publish,
+    }
+}
+
+const fn action_kind_text(value: ActionKind) -> &'static str {
+    match value {
+        ActionKind::Author => "author",
+        ActionKind::Implement => "implement",
+        ActionKind::Review => "review",
+        ActionKind::Verify => "verify",
+        ActionKind::Generate => "generate",
+        ActionKind::Publish => "publish",
+    }
 }
 
 fn action_kind(value: &str) -> Result<StoredActionKind, LifecycleError> {

@@ -278,6 +278,8 @@ pub(in crate::coordination::lifecycle) async fn completion_actions(
                 action.stage,
                 action.state == StoredAssignmentState::Accepted,
                 false,
+                action.planning_snapshot_id,
+                action.planning_snapshot_digest,
             )
             .map_err(LifecycleError::ParentReauthoring)
         })
