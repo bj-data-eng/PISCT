@@ -111,7 +111,7 @@ review lifecycle. P08 adds a separate domain instead.
 
 | Concept | Owner | Phase | Compatibility |
 | --- | --- | --- | --- |
-| Reopen request/result and issue request/results | `coordination::role` and MCP adapter | protocol | three additive tools plus additive status/stage shapes |
+| Reopen request/result and issue request/results | `coordination::role` and MCP adapter | protocol | three additive MCP tools plus additive status/stage shapes; three new variants in the public closed `ToolName` enum |
 | Parent completion and reauthoring session types | focused private lifecycle-extension module | model/service | new closed private states and one public stage |
 | Reauthoring transitions and planning reconciliation | `coordination::lifecycle` | service | existing lifecycle gains explicit rewind/resume paths |
 | Issue identity, content, priority, state, revision, and commands | focused private issue module | model | new closed domain |
@@ -122,12 +122,15 @@ review lifecycle. P08 adds a separate domain instead.
 | Dashboard issue summaries and reopen state | dashboard projection | read model/UI | additive separate views; findings unchanged |
 | Raw transport and compiled descriptors | MCP conformance harness | protocol test | final inventory grows from 23 to 26 tools |
 
-The public Rust front door in `src/lib.rs` remains unchanged. MCP changes are
-additive at the method level but deliberately change the exact closed tool
-inventory, lifecycle-stage schema, scoped status result, help descriptors, and
-plugin documentation. Existing request and result schemas for the original 23
-tools remain byte-equivalent except where `coordinator_prompt` and
-`coordinator_status` must expose reauthoring state.
+The public Rust front door retains its existing reexports, but its closed
+`ToolName` enum gains `CoordinatorIssue`, `IssueRead`, and `CoordinatorReopen`.
+Adding variants to that exhaustive public enum is a breaking Rust API change for
+downstream exhaustive matches. MCP changes remain additive at the method level
+but deliberately change the exact closed tool inventory, lifecycle-stage schema,
+scoped status result, help descriptors, and plugin documentation. Existing
+request and result schemas for the original 23 tools remain byte-equivalent
+except where `coordinator_prompt` and `coordinator_status` must expose
+reauthoring state. No other public Rust type or reexport changes.
 
 The persistence identity changes from canonical v6 to canonical v7. Exact v6
 and exact canonical v5 databases remain supported migration inputs under the
@@ -951,8 +954,9 @@ coverage catalog, or completion inventory exists.
 
 - Public MCP: additive `coordinator_reopen`, `coordinator_issue`, and
   `issue_read`; additive reauthoring stage and reopen status; tool count 26.
-- Public Rust API: unchanged; all new types remain behind the MCP/service
-  boundary.
+- Public Rust API: breaking only through the three required new variants on the
+  existing exhaustive `ToolName` enum; all other new types remain behind the
+  MCP/service boundary and existing reexports remain unchanged.
 - Persistence: canonical schema v7 with exact atomic v5/v6 migration.
 - Dependencies/features: unchanged.
 - MSRV: unchanged at the value declared by `Cargo.toml`.
