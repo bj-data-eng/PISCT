@@ -3,6 +3,7 @@ pub(super) mod candidate;
 pub(super) mod completion;
 pub(super) mod creation;
 pub(super) mod opening;
+pub(super) mod reconciliation;
 pub(super) mod replay;
 pub(super) mod returning;
 pub(super) mod review;

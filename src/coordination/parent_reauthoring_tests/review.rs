@@ -21,9 +21,7 @@ use crate::coordination::{
         FindingSeverityInput, PlanningReviewDispositionInput, PlanningReviewFindingInput,
         PlanningReviewReportInput, SubmissionOutcome,
     },
-    role_tests::{
-        checkout_lifecycle_action, checkout_lifecycle_action_with_git, lifecycle_store_isolated,
-    },
+    role_tests::{checkout_lifecycle_action_with_git, lifecycle_store_isolated},
     transaction_boundary::{
         InterruptionPoint, MutationClassification, StoreSql as _, with_interruption,
     },
@@ -461,53 +459,6 @@ async fn generic_accepted_rejects_parent_candidate_without_effect() {
 async fn generic_returned_rejects_parent_candidate_without_effect() {
     assert_generic_parent_review_decision_rejected_without_effect(SubmissionOutcome::Returned, 806)
         .await;
-}
-
-#[tokio::test]
-async fn clean_parent_candidate_acceptance_remains_deferred_to_reconciliation() {
-    let (store, workspace, project, repository, _session_id) = enter_candidate_review().await;
-    let reviewer = store.next_action(&workspace, &project).await.unwrap();
-    let context = checkout_lifecycle_action(&store, &repository, reviewer.clone(), 804).await;
-    store
-        .transition_assignment(
-            &workspace,
-            &project,
-            reviewer.generation,
-            &context,
-            SubmissionOutcome::Completed,
-        )
-        .await
-        .unwrap();
-    let report = NormalizedPlanningReviewReport::for_submission(
-        LifecycleStage::PlanningReview,
-        SubmissionOutcome::Accepted,
-        None,
-        Some(PlanningReviewReportInput {
-            disposition: PlanningReviewDispositionInput::Clean,
-            findings: Vec::new(),
-        }),
-    )
-    .unwrap()
-    .unwrap();
-    let before = store.role_projection_bytes().await.unwrap();
-    let result = store
-        .transition_structured_planning_review(
-            &workspace,
-            &project,
-            reviewer.generation,
-            &context,
-            SubmissionOutcome::Accepted,
-            report,
-        )
-        .await;
-    assert!(
-        matches!(
-            &result,
-            Err(crate::coordination::lifecycle::LifecycleError::InvalidPlanningReview(_))
-        ),
-        "unexpected acceptance result: {result:?}"
-    );
-    assert_eq!(store.role_projection_bytes().await.unwrap(), before);
 }
 
 #[tokio::test]

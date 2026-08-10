@@ -35,6 +35,7 @@ pub(super) enum ParentReauthoringModelError {
     InvalidInterruptedStage,
     InvalidRequestKey,
     InvalidCompletionEvidence,
+    InvalidReconciliationScope,
     Path(PathError),
 }
 
@@ -75,6 +76,9 @@ impl fmt::Display for ParentReauthoringModelError {
             Self::InvalidCompletionEvidence => {
                 formatter.write_str("parent completion evidence is inconsistent")
             }
+            Self::InvalidReconciliationScope => formatter.write_str(
+                "parent reauthoring reconciliation scope is inconsistent with the accepted replacement",
+            ),
             Self::Path(error) => error.fmt(formatter),
         }
     }
@@ -418,6 +422,67 @@ impl FrozenParentReauthoringAuthority {
 
     pub(super) const fn parent_entity_id(&self) -> &EntityId {
         &self.parent_entity_id
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ParentReauthoringReconciliation {
+    authority: FrozenParentReauthoringAuthority,
+    affected_cycle_paths: Vec<HierarchyPath>,
+    affected_initiative_paths: Vec<HierarchyPath>,
+}
+
+impl ParentReauthoringReconciliation {
+    pub(super) fn derive(
+        authority: FrozenParentReauthoringAuthority,
+        prior_paths: &BTreeSet<HierarchyPath>,
+        replacement_paths: &BTreeSet<HierarchyPath>,
+    ) -> Result<Self, ParentReauthoringModelError> {
+        if !prior_paths.is_subset(replacement_paths) {
+            return Err(ParentReauthoringModelError::InvalidReconciliationScope);
+        }
+        let parent = authority.scope().parent();
+        let affected_cycle_paths = replacement_paths
+            .iter()
+            .filter(|path| {
+                path.kind() == EntityKind::Cycle
+                    && (*path == parent || path.is_descendant_of(parent))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        if affected_cycle_paths.is_empty()
+            || (parent.kind() == EntityKind::Cycle
+                && affected_cycle_paths.as_slice() != [parent.clone()])
+        {
+            return Err(ParentReauthoringModelError::InvalidReconciliationScope);
+        }
+        let affected_initiative_paths = affected_cycle_paths
+            .iter()
+            .filter_map(|cycle| cycle.parent().and_then(|sequence| sequence.parent()))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        if affected_initiative_paths.is_empty() {
+            return Err(ParentReauthoringModelError::InvalidReconciliationScope);
+        }
+        Ok(Self {
+            authority,
+            affected_cycle_paths,
+            affected_initiative_paths,
+        })
+    }
+
+    pub(super) const fn authority(&self) -> &FrozenParentReauthoringAuthority {
+        &self.authority
+    }
+
+    pub(super) fn affected_cycle_paths(&self) -> &[HierarchyPath] {
+        &self.affected_cycle_paths
+    }
+
+    pub(super) fn affected_initiative_paths(&self) -> &[HierarchyPath] {
+        &self.affected_initiative_paths
     }
 }
 

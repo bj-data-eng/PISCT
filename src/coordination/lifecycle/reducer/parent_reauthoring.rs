@@ -6,9 +6,11 @@ use super::super::{
     PlanningProjectionState, StoredActionKind, StoredAssignmentState, active_action_by_id,
     insert_lifecycle_advance, next_action_generation, parent_reauthoring_replacement_author,
     parent_reauthoring_review_basis_digest, parent_reauthoring_review_return_basis_digest,
-    planning_projection_state, planning_review_action, project_stage, read_action,
-    require_fresh_action_id, role_cursor, same_replacement_action, transition_state, upsert_action,
-    validate_parent_reauthoring_candidate, workspace_runtime_by_id, write_planning_projection,
+    planning_projection_state, planning_review_action, prepare_planning_reconciliation,
+    project_stage, read_action, require_fresh_action_id, role_cursor, same_replacement_action,
+    scalar_u64, transition_state, upsert_action, validate_parent_reauthoring_candidate,
+    validate_parent_reauthoring_reconciliation_matrix, workspace_runtime_by_id,
+    write_planning_projection,
 };
 
 pub(in crate::coordination::lifecycle) async fn validate_review_returned(
@@ -150,6 +152,207 @@ pub(in crate::coordination::lifecycle) async fn apply_review_returned(
     if changed != 1 {
         return Err(LifecycleError::Corrupt(
             "parent review return did not restore its authoring session".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(in crate::coordination::lifecycle) async fn validate_review_accepted(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    decision: &super::super::planning_review_orchestration::PlanningSnapshotAcceptedWithReview,
+) -> Result<(), LifecycleError> {
+    let reconciliation = decision.parent_reauthoring.as_deref().ok_or_else(|| {
+        LifecycleError::Corrupt("parent review acceptance has no reconciliation binding".into())
+    })?;
+    let authority = reconciliation.authority();
+    let planning =
+        planning_projection_state(connection, workspace_id, &decision.action.project_path).await?;
+    let prior = decision.prior_accepted_snapshot.as_ref().ok_or_else(|| {
+        LifecycleError::Corrupt("parent review acceptance has no prior accepted snapshot".into())
+    })?;
+    if decision.interrupted_stage != LifecycleStage::Implementation
+        || planning.accepted.as_ref() != Some(prior)
+        || planning.candidate.as_ref() != Some(&decision.candidate_snapshot)
+        || planning.candidate_origin != Some(PlanningCandidateOrigin::ParentReauthoring)
+        || planning.resume_stage != Some(authority.interrupted_stage().get())
+        || prior.id != *authority.base_snapshot_id()
+        || prior.digest != *authority.base_snapshot_digest()
+        || decision.lifecycle_advance.from != LifecycleStage::PlanningReview
+        || decision.lifecycle_advance.to != LifecycleStage::Implementation
+        || project_stage(connection, workspace_id, &decision.action.project_path).await?
+            != Some(LifecycleStage::PlanningReview)
+    {
+        return Err(LifecycleError::Corrupt(
+            "parent review acceptance disagrees with its candidate session".into(),
+        ));
+    }
+    let live = super::super::frozen_parent_reauthoring_authority(connection, &decision.action)
+        .await?
+        .ok_or_else(|| {
+            LifecycleError::Corrupt("parent review acceptance lost session authority".into())
+        })?;
+    if live != *authority {
+        return Err(LifecycleError::Corrupt(
+            "parent review acceptance carries stale session authority".into(),
+        ));
+    }
+    let expected = super::super::derive_parent_reauthoring_reconciliation(
+        connection,
+        prior,
+        &decision.candidate_snapshot,
+        authority.clone(),
+    )
+    .await?;
+    if expected != *reconciliation {
+        return Err(LifecycleError::Corrupt(
+            "parent review acceptance carries a non-deterministic scope matrix".into(),
+        ));
+    }
+    let derived = prepare_planning_reconciliation(
+        connection,
+        workspace_id,
+        &decision.action.project_path,
+        prior,
+        &decision.candidate_snapshot,
+    )
+    .await?;
+    validate_parent_reauthoring_reconciliation_matrix(
+        connection,
+        workspace_id,
+        &decision.action.project_path,
+        &derived,
+        reconciliation,
+    )
+    .await?;
+    let session_matches = super::super::scalar_u64(
+        connection,
+        "SELECT COUNT(*) FROM coordination_parent_reauthoring_projection
+         WHERE workspace_id = ? AND session_id = ? AND parent_entity_id = ?
+           AND parent_path = ? AND generation = ? AND accepted_snapshot_id = ?
+           AND accepted_snapshot_digest = ? AND interrupted_stage = ?
+           AND state = 'candidate_review'",
+        vec![
+            Value::Text(workspace_id.to_string()),
+            Value::Text(authority.session_id().as_str().to_owned()),
+            Value::Text(authority.parent_entity_id().to_string()),
+            Value::Text(authority.scope().parent().to_string()),
+            Value::Integer(super::super::to_i64(authority.generation().get())?),
+            Value::Text(authority.base_snapshot_id().to_string()),
+            Value::Text(authority.base_snapshot_digest().as_str().to_owned()),
+            Value::Text(super::super::stage_text(authority.interrupted_stage().get()).to_owned()),
+        ],
+    )
+    .await?;
+    if session_matches != 1 {
+        return Err(LifecycleError::Corrupt(
+            "parent review acceptance session projection is stale".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(in crate::coordination::lifecycle) async fn apply_review_accepted(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    decision: &super::super::planning_review_orchestration::PlanningSnapshotAcceptedWithReview,
+    event_sequence: u64,
+) -> Result<(), LifecycleError> {
+    let reconciliation = decision.parent_reauthoring.as_deref().ok_or_else(|| {
+        LifecycleError::Corrupt("validated parent acceptance lost reconciliation".into())
+    })?;
+    let authority = reconciliation.authority();
+    let changed = connection
+        .sql_execute(
+            "UPDATE coordination_parent_reauthoring_projection
+             SET state = 'resumed', last_sequence = ?
+             WHERE workspace_id = ? AND session_id = ? AND parent_entity_id = ?
+               AND generation = ? AND state = 'candidate_review'",
+            vec![
+                Value::Integer(super::super::to_i64(event_sequence)?),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(authority.session_id().as_str().to_owned()),
+                Value::Text(authority.parent_entity_id().to_string()),
+                Value::Integer(super::super::to_i64(authority.generation().get())?),
+            ],
+        )
+        .await?;
+    if changed != 1 {
+        return Err(LifecycleError::Corrupt(
+            "parent review acceptance did not resume exactly one session".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(in crate::coordination::lifecycle) async fn validate_persisted_review_accepted(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    decision: &super::super::planning_review_orchestration::PlanningSnapshotAcceptedWithReview,
+    event_sequence: u64,
+) -> Result<(), LifecycleError> {
+    let reconciliation = decision.parent_reauthoring.as_deref().ok_or_else(|| {
+        LifecycleError::Corrupt("persisted parent acceptance lost reconciliation".into())
+    })?;
+    let authority = reconciliation.authority();
+    let prior = decision.prior_accepted_snapshot.as_ref().ok_or_else(|| {
+        LifecycleError::Corrupt("persisted parent acceptance has no base snapshot".into())
+    })?;
+    if decision.command.outcome != crate::coordination::role::SubmissionOutcome::Accepted
+        || decision.action.workspace_id != *workspace_id
+        || decision.action.role != CoordinationRole::Reviewer
+        || decision.action.action != StoredActionKind::Review
+        || decision.action.stage != LifecycleStage::PlanningReview
+        || decision.action.state != StoredAssignmentState::Accepted
+        || decision.interrupted_stage != LifecycleStage::Implementation
+        || prior.id != *authority.base_snapshot_id()
+        || prior.digest != *authority.base_snapshot_digest()
+        || decision.lifecycle_advance.from != LifecycleStage::PlanningReview
+        || decision.lifecycle_advance.to != LifecycleStage::Implementation
+    {
+        return Err(LifecycleError::Corrupt(
+            "persisted parent acceptance envelope is inconsistent".into(),
+        ));
+    }
+    let expected = super::super::derive_parent_reauthoring_reconciliation(
+        connection,
+        prior,
+        &decision.candidate_snapshot,
+        authority.clone(),
+    )
+    .await?;
+    if expected != *reconciliation {
+        return Err(LifecycleError::Corrupt(
+            "persisted parent acceptance scope is inconsistent".into(),
+        ));
+    }
+    let persisted_action = read_action(connection, &decision.action.action_id).await?;
+    if persisted_action != decision.action {
+        return Err(LifecycleError::Corrupt(
+            "persisted parent acceptance review action disagrees".into(),
+        ));
+    }
+    let mut rows = connection
+        .sql_query(
+            "SELECT workspace_id, project_path, from_stage, to_stage, basis_digest,
+                    recorded_sequence
+             FROM coordination_lifecycle_decisions WHERE decision_id = ? LIMIT 2",
+            vec![Value::Text(decision.lifecycle_advance.decision_id.clone())],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("persisted parent acceptance lifecycle decision is missing".into())
+    })?;
+    if row.get::<String>(0)? != workspace_id.to_string()
+        || row.get::<String>(1)? != decision.action.project_path.to_string()
+        || row.get::<String>(2)? != "planning_review"
+        || row.get::<String>(3)? != "implementation"
+        || row.get::<String>(4)? != decision.lifecycle_advance.basis_digest.as_str()
+        || u64::try_from(row.get::<i64>(5)?).ok() != Some(event_sequence)
+        || rows.next().await?.is_some()
+    {
+        return Err(LifecycleError::Corrupt(
+            "persisted parent acceptance lifecycle decision disagrees".into(),
         ));
     }
     Ok(())
@@ -988,7 +1191,7 @@ pub(in crate::coordination::lifecycle) async fn validate_persisted_opened(
     .await
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum CompletionProjectionMoment {
     // Replay observes the exact projection immediately before the open event.
     OpeningPreState,
@@ -1173,12 +1376,13 @@ async fn validate_recorded_completion_basis(
         })?;
         let snapshot_id = row.get::<Option<String>>(6)?;
         let snapshot_digest = row.get::<Option<String>>(7)?;
+        let state = row.get::<String>(5)?;
+        let invalidated_sequence = row.get::<Option<i64>>(8)?;
         if row.get::<String>(0)? != workspace_id.to_string()
             || row.get::<String>(1)? != evidence.target_path().to_string()
             || u64::try_from(row.get::<i64>(2)?).ok() != Some(evidence.generation())
             || action_kind(&row.get::<String>(3)?)? != stored_action_kind(evidence.action_kind())
             || lifecycle_stage(&row.get::<String>(4)?)? != evidence.lifecycle_stage()
-            || row.get::<String>(5)? != "accepted"
             || snapshot_id.as_deref()
                 != evidence
                     .planning_snapshot_id()
@@ -1189,7 +1393,6 @@ async fn validate_recorded_completion_basis(
                     .planning_snapshot_digest()
                     .map(|digest| digest.as_str().to_owned())
                     .as_deref()
-            || row.get::<Option<i64>>(8)?.is_some()
             || rows.next().await?.is_some()
         {
             return Err(LifecycleError::Corrupt(format!(
@@ -1198,6 +1401,50 @@ async fn validate_recorded_completion_basis(
             )));
         }
 
+        let current = state == "accepted" && invalidated_sequence.is_none();
+        let historically_reconciled = if projection_moment
+            == CompletionProjectionMoment::PersistedActiveSession
+            && state == "returned"
+            && invalidated_sequence.is_some()
+        {
+            scalar_u64(
+                connection,
+                "SELECT COUNT(*)
+                 FROM coordination_role_events event,
+                      json_each(event.payload_json, '$.decision.invalidated_action_ids') invalidated
+                 WHERE event.workspace_id = ?
+                   AND event.command_kind = 'planning_snapshot_accepted_with_review'
+                   AND json_extract(
+                       event.payload_json,
+                       '$.decision.parent_reauthoring.authority.scope'
+                   ) = ?
+                   AND json_extract(
+                       event.payload_json,
+                       '$.decision.parent_reauthoring.authority.base_snapshot_id'
+                   ) = ?
+                   AND invalidated.value = ?",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(parent_path.to_string()),
+                    Value::Text(basis.snapshot_id().to_string()),
+                    Value::Text(evidence.action_id().to_owned()),
+                ],
+            )
+            .await?
+                == 1
+        } else {
+            false
+        };
+        if !current && !historically_reconciled {
+            return Err(LifecycleError::Corrupt(format!(
+                "recorded parent completion action disagrees with the {}",
+                projection_moment.description()
+            )));
+        }
+
+        if !current {
+            continue;
+        }
         let mut rows = connection
             .sql_query(
                 "SELECT MAX(generation) FROM coordination_action_projection

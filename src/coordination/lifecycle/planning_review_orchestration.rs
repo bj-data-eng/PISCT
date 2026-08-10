@@ -108,6 +108,9 @@ pub(in crate::coordination::lifecycle) struct PlanningSnapshotAcceptedWithReview
     pub(in crate::coordination::lifecycle) invalidated_planning_review_evidence_ids: Vec<String>,
     pub(in crate::coordination::lifecycle) replacement_actions: Vec<ActionRecord>,
     pub(in crate::coordination::lifecycle) lifecycle_advance: LifecycleAdvance,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::coordination::lifecycle) parent_reauthoring:
+        Option<Box<ParentReauthoringReconciliation>>,
 }
 
 #[must_use]
@@ -442,11 +445,6 @@ impl CoordinationStore {
             } else {
                 None
             };
-            if parent_reauthoring.is_some() && outcome == SubmissionOutcome::Accepted {
-                return Err(LifecycleError::InvalidPlanningReview(
-                    "parent replacement acceptance requires reconciliation support".into(),
-                ));
-            }
             let finding_bindings = reducer::planning_review::resolve_finding_bindings(
                 &transaction,
                 workspace_id,
@@ -602,6 +600,32 @@ impl CoordinationStore {
                             .await?
                         }
                     };
+                    let parent_reconciliation = match parent_reauthoring.as_ref() {
+                        Some(authority) => {
+                            let accepted = planning_state.accepted.as_ref().ok_or_else(|| {
+                                LifecycleError::Corrupt(
+                                    "parent replacement acceptance has no accepted base".into(),
+                                )
+                            })?;
+                            let parent = derive_parent_reauthoring_reconciliation(
+                                &transaction,
+                                accepted,
+                                &candidate_snapshot,
+                                authority.clone(),
+                            )
+                            .await?;
+                            validate_parent_reauthoring_reconciliation_matrix(
+                                &transaction,
+                                workspace_id,
+                                &project_path,
+                                &reconciliation,
+                                &parent,
+                            )
+                            .await?;
+                            Some(Box::new(parent))
+                        }
+                        None => None,
+                    };
                     reducer::planning_review::require_no_retained_open_findings(
                         &transaction,
                         workspace_id,
@@ -609,14 +633,18 @@ impl CoordinationStore {
                         &reconciliation.invalidated_planning_finding_ids,
                     )
                     .await?;
-                    let next_stage = planning_acceptance_stage(
-                        &transaction,
-                        workspace_id,
-                        &project_path,
-                        &reconciliation.invalidated_action_ids,
-                        &reconciliation.replacement_actions,
-                    )
-                    .await?;
+                    let next_stage = if parent_reconciliation.is_some() {
+                        LifecycleStage::Implementation
+                    } else {
+                        planning_acceptance_stage(
+                            &transaction,
+                            workspace_id,
+                            &project_path,
+                            &reconciliation.invalidated_action_ids,
+                            &reconciliation.replacement_actions,
+                        )
+                        .await?
+                    };
                     let lifecycle_advance = LifecycleAdvance {
                         decision_id: super::super::domain::LifecycleDecisionId::generate()
                             .to_string(),
@@ -655,6 +683,7 @@ impl CoordinationStore {
                             .invalidated_planning_review_evidence_ids,
                         replacement_actions: reconciliation.replacement_actions,
                         lifecycle_advance,
+                        parent_reauthoring: parent_reconciliation,
                     };
                     reducer::planning_review::validate_accepted_with_review(
                         &transaction,

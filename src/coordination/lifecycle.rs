@@ -45,8 +45,9 @@ use super::{
         ParentCompletionEvaluator, ParentInterruptedStage, ParentReauthoringCandidateFacts,
         ParentReauthoringCreatedEntity, ParentReauthoringGeneration,
         ParentReauthoringGenerationCursor, ParentReauthoringOpenCommand,
-        ParentReauthoringReturnCommand, ParentReauthoringScope, ParentReauthoringSequence,
-        ParentReauthoringSession, ParentReauthoringSessionId, ValidatedParentReauthoringCandidate,
+        ParentReauthoringReconciliation, ParentReauthoringReturnCommand, ParentReauthoringScope,
+        ParentReauthoringSequence, ParentReauthoringSession, ParentReauthoringSessionId,
+        ValidatedParentReauthoringCandidate,
     },
     path::{EntityKind, HierarchyPath},
     prompt::{PromptError, planning_context_digest_with_connection},
@@ -989,7 +990,7 @@ async fn validate_parent_reauthoring_opened_events_read_only(
                     opening.command.scope().parent().to_string(),
                 );
                 if let Some((_, generation, state)) = latest_by_parent.get(&parent_key)
-                    && (*state != "returned"
+                    && (!matches!(*state, "returned" | "resumed")
                         || generation.checked_add(1) != Some(opening.session.generation().get()))
                 {
                     return Err(parent_reauthoring_ledger_corrupt(
@@ -1118,6 +1119,46 @@ async fn validate_parent_reauthoring_opened_events_read_only(
                 }
                 *state = "authoring";
             }
+            RoleEventPayload::PlanningSnapshotAcceptedWithReview { decision }
+                if decision.parent_reauthoring.is_some() =>
+            {
+                let reconciliation = decision.parent_reauthoring.as_deref().ok_or_else(|| {
+                    parent_reauthoring_ledger_corrupt(
+                        event.sequence,
+                        "parent review acceptance lost its reconciliation authority",
+                    )
+                })?;
+                let authority = reconciliation.authority();
+                let parent_key = (
+                    event.workspace_id.clone(),
+                    authority.scope().parent().to_string(),
+                );
+                let Some((session_id, generation, state)) = latest_by_parent.get_mut(&parent_key)
+                else {
+                    return Err(parent_reauthoring_ledger_corrupt(
+                        event.sequence,
+                        "parent review acceptance has no active session",
+                    ));
+                };
+                if session_id != authority.session_id().as_str()
+                    || *generation != authority.generation().get()
+                    || *state != "candidate_review"
+                {
+                    return Err(parent_reauthoring_ledger_corrupt(
+                        event.sequence,
+                        "parent review acceptance has stale session authority",
+                    ));
+                }
+                reducer::parent_reauthoring::validate_persisted_review_accepted(
+                    source,
+                    &event.workspace_id,
+                    decision,
+                    event.sequence,
+                )
+                .await
+                .map_err(|error| parent_reauthoring_ledger_corrupt(event.sequence, error))?;
+                *state = "resumed";
+            }
             RoleEventPayload::PlanningSnapshotProposed {
                 project_path,
                 accepted_snapshot,
@@ -1136,13 +1177,22 @@ async fn validate_parent_reauthoring_opened_events_read_only(
                         "session candidate has an invalid publication transition",
                     ));
                 }
-                let returned_later = scalar_u64(
+                let decided_later = scalar_u64(
                     source,
                     "SELECT COUNT(*) FROM coordination_role_events
                      WHERE workspace_id = ? AND sequence > ?
-                       AND command_kind = 'planning_snapshot_returned_with_review'
+                       AND command_kind IN (
+                           'planning_snapshot_returned_with_review',
+                           'planning_snapshot_accepted_with_review'
+                       )
                        AND json_extract(payload_json, '$.decision.candidate_snapshot.id') = ?
-                       AND json_extract(payload_json, '$.decision.parent_reauthoring.session_id') = ?",
+                       AND (
+                           json_extract(payload_json, '$.decision.parent_reauthoring.session_id') = ?
+                           OR json_extract(
+                               payload_json,
+                               '$.decision.parent_reauthoring.authority.session_id'
+                           ) = ?
+                       )",
                     vec![
                         Value::Text(event.workspace_id.to_string()),
                         Value::Integer(i64::try_from(event.sequence).map_err(|_| {
@@ -1153,11 +1203,12 @@ async fn validate_parent_reauthoring_opened_events_read_only(
                         })?),
                         Value::Text(candidate_snapshot.id.to_string()),
                         Value::Text(authority.session_id().as_str().to_owned()),
+                        Value::Text(authority.session_id().as_str().to_owned()),
                     ],
                 )
                 .await
                 .map_err(|error| parent_reauthoring_ledger_corrupt(event.sequence, error))?;
-                if returned_later == 0 {
+                if decided_later == 0 {
                     let state =
                         planning_projection_state(source, &event.workspace_id, project_path)
                             .await
@@ -1244,10 +1295,10 @@ async fn validate_parent_reauthoring_opened_events_read_only(
                             ));
                         }
                     }
-                } else if returned_later != 1 {
+                } else if decided_later != 1 {
                     return Err(parent_reauthoring_ledger_corrupt(
                         event.sequence,
-                        "session candidate has ambiguous later review returns",
+                        "session candidate has ambiguous later review decisions",
                     ));
                 }
             }
@@ -1277,9 +1328,36 @@ async fn validate_parent_reauthoring_opened_events_read_only(
     )
     .await
     .map_err(|error| parent_reauthoring_ledger_corrupt(0, error))?;
+    let reconciled_actions = scalar_u64(
+        source,
+        "SELECT COUNT(DISTINCT action.action_id)
+         FROM coordination_action_projection action
+         JOIN coordination_role_events event
+           ON event.workspace_id = action.workspace_id
+          AND event.command_kind = 'planning_snapshot_accepted_with_review'
+         JOIN coordination_parent_reauthoring_receipts receipt
+           ON receipt.workspace_id = action.workspace_id
+          AND receipt.session_id = json_extract(
+              event.payload_json,
+              '$.decision.parent_reauthoring.authority.session_id'
+          )
+         JOIN json_each(
+             event.payload_json,
+             '$.decision.invalidated_action_ids'
+         ) invalidated
+           ON invalidated.value = action.action_id
+         WHERE action.lifecycle_stage = 'reauthoring' AND action.action_kind = 'author'
+           AND action.state = 'returned'",
+        Vec::new(),
+    )
+    .await
+    .map_err(|error| parent_reauthoring_ledger_corrupt(0, error))?;
+    let explained_returned_actions = returned.checked_add(reconciled_actions).ok_or_else(|| {
+        parent_reauthoring_ledger_corrupt(0, "parent author action count overflow")
+    })?;
     if receipts != opened
         || projections != u64::try_from(latest_by_parent.len()).unwrap_or(u64::MAX)
-        || returned_actions != returned
+        || returned_actions != explained_returned_actions
     {
         return Err(parent_reauthoring_ledger_corrupt(
             0,
@@ -5227,6 +5305,31 @@ async fn validate_parent_reauthoring_candidate(
     Ok(())
 }
 
+async fn derive_parent_reauthoring_reconciliation(
+    connection: &Connection,
+    prior_snapshot: &SnapshotBasis,
+    replacement_snapshot: &SnapshotBasis,
+    authority: FrozenParentReauthoringAuthority,
+) -> Result<ParentReauthoringReconciliation, LifecycleError> {
+    if prior_snapshot.id != *authority.base_snapshot_id()
+        || prior_snapshot.digest != *authority.base_snapshot_digest()
+    {
+        return Err(LifecycleError::Corrupt(
+            "parent reconciliation does not use its frozen accepted base".into(),
+        ));
+    }
+    let prior_paths = snapshot_revision_selection(connection, &prior_snapshot.id)
+        .await?
+        .into_keys()
+        .collect::<BTreeSet<_>>();
+    let replacement_paths = snapshot_revision_selection(connection, &replacement_snapshot.id)
+        .await?
+        .into_keys()
+        .collect::<BTreeSet<_>>();
+    ParentReauthoringReconciliation::derive(authority, &prior_paths, &replacement_paths)
+        .map_err(LifecycleError::from)
+}
+
 async fn parent_reauthoring_created_paths(
     connection: &Connection,
     workspace_id: &WorkspaceId,
@@ -6201,6 +6304,102 @@ async fn prepare_planning_reconciliation(
         invalidated_planning_review_evidence_ids,
         replacement_actions,
     })
+}
+
+async fn validate_parent_reauthoring_reconciliation_matrix(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    reconciliation: &PlanningReconciliation,
+    parent: &ParentReauthoringReconciliation,
+) -> Result<(), LifecycleError> {
+    let affected_cycles = parent
+        .affected_cycle_paths()
+        .iter()
+        .collect::<BTreeSet<_>>();
+    let affected_initiatives = parent
+        .affected_initiative_paths()
+        .iter()
+        .collect::<BTreeSet<_>>();
+    let invalidated = reconciliation
+        .invalidated_action_ids
+        .iter()
+        .collect::<BTreeSet<_>>();
+    for action in read_actions(connection, workspace_id, project_path).await? {
+        let expected = match action.stage {
+            LifecycleStage::HolisticCycleReview => {
+                Some(affected_cycles.contains(&action.target_path))
+            }
+            LifecycleStage::InitiativeSprawlReview | LifecycleStage::SemverClassification => {
+                Some(affected_initiatives.contains(&action.target_path))
+            }
+            LifecycleStage::GeneratedPlanningSnapshot | LifecycleStage::AuthorizedPublication => {
+                Some(true)
+            }
+            _ => None,
+        };
+        if expected.is_some_and(|expected| invalidated.contains(&action.action_id) != expected) {
+            return Err(LifecycleError::Corrupt(format!(
+                "parent reconciliation matrix disagrees at {} {:?}",
+                action.target_path, action.stage
+            )));
+        }
+    }
+    for cycle in parent.affected_cycle_paths() {
+        require_one_replacement_contract(
+            &reconciliation.replacement_actions,
+            cycle,
+            LifecycleStage::HolisticCycleReview,
+            StoredActionKind::Review,
+        )?;
+    }
+    for initiative in parent.affected_initiative_paths() {
+        require_one_replacement_contract(
+            &reconciliation.replacement_actions,
+            initiative,
+            LifecycleStage::InitiativeSprawlReview,
+            StoredActionKind::Review,
+        )?;
+        require_one_replacement_contract(
+            &reconciliation.replacement_actions,
+            initiative,
+            LifecycleStage::SemverClassification,
+            StoredActionKind::Verify,
+        )?;
+    }
+    require_one_replacement_contract(
+        &reconciliation.replacement_actions,
+        project_path,
+        LifecycleStage::GeneratedPlanningSnapshot,
+        StoredActionKind::Generate,
+    )?;
+    require_one_replacement_contract(
+        &reconciliation.replacement_actions,
+        project_path,
+        LifecycleStage::AuthorizedPublication,
+        StoredActionKind::Publish,
+    )
+}
+
+fn require_one_replacement_contract(
+    replacements: &[ActionRecord],
+    target: &HierarchyPath,
+    stage: LifecycleStage,
+    action_kind: StoredActionKind,
+) -> Result<(), LifecycleError> {
+    if replacements
+        .iter()
+        .filter(|action| {
+            action.target_path == *target && action.stage == stage && action.action == action_kind
+        })
+        .count()
+        != 1
+    {
+        return Err(LifecycleError::Corrupt(format!(
+            "parent reconciliation did not reseed exactly one {stage:?} action at {target}"
+        )));
+    }
+    Ok(())
 }
 
 async fn planning_evidence_invalidations(

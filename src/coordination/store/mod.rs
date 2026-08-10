@@ -3296,7 +3296,27 @@ pub(super) async fn validate_parent_reauthoring_entity_origins_read_only(
                AND action.state IN ('checked_out', 'blocked', 'completed', 'accepted', 'returned')
                AND action.planning_snapshot_id = ?
                AND action.planning_snapshot_digest = ?
-               AND action.invalidated_sequence IS NULL
+               AND (
+                   action.invalidated_sequence IS NULL
+                   OR (
+                       action.state = 'returned'
+                       AND EXISTS (
+                           SELECT 1
+                           FROM coordination_role_events accepted,
+                                json_each(
+                                    accepted.payload_json,
+                                    '$.decision.invalidated_action_ids'
+                                ) invalidated
+                           WHERE accepted.workspace_id = receipt.workspace_id
+                             AND accepted.command_kind = 'planning_snapshot_accepted_with_review'
+                             AND json_extract(
+                                 accepted.payload_json,
+                                 '$.decision.parent_reauthoring.authority.session_id'
+                             ) = receipt.session_id
+                             AND invalidated.value = action.action_id
+                       )
+                   )
+               )
                AND context.context_digest = ?",
             vec![
                 Value::Text(frozen.assignment_id.to_string()),

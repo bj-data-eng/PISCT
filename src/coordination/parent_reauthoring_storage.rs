@@ -130,7 +130,7 @@ pub(super) async fn insert_opened(
                 state = excluded.state,
                 opened_sequence = excluded.opened_sequence,
                 last_sequence = excluded.last_sequence
-             WHERE coordination_parent_reauthoring_projection.state = 'returned'
+             WHERE coordination_parent_reauthoring_projection.state IN ('returned', 'resumed')
                AND excluded.generation = coordination_parent_reauthoring_projection.generation + 1",
             vec![
                 Value::Text(session.workspace_id().to_string()),
@@ -294,6 +294,7 @@ pub(super) async fn validate_persisted_opened(
     })?;
     let persisted_state = row.get::<String>(7)?;
     let persisted_assignment = row.get::<Option<String>>(9)?;
+    let persisted_invalidation = row.get::<Option<i64>>(12)?;
     let persisted_last_sequence = u64::try_from(row.get::<i64>(13)?).ok();
     let mutable_action_matches = match persisted_state.as_str() {
         "pending" => {
@@ -309,6 +310,32 @@ pub(super) async fn validate_persisted_opened(
         }
         _ => false,
     };
+    let historically_reconciled =
+        if persisted_state == "returned" && persisted_invalidation.is_some() {
+            let mut accepted = connection
+                .sql_query(
+                    "SELECT COUNT(*)
+                 FROM coordination_role_events event,
+                      json_each(event.payload_json, '$.decision.invalidated_action_ids') invalidated
+                 WHERE event.command_kind = 'planning_snapshot_accepted_with_review'
+                   AND json_extract(
+                       event.payload_json,
+                       '$.decision.parent_reauthoring.authority.session_id'
+                   ) = ?
+                   AND invalidated.value = ?",
+                    vec![
+                        Value::Text(session.session_id().as_str().to_owned()),
+                        Value::Text(action.action_id.clone()),
+                    ],
+                )
+                .await?;
+            accepted
+                .next()
+                .await?
+                .is_some_and(|row| row.get::<i64>(0).ok() == Some(1))
+        } else {
+            false
+        };
     let action_matches = row.get::<String>(0)? == action.workspace_id.to_string()
         && row.get::<String>(1)? == action.project_path.to_string()
         && row.get::<String>(2)? == action.target_path.to_string()
@@ -327,7 +354,7 @@ pub(super) async fn validate_persisted_opened(
                 .planning_snapshot_digest
                 .as_ref()
                 .map(|digest| digest.as_str().to_owned())
-        && row.get::<Option<i64>>(12)?.is_none()
+        && (persisted_invalidation.is_none() || historically_reconciled)
         && mutable_action_matches
         && rows.next().await?.is_none();
     if !action_matches {

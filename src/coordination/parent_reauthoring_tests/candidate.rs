@@ -118,7 +118,7 @@ fn sql_value_json(value: turso::Value) -> serde_json::Value {
     }
 }
 
-async fn edit_and_publish(
+pub(super) async fn edit_and_publish(
     store: &CoordinationStore,
     workspace: &WorkspaceId,
     path: &HierarchyPath,
@@ -166,7 +166,53 @@ async fn edit_and_publish(
     RevisionPath::parse(&format!("{path}/{revision}")).unwrap()
 }
 
-async fn add_task(
+pub(super) async fn edit_and_publish_again(
+    store: &CoordinationStore,
+    workspace: &WorkspaceId,
+    path: &HierarchyPath,
+) -> RevisionPath {
+    let cursor = store.core_workspace_cursor(workspace).await.unwrap();
+    store
+        .execute(&NormalizedCommand::EditDocument(
+            NormalizedEditDocument::new(
+                CommandId::generate(),
+                workspace.clone(),
+                cursor,
+                path.clone(),
+                DocumentEditBatch::new(
+                    1,
+                    vec![DocumentEditOperation::Insert {
+                        section_id: SectionId::generate(),
+                        placement: SectionPlacement::root(3).unwrap(),
+                        content: SectionContent::new(
+                            Title::normalize("Corrected additive work").unwrap(),
+                            Body::normalize("Address the retained review evidence.").unwrap(),
+                            SectionKind::Objective,
+                        ),
+                    }],
+                )
+                .unwrap(),
+            ),
+        ))
+        .await
+        .unwrap();
+    let cursor = store.core_workspace_cursor(workspace).await.unwrap();
+    store
+        .execute(&NormalizedCommand::PublishRevision(
+            NormalizedPublishRevision::new(
+                CommandId::generate(),
+                workspace.clone(),
+                cursor,
+                path.clone(),
+                2,
+            ),
+        ))
+        .await
+        .unwrap();
+    RevisionPath::parse(&format!("{path}/V03")).unwrap()
+}
+
+pub(super) async fn add_task(
     store: &CoordinationStore,
     workspace: &WorkspaceId,
     repository: &PolicyRepository,
@@ -247,7 +293,7 @@ pub(super) fn base_revisions_with(replacements: &[RevisionPath]) -> Vec<Revision
     revisions
 }
 
-async fn completed_fixture_with_sibling_cycle() -> (
+pub(super) async fn completed_fixture_with_sibling_cycle() -> (
     CoordinationStore,
     WorkspaceId,
     HierarchyPath,

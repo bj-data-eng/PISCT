@@ -478,6 +478,15 @@ pub(in crate::coordination::lifecycle) async fn apply_accepted_with_review(
     )
     .await?;
     apply_planning_snapshot_accepted(connection, workspace_id, accepted, event_sequence).await?;
+    if decision.parent_reauthoring.is_some() {
+        super::parent_reauthoring::apply_review_accepted(
+            connection,
+            workspace_id,
+            decision,
+            event_sequence,
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -536,6 +545,24 @@ pub(in crate::coordination::lifecycle) async fn validate_accepted_with_review(
         ));
     }
     validate_planning_snapshot_accepted(connection, workspace_id, accepted).await?;
+    if decision.parent_reauthoring.is_some() {
+        super::parent_reauthoring::validate_review_accepted(connection, workspace_id, decision)
+            .await?;
+    } else {
+        let planning = super::super::planning_projection_state(
+            connection,
+            workspace_id,
+            &decision.action.project_path,
+        )
+        .await?;
+        if planning.candidate_origin
+            == Some(super::super::PlanningCandidateOrigin::ParentReauthoring)
+        {
+            return Err(LifecycleError::Corrupt(
+                "parent replacement acceptance lost its reconciliation binding".into(),
+            ));
+        }
+    }
     Ok(())
 }
 
