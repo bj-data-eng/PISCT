@@ -6,7 +6,7 @@ use uuid::Uuid;
 use super::{
     domain::{
         ActionKind, AssignmentId, ContentDigest, ContextDigest, EntityId, LifecycleStage,
-        PlanningSnapshotId, WorkspaceId, WorkspaceIncarnationId,
+        PlanningSnapshotId, WorkspaceAllocationCursor, WorkspaceId, WorkspaceIncarnationId,
     },
     path::{EntityKind, HierarchyPath, PathError},
     sha256,
@@ -14,6 +14,10 @@ use super::{
 
 const MAX_SIGNED_STORAGE_VALUE: u64 = i64::MAX as u64;
 const MAX_REASON_BYTES: usize = 2_048;
+
+fn zero_workspace_allocation_cursor() -> WorkspaceAllocationCursor {
+    WorkspaceAllocationCursor::new(0).expect("zero is a valid workspace allocation cursor")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ParentReauthoringModelError {
@@ -742,6 +746,8 @@ pub(super) struct ParentReauthoringOpenResult {
     state: ParentReauthoringSessionState,
     interrupted_stage: ParentInterruptedStage,
     opened_sequence: ParentReauthoringSequence,
+    #[serde(default = "zero_workspace_allocation_cursor")]
+    workspace_cursor: WorkspaceAllocationCursor,
 }
 
 impl ParentReauthoringOpenResult {
@@ -751,6 +757,7 @@ impl ParentReauthoringOpenResult {
         generation: ParentReauthoringGeneration,
         interrupted_stage: ParentInterruptedStage,
         opened_sequence: ParentReauthoringSequence,
+        workspace_cursor: WorkspaceAllocationCursor,
     ) -> Self {
         Self {
             session_id,
@@ -759,6 +766,7 @@ impl ParentReauthoringOpenResult {
             state: ParentReauthoringSessionState::Authoring,
             interrupted_stage,
             opened_sequence,
+            workspace_cursor,
         }
     }
 
@@ -781,6 +789,10 @@ impl ParentReauthoringOpenResult {
     pub(super) const fn opened_sequence(&self) -> ParentReauthoringSequence {
         self.opened_sequence
     }
+
+    pub(super) const fn workspace_cursor(&self) -> WorkspaceAllocationCursor {
+        self.workspace_cursor
+    }
 }
 
 impl<'de> Deserialize<'de> for ParentReauthoringOpenResult {
@@ -797,6 +809,8 @@ impl<'de> Deserialize<'de> for ParentReauthoringOpenResult {
             state: ParentReauthoringSessionState,
             interrupted_stage: ParentInterruptedStage,
             opened_sequence: ParentReauthoringSequence,
+            #[serde(default = "zero_workspace_allocation_cursor")]
+            workspace_cursor: WorkspaceAllocationCursor,
         }
 
         let wire = Wire::deserialize(deserializer)?;
@@ -806,13 +820,15 @@ impl<'de> Deserialize<'de> for ParentReauthoringOpenResult {
             ));
         }
         let scope = ParentReauthoringScope::new(wire.parent_path).map_err(de::Error::custom)?;
-        Ok(Self::opened(
-            wire.session_id,
-            &scope,
-            wire.generation,
-            wire.interrupted_stage,
-            wire.opened_sequence,
-        ))
+        Ok(Self {
+            session_id: wire.session_id,
+            parent_path: scope.parent().clone(),
+            generation: wire.generation,
+            state: ParentReauthoringSessionState::Authoring,
+            interrupted_stage: wire.interrupted_stage,
+            opened_sequence: wire.opened_sequence,
+            workspace_cursor: wire.workspace_cursor,
+        })
     }
 }
 
@@ -831,6 +847,8 @@ pub(super) struct ParentReauthoringSession {
     author_action_id: AssignmentId,
     author_action_generation: ParentReauthoringActionGeneration,
     opened_sequence: ParentReauthoringSequence,
+    #[serde(default = "zero_workspace_allocation_cursor")]
+    workspace_cursor: WorkspaceAllocationCursor,
     created_entity_ids: Vec<EntityId>,
     state: ParentReauthoringSessionState,
 }
@@ -850,6 +868,7 @@ impl ParentReauthoringSession {
         author_action_id: AssignmentId,
         author_action_generation: ParentReauthoringActionGeneration,
         opened_sequence: ParentReauthoringSequence,
+        workspace_cursor: WorkspaceAllocationCursor,
     ) -> Result<Self, ParentReauthoringModelError> {
         let generation = command.expected_generation.advance()?;
         if completion_basis.workspace_id != command.actor_workspace_id
@@ -870,6 +889,7 @@ impl ParentReauthoringSession {
             author_action_id,
             author_action_generation,
             opened_sequence,
+            workspace_cursor,
             created_entity_ids: Vec::new(),
             state: ParentReauthoringSessionState::Authoring,
         })
@@ -882,6 +902,7 @@ impl ParentReauthoringSession {
             self.generation,
             self.interrupted_stage,
             self.opened_sequence,
+            self.workspace_cursor,
         )
     }
 
@@ -958,6 +979,8 @@ impl<'de> Deserialize<'de> for ParentReauthoringSession {
             author_action_id: AssignmentId,
             author_action_generation: ParentReauthoringActionGeneration,
             opened_sequence: ParentReauthoringSequence,
+            #[serde(default = "zero_workspace_allocation_cursor")]
+            workspace_cursor: WorkspaceAllocationCursor,
             created_entity_ids: Vec<EntityId>,
             state: ParentReauthoringSessionState,
         }
@@ -986,6 +1009,7 @@ impl<'de> Deserialize<'de> for ParentReauthoringSession {
             author_action_id: wire.author_action_id,
             author_action_generation: wire.author_action_generation,
             opened_sequence: wire.opened_sequence,
+            workspace_cursor: wire.workspace_cursor,
             created_entity_ids: wire.created_entity_ids,
             state: wire.state,
         })
@@ -1847,6 +1871,7 @@ mod tests {
             AssignmentId::generate(),
             ParentReauthoringActionGeneration::new(1).unwrap(),
             ParentReauthoringSequence::new(11).unwrap(),
+            WorkspaceAllocationCursor::new(1).unwrap(),
         )
         .unwrap();
         let result = session.result();

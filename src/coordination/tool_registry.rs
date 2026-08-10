@@ -40,6 +40,11 @@ pub enum ToolName {
     CoordinatorCreate,
     #[cfg_attr(
         doc,
+        doc = "Opens one eligible completed parent for scoped reauthoring (`coordinator_reopen`)."
+    )]
+    CoordinatorReopen,
+    #[cfg_attr(
+        doc,
         doc = "Creates or mutates one first-class attached issue (`coordinator_issue`)."
     )]
     CoordinatorIssue,
@@ -144,11 +149,12 @@ impl ToolName {
     ///
     /// Each member's [`std::fmt::Display`] value is the corresponding MCP method
     /// name returned by [`crate::CoordinationService::declared_tool_names`].
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::CoordinatorStart,
         Self::CoordinatorNext,
         Self::CoordinatorPrompt,
         Self::CoordinatorCreate,
+        Self::CoordinatorReopen,
         Self::CoordinatorIssue,
         Self::CoordinatorEdit,
         Self::CoordinatorPublish,
@@ -179,6 +185,7 @@ impl ToolName {
             Self::CoordinatorNext => "coordinator_next",
             Self::CoordinatorPrompt => "coordinator_prompt",
             Self::CoordinatorCreate => "coordinator_create",
+            Self::CoordinatorReopen => "coordinator_reopen",
             Self::CoordinatorIssue => "coordinator_issue",
             Self::CoordinatorEdit => "coordinator_edit",
             Self::CoordinatorPublish => "coordinator_publish",
@@ -385,6 +392,14 @@ const COORDINATOR_CREATE_USAGE: ToolUsage = ToolUsage::new(
     "Exact retries return the original result. Re-read unscoped coordinator_status for project creation or coordinator_prompt for child creation after a retryable stale cursor.",
     r#"{"parent":"P01","title":"Initiative","expected_workspace_cursor":1,"authorization":{"path":"P01","generation":1,"context_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}}"#,
 );
+const COORDINATOR_REOPEN_USAGE: ToolUsage = ToolUsage::new(
+    "One existing canonical project, initiative, sequence, or cycle path; tasks are invalid.",
+    "The submitted parent is active and complete, expected_generation matches its reopen status, and the project has no active reauthoring session or checked-out/blocked assignment.",
+    "Atomically opens one parent-scoped reauthoring session, pauses the project at reauthoring, and returns the unchanged allocation cursor with the fresh reopen generation.",
+    "Call coordinator_next at the reopened parent or project, then coordinator_prompt for the selected author action.",
+    "Exact retries return the original result. After stale_generation or a retryable project conflict, re-read scoped coordinator_status before rebuilding the request.",
+    r#"{"path":"P01/I01/S01/C01","expected_generation":0,"reason":"Add one follow-up task"}"#,
+);
 const COORDINATOR_ISSUE_USAGE: ToolUsage = ToolUsage::new(
     "Any existing canonical P/I/S/C/T attachment, including completed or archived entities.",
     "Trusted caller metadata resolves the submitted path to one exact live workspace; the request carries the current issue cursor and, for updates, the exact issue identity and revision.",
@@ -428,7 +443,7 @@ const COORDINATOR_SUBMIT_USAGE: ToolUsage = ToolUsage::new(
 const COORDINATOR_STATUS_USAGE: ToolUsage = ToolUsage::new(
     "Optional P/I/S/C/T action scope; omit path for non-creating caller-workspace discovery.",
     "Trusted caller-workspace metadata is present; a supplied path belongs to that registered workspace.",
-    "Returns bounded current lifecycle, planning, assignment, gate, finding, Git, and recovery state without creating data; unscoped status exposes the live project-creation allocation cursor or null for an unmapped caller.",
+    "Returns bounded current lifecycle, scoped parent-reopen, planning, assignment, gate, finding, Git, and recovery state without creating data; unscoped status exposes the live project-creation allocation cursor or null for an unmapped caller.",
     "Choose the next exact coordinator action from the returned state, usually coordinator_next.",
     "Omit path to diagnose registration, or correct the scope and retry; status itself is safe to repeat.",
     r#"{"path":"P01/I01","format":"summary"}"#,
@@ -561,6 +576,7 @@ impl ToolName {
             Self::CoordinatorNext => &COORDINATOR_NEXT_USAGE,
             Self::CoordinatorPrompt => &COORDINATOR_PROMPT_USAGE,
             Self::CoordinatorCreate => &COORDINATOR_CREATE_USAGE,
+            Self::CoordinatorReopen => &COORDINATOR_REOPEN_USAGE,
             Self::CoordinatorIssue => &COORDINATOR_ISSUE_USAGE,
             Self::CoordinatorEdit => &COORDINATOR_EDIT_USAGE,
             Self::CoordinatorPublish => &COORDINATOR_PUBLISH_USAGE,

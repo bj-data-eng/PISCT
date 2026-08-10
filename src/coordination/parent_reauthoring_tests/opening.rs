@@ -12,7 +12,7 @@ use crate::coordination::{
     transaction_boundary::StoreSql as _,
 };
 
-pub(super) async fn complete_project(
+pub(in crate::coordination) async fn complete_project(
     store: &crate::coordination::store::CoordinationStore,
     workspace: &crate::coordination::domain::WorkspaceId,
     project: &HierarchyPath,

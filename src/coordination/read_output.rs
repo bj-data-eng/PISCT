@@ -294,6 +294,16 @@ impl CompactRead for StatusView {
             "\n{} stage={:?}",
             scope.scope, scope.lifecycle_stage
         );
+        if let Some(reopen) = &scope.reopen {
+            let state = match reopen.state {
+                super::role::ParentReopenStateInput::Incomplete => "incomplete",
+                super::role::ParentReopenStateInput::Eligible => "eligible",
+                super::role::ParentReopenStateInput::Reauthoring => "reauthoring",
+            };
+            let _ = writeln!(output, "reopen={state} generation={}", reopen.generation);
+        } else {
+            output.push_str("reopen=-\n");
+        }
         append_snapshot(&mut output, "accepted", scope.planning.accepted.as_ref());
         append_snapshot(&mut output, "candidate", scope.planning.candidate.as_ref());
         let _ = writeln!(

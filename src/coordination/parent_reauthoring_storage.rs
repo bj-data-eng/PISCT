@@ -15,13 +15,6 @@ use super::{
     transaction_boundary::StoreSql as _,
 };
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "receipt lookup is consumed by the private open service before its C04 route"
-    )
-)]
 pub(super) async fn find_receipt(
     connection: &Connection,
     command: &ParentReauthoringOpenCommand,
@@ -249,7 +242,7 @@ pub(super) async fn validate_persisted_opened(
         ));
     }
 
-    let result_json = serde_json::to_string(&session.result())?;
+    let expected_result = session.result();
     let mut rows = connection
         .sql_query(
             "SELECT workspace_id, incarnation, parent_entity_id, session_id, event_id,
@@ -275,7 +268,8 @@ pub(super) async fn validate_persisted_opened(
         && row.get::<String>(4)? == event_id.to_string()
         && u64::try_from(row.get::<i64>(5)?).ok() == Some(event_sequence)
         && u64::try_from(row.get::<i64>(6)?).ok() == Some(workspace_sequence)
-        && row.get::<String>(7)? == result_json
+        && serde_json::from_str::<ParentReauthoringOpenResult>(&row.get::<String>(7)?)?
+            == expected_result
         && rows.next().await?.is_none();
     if !receipt_matches {
         return Err(LifecycleError::Corrupt(

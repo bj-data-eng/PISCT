@@ -224,7 +224,7 @@ fn contains_string_enum(value: &serde_json::Value, expected: &BTreeSet<&str>) ->
 }
 
 #[tokio::test]
-async fn reauthoring_stage_is_closed_without_adding_a_tool() {
+async fn compiled_registry_adds_only_coordinator_reopen_as_tool_26() {
     use crate::coordination::role::{
         ActionStatusView, AssignmentView, PlanningStatusView, PromptEnvelope, ScopedStatusView,
         VerificationBundle,
@@ -282,20 +282,78 @@ async fn reauthoring_stage_is_closed_without_adding_a_tool() {
             "lifecycle_stage",
             "planning",
             "publication",
+            "reopen",
             "review_records",
             "scope",
         ])
     );
-    assert_eq!(ToolName::ALL.len(), 25);
-    assert!("coordinator_reopen".parse::<ToolName>().is_err());
+    assert_eq!(ToolName::ALL.len(), 26);
+    assert_eq!(
+        "coordinator_reopen".parse::<ToolName>(),
+        Ok(ToolName::CoordinatorReopen)
+    );
     let service = provenance_bound_test_service().await;
-    assert_eq!(service.routed_tool_names().len(), 25);
+    assert_eq!(service.routed_tool_names().len(), 26);
     assert!(
-        !service
+        service
             .routed_tool_names()
             .iter()
             .any(|name| name == "coordinator_reopen")
     );
+
+    let reopen =
+        CoordinationService::describe_tool(ToolName::CoordinatorReopen).expect("reopen descriptor");
+    let input = serde_json::Value::Object(reopen.tool().input_schema.as_ref().clone());
+    let output = serde_json::Value::Object(
+        reopen
+            .tool()
+            .output_schema
+            .as_ref()
+            .expect("reopen output schema")
+            .as_ref()
+            .clone(),
+    );
+    assert_eq!(
+        object_property_names(&input),
+        BTreeSet::from(["expected_generation", "path", "reason"])
+    );
+    assert_eq!(
+        required_property_names(&input),
+        object_property_names(&input)
+    );
+    assert_eq!(
+        object_property_names(&output),
+        BTreeSet::from([
+            "generation",
+            "operation",
+            "path",
+            "project_path",
+            "workspace_cursor",
+        ])
+    );
+    assert_eq!(
+        required_property_names(&output),
+        object_property_names(&output)
+    );
+    assert_eq!(input["additionalProperties"], false);
+    assert_eq!(output["additionalProperties"], false);
+    assert_eq!(
+        input["properties"]["expected_generation"]["maximum"],
+        i64::MAX
+    );
+    assert_eq!(input["properties"]["reason"]["maxLength"], 2_048);
+    assert!(contains_string_enum(
+        &output,
+        &BTreeSet::from(["parent_reopened"])
+    ));
+    let annotations = reopen.tool().annotations.as_ref().expect("annotations");
+    assert_eq!(annotations.read_only_hint, Some(false));
+    assert_eq!(annotations.destructive_hint, Some(false));
+    assert_eq!(annotations.idempotent_hint, Some(true));
+    assert_eq!(annotations.open_world_hint, Some(false));
+    let help = reopen.compact();
+    assert!(help.contains("project, initiative, sequence, or cycle"));
+    assert!(help.contains("Exact retries return the original result"));
 }
 
 fn discriminator_values<'a>(
@@ -372,6 +430,7 @@ async fn router_inventory_exposes_the_exact_canonical_issue_tools_without_aliase
         "admin_purge",
         "commit_validate",
         "coordinator_create",
+        "coordinator_reopen",
         "coordinator_issue",
         "coordinator_edit",
         "coordinator_generate",
@@ -1123,6 +1182,7 @@ fn help_and_inline_closed_schemas_are_final() {
             "lifecycle_stage",
             "planning",
             "publication",
+            "reopen",
             "review_records",
             "scope",
         ])

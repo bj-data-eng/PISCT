@@ -76,7 +76,7 @@ impl CoordinationStore {
                 command.scope().parent().clone(),
                 entity.archived,
             )),
-            Some(&accepted),
+            accepted.as_ref(),
             Some(observed_stage),
             &actions,
         )
@@ -127,6 +127,8 @@ impl CoordinationStore {
             .checked_add(1)
             .ok_or_else(|| LifecycleError::Corrupt("role cursor overflow".into()))?;
         let interrupted_stage = ParentInterruptedStage::new(observed_stage)?;
+        let allocation_cursor =
+            super::workspace_allocation_cursor(&transaction, command.actor_workspace_id()).await?;
         let session = ParentReauthoringSession::open(
             ParentReauthoringSessionId::generate(),
             &command,
@@ -137,6 +139,7 @@ impl CoordinationStore {
             author_action_id.clone(),
             ParentReauthoringActionGeneration::new(author_generation)?,
             ParentReauthoringSequence::new(workspace_sequence)?,
+            allocation_cursor,
         )?;
         let action = ActionRecord {
             action_id: author_action_id.to_string(),
@@ -520,11 +523,11 @@ pub(in crate::coordination::lifecycle) async fn accepted_snapshot(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     project_path: &HierarchyPath,
-) -> Result<AcceptedParentSnapshot, LifecycleError> {
+) -> Result<Option<AcceptedParentSnapshot>, LifecycleError> {
     let planning = planning_projection_state(connection, workspace_id, project_path).await?;
-    let SnapshotBasis { id, digest } = planning.accepted.ok_or_else(|| {
-        LifecycleError::Corrupt("parent reauthoring has no accepted snapshot".into())
-    })?;
+    let Some(SnapshotBasis { id, digest }) = planning.accepted else {
+        return Ok(None);
+    };
     let mut rows = connection
         .sql_query(
             "SELECT entity_path FROM coordination_snapshot_revisions
@@ -537,6 +540,7 @@ pub(in crate::coordination::lifecycle) async fn accepted_snapshot(
         members.push(HierarchyPath::parse(&row.get::<String>(0)?)?);
     }
     AcceptedParentSnapshot::new(workspace_id.clone(), id, digest, members)
+        .map(Some)
         .map_err(LifecycleError::ParentReauthoring)
 }
 

@@ -44,7 +44,7 @@ const fn expected_tool(
     }
 }
 
-pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 25] = [
+pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
     expected_tool(
         "admin_correct",
         false,
@@ -145,6 +145,15 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 25] = [
         0xa798_98a5_fe04_da4f,
     ),
     expected_tool(
+        "coordinator_reopen",
+        false,
+        false,
+        true,
+        false,
+        0x034b_d0de_56ac_7808,
+        0x822c_8ade_95a9_30d2,
+    ),
+    expected_tool(
         "coordinator_start",
         false,
         false,
@@ -159,8 +168,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 25] = [
         false,
         true,
         false,
-        0x03bb_ec59_cd07_4c26,
-        0x15bf_8a4c_e9d7_0a3d,
+        0xe7e7_33d3_321c_8c61,
+        0x75e8_aef9_1091_dda3,
     ),
     expected_tool(
         "coordinator_submit",
@@ -249,8 +258,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 25] = [
         false,
         true,
         false,
-        0xf3df_0efa_e09e_932b,
-        0xd86c_6cd7_d0c2_832a,
+        0x89bf_384e_cee4_78c3,
+        0x58b8_9872_1e20_401c,
     ),
     expected_tool(
         "worker_prompt",
@@ -650,6 +659,7 @@ pub(crate) fn validate_structured_review_shapes(tools_result: &Value) -> Result<
         "findings_truncated",
         "current_clean_evidence_count",
         "current_changes_requested_evidence_count",
+        "reopen",
     ] {
         if !scope
             .get("properties")

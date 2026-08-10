@@ -49,6 +49,7 @@ use super::{
         WIDGET_HTML, WIDGET_MIME_TYPE, WIDGET_URI, inline_tool_router_schemas, read_output_schema,
         widget_meta,
     },
+    parent_reauthoring::ParentReauthoringOpenCommand,
     path::{EntityKind, HierarchyPath, RevisionPath},
     planning_review::NormalizedPlanningReviewReport,
     prompt::compile_prompt,
@@ -60,13 +61,14 @@ use super::{
         CoordinatorCreateResult, CoordinatorCreationContext, CoordinatorEditRequest,
         CoordinatorGenerateRequest, CoordinatorIssueRequest, CoordinatorPromptRequest,
         CoordinatorPromptResult, CoordinatorPublishOperation, CoordinatorPublishRequest,
-        CoordinatorStartRequest, CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult,
-        DocumentReadRequest, DocumentSearchInput, DocumentSearchView, DocumentSectionView,
-        DocumentView, GenerationMode, GenerationResult, GitEvidenceRequest, GitEvidenceView,
-        ImportResult, IssueMutationResult, IssueReadRequest, IssueReadResult, OpenDashboardRequest,
-        OperationResult, PathRequest, PromptEnvelope, PromptRequest, PublicationPreparationView,
-        PublicationTargetInput, PurgePreview, StatusRequest, StatusView, SubmissionOutcome,
-        VerificationBundle, VerifyRequest,
+        CoordinatorReopenRequest, CoordinatorReopenResult, CoordinatorStartRequest,
+        CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult, DocumentReadRequest,
+        DocumentSearchInput, DocumentSearchView, DocumentSectionView, DocumentView, GenerationMode,
+        GenerationResult, GitEvidenceRequest, GitEvidenceView, ImportResult, IssueMutationResult,
+        IssueReadRequest, IssueReadResult, OpenDashboardRequest, OperationResult,
+        ParentReopenOperationView, PathRequest, PromptEnvelope, PromptRequest,
+        PublicationPreparationView, PublicationTargetInput, PurgePreview, StatusRequest,
+        StatusView, SubmissionOutcome, VerificationBundle, VerifyRequest,
     },
     store::{CoordinationStore, CoordinationStoreError},
     tool_registry::{ToolHelpRequest, ToolHelpView, ToolName},
@@ -1265,6 +1267,62 @@ impl CoordinationService {
     }
 
     #[tool(
+        description = "Open one eligible completed P/I/S/C parent for scoped additive reauthoring with an exact generation guard and receipt-backed retry.",
+        output_schema = read_output_schema::<CoordinatorReopenResult>(),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn coordinator_reopen(
+        &self,
+        Parameters(request): Parameters<CoordinatorReopenRequest>,
+        metadata: CallerMetadata,
+    ) -> Result<Json<CoordinatorReopenResult>, ToolError> {
+        let path = parse_path(&request.path)?;
+        if path.kind() == EntityKind::Task {
+            return Err(invalid(
+                "parent reauthoring scope must be a project, initiative, sequence, or cycle",
+            ));
+        }
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(|error| create_caller_workspace_error(error, Some(&path)))?;
+        let actor_workspace = caller.provenance_key().clone();
+        let runtime = self.resolve_workspace_runtime(&caller, &path).await?;
+        let target_workspace = runtime.provenance_key().clone();
+        let command = ParentReauthoringOpenCommand::normalize(
+            runtime.workspace_id().clone(),
+            runtime.incarnation_id().clone(),
+            &path.to_string(),
+            request.expected_generation,
+            request.reason,
+        )
+        .map_err(invalid)?;
+        let opened = self
+            .store
+            .open_parent_reauthoring(command)
+            .await
+            .map_err(|error| {
+                parent_reopen_error(
+                    error,
+                    &path,
+                    actor_workspace.clone(),
+                    target_workspace.clone(),
+                )
+            })?;
+        Ok(Json(CoordinatorReopenResult {
+            path: opened.parent_path().to_string(),
+            project_path: project_of(opened.parent_path()).to_string(),
+            generation: opened.generation().get(),
+            workspace_cursor: opened.workspace_cursor().get(),
+            operation: ParentReopenOperationView::ParentReopened,
+        }))
+    }
+
+    #[tool(
         description = "Create, edit, comment on, or transition one immutable-attached issue on any existing P/I/S/C/T entity, with exact receipt retry and issue cursor/revision guards.",
         output_schema = read_output_schema::<IssueMutationResult>(),
         annotations(
@@ -1422,7 +1480,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Read non-creating caller-workspace discovery when path is omitted, or bounded lifecycle, planning, assignment, finding, verification, Git, recovery, and cursor-pinned review-record state for one canonical scope; review_page requires format json.",
+        description = "Read non-creating caller-workspace discovery when path is omitted, or bounded lifecycle, parent-reopen, planning, assignment, finding, verification, Git, recovery, and cursor-pinned review-record state for one canonical scope; review_page requires format json.",
         output_schema = read_output_schema::<StatusView>(),
         annotations(
             read_only_hint = true,
@@ -3688,6 +3746,98 @@ fn create_store_error(
             None,
             None,
             (actor_workspace, target_workspace),
+        ),
+    }
+}
+
+fn parent_reopen_error(
+    error: LifecycleError,
+    path: &HierarchyPath,
+    actor_workspace: WorkspaceProvenanceKey,
+    target_workspace: WorkspaceProvenanceKey,
+) -> ToolError {
+    let workspaces = || {
+        (
+            Some(actor_workspace.clone()),
+            Some(target_workspace.clone()),
+        )
+    };
+    match error {
+        LifecycleError::StaleGeneration { expected, observed } => create_failure(
+            "stale_generation",
+            format!("parent reopen generation is stale: expected {expected}, observed {observed}"),
+            true,
+            Some(path),
+            Some(expected),
+            Some(observed),
+            workspaces(),
+        ),
+        error @ (LifecycleError::ParentReauthoringActive(_)
+        | LifecycleError::ParentReauthoringAssignmentActive(_)) => create_failure(
+            "coordination_rejected",
+            error,
+            true,
+            Some(path),
+            None,
+            None,
+            workspaces(),
+        ),
+        error @ LifecycleError::ParentIncomplete { .. } => create_failure(
+            "coordination_rejected",
+            error,
+            false,
+            Some(path),
+            None,
+            None,
+            workspaces(),
+        ),
+        error @ (LifecycleError::UnknownScope(_) | LifecycleError::AuthorizationDenied(_)) => {
+            create_failure(
+                "authorization_denied",
+                error,
+                false,
+                Some(path),
+                None,
+                None,
+                workspaces(),
+            )
+        }
+        error @ (LifecycleError::Backend(_)
+        | LifecycleError::Store(CoordinationStoreError::Backend(_))) => create_failure(
+            "backend_error",
+            error,
+            true,
+            Some(path),
+            None,
+            None,
+            workspaces(),
+        ),
+        error @ (LifecycleError::Corrupt(_)
+        | LifecycleError::Serialize(_)
+        | LifecycleError::Model(_)
+        | LifecycleError::Store(
+            CoordinationStoreError::Serialize(_)
+            | CoordinationStoreError::Model(_)
+            | CoordinationStoreError::CorruptLedger { .. }
+            | CoordinationStoreError::CorruptPlanningData(_)
+            | CoordinationStoreError::ProjectionMismatch { .. },
+        )) => create_failure(
+            "corrupt_ledger",
+            error,
+            false,
+            Some(path),
+            None,
+            None,
+            workspaces(),
+        ),
+        error => create_failure(
+            "coordination_rejected",
+            error,
+            false,
+            Some(path),
+            None,
+            None,
+            workspaces(),
         ),
     }
 }

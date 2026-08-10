@@ -312,6 +312,7 @@ impl From<StatusView> for DashboardStatusView {
             let ScopedStatusView {
                 scope,
                 lifecycle_stage,
+                reopen: _,
                 planning,
                 actions,
                 findings,
