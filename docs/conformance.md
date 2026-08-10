@@ -16,8 +16,9 @@ registry, case total, digest, or planning ledger.
 
 Fast conformance is part of the ordinary all-targets gate. It executes the
 registered fast cases and fast imperative behavior, including compiled
-discovery/help parity, the exact 25-tool inventory, closed issue schemas, and
-structured planning-review and first-class issue transport:
+discovery/help parity, the exact 26-tool inventory, closed reopen and issue
+schemas, and structured planning-review, completed-parent reopening, and
+first-class issue transport:
 
 ```sh
 cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
@@ -76,13 +77,26 @@ checklist.
 First-class issue transport proves `coordinator_issue` creation, exact retry,
 changed stale rejection, compact `issue_read` listing, and JSON detail/history
 readback through public stdio. Discovery also proves the two closed issue schemas
-and their place in the exact inventory. Focused service contracts outside this
-executable harness cover edit, comment, state transition, cursor-pinned
-continuation, compact/JSON parity, and P/I/S/C/T attachment, including
-completed and archived entities. They also cover exact-versus-descendant scope,
-structured error framing, and
-no lifecycle, assignment, planning-review, or finding effect. The running router
-and observed responses, not issue prose, remain the contract authority.
+and their place in the exact inventory. It covers cursor-pinned paging,
+continuation invalidation, malformed and wrong-scope errors, representative
+P/I/S/C/T attachments, and unchanged lifecycle state. Focused service contracts
+outside this executable harness also cover edit, comment, state transition,
+compact/JSON parity, and P/I/S/C/T attachment, including completed and archived
+entities. They cover exact-versus-descendant scope, structured error framing,
+and no lifecycle, assignment, planning-review, or finding effect. The running
+router and observed responses, not issue prose, remain the contract authority.
+
+Completed-parent transport proves that `coordinator_reopen` opens a scoped
+complete P/I/S/C parent with exact retry, rejects changed/stale/wrong-scope
+requests without effect, authors a complete descendant branch, carries the
+replacement snapshot through changes-requested correction and clean review, and
+resumes the affected holistic/sprawl/SemVer/generation/authorized-publication
+closure to `complete`. The lifecycle oracle treats `complete` as inert until
+that explicit successful reopen; it never synthesizes an automatic transition.
+Across the exact compiled 26-tool no-alias surface, `coordinator_issue` owns
+issue mutation, `issue_read` owns bounded cursor-pinned readback, and
+`coordinator_reopen` owns completed-parent reauthoring. Compiled schemas,
+annotations, compact/JSON help, CLI help, and real stdio must agree.
 
 ## Diagnostics And Cleanup
 

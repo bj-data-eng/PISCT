@@ -36,7 +36,10 @@ stale runtime generation before opening Turso. Leader election therefore
 preserves one database owner while allowing independent sessions to receive the
 same MCP tool surface.
 
-The current schema identity is `surgeist-agent:coordination:v7`. Before any
+The current schema identity is `surgeist-agent:coordination:v7`, with compiled
+schema contract digest
+`sha256:7063e729b54fe0b53e255872e944299ecee145b40117b37f7fb1a26dd14d3124`.
+Before any
 write-capable open, the primary database and its WAL/SHM sidecars are classified
 as one family. A completely absent family initializes directly as v7. Exact
 canonical v6 and v5 families with valid typed ledgers are the automatic
@@ -77,6 +80,16 @@ The storage model contains:
 - Git worktree, basis, span, commit, operation, file, and append-only Git event
   records; and
 - projection metadata and bounded purge guards.
+
+Canonical v7 adds durable parent reauthoring sessions and receipts plus one
+workspace issue cursor, current issue records, immutable issue history, and
+issue receipts. Exact successful `coordinator_reopen` and `coordinator_issue`
+retries read those immutable receipts before live generation/cursor guards.
+`issue_read` is the bounded cursor-pinned read owner and performs no mutation.
+Issues remain separate from findings, tasks, and documents and never affect
+lifecycle eligibility. These responsibilities are part of the compiled exact
+26-tool no-alias surface; the ledger and typed projections, not prose or issue
+text, remain implementation authority.
 
 Workspace runtime identity stores the full `WorkspaceProvenanceKey` and its
 unique canonical Git common directory, not a process directory, display label,

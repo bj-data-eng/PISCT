@@ -35,6 +35,35 @@ typed section insertion/edit/move/archive/restore actions, immutable revision
 publication, bounded search, assignment and verification views, and Git and
 generation evidence. Dynamic content is written through DOM text properties.
 
+The Issues view is a bounded current-summary read model separate from Review
+findings. For every selected project, the projection sorts the complete selected
+issue set by state rank (`blocked`, `in_progress`, `open`, `resolved`, `closed`),
+priority rank (`critical`, `high`, `normal`, `low`), updated role-event sequence
+descending, and canonical IssueId ascending. It retains at most 100 summaries
+per project and 1,024 summaries globally. Project `issue_total` values count the
+pre-bound selected set exactly, and `issues_truncated` states whether the
+retained project prefix is incomplete. Each summary exposes only issue ID,
+attachment, title, state, priority, revision, comment count, and updated
+sequence. Full content and immutable history remain owned by cursor-pinned
+`issue_read`.
+
+P/I/S/C/T selection filters issue summaries by parsed hierarchy scope without
+merging them into findings. Selected P/I/S/C lifecycle summaries show reopen
+eligibility, current generation, interrupted stage, and active-session sequence;
+tasks have no reopen state and ineligible states are non-actionable. The
+dashboard preserves numeric hierarchy order and renders the exact decimal
+counters supplied by the projection.
+
+The issue and reopen presentation is read-only and loopback-only. It adds no
+issue or reopen mutation endpoint: `coordinator_issue` owns issue mutation,
+`coordinator_reopen` owns explicit completed-parent reopening, and neither is
+available through dashboard HTTP. Existing coordinator document edit and
+revision-publication routes remain unchanged. `coordinator_reopen`,
+`coordinator_issue`, and `issue_read` belong to the exact compiled 26-tool MCP
+surface; dashboard state is not lifecycle, review, or implementation authority,
+and issue text must first become canonical planning or an eligible normalized
+one-task brief before implementation.
+
 The MCP widget is served as
 `ui://surgeist/dashboard-launcher.html`. It accepts a bare canonical loopback
 dashboard URL or a route with one complete full-provenance workspace/project

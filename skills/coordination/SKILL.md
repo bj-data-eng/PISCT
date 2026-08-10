@@ -80,7 +80,7 @@ distinct registered worktrees.
 
 ## Tool Discovery
 
-The finalized router and `tools/list` own exactly 25 tools with no aliases.
+The finalized router and `tools/list` own exactly 26 tools with no aliases.
 Treat any mismatch between discovery and an expected operation as a contract
 failure. Compact text is the default for reads; request typed JSON only when the
 current decision requires fields omitted from the compact view.
@@ -119,6 +119,38 @@ Convert accepted issue intent into canonical planning and task authoring before
 implementation. No issue mutation advances, blocks, reopens, invalidates, or
 otherwise changes lifecycle, assignments, action eligibility, planning-review
 evidence, or findings.
+
+## Completed-Parent Reauthoring
+
+Use `coordinator_reopen` only for one active completed project, initiative,
+sequence, or cycle. Read scoped `coordinator_status`, require `reopen.state` to
+be `eligible`, and submit its exact generation plus one normalized reason.
+Tasks, incomplete or archived parents, a stale generation, an active
+reauthoring session, and checked-out or blocked project assignments fail without
+effect. Preserve the normalized request until its response is confirmed: an
+exact retry returns the original byte-equivalent receipt, while a changed or
+stale request is a new intent and must satisfy current state.
+
+After success, call `coordinator_next` at the reopened parent or project and
+then `coordinator_prompt`. Author one complete additive descendant branch inside
+the frozen scope. P requires `I/S/C/T`, I requires `S/C/T`, S requires
+`C/T`, and C requires `T`. Publish the complete replacement planning snapshot
+and obtain its replacement planning review. Reconciliation preserves unaffected
+accepted history and reopens only the affected closure. Complete every new or
+changed task and required task review, cycle holistic review, initiative
+sprawl/SemVer decision, generation, and authorized-publication action. Reopen,
+authoring, implementation, and review authority never imply publication
+authority.
+
+For successive eligible one-task briefs, keep one persistent project and retain
+its history. Normalize each accepted brief, reopen the smallest appropriate
+completed P/I/S/C parent, add one complete single-task descendant branch,
+review the replacement snapshot, execute and review affected work, and complete
+authorized publication. Do not replace the project, rewrite a prior brief, or
+discard earlier revisions, reviews, Git spans, allocations, or publications.
+Issue text can trigger this resolution but is not implementation authority:
+first resolve accepted issue intent into canonical planning or the eligible
+normalized one-task brief.
 
 ## Normal Coordinator Flow
 

@@ -13,6 +13,7 @@ inlined before discovery.
 | `coordinator_next` | Return or reserve the next dependency-eligible action. |
 | `coordinator_prompt` | Compile the frozen coordinator prompt for one path. |
 | `coordinator_create` | Allocate one server-owned project or authorized child path. |
+| `coordinator_reopen` | Open one eligible completed P/I/S/C parent for scoped additive reauthoring with exact generation and retry guards. |
 | `coordinator_issue` | Create, edit, comment on, or transition one first-class issue attached to an existing P/I/S/C/T entity. |
 | `coordinator_edit` | Atomically edit structured sections and action dependencies. |
 | `coordinator_publish` | Publish a revision or snapshot, or prepare and attest a publication operation. |
@@ -35,7 +36,7 @@ inlined before discovery.
 | `admin_import` | Validate and atomically import the canonical bootstrap packet. |
 | `admin_purge` | Preview or execute one confirmation-bound whole-workspace purge selected by project path. |
 
-The inventory is fixed at exactly twenty-five (25) tools. This table is the
+The inventory is fixed at exactly twenty-six (26) tools. This table is the
 sole human-maintained inventory and is checked against the compiled
 `ToolName::ALL` registry.
 
@@ -51,6 +52,43 @@ For development of this crate, pass one operation name followed by `--help` to
 `surgeist-agent-mcp`. The binary renders the same compact contract without
 opening Turso or starting the runtime. An operation name without `--help` is
 rejected.
+
+## Completed-Parent Reauthoring
+
+`coordinator_reopen` accepts a closed request containing one canonical P/I/S/C
+`path`, the current nonnegative `expected_generation` from scoped
+`coordinator_status`, and a normalized nonempty `reason` of at most 2,048 UTF-8
+bytes. A task path, incomplete or archived parent, stale generation, foreign
+workspace, active reauthoring session, or checked-out/blocked project assignment
+is rejected without lifecycle, allocation, or session effect.
+
+Success opens one receipt-backed, parent-scoped reauthoring session, advances
+that parent's reopen generation once, sets project lifecycle to `reauthoring`,
+and returns `parent_reopened` with the unchanged hierarchy allocation cursor.
+Receipt lookup precedes live guards: an exact normalized retry returns the
+original byte-equivalent result even after later lifecycle progress, while a
+changed request must satisfy current state and a stale request returns
+`stale_generation` without effect.
+
+Call `coordinator_next` at the reopened parent or project and then
+`coordinator_prompt`. The frozen scope permits one complete additive descendant
+branch. P requires `I/S/C/T`, I requires `S/C/T`,
+S requires `C/T`, and C requires `T`. The author must publish a complete
+replacement planning snapshot. Replacement planning review and reconciliation
+preserve unaffected accepted history, create work for new tasks, and reopen the
+affected closure: cycle holistic review, containing initiative sprawl/SemVer,
+project generation, and authorized publication as applicable. Publication still
+requires its ordinary explicit authority; reopen and implementation operations
+cannot publish.
+
+For repeated eligible one-task briefs, reuse one persistent project. Normalize
+the accepted brief, reopen the smallest appropriate completed P/I/S/C parent,
+author one complete single-task descendant branch, review the replacement,
+execute only new or affected work, and complete authorized publication. Prior
+briefs, revisions, reviews, Git evidence, allocations, and publications remain
+immutable history. An issue can inform this resolution, but issue text is not
+implementation authority; first resolve it into canonical planning or the
+eligible normalized brief.
 
 ## First-Class Issues
 

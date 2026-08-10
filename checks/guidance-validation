@@ -14,7 +14,7 @@ case "$base_sha" in
         ;;
 esac
 test "${#base_sha}" -eq 40
-test "$base_sha" = "172f7d3abb6717523688f2a4095f62bdde133612"
+test "$base_sha" = "ce30ab9f9c1fb889f2fc306f0ba8cad337eeaf95"
 test "$(git cat-file -t "$base_sha")" = commit
 git merge-base --is-ancestor "$base_sha" HEAD
 
@@ -33,7 +33,9 @@ allowed = {
     "README.md",
     "checks/guidance-validation",
     "docs/conformance.md",
+    "docs/dashboard.md",
     "docs/mcp-reference.md",
+    "docs/storage.md",
     "skills/coordination/SKILL.md",
 }
 
@@ -77,7 +79,13 @@ worktree_paths = set(
     git_lines("diff", "--name-only", "--diff-filter=ACDMRTUXB", "HEAD")
 )
 untracked_paths = set(git_lines("ls-files", "--others", "--exclude-standard"))
-changed.update((worktree_paths | untracked_paths) & allowed)
+unexpected_worktree_paths = (worktree_paths | untracked_paths) - allowed
+if unexpected_worktree_paths:
+    raise SystemExit(
+        "worktree contains out-of-scope guidance-task paths: "
+        f"{sorted(unexpected_worktree_paths)}"
+    )
+changed.update(worktree_paths | untracked_paths)
 
 print("ARTIFACT INVENTORY")
 for path in sorted(changed):
@@ -87,7 +95,7 @@ if changed != allowed:
     extra = sorted(changed - allowed)
     raise SystemExit(f"changed artifact mismatch: missing={missing}, extra={extra}")
 for path in allowed:
-    if not (root / path).is_file():
+    if (root / path).is_symlink() or not (root / path).is_file():
         raise SystemExit(f"required artifact is not a file: {path}")
 
 decoded: dict[str, str] = {}
@@ -207,6 +215,7 @@ expected_tools = [
     "coordinator_next",
     "coordinator_prompt",
     "coordinator_create",
+    "coordinator_reopen",
     "coordinator_issue",
     "coordinator_edit",
     "coordinator_publish",
@@ -239,10 +248,16 @@ required_anchors = {
         "review_report",
         "planning_review_administratively_returned",
         "First-Class Issues",
+        "Completed-Parent Reauthoring",
         "coordinator_issue",
         "issue_read",
+        "coordinator_reopen",
         "stale_generation",
         "Issue text is never implementation authority",
+        "normalized one-task brief",
+        "at most 100 summaries per project and 1,024 globally",
+        "public exhaustive",
+        "breaking Rust API change",
         "Root Integration Boundary",
     ],
     "docs/mcp-reference.md": [
@@ -254,10 +269,42 @@ required_anchors = {
         "planning_review_administratively_returned",
         "ToolFailure",
         "First-Class Issues",
+        "Completed-Parent Reauthoring",
         "coordinator_issue",
         "issue_read",
+        "coordinator_reopen",
         "completed or archived",
         "Issue text is never",
+        "complete additive descendant",
+        "eligible normalized brief",
+        "exactly twenty-six (26) tools",
+    ],
+    "docs/storage.md": [
+        schema_identity,
+        schema_digest,
+        "canonical v6 and v5 families",
+        "compiled v7 addition to v6",
+        "compiled v6 and v7",
+        "additions in order to v5",
+        "coordinator_reopen",
+        "coordinator_issue",
+        "issue_read",
+        "26-tool no-alias surface",
+    ],
+    "docs/dashboard.md": [
+        "bounded current-summary read model",
+        "separate from Review",
+        "at most 100 summaries",
+        "1,024 summaries globally",
+        "pre-bound selected set exactly",
+        "updated role-event sequence",
+        "canonical IssueId ascending",
+        "read-only and loopback-only",
+        "Existing coordinator document edit",
+        "coordinator_reopen",
+        "coordinator_issue",
+        "issue_read",
+        "exact compiled 26-tool",
     ],
     "skills/coordination/SKILL.md": [
         schema_identity,
@@ -266,17 +313,27 @@ required_anchors = {
         "review_cursor",
         "planning_review",
         "First-Class Issue Flow",
+        "Completed-Parent Reauthoring",
         "coordinator_issue",
         "issue_read",
+        "coordinator_reopen",
         "stale_generation",
         "Issue text is never implementation authority",
+        "complete additive descendant",
+        "one persistent project",
+        "normalized one-task brief",
     ],
     "docs/conformance.md": [
-        "exact 25-tool inventory",
+        "exact 26-tool inventory",
         "coordinator_issue",
         "issue_read",
-        "completed and archived entities",
+        "coordinator_reopen",
+        "completed and archived",
         "no lifecycle",
+        "cursor-pinned paging",
+        "complete descendant branch",
+        "authorized-publication",
+        "Compiled schemas",
     ],
 }
 for path, anchors in required_anchors.items():
@@ -290,8 +347,10 @@ if not str(plugin.get("version", "")).startswith(package["version"] + "+"):
 long_description = plugin.get("interface", {}).get("longDescription", "")
 for anchor in [
     "exact local v7 coordination plane",
-    "compiled 25-tool contract",
-    "first-class issue",
+    "compiled 26-tool contract",
+    "coordinator_reopen opens eligible completed parents",
+    "coordinator_issue mutates first-class issues",
+    "issue_read provides cursor-pinned readback",
 ]:
     if anchor not in long_description:
         raise SystemExit(f"plugin authority description missing: {anchor}")
@@ -310,19 +369,25 @@ if tool_rows != expected_tools:
 stale_claims = [
     "exact local " + "v6 coordination plane",
     "compiled " + "23-tool contract",
+    "compiled " + "25-tool contract",
     "exactly " + "23 tools",
+    "exactly " + "25 tools",
     "exactly twenty-three " + "(23) tools",
+    "exactly twenty-five " + "(25) tools",
+    "exact " + "25-tool inventory",
     "These reads expose the " + "v6 projection",
 ]
 for path, text in decoded.items():
     present = [claim for claim in stale_claims if claim in text]
     if present:
         raise SystemExit(f"stale authority claim in {path}: {present}")
-print("PASS authority comparisons (manifest, plugin, v7, 25 tools, issue guidance)")
+print("PASS authority comparisons (manifest, plugin, v7, 26 tools, issue/reopen/dashboard guidance)")
 PY
 
 cargo test --offline --locked --lib \
     coordination::tests::exact_v7_catalog_contains_bounded_extension_storage -- --exact
+cargo test --offline --locked --lib \
+    coordination::mcp::tests::router_schema::compiled_registry_adds_only_coordinator_reopen_as_tool_26 -- --exact
 cargo test --offline --locked --lib \
     coordination::mcp::tests::router_schema::router_inventory_exposes_the_exact_canonical_issue_tools_without_aliases -- --exact
 cargo test --offline --locked --lib \
@@ -341,29 +406,75 @@ cargo test --offline --locked --test coordination_runtime_contract \
     every_mcp_operation_has_pure_cli_help -- --exact
 
 root_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- --help)
+reopen_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_reopen --help)
 issue_mutation_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_issue --help)
 issue_read_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- issue_read --help)
 submit_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_submit --help)
 status_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_status --help)
 database_path=$(cargo run --offline --locked --bin surgeist-agent-mcp -- print-path)
 
-printf '%s\n' "$root_help" | grep -F 'coordinator_submit' >/dev/null
-printf '%s\n' "$root_help" | grep -F 'coordinator_status' >/dev/null
-printf '%s\n' "$root_help" | grep -F 'coordinator_issue' >/dev/null
-printf '%s\n' "$root_help" | grep -F 'issue_read' >/dev/null
-printf '%s\n' "$root_help" | grep -F 'print-path' >/dev/null
-test "$(printf '%s\n' "$root_help" | sed -n '/^MCP operation help:/,$p' | grep -E '^  [a-z][a-z_]*$' | wc -l | tr -d ' ')" -eq 25
-printf '%s\n' "$issue_mutation_help" | grep -F 'including completed or archived entities' >/dev/null
-printf '%s\n' "$issue_mutation_help" | grep -F 'Exact retries return the original result' >/dev/null
-printf '%s\n' "$issue_mutation_help" | grep -F 'stale_generation' >/dev/null
-printf '%s\n' "$issue_read_help" | grep -F 'cursor-pinned bounded issue list' >/dev/null
-printf '%s\n' "$issue_read_help" | grep -F "detail requires the issue's exact immutable attachment path" >/dev/null
-printf '%s\n' "$issue_read_help" | grep -F 'next_history_revision' >/dev/null
-printf '%s\n' "$submit_help" | grep -F 'review_report' >/dev/null
-printf '%s\n' "$status_help" | grep -F 'review_page' >/dev/null
+export root_help
+python3 <<'PY'
+import os
+import re
+
+expected = [
+    "coordinator_start",
+    "coordinator_next",
+    "coordinator_prompt",
+    "coordinator_create",
+    "coordinator_reopen",
+    "coordinator_issue",
+    "coordinator_edit",
+    "coordinator_publish",
+    "coordinator_verify",
+    "coordinator_submit",
+    "coordinator_status",
+    "coordinator_generate",
+    "worker_prompt",
+    "worker_verify",
+    "reviewer_prompt",
+    "reviewer_verify",
+    "document_read",
+    "document_search",
+    "issue_read",
+    "git_evidence",
+    "commit_validate",
+    "dashboard_open",
+    "tool_help",
+    "admin_correct",
+    "admin_import",
+    "admin_purge",
+]
+root_help = os.environ["root_help"]
+actual = re.findall(r"^  ([a-z][a-z_]*)$", root_help, re.MULTILINE)
+if actual != expected:
+    raise SystemExit(f"CLI root-help inventory mismatch: {actual}")
+if "print-path" not in root_help:
+    raise SystemExit("CLI root help omits print-path")
+PY
+unset root_help
+
+require_contains() {
+    case "$1" in
+        *"$2"*) ;;
+        *) echo "CLI help missing required text: $2" >&2; exit 1 ;;
+    esac
+}
+require_contains "$reopen_help" 'project, initiative, sequence, or cycle'
+require_contains "$reopen_help" 'Exact retries return the original result'
+require_contains "$reopen_help" 'stale_generation'
+require_contains "$issue_mutation_help" 'including completed or archived entities'
+require_contains "$issue_mutation_help" 'Exact retries return the original result'
+require_contains "$issue_mutation_help" 'stale_generation'
+require_contains "$issue_read_help" 'cursor-pinned bounded issue list'
+require_contains "$issue_read_help" "detail requires the issue's exact immutable attachment path"
+require_contains "$issue_read_help" 'next_history_revision'
+require_contains "$submit_help" 'review_report'
+require_contains "$status_help" 'review_page'
 case "$database_path" in
     /*) ;;
     *) echo "print-path did not return an absolute path" >&2; exit 1 ;;
 esac
 
-echo "PASS authority comparisons (v7 storage contract, 25-tool discovery/help, issue schemas/help, executable commands)"
+echo "PASS authority comparisons (v7 storage contract, 26-tool discovery/help, reopen/issue schemas/help, executable commands)"

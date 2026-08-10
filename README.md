@@ -75,7 +75,7 @@ remains ineligible until that task review is accepted.
 
 ## MCP And Dashboard Contract
 
-The exact no-alias 25-tool inventory is stated once in the
+The exact no-alias 26-tool inventory is stated once in the
 [MCP reference](docs/mcp-reference.md) and checked against the compiled router.
 Requests and results are typed Rust models with generated, fully inlined MCP
 schemas. Read operations default to compact text and accept `"format": "json"`
@@ -160,10 +160,55 @@ An issue is not a planning-review finding, lifecycle task, or structured
 document. Findings remain immutable review evidence tied to frozen planning
 revisions; tasks and documents remain the implementation authority.
 Issue text is never implementation authority: convert accepted issue intent
-into the canonical planning documents and task flow before implementing it.
+into canonical planning or an eligible normalized one-task brief before
+implementing it.
 Creating, editing, commenting on, transitioning, or resolving an issue does not advance,
 block, reopen, invalidate, or otherwise drive lifecycle, assignment, planning
 review, finding, or action-eligibility state.
+
+### Completed-Parent Reauthoring
+
+`coordinator_reopen` explicitly reopens one active completed project,
+initiative, sequence, or cycle for scoped additive planning. Tasks are never
+structural parents. The request uses the generation from scoped
+`coordinator_status`; an exact normalized retry returns the original
+byte-equivalent result, while a changed or stale request has no effect. A
+successful reopen creates one parent-scoped reauthoring session and makes the
+ordinary coordinator author action eligible.
+
+Reauthoring must add a complete descendant branch beneath the reopened parent:
+`I/S/C/T` for P, `S/C/T` for I, `C/T` for S, or `T` for C. The author publishes
+a complete replacement planning snapshot, a planning reviewer decides that
+replacement, and reconciliation preserves unaffected accepted history while
+reopening only the affected closure. New or changed task work and the required
+cycle holistic, initiative sprawl/SemVer, generation, and authorized-publication
+actions then complete through the normal lifecycle. Publication authority is
+still explicit; reopening or implementation authority never grants it.
+
+For a continuing stream of eligible one-task briefs, keep one persistent
+project instead of replacing it. Normalize each accepted brief, reopen the
+smallest appropriate completed P/I/S/C parent, author one complete single-task
+descendant branch, review the replacement snapshot, execute and review the
+affected work, and complete authorized publication. Every earlier brief,
+revision, review, Git span, allocation, and publication remains immutable
+history.
+
+### Dashboard Issue And Reopen Readback
+
+The dashboard projects current issue summaries separately from review findings.
+It sorts the complete selected set by state (`blocked`, `in_progress`, `open`,
+`resolved`, `closed`), then priority (`critical`, `high`, `normal`, `low`),
+updated role-event sequence descending, and canonical issue ID ascending. It
+retains at most 100 summaries per project and 1,024 globally while reporting
+exact pre-bound totals and truncation. Summaries contain attachment, title,
+state, priority, revision, comment count, and updated sequence; full detail and
+history remain in `issue_read`.
+
+Selected P/I/S/C items show current reopen eligibility, generation, and active
+session state. Tasks and ineligible states are explicit and non-actionable.
+These issue and reopen views are loopback and read-only; issue/reopen writes
+remain MCP-only. The existing coordinator document edit and revision-publication
+dashboard routes are preserved and do not gain issue or reopen authority.
 
 The `dashboard_open` tool returns a service-owned loopback URL. A scoped URL
 contains one full workspace provenance key, one project path, and one focus
@@ -199,6 +244,7 @@ checks/node-tests
 cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
 cargo build --offline --locked --release --bin surgeist-agent-mcp
 cargo run --offline --locked --bin surgeist-agent-mcp -- --help
+cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_reopen --help
 cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_issue --help
 cargo run --offline --locked --bin surgeist-agent-mcp -- issue_read --help
 cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
@@ -229,5 +275,9 @@ bundled guidance, tests, and published `main` candidate. The root `surgeist`
 repository separately owns its gitlink, public facade composition, product API
 generator, and generated API audit artifacts. A leaf change does not authorize
 root mutation. After a reviewed leaf candidate is published, hand off its exact
-commit and additive MCP contract effects; root promotion and API refresh require
-a separately authorized root integration cycle.
+commit and additive MCP contract effects. The three additive MCP methods add
+`CoordinatorReopen`, `CoordinatorIssue`, and `IssueRead` to the public exhaustive
+`ToolName` enum, which is a breaking Rust API change for exhaustive downstream
+matches. Root pointer promotion and root-owned API-audit refresh require a
+separately authorized root integration cycle; this leaf guidance neither
+performs that work nor claims a not-yet-published immutable leaf SHA.
