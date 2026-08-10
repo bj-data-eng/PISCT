@@ -93,6 +93,12 @@ impl CoordinationStore {
                 observed: command.expected_generation().get(),
             });
         }
+        require_no_active_project_assignment(
+            &transaction,
+            command.actor_workspace_id(),
+            &project_path,
+        )
+        .await?;
         if parent_reauthoring_storage::active_project_session(
             &transaction,
             command.actor_workspace_id(),
@@ -105,13 +111,6 @@ impl CoordinationStore {
                 command.scope().parent().clone(),
             ));
         }
-        require_no_active_project_assignment(
-            &transaction,
-            command.actor_workspace_id(),
-            &project_path,
-        )
-        .await?;
-
         let author_generation = next_action_generation(
             &transaction,
             command.actor_workspace_id(),

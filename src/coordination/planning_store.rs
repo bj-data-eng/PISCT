@@ -1861,6 +1861,10 @@ pub(super) fn validate_planning_replay(
             NormalizedCommand::Create(command),
             PlanningEventPayload::CanonicalEntityCreated(event),
         ) => {
+            let expected_session_origin = command
+                .authorization()
+                .and_then(|authorization| authorization.frozen.parent_reauthoring.as_ref())
+                .map(|authority| authority.session_id());
             let expected_path = match command.parent() {
                 Some(parent) => {
                     parent.child_with_code(u64::from(event.path().numeric_code().get()))
@@ -1874,7 +1878,8 @@ pub(super) fn validate_planning_replay(
                 command.as_ref() == event.intent()
                     && &expected_path == event.path()
                     && command.kind() == event.path().kind()
-                    && (command.kind() == EntityKind::Project) == event.repository_id().is_some(),
+                    && (command.kind() == EntityKind::Project) == event.repository_id().is_some()
+                    && event.parent_reauthoring_session_origin() == expected_session_origin,
             )
         }
         (NormalizedCommand::EditDocument(command), PlanningEventPayload::DocumentEdited(event)) => {

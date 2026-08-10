@@ -354,6 +354,68 @@ impl<'de> Deserialize<'de> for ParentInterruptedStage {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FrozenParentReauthoringAuthority {
+    session_id: ParentReauthoringSessionId,
+    generation: ParentReauthoringGeneration,
+    base_snapshot_id: PlanningSnapshotId,
+    base_snapshot_digest: ContentDigest,
+    interrupted_stage: ParentInterruptedStage,
+    scope: ParentReauthoringScope,
+    parent_entity_id: EntityId,
+}
+
+impl FrozenParentReauthoringAuthority {
+    pub(super) fn new(
+        session_id: ParentReauthoringSessionId,
+        generation: ParentReauthoringGeneration,
+        base_snapshot_id: PlanningSnapshotId,
+        base_snapshot_digest: ContentDigest,
+        interrupted_stage: ParentInterruptedStage,
+        scope: ParentReauthoringScope,
+        parent_entity_id: EntityId,
+    ) -> Self {
+        Self {
+            session_id,
+            generation,
+            base_snapshot_id,
+            base_snapshot_digest,
+            interrupted_stage,
+            scope,
+            parent_entity_id,
+        }
+    }
+
+    pub(super) const fn session_id(&self) -> &ParentReauthoringSessionId {
+        &self.session_id
+    }
+
+    pub(super) const fn generation(&self) -> ParentReauthoringGeneration {
+        self.generation
+    }
+
+    pub(super) const fn base_snapshot_id(&self) -> &PlanningSnapshotId {
+        &self.base_snapshot_id
+    }
+
+    pub(super) const fn base_snapshot_digest(&self) -> &ContentDigest {
+        &self.base_snapshot_digest
+    }
+
+    pub(super) const fn interrupted_stage(&self) -> ParentInterruptedStage {
+        self.interrupted_stage
+    }
+
+    pub(super) const fn scope(&self) -> &ParentReauthoringScope {
+        &self.scope
+    }
+
+    pub(super) const fn parent_entity_id(&self) -> &EntityId {
+        &self.parent_entity_id
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub(super) struct ParentReauthoringRequestKey(String);

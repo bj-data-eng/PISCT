@@ -3,15 +3,15 @@ use serde::Serialize;
 use turso::{Connection, Error as TursoError, Value};
 
 use super::{
-    domain::{EventId, WorkspaceId},
+    domain::{EntityId, EventId, WorkspaceId},
     lifecycle::{
-        ActionRecord, LifecycleAdvance, LifecycleError, StoredActionKind, StoredAssignmentState,
-        stage_text, to_i64,
+        ActionRecord, LifecycleAdvance, LifecycleError, StoredActionKind, stage_text, to_i64,
     },
     parent_reauthoring::{
         ParentReauthoringOpenCommand, ParentReauthoringOpenResult, ParentReauthoringSession,
+        ParentReauthoringSessionId,
     },
-    path::EntityKind,
+    path::{EntityKind, HierarchyPath},
     transaction_boundary::StoreSql as _,
 };
 
@@ -270,6 +270,19 @@ pub(super) async fn validate_persisted_opened(
     let row = rows.next().await?.ok_or_else(|| {
         LifecycleError::Corrupt("parent reauthoring author action is missing".into())
     })?;
+    let persisted_state = row.get::<String>(7)?;
+    let persisted_assignment = row.get::<Option<String>>(9)?;
+    let persisted_last_sequence = u64::try_from(row.get::<i64>(13)?).ok();
+    let mutable_action_matches = match persisted_state.as_str() {
+        "pending" => {
+            persisted_assignment.is_none() && persisted_last_sequence == Some(event_sequence)
+        }
+        "checked_out" | "blocked" => {
+            persisted_assignment.is_some()
+                && persisted_last_sequence.is_some_and(|sequence| sequence >= event_sequence)
+        }
+        _ => false,
+    };
     let action_matches = row.get::<String>(0)? == action.workspace_id.to_string()
         && row.get::<String>(1)? == action.project_path.to_string()
         && row.get::<String>(2)? == action.target_path.to_string()
@@ -277,9 +290,7 @@ pub(super) async fn validate_persisted_opened(
         && row.get::<String>(4)? == role_text(action.role)
         && row.get::<String>(5)? == action_text(action.action)
         && row.get::<String>(6)? == stage_text(action.stage)
-        && row.get::<String>(7)? == state_text(action.state)
         && u32::try_from(row.get::<i64>(8)?).ok() == Some(action.precedence)
-        && row.get::<Option<String>>(9)? == action.assignment_id.as_ref().map(ToString::to_string)
         && row.get::<Option<String>>(10)?
             == action
                 .planning_snapshot_id
@@ -291,7 +302,7 @@ pub(super) async fn validate_persisted_opened(
                 .as_ref()
                 .map(|digest| digest.as_str().to_owned())
         && row.get::<Option<i64>>(12)?.is_none()
-        && u64::try_from(row.get::<i64>(13)?).ok() == Some(event_sequence)
+        && mutable_action_matches
         && rows.next().await?.is_none();
     if !action_matches {
         return Err(LifecycleError::Corrupt(
@@ -345,17 +356,6 @@ const fn action_text(action: StoredActionKind) -> &'static str {
     }
 }
 
-const fn state_text(state: StoredAssignmentState) -> &'static str {
-    match state {
-        StoredAssignmentState::Pending => "pending",
-        StoredAssignmentState::CheckedOut => "checked_out",
-        StoredAssignmentState::Blocked => "blocked",
-        StoredAssignmentState::Completed => "completed",
-        StoredAssignmentState::Accepted => "accepted",
-        StoredAssignmentState::Returned => "returned",
-    }
-}
-
 const fn kind_text(kind: EntityKind) -> &'static str {
     match kind {
         EntityKind::Project => "project",
@@ -364,6 +364,33 @@ const fn kind_text(kind: EntityKind) -> &'static str {
         EntityKind::Cycle => "cycle",
         EntityKind::Task => "task",
     }
+}
+
+pub(super) async fn insert_created_entity(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    session_id: &ParentReauthoringSessionId,
+    entity_id: &EntityId,
+    path: &HierarchyPath,
+    creation_sequence: u64,
+) -> Result<(), LifecycleError> {
+    connection
+        .sql_execute(
+            "INSERT INTO coordination_parent_reauthoring_entities (
+                workspace_id, session_id, entity_id, canonical_path,
+                entity_kind, creation_sequence
+             ) VALUES (?, ?, ?, ?, ?, ?)",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(session_id.as_str().to_owned()),
+                Value::Text(entity_id.to_string()),
+                Value::Text(path.to_string()),
+                Value::Text(kind_text(path.kind()).to_owned()),
+                Value::Integer(to_i64(creation_sequence)?),
+            ],
+        )
+        .await?;
+    Ok(())
 }
 
 #[cfg(test)]

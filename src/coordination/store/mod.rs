@@ -1154,6 +1154,11 @@ async fn require_current_create_authorization(
     authorization: &CoordinatorCreateAuthorization,
 ) -> Result<(), CoordinationStoreError> {
     let frozen = &authorization.frozen;
+    let required_stage = if frozen.parent_reauthoring.is_some() {
+        "reauthoring"
+    } else {
+        "authored_planning"
+    };
     let count = scalar_u64(
         connection,
         "SELECT COUNT(*)
@@ -1166,7 +1171,7 @@ async fn require_current_create_authorization(
            AND action.generation = ?
            AND action.role = 'coordinator'
            AND action.action_kind = 'author'
-           AND action.lifecycle_stage = 'authored_planning'
+           AND action.lifecycle_stage = ?
            AND action.state = 'checked_out'
            AND action.invalidated_sequence IS NULL
            AND context.workspace_id = ?
@@ -1178,6 +1183,7 @@ async fn require_current_create_authorization(
             Value::Text(frozen.target.workspace_id.to_string()),
             Value::Text(frozen.assignment_path.to_string()),
             Value::Integer(to_i64(frozen.generation)?),
+            Value::Text(required_stage.to_owned()),
             Value::Text(frozen.target.workspace_id.to_string()),
             Value::Text(frozen.assignment_path.to_string()),
             Value::Integer(to_i64(frozen.generation)?),
@@ -1186,13 +1192,93 @@ async fn require_current_create_authorization(
     )
     .await?;
     match count {
-        1 => Ok(()),
+        1 => {
+            if let Some(session) = &frozen.parent_reauthoring {
+                require_reauthoring_create_authorization(connection, authorization, session)
+                    .await?;
+            }
+            Ok(())
+        }
         0 => Err(CoordinationStoreError::CreateAuthorizationDenied),
         _ => Err(CoordinationStoreError::CorruptLedger {
             sequence: 0,
             reason: "create authorization resolves to multiple current assignments".into(),
         }),
     }
+}
+
+async fn require_reauthoring_create_authorization(
+    connection: &Connection,
+    authorization: &CoordinatorCreateAuthorization,
+    session: &super::parent_reauthoring::FrozenParentReauthoringAuthority,
+) -> Result<(), CoordinationStoreError> {
+    let frozen = &authorization.frozen;
+    if frozen.stage != super::domain::LifecycleStage::Reauthoring
+        || frozen.role != super::domain::CoordinationRole::Coordinator
+        || frozen.action != "author"
+        || frozen.actor != frozen.target
+        || frozen.assignment_path != *session.scope().parent()
+        || frozen.authorized_scope_id != *session.parent_entity_id()
+        || frozen.planning_snapshot_id != *session.base_snapshot_id()
+        || frozen.planning_snapshot_digest != *session.base_snapshot_digest()
+    {
+        return Err(CoordinationStoreError::CreateAuthorizationDenied);
+    }
+    let session_count = scalar_u64(
+        connection,
+        "SELECT COUNT(*)
+         FROM coordination_parent_reauthoring_projection session
+         JOIN coordination_action_projection action
+           ON action.workspace_id = session.workspace_id
+          AND action.action_id = session.author_action_id
+         WHERE session.workspace_id = ? AND session.session_id = ?
+           AND session.parent_entity_id = ? AND session.parent_path = ?
+           AND session.generation = ? AND session.accepted_snapshot_id = ?
+           AND session.accepted_snapshot_digest = ? AND session.interrupted_stage = ?
+           AND session.state = 'authoring'
+           AND action.assignment_id = ? AND action.generation = ?
+           AND action.lifecycle_stage = 'reauthoring' AND action.state = 'checked_out'
+           AND action.invalidated_sequence IS NULL",
+        vec![
+            Value::Text(frozen.target.workspace_id.to_string()),
+            Value::Text(session.session_id().as_str().to_owned()),
+            Value::Text(session.parent_entity_id().to_string()),
+            Value::Text(session.scope().parent().to_string()),
+            Value::Integer(to_i64(session.generation().get())?),
+            Value::Text(session.base_snapshot_id().to_string()),
+            Value::Text(session.base_snapshot_digest().as_str().to_owned()),
+            Value::Text(super::lifecycle::stage_text(session.interrupted_stage().get()).to_owned()),
+            Value::Text(frozen.assignment_id.to_string()),
+            Value::Integer(to_i64(frozen.generation)?),
+        ],
+    )
+    .await?;
+    if session_count != 1 {
+        return Err(CoordinationStoreError::CreateAuthorizationDenied);
+    }
+    let parent_is_reopened = authorization.parent_path == *session.scope().parent()
+        && authorization.parent_entity_id == *session.parent_entity_id();
+    let parent_is_session_created = if parent_is_reopened {
+        false
+    } else {
+        exists(
+            connection,
+            "SELECT 1 FROM coordination_parent_reauthoring_entities
+             WHERE workspace_id = ? AND session_id = ? AND entity_id = ?
+               AND canonical_path = ? AND entity_kind <> 'task' LIMIT 1",
+            vec![
+                Value::Text(frozen.target.workspace_id.to_string()),
+                Value::Text(session.session_id().as_str().to_owned()),
+                Value::Text(authorization.parent_entity_id.to_string()),
+                Value::Text(authorization.parent_path.to_string()),
+            ],
+        )
+        .await?
+    };
+    if !parent_is_reopened && !parent_is_session_created {
+        return Err(CoordinationStoreError::CreateAuthorizationDenied);
+    }
+    Ok(())
 }
 
 async fn require_active_parent(
@@ -1511,6 +1597,10 @@ async fn semantic_create_result(
         .authorization()
         .map(serde_json::to_string)
         .transpose()?;
+    let expected_session_origin = intent
+        .authorization()
+        .and_then(|authorization| authorization.frozen.parent_reauthoring.as_ref())
+        .map(|authority| authority.session_id());
     let expected_intent_digest = sha256::digest_hex(intent_json.as_bytes());
     let target = intent.target();
     if intent.request_key() != request_key
@@ -1520,6 +1610,7 @@ async fn semantic_create_result(
         || event_intent.as_ref() != &intent
         || created_event.intent() != &intent
         || created_event.path() != &canonical_path
+        || created_event.parent_reauthoring_session_origin() != expected_session_origin
         || intent_digest.as_str() != expected_intent_digest
         || authorization_json != expected_authorization
         || stored_kind != entity_kind_name(intent.kind())
@@ -2269,6 +2360,30 @@ async fn apply_payload(
                 }
             }
             apply_planning_event(connection, payload, event_sequence).await?;
+            if let PlanningEventPayload::CanonicalEntityCreated(event) = payload
+                && let Some(session_id) = event.parent_reauthoring_session_origin()
+                && exists(
+                    connection,
+                    "SELECT 1 FROM sqlite_schema
+                     WHERE type = 'table' AND name = 'coordination_parent_reauthoring_entities'",
+                    Vec::new(),
+                )
+                .await?
+            {
+                super::parent_reauthoring_storage::insert_created_entity(
+                    connection,
+                    &event.intent().target().workspace_id,
+                    session_id,
+                    event.entity_id(),
+                    event.path(),
+                    event_sequence,
+                )
+                .await
+                .map_err(|error| CoordinationStoreError::CorruptLedger {
+                    sequence: event_sequence,
+                    reason: error.to_string(),
+                })?;
+            }
             if let Some(cursor) = application.allocation_cursor {
                 record_planning_allocations(
                     connection,
@@ -2806,6 +2921,10 @@ pub(super) async fn validate_specialized_receipts_read_only(
             .authorization()
             .map(serde_json::to_string)
             .transpose()?;
+        let expected_session_origin = intent
+            .authorization()
+            .and_then(|authorization| authorization.frozen.parent_reauthoring.as_ref())
+            .map(|authority| authority.session_id());
         let supplied_authorization = intent.authorization().map(|authorization| {
             (
                 &authorization.frozen.assignment_path,
@@ -2847,6 +2966,7 @@ pub(super) async fn validate_specialized_receipts_read_only(
             }
         };
         if event.intent() != intent.as_ref()
+            || event.parent_reauthoring_session_origin() != expected_session_origin
             || stored_actor != *intent.actor()
             || stored_target != *intent.target()
             || stored_request_key != *intent.request_key()
@@ -3078,6 +3198,184 @@ pub(super) async fn validate_core_ledger_read_only(
     let scratch_connection = scratch.connect()?;
     scratch_connection.sql_execute_batch(SCHEMA_V5).await?;
     apply_replay_events(&scratch_connection, &events).await
+}
+
+pub(super) async fn validate_parent_reauthoring_entity_origins_read_only(
+    source: &Connection,
+) -> Result<(), CoordinationStoreError> {
+    let mut rows = source
+        .sql_query(
+            "SELECT sequence, workspace_id, command_json, payload_json
+             FROM coordination_events WHERE kind = 'entity_created' ORDER BY sequence",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    let mut derived_count = 0_u64;
+    while let Some(row) = rows.next().await? {
+        let sequence = from_i64(row.get::<i64>(0)?, 0)?;
+        let stored_workspace = WorkspaceId::parse(row.get::<String>(1)?)?;
+        let command = serde_json::from_str::<NormalizedCommand>(&row.get::<String>(2)?)
+            .map_err(|error| corrupt_ledger(sequence, error))?;
+        let payload = serde_json::from_str::<StoredEventPayload>(&row.get::<String>(3)?)
+            .map_err(|error| corrupt_ledger(sequence, error))?;
+        let (
+            NormalizedCommand::Create(intent),
+            StoredEventPayload::Planning(PlanningEventPayload::CanonicalEntityCreated(event)),
+        ) = (command, payload)
+        else {
+            return Err(corrupt_ledger(
+                sequence,
+                "entity-created envelope does not contain canonical create data",
+            ));
+        };
+        let Some(session_id) = event.parent_reauthoring_session_origin() else {
+            continue;
+        };
+        derived_count = derived_count
+            .checked_add(1)
+            .ok_or_else(|| corrupt_ledger(sequence, "reauthoring entity count overflow"))?;
+        let authorization = intent.authorization().ok_or_else(|| {
+            corrupt_ledger(
+                sequence,
+                "reauthoring entity event has no create authorization",
+            )
+        })?;
+        let frozen = &authorization.frozen;
+        let session = frozen.parent_reauthoring.as_ref().ok_or_else(|| {
+            corrupt_ledger(
+                sequence,
+                "reauthoring entity event has no frozen session authority",
+            )
+        })?;
+        if session.session_id() != session_id
+            || stored_workspace != intent.target().workspace_id
+            || intent.actor() != intent.target()
+            || frozen.target != *intent.target()
+            || frozen.actor != *intent.actor()
+            || frozen.stage != super::domain::LifecycleStage::Reauthoring
+            || frozen.role != super::domain::CoordinationRole::Coordinator
+            || frozen.action != "author"
+            || frozen.assignment_path != *session.scope().parent()
+            || frozen.authorized_scope_id != *session.parent_entity_id()
+            || frozen.planning_snapshot_id != *session.base_snapshot_id()
+            || frozen.planning_snapshot_digest != *session.base_snapshot_digest()
+            || intent.parent() != Some(&authorization.parent_path)
+            || intent.parent_entity_id() != Some(&authorization.parent_entity_id)
+            || event.intent() != intent.as_ref()
+            || event.path().parent().as_ref() != intent.parent()
+            || event.path().kind() != intent.kind()
+        {
+            return Err(corrupt_ledger(
+                sequence,
+                "reauthoring entity event authority, workspace, path, or kind diverges",
+            ));
+        }
+        let session_action_count = scalar_u64(
+            source,
+            "SELECT COUNT(*)
+             FROM coordination_parent_reauthoring_projection session
+             JOIN coordination_action_projection action
+               ON action.workspace_id = session.workspace_id
+              AND action.action_id = session.author_action_id
+             JOIN coordination_role_assignment_context context
+               ON context.assignment_id = action.assignment_id
+             WHERE session.workspace_id = ? AND session.session_id = ?
+               AND session.parent_entity_id = ? AND session.parent_path = ?
+               AND session.generation = ? AND session.accepted_snapshot_id = ?
+               AND session.accepted_snapshot_digest = ? AND session.interrupted_stage = ?
+               AND session.state = 'authoring'
+               AND action.assignment_id = ? AND action.target_path = session.parent_path
+               AND action.generation = ? AND action.role = 'coordinator'
+               AND action.action_kind = 'author' AND action.lifecycle_stage = 'reauthoring'
+               AND action.state = 'checked_out' AND action.invalidated_sequence IS NULL
+               AND context.context_digest = ?",
+            vec![
+                Value::Text(stored_workspace.to_string()),
+                Value::Text(session_id.as_str().to_owned()),
+                Value::Text(session.parent_entity_id().to_string()),
+                Value::Text(session.scope().parent().to_string()),
+                Value::Integer(to_i64(session.generation().get())?),
+                Value::Text(session.base_snapshot_id().to_string()),
+                Value::Text(session.base_snapshot_digest().as_str().to_owned()),
+                Value::Text(
+                    super::lifecycle::stage_text(session.interrupted_stage().get()).to_owned(),
+                ),
+                Value::Text(frozen.assignment_id.to_string()),
+                Value::Integer(to_i64(frozen.generation)?),
+                Value::Text(authorization.context_digest.as_str().to_owned()),
+            ],
+        )
+        .await?;
+        if session_action_count != 1 {
+            return Err(corrupt_ledger(
+                sequence,
+                "reauthoring entity event has no matching active session author authority",
+            ));
+        }
+        let parent_is_reopened = authorization.parent_path == *session.scope().parent()
+            && authorization.parent_entity_id == *session.parent_entity_id();
+        let parent_is_prior_session_entity = if parent_is_reopened {
+            false
+        } else {
+            exists(
+                source,
+                "SELECT 1 FROM coordination_parent_reauthoring_entities
+                 WHERE workspace_id = ? AND session_id = ? AND entity_id = ?
+                   AND canonical_path = ? AND entity_kind <> 'task'
+                   AND creation_sequence < ? LIMIT 1",
+                vec![
+                    Value::Text(stored_workspace.to_string()),
+                    Value::Text(session_id.as_str().to_owned()),
+                    Value::Text(authorization.parent_entity_id.to_string()),
+                    Value::Text(authorization.parent_path.to_string()),
+                    Value::Integer(to_i64(sequence)?),
+                ],
+            )
+            .await?
+        };
+        if !parent_is_reopened && !parent_is_prior_session_entity {
+            return Err(corrupt_ledger(
+                sequence,
+                "reauthoring entity event parent is not the reopened parent or a prior same-session entity",
+            ));
+        }
+        let projection_count = scalar_u64(
+            source,
+            "SELECT COUNT(*) FROM coordination_parent_reauthoring_entities
+             WHERE workspace_id = ? AND session_id = ? AND entity_id = ?
+               AND canonical_path = ? AND entity_kind = ? AND creation_sequence = ?",
+            vec![
+                Value::Text(stored_workspace.to_string()),
+                Value::Text(session_id.as_str().to_owned()),
+                Value::Text(event.entity_id().to_string()),
+                Value::Text(event.path().to_string()),
+                Value::Text(entity_kind_name(event.path().kind()).to_owned()),
+                Value::Integer(to_i64(sequence)?),
+            ],
+        )
+        .await?;
+        if projection_count != 1 {
+            return Err(corrupt_ledger(
+                sequence,
+                "reauthoring entity projection does not match its authoritative creation event",
+            ));
+        }
+    }
+    let observed_count = scalar_u64(
+        source,
+        "SELECT COUNT(*) FROM coordination_parent_reauthoring_entities",
+        Vec::new(),
+    )
+    .await?;
+    if observed_count != derived_count {
+        return Err(corrupt_ledger(
+            0,
+            format!(
+                "coordination_parent_reauthoring_entities row count {observed_count} disagrees with {derived_count} authoritative creation origins"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 async fn validate_raw_event_relations(

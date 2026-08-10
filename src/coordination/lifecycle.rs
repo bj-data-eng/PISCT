@@ -47,7 +47,11 @@ use super::{
     git_store::{GitStoreError, ReservationRelease, release_git_reservation_in_transaction},
     issue_mutation::IssueMutationEvent,
     issues::{IssueId, IssueModelError, IssueOperation},
-    parent_reauthoring::{ParentReauthoringOpenCommand, ParentReauthoringSession},
+    parent_reauthoring::{
+        FrozenParentReauthoringAuthority, ParentInterruptedStage, ParentReauthoringGeneration,
+        ParentReauthoringOpenCommand, ParentReauthoringScope, ParentReauthoringSession,
+        ParentReauthoringSessionId,
+    },
     path::{EntityKind, HierarchyPath},
     prompt::{PromptError, planning_context_digest_with_connection},
     review_status::{ReviewStatusError, read_review_status},
@@ -958,24 +962,7 @@ async fn validate_parent_reauthoring_opened_events_read_only(
 async fn validate_parent_reauthoring_entity_origins_read_only(
     source: &Connection,
 ) -> Result<(), CoordinationStoreError> {
-    // T02 has no event that can originate an entity row. T03 replaces this one
-    // authority boundary with replayed entity origins instead of bypassing it.
-    let observed = scalar_u64(
-        source,
-        "SELECT COUNT(*) FROM coordination_parent_reauthoring_entities",
-        Vec::new(),
-    )
-    .await
-    .map_err(|error| parent_reauthoring_ledger_corrupt(0, error))?;
-    if observed != 0 {
-        return Err(parent_reauthoring_ledger_corrupt(
-            0,
-            format!(
-                "coordination_parent_reauthoring_entities contains {observed} rows without replayed entity origins"
-            ),
-        ));
-    }
-    Ok(())
+    super::store::validate_parent_reauthoring_entity_origins_read_only(source).await
 }
 
 #[cfg(test)]
@@ -2101,6 +2088,7 @@ impl CoordinationStore {
                 LifecycleError::Corrupt("action has no planning snapshot digest".into())
             })?;
         let repository_basis_digest = repository_basis_digest(repository_basis)?;
+        let parent_reauthoring = frozen_parent_reauthoring_authority(&connection, action).await?;
         Ok(FrozenCoordinatorAuthority {
             assignment_id: assignment_id.clone(),
             assignment_path: action.target_path.clone(),
@@ -2116,6 +2104,7 @@ impl CoordinationStore {
             planning_snapshot_digest,
             repository_basis_digest,
             prompt_basis_digest: prompt_basis_digest.clone(),
+            parent_reauthoring,
         })
     }
 
@@ -2187,7 +2176,10 @@ impl CoordinationStore {
 
         let creation_authorization = if action.role == CoordinationRole::Coordinator
             && action.action == StoredActionKind::Author
-            && action.stage == LifecycleStage::AuthoredPlanning
+            && matches!(
+                action.stage,
+                LifecycleStage::AuthoredPlanning | LifecycleStage::Reauthoring
+            )
             && action.state == StoredAssignmentState::CheckedOut
         {
             Some(
@@ -2241,7 +2233,7 @@ impl CoordinationStore {
                    AND context.context_digest = ?
                    AND action.role = 'coordinator'
                    AND action.action_kind = 'author'
-                   AND action.lifecycle_stage = 'authored_planning'
+                   AND action.lifecycle_stage IN ('authored_planning', 'reauthoring')
                    AND action.state = 'checked_out'
                    AND action.invalidated_sequence IS NULL
                  ORDER BY action.workspace_id, action.precedence, action.action_id
@@ -6960,6 +6952,7 @@ fn validate_static_assignment_authority(
                 })?
                 .as_str()
         || action.planning_snapshot_digest.as_ref() != Some(&context.snapshot_digest)
+        || (action.stage == LifecycleStage::Reauthoring) != authority.parent_reauthoring.is_some()
     {
         return Err(LifecycleError::Corrupt(
             "frozen assignment authority does not match its action".into(),
@@ -7023,7 +7016,95 @@ async fn validate_live_assignment_authority(
             "authorized project or scope identity is stale".into(),
         ));
     }
+    if let Some(frozen) = &authority.parent_reauthoring {
+        let live = frozen_parent_reauthoring_authority(connection, action)
+            .await?
+            .ok_or_else(|| {
+                LifecycleError::AuthorizationDenied(
+                    "parent reauthoring session is no longer active".into(),
+                )
+            })?;
+        if &live != frozen {
+            return Err(LifecycleError::AuthorizationDenied(
+                "parent reauthoring session authority has diverged".into(),
+            ));
+        }
+    }
     Ok(())
+}
+
+async fn frozen_parent_reauthoring_authority(
+    connection: &Connection,
+    action: &ActionRecord,
+) -> Result<Option<FrozenParentReauthoringAuthority>, LifecycleError> {
+    if action.stage != LifecycleStage::Reauthoring {
+        return Ok(None);
+    }
+    if action.role != CoordinationRole::Coordinator
+        || action.action != StoredActionKind::Author
+        || action.target_path.kind() == EntityKind::Task
+    {
+        return Err(LifecycleError::Corrupt(
+            "reauthoring stage is not a parent coordinator-author action".into(),
+        ));
+    }
+    let mut rows = connection
+        .sql_query(
+            "SELECT session_id, generation, accepted_snapshot_id,
+                    accepted_snapshot_digest, interrupted_stage, parent_path,
+                    parent_entity_id, project_entity_id, state, author_action_id
+             FROM coordination_parent_reauthoring_projection
+             WHERE workspace_id = ? AND author_action_id = ? LIMIT 2",
+            vec![
+                Value::Text(action.workspace_id.to_string()),
+                Value::Text(action.action_id.clone()),
+            ],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("reauthoring author action has no session projection".into())
+    })?;
+    let session_id = ParentReauthoringSessionId::parse(row.get::<String>(0)?)?;
+    let generation = ParentReauthoringGeneration::new(from_i64(row.get::<i64>(1)?)?)?;
+    let base_snapshot_id = PlanningSnapshotId::parse(row.get::<String>(2)?)?;
+    let base_snapshot_digest = ContentDigest::parse(row.get::<String>(3)?)?;
+    let interrupted_stage = ParentInterruptedStage::new(parse_stage(&row.get::<String>(4)?)?)?;
+    let scope = ParentReauthoringScope::new(HierarchyPath::parse(&row.get::<String>(5)?)?)?;
+    let parent_entity_id = EntityId::parse(row.get::<String>(6)?)?;
+    let project_entity_id = EntityId::parse(row.get::<String>(7)?)?;
+    let state = row.get::<String>(8)?;
+    let author_action_id = row.get::<String>(9)?;
+    if rows.next().await?.is_some()
+        || state != "authoring"
+        || author_action_id != action.action_id
+        || scope.parent() != &action.target_path
+        || base_snapshot_id.as_str()
+            != action
+                .planning_snapshot_id
+                .as_ref()
+                .ok_or_else(|| {
+                    LifecycleError::Corrupt("reauthoring action has no snapshot".into())
+                })?
+                .as_str()
+        || action.planning_snapshot_digest.as_ref() != Some(&base_snapshot_digest)
+        || parent_entity_id
+            != active_entity_id(connection, &action.workspace_id, &action.target_path).await?
+        || project_entity_id
+            != active_entity_id(connection, &action.workspace_id, &action.project_path).await?
+    {
+        return Err(LifecycleError::Corrupt(
+            "reauthoring author action diverges from its session projection".into(),
+        ));
+    }
+    Ok(Some(FrozenParentReauthoringAuthority::new(
+        session_id,
+        generation,
+        base_snapshot_id,
+        base_snapshot_digest,
+        interrupted_stage,
+        scope,
+        parent_entity_id,
+    )))
 }
 
 async fn validate_live_assignment_snapshot(
@@ -7096,7 +7177,10 @@ async fn resolve_creation_authorization(
 ) -> Result<CoordinatorCreateAuthorization, LifecycleError> {
     if action.role != CoordinationRole::Coordinator
         || action.action != StoredActionKind::Author
-        || action.stage != LifecycleStage::AuthoredPlanning
+        || !matches!(
+            action.stage,
+            LifecycleStage::AuthoredPlanning | LifecycleStage::Reauthoring
+        )
         || action.state != StoredAssignmentState::CheckedOut
     {
         return Err(LifecycleError::AuthorizationDenied(
@@ -7111,6 +7195,43 @@ async fn resolve_creation_authorization(
     }
     let parent_entity_id =
         active_entity_id(connection, &authority.target.workspace_id, parent).await?;
+    if let Some(session) = &authority.parent_reauthoring {
+        let parent_is_reopened =
+            parent == session.scope().parent() && &parent_entity_id == session.parent_entity_id();
+        let parent_is_session_created = if parent_is_reopened {
+            false
+        } else {
+            let mut rows = connection
+                .sql_query(
+                    "SELECT entity_kind FROM coordination_parent_reauthoring_entities
+                     WHERE workspace_id = ? AND session_id = ? AND entity_id = ?
+                       AND canonical_path = ? LIMIT 2",
+                    vec![
+                        Value::Text(authority.target.workspace_id.to_string()),
+                        Value::Text(session.session_id().as_str().to_owned()),
+                        Value::Text(parent_entity_id.to_string()),
+                        Value::Text(parent.to_string()),
+                    ],
+                )
+                .await?;
+            let created_kind = rows
+                .next()
+                .await?
+                .map(|row| row.get::<String>(0))
+                .transpose()?;
+            if rows.next().await?.is_some() {
+                return Err(LifecycleError::Corrupt(
+                    "reauthoring parent has ambiguous session provenance".into(),
+                ));
+            }
+            created_kind.is_some_and(|kind| kind != "task")
+        };
+        if !parent_is_reopened && !parent_is_session_created {
+            return Err(LifecycleError::AuthorizationDenied(
+                "reauthoring creation parent was not created by this session".into(),
+            ));
+        }
+    }
     let current_cursor =
         workspace_allocation_cursor(connection, &authority.target.workspace_id).await?;
     if let Some(expected) = expected_cursor

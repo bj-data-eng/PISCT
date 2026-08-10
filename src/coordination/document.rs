@@ -981,22 +981,30 @@ pub(super) struct CanonicalEntityCreatedEvent {
     document_id: DocumentId,
     path: HierarchyPath,
     repository_id: Option<RepositoryId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent_reauthoring_session_origin:
+        Option<super::parent_reauthoring::ParentReauthoringSessionId>,
 }
 
 impl CanonicalEntityCreatedEvent {
-    pub(super) const fn new(
+    pub(super) fn new(
         intent: NormalizedCreateIntent,
         entity_id: EntityId,
         document_id: DocumentId,
         path: HierarchyPath,
         repository_id: Option<RepositoryId>,
     ) -> Self {
+        let parent_reauthoring_session_origin = intent
+            .authorization()
+            .and_then(|authorization| authorization.frozen.parent_reauthoring.as_ref())
+            .map(|authority| authority.session_id().clone());
         Self {
             intent,
             entity_id,
             document_id,
             path,
             repository_id,
+            parent_reauthoring_session_origin,
         }
     }
 
@@ -1018,6 +1026,12 @@ impl CanonicalEntityCreatedEvent {
 
     pub(super) const fn repository_id(&self) -> Option<&RepositoryId> {
         self.repository_id.as_ref()
+    }
+
+    pub(super) const fn parent_reauthoring_session_origin(
+        &self,
+    ) -> Option<&super::parent_reauthoring::ParentReauthoringSessionId> {
+        self.parent_reauthoring_session_origin.as_ref()
     }
 }
 
