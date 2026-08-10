@@ -3287,7 +3287,8 @@ pub(super) async fn validate_parent_reauthoring_entity_origins_read_only(
                AND action.assignment_id = ? AND action.target_path = session.parent_path
                AND action.generation = ? AND action.role = 'coordinator'
                AND action.action_kind = 'author' AND action.lifecycle_stage = 'reauthoring'
-               AND action.state = 'checked_out' AND action.invalidated_sequence IS NULL
+               AND action.state IN ('checked_out', 'blocked')
+               AND action.invalidated_sequence IS NULL
                AND context.context_digest = ?",
             vec![
                 Value::Text(stored_workspace.to_string()),
