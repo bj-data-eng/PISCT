@@ -711,7 +711,7 @@
             el("span", "mono", issue.attachment),
             el("span", "mono", issue.issue_id),
             el("span", "", "Revision " + issue.revision),
-            el("span", "", issue.comment_count + (issue.comment_count === 1 ? " comment" : " comments"))
+            el("span", "", issue.comment_count + (issue.comment_count === "1" ? " comment" : " comments"))
           );
           row.append(head, meta); list.append(row);
         });

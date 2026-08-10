@@ -37,9 +37,9 @@ function issue(serial, attachment, state = "open", priority = "normal") {
     state,
     priority,
     attachment,
-    revision: serial,
-    comment_count: serial - 1,
-    updated_sequence: 100 - serial
+    revision: String(serial),
+    comment_count: String(serial - 1),
+    updated_sequence: String(100 - serial)
   };
 }
 
@@ -56,7 +56,7 @@ test("filters retained issue rows by the selected P/I/S/C/T attachment without r
       issue(index * 2 + 1, path, "blocked", "critical"),
       issue(index * 2 + 2, path, "open", "low")
     ]),
-    issue_total: 10,
+    issue_total: "10",
     issues_truncated: false
   };
 
@@ -81,7 +81,7 @@ test("filters retained issue rows by the selected P/I/S/C/T attachment without r
 
 test("reports empty, exact-bound, and truncated project issue collections exactly", () => {
   assert.deepEqual(routing.issueCountPresentation({
-    issues: [], issue_total: 0, issues_truncated: false
+    issues: [], issue_total: "0", issues_truncated: false
   }), {
     label: "0 project issues",
     truncated: false
@@ -89,16 +89,55 @@ test("reports empty, exact-bound, and truncated project issue collections exactl
 
   const exact = Array.from({ length: 100 }, (_, index) => issue(index + 1, "P01"));
   assert.deepEqual(routing.issueCountPresentation({
-    issues: exact, issue_total: 100, issues_truncated: false
+    issues: exact, issue_total: "100", issues_truncated: false
   }), {
     label: "100 project issues",
     truncated: false
   });
   assert.deepEqual(routing.issueCountPresentation({
-    issues: exact, issue_total: 101, issues_truncated: true
+    issues: exact, issue_total: "101", issues_truncated: true
   }), {
     label: "Showing 100 of 101 project issues",
     truncated: true
+  });
+});
+
+test("presents issue and reopen counters above Number.MAX_SAFE_INTEGER without precision loss", () => {
+  const retained = [issue(1, "P01")];
+  retained[0].revision = "9007199254740991";
+  retained[0].comment_count = "9007199254740992";
+  retained[0].updated_sequence = "9007199254740993";
+
+  assert.deepEqual(routing.issueCountPresentation({
+    issues: retained,
+    issue_total: "9007199254740996",
+    issues_truncated: true
+  }), {
+    label: "Showing 1 of 9007199254740996 project issues",
+    truncated: true
+  });
+  assert.deepEqual(
+    routing.issueRowsForSelection(
+      { issues: retained, issue_total: "9007199254740996", issues_truncated: true },
+      "P01",
+      "all"
+    )[0],
+    retained[0]
+  );
+  assert.deepEqual(routing.reopenPresentation({
+    kind: "project",
+    reopen: {
+      state: "reauthoring",
+      generation: "9007199254740994",
+      interrupted_stage: "complete",
+      opened_sequence: "9007199254740995"
+    }
+  }), {
+    state: "reauthoring",
+    label: "Active session",
+    detail: "Reauthoring is active from complete at role sequence 9007199254740995.",
+    generation: "9007199254740994",
+    active: true
   });
 });
 
@@ -107,7 +146,7 @@ test("preserves escaped issue content as text and chooses a narrow issue layout 
   escaped.title = "<img src=x onerror=alert(1)> & review";
   assert.equal(
     routing.issueRowsForSelection(
-      { issues: [escaped], issue_total: 1, issues_truncated: false },
+      { issues: [escaped], issue_total: "1", issues_truncated: false },
       "P01/I01",
       "all"
     )[0].title,
@@ -129,37 +168,37 @@ test("presents selected-item reopen state explicitly and without an action", () 
   assert.deepEqual(routing.reopenPresentation({
     kind: "cycle",
     reopen: {
-      state: "incomplete", generation: 2, interrupted_stage: null, opened_sequence: null
+      state: "incomplete", generation: "2", interrupted_stage: null, opened_sequence: null
     }
   }), {
     state: "incomplete",
     label: "Ineligible",
     detail: "This cycle is not complete and cannot be reopened.",
-    generation: 2,
+    generation: "2",
     active: false
   });
   assert.deepEqual(routing.reopenPresentation({
     kind: "initiative",
     reopen: {
-      state: "eligible", generation: 3, interrupted_stage: null, opened_sequence: null
+      state: "eligible", generation: "3", interrupted_stage: null, opened_sequence: null
     }
   }), {
     state: "eligible",
     label: "Eligible",
     detail: "This initiative is complete and eligible for explicit reopening through MCP.",
-    generation: 3,
+    generation: "3",
     active: false
   });
   assert.deepEqual(routing.reopenPresentation({
     kind: "project",
     reopen: {
-      state: "reauthoring", generation: 4, interrupted_stage: "complete", opened_sequence: 77
+      state: "reauthoring", generation: "4", interrupted_stage: "complete", opened_sequence: "77"
     }
   }), {
     state: "reauthoring",
     label: "Active session",
     detail: "Reauthoring is active from complete at role sequence 77.",
-    generation: 4,
+    generation: "4",
     active: true
   });
 });

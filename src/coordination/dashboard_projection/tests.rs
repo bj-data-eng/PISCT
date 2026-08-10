@@ -257,7 +257,7 @@ async fn dashboard_issue_projection_orders_bounds_and_separates_findings() {
     );
     assert_eq!(
         per_project_bound["workspaces"][0]["projects"][0]["issue_total"],
-        105
+        "105"
     );
     assert_eq!(
         per_project_bound["workspaces"][0]["projects"][0]["issues_truncated"],
@@ -301,7 +301,7 @@ async fn dashboard_issue_projection_orders_bounds_and_separates_findings() {
     let first = &projects[0];
     let first_issues = first["issues"].as_array().expect("bounded issues");
 
-    assert_eq!(first["issue_total"], 105);
+    assert_eq!(first["issue_total"], "105");
     assert_eq!(first["issues_truncated"], true);
     assert!(first_issues.len() <= 100);
     assert_eq!(
@@ -322,16 +322,20 @@ async fn dashboard_issue_projection_orders_bounds_and_separates_findings() {
     );
     assert_eq!(first["findings"], findings_before);
     assert_eq!(first_issues[0]["attachment"], "P01");
-    assert_eq!(first_issues[0]["revision"], 4);
-    assert_eq!(first_issues[0]["comment_count"], 3);
-    assert_eq!(first_issues[0]["updated_sequence"], 9);
+    assert_eq!(first_issues[0]["revision"], "4");
+    assert_eq!(first_issues[0]["comment_count"], "3");
+    assert_eq!(first_issues[0]["updated_sequence"], "9");
     assert!(first_issues[0].get("detail").is_none());
     assert!(first_issues[0].get("history").is_none());
 
     assert_eq!(
         projects
             .iter()
-            .map(|project| project["issue_total"].as_u64().unwrap())
+            .map(|project| project["issue_total"]
+                .as_str()
+                .unwrap()
+                .parse::<u64>()
+                .unwrap())
             .sum::<u64>(),
         1_106
     );
@@ -342,7 +346,7 @@ async fn dashboard_issue_projection_orders_bounds_and_separates_findings() {
             .sum::<usize>(),
         1_024
     );
-    assert_eq!(projects[10]["issue_total"], 101);
+    assert_eq!(projects[10]["issue_total"], "101");
     assert!(projects[10]["issues"].as_array().unwrap().len() <= 100);
     assert_eq!(projects[10]["issues_truncated"], true);
     assert!(
@@ -426,17 +430,17 @@ async fn dashboard_issue_projection_isolates_projects_and_hierarchy_scope() {
         workspace_zero["projects"][0]["issues"][0]["attachment"],
         "P01/I01/S01/C01/T01"
     );
-    assert_eq!(workspace_zero["projects"][0]["issue_total"], 1);
+    assert_eq!(workspace_zero["projects"][0]["issue_total"], "1");
     assert_eq!(
         workspace_zero["projects"][1]["issues"][0]["attachment"],
         "P02/I01"
     );
-    assert_eq!(workspace_zero["projects"][1]["issue_total"], 1);
+    assert_eq!(workspace_zero["projects"][1]["issue_total"], "1");
     assert_eq!(
         workspace_one["projects"][0]["issues"][0]["attachment"],
         "P01/I01/S01"
     );
-    assert_eq!(workspace_one["projects"][0]["issue_total"], 1);
+    assert_eq!(workspace_one["projects"][0]["issue_total"], "1");
 }
 
 #[tokio::test]
@@ -487,9 +491,9 @@ async fn dashboard_reopen_projection_matches_status_for_p_i_s_c_t() {
     }
     let active = dashboard_entity_json(&store, &workspace.to_string(), "P02/I01/S01/C01").await;
     assert_eq!(active["reopen"]["state"], "reauthoring");
-    assert_eq!(active["reopen"]["generation"], 1);
+    assert_eq!(active["reopen"]["generation"], "1");
     assert_eq!(active["reopen"]["interrupted_stage"], "complete");
-    assert!(active["reopen"]["opened_sequence"].as_u64().is_some());
+    assert!(active["reopen"]["opened_sequence"].as_str().is_some());
 }
 
 #[tokio::test]
@@ -639,7 +643,20 @@ async fn assert_dashboard_reopen_matches_status(
         )
         .await
         .expect("scoped status");
-    let expected = serde_json::to_value(status.scope.unwrap().reopen).expect("status reopen JSON");
+    let mut expected =
+        serde_json::to_value(status.scope.unwrap().reopen).expect("status reopen JSON");
+    if let Some(reopen) = expected.as_object_mut() {
+        reopen.insert(
+            "generation".to_owned(),
+            reopen["generation"].as_u64().unwrap().to_string().into(),
+        );
+        if let Some(opened_sequence) = reopen["opened_sequence"].as_u64() {
+            reopen.insert(
+                "opened_sequence".to_owned(),
+                opened_sequence.to_string().into(),
+            );
+        }
+    }
     let entity = dashboard_entity_json(store, workspace_id, path).await;
     assert_eq!(entity["reopen"], expected, "reopen mismatch for {path}");
 }

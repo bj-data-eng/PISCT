@@ -1,6 +1,6 @@
 use std::{io, ops::Deref};
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use serde_json::Value as JsonValue;
 
 use super::DashboardSnapshotError;
@@ -124,6 +124,7 @@ pub(in crate::coordination) struct DashboardProject {
     pub assignments: Vec<DashboardAssignment>,
     pub findings: Vec<DashboardFinding>,
     pub issues: Vec<DashboardIssue>,
+    #[serde(serialize_with = "serialize_u64_decimal")]
     pub issue_total: u64,
     pub issues_truncated: bool,
     pub verification: Vec<JsonValue>,
@@ -146,8 +147,10 @@ pub(in crate::coordination) struct DashboardEntity {
 #[derive(Debug, Clone, Serialize)]
 pub(in crate::coordination) struct DashboardReopen {
     pub state: String,
+    #[serde(serialize_with = "serialize_u64_decimal")]
     pub generation: u64,
     pub interrupted_stage: Option<String>,
+    #[serde(serialize_with = "serialize_optional_u64_decimal")]
     pub opened_sequence: Option<u64>,
 }
 
@@ -181,9 +184,29 @@ pub(in crate::coordination) struct DashboardIssue {
     pub state: String,
     pub priority: String,
     pub attachment: String,
+    #[serde(serialize_with = "serialize_u64_decimal")]
     pub revision: u64,
+    #[serde(serialize_with = "serialize_u64_decimal")]
     pub comment_count: u64,
+    #[serde(serialize_with = "serialize_u64_decimal")]
     pub updated_sequence: u64,
+}
+
+fn serialize_u64_decimal<S>(value: &u64, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    serializer.serialize_str(&value.to_string())
+}
+
+fn serialize_optional_u64_decimal<S>(value: &Option<u64>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    match value {
+        Some(value) => serializer.serialize_some(&value.to_string()),
+        None => serializer.serialize_none(),
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -199,4 +222,67 @@ pub(in crate::coordination) struct DashboardGeneration {
     pub resulting_commit: Option<String>,
     pub project_folder: Option<String>,
     pub failure: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn issue_and_reopen_u64_values_serialize_as_exact_decimal_strings() {
+        const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+        let project = DashboardProject {
+            path: "P01".to_owned(),
+            title: "Project".to_owned(),
+            repository_root: "/workspace/project".to_owned(),
+            lifecycle_stage: Some("reauthoring".to_owned()),
+            entities: vec![DashboardEntity {
+                path: "P01".to_owned(),
+                parent_path: None,
+                kind: "project".to_owned(),
+                title: "Project".to_owned(),
+                archived: false,
+                generation: 0,
+                revisions: Vec::new(),
+                reopen: Some(DashboardReopen {
+                    state: "reauthoring".to_owned(),
+                    generation: MAX_SAFE_INTEGER + 3,
+                    interrupted_stage: Some("complete".to_owned()),
+                    opened_sequence: Some(MAX_SAFE_INTEGER + 4),
+                }),
+            }],
+            assignments: Vec::new(),
+            findings: Vec::new(),
+            issues: vec![DashboardIssue {
+                issue_id: "018f0000-0000-7000-8000-000000000001".to_owned(),
+                title: "Exact counters".to_owned(),
+                state: "open".to_owned(),
+                priority: "normal".to_owned(),
+                attachment: "P01".to_owned(),
+                revision: MAX_SAFE_INTEGER,
+                comment_count: MAX_SAFE_INTEGER + 1,
+                updated_sequence: MAX_SAFE_INTEGER + 2,
+            }],
+            issue_total: MAX_SAFE_INTEGER + 5,
+            issues_truncated: true,
+            verification: Vec::new(),
+            git: DashboardGit::default(),
+            generation: Vec::new(),
+        };
+
+        let json = serde_json::to_value(project).expect("dashboard wire JSON");
+
+        assert_eq!(json["issue_total"], "9007199254740996");
+        assert_eq!(json["issues"][0]["revision"], "9007199254740991");
+        assert_eq!(json["issues"][0]["comment_count"], "9007199254740992");
+        assert_eq!(json["issues"][0]["updated_sequence"], "9007199254740993");
+        assert_eq!(
+            json["entities"][0]["reopen"]["generation"],
+            "9007199254740994"
+        );
+        assert_eq!(
+            json["entities"][0]["reopen"]["opened_sequence"],
+            "9007199254740995"
+        );
+    }
 }

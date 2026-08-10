@@ -286,7 +286,7 @@ async function main() {
     assert.equal(body.workspaces[0].title, "surgeist-agent");
     const project = body.workspaces[0].projects[0];
     assert.equal(project.path, "P01");
-    assert.equal(project.issue_total, 1);
+    assert.equal(project.issue_total, "1");
     assert.equal(project.issues_truncated, false);
     assert.deepEqual(project.issues, [{
       issue_id: createdIssue.issue_id,
@@ -294,14 +294,14 @@ async function main() {
       state: "open",
       priority: "critical",
       attachment: "P01",
-      revision: 1,
-      comment_count: 0,
-      updated_sequence: authoritativeIssueSummary.updated_role_sequence
+      revision: "1",
+      comment_count: "0",
+      updated_sequence: String(authoritativeIssueSummary.updated_role_sequence)
     }]);
     assert.equal(JSON.stringify(project.issues).includes("authored detail"), false);
     assert.deepEqual(project.entities[0].reopen, {
       state: "incomplete",
-      generation: 0,
+      generation: "0",
       interrupted_stage: null,
       opened_sequence: null
     });

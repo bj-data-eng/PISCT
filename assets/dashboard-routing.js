@@ -46,12 +46,15 @@
 
   function issueCountPresentation(project) {
     var retained = project && Array.isArray(project.issues) ? project.issues.length : 0;
-    var total = project && Number.isSafeInteger(project.issue_total)
+    var total = project && typeof project.issue_total === "string"
+      && /^(?:0|[1-9]\d*)$/.test(project.issue_total)
       ? project.issue_total
-      : retained;
+      : null;
     var truncated = Boolean(project && project.issues_truncated);
     return {
-      label: truncated
+      label: total === null
+        ? "Project issue total unavailable"
+        : truncated
         ? "Showing " + retained + " of " + total + " project issues"
         : total + " project issues",
       truncated: truncated
