@@ -303,10 +303,22 @@ async fn return_archives_session_entities_without_reusing_paths_or_codes() {
 }
 
 #[tokio::test]
-async fn reauthoring_submit_rejects_completed_and_accepted_before_candidate_support() {
+async fn reauthoring_submit_rejects_completed_and_accepted_without_a_candidate() {
     for outcome in [SubmissionOutcome::Completed, SubmissionOutcome::Accepted] {
-        let (store, workspace, _project, _repository, action, context, _session_id) =
-            returned_fixture().await;
+        let (store, workspace, project, repository) = completed_fixture().await;
+        let parent = HierarchyPath::parse("P02/I01/S01/C01").unwrap();
+        let open = command(
+            &store,
+            workspace.clone(),
+            &repository,
+            &parent.to_string(),
+            0,
+            "candidate is still missing",
+        )
+        .await;
+        store.open_parent_reauthoring(open).await.unwrap();
+        let (action, context) =
+            checkout_reauthoring_author(&store, &workspace, &project, &repository).await;
         let before = parent_reauthoring_storage::projection_bytes_from_database(&store.database)
             .await
             .unwrap();
@@ -331,7 +343,7 @@ async fn reauthoring_submit_rejects_completed_and_accepted_before_candidate_supp
                     outcome,
                 )
                 .await,
-            Err(LifecycleError::InvalidTransition { .. })
+            Err(LifecycleError::InvalidParentReauthoringCandidate(_))
         ));
         assert_eq!(
             parent_reauthoring_storage::projection_bytes_from_database(&store.database)

@@ -1,10 +1,331 @@
 use turso::{Connection, Value};
 
 use super::super::{
-    LifecycleError, ParentReauthoringOpening, ParentReauthoringReturn, StoredActionKind,
-    StoredAssignmentState, insert_lifecycle_advance, next_action_generation, project_stage,
-    read_action, role_cursor, upsert_action, workspace_runtime_by_id,
+    ActionRecord, LifecycleAdvance, LifecycleError, ParentReauthoringOpening,
+    ParentReauthoringReturn, ParentReauthoringReviewTransition, PlanningCandidateOrigin,
+    PlanningProjectionState, StoredActionKind, StoredAssignmentState, active_action_by_id,
+    insert_lifecycle_advance, next_action_generation, parent_reauthoring_replacement_author,
+    parent_reauthoring_review_basis_digest, parent_reauthoring_review_return_basis_digest,
+    planning_projection_state, planning_review_action, project_stage, read_action,
+    require_fresh_action_id, role_cursor, same_replacement_action, transition_state, upsert_action,
+    validate_parent_reauthoring_candidate, workspace_runtime_by_id, write_planning_projection,
 };
+
+pub(in crate::coordination::lifecycle) async fn validate_review_returned(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    decision: &super::super::planning_review_orchestration::PlanningSnapshotReturnedWithReview,
+) -> Result<(), LifecycleError> {
+    let authority = decision.parent_reauthoring.as_deref().ok_or_else(|| {
+        LifecycleError::Corrupt("parent review return has no session binding".into())
+    })?;
+    let prior = active_action_by_id(connection, workspace_id, &decision.action.action_id).await?;
+    let mut expected_action = decision.action.clone();
+    expected_action.state = prior.state;
+    let planning =
+        planning_projection_state(connection, workspace_id, &decision.action.project_path).await?;
+    let expected_author = parent_reauthoring_replacement_author(
+        connection,
+        workspace_id,
+        &decision.action.project_path,
+        authority,
+    )
+    .await?;
+    if decision.action.workspace_id != *workspace_id
+        || decision.action.target_path != decision.action.project_path
+        || decision.action.role != CoordinationRole::Reviewer
+        || decision.action.action != StoredActionKind::Review
+        || decision.action.stage != LifecycleStage::PlanningReview
+        || decision.action.state != StoredAssignmentState::Returned
+        || prior != expected_action
+        || transition_state(
+            prior.state,
+            crate::coordination::role::SubmissionOutcome::Returned,
+        ) != Some(StoredAssignmentState::Returned)
+        || planning.accepted.as_ref() != decision.accepted_snapshot.as_ref()
+        || planning.candidate.as_ref() != Some(&decision.candidate_snapshot)
+        || planning.candidate_origin != Some(PlanningCandidateOrigin::ParentReauthoring)
+        || planning.resume_stage != Some(authority.interrupted_stage().get())
+        || decision.accepted_snapshot.as_ref().is_none_or(|accepted| {
+            accepted.id != *authority.base_snapshot_id()
+                || accepted.digest != *authority.base_snapshot_digest()
+        })
+        || !decision.discarded_action_ids.is_empty()
+        || decision
+            .replacement_author
+            .as_ref()
+            .is_none_or(|author| !same_replacement_action(author, &expected_author))
+        || decision.lifecycle_resume.from != LifecycleStage::PlanningReview
+        || decision.lifecycle_resume.to != LifecycleStage::Reauthoring
+        || decision.lifecycle_resume.basis_digest
+            != parent_reauthoring_review_return_basis_digest(
+                authority,
+                &decision.candidate_snapshot,
+            )
+        || project_stage(connection, workspace_id, &decision.action.project_path).await?
+            != Some(LifecycleStage::PlanningReview)
+    {
+        return Err(LifecycleError::Corrupt(
+            "parent review return disagrees with its session candidate".into(),
+        ));
+    }
+    let live = super::super::frozen_parent_reauthoring_authority(connection, &prior)
+        .await?
+        .ok_or_else(|| LifecycleError::Corrupt("parent reviewer lost session binding".into()))?;
+    if live != *authority {
+        return Err(LifecycleError::Corrupt(
+            "parent review return carries stale session authority".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(in crate::coordination::lifecycle) async fn apply_review_returned(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    decision: &super::super::planning_review_orchestration::PlanningSnapshotReturnedWithReview,
+    event_sequence: u64,
+) -> Result<(), LifecycleError> {
+    validate_review_returned(connection, workspace_id, decision).await?;
+    let authority = decision.parent_reauthoring.as_deref().ok_or_else(|| {
+        LifecycleError::Corrupt("validated parent review return lost its binding".into())
+    })?;
+    let author = decision.replacement_author.as_ref().ok_or_else(|| {
+        LifecycleError::Corrupt("validated parent review return lost its author".into())
+    })?;
+    upsert_action(connection, &decision.action, event_sequence).await?;
+    super::planning_review::after_assignment_transition()?;
+    connection
+        .sql_execute(
+            "UPDATE coordination_action_projection
+             SET invalidated_sequence = ?, last_sequence = ?
+             WHERE workspace_id = ? AND action_id = ? AND invalidated_sequence IS NULL",
+            vec![
+                Value::Integer(super::super::to_i64(event_sequence)?),
+                Value::Integer(super::super::to_i64(event_sequence)?),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(decision.action.action_id.clone()),
+            ],
+        )
+        .await?;
+    require_fresh_action_id(connection, workspace_id, author).await?;
+    upsert_action(connection, author, event_sequence).await?;
+    write_planning_projection(
+        connection,
+        workspace_id,
+        &decision.action.project_path,
+        &PlanningProjectionState {
+            accepted: decision.accepted_snapshot.clone(),
+            candidate: None,
+            interrupted_stage: None,
+            candidate_origin: None,
+            resume_stage: None,
+        },
+        event_sequence,
+    )
+    .await?;
+    insert_lifecycle_advance(
+        connection,
+        workspace_id,
+        &decision.action.project_path,
+        &decision.lifecycle_resume,
+        event_sequence,
+    )
+    .await?;
+    let changed = connection
+        .sql_execute(
+            "UPDATE coordination_parent_reauthoring_projection
+             SET state = 'authoring', author_action_id = ?, last_sequence = ?
+             WHERE workspace_id = ? AND session_id = ? AND generation = ?
+               AND state = 'candidate_review'",
+            vec![
+                Value::Text(author.action_id.clone()),
+                Value::Integer(super::super::to_i64(event_sequence)?),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(authority.session_id().as_str().to_owned()),
+                Value::Integer(super::super::to_i64(authority.generation().get())?),
+            ],
+        )
+        .await?;
+    if changed != 1 {
+        return Err(LifecycleError::Corrupt(
+            "parent review return did not restore its authoring session".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(in crate::coordination::lifecycle) async fn validate_administrative_review_return(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    recovery: &super::super::planning_review_administration::PlanningSnapshotAdministrativeReturn,
+) -> Result<(), LifecycleError> {
+    let authority = recovery.parent_reauthoring.as_deref().ok_or_else(|| {
+        LifecycleError::Corrupt("administrative parent review return has no binding".into())
+    })?;
+    let prior = active_action_by_id(connection, workspace_id, &recovery.action.action_id).await?;
+    let mut expected_action = recovery.action.clone();
+    expected_action.state = prior.state;
+    let planning =
+        planning_projection_state(connection, workspace_id, &recovery.action.project_path).await?;
+    if recovery.action.workspace_id != *workspace_id
+        || recovery.action.role != CoordinationRole::Reviewer
+        || recovery.action.action != StoredActionKind::Review
+        || recovery.action.stage != LifecycleStage::PlanningReview
+        || recovery.action.state != StoredAssignmentState::Returned
+        || prior != expected_action
+        || transition_state(
+            prior.state,
+            crate::coordination::role::SubmissionOutcome::Returned,
+        ) != Some(StoredAssignmentState::Returned)
+        || planning.accepted.as_ref() != recovery.accepted_snapshot.as_ref()
+        || planning.candidate.as_ref() != Some(&recovery.candidate_snapshot)
+        || planning.candidate_origin != Some(PlanningCandidateOrigin::ParentReauthoring)
+        || planning.resume_stage != Some(authority.interrupted_stage().get())
+        || !recovery.discarded_action_ids.is_empty()
+        || recovery.replacement_author.is_some()
+        || recovery.lifecycle_resume.is_some()
+        || project_stage(connection, workspace_id, &recovery.action.project_path).await?
+            != Some(LifecycleStage::PlanningReview)
+    {
+        return Err(LifecycleError::Corrupt(
+            "administrative parent review return changed candidate-review state".into(),
+        ));
+    }
+    let live = super::super::frozen_parent_reauthoring_authority(connection, &prior)
+        .await?
+        .ok_or_else(|| LifecycleError::Corrupt("parent reviewer lost session binding".into()))?;
+    if live != *authority {
+        return Err(LifecycleError::Corrupt(
+            "administrative parent review return carries stale authority".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(in crate::coordination::lifecycle) async fn apply_administrative_review_return(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    recovery: &super::super::planning_review_administration::PlanningSnapshotAdministrativeReturn,
+    event_sequence: u64,
+) -> Result<(), LifecycleError> {
+    validate_administrative_review_return(connection, workspace_id, recovery).await?;
+    upsert_action(connection, &recovery.action, event_sequence).await?;
+    super::planning_review::after_assignment_transition()
+}
+
+pub(in crate::coordination::lifecycle) async fn validate_review_transition(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    derived_actions: &[ActionRecord],
+    lifecycle_advance: Option<&LifecycleAdvance>,
+    review: &ParentReauthoringReviewTransition,
+) -> Result<(), LifecycleError> {
+    let prior = active_action_by_id(connection, workspace_id, &action.action_id).await?;
+    let mut expected_action = action.clone();
+    expected_action.state = prior.state;
+    let planning =
+        planning_projection_state(connection, workspace_id, &action.project_path).await?;
+    if action.workspace_id != *workspace_id
+        || action.target_path != *review.authority.scope().parent()
+        || action.role != CoordinationRole::Coordinator
+        || action.action != StoredActionKind::Author
+        || action.stage != LifecycleStage::Reauthoring
+        || action.state != StoredAssignmentState::Accepted
+        || prior != expected_action
+        || transition_state(
+            prior.state,
+            crate::coordination::role::SubmissionOutcome::Accepted,
+        ) != Some(StoredAssignmentState::Accepted)
+        || planning.candidate.as_ref() != Some(&review.candidate_snapshot)
+        || planning.candidate_origin != Some(PlanningCandidateOrigin::ParentReauthoring)
+        || planning.resume_stage != Some(review.authority.interrupted_stage().get())
+        || project_stage(connection, workspace_id, &action.project_path).await?
+            != Some(LifecycleStage::Reauthoring)
+    {
+        return Err(LifecycleError::Corrupt(
+            "parent reauthoring author acceptance has an invalid review binding".into(),
+        ));
+    }
+    validate_parent_reauthoring_candidate(
+        connection,
+        workspace_id,
+        &action.project_path,
+        planning.accepted.as_ref(),
+        &review.candidate_snapshot,
+        &review.authority,
+    )
+    .await
+    .map_err(|error| {
+        LifecycleError::Corrupt(format!(
+            "parent reauthoring author acceptance has an invalid candidate: {error}"
+        ))
+    })?;
+    let generation = next_action_generation(
+        connection,
+        workspace_id,
+        &action.project_path,
+        StoredActionKind::Review,
+    )
+    .await?;
+    let expected_review = planning_review_action(
+        workspace_id,
+        &action.project_path,
+        generation,
+        &review.candidate_snapshot,
+    );
+    if derived_actions.len() != 1 || !same_replacement_action(&derived_actions[0], &expected_review)
+    {
+        return Err(LifecycleError::Corrupt(
+            "parent reauthoring acceptance created an invalid planning review".into(),
+        ));
+    }
+    let advance = lifecycle_advance.ok_or_else(|| {
+        LifecycleError::Corrupt("parent reauthoring acceptance has no lifecycle transition".into())
+    })?;
+    if advance.from != LifecycleStage::Reauthoring
+        || advance.to != LifecycleStage::PlanningReview
+        || advance.basis_digest
+            != parent_reauthoring_review_basis_digest(&review.authority, &review.candidate_snapshot)
+    {
+        return Err(LifecycleError::Corrupt(
+            "parent reauthoring acceptance has an invalid lifecycle transition".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(in crate::coordination::lifecycle) async fn apply_review_transition(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    review: &ParentReauthoringReviewTransition,
+    event_sequence: u64,
+) -> Result<(), LifecycleError> {
+    let changed = connection
+        .sql_execute(
+            "UPDATE coordination_parent_reauthoring_projection
+             SET state = 'candidate_review', last_sequence = ?
+             WHERE workspace_id = ? AND session_id = ? AND parent_entity_id = ?
+               AND author_action_id = ? AND generation = ? AND state = 'authoring'",
+            vec![
+                Value::Integer(super::super::to_i64(event_sequence)?),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(review.authority.session_id().as_str().to_owned()),
+                Value::Text(review.authority.parent_entity_id().to_string()),
+                Value::Text(action.action_id.clone()),
+                Value::Integer(super::super::to_i64(review.authority.generation().get())?),
+            ],
+        )
+        .await?;
+    if changed != 1 {
+        return Err(LifecycleError::Corrupt(
+            "parent reauthoring session did not enter candidate review".into(),
+        ));
+    }
+    Ok(())
+}
 use crate::coordination::{
     domain::{ActionKind, CoordinationRole, EventId, LifecycleStage, WorkspaceId},
     parent_reauthoring::{ParentCompletionBasis, ParentReauthoringGenerationCursor},

@@ -597,6 +597,13 @@ struct PlanningReviewCorrection {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(in crate::coordination::lifecycle) struct ParentReauthoringReviewTransition {
+    pub(in crate::coordination::lifecycle) authority: FrozenParentReauthoringAuthority,
+    pub(in crate::coordination::lifecycle) candidate_snapshot: SnapshotBasis,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct ParentReauthoringOpening {
     pub(super) command: ParentReauthoringOpenCommand,
     pub(super) session: ParentReauthoringSession,
@@ -641,6 +648,8 @@ enum RoleEventPayload {
         derived_actions: Vec<ActionRecord>,
         invalidated_action_ids: Vec<String>,
         lifecycle_advance: Option<LifecycleAdvance>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_reauthoring_review: Option<Box<ParentReauthoringReviewTransition>>,
     },
     PlanningSnapshotProposed {
         project_path: HierarchyPath,
@@ -961,7 +970,8 @@ async fn validate_parent_reauthoring_opened_events_read_only(
     let mut returned = 0_u64;
     let mut opened_sessions = BTreeSet::new();
     let mut returned_sessions = BTreeSet::new();
-    let mut latest_by_parent = BTreeMap::<(WorkspaceId, String), (String, u64, bool)>::new();
+    let mut latest_by_parent =
+        BTreeMap::<(WorkspaceId, String), (String, u64, &'static str)>::new();
     for event in &events {
         match &event.payload {
             RoleEventPayload::ParentReauthoringOpened { opening } => {
@@ -978,8 +988,8 @@ async fn validate_parent_reauthoring_opened_events_read_only(
                     event.workspace_id.clone(),
                     opening.command.scope().parent().to_string(),
                 );
-                if let Some((_, generation, was_returned)) = latest_by_parent.get(&parent_key)
-                    && (!was_returned
+                if let Some((_, generation, state)) = latest_by_parent.get(&parent_key)
+                    && (*state != "returned"
                         || generation.checked_add(1) != Some(opening.session.generation().get()))
                 {
                     return Err(parent_reauthoring_ledger_corrupt(
@@ -992,7 +1002,7 @@ async fn validate_parent_reauthoring_opened_events_read_only(
                     (
                         opening.session.session_id().as_str().to_owned(),
                         opening.session.generation().get(),
-                        false,
+                        "authoring",
                     ),
                 );
                 reducer::parent_reauthoring::validate_persisted_opened(
@@ -1023,7 +1033,7 @@ async fn validate_parent_reauthoring_opened_events_read_only(
                     event.workspace_id.clone(),
                     returning.command.parent_path().to_string(),
                 );
-                let Some((latest_session, generation, was_returned)) =
+                let Some((latest_session, generation, state)) =
                     latest_by_parent.get_mut(&parent_key)
                 else {
                     return Err(parent_reauthoring_ledger_corrupt(
@@ -1033,14 +1043,14 @@ async fn validate_parent_reauthoring_opened_events_read_only(
                 };
                 if latest_session != &session_id
                     || *generation != returning.session_generation.get()
-                    || *was_returned
+                    || *state != "authoring"
                 {
                     return Err(parent_reauthoring_ledger_corrupt(
                         event.sequence,
                         "session return order or generation disagrees",
                     ));
                 }
-                *was_returned = true;
+                *state = "returned";
                 reducer::parent_reauthoring::validate_persisted_returned(
                     source,
                     &event.workspace_id,
@@ -1050,6 +1060,63 @@ async fn validate_parent_reauthoring_opened_events_read_only(
                 )
                 .await
                 .map_err(|error| parent_reauthoring_ledger_corrupt(event.sequence, error))?;
+            }
+            RoleEventPayload::AssignmentTransitioned {
+                parent_reauthoring_review: Some(review),
+                ..
+            } => {
+                let parent_key = (
+                    event.workspace_id.clone(),
+                    review.authority.scope().parent().to_string(),
+                );
+                let Some((session_id, generation, state)) = latest_by_parent.get_mut(&parent_key)
+                else {
+                    return Err(parent_reauthoring_ledger_corrupt(
+                        event.sequence,
+                        "candidate review transition has no active parent session",
+                    ));
+                };
+                if session_id != review.authority.session_id().as_str()
+                    || *generation != review.authority.generation().get()
+                    || *state != "authoring"
+                {
+                    return Err(parent_reauthoring_ledger_corrupt(
+                        event.sequence,
+                        "candidate review transition has stale parent-session authority",
+                    ));
+                }
+                *state = "candidate_review";
+            }
+            RoleEventPayload::PlanningSnapshotReturnedWithReview { decision }
+                if decision.parent_reauthoring.is_some() =>
+            {
+                let authority = decision.parent_reauthoring.as_deref().ok_or_else(|| {
+                    parent_reauthoring_ledger_corrupt(
+                        event.sequence,
+                        "parent review return lost its session authority",
+                    )
+                })?;
+                let parent_key = (
+                    event.workspace_id.clone(),
+                    authority.scope().parent().to_string(),
+                );
+                let Some((session_id, generation, state)) = latest_by_parent.get_mut(&parent_key)
+                else {
+                    return Err(parent_reauthoring_ledger_corrupt(
+                        event.sequence,
+                        "parent review return has no active session",
+                    ));
+                };
+                if session_id != authority.session_id().as_str()
+                    || *generation != authority.generation().get()
+                    || *state != "candidate_review"
+                {
+                    return Err(parent_reauthoring_ledger_corrupt(
+                        event.sequence,
+                        "parent review return has stale session authority",
+                    ));
+                }
+                *state = "authoring";
             }
             RoleEventPayload::PlanningSnapshotProposed {
                 project_path,
@@ -1069,29 +1136,120 @@ async fn validate_parent_reauthoring_opened_events_read_only(
                         "session candidate has an invalid publication transition",
                     ));
                 }
-                let state = planning_projection_state(source, &event.workspace_id, project_path)
-                    .await
-                    .map_err(|error| parent_reauthoring_ledger_corrupt(event.sequence, error))?;
-                if state.accepted.as_ref() != accepted_snapshot.as_ref()
-                    || state.candidate.as_ref() != Some(candidate_snapshot)
-                    || state.candidate_origin != Some(PlanningCandidateOrigin::ParentReauthoring)
-                    || state.resume_stage != Some(authority.interrupted_stage().get())
-                {
-                    return Err(parent_reauthoring_ledger_corrupt(
-                        event.sequence,
-                        "session candidate disagrees with planning projection",
-                    ));
-                }
-                validate_parent_reauthoring_candidate(
+                let returned_later = scalar_u64(
                     source,
-                    &event.workspace_id,
-                    project_path,
-                    accepted_snapshot.as_ref(),
-                    candidate_snapshot,
-                    authority,
+                    "SELECT COUNT(*) FROM coordination_role_events
+                     WHERE workspace_id = ? AND sequence > ?
+                       AND command_kind = 'planning_snapshot_returned_with_review'
+                       AND json_extract(payload_json, '$.decision.candidate_snapshot.id') = ?
+                       AND json_extract(payload_json, '$.decision.parent_reauthoring.session_id') = ?",
+                    vec![
+                        Value::Text(event.workspace_id.to_string()),
+                        Value::Integer(i64::try_from(event.sequence).map_err(|_| {
+                            parent_reauthoring_ledger_corrupt(
+                                event.sequence,
+                                "role event sequence exceeds the storage domain",
+                            )
+                        })?),
+                        Value::Text(candidate_snapshot.id.to_string()),
+                        Value::Text(authority.session_id().as_str().to_owned()),
+                    ],
                 )
                 .await
                 .map_err(|error| parent_reauthoring_ledger_corrupt(event.sequence, error))?;
+                if returned_later == 0 {
+                    let state =
+                        planning_projection_state(source, &event.workspace_id, project_path)
+                            .await
+                            .map_err(|error| {
+                                parent_reauthoring_ledger_corrupt(event.sequence, error)
+                            })?;
+                    if state.accepted.as_ref() != accepted_snapshot.as_ref()
+                        || state.candidate.as_ref() != Some(candidate_snapshot)
+                        || state.candidate_origin
+                            != Some(PlanningCandidateOrigin::ParentReauthoring)
+                        || state.resume_stage != Some(authority.interrupted_stage().get())
+                    {
+                        return Err(parent_reauthoring_ledger_corrupt(
+                            event.sequence,
+                            "session candidate disagrees with planning projection",
+                        ));
+                    }
+                    match project_stage(source, &event.workspace_id, project_path)
+                        .await
+                        .map_err(|error| parent_reauthoring_ledger_corrupt(event.sequence, error))?
+                    {
+                        Some(LifecycleStage::Reauthoring) => {
+                            validate_parent_reauthoring_candidate(
+                                source,
+                                &event.workspace_id,
+                                project_path,
+                                accepted_snapshot.as_ref(),
+                                candidate_snapshot,
+                                authority,
+                            )
+                            .await
+                            .map_err(|error| {
+                                parent_reauthoring_ledger_corrupt(event.sequence, error)
+                            })?;
+                        }
+                        Some(LifecycleStage::PlanningReview) => {
+                            let active =
+                                scalar_u64(
+                                    source,
+                                    "SELECT COUNT(*)
+                                 FROM coordination_parent_reauthoring_projection session
+                                 JOIN coordination_action_projection review
+                                   ON review.workspace_id = session.workspace_id
+                                  AND review.project_path = ?
+                                  AND review.target_path = review.project_path
+                                  AND review.lifecycle_stage = 'planning_review'
+                                  AND review.action_kind = 'review'
+                                  AND review.planning_snapshot_id = ?
+                                  AND review.planning_snapshot_digest = ?
+                                  AND review.invalidated_sequence IS NULL
+                                 WHERE session.workspace_id = ? AND session.session_id = ?
+                                   AND session.parent_entity_id = ?
+                                   AND session.generation = ?
+                                   AND session.state = 'candidate_review'",
+                                    vec![
+                                    Value::Text(project_path.to_string()),
+                                    Value::Text(candidate_snapshot.id.to_string()),
+                                    Value::Text(candidate_snapshot.digest.as_str().to_owned()),
+                                    Value::Text(event.workspace_id.to_string()),
+                                    Value::Text(authority.session_id().as_str().to_owned()),
+                                    Value::Text(authority.parent_entity_id().to_string()),
+                                    Value::Integer(i64::try_from(authority.generation().get())
+                                        .map_err(|_| parent_reauthoring_ledger_corrupt(
+                                            event.sequence,
+                                            "session generation exceeds the storage domain",
+                                        ))?),
+                                ],
+                                )
+                                .await
+                                .map_err(|error| {
+                                    parent_reauthoring_ledger_corrupt(event.sequence, error)
+                                })?;
+                            if active != 1 {
+                                return Err(parent_reauthoring_ledger_corrupt(
+                                    event.sequence,
+                                    "session candidate has no unique active reviewer binding",
+                                ));
+                            }
+                        }
+                        _ => {
+                            return Err(parent_reauthoring_ledger_corrupt(
+                                event.sequence,
+                                "session candidate has an invalid current lifecycle stage",
+                            ));
+                        }
+                    }
+                } else if returned_later != 1 {
+                    return Err(parent_reauthoring_ledger_corrupt(
+                        event.sequence,
+                        "session candidate has ambiguous later review returns",
+                    ));
+                }
             }
             _ => {}
         }
@@ -1128,7 +1286,8 @@ async fn validate_parent_reauthoring_opened_events_read_only(
             "parent session projection, receipt, action, or event counts disagree",
         ));
     }
-    for ((workspace_id, parent_path), (session_id, generation, was_returned)) in latest_by_parent {
+    for ((workspace_id, parent_path), (session_id, generation, expected_state)) in latest_by_parent
+    {
         let mut rows = source
             .sql_query(
                 "SELECT session_id, generation, state
@@ -1159,11 +1318,7 @@ async fn validate_parent_reauthoring_opened_events_read_only(
             || row
                 .get::<String>(2)
                 .map_err(|error| parent_reauthoring_ledger_corrupt(0, error))?
-                != if was_returned {
-                    "returned"
-                } else {
-                    "authoring"
-                }
+                != expected_state
             || rows
                 .next()
                 .await
@@ -2564,6 +2719,7 @@ impl CoordinationStore {
             derived_actions: Vec::new(),
             invalidated_action_ids: Vec::new(),
             lifecycle_advance: None,
+            parent_reauthoring_review: None,
         };
         self.append_role_event(
             &action.workspace_id,
@@ -2810,12 +2966,57 @@ impl CoordinationStore {
                     drop(connection);
                     return self.return_parent_reauthoring(command).await;
                 }
-                SubmissionOutcome::Completed | SubmissionOutcome::Accepted => {
-                    return Err(LifecycleError::InvalidTransition { from, to: outcome });
-                }
+                SubmissionOutcome::Completed | SubmissionOutcome::Accepted => {}
                 SubmissionOutcome::Blocked => {}
             }
         }
+        let parent_reauthoring_review = if action.stage == LifecycleStage::Reauthoring
+            && action.role == CoordinationRole::Coordinator
+            && action.action == StoredActionKind::Author
+            && matches!(
+                outcome,
+                SubmissionOutcome::Completed | SubmissionOutcome::Accepted
+            ) {
+            let planning =
+                planning_projection_state(&connection, workspace_id, &action.project_path).await?;
+            let candidate_snapshot = planning.candidate.ok_or_else(|| {
+                LifecycleError::InvalidParentReauthoringCandidate(
+                    "the session has no published candidate".into(),
+                )
+            })?;
+            if planning.candidate_origin != Some(PlanningCandidateOrigin::ParentReauthoring) {
+                return Err(LifecycleError::InvalidParentReauthoringCandidate(
+                    "the published candidate is not bound to the active session".into(),
+                ));
+            }
+            let authority = frozen_parent_reauthoring_authority(&connection, &action)
+                .await?
+                .ok_or_else(|| {
+                    LifecycleError::Corrupt(
+                        "reauthoring author has no parent-session binding".into(),
+                    )
+                })?;
+            if planning.resume_stage != Some(authority.interrupted_stage().get()) {
+                return Err(LifecycleError::InvalidParentReauthoringCandidate(
+                    "the candidate resume stage disagrees with the active session".into(),
+                ));
+            }
+            validate_parent_reauthoring_candidate(
+                &connection,
+                workspace_id,
+                &action.project_path,
+                planning.accepted.as_ref(),
+                &candidate_snapshot,
+                &authority,
+            )
+            .await?;
+            Some(ParentReauthoringReviewTransition {
+                authority,
+                candidate_snapshot,
+            })
+        } else {
+            None
+        };
         let next_state = transition_state(action.state, outcome)
             .ok_or(LifecycleError::InvalidTransition { from, to: outcome })?;
         if outcome.terminally_advances() {
@@ -2876,13 +3077,44 @@ impl CoordinationStore {
                     .await?,
             );
         }
-        let lifecycle_advance =
-            lifecycle_advance_after(&connection, &action, &derived_actions, context_digest).await?;
+        let lifecycle_advance = if let Some(binding) = parent_reauthoring_review.as_ref()
+            && action.state == StoredAssignmentState::Accepted
+        {
+            let generation = next_action_generation(
+                &connection,
+                workspace_id,
+                &action.project_path,
+                StoredActionKind::Review,
+            )
+            .await?;
+            derived_actions.push(planning_review_action(
+                workspace_id,
+                &action.project_path,
+                generation,
+                &binding.candidate_snapshot,
+            ));
+            Some(LifecycleAdvance {
+                decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
+                from: LifecycleStage::Reauthoring,
+                to: LifecycleStage::PlanningReview,
+                basis_digest: parent_reauthoring_review_basis_digest(
+                    &binding.authority,
+                    &binding.candidate_snapshot,
+                ),
+            })
+        } else {
+            lifecycle_advance_after(&connection, &action, &derived_actions, context_digest).await?
+        };
+        let parent_reauthoring_review = (action.state == StoredAssignmentState::Accepted)
+            .then_some(parent_reauthoring_review)
+            .flatten()
+            .map(Box::new);
         let payload = RoleEventPayload::AssignmentTransitioned {
             action: action.clone(),
             derived_actions,
             invalidated_action_ids: Vec::new(),
             lifecycle_advance,
+            parent_reauthoring_review,
         };
         let cursor = self
             .append_role_event(
@@ -4396,7 +4628,19 @@ async fn apply_role_payload(
             derived_actions,
             invalidated_action_ids,
             lifecycle_advance,
+            parent_reauthoring_review,
         } => {
+            if let Some(review) = parent_reauthoring_review.as_deref() {
+                reducer::parent_reauthoring::validate_review_transition(
+                    connection,
+                    workspace_id,
+                    action,
+                    derived_actions,
+                    lifecycle_advance.as_ref(),
+                    review,
+                )
+                .await?;
+            }
             reducer::assignments_dependencies::apply_assignment_transitioned(
                 connection,
                 workspace_id,
@@ -4409,6 +4653,16 @@ async fn apply_role_payload(
                 event_sequence,
             )
             .await?;
+            if let Some(review) = parent_reauthoring_review.as_deref() {
+                reducer::parent_reauthoring::apply_review_transition(
+                    connection,
+                    workspace_id,
+                    action,
+                    review,
+                    event_sequence,
+                )
+                .await?;
+            }
         }
         RoleEventPayload::PlanningSnapshotProposed {
             project_path,
@@ -4908,7 +5162,7 @@ async fn validate_parent_reauthoring_candidate(
            AND session.parent_entity_id = ? AND session.parent_path = ?
            AND session.generation = ? AND session.accepted_snapshot_id = ?
            AND session.accepted_snapshot_digest = ? AND session.interrupted_stage = ?
-           AND session.state = 'authoring' AND action.state = 'checked_out'
+           AND session.state = 'authoring' AND action.state IN ('checked_out', 'completed')
            AND action.lifecycle_stage = 'reauthoring' AND action.action_kind = 'author'",
         vec![
             Value::Text(workspace_id.to_string()),
@@ -5641,6 +5895,34 @@ async fn candidate_return_replacement_author(
     Ok(Some(author))
 }
 
+async fn parent_reauthoring_replacement_author(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    authority: &FrozenParentReauthoringAuthority,
+) -> Result<ActionRecord, LifecycleError> {
+    let generation = next_action_generation(
+        connection,
+        workspace_id,
+        authority.scope().parent(),
+        StoredActionKind::Author,
+    )
+    .await?;
+    Ok(new_action(
+        workspace_id,
+        project_path,
+        authority.scope().parent(),
+        generation,
+        CoordinationRole::Coordinator,
+        StoredActionKind::Author,
+        LifecycleStage::Reauthoring,
+        2,
+        Some(authority.base_snapshot_id().clone()),
+        Some(authority.base_snapshot_digest().clone()),
+        Vec::new(),
+    ))
+}
+
 async fn initial_planning_reconciliation(
     connection: &Connection,
     workspace_id: &WorkspaceId,
@@ -6305,6 +6587,36 @@ fn candidate_review_basis_digest(
             candidate.id
         )
         .as_bytes(),
+    ))
+    .expect("sha256 helper emits a context digest")
+}
+
+fn parent_reauthoring_review_basis_digest(
+    authority: &FrozenParentReauthoringAuthority,
+    candidate: &SnapshotBasis,
+) -> ContextDigest {
+    ContextDigest::parse(sha256::digest_hex(
+        &serde_json::to_vec(&(
+            "surgeist-agent:coordination:parent-reauthoring-review:v1",
+            authority,
+            candidate,
+        ))
+        .expect("parent reauthoring review basis is serializable"),
+    ))
+    .expect("sha256 helper emits a context digest")
+}
+
+fn parent_reauthoring_review_return_basis_digest(
+    authority: &FrozenParentReauthoringAuthority,
+    candidate: &SnapshotBasis,
+) -> ContextDigest {
+    ContextDigest::parse(sha256::digest_hex(
+        &serde_json::to_vec(&(
+            "surgeist-agent:coordination:parent-reauthoring-review-return:v1",
+            authority,
+            candidate,
+        ))
+        .expect("parent reauthoring review return basis is serializable"),
     ))
     .expect("sha256 helper emits a context digest")
 }
@@ -7538,7 +7850,20 @@ fn validate_static_assignment_authority(
                 })?
                 .as_str()
         || action.planning_snapshot_digest.as_ref() != Some(&context.snapshot_digest)
-        || (action.stage == LifecycleStage::Reauthoring) != authority.parent_reauthoring.is_some()
+        || authority.parent_reauthoring.is_some()
+            && !matches!(
+                (action.stage, action.role, action.action),
+                (
+                    LifecycleStage::Reauthoring,
+                    CoordinationRole::Coordinator,
+                    StoredActionKind::Author
+                ) | (
+                    LifecycleStage::PlanningReview,
+                    CoordinationRole::Reviewer,
+                    StoredActionKind::Review
+                )
+            )
+        || action.stage == LifecycleStage::Reauthoring && authority.parent_reauthoring.is_none()
     {
         return Err(LifecycleError::Corrupt(
             "frozen assignment authority does not match its action".into(),
@@ -7623,6 +7948,74 @@ async fn frozen_parent_reauthoring_authority(
     connection: &Connection,
     action: &ActionRecord,
 ) -> Result<Option<FrozenParentReauthoringAuthority>, LifecycleError> {
+    if action.stage == LifecycleStage::PlanningReview {
+        if action.role != CoordinationRole::Reviewer
+            || action.action != StoredActionKind::Review
+            || action.target_path != action.project_path
+        {
+            return Err(LifecycleError::Corrupt(
+                "planning-review session binding targets an invalid reviewer action".into(),
+            ));
+        }
+        let planning =
+            planning_projection_state(connection, &action.workspace_id, &action.project_path)
+                .await?;
+        if planning.candidate_origin != Some(PlanningCandidateOrigin::ParentReauthoring) {
+            return Ok(None);
+        }
+        let candidate = planning.candidate.as_ref().ok_or_else(|| {
+            LifecycleError::Corrupt("parent candidate review has no candidate snapshot".into())
+        })?;
+        if action.planning_snapshot_id.as_ref() != Some(&candidate.id)
+            || action.planning_snapshot_digest.as_ref() != Some(&candidate.digest)
+        {
+            return Err(LifecycleError::Corrupt(
+                "parent candidate reviewer disagrees with the planning projection".into(),
+            ));
+        }
+        let mut rows = connection
+            .sql_query(
+                "SELECT session_id, generation, accepted_snapshot_id,
+                        accepted_snapshot_digest, interrupted_stage, parent_path,
+                        parent_entity_id
+                 FROM coordination_parent_reauthoring_projection
+                 WHERE workspace_id = ? AND project_entity_id = ?
+                   AND state = 'candidate_review' LIMIT 2",
+                vec![
+                    Value::Text(action.workspace_id.to_string()),
+                    Value::Text(
+                        active_entity_id(connection, &action.workspace_id, &action.project_path)
+                            .await?
+                            .to_string(),
+                    ),
+                ],
+            )
+            .await?;
+        let row = rows.next().await?.ok_or_else(|| {
+            LifecycleError::Corrupt("parent candidate review has no active session".into())
+        })?;
+        let authority = FrozenParentReauthoringAuthority::new(
+            ParentReauthoringSessionId::parse(row.get::<String>(0)?)?,
+            ParentReauthoringGeneration::new(from_i64(row.get::<i64>(1)?)?)?,
+            PlanningSnapshotId::parse(row.get::<String>(2)?)?,
+            ContentDigest::parse(row.get::<String>(3)?)?,
+            ParentInterruptedStage::new(parse_stage(&row.get::<String>(4)?)?)?,
+            ParentReauthoringScope::new(HierarchyPath::parse(&row.get::<String>(5)?)?)?,
+            EntityId::parse(row.get::<String>(6)?)?,
+        );
+        if rows.next().await?.is_some()
+            || planning.accepted.as_ref().is_none_or(|accepted| {
+                accepted.id != *authority.base_snapshot_id()
+                    || accepted.digest != *authority.base_snapshot_digest()
+            })
+            || planning.resume_stage != Some(authority.interrupted_stage().get())
+        {
+            return Err(LifecycleError::Corrupt(
+                "parent candidate review session binding is ambiguous or stale".into(),
+            ));
+        }
+        return Ok(Some(authority));
+    }
     if action.stage != LifecycleStage::Reauthoring {
         return Ok(None);
     }

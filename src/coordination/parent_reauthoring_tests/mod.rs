@@ -5,6 +5,7 @@ pub(super) mod creation;
 pub(super) mod opening;
 pub(super) mod replay;
 pub(super) mod returning;
+pub(super) mod review;
 pub(super) mod status;
 
 use crate::coordination::{

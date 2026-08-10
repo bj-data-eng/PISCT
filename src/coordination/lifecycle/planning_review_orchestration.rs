@@ -86,6 +86,9 @@ pub(in crate::coordination::lifecycle) struct PlanningSnapshotReturnedWithReview
     pub(in crate::coordination::lifecycle) discarded_action_ids: Vec<String>,
     pub(in crate::coordination::lifecycle) replacement_author: Option<ActionRecord>,
     pub(in crate::coordination::lifecycle) lifecycle_resume: LifecycleAdvance,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::coordination::lifecycle) parent_reauthoring:
+        Option<Box<FrozenParentReauthoringAuthority>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -424,6 +427,26 @@ impl CoordinationStore {
             {
                 return Err(LifecycleError::StaleContext);
             }
+            let parent_reauthoring = if planning_state.candidate_origin
+                == Some(PlanningCandidateOrigin::ParentReauthoring)
+            {
+                Some(
+                    frozen_parent_reauthoring_authority(&transaction, &action)
+                        .await?
+                        .ok_or_else(|| {
+                            LifecycleError::Corrupt(
+                                "parent candidate review has no session binding".into(),
+                            )
+                        })?,
+                )
+            } else {
+                None
+            };
+            if parent_reauthoring.is_some() && outcome == SubmissionOutcome::Accepted {
+                return Err(LifecycleError::InvalidPlanningReview(
+                    "parent replacement acceptance requires reconciliation support".into(),
+                ));
+            }
             let finding_bindings = reducer::planning_review::resolve_finding_bindings(
                 &transaction,
                 workspace_id,
@@ -444,30 +467,61 @@ impl CoordinationStore {
             match outcome {
                 SubmissionOutcome::Returned => {
                     let assignment_id = bindings.assignment_id.clone();
-                    let discarded_action_ids = candidate_return_discarded_action_ids(
-                        &transaction,
-                        workspace_id,
-                        &project_path,
-                        planning_state.accepted.as_ref(),
-                        &candidate_snapshot,
-                    )
-                    .await?;
-                    let replacement_author = candidate_return_replacement_author(
-                        &transaction,
-                        workspace_id,
-                        &project_path,
-                        interrupted_stage,
-                    )
-                    .await?;
+                    let discarded_action_ids = if parent_reauthoring.is_some() {
+                        Vec::new()
+                    } else {
+                        candidate_return_discarded_action_ids(
+                            &transaction,
+                            workspace_id,
+                            &project_path,
+                            planning_state.accepted.as_ref(),
+                            &candidate_snapshot,
+                        )
+                        .await?
+                    };
+                    let replacement_author = match parent_reauthoring.as_ref() {
+                        Some(authority) => Some(
+                            parent_reauthoring_replacement_author(
+                                &transaction,
+                                workspace_id,
+                                &project_path,
+                                authority,
+                            )
+                            .await?,
+                        ),
+                        None => {
+                            candidate_return_replacement_author(
+                                &transaction,
+                                workspace_id,
+                                &project_path,
+                                interrupted_stage,
+                            )
+                            .await?
+                        }
+                    };
                     let lifecycle_resume = LifecycleAdvance {
                         decision_id: super::super::domain::LifecycleDecisionId::generate()
                             .to_string(),
                         from: LifecycleStage::PlanningReview,
-                        to: interrupted_stage,
-                        basis_digest: candidate_review_basis_digest(
-                            planning_state.accepted.as_ref(),
-                            &candidate_snapshot,
-                            "returned",
+                        to: if parent_reauthoring.is_some() {
+                            LifecycleStage::Reauthoring
+                        } else {
+                            interrupted_stage
+                        },
+                        basis_digest: parent_reauthoring.as_ref().map_or_else(
+                            || {
+                                candidate_review_basis_digest(
+                                    planning_state.accepted.as_ref(),
+                                    &candidate_snapshot,
+                                    "returned",
+                                )
+                            },
+                            |authority| {
+                                parent_reauthoring_review_return_basis_digest(
+                                    authority,
+                                    &candidate_snapshot,
+                                )
+                            },
                         ),
                     };
                     let evidence_id = PlanningReviewEvidenceId::generate();
@@ -497,6 +551,7 @@ impl CoordinationStore {
                         discarded_action_ids,
                         replacement_author,
                         lifecycle_resume,
+                        parent_reauthoring: parent_reauthoring.map(Box::new),
                     };
                     reducer::planning_review::validate_returned_with_review(
                         &transaction,

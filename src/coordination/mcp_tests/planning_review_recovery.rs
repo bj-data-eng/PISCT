@@ -3,6 +3,86 @@ use super::support::*;
 use super::*;
 
 #[tokio::test]
+async fn parent_candidate_admin_recovery_keeps_review_and_allows_fresh_reviewer() {
+    let (store, workspace, project, repository, session_id) =
+        crate::coordination::parent_reauthoring_tests::review::enter_candidate_review().await;
+    let service = CoordinationService::from_store(
+        store,
+        CoordinationServiceConfig {
+            dashboard: DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/dashboard".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        },
+    )
+    .unwrap();
+    let assignment = service
+        .coordinator_next(
+            Parameters(PathRequest {
+                path: project.to_string(),
+            }),
+            caller_metadata(&repository.path().canonicalize().unwrap()),
+        )
+        .await
+        .unwrap()
+        .0;
+    let result = service
+        .admin_correct(
+            Parameters(AdminCorrectionRequest {
+                correction: AdminCorrectionOperation::ReturnAssignment {
+                    path: project.to_string(),
+                    generation: assignment.generation,
+                    context_digest: assignment.context_digest.clone(),
+                    reason: "replace unavailable reviewer".into(),
+                },
+            }),
+            caller_metadata(&repository.path().canonicalize().unwrap()),
+        )
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(
+        result.operation,
+        "planning_review_administratively_returned"
+    );
+    assert!(result.review_report.is_none());
+    let returned = service
+        .store_for_test()
+        .next_action(&workspace, &project)
+        .await
+        .unwrap();
+    assert_eq!(returned.state, StoredAssignmentState::Returned);
+    let fresh = service
+        .store_for_test()
+        .retry_returned(&returned)
+        .await
+        .unwrap();
+    assert_eq!(fresh.generation, assignment.generation + 1);
+    let connection = service.store_for_test().database.connect().unwrap();
+    let mut rows = connection
+        .sql_query(
+            "SELECT state FROM coordination_parent_reauthoring_projection
+             WHERE workspace_id = ? AND session_id = ?",
+            vec![
+                turso::Value::Text(workspace.to_string()),
+                turso::Value::Text(session_id),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap(),
+        "candidate_review"
+    );
+}
+
+#[tokio::test]
 async fn planning_review_admin_recovery_is_explicit_and_report_free() {
     for release in [false, true] {
         let fixture = planning_review_fixture().await;

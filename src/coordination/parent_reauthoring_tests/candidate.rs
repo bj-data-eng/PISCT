@@ -229,7 +229,7 @@ async fn publish_complete_suffix(parent_text: &str, direct_branches: usize) {
     store.publish_planning_snapshot(candidate).await.unwrap();
 }
 
-fn base_revisions_with(replacements: &[RevisionPath]) -> Vec<RevisionPath> {
+pub(super) fn base_revisions_with(replacements: &[RevisionPath]) -> Vec<RevisionPath> {
     let mut revisions = [
         "P02/V01",
         "P02/I01/V01",
@@ -607,7 +607,7 @@ async fn candidate_rejects_preexisting_descendant_sibling_ancestor_and_dependenc
     sequence_dependency_candidate(false).await.unwrap();
 }
 
-async fn published_cycle_candidate() -> (
+pub(super) async fn published_cycle_candidate() -> (
     CoordinationStore,
     WorkspaceId,
     HierarchyPath,
@@ -625,7 +625,7 @@ async fn published_cycle_candidate() -> (
     prepared
 }
 
-async fn prepare_cycle_candidate_in(
+pub(super) async fn prepare_cycle_candidate_in(
     store: CoordinationStore,
     workspace: WorkspaceId,
     project: HierarchyPath,

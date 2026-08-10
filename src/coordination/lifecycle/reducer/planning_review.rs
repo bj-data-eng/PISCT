@@ -345,7 +345,6 @@ pub(in crate::coordination::lifecycle) async fn apply_returned_with_review(
     event_sequence: u64,
 ) -> Result<(), LifecycleError> {
     validate_returned_with_review(connection, workspace_id, decision).await?;
-    let returned = returned_ref(decision);
     let validated = validate_common(
         connection,
         workspace_id,
@@ -371,14 +370,24 @@ pub(in crate::coordination::lifecycle) async fn apply_returned_with_review(
         .iter()
         .map(ToString::to_string)
         .collect::<Vec<_>>();
-    super::findings_reviews::apply_planning_snapshot_returned_preserving_findings(
-        connection,
-        workspace_id,
-        returned,
-        &preserved_finding_ids,
-        event_sequence,
-    )
-    .await?;
+    if decision.parent_reauthoring.is_some() {
+        super::parent_reauthoring::apply_review_returned(
+            connection,
+            workspace_id,
+            decision,
+            event_sequence,
+        )
+        .await?;
+    } else {
+        super::findings_reviews::apply_planning_snapshot_returned_preserving_findings(
+            connection,
+            workspace_id,
+            returned_ref(decision),
+            &preserved_finding_ids,
+            event_sequence,
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -399,6 +408,25 @@ pub(in crate::coordination::lifecycle) async fn validate_returned_with_review(
     workspace_id: &WorkspaceId,
     decision: &PlanningSnapshotReturnedWithReview,
 ) -> Result<(), LifecycleError> {
+    if decision.parent_reauthoring.is_some() {
+        validate_common(
+            connection,
+            workspace_id,
+            &decision.command,
+            &decision.bindings,
+            &decision.result,
+            &decision.action,
+            &decision.candidate_snapshot,
+            SubmissionOutcome::Returned,
+        )
+        .await?;
+        return super::parent_reauthoring::validate_review_returned(
+            connection,
+            workspace_id,
+            decision,
+        )
+        .await;
+    }
     let returned = PlanningSnapshotReturnRef {
         action: &decision.action,
         accepted_snapshot: decision.accepted_snapshot.as_ref(),

@@ -447,7 +447,7 @@ async fn blocked_reauthoring_creation_provenance_survives_restart_and_rebuild() 
 
 #[tokio::test]
 async fn inactive_author_states_reject_creation_provenance_without_mutation() {
-    for state in ["pending", "completed", "accepted", "returned"] {
+    for state in ["pending", "returned"] {
         let root = std::env::temp_dir().join(format!(
             "surgeist-parent-invalid-creation-author-{state}-{}",
             uuid::Uuid::now_v7()

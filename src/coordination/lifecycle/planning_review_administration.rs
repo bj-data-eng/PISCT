@@ -9,28 +9,31 @@ const COMMAND_KIND: &str = "planning_snapshot_administratively_returned";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::coordination::lifecycle) struct PlanningSnapshotAdministrativeReturn {
-    reason: String,
-    action: ActionRecord,
-    accepted_snapshot: Option<SnapshotBasis>,
-    candidate_snapshot: SnapshotBasis,
-    interrupted_stage: LifecycleStage,
-    discarded_action_ids: Vec<String>,
-    replacement_author: Option<ActionRecord>,
-    lifecycle_resume: LifecycleAdvance,
+    pub(in crate::coordination::lifecycle) reason: String,
+    pub(in crate::coordination::lifecycle) action: ActionRecord,
+    pub(in crate::coordination::lifecycle) accepted_snapshot: Option<SnapshotBasis>,
+    pub(in crate::coordination::lifecycle) candidate_snapshot: SnapshotBasis,
+    pub(in crate::coordination::lifecycle) interrupted_stage: LifecycleStage,
+    pub(in crate::coordination::lifecycle) discarded_action_ids: Vec<String>,
+    pub(in crate::coordination::lifecycle) replacement_author: Option<ActionRecord>,
+    pub(in crate::coordination::lifecycle) lifecycle_resume: Option<LifecycleAdvance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::coordination::lifecycle) parent_reauthoring:
+        Option<Box<FrozenParentReauthoringAuthority>>,
 }
 
 fn returned_ref(
     recovery: &PlanningSnapshotAdministrativeReturn,
-) -> reducer::findings_reviews::PlanningSnapshotReturnRef<'_> {
-    reducer::findings_reviews::PlanningSnapshotReturnRef {
+) -> Option<reducer::findings_reviews::PlanningSnapshotReturnRef<'_>> {
+    Some(reducer::findings_reviews::PlanningSnapshotReturnRef {
         action: &recovery.action,
         accepted_snapshot: recovery.accepted_snapshot.as_ref(),
         candidate_snapshot: &recovery.candidate_snapshot,
         interrupted_stage: recovery.interrupted_stage,
         discarded_action_ids: &recovery.discarded_action_ids,
         replacement_author: recovery.replacement_author.as_ref(),
-        lifecycle_resume: &recovery.lifecycle_resume,
-    }
+        lifecycle_resume: recovery.lifecycle_resume.as_ref()?,
+    })
 }
 
 pub(in crate::coordination::lifecycle) async fn apply_administrative_return(
@@ -39,13 +42,25 @@ pub(in crate::coordination::lifecycle) async fn apply_administrative_return(
     recovery: &PlanningSnapshotAdministrativeReturn,
     event_sequence: u64,
 ) -> Result<(), LifecycleError> {
-    reducer::findings_reviews::apply_planning_snapshot_returned(
-        connection,
-        workspace_id,
-        returned_ref(recovery),
-        event_sequence,
-    )
-    .await
+    if recovery.parent_reauthoring.is_some() {
+        reducer::parent_reauthoring::apply_administrative_review_return(
+            connection,
+            workspace_id,
+            recovery,
+            event_sequence,
+        )
+        .await
+    } else {
+        reducer::findings_reviews::apply_planning_snapshot_returned(
+            connection,
+            workspace_id,
+            returned_ref(recovery).ok_or_else(|| {
+                LifecycleError::Corrupt("administrative return has no lifecycle resume".into())
+            })?,
+            event_sequence,
+        )
+        .await
+    }
 }
 
 async fn require_active_reservation(
@@ -123,22 +138,45 @@ impl CoordinationStore {
             {
                 return Err(LifecycleError::StaleContext);
             }
-            let discarded_action_ids = candidate_return_discarded_action_ids(
-                &transaction,
-                workspace_id,
-                &project_path,
-                planning_state.accepted.as_ref(),
-                &candidate_snapshot,
-            )
-            .await?;
-            let replacement_author = candidate_return_replacement_author(
-                &transaction,
-                workspace_id,
-                &project_path,
-                interrupted_stage,
-            )
-            .await?;
-            let lifecycle_resume = LifecycleAdvance {
+            let parent_reauthoring = if planning_state.candidate_origin
+                == Some(PlanningCandidateOrigin::ParentReauthoring)
+            {
+                Some(
+                    frozen_parent_reauthoring_authority(&transaction, &action)
+                        .await?
+                        .ok_or_else(|| {
+                            LifecycleError::Corrupt(
+                                "administrative parent review return has no session binding".into(),
+                            )
+                        })?,
+                )
+            } else {
+                None
+            };
+            let discarded_action_ids = if parent_reauthoring.is_some() {
+                Vec::new()
+            } else {
+                candidate_return_discarded_action_ids(
+                    &transaction,
+                    workspace_id,
+                    &project_path,
+                    planning_state.accepted.as_ref(),
+                    &candidate_snapshot,
+                )
+                .await?
+            };
+            let replacement_author = if parent_reauthoring.is_some() {
+                None
+            } else {
+                candidate_return_replacement_author(
+                    &transaction,
+                    workspace_id,
+                    &project_path,
+                    interrupted_stage,
+                )
+                .await?
+            };
+            let lifecycle_resume = parent_reauthoring.is_none().then(|| LifecycleAdvance {
                 decision_id: super::super::domain::LifecycleDecisionId::generate().to_string(),
                 from: LifecycleStage::PlanningReview,
                 to: interrupted_stage,
@@ -147,7 +185,7 @@ impl CoordinationStore {
                     &candidate_snapshot,
                     "returned",
                 ),
-            };
+            });
             let recovery = PlanningSnapshotAdministrativeReturn {
                 reason,
                 action,
@@ -157,13 +195,27 @@ impl CoordinationStore {
                 discarded_action_ids,
                 replacement_author,
                 lifecycle_resume,
+                parent_reauthoring: parent_reauthoring.map(Box::new),
             };
-            reducer::findings_reviews::validate_planning_snapshot_returned(
-                &transaction,
-                workspace_id,
-                returned_ref(&recovery),
-            )
-            .await?;
+            if recovery.parent_reauthoring.is_some() {
+                reducer::parent_reauthoring::validate_administrative_review_return(
+                    &transaction,
+                    workspace_id,
+                    &recovery,
+                )
+                .await?;
+            } else {
+                reducer::findings_reviews::validate_planning_snapshot_returned(
+                    &transaction,
+                    workspace_id,
+                    returned_ref(&recovery).ok_or_else(|| {
+                        LifecycleError::Corrupt(
+                            "administrative return has no lifecycle resume".into(),
+                        )
+                    })?,
+                )
+                .await?;
+            }
             release_git_reservation_in_transaction(
                 &transaction,
                 &assignment_id,

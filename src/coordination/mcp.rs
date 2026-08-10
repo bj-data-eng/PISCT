@@ -2440,18 +2440,6 @@ impl CoordinationService {
             None,
         )
         .map_err(invalid)?;
-        if action.stage == LifecycleStage::Reauthoring
-            && action.role == CoordinationRole::Coordinator
-            && action.action == StoredActionKind::Author
-            && matches!(
-                outcome,
-                SubmissionOutcome::Completed | SubmissionOutcome::Accepted
-            )
-        {
-            return Err(invalid(
-                "reauthoring authors cannot be completed or accepted before candidate support",
-            ));
-        }
         self.store
             .require_action_mutation_allowed(&action)
             .await

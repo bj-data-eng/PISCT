@@ -227,8 +227,10 @@ pub(super) async fn validate_persisted_opened(
             && row.get::<String>(6)? == session.completion_basis().snapshot_id().to_string()
             && row.get::<String>(7)? == session.completion_basis().snapshot_digest().as_str()
             && row.get::<String>(8)? == stage_text(session.interrupted_stage().get())
-            && row.get::<String>(9)? == session.author_action_id().to_string()
-            && matches!(row.get::<String>(10)?.as_str(), "authoring" | "returned")
+            && matches!(
+                row.get::<String>(10)?.as_str(),
+                "authoring" | "candidate_review" | "resumed" | "returned"
+            )
             && u64::try_from(row.get::<i64>(11)?).ok() == Some(workspace_sequence)
             && u64::try_from(row.get::<i64>(12)?)
                 .ok()
@@ -297,7 +299,7 @@ pub(super) async fn validate_persisted_opened(
         "pending" => {
             persisted_assignment.is_none() && persisted_last_sequence == Some(event_sequence)
         }
-        "checked_out" | "blocked" => {
+        "checked_out" | "blocked" | "completed" | "accepted" => {
             persisted_assignment.is_some()
                 && persisted_last_sequence.is_some_and(|sequence| sequence >= event_sequence)
         }

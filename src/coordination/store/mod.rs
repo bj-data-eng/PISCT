@@ -3293,7 +3293,7 @@ pub(super) async fn validate_parent_reauthoring_entity_origins_read_only(
                AND action.target_path = ?
                AND action.generation = ? AND action.role = 'coordinator'
                AND action.action_kind = 'author' AND action.lifecycle_stage = 'reauthoring'
-               AND action.state IN ('checked_out', 'blocked', 'returned')
+               AND action.state IN ('checked_out', 'blocked', 'completed', 'accepted', 'returned')
                AND action.planning_snapshot_id = ?
                AND action.planning_snapshot_digest = ?
                AND action.invalidated_sequence IS NULL
