@@ -1,10 +1,14 @@
 use crate::coordination::{
+    bootstrap::BootstrapPacket,
     document::{
         DocumentEditBatch, DocumentEditOperation, NormalizedEditDocument,
         NormalizedPublishRevision, NormalizedPublishSnapshot, SectionContent, SectionKind,
         SectionPlacement,
     },
-    domain::{Body, CommandId, NormalizedCommand, SectionId, Title, WorkspaceId},
+    domain::{
+        Body, CanonicalRepositoryRoot, CommandId, NormalizedCommand, SectionId, Title, WorkspaceId,
+    },
+    parent_reauthoring_storage,
     parent_reauthoring_tests::{
         checkout_reauthoring_author, create_with_authorization,
         opening::{command, complete_project, completed_fixture},
@@ -17,6 +21,102 @@ use crate::coordination::{
         InterruptionPoint, MutationClassification, StoreSql as _, with_interruption,
     },
 };
+
+#[derive(Debug, PartialEq, Eq)]
+struct CandidateRejectionState {
+    snapshot: Vec<u8>,
+    snapshot_document_revision_rows: Vec<u8>,
+    session_projection: Vec<u8>,
+    lifecycle_status: Vec<u8>,
+    parent_status: Vec<u8>,
+    action: Vec<u8>,
+    role_projection: Vec<u8>,
+    assignment_projection: Vec<u8>,
+    issue_projection: Vec<u8>,
+    core_cursor: u64,
+    allocation_cursor: u64,
+    event_count: u64,
+}
+
+impl CandidateRejectionState {
+    async fn capture(
+        store: &CoordinationStore,
+        workspace: &WorkspaceId,
+        project: &HierarchyPath,
+        parent: &HierarchyPath,
+    ) -> Self {
+        Self {
+            snapshot: store.snapshot().await.unwrap().canonical_bytes().unwrap(),
+            snapshot_document_revision_rows: snapshot_document_revision_rows(store).await,
+            session_projection: parent_reauthoring_storage::projection_bytes_from_database(
+                &store.database,
+            )
+            .await
+            .unwrap(),
+            lifecycle_status: serde_json::to_vec(
+                &store.lifecycle_status(workspace, project).await.unwrap(),
+            )
+            .unwrap(),
+            parent_status: serde_json::to_vec(
+                &store.lifecycle_status(workspace, parent).await.unwrap(),
+            )
+            .unwrap(),
+            action: serde_json::to_vec(&store.next_action(workspace, project).await.unwrap())
+                .unwrap(),
+            role_projection: store.role_projection_bytes().await.unwrap(),
+            assignment_projection: store.assignment_projection_bytes().await.unwrap(),
+            issue_projection: store.issue_projection_bytes().await.unwrap(),
+            core_cursor: store.core_workspace_cursor(workspace).await.unwrap(),
+            allocation_cursor: store.workspace_cursor(workspace).await.unwrap(),
+            event_count: store.event_count().await.unwrap(),
+        }
+    }
+}
+
+async fn snapshot_document_revision_rows(store: &CoordinationStore) -> Vec<u8> {
+    let connection = store.database.connect().unwrap();
+    let mut projections = Vec::new();
+    for query in [
+        "SELECT * FROM coordination_planning_snapshots ORDER BY snapshot_id",
+        "SELECT * FROM coordination_snapshot_revisions ORDER BY snapshot_id, entity_path",
+        "SELECT * FROM coordination_document_projection ORDER BY document_id",
+        "SELECT * FROM coordination_document_sections ORDER BY document_id, parent_section_id, ordinal",
+        "SELECT * FROM coordination_document_revisions ORDER BY workspace_id, revision_path",
+        "SELECT * FROM coordination_revision_sections ORDER BY revision_id, parent_section_id, ordinal",
+        "SELECT * FROM coordination_project_planning_projection ORDER BY workspace_id, project_path",
+        "SELECT * FROM coordination_lifecycle_decisions ORDER BY recorded_sequence, decision_id",
+        "SELECT * FROM coordination_action_projection ORDER BY action_id",
+        "SELECT * FROM coordination_workspace_cursor ORDER BY workspace_id",
+        "SELECT * FROM coordination_projection_metadata ORDER BY workspace_id",
+        "SELECT * FROM coordination_role_projection_metadata ORDER BY workspace_id",
+    ] {
+        let mut rows = connection
+            .sql_query(query, Vec::<turso::Value>::new())
+            .await
+            .unwrap();
+        let mut projection = Vec::new();
+        while let Some(row) = rows.next().await.unwrap() {
+            let mut values = Vec::with_capacity(row.column_count());
+            for column in 0..row.column_count() {
+                values.push(sql_value_json(row.get_value(column).unwrap()));
+            }
+            projection.push(values);
+        }
+        projections.push(projection);
+    }
+    serde_json::to_vec(&projections).unwrap()
+}
+
+fn sql_value_json(value: turso::Value) -> serde_json::Value {
+    match value {
+        turso::Value::Null => serde_json::Value::Null,
+        turso::Value::Integer(value) => value.into(),
+        turso::Value::Real(value) => serde_json::Number::from_f64(value)
+            .map_or(serde_json::Value::Null, serde_json::Value::Number),
+        turso::Value::Text(value) => value.into(),
+        turso::Value::Blob(value) => value.into_iter().map(serde_json::Value::from).collect(),
+    }
+}
 
 async fn edit_and_publish(
     store: &CoordinationStore,
@@ -147,6 +247,82 @@ fn base_revisions_with(replacements: &[RevisionPath]) -> Vec<RevisionPath> {
     revisions
 }
 
+async fn completed_fixture_with_sibling_cycle() -> (
+    CoordinationStore,
+    WorkspaceId,
+    HierarchyPath,
+    PolicyRepository,
+) {
+    let (_fixture_store, _fixture_workspace, _fixture_project, repository) =
+        completed_fixture().await;
+    let store = CoordinationStore::open_memory_isolated().await.unwrap();
+    let canonical_repository = repository.path().join(".git").canonicalize().unwrap();
+    let canonical_repository =
+        CanonicalRepositoryRoot::normalize(canonical_repository.to_string_lossy()).unwrap();
+    let entries = [
+        (
+            "P02-coordination-plane-directive.md",
+            "P02",
+            "Coordination Plane",
+        ),
+        (
+            "initiatives/P02-I01-path-driven.md",
+            "P02/I01",
+            "Path Driven",
+        ),
+        (
+            "sequences/P02-I01-S01-replacement.md",
+            "P02/I01/S01",
+            "Replacement",
+        ),
+        (
+            "cycles/P02-I01-S01-C01-replacement.md",
+            "P02/I01/S01/C01",
+            "Replacement",
+        ),
+        (
+            "tasks/P02-I01-S01-C01-T01-role-operations.md",
+            "P02/I01/S01/C01/T01",
+            "Role Operations",
+        ),
+        (
+            "cycles/P02-I01-S01-C02-sibling.md",
+            "P02/I01/S01/C02",
+            "Sibling",
+        ),
+        (
+            "tasks/P02-I01-S01-C02-T01-sibling.md",
+            "P02/I01/S01/C02/T01",
+            "Sibling",
+        ),
+    ]
+    .into_iter()
+    .map(|(relative, path, title)| {
+        (
+            relative.to_owned(),
+            format!("# {path} {title}\n\n## 01. Objective\n\nComplete {path}.\n").into_bytes(),
+        )
+    })
+    .collect();
+    let packet = BootstrapPacket::from_entries(
+        "P02-coordination-plane".into(),
+        HierarchyPath::parse("P02").unwrap(),
+        entries,
+    )
+    .unwrap();
+    let workspace = store
+        .import_test_packet(packet, canonical_repository)
+        .await
+        .unwrap();
+    let project = HierarchyPath::parse("P02").unwrap();
+    store
+        .start_project_lifecycle(&workspace, &project)
+        .await
+        .unwrap();
+    complete_project(&store, &workspace, &project, &repository).await;
+    (store, workspace, project, repository)
+}
+
 async fn sequence_dependency_candidate(
     forbidden_existing_target: bool,
 ) -> Result<(), crate::coordination::lifecycle::LifecycleError> {
@@ -229,6 +405,49 @@ async fn sequence_dependency_candidate(
 
 #[tokio::test]
 async fn candidate_requires_direct_child_and_task_complete_session_branches() {
+    {
+        let (store, workspace, project, repository) = completed_fixture().await;
+        let parent = HierarchyPath::parse("P02/I01/S01").unwrap();
+        let open = command(
+            &store,
+            workspace.clone(),
+            &repository,
+            &parent.to_string(),
+            0,
+            "reject an incomplete cycle branch",
+        )
+        .await;
+        store.open_parent_reauthoring(open).await.unwrap();
+        let (author, context) =
+            checkout_reauthoring_author(&store, &workspace, &parent, &repository).await;
+        let cycle = add_task(&store, &workspace, &repository, &author, &context, &parent).await;
+        let cycle_revision = edit_and_publish(&store, &workspace, &cycle, 1).await;
+        let parent_revision = edit_and_publish(&store, &workspace, &parent, 2).await;
+        let incomplete = NormalizedPublishSnapshot::new(
+            CommandId::generate(),
+            workspace.clone(),
+            store.core_workspace_cursor(&workspace).await.unwrap(),
+            project.clone(),
+            base_revisions_with(&[parent_revision, cycle_revision]),
+        )
+        .unwrap();
+        let before = CandidateRejectionState::capture(&store, &workspace, &project, &parent).await;
+
+        assert!(matches!(
+            store.publish_planning_snapshot(incomplete).await,
+            Err(
+                crate::coordination::lifecycle::LifecycleError::InvalidParentReauthoringCandidate(
+                    _
+                )
+            )
+        ));
+        assert_eq!(
+            CandidateRejectionState::capture(&store, &workspace, &project, &parent).await,
+            before,
+            "an incomplete session-created cycle branch must have no effect"
+        );
+    }
+
     let (store, workspace, project, repository) = completed_fixture().await;
     let parent = HierarchyPath::parse("P02/I01/S01/C01").unwrap();
     let open = command(
@@ -297,9 +516,66 @@ async fn candidate_requires_direct_child_and_task_complete_session_branches() {
     publish_complete_suffix("P02/I01/S01/C01", 2).await;
 }
 
+async fn assert_preexisting_document_and_revision_mutations_rejected(
+    store: &CoordinationStore,
+    workspace: &WorkspaceId,
+    project: &HierarchyPath,
+    parent: &HierarchyPath,
+    forbidden: &HierarchyPath,
+) {
+    let before = CandidateRejectionState::capture(store, workspace, project, parent).await;
+    let edit = NormalizedCommand::EditDocument(NormalizedEditDocument::new(
+        CommandId::generate(),
+        workspace.clone(),
+        store.core_workspace_cursor(workspace).await.unwrap(),
+        forbidden.clone(),
+        DocumentEditBatch::new(
+            0,
+            vec![DocumentEditOperation::Insert {
+                section_id: SectionId::generate(),
+                placement: SectionPlacement::root(2).unwrap(),
+                content: SectionContent::new(
+                    Title::normalize("Forbidden rewrite").unwrap(),
+                    Body::normalize("Do not mutate an out-of-scope accepted document.").unwrap(),
+                    SectionKind::Objective,
+                ),
+            }],
+        )
+        .unwrap(),
+    ));
+    assert!(matches!(
+        store.execute(&edit).await,
+        Err(crate::coordination::store::CoordinationStoreError::ReauthoringDocumentDenied(path))
+            if path == *forbidden
+    ));
+    assert_eq!(
+        CandidateRejectionState::capture(store, workspace, project, parent).await,
+        before,
+        "an out-of-scope document edit must have no effect for {forbidden}"
+    );
+
+    let publish = NormalizedCommand::PublishRevision(NormalizedPublishRevision::new(
+        CommandId::generate(),
+        workspace.clone(),
+        store.core_workspace_cursor(workspace).await.unwrap(),
+        forbidden.clone(),
+        0,
+    ));
+    assert!(matches!(
+        store.execute(&publish).await,
+        Err(crate::coordination::store::CoordinationStoreError::ReauthoringDocumentDenied(path))
+            if path == *forbidden
+    ));
+    assert_eq!(
+        CandidateRejectionState::capture(store, workspace, project, parent).await,
+        before,
+        "an out-of-scope revision publication must have no effect for {forbidden}"
+    );
+}
+
 #[tokio::test]
-async fn candidate_rejects_preexisting_descendant_sibling_and_dependency_mutation() {
-    let (store, workspace, _project, repository) = completed_fixture().await;
+async fn candidate_rejects_preexisting_descendant_sibling_ancestor_and_dependency_mutation() {
+    let (store, workspace, project, repository) = completed_fixture_with_sibling_cycle().await;
     let parent = HierarchyPath::parse("P02/I01/S01/C01").unwrap();
     let open = command(
         &store,
@@ -313,32 +589,16 @@ async fn candidate_rejects_preexisting_descendant_sibling_and_dependency_mutatio
     store.open_parent_reauthoring(open).await.unwrap();
     let (_author, _context) =
         checkout_reauthoring_author(&store, &workspace, &parent, &repository).await;
-    let existing_task = HierarchyPath::parse("P02/I01/S01/C01/T01").unwrap();
-    let cursor = store.core_workspace_cursor(&workspace).await.unwrap();
-    let edit = NormalizedCommand::EditDocument(NormalizedEditDocument::new(
-        CommandId::generate(),
-        workspace.clone(),
-        cursor,
-        existing_task.clone(),
-        DocumentEditBatch::new(
-            0,
-            vec![DocumentEditOperation::Insert {
-                section_id: SectionId::generate(),
-                placement: SectionPlacement::root(2).unwrap(),
-                content: SectionContent::new(
-                    Title::normalize("Forbidden rewrite").unwrap(),
-                    Body::normalize("Do not mutate the accepted descendant.").unwrap(),
-                    SectionKind::Objective,
-                ),
-            }],
+    for forbidden in [
+        HierarchyPath::parse("P02/I01/S01/C01/T01").unwrap(),
+        HierarchyPath::parse("P02/I01/S01").unwrap(),
+        HierarchyPath::parse("P02/I01/S01/C02").unwrap(),
+    ] {
+        assert_preexisting_document_and_revision_mutations_rejected(
+            &store, &workspace, &project, &parent, &forbidden,
         )
-        .unwrap(),
-    ));
-    assert!(matches!(
-        store.execute(&edit).await,
-        Err(crate::coordination::store::CoordinationStoreError::ReauthoringDocumentDenied(path))
-            if path == existing_task
-    ));
+        .await;
+    }
 
     assert!(matches!(
         sequence_dependency_candidate(true).await,
