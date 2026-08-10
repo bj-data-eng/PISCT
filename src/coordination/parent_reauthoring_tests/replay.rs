@@ -2,11 +2,104 @@ use crate::coordination::{
     parent_reauthoring_storage,
     parent_reauthoring_tests::opening::{command, complete_project, completed_fixture},
     role_tests::lifecycle_store_isolated,
-    store::CoordinationStore,
+    store::{CoordinationStore, CoordinationStoreError},
     transaction_boundary::{
         InterruptionPoint, MutationClassification, StoreSql as _, with_interruption,
     },
 };
+
+async fn reauthoring_table_counts(store: &CoordinationStore) -> [i64; 3] {
+    let connection = store.database.connect().unwrap();
+    let mut counts = [0; 3];
+    for (index, table) in [
+        "coordination_parent_reauthoring_projection",
+        "coordination_parent_reauthoring_entities",
+        "coordination_parent_reauthoring_receipts",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut rows = connection
+            .sql_query(
+                format!("SELECT COUNT(*) FROM {table}"),
+                Vec::<turso::Value>::new(),
+            )
+            .await
+            .unwrap();
+        counts[index] = rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap();
+    }
+    counts
+}
+
+async fn insert_unexplained_reauthoring_row(store: &CoordinationStore, table: &str) {
+    let connection = store.database.connect().unwrap();
+    let sql = match table {
+        "coordination_parent_reauthoring_projection" => {
+            "INSERT INTO coordination_parent_reauthoring_projection (
+                workspace_id, project_entity_id, parent_entity_id, session_id,
+                parent_path, parent_kind, generation, accepted_snapshot_id,
+                accepted_snapshot_digest, interrupted_stage, author_action_id,
+                state, opened_sequence, last_sequence
+             ) VALUES (
+                'workspace', 'project', 'parent', 'session', 'P01', 'project', 1,
+                'snapshot', 'sha256:orphaned', 'complete', 'action', 'returned', 1, 1
+             )"
+        }
+        "coordination_parent_reauthoring_entities" => {
+            "INSERT INTO coordination_parent_reauthoring_entities (
+                workspace_id, session_id, entity_id, canonical_path, entity_kind,
+                creation_sequence
+             ) VALUES ('workspace', 'session', 'entity', 'P01/I01', 'initiative', 1)"
+        }
+        "coordination_parent_reauthoring_receipts" => {
+            "INSERT INTO coordination_parent_reauthoring_receipts (
+                actor_workspace_id, actor_incarnation, request_key, workspace_id,
+                incarnation, parent_entity_id, session_id, event_id, event_sequence,
+                workspace_sequence, result_json
+             ) VALUES (
+                'actor', 'actor-incarnation', 'request', 'workspace', 'incarnation',
+                'parent', 'session', 'event', 1, 1, '{}'
+             )"
+        }
+        _ => unreachable!("unexpected reauthoring table"),
+    };
+    connection
+        .sql_execute(sql, Vec::<turso::Value>::new())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn zero_event_rebuild_rejects_unexplained_reauthoring_rows_without_mutation() {
+    for table in [
+        "coordination_parent_reauthoring_projection",
+        "coordination_parent_reauthoring_entities",
+        "coordination_parent_reauthoring_receipts",
+    ] {
+        let store = CoordinationStore::open_memory_isolated().await.unwrap();
+        insert_unexplained_reauthoring_row(&store, table).await;
+        let before = reauthoring_table_counts(&store).await;
+
+        let error = store
+            .rebuild_projections()
+            .await
+            .expect_err("unexplained reauthoring row must fail rebuild");
+
+        assert!(
+            matches!(
+                error,
+                CoordinationStoreError::CorruptLedger { sequence: 0, ref reason }
+                    if reason.contains(table)
+            ),
+            "unexpected rebuild failure for {table}: {error}"
+        );
+        assert_eq!(
+            reauthoring_table_counts(&store).await,
+            before,
+            "failed rebuild must leave {table} unchanged"
+        );
+    }
+}
 
 #[tokio::test]
 async fn open_interruption_lost_ack_restart_and_rebuild_are_deterministic() {

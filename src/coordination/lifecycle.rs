@@ -961,6 +961,21 @@ pub(super) async fn validate_parent_reauthoring_rebuild_read_only(
     .await
     .map_err(|error| parent_reauthoring_ledger_corrupt(0, error))?;
     if opened == 0 {
+        for table in [
+            "coordination_parent_reauthoring_projection",
+            "coordination_parent_reauthoring_entities",
+            "coordination_parent_reauthoring_receipts",
+        ] {
+            let observed = scalar_u64(source, &format!("SELECT COUNT(*) FROM {table}"), Vec::new())
+                .await
+                .map_err(|error| parent_reauthoring_ledger_corrupt(0, error))?;
+            if observed != 0 {
+                return Err(parent_reauthoring_ledger_corrupt(
+                    0,
+                    format!("{table} contains {observed} rows without an opened event"),
+                ));
+            }
+        }
         return Ok(());
     }
     validate_parent_reauthoring_ledger_read_only(source).await

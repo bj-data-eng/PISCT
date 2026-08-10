@@ -447,7 +447,7 @@ async fn projection_rebuild_reseeds_zero_issue_cursor_for_every_workspace() {
     let first = canonical_project(&store, "/workspace/rebuild-first", "First", 0).await;
     let second = canonical_project(&store, "/workspace/rebuild-second", "Second", 0).await;
     let connection = store.database.connect().expect("rebuild fixture");
-    insert_extension_fixture(&connection, &first, 7).await;
+    insert_issue_fixture(&connection, &first, 7).await;
     connection
         .sql_execute(
             "UPDATE coordination_issue_metadata SET issue_cursor = 9 WHERE workspace_id = ?",
@@ -2543,6 +2543,17 @@ async fn insert_extension_fixture(
         )
         .await
         .expect("reauthoring receipt fixture");
+    insert_issue_fixture(connection, workspace_id, issue_cursor).await;
+}
+
+async fn insert_issue_fixture(
+    connection: &turso::Connection,
+    workspace_id: &WorkspaceId,
+    issue_cursor: i64,
+) {
+    let workspace = workspace_id.to_string();
+    let incarnation = format!("incarnation-{workspace}");
+    let parent_entity = entity_identity(connection, workspace_id, "P01").await;
     connection
         .sql_execute(
             "UPDATE coordination_issue_metadata SET issue_cursor = ? WHERE workspace_id = ?",
