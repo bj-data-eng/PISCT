@@ -3019,6 +3019,23 @@ impl CoordinationStore {
         };
         let next_state = transition_state(action.state, outcome)
             .ok_or(LifecycleError::InvalidTransition { from, to: outcome })?;
+        if action.stage == LifecycleStage::PlanningReview
+            && action.role == CoordinationRole::Reviewer
+            && action.action == StoredActionKind::Review
+            && matches!(
+                outcome,
+                SubmissionOutcome::Returned | SubmissionOutcome::Accepted
+            )
+        {
+            let planning =
+                planning_projection_state(&connection, workspace_id, &action.project_path).await?;
+            if planning.candidate_origin == Some(PlanningCandidateOrigin::ParentReauthoring) {
+                return Err(LifecycleError::InvalidPlanningReview(
+                    "parent reauthoring candidates require structured planning review decisions"
+                        .into(),
+                ));
+            }
+        }
         if outcome.terminally_advances() {
             let assignment_id = action
                 .assignment_id

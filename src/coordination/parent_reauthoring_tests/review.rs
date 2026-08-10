@@ -10,6 +10,7 @@ use crate::coordination::{
     },
     git_store::ReservationRelease,
     lifecycle::StoredAssignmentState,
+    parent_reauthoring_storage,
     parent_reauthoring_tests::{
         candidate::{base_revisions_with, prepare_cycle_candidate_in, published_cycle_candidate},
         checkout_reauthoring_author,
@@ -28,6 +29,75 @@ use crate::coordination::{
     },
 };
 use turso::Value;
+
+#[derive(Debug, PartialEq, Eq)]
+struct GenericReviewDecisionState {
+    role_projection: Vec<u8>,
+    assignment_projection: Vec<u8>,
+    parent_reauthoring_projection: Vec<u8>,
+    lifecycle_status: Vec<u8>,
+    row_counts: (u64, u64, u64, u64, u64, u64, u64),
+    role_cursor: u64,
+    core_cursor: u64,
+    event_count: u64,
+}
+
+impl GenericReviewDecisionState {
+    async fn capture(
+        store: &crate::coordination::store::CoordinationStore,
+        workspace: &crate::coordination::domain::WorkspaceId,
+        project: &crate::coordination::path::HierarchyPath,
+    ) -> Self {
+        let connection = store.database.connect().unwrap();
+        let mut rows = connection
+            .sql_query(
+                "SELECT
+                    (SELECT COUNT(*) FROM coordination_role_events),
+                    (SELECT COUNT(*) FROM coordination_action_projection),
+                    (SELECT COUNT(*) FROM coordination_assignments),
+                    (SELECT COUNT(*) FROM coordination_lifecycle_decisions),
+                    (SELECT COUNT(*) FROM coordination_planning_review_evidence),
+                    (SELECT COUNT(*) FROM coordination_findings),
+                    (SELECT COUNT(*) FROM coordination_planning_review_report_findings),
+                    (SELECT last_workspace_sequence
+                       FROM coordination_role_projection_metadata
+                      WHERE workspace_id = ?)",
+                vec![Value::Text(workspace.to_string())],
+            )
+            .await
+            .unwrap();
+        let row = rows.next().await.unwrap().unwrap();
+        let count = |column| u64::try_from(row.get::<i64>(column).unwrap()).unwrap();
+        let row_counts = (
+            count(0),
+            count(1),
+            count(2),
+            count(3),
+            count(4),
+            count(5),
+            count(6),
+        );
+        let role_cursor = count(7);
+        drop(rows);
+        drop(connection);
+        Self {
+            role_projection: store.role_projection_bytes().await.unwrap(),
+            assignment_projection: store.assignment_projection_bytes().await.unwrap(),
+            parent_reauthoring_projection:
+                parent_reauthoring_storage::projection_bytes_from_database(&store.database)
+                    .await
+                    .unwrap(),
+            lifecycle_status: serde_json::to_vec(
+                &store.lifecycle_status(workspace, project).await.unwrap(),
+            )
+            .unwrap(),
+            row_counts,
+            role_cursor,
+            core_cursor: store.core_workspace_cursor(workspace).await.unwrap(),
+            event_count: store.event_count().await.unwrap(),
+        }
+    }
+}
 
 pub(in crate::coordination) async fn enter_candidate_review() -> (
     crate::coordination::store::CoordinationStore,
@@ -337,6 +407,60 @@ async fn administrative_reviewer_return_stays_candidate_review() {
     let row = rows.next().await.unwrap().unwrap();
     assert_eq!(row.get::<String>(0).unwrap(), "candidate_review");
     assert!(row.get::<Option<String>>(1).unwrap().is_some());
+}
+
+async fn assert_generic_parent_review_decision_rejected_without_effect(
+    outcome: SubmissionOutcome,
+    checkout_index: usize,
+) {
+    let (store, workspace, project, repository, _session_id) = enter_candidate_review().await;
+    let reviewer = store.next_action(&workspace, &project).await.unwrap();
+    let context =
+        checkout_lifecycle_action_with_git(&store, &repository, reviewer.clone(), checkout_index)
+            .await;
+    if outcome == SubmissionOutcome::Accepted {
+        store
+            .transition_assignment(
+                &workspace,
+                &project,
+                reviewer.generation,
+                &context,
+                SubmissionOutcome::Completed,
+            )
+            .await
+            .unwrap();
+    }
+    let before = GenericReviewDecisionState::capture(&store, &workspace, &project).await;
+
+    let result = store
+        .transition_assignment(&workspace, &project, reviewer.generation, &context, outcome)
+        .await;
+
+    assert!(
+        matches!(
+            &result,
+            Err(crate::coordination::lifecycle::LifecycleError::InvalidPlanningReview(reason))
+                if reason.contains("structured planning review")
+        ),
+        "unexpected generic parent review result for {outcome:?}: {result:?}"
+    );
+    assert_eq!(
+        GenericReviewDecisionState::capture(&store, &workspace, &project).await,
+        before,
+        "generic {outcome:?} must not mutate parent review bytes, rows, cursors, or events"
+    );
+}
+
+#[tokio::test]
+async fn generic_accepted_rejects_parent_candidate_without_effect() {
+    assert_generic_parent_review_decision_rejected_without_effect(SubmissionOutcome::Accepted, 805)
+        .await;
+}
+
+#[tokio::test]
+async fn generic_returned_rejects_parent_candidate_without_effect() {
+    assert_generic_parent_review_decision_rejected_without_effect(SubmissionOutcome::Returned, 806)
+        .await;
 }
 
 #[tokio::test]
