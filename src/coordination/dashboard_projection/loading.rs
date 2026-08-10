@@ -1166,7 +1166,19 @@ async fn load_issues(
 ) -> Result<(), DashboardSnapshotError> {
     let validation_sql = format!(
         r#"{}
-        SELECT 1
+        SELECT issue.title,
+               CASE
+                   WHEN entity.canonical_path <> issue.canonical_path
+                     OR entity.kind <> issue.entity_kind
+                     OR issue.state NOT IN ('blocked', 'in_progress', 'open', 'resolved', 'closed')
+                     OR issue.priority NOT IN ('critical', 'high', 'normal', 'low')
+                     OR issue.revision < 1
+                     OR issue.comment_count < 0
+                     OR issue.updated_sequence < issue.created_sequence
+                     OR issue.issue_id NOT GLOB '????????-????-7???-[89ab]???-????????????'
+                     OR replace(issue.issue_id, '-', '') GLOB '*[^0-9a-f]*'
+                   THEN 1 ELSE 0
+               END AS inconsistent_current_row
           FROM selected_projects project
           JOIN coordination_entity_projection entity
             ON entity.workspace_id = project.workspace_id
@@ -1175,30 +1187,29 @@ async fn load_issues(
           JOIN coordination_issues issue
             ON issue.workspace_id = entity.workspace_id
            AND issue.entity_id = entity.entity_id
-         WHERE entity.canonical_path <> issue.canonical_path
-            OR entity.kind <> issue.entity_kind
-            OR issue.state NOT IN ('blocked', 'in_progress', 'open', 'resolved', 'closed')
-            OR issue.priority NOT IN ('critical', 'high', 'normal', 'low')
-            OR issue.revision < 1
-            OR issue.comment_count < 0
-            OR issue.updated_sequence < issue.created_sequence
-            OR issue.issue_id NOT GLOB '????????-????-7???-[89ab]???-????????????'
-            OR replace(issue.issue_id, '-', '') GLOB '*[^0-9a-f]*'
-            OR issue.title <> trim(issue.title)
-         LIMIT 1"#,
+         ORDER BY project.project_ordinal, issue.issue_id COLLATE BINARY"#,
         payload_cte(),
     );
-    let mut invalid_rows = queries
+    let mut validation_rows = queries
         .query(
             ProjectionQueryKind::IssueValidation,
             &validation_sql,
             Vec::new(),
         )
         .await?;
-    if invalid_rows.next().await?.is_some() {
-        return Err(corrupt(
-            "dashboard issue projection contains an inconsistent current row",
-        ));
+    while let Some(row) = validation_rows.next().await? {
+        budget.check()?;
+        let title = row.get::<String>(0)?;
+        let normalized = IssueTitle::normalize(title.clone())
+            .map_err(|error| issue_model_error("title", error))?;
+        if normalized.as_str() != title {
+            return Err(corrupt("dashboard issue title is not normalized"));
+        }
+        if row.get::<i64>(1)? != 0 {
+            return Err(corrupt(
+                "dashboard issue projection contains an inconsistent current row",
+            ));
+        }
     }
     let attachment_validation_sql = format!(
         r#"{}

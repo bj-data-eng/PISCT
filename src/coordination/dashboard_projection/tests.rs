@@ -631,6 +631,72 @@ async fn dashboard_issue_projection_rejects_cross_project_attachment_beyond_reta
     ));
 }
 
+#[tokio::test]
+async fn dashboard_issue_projection_rejects_control_character_title_at_rank_101() {
+    let store = empty_store_with_projects(1).await;
+    insert_project_issue_batch(
+        &store,
+        ProjectIssueBatch {
+            workspace_index: 0,
+            project_index: 0,
+            serial_start: 600,
+            count: 100,
+            state: "closed",
+            priority: "low",
+            updated_sequence_start: 2,
+        },
+    )
+    .await;
+    insert_issue(
+        &store,
+        0,
+        IssueFixture {
+            serial: 700,
+            path: "P01",
+            title: "Valid title outside retained prefix",
+            priority: "low",
+            state: "closed",
+            revision: 1,
+            comment_count: 0,
+            updated_sequence: 1,
+        },
+    )
+    .await;
+
+    let before = expect_snapshot(&store).await;
+    let project = &before.workspaces[0].projects[0];
+    assert_eq!(project.issue_total, 101);
+    assert_eq!(project.issues.len(), 100);
+    assert!(
+        project
+            .issues
+            .iter()
+            .all(|issue| issue.issue_id != issue_id(700)),
+        "fixture issue must rank 101 after the retained prefix"
+    );
+
+    store
+        .database
+        .connect()
+        .expect("corruption fixture connection")
+        .sql_execute(
+            "UPDATE coordination_issues SET title = ? WHERE issue_id = ?",
+            vec![
+                Value::Text("Corrupt\u{0007}title outside retained prefix".to_owned()),
+                Value::Text(issue_id(700)),
+            ],
+        )
+        .await
+        .expect("control-character title corruption fixture");
+
+    assert!(matches!(
+        non_expiring_snapshot(&store).await,
+        Err(DashboardSnapshotError::Store(
+            CoordinationStoreError::CorruptPlanningData(_)
+        ))
+    ));
+}
+
 async fn assert_dashboard_reopen_matches_status(
     store: &CoordinationStore,
     workspace_id: &str,
