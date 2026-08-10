@@ -83,10 +83,9 @@
 - Normal post-acceptance lifecycle machinery owns new task implementation,
   affected holistic/sprawl/SemVer review, generation, publication, and return to
   `complete`; C04 adds no alternate closure path.
-- C05 alone owns dashboard projection/UI changes, dedicated final raw-stdio
-  coverage, repository/plugin/bundled-guidance reconciliation, and their
-  Node/plugin/guidance gates. C04 updates only directly coupled compiled tool
-  contracts and direct service/lifecycle evidence needed for truthful source.
+- C05 owns dashboard/UI, new reopen raw-stdio scenarios, and final plugin/guidance
+  reconciliation. C04 still runs every `.surgeist/checks.json` gate and updates
+  only inventory oracles needed to describe the implemented 26-tool source.
 - Preserve active replanning and all existing 25 tool descriptors except
   intentional nested stage/status dependencies and the additive reopen
   descriptor. Public Rust, schema identity/digest, MSRV, dependencies/features,
@@ -111,8 +110,7 @@
   findings/reviews, issues, revisions, allocations, generated operations, and
   publications remain immutable and current where inputs did not change.
 - Dependencies/features/MSRV/root/generated artifacts: unchanged.
-- Dashboard/repository docs/plugin/bundled guidance/final stdio scenario: deferred
-  intact to P08-C05 by the reviewed sequence.
+- Dashboard/docs/plugin/guidance/new reopen stdio behavior: deferred to C05; all existing gates remain required.
 - Unsafe: prohibited in every Surgeist-owned Rust surface.
 
 ## Tasks
@@ -287,9 +285,8 @@
 
 ### P08-C04-T05. Prove direct resumed closure for every parent kind
 
-- Files/area: direct coordination/MCP lifecycle fixtures, runtime registry and
-  compiled schema/help contracts, lifecycle oracle compatibility, and focused
-  end-to-end tests except for defects exposed by those tests.
+- Files/area: direct coordination/MCP fixtures, compiled contracts, existing
+  conformance/Node/plugin inventory oracles, and focused end-to-end tests.
 - Intended outcome: direct service behavior proves every P/I/S/C suffix through
   review, affected work, generation/publication, repeated completion, and later
   reopen generation without C05 dashboard or raw-stdio coverage.
@@ -315,8 +312,8 @@
     change only for reviewed additive dependencies;
   - active implementation replanning and all C01-C03 issue/reopen/startup/rebuild
     suites remain green; tests assert behavior rather than inventories of tests;
-  - C05 dashboard, dedicated stdio, docs/plugin/guidance, dependencies, schema,
-    root, and unsafe remain untouched.
+  - required comprehensive, stress, Node, and plugin checks pass; only coupled
+    inventory fixtures change before C05 dashboard/stdio/guidance implementation.
 - Exact commands:
   - `cargo test --offline --locked --lib coordination::parent_reauthoring_tests::closure -- --nocapture`
   - `cargo test --offline --locked --lib coordination::mcp::tests::parent_reopen -- --nocapture`
@@ -359,23 +356,26 @@ cargo test --offline --locked --lib coordination::mcp::tests::parent_reopen -- -
 cargo test --offline --locked --lib coordination::mcp::tests::router_schema -- --nocapture
 cargo test --offline --locked --test coordination_runtime_contract -- --nocapture
 cargo test --offline --locked --all-targets
+checks/conformance-comprehensive
+checks/conformance-stress
+checks/node-tests
 cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
 cargo build --offline --locked --release --bin surgeist-agent-mcp
+checks/plugin-validation
 git fsck --full --strict
 cargo run --offline --locked --bin surgeist-agent-mcp -- --help
 cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_reopen --help
 cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
 cargo doc --offline --locked --no-deps
 sh -c 'pattern='\''#\s*!?\s*\[\s*(?:(?:allow|expect)\s*\([^)]*\bunsafe_code\b|unsafe\s*\(|no_mangle\b|export_name\b)|\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)|\bstatic\s+mut\b|\bextern\s*(?:"[^\"]*")?\s*\{'\''; export pattern; { git ls-files -z -- "*.rs"; git ls-files -z --others --exclude-standard -- "*.rs"; } | xargs -0 -n 1 sh -c '\''rg -n --pcre2 "$pattern" "$1"; status=$?; test "$status" -eq 1'\'' sh'
+sh -c 'repo=/Users/codex/Development/surgeist-agent; found=0; for pid in $(pgrep -f "cargo (test|clippy|build)|target/(debug|release)/deps/surgeist_agent|checks/(conformance-comprehensive|conformance-stress|node-tests|plugin-validation)"); do test "$pid" = "$$" && continue; cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n "s/^n//p"); case "$cwd" in "$repo"|"$repo"/*) ps -p "$pid" -o pid=,ppid=,command=; found=1;; esac; done; test "$found" -eq 0'
 ```
 
-Run every Cargo/check command serially and await its terminal exit. Before task
-handoff, review, publication, and final handoff, audit that no Cargo, test binary,
-or repository check process remains. Final evidence includes the cycle diff,
-tracked inventory excluding ignored `tmp/`, task reviews, one clean holistic
-review, local/remote SHA readback, and `cargo clean` size after publication. C05
-owns deferred dashboard/Node, dedicated raw comprehensive/stress, plugin,
-guidance-validation, and documentation closure gates.
+Run commands serially to terminal exit. Run the process audit before every task,
+review, publication, and final handoff; pass is exit zero with no printed PID.
+Final evidence includes the cycle diff, tracked inventory excluding `tmp/`, clean
+reviews, local/remote SHA readback, and post-push `cargo clean` size. C05 owns new
+dashboard/stdio/guidance implementation, not C04's required regression gates.
 
 ### Handoff
 
