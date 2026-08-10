@@ -5,8 +5,9 @@ use uuid::Uuid;
 
 use super::{
     domain::{
-        ActionKind, AssignmentId, ContentDigest, ContextDigest, EntityId, LifecycleStage,
-        PlanningSnapshotId, WorkspaceAllocationCursor, WorkspaceId, WorkspaceIncarnationId,
+        ActionKind, AssignmentId, ContentDigest, ContextDigest, DocumentRevisionId, EntityId,
+        LifecycleStage, PlanningSnapshotId, WorkspaceAllocationCursor, WorkspaceId,
+        WorkspaceIncarnationId,
     },
     path::{EntityKind, HierarchyPath, PathError},
     sha256,
@@ -418,6 +419,110 @@ impl FrozenParentReauthoringAuthority {
     pub(super) const fn parent_entity_id(&self) -> &EntityId {
         &self.parent_entity_id
     }
+}
+
+pub(super) struct ParentReauthoringCandidateFacts<'a> {
+    pub(super) project_path: &'a HierarchyPath,
+    pub(super) accepted_snapshot_id: &'a PlanningSnapshotId,
+    pub(super) accepted_snapshot_digest: &'a ContentDigest,
+    pub(super) candidate_snapshot_id: &'a PlanningSnapshotId,
+    pub(super) candidate_snapshot_digest: &'a ContentDigest,
+    pub(super) authority: &'a FrozenParentReauthoringAuthority,
+    pub(super) created: &'a BTreeSet<HierarchyPath>,
+    pub(super) base: &'a std::collections::BTreeMap<HierarchyPath, DocumentRevisionId>,
+    pub(super) candidate: &'a std::collections::BTreeMap<HierarchyPath, DocumentRevisionId>,
+    pub(super) base_edges: &'a BTreeSet<(HierarchyPath, HierarchyPath)>,
+    pub(super) candidate_edges: &'a BTreeSet<(HierarchyPath, HierarchyPath)>,
+}
+
+pub(super) struct ValidatedParentReauthoringCandidate;
+
+impl ValidatedParentReauthoringCandidate {
+    pub(super) fn validate(facts: ParentReauthoringCandidateFacts<'_>) -> Result<Self, String> {
+        if facts.accepted_snapshot_id != facts.authority.base_snapshot_id()
+            || facts.accepted_snapshot_digest != facts.authority.base_snapshot_digest()
+            || facts.candidate_snapshot_id == facts.accepted_snapshot_id
+            || facts.candidate_snapshot_digest == facts.accepted_snapshot_digest
+            || facts.authority.scope().project() != *facts.project_path
+        {
+            return Err(
+                "candidate, base, or project binding disagrees with the active session".into(),
+            );
+        }
+        if facts.created.is_empty()
+            || !facts
+                .created
+                .iter()
+                .any(|path| path.parent().as_ref() == Some(facts.authority.scope().parent()))
+        {
+            return Err("the session has no direct child of the reopened parent".into());
+        }
+        for branch in facts
+            .created
+            .iter()
+            .filter(|path| path.kind() != EntityKind::Task)
+        {
+            if !facts.created.iter().any(|candidate| {
+                candidate.kind() == EntityKind::Task && candidate.is_descendant_of(branch)
+            }) {
+                return Err(format!("new branch '{branch}' has no task descendant"));
+            }
+        }
+        let expected_paths = facts
+            .base
+            .keys()
+            .chain(facts.created.iter())
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        if facts.candidate.keys().cloned().collect::<BTreeSet<_>>() != expected_paths {
+            return Err(
+                "candidate selection does not contain exactly the accepted base and session entities"
+                    .into(),
+            );
+        }
+        for (path, revision) in facts.base {
+            if path != facts.authority.scope().parent()
+                && facts.candidate.get(path) != Some(revision)
+            {
+                return Err(format!(
+                    "pre-existing document '{path}' changed outside the reopened parent"
+                ));
+            }
+        }
+        if !facts.base_edges.is_subset(facts.candidate_edges) {
+            return Err("candidate removed a pre-existing dependency edge".into());
+        }
+        let created_tasks = facts
+            .created
+            .iter()
+            .filter(|path| path.kind() == EntityKind::Task)
+            .collect::<BTreeSet<_>>();
+        let task_set = facts
+            .candidate
+            .keys()
+            .filter(|path| path.kind() == EntityKind::Task)
+            .collect::<BTreeSet<_>>();
+        for (target, dependency) in facts.candidate_edges.difference(facts.base_edges) {
+            if !created_tasks.contains(target)
+                || !task_set.contains(dependency)
+                || facts.authority.scope().project() != project_of_path(target)
+                || facts.authority.scope().project() != project_of_path(dependency)
+            {
+                return Err(format!(
+                    "new dependency '{target} -> {dependency}' is outside additive task authority"
+                ));
+            }
+        }
+        Ok(Self)
+    }
+}
+
+fn project_of_path(path: &HierarchyPath) -> HierarchyPath {
+    let mut project = path.clone();
+    while let Some(parent) = project.parent() {
+        project = parent;
+    }
+    project
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]

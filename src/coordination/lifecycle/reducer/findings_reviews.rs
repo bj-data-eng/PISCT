@@ -177,6 +177,8 @@ pub(in crate::coordination::lifecycle) async fn apply_planning_snapshot_accepted
             accepted: Some(accepted.candidate_snapshot.clone()),
             candidate: None,
             interrupted_stage: None,
+            candidate_origin: None,
+            resume_stage: None,
         },
         event_sequence,
     )
@@ -427,6 +429,8 @@ async fn apply_planning_review_return(
             accepted: correction.accepted_snapshot.cloned(),
             candidate: None,
             interrupted_stage: None,
+            candidate_origin: None,
+            resume_stage: None,
         },
         event_sequence,
     )

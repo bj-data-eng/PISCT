@@ -1,4 +1,5 @@
 pub(super) mod authority;
+pub(super) mod candidate;
 pub(super) mod completion;
 pub(super) mod creation;
 pub(super) mod opening;

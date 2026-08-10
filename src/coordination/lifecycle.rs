@@ -31,7 +31,7 @@ use super::{
     document::NormalizedPublishSnapshot,
     domain::{
         ActionKind, AssignmentId, CanonicalRepositoryRoot, ContentDigest, ContextDigest,
-        CoordinationRole, CoordinatorCreateAuthorization, EntityId, EventId,
+        CoordinationRole, CoordinatorCreateAuthorization, DocumentRevisionId, EntityId, EventId,
         FrozenCoordinatorAuthority, FrozenWorkspaceAuthority, GitObjectId, LifecycleStage,
         NormalizedCommand, PlanningSnapshotId, RepositoryId, WorkspaceAllocationCursor,
         WorkspaceDisplayLabel, WorkspaceId, WorkspaceIncarnationId, WorkspaceProvenanceKey,
@@ -42,10 +42,11 @@ use super::{
     issues::{IssueId, IssueModelError, IssueOperation},
     parent_reauthoring::{
         AcceptedParentSnapshot, FrozenParentReauthoringAuthority, ParentCompletionEntity,
-        ParentCompletionEvaluator, ParentInterruptedStage, ParentReauthoringCreatedEntity,
-        ParentReauthoringGeneration, ParentReauthoringGenerationCursor,
-        ParentReauthoringOpenCommand, ParentReauthoringReturnCommand, ParentReauthoringScope,
-        ParentReauthoringSequence, ParentReauthoringSession, ParentReauthoringSessionId,
+        ParentCompletionEvaluator, ParentInterruptedStage, ParentReauthoringCandidateFacts,
+        ParentReauthoringCreatedEntity, ParentReauthoringGeneration,
+        ParentReauthoringGenerationCursor, ParentReauthoringOpenCommand,
+        ParentReauthoringReturnCommand, ParentReauthoringScope, ParentReauthoringSequence,
+        ParentReauthoringSession, ParentReauthoringSessionId, ValidatedParentReauthoringCandidate,
     },
     path::{EntityKind, HierarchyPath},
     prompt::{PromptError, planning_context_digest_with_connection},
@@ -144,6 +145,7 @@ pub(super) enum LifecycleError {
     },
     ParentReauthoringActive(HierarchyPath),
     ParentReauthoringAssignmentActive(HierarchyPath),
+    InvalidParentReauthoringCandidate(String),
     ReplayConflict,
     Corrupt(String),
 }
@@ -284,6 +286,12 @@ impl fmt::Display for LifecycleError {
                     formatter,
                     "project '{}' has a checked-out or blocked action",
                     project_of(path)
+                )
+            }
+            Self::InvalidParentReauthoringCandidate(reason) => {
+                write!(
+                    formatter,
+                    "parent reauthoring candidate is invalid: {reason}"
                 )
             }
             Self::ReplayConflict => {
@@ -563,6 +571,16 @@ struct PlanningProjectionState {
     accepted: Option<SnapshotBasis>,
     candidate: Option<SnapshotBasis>,
     interrupted_stage: Option<LifecycleStage>,
+    candidate_origin: Option<PlanningCandidateOrigin>,
+    resume_stage: Option<LifecycleStage>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PlanningCandidateOrigin {
+    Initial,
+    ActiveReplan,
+    ParentReauthoring,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -631,6 +649,8 @@ enum RoleEventPayload {
         interrupted_stage: LifecycleStage,
         planning_review: Option<ActionRecord>,
         lifecycle_advance: Option<LifecycleAdvance>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_reauthoring: Option<Box<FrozenParentReauthoringAuthority>>,
     },
     PlanningSnapshotReturned {
         action: ActionRecord,
@@ -1027,6 +1047,48 @@ async fn validate_parent_reauthoring_opened_events_read_only(
                     returning,
                     event.sequence,
                     event.workspace_sequence,
+                )
+                .await
+                .map_err(|error| parent_reauthoring_ledger_corrupt(event.sequence, error))?;
+            }
+            RoleEventPayload::PlanningSnapshotProposed {
+                project_path,
+                accepted_snapshot,
+                candidate_snapshot,
+                interrupted_stage,
+                planning_review,
+                lifecycle_advance,
+                parent_reauthoring: Some(authority),
+            } => {
+                if *interrupted_stage != LifecycleStage::Reauthoring
+                    || planning_review.is_some()
+                    || lifecycle_advance.is_some()
+                {
+                    return Err(parent_reauthoring_ledger_corrupt(
+                        event.sequence,
+                        "session candidate has an invalid publication transition",
+                    ));
+                }
+                let state = planning_projection_state(source, &event.workspace_id, project_path)
+                    .await
+                    .map_err(|error| parent_reauthoring_ledger_corrupt(event.sequence, error))?;
+                if state.accepted.as_ref() != accepted_snapshot.as_ref()
+                    || state.candidate.as_ref() != Some(candidate_snapshot)
+                    || state.candidate_origin != Some(PlanningCandidateOrigin::ParentReauthoring)
+                    || state.resume_stage != Some(authority.interrupted_stage().get())
+                {
+                    return Err(parent_reauthoring_ledger_corrupt(
+                        event.sequence,
+                        "session candidate disagrees with planning projection",
+                    ));
+                }
+                validate_parent_reauthoring_candidate(
+                    source,
+                    &event.workspace_id,
+                    project_path,
+                    accepted_snapshot.as_ref(),
+                    candidate_snapshot,
+                    authority,
                 )
                 .await
                 .map_err(|error| parent_reauthoring_ledger_corrupt(event.sequence, error))?;
@@ -2085,6 +2147,7 @@ impl CoordinationStore {
                     LifecycleStage::AuthoredPlanning
                         | LifecycleStage::PlanningReview
                         | LifecycleStage::Implementation
+                        | LifecycleStage::Reauthoring
                 )
             {
                 return Err(LifecycleError::ReplanningUnavailable(stage));
@@ -2102,16 +2165,28 @@ impl CoordinationStore {
             let planning_state = planning_state.ok_or_else(|| {
                 LifecycleError::Corrupt("started project has no planning projection".into())
             })?;
-            if planning_state.candidate.is_some() {
+            if let Some(existing) = planning_state.candidate.as_ref() {
+                if existing == &candidate_snapshot
+                    && snapshot_was_published_by_event(
+                        &transaction,
+                        &candidate_snapshot,
+                        result.event().sequence(),
+                    )
+                    .await?
+                {
+                    return Ok(result);
+                }
                 return Err(LifecycleError::PlanningCandidateActive(
                     project_path.clone(),
                 ));
             }
-            if planning_state.accepted.as_ref() == Some(&candidate_snapshot) {
+            if planning_state.accepted.as_ref() == Some(&candidate_snapshot)
+                && interrupted_stage != LifecycleStage::Reauthoring
+            {
                 return Ok(result);
             }
-            let (planning_review, lifecycle_advance) = match interrupted_stage {
-                LifecycleStage::AuthoredPlanning => (None, None),
+            let (planning_review, lifecycle_advance, parent_reauthoring) = match interrupted_stage {
+                LifecycleStage::AuthoredPlanning => (None, None, None),
                 LifecycleStage::Implementation => {
                     let accepted = planning_state.accepted.as_ref().ok_or_else(|| {
                         LifecycleError::Corrupt(
@@ -2126,7 +2201,18 @@ impl CoordinationStore {
                         &candidate_snapshot,
                     )
                     .await?;
-                    (Some(review), Some(advance))
+                    (Some(review), Some(advance), None)
+                }
+                LifecycleStage::Reauthoring => {
+                    let authority = validate_live_parent_reauthoring_candidate(
+                        &transaction,
+                        &workspace_id,
+                        &project_path,
+                        planning_state.accepted.as_ref(),
+                        &candidate_snapshot,
+                    )
+                    .await?;
+                    (None, None, Some(Box::new(authority)))
                 }
                 _ => {
                     return Err(LifecycleError::ReplanningUnavailable(interrupted_stage));
@@ -2139,6 +2225,7 @@ impl CoordinationStore {
                 interrupted_stage,
                 planning_review,
                 lifecycle_advance,
+                parent_reauthoring,
             };
             append_role_event_in_transaction(
                 &transaction,
@@ -3463,6 +3550,8 @@ impl CoordinationStore {
                 accepted: None,
                 candidate: None,
                 interrupted_stage: None,
+                candidate_origin: None,
+                resume_stage: None,
             }
         };
         let actions = read_actions_bounded(&connection, workspace_id, scope).await?;
@@ -4328,6 +4417,7 @@ async fn apply_role_payload(
             interrupted_stage,
             planning_review,
             lifecycle_advance,
+            parent_reauthoring,
         } => {
             reducer::hierarchy_documents::apply_planning_snapshot_proposed(
                 connection,
@@ -4339,6 +4429,7 @@ async fn apply_role_payload(
                     interrupted_stage: *interrupted_stage,
                     planning_review: planning_review.as_ref(),
                     lifecycle_advance: lifecycle_advance.as_ref(),
+                    parent_reauthoring: parent_reauthoring.as_deref(),
                 },
                 event_sequence,
             )
@@ -4623,6 +4714,7 @@ async fn validate_planning_proposal(
     interrupted_stage: LifecycleStage,
     planning_review: Option<&ActionRecord>,
     lifecycle_advance: Option<&LifecycleAdvance>,
+    parent_reauthoring: Option<&FrozenParentReauthoringAuthority>,
 ) -> Result<(), LifecycleError> {
     let current = planning_projection_state(connection, workspace_id, project_path).await?;
     if current.candidate.is_some() {
@@ -4643,8 +4735,14 @@ async fn validate_planning_proposal(
         LifecycleStage::AuthoredPlanning
             if accepted_snapshot.is_none()
                 && planning_review.is_none()
-                && lifecycle_advance.is_none() => {}
+                && lifecycle_advance.is_none()
+                && parent_reauthoring.is_none() => {}
         LifecycleStage::Implementation => {
+            if parent_reauthoring.is_some() {
+                return Err(LifecycleError::Corrupt(
+                    "active planning proposal carries parent-session authority".into(),
+                ));
+            }
             let accepted_snapshot = accepted_snapshot.ok_or_else(|| {
                 LifecycleError::Corrupt(
                     "implementation planning proposal has no accepted basis".into(),
@@ -4681,6 +4779,33 @@ async fn validate_planning_proposal(
                 ));
             }
         }
+        LifecycleStage::Reauthoring => {
+            let authority = parent_reauthoring.ok_or_else(|| {
+                LifecycleError::Corrupt("parent reauthoring proposal has no session binding".into())
+            })?;
+            if planning_review.is_some() || lifecycle_advance.is_some() {
+                return Err(LifecycleError::Corrupt(
+                    "parent reauthoring publication created review authority".into(),
+                ));
+            }
+            validate_parent_reauthoring_candidate(
+                connection,
+                workspace_id,
+                project_path,
+                accepted_snapshot,
+                candidate_snapshot,
+                authority,
+            )
+            .await
+            .map_err(|error| match error {
+                LifecycleError::InvalidParentReauthoringCandidate(reason) => {
+                    LifecycleError::Corrupt(format!(
+                        "parent reauthoring candidate event is invalid: {reason}"
+                    ))
+                }
+                other => other,
+            })?;
+        }
         _ => {
             return Err(LifecycleError::Corrupt(
                 "planning candidate proposal has an invalid interrupted stage".into(),
@@ -4688,6 +4813,198 @@ async fn validate_planning_proposal(
         }
     }
     Ok(())
+}
+
+async fn snapshot_was_published_by_event(
+    connection: &Connection,
+    snapshot: &SnapshotBasis,
+    event_sequence: u64,
+) -> Result<bool, LifecycleError> {
+    Ok(scalar_u64(
+        connection,
+        "SELECT COUNT(*) FROM coordination_planning_snapshots
+         WHERE snapshot_id = ? AND content_digest = ? AND published_sequence = ?",
+        vec![
+            Value::Text(snapshot.id.to_string()),
+            Value::Text(snapshot.digest.as_str().to_owned()),
+            Value::Integer(to_i64(event_sequence)?),
+        ],
+    )
+    .await?
+        == 1)
+}
+
+async fn validate_live_parent_reauthoring_candidate(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    accepted_snapshot: Option<&SnapshotBasis>,
+    candidate_snapshot: &SnapshotBasis,
+) -> Result<FrozenParentReauthoringAuthority, LifecycleError> {
+    let mut authors = read_actions(connection, workspace_id, project_path)
+        .await?
+        .into_iter()
+        .filter(|action| {
+            action.role == CoordinationRole::Coordinator
+                && action.action == StoredActionKind::Author
+                && action.stage == LifecycleStage::Reauthoring
+                && action.state == StoredAssignmentState::CheckedOut
+        });
+    let author = authors.next().ok_or_else(|| {
+        LifecycleError::InvalidParentReauthoringCandidate(
+            "the session author is not checked out".into(),
+        )
+    })?;
+    if authors.next().is_some() {
+        return Err(LifecycleError::Corrupt(
+            "project has multiple checked-out reauthoring authors".into(),
+        ));
+    }
+    let authority = frozen_parent_reauthoring_authority(connection, &author)
+        .await?
+        .ok_or_else(|| {
+            LifecycleError::Corrupt("reauthoring author has no parent-session binding".into())
+        })?;
+    validate_parent_reauthoring_candidate(
+        connection,
+        workspace_id,
+        project_path,
+        accepted_snapshot,
+        candidate_snapshot,
+        &authority,
+    )
+    .await?;
+    Ok(authority)
+}
+
+async fn validate_parent_reauthoring_candidate(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    accepted_snapshot: Option<&SnapshotBasis>,
+    candidate_snapshot: &SnapshotBasis,
+    authority: &FrozenParentReauthoringAuthority,
+) -> Result<(), LifecycleError> {
+    let accepted = accepted_snapshot.ok_or_else(|| {
+        LifecycleError::InvalidParentReauthoringCandidate(
+            "the active session has no accepted base snapshot".into(),
+        )
+    })?;
+    if project_stage(connection, workspace_id, project_path).await?
+        != Some(LifecycleStage::Reauthoring)
+    {
+        return Err(LifecycleError::InvalidParentReauthoringCandidate(
+            "candidate lifecycle binding disagrees with the active session".into(),
+        ));
+    }
+    require_snapshot_basis(connection, workspace_id, project_path, candidate_snapshot).await?;
+    let session_matches = scalar_u64(
+        connection,
+        "SELECT COUNT(*) FROM coordination_parent_reauthoring_projection session
+         JOIN coordination_action_projection action
+           ON action.workspace_id = session.workspace_id
+          AND action.action_id = session.author_action_id
+         WHERE session.workspace_id = ? AND session.session_id = ?
+           AND session.parent_entity_id = ? AND session.parent_path = ?
+           AND session.generation = ? AND session.accepted_snapshot_id = ?
+           AND session.accepted_snapshot_digest = ? AND session.interrupted_stage = ?
+           AND session.state = 'authoring' AND action.state = 'checked_out'
+           AND action.lifecycle_stage = 'reauthoring' AND action.action_kind = 'author'",
+        vec![
+            Value::Text(workspace_id.to_string()),
+            Value::Text(authority.session_id().as_str().to_owned()),
+            Value::Text(authority.parent_entity_id().to_string()),
+            Value::Text(authority.scope().parent().to_string()),
+            Value::Integer(to_i64(authority.generation().get())?),
+            Value::Text(authority.base_snapshot_id().to_string()),
+            Value::Text(authority.base_snapshot_digest().as_str().to_owned()),
+            Value::Text(stage_text(authority.interrupted_stage().get()).to_owned()),
+        ],
+    )
+    .await?;
+    if session_matches != 1 {
+        return Err(LifecycleError::InvalidParentReauthoringCandidate(
+            "candidate session binding is stale".into(),
+        ));
+    }
+
+    let created = parent_reauthoring_created_paths(connection, workspace_id, authority).await?;
+    let base = snapshot_revision_selection(connection, &accepted.id).await?;
+    let candidate = snapshot_revision_selection(connection, &candidate_snapshot.id).await?;
+    let tasks = candidate
+        .keys()
+        .filter(|path| path.kind() == EntityKind::Task)
+        .cloned()
+        .collect::<Vec<_>>();
+    let base_edges = recorded_dependencies(connection, workspace_id, &accepted.id, &tasks).await?;
+    let candidate_edges =
+        recorded_dependencies(connection, workspace_id, &candidate_snapshot.id, &tasks).await?;
+    ValidatedParentReauthoringCandidate::validate(ParentReauthoringCandidateFacts {
+        project_path,
+        accepted_snapshot_id: &accepted.id,
+        accepted_snapshot_digest: &accepted.digest,
+        candidate_snapshot_id: &candidate_snapshot.id,
+        candidate_snapshot_digest: &candidate_snapshot.digest,
+        authority,
+        created: &created,
+        base: &base,
+        candidate: &candidate,
+        base_edges: &base_edges,
+        candidate_edges: &candidate_edges,
+    })
+    .map_err(LifecycleError::InvalidParentReauthoringCandidate)?;
+    Ok(())
+}
+
+async fn parent_reauthoring_created_paths(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    authority: &FrozenParentReauthoringAuthority,
+) -> Result<BTreeSet<HierarchyPath>, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT canonical_path FROM coordination_parent_reauthoring_entities
+             WHERE workspace_id = ? AND session_id = ? ORDER BY canonical_path",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(authority.session_id().as_str().to_owned()),
+            ],
+        )
+        .await?;
+    let mut paths = BTreeSet::new();
+    while let Some(row) = rows.next().await? {
+        let path = HierarchyPath::parse(&row.get::<String>(0)?)?;
+        if !path.is_descendant_of(authority.scope().parent()) || !paths.insert(path) {
+            return Err(LifecycleError::Corrupt(
+                "session-created entity scope or identity is invalid".into(),
+            ));
+        }
+    }
+    Ok(paths)
+}
+
+async fn snapshot_revision_selection(
+    connection: &Connection,
+    snapshot_id: &PlanningSnapshotId,
+) -> Result<BTreeMap<HierarchyPath, DocumentRevisionId>, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT entity_path, revision_id FROM coordination_snapshot_revisions
+             WHERE snapshot_id = ? ORDER BY entity_path",
+            vec![Value::Text(snapshot_id.to_string())],
+        )
+        .await?;
+    let mut selected = BTreeMap::new();
+    while let Some(row) = rows.next().await? {
+        let path = HierarchyPath::parse(&row.get::<String>(0)?)?;
+        let revision = DocumentRevisionId::parse(row.get::<String>(1)?)?;
+        if selected.insert(path, revision).is_some() {
+            return Err(LifecycleError::Corrupt(
+                "snapshot selects an entity more than once".into(),
+            ));
+        }
+    }
+    Ok(selected)
 }
 
 async fn validate_project_start(
@@ -6041,7 +6358,8 @@ async fn planning_projection_state(
     let mut rows = connection
         .sql_query(
             "SELECT accepted_snapshot_id, accepted_snapshot_digest,
-                    candidate_snapshot_id, candidate_snapshot_digest, interrupted_stage
+                    candidate_snapshot_id, candidate_snapshot_digest, interrupted_stage,
+                    candidate_origin, resume_stage
              FROM coordination_project_planning_projection
              WHERE workspace_id = ? AND project_path = ? LIMIT 1",
             vec![
@@ -6061,9 +6379,47 @@ async fn planning_projection_state(
         .get::<Option<String>>(4)?
         .map(|stage| parse_stage(&stage))
         .transpose()?;
+    let mut candidate_origin = row
+        .get::<Option<String>>(5)?
+        .map(|origin| match origin.as_str() {
+            "initial" => Ok(PlanningCandidateOrigin::Initial),
+            "active_replan" => Ok(PlanningCandidateOrigin::ActiveReplan),
+            "parent_reauthoring" => Ok(PlanningCandidateOrigin::ParentReauthoring),
+            _ => Err(LifecycleError::Corrupt(
+                "planning candidate has an invalid origin".into(),
+            )),
+        })
+        .transpose()?;
+    let mut resume_stage = row
+        .get::<Option<String>>(6)?
+        .map(|stage| parse_stage(&stage))
+        .transpose()?;
     let accepted = parse_optional_snapshot_basis(accepted_id, accepted_digest)?;
     let candidate = parse_optional_snapshot_basis(candidate_id, candidate_digest)?;
-    if candidate.is_some() != interrupted_stage.is_some() {
+    if candidate.is_some() && candidate_origin.is_none() {
+        match interrupted_stage {
+            Some(LifecycleStage::AuthoredPlanning) => {
+                candidate_origin = Some(PlanningCandidateOrigin::Initial);
+            }
+            Some(LifecycleStage::Implementation) => {
+                candidate_origin = Some(PlanningCandidateOrigin::ActiveReplan);
+                resume_stage = Some(LifecycleStage::Implementation);
+            }
+            _ => {}
+        }
+    }
+    if candidate.is_some() != interrupted_stage.is_some()
+        || candidate.is_some() != candidate_origin.is_some()
+        || matches!(candidate_origin, Some(PlanningCandidateOrigin::Initial))
+            && resume_stage.is_some()
+        || matches!(
+            candidate_origin,
+            Some(
+                PlanningCandidateOrigin::ActiveReplan | PlanningCandidateOrigin::ParentReauthoring
+            )
+        ) && resume_stage.is_none()
+        || resume_stage == Some(LifecycleStage::Reauthoring)
+    {
         return Err(LifecycleError::Corrupt(
             "planning candidate and interrupted stage disagree".into(),
         ));
@@ -6072,6 +6428,8 @@ async fn planning_projection_state(
         accepted,
         candidate,
         interrupted_stage,
+        candidate_origin,
+        resume_stage,
     })
 }
 
@@ -6103,14 +6461,16 @@ async fn write_planning_projection(
             "INSERT INTO coordination_project_planning_projection (
                 workspace_id, project_path, accepted_snapshot_id, accepted_snapshot_digest,
                 candidate_snapshot_id, candidate_snapshot_digest, interrupted_stage,
-                last_sequence
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                candidate_origin, resume_stage, last_sequence
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (workspace_id, project_path) DO UPDATE SET
                 accepted_snapshot_id = excluded.accepted_snapshot_id,
                 accepted_snapshot_digest = excluded.accepted_snapshot_digest,
                 candidate_snapshot_id = excluded.candidate_snapshot_id,
                 candidate_snapshot_digest = excluded.candidate_snapshot_digest,
                 interrupted_stage = excluded.interrupted_stage,
+                candidate_origin = excluded.candidate_origin,
+                resume_stage = excluded.resume_stage,
                 last_sequence = excluded.last_sequence",
             vec![
                 Value::Text(workspace_id.to_string()),
@@ -6130,6 +6490,19 @@ async fn write_planning_projection(
                     Value::Text(snapshot.digest.as_str().to_owned())
                 }),
                 state.interrupted_stage.map_or(Value::Null, |stage| {
+                    Value::Text(stage_text(stage).to_owned())
+                }),
+                state.candidate_origin.map_or(Value::Null, |origin| {
+                    Value::Text(
+                        match origin {
+                            PlanningCandidateOrigin::Initial => "initial",
+                            PlanningCandidateOrigin::ActiveReplan => "active_replan",
+                            PlanningCandidateOrigin::ParentReauthoring => "parent_reauthoring",
+                        }
+                        .to_owned(),
+                    )
+                }),
+                state.resume_stage.map_or(Value::Null, |stage| {
                     Value::Text(stage_text(stage).to_owned())
                 }),
                 Value::Integer(to_i64(event_sequence)?),
@@ -7869,7 +8242,11 @@ fn planning_status_view(state: &PlanningProjectionState) -> PlanningStatusView {
     PlanningStatusView {
         accepted: state.accepted.as_ref().map(snapshot_basis_view),
         candidate: state.candidate.as_ref().map(snapshot_basis_view),
-        interrupted_stage: state.interrupted_stage.map(Into::into),
+        interrupted_stage: match state.candidate_origin {
+            Some(PlanningCandidateOrigin::ParentReauthoring) => state.resume_stage,
+            _ => state.interrupted_stage,
+        }
+        .map(Into::into),
     }
 }
 

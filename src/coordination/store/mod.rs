@@ -124,6 +124,7 @@ pub enum CoordinationStoreError {
         required: Vec<HierarchyPath>,
         selected: Vec<HierarchyPath>,
     },
+    ReauthoringDocumentDenied(HierarchyPath),
     FindingTargetMismatch,
     CorruptPlanningData(String),
     InvalidSearchBound(&'static str),
@@ -297,6 +298,10 @@ impl fmt::Display for CoordinationStoreError {
             Self::IncompleteSnapshot { required, selected } => write!(
                 formatter,
                 "snapshot selection is incomplete: required {required:?}, selected {selected:?}"
+            ),
+            Self::ReauthoringDocumentDenied(path) => write!(
+                formatter,
+                "document '{path}' is outside the checked-out parent reauthoring authority"
             ),
             Self::FindingTargetMismatch => formatter
                 .write_str("planning finding target is not an exact selected revision section"),
@@ -514,6 +519,10 @@ pub struct StoredEvent {
 }
 
 impl StoredEvent {
+    pub(super) const fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
     #[must_use]
     pub const fn workspace_sequence(&self) -> u64 {
         self.workspace_sequence
