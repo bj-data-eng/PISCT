@@ -207,7 +207,7 @@ async function main() {
   try {
     await client.initialize();
     const tools = await client.request("tools/list", {});
-    assert.equal(tools.tools.length, 25);
+    assert.equal(tools.tools.length, 26);
     assert.equal(tools.tools.some((tool) => tool.name === "launch_dashboard"), false);
     const emptyDashboard = await client.tool("dashboard_open", { format: "json" });
     const emptyUrl = new URL(emptyDashboard.dashboard.dashboard_url);

@@ -23,6 +23,7 @@ pub(super) const COORDINATOR_STATUS_SCOPE_KEYS: &[&str] = &[
     "lifecycle_stage",
     "planning",
     "publication",
+    "reopen",
     "review_records",
     "scope",
 ];

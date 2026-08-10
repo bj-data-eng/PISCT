@@ -299,6 +299,17 @@ pub(super) async fn completed_fixture_with_sibling_cycle() -> (
     HierarchyPath,
     PolicyRepository,
 ) {
+    let (store, workspace, project, repository) = sibling_cycle_fixture().await;
+    complete_project(&store, &workspace, &project, &repository).await;
+    (store, workspace, project, repository)
+}
+
+pub(super) async fn sibling_cycle_fixture() -> (
+    CoordinationStore,
+    WorkspaceId,
+    HierarchyPath,
+    PolicyRepository,
+) {
     let (_fixture_store, _fixture_workspace, _fixture_project, repository) =
         completed_fixture().await;
     let store = CoordinationStore::open_memory_isolated().await.unwrap();
@@ -365,7 +376,6 @@ pub(super) async fn completed_fixture_with_sibling_cycle() -> (
         .start_project_lifecycle(&workspace, &project)
         .await
         .unwrap();
-    complete_project(&store, &workspace, &project, &repository).await;
     (store, workspace, project, repository)
 }
 

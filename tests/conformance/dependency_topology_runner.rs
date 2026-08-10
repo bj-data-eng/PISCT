@@ -202,6 +202,8 @@ struct StrictScopedStatus {
     generated_operation: RequiredNullable<StrictGitOperation>,
     #[serde(deserialize_with = "deserialize_required_nullable")]
     publication: RequiredNullable<StrictGitOperation>,
+    #[serde(rename = "reopen")]
+    _reopen: Value,
     #[serde(rename = "review_records")]
     _review_records: Value,
 }

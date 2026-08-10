@@ -1276,7 +1276,7 @@ impl CoordinationService {
             open_world_hint = false
         )
     )]
-    async fn coordinator_reopen(
+    pub(super) async fn coordinator_reopen(
         &self,
         Parameters(request): Parameters<CoordinatorReopenRequest>,
         metadata: CallerMetadata,

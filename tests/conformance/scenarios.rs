@@ -4995,6 +4995,14 @@ fn assert_public_rejection_contract(scenario: &mut LifecycleScenario) -> Result<
                 }
             }),
         ),
+        (
+            "coordinator_reopen",
+            json!({
+                "path": invalid_path,
+                "expected_generation": 0,
+                "reason": "reject non-canonical reopen scope"
+            }),
+        ),
         ("coordinator_start", json!({"path": invalid_path})),
         (
             "coordinator_status",
