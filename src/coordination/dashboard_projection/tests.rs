@@ -555,6 +555,78 @@ async fn dashboard_issue_projection_rejects_corrupt_rows_without_partial_output(
     }
 }
 
+#[tokio::test]
+async fn dashboard_issue_projection_rejects_cross_project_attachment_beyond_retained_prefix() {
+    let store = empty_store_with_projects(1).await;
+    insert_project_issue_batch(
+        &store,
+        ProjectIssueBatch {
+            workspace_index: 0,
+            project_index: 0,
+            serial_start: 400,
+            count: 100,
+            state: "closed",
+            priority: "low",
+            updated_sequence_start: 2,
+        },
+    )
+    .await;
+    insert_issue(
+        &store,
+        0,
+        IssueFixture {
+            serial: 500,
+            path: "P01",
+            title: "Corrupt attachment outside retained prefix",
+            priority: "low",
+            state: "closed",
+            revision: 1,
+            comment_count: 0,
+            updated_sequence: 1,
+        },
+    )
+    .await;
+
+    let before = expect_snapshot(&store).await;
+    let project = &before.workspaces[0].projects[0];
+    assert_eq!(project.issue_total, 101);
+    assert_eq!(project.issues.len(), 100);
+    assert!(
+        project
+            .issues
+            .iter()
+            .all(|issue| issue.issue_id != issue_id(500)),
+        "fixture issue must rank after the retained prefix"
+    );
+
+    store
+        .database
+        .connect()
+        .expect("corruption fixture connection")
+        .sql_execute_batch(format!(
+            "INSERT INTO coordination_entity_projection (
+                 entity_id, workspace_id, kind, parent_entity_id, owner_key,
+                 canonical_path, numeric_code, title, archived, last_sequence
+             ) VALUES (
+                 'cross-project-entity', 'workspace-0000', 'project', NULL, 'workspace',
+                 'P02', 2, 'Cross-project entity', 0, 0
+             );
+             UPDATE coordination_issues
+                SET entity_id = 'cross-project-entity'
+              WHERE issue_id = '{}';",
+            issue_id(500)
+        ))
+        .await
+        .expect("cross-project attachment corruption fixture");
+
+    assert!(matches!(
+        non_expiring_snapshot(&store).await,
+        Err(DashboardSnapshotError::Store(
+            CoordinationStoreError::CorruptPlanningData(_)
+        ))
+    ));
+}
+
 async fn assert_dashboard_reopen_matches_status(
     store: &CoordinationStore,
     workspace_id: &str,

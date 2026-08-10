@@ -1200,7 +1200,7 @@ async fn load_issues(
             "dashboard issue projection contains an inconsistent current row",
         ));
     }
-    let missing_entity_sql = format!(
+    let attachment_validation_sql = format!(
         r#"{}
         SELECT 1
           FROM selected_projects project
@@ -1212,19 +1212,21 @@ async fn load_issues(
             ON entity.workspace_id = issue.workspace_id
            AND entity.entity_id = issue.entity_id
          WHERE entity.entity_id IS NULL
+            OR entity.canonical_path <> issue.canonical_path
+            OR entity.kind <> issue.entity_kind
          LIMIT 1"#,
         payload_cte(),
     );
-    let mut missing_entities = queries
+    let mut invalid_attachments = queries
         .query(
             ProjectionQueryKind::IssueValidation,
-            &missing_entity_sql,
+            &attachment_validation_sql,
             Vec::new(),
         )
         .await?;
-    if missing_entities.next().await?.is_some() {
+    if invalid_attachments.next().await?.is_some() {
         return Err(corrupt(
-            "dashboard issue projection references a missing hierarchy entity",
+            "dashboard issue projection references a missing or mismatched hierarchy entity",
         ));
     }
 
