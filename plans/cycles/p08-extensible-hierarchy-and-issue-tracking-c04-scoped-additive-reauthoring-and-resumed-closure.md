@@ -12,20 +12,18 @@
   normalized SHA-256
   `6d5306547a7de47185e1daa48c26b3f433895f99400b11309186a514759dbf04`
 - Specification sections: P08-S01 parent outcome; P08-S02 through P08-S10;
-  reauthoring persistence in P08-S14; P08-S17.3; P08-S18; P08-S19.1 and
-  P08-S19.3; applicable P08-S20; and P08-S21 clauses 1 through 3 and 7
-  through 9.
+  reauthoring persistence in P08-S14; P08-S16 guidance facts; P08-S17.3;
+  P08-S18; P08-S19.1 and P08-S19.3; applicable P08-S20; and P08-S21 clauses
+  1 through 3 and 7 through 9.
 - Reviewed sequence:
   `plans/sequences/p08-extensible-hierarchy-and-issue-tracking.md`
 - Sequence revision: commit `2122eb794d6a129e97c56da083fb9823eb03f9fb`,
   normalized SHA-256
   `3536c270de9495ded9244493e803755cb4b8fe9bf42fed0c04f47e06c2f80764`
 - Sequence entry: P08-C04, Scoped additive reauthoring and resumed closure.
-- Bounded outcome: expose the existing parent-session engine through one closed
-  `coordinator_reopen` contract, carry a strictly additive P/I/S/C extension
-  through candidate publication and structured planning review, reconcile only
-  affected work, and resume the normal lifecycle through a new complete and
-  publishable project state while preserving unaffected accepted evidence.
+- Bounded outcome: expose closed `coordinator_reopen`, carry a strictly additive
+  P/I/S/C extension through candidate review, reconcile only affected work, and
+  resume normal closure while preserving unaffected accepted evidence.
 
 ## Boundary
 
@@ -341,8 +339,7 @@
 - Every valid suffix, pending-sibling preservation, multiple branches, repeated
   generations, retry/rollback/restart/rebuild/corruption, and active replanning
   are covered through direct behavior.
-- Canonical v7 identity/digest, issues, dependencies/features/MSRV, public Rust,
-  root, dashboard, docs/plugin/guidance, and unsafe remain unchanged.
+- Canonical v7, issues, dependencies/MSRV, public Rust, root, deferred surfaces, and unsafe remain unchanged.
 
 ### Final command list
 
@@ -356,6 +353,7 @@ cargo test --offline --locked --lib coordination::mcp::tests::parent_reopen -- -
 cargo test --offline --locked --lib coordination::mcp::tests::router_schema -- --nocapture
 cargo test --offline --locked --test coordination_runtime_contract -- --nocapture
 cargo test --offline --locked --all-targets
+cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 checks/conformance-comprehensive
 checks/conformance-stress
 checks/node-tests
@@ -365,10 +363,12 @@ checks/plugin-validation
 git fsck --full --strict
 cargo run --offline --locked --bin surgeist-agent-mcp -- --help
 cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_reopen --help
+cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_issue --help
+cargo run --offline --locked --bin surgeist-agent-mcp -- issue_read --help
 cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
 cargo doc --offline --locked --no-deps
 sh -c 'pattern='\''#\s*!?\s*\[\s*(?:(?:allow|expect)\s*\([^)]*\bunsafe_code\b|unsafe\s*\(|no_mangle\b|export_name\b)|\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)|\bstatic\s+mut\b|\bextern\s*(?:"[^\"]*")?\s*\{'\''; export pattern; { git ls-files -z -- "*.rs"; git ls-files -z --others --exclude-standard -- "*.rs"; } | xargs -0 -n 1 sh -c '\''rg -n --pcre2 "$pattern" "$1"; status=$?; test "$status" -eq 1'\'' sh'
-sh -c 'repo=/Users/codex/Development/surgeist-agent; found=0; for pid in $(pgrep -f "cargo (test|clippy|build)|target/(debug|release)/deps/surgeist_agent|checks/(conformance-comprehensive|conformance-stress|node-tests|plugin-validation)"); do test "$pid" = "$$" && continue; cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n "s/^n//p"); case "$cwd" in "$repo"|"$repo"/*) ps -p "$pid" -o pid=,ppid=,command=; found=1;; esac; done; test "$found" -eq 0'
+sh -c 'for tool in pgrep lsof ps sed; do command -v "$tool" >/dev/null || exit 2; done; repo=/Users/codex/Development/surgeist-agent; found=0; for pid in $(pgrep -f "(^|/)cargo( |$)|target/(debug|release)/(deps/surgeist_agent|surgeist-agent-mcp)|checks/(conformance-comprehensive|conformance-stress|node-tests|plugin-validation|guidance-validation)"); do test "$pid" = "$$" && continue; cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n "s/^n//p"); if test -z "$cwd"; then kill -0 "$pid" 2>/dev/null || continue; ps -p "$pid" -o pid=,ppid=,command=; found=2; continue; fi; case "$cwd" in "$repo"|"$repo"/*) ps -p "$pid" -o pid=,ppid=,command=; found=1;; esac; done; test "$found" -eq 0'
 ```
 
 Run commands serially to terminal exit. Run the process audit before every task,
