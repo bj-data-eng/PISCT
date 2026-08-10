@@ -8,18 +8,18 @@
 - Cycle base: `392cf913e255f35554da50ac4d4a50d7e5c80f71`
 - Reviewed specification:
   `plans/specs/p08-extensible-hierarchy-and-issue-tracking.md`
-- Specification revision: commit `d7661766bf0406561a9fcac8bba68e4504e31303`,
+- Specification revision: commit `36a890e7f282fa7c195c84fd358d23d7db616ad3`,
   normalized SHA-256
-  `6d5306547a7de47185e1daa48c26b3f433895f99400b11309186a514759dbf04`
+  `d2078a4dc600f83601f08d620b94342fdc204cf9e5330837cd6dbe94b07a17f3`
 - Specification sections: P08-S01 parent outcome; P08-S02 through P08-S10;
   reauthoring persistence in P08-S14; P08-S16 guidance facts; P08-S17.3;
   P08-S18; P08-S19.1 and P08-S19.3; applicable P08-S20; and P08-S21 clauses
   1 through 3 and 7 through 9.
 - Reviewed sequence:
   `plans/sequences/p08-extensible-hierarchy-and-issue-tracking.md`
-- Sequence revision: commit `2122eb794d6a129e97c56da083fb9823eb03f9fb`,
+- Sequence revision: commit `40ba99c260d02f42ba95ae6c72ba6fdc3964f2c7`,
   normalized SHA-256
-  `3536c270de9495ded9244493e803755cb4b8fe9bf42fed0c04f47e06c2f80764`
+  `255aba0c20dcdcbaac5513a9c275b4b8005906da42d69ca17089d37d3c0adfa6`
 - Sequence entry: P08-C04, Scoped additive reauthoring and resumed closure.
 - Bounded outcome: expose closed `coordinator_reopen`, carry a strictly additive
   P/I/S/C extension through candidate review, reconcile only affected work, and
@@ -86,9 +86,9 @@
   only inventory oracles needed to describe the implemented 26-tool source.
 - Preserve active replanning and all existing 25 tool descriptors except
   intentional nested stage/status dependencies and the additive reopen
-  descriptor. Public Rust, schema identity/digest, MSRV, dependencies/features,
-  root artifacts, dashboard, final guidance, and ignored user-owned `tmp/` are
-  unchanged.
+  descriptor. Adding `CoordinatorReopen` to the existing exhaustive public
+  `ToolName` enum is Rust-breaking; no other public Rust export changes. Schema,
+  MSRV, dependencies, root artifacts, dashboard, guidance, and `tmp/` are unchanged.
 - Surgeist-owned Rust remains free of unsafe constructs. Cargo/check gates run
   one at a time, are awaited to terminal exit, and end with an explicit
   zero-descendant process audit. After clean review/publication/readback, the
@@ -99,8 +99,8 @@
 - Public MCP: additive `coordinator_reopen`; exact inventory 25 to 26; additive
   required `ScopedStatusView.reopen`; existing lifecycle-stage shapes retain the
   already-published `reauthoring` variant.
-- Public Rust API: unchanged; reopen/session/candidate/reconciliation types stay
-  private to coordination.
+- Public Rust API: breaking only through additive `ToolName::CoordinatorReopen`;
+  all other reopen/session/candidate/reconciliation types remain private.
 - Persistence: canonical v7 DDL, identity, digest, and migration chain unchanged;
   role-event vocabulary and existing candidate/session projections grow under
   strict replay/startup validation.
@@ -139,8 +139,8 @@
     stage/open sequence, with compact/JSON parity and no private IDs;
   - inventory and source/runtime schema oracles are exactly 26; existing
     descriptors change only for the additive status dependency where required;
-  - no candidate, review, reconciliation, dashboard, guidance, schema,
-    dependency, root, or unsafe change.
+  - the exhaustive public `ToolName` addition is classified breaking; no other
+    public Rust, candidate, review, dashboard, schema, dependency, or root change.
 - Exact commands:
   - `cargo test --offline --locked --lib coordination::mcp::tests::parent_reopen -- --nocapture`
   - `cargo test --offline --locked --lib coordination::parent_reauthoring_tests::status -- --nocapture`
@@ -339,7 +339,7 @@
 - Every valid suffix, pending-sibling preservation, multiple branches, repeated
   generations, retry/rollback/restart/rebuild/corruption, and active replanning
   are covered through direct behavior.
-- Canonical v7, issues, dependencies/MSRV, public Rust, root, deferred surfaces, and unsafe remain unchanged.
+- Canonical v7, issues, dependencies/MSRV, other public Rust, root, deferred surfaces, and unsafe remain unchanged.
 
 ### Final command list
 
@@ -383,8 +383,8 @@ Publish and remotely verify clean C04 from authority `main`. Report candidate/
 remote SHA, reopen request/result/status schemas and 26-tool descriptor,
 candidate origin/resume/session vocabulary, exact suffixes, correction/admin
 recovery, reconciliation and preserved evidence, final closure/generation,
-unchanged v7 digest, deferred C05 surfaces, zero processes, and `cargo clean`
-removal size.
+unchanged v7 digest, breaking `ToolName::CoordinatorReopen`, deferred C05/root
+handoffs, zero processes, and `cargo clean` removal size.
 
 ### Genuine blockers
 
