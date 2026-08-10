@@ -2,24 +2,26 @@
 
 ## P09-S00. Administrative status
 
-This specification is tentative. It records the issue-tool decisions resolved
-through direct user discussion and source inspection, but it is not reviewed
-planning authority and does not authorize implementation. No implementation
-sequence or cycle plan may consume it until the remaining coordination-tool
-families have been evaluated, the initiative boundary is finite, and a
-`surgeist-planning-reviewer` returns a clean verdict on the resulting semantic
-revision.
+This specification is tentative. It records the issue-tool and central
+coordination-loop decisions resolved through direct user discussion and source
+inspection, but it is not reviewed planning authority and does not authorize
+implementation. No implementation sequence or cycle plan may consume it until
+the remaining coordination-tool families have been evaluated, the initiative
+boundary is finite, and a `surgeist-planning-reviewer` returns a clean verdict
+on the resulting semantic revision.
 
-This revision settles only the issue domain and its agent-facing operations.
-Existing non-issue tools remain unchanged and outside this revision. Later
-tentative revisions may add independently resolved tool-family sections to the
-same initiative; they must not reinterpret the issue decisions below without
-recording the changed behavior explicitly.
+This revision settles the issue domain and the agent-facing contract of the
+`status -> next -> prompt -> verify -> submit` loop. Document discovery and the
+remaining evidence, navigation, authoring, publication, dashboard, and
+administrative families remain outside this revision. Later tentative revisions
+may add independently resolved tool-family sections to the same initiative;
+they must not reinterpret settled decisions without recording the changed
+behavior explicitly.
 
 ## P09-S01. Outcome
 
 P09 makes the local coordination MCP efficient and intelligible for autonomous
-agents while preserving a concise human rendering of every result. For issues,
+agents while preserving separate human-oriented dashboard and CLI views. For issues,
 an agent can create one or hundreds of records atomically, recognize every
 returned issue without another read, search by narrative and structured facts,
 read complete current state and history, apply atomic updates, and recover from
@@ -41,12 +43,11 @@ The issue contract has these observable properties:
 6. Narrative body, open normalized labels, bounded canonical JSON attributes,
    and typed references support different issue-log use cases without a global
    issue-type taxonomy.
-7. Every public MCP result supplies complete structured content and a concise
-   human-readable rendering simultaneously; callers never choose between
-   `summary` and `json` modes.
+7. Every public MCP result supplies complete structured content without a
+   duplicated human-readable rendering or a `summary` versus `json` mode.
 8. Pagination, mutation guards, retry results, and failures carry directly
-   reusable arguments instead of requiring an agent to reconstruct the next
-   request from prose.
+   reusable arguments for mechanical continuation or recovery instead of
+   requiring an agent to reconstruct them from prose.
 9. Issue mutations remain independent from planning findings, documents, tasks,
    assignments, reviews, and lifecycle transitions.
 10. Current state, search projections, activity, and receipts rebuild exactly
@@ -75,6 +76,15 @@ handoff.
 - Canonical persistence, replay, rebuild, purge, restart admission, raw MCP
   transport, compiled discovery/help, dashboard projection, documentation, and
   bundled skill alignment for the issue family.
+- Agent-oriented results for `coordinator_status`, `coordinator_next`,
+  coordinator/worker/reviewer prompt and verification, and
+  `coordinator_submit`.
+- Meaning-first assignment, scope, verification, and transition cards.
+- Complete structured-only MCP output across the central loop, with human
+  rendering confined to human-facing surfaces.
+- Explicit distinction among mechanical continuations, legal operation
+  affordances, agent decisions, non-tool work, and terminal state.
+- Receipt-backed exact retry for every coordinator submission outcome.
 
 ### P09-S02.2. Excluded
 
@@ -96,12 +106,16 @@ handoff.
 - Backward-compatible MCP aliases, schema migration for pre-P09 databases, or
   preservation of development-only database contents. An incompatible existing
   catalog is rejected explicitly and never overwritten silently.
-- Changes to non-issue coordination tools in this tentative revision.
+- Changes to document discovery, standalone Git evidence, commit validation,
+  dashboard navigation, compiled help, administration, or the detailed
+  authoring/publication contracts in this tentative revision.
 - A root repository change, API artifact, gitlink, sibling dependency, new Cargo
   dependency, new feature, CI workflow, repository hook, or any Surgeist-owned
   `unsafe` code.
 
 ## P09-S03. Current evidence and confirmed usability defects
+
+### P09-S03.1. Issues
 
 The current issue persistence and concurrency foundation is strong. The server
 owns UUIDv7 issue identity and immutable P/I/S/C/T attachment. Each issue has a
@@ -121,8 +135,9 @@ The current agent-facing surface does not expose that foundation effectively:
 - `issue_read` detail includes title, detail, and history, but its compact
   rendering leads with path, cursor, UUID, and internal sequences rather than
   the issue's meaning.
-- The caller selects `summary` or `json`, although an MCP client benefits from a
-  concise text rendering and complete structured content at the same time.
+- The caller selects `summary` or `json`; summary withholds typed content while
+  returning both would duplicate tokens. An agent-facing MCP needs one complete
+  structured result.
 - Pagination returns cursor and last identity as separate facts that a caller
   must reconstruct into a continuation request.
 - A stale failure names cursor or revision values but does not provide a complete
@@ -137,6 +152,46 @@ last. Its expanded issue view leads with title and state, exposes the complete
 body, places classification nearby, and presents comments and changes as a
 timeline. P09 adopts that meaning-first hierarchy but uses deterministic typed
 MCP structures rather than reproducing GitHub's product model or UI.
+
+### P09-S03.2. Central coordination loop
+
+The current lifecycle, assignment, verification, and submission invariants are
+strong, but their public results expose storage-oriented facts rather than an
+agent-ready explanation:
+
+- `coordinator_next` returns `AssignmentView` as structured data only. It
+  includes path, generation, role, action, stage, state, digests, policy, and
+  repository basis, but omits the entity title, objective, checkout disposition,
+  selection reason, and prepared role-specific prompt request.
+- coordinator, worker, and reviewer prompts contain a strong frozen semantic
+  envelope, but the caller must choose `summary` or `json`. Their return
+  contracts list field names while follow-up verification guards must still be
+  reconstructed.
+- coordinator, worker, and reviewer verification expose complete check facts,
+  but do not lead with an agent-oriented passed, failed, incomplete, or unsafe
+  cleanup explanation. They do not distinguish mechanical retry data from
+  decisions or non-tool remediation.
+- `coordinator_submit` returns the generic `OperationResult`. For ordinary
+  submissions its identifying content is path, operation, cursor, context, and
+  a detail such as `Completed`; it omits the entity title, assignment meaning,
+  before/after lifecycle transition, and resulting legal affordances.
+- ordinary submission is advertised as non-idempotent and tells the caller to
+  inspect status before retrying. That makes a lost response an avoidable
+  reconciliation problem even though the submitted generation, context, and
+  normalized outcome already provide a bounded command identity.
+- default `coordinator_status` combines lifecycle, parent reopen, planning,
+  assignments, gates, findings, review pages, Git evidence, and operation
+  recovery in one result. Its compact output describes all of those facts but
+  does not lead with scope meaning, attention items, blockers, or legal
+  affordances.
+- status, prompt, and verification repeat the `summary` versus `json` choice,
+  while `next` and `submit` return structured-only results. One logical loop
+  therefore has inconsistent MCP framing.
+
+These are presentation and protocol-usability defects. P09 does not weaken the
+deterministic selector, frozen assignment authority, accepted-tree verification,
+Git ownership, lifecycle transition table, or corruption checks that produce
+the facts.
 
 ## P09-S04. Agent-usability invariants
 
@@ -160,24 +215,32 @@ The issue family has three information depths:
 No depth silently omits a continuation or truncation fact. Search never returns a
 complete large body merely because it matched.
 
-### P09-S04.3. Structured and human output together
+### P09-S04.3. Structured MCP output
 
-Every MCP success produces:
+Every MCP success produces one complete closed structured result suitable for
+tool chaining. Public requests contain no output format selector. MCP `content`
+is empty when the transport permits it; when a host requires nonempty text, it
+contains only a bounded non-semantic acknowledgement and never duplicates or
+replaces structured fields.
 
-- one complete closed structured result suitable for tool chaining; and
-- one bounded text rendering suitable for a person or an agent's short context.
+Human-oriented dashboard and CLI renderings derive from the same read models but
+are not included in agent MCP responses. No state, truncation, continuation, or
+recovery fact exists only in prose.
 
-The text rendering is derived from the structured result and cannot add or omit
-state, truncation, or continuation semantics. Public requests contain no output
-format selector.
-
-### P09-S04.4. Copyable next operations
+### P09-S04.4. Mechanical continuations and legal affordances
 
 Every page with more results returns a complete `next_request` object accepted by
 the same tool. Every mutable issue summary returns a complete mutation guard.
-Every recoverable failure returns a closed `recovery` object naming one tool and
-complete arguments. Human prose explains the problem but is never the only source
-of control-flow data.
+Every uniquely recoverable failure returns a closed `recovery` object naming one
+tool and complete arguments; multiple legal recoveries return bounded recovery
+options. Human prose explains the problem but is never the only source of
+mechanical control-flow data.
+
+This rule does not create a general `next` field. Deterministic state and legal
+transitions do not make agent planning deterministic. A result may expose a
+bounded, semantically unordered set of complete legal operation affordances; it
+must not choose among them, claim they are exhaustive of useful agent work, or
+turn an authored/reviewer decision into a server-selected continuation.
 
 ### P09-S04.5. Determinism and boundedness
 
@@ -393,8 +456,8 @@ metadata. Each `IssueMutationSummary` includes issue ID, title, derived excerpt,
 path, state, priority, labels, revision, comment count, and a complete mutation
 guard. It does not include the full body, attributes, references, or activity,
 which remain available through `issue_read`. Create preflight charges the exact
-structured result and text rendering against a 1 MiB response budget; it rejects
-the complete request before mutation when every required summary cannot fit.
+structured result against a 1 MiB response budget; it rejects the complete
+request before mutation when every required summary cannot fit.
 
 ## P09-S08. Search contract
 
@@ -515,12 +578,12 @@ preserves the title and body that were current at that revision even when they
 equal the expanded current issue. This intentional duplication is required for
 immutable history and replay.
 
-Structured content plus derived text share a 1 MiB response budget. The complete
-current issue is charged first. Activity entries are charged only when retained;
-the first omitted entry is represented by `next_request` and cannot make an
-otherwise valid page fail.
+Structured content has a 1 MiB response budget. The complete current issue is
+charged first. Activity entries are charged only when retained; the first
+omitted entry is represented by `next_request` and cannot make an otherwise
+valid page fail.
 
-The text rendering is title-first:
+Human-facing dashboard and CLI rendering is title-first:
 
 ```text
 <title>
@@ -588,11 +651,11 @@ IssueUpdatedItem {
 ```
 
 Results preserve input order and include the final title-first summary and guard.
-Update preflight charges the exact structured result and text rendering against a
-1 MiB response budget and rejects the complete request before mutation when the
-required result cannot fit. An exact normalized retry returns the byte-equivalent
-result even after later issue progress. A changed request using an old batch
-cursor or issue revision has no effect.
+Update preflight charges the exact structured result against a 1 MiB response
+budget and rejects the complete request before mutation when the required result
+cannot fit. An exact normalized retry returns the byte-equivalent result even
+after later issue progress. A changed request using an old batch cursor or issue
+revision has no effect.
 
 ## P09-S11. Shared result models
 
@@ -616,7 +679,7 @@ IssueMutationSummary {
 The guard contains exactly the values required to update that issue immediately
 after the result. Callers do not infer them from unrelated fields.
 
-### P09-S11.2. Human rendering
+### P09-S11.2. Human-facing rendering
 
 Mutation rows render as:
 
@@ -627,14 +690,16 @@ Mutation rows render as:
   <uuid>
 ```
 
-Batch rendering includes operation, total affected rows, resulting workspace
-cursor, every returned row in input order, and any truncation fact. It never emits
-only UUIDs or hides failed correlation inside prose.
+Dashboard and CLI batch rendering includes operation, total affected rows,
+resulting workspace cursor, every returned row in input order, and any
+truncation fact. It never emits only UUIDs or hides failed correlation inside
+prose. This rendering is not duplicated into MCP responses.
 
 ### P09-S11.3. MCP framing
 
-The MCP adapter returns one success with both complete structured content and the
-derived bounded text. A success marker is absent or boolean false according to
+The MCP adapter returns one success with complete structured content. Its text
+content is empty when permitted or a minimal non-semantic acknowledgement when
+required by the host. A success marker is absent or boolean false according to
 the repository's strict transport convention. Null, string, number, or true
 success markers are invalid. Tool errors retain structured `ToolFailure` content
 and do not masquerade as successful issue results.
@@ -759,7 +824,8 @@ They instruct an agent to:
 3. retain returned issue summaries and guards;
 4. read the expanded issue only when full context or activity is needed;
 5. update with the returned cursor/revision guard; and
-6. follow structured continuation or recovery arguments exactly.
+6. use structured mechanical continuation or recovery arguments when applicable
+   without treating them as general workflow direction.
 
 Issue content remains evidence and coordination context, not implementation
 authority. Accepted intent still enters canonical planning/task/review workflow
@@ -777,10 +843,23 @@ one mixed issue module:
 | issue reducer/storage | role events, current/activity/label/search projections, replay and corruption checks |
 | issue search | query normalization, scope/filter evaluation, ranking, excerpts, paging |
 | issue read model | mutation summaries, search cards, expanded results, continuations, recoveries |
-| issue rendering | deterministic human text derived from structured results |
-| MCP adapter/registry | four closed tools, authority, annotations, structured-plus-text framing |
+| issue rendering | deterministic dashboard/CLI text derived from structured results |
+| MCP adapter/registry | four closed tools, authority, annotations, structured-result framing |
 | dashboard projection/UI | bounded read-only consumption of the same semantic summaries |
 | conformance/tests | direct, restart/rebuild, raw stdio, discovery/help, dashboard, and corruption evidence |
+
+The central loop adds focused presentation/orchestration responsibilities
+without moving lifecycle authority into the MCP adapter:
+
+| Area | Responsibility |
+| --- | --- |
+| lifecycle/read service | derive point-in-time scope meaning, legal transitions, attention items, and stable before/after facts |
+| assignment service | explain deterministic checkout disposition and selection basis |
+| verification read model | summarize gate disposition, failed checks, cleanup safety, and reusable guards |
+| submission service | receipt-backed exact retry and semantic transition result |
+| operation affordance model | represent only complete point-in-time legal calls without prioritizing agent work |
+| rendering | derive concise meaning-first dashboard/CLI text from structured read models |
+| MCP adapter/registry | preserve core-loop tool names, remove format branches, and emit complete structured results |
 
 Public protocol types remain in the intentional coordination protocol boundary.
 Private semantic fields are not made public merely to simplify tests or schema
@@ -837,11 +916,10 @@ generation. Source continues to expose no Surgeist-owned `unsafe` code.
 - Fresh database, file restart, full rebuild, purge/reincarnation, exact receipt
   replay, malformed batch event, revision gap, cursor gap, label/attribute/
   reference drift, search-projection drift, and transaction rollback.
-- Structured MCP result and text rendering derive from the same value and agree
-  on identity, title, excerpt, state, priority, labels, counts, cursor, and
-  continuation.
-- The text rendering is title-first and places UUID/cursor/sequence diagnostics
-  after semantic content.
+- Structured MCP results contain every identity, title, excerpt, state,
+  priority, label, count, cursor, and continuation fact without requiring text.
+- Dashboard and CLI rendering derives from the same read model, is title-first,
+  and places UUID/cursor/sequence diagnostics after semantic content.
 - Raw stdio proves discovery, help, closed schemas, create/search/read/update,
   exact retry, stale recovery, bulk bounds, and zero surviving child processes.
 - Dashboard proves the same summaries, complete expanded content, bounds,
@@ -850,11 +928,44 @@ generation. Source continues to expose no Surgeist-owned `unsafe` code.
   reopening, review evidence, and publication behavior remain byte-equivalent
   under issue-only operations.
 
+### P09-S16.5. Central coordination loop
+
+- Status workspace discovery and scoped overview lead with titles, lifecycle
+  meaning, attention items, blockers, and current assignments rather than
+  cursors, digests, or exhaustive evidence.
+- Status review and recovery detail remain separately bounded and never inflate
+  the default overview.
+- Every new, resumed, and existing checkout returns the correct title,
+  objective excerpt, checkout disposition, stable selection reason, frozen
+  guard, and role-specific prompt affordance.
+- Coordinator, worker, and reviewer prompts return complete structured semantics
+  without a format request field or duplicated text.
+- Verification produces passed, failed, incomplete, and incomplete-cleanup
+  summaries with exact agreement to detailed check results and no false submit
+  affordance.
+- Reviewer choices, authored content, repository remediation, publication
+  attestation, and parent reopen intent remain explicit decisions or required
+  work rather than server-selected continuations.
+- Every ordinary and planning-review submit outcome has exact durable retry,
+  changed-retry rejection, commit-before-ack recovery, restart readback, and
+  semantic before/after transition evidence.
+- Available-operation arrays contain only complete requests legal at their
+  recorded basis, have deterministic byte ordering, and do not claim semantic
+  priority or completeness over non-tool agent work.
+- Raw stdio proves complete structured framing, absent or empty success text,
+  and strict success/error markers for status, next, all prompt/verify variants,
+  and submit.
+- Existing action selection, authority, gate persistence, Git ownership,
+  lifecycle transitions, restart admission, and rebuild behavior remain
+  semantically unchanged except for generalized submit receipts.
+
 ## P09-S17. Compatibility, dependency, and artifact effects
 
 - MCP/public Rust: deliberately breaking replacement of the issue tool names,
-  requests, results, and closed `ToolName` variants; non-issue public contracts
-  are unchanged in this revision.
+  requests, results, and closed `ToolName` variants; deliberately breaking
+  central-loop result models and removal of their format selectors while
+  retaining the established central-loop tool names. Other non-issue public
+  contracts are unchanged in this revision.
 - Persistence: deliberately breaking greenfield catalog replacement; no migration
   compatibility requirement and no implicit database destruction.
 - Dependencies/features: none added; existing serde/JSON and Turso SQL capability
@@ -885,9 +996,9 @@ generation. Source continues to expose no Surgeist-owned `unsafe` code.
 - Adopt Turso experimental `json`/`jsonb` custom types: rejected because canonical
   JSON text supplies the required flexibility without enabling an experimental
   storage contract.
-- Preserve separate summary/JSON request modes: rejected because MCP can return
-  structured and human content together and agents should not spend a call or
-  branch selecting representation.
+- Preserve separate summary/JSON request modes or duplicate both
+  representations: rejected because agents need one complete structured result
+  and should not spend a call, branch, or token budget on presentation.
 - Return only cursor fragments or natural-language retry advice: rejected because
   complete continuation, guard, and recovery objects remove avoidable agent
   reconstruction errors.
@@ -903,8 +1014,8 @@ all of these statements remain true after the other tool-family audit:
 
 1. a caller can create the 388-row census in one atomic bounded request and map
    every returned UUID to a meaningful title without a read;
-2. mutation summaries, search cards, expanded reads, compact text, and dashboard
-   views use one meaning-first information hierarchy;
+2. mutation summaries, search cards, expanded reads, and dashboard/CLI views use
+   one meaning-first information hierarchy;
 3. narrative, labels, canonical attributes, and typed references represent
    multiple issue-log use cases without a fixed global type;
 4. every continuation, mutation guard, exact retry, and recoverable error is
@@ -916,7 +1027,330 @@ all of these statements remain true after the other tool-family audit:
    incompatible database implicitly;
 8. all public collections and payloads are bounded, all ordering is deterministic,
    and only returned material consumes response budgets;
-9. the four issue tools expose closed schemas and simultaneous structured and
-   human output through direct service and raw stdio paths; and
+9. the four issue tools expose closed schemas and complete structured output
+   without duplicated text through direct service and raw stdio paths; and
 10. source, tests, dashboard, documentation, plugin guidance, and tool help agree
     without adding dependencies, root work, or Surgeist-owned `unsafe`.
+
+## P09-S20. Central coordination-loop outcome
+
+The central loop retains these registered tool names:
+
+- `coordinator_status`;
+- `coordinator_next`;
+- `coordinator_prompt`, `worker_prompt`, and `reviewer_prompt`;
+- `coordinator_verify`, `worker_verify`, and `reviewer_verify`; and
+- `coordinator_submit`.
+
+P09 changes their request presentation and result contracts without replacing
+the lifecycle state machine or adding a second orchestration API. An agent can
+recognize the selected work, understand the current scope, carry exact guards,
+inspect verification meaning, and observe the effect of submission without
+decoding internal identifiers or choosing between human and structured output.
+
+The loop remains intentionally agent-directed. The server deterministically
+selects assignments and validates transitions where those are existing product
+semantics. It does not infer reviewer judgment, authored content, remediation,
+publication intent, parent-reopen intent, or a universal next operation.
+
+## P09-S21. State, affordances, and agent decisions
+
+### P09-S21.1. Deterministic state is not deterministic orchestration
+
+The server is authoritative for:
+
+- current persisted lifecycle, assignment, planning, verification, and recovery
+  state;
+- the exact guard under which that state was observed;
+- the deterministic eligibility and checkout algorithm;
+- legal and illegal lifecycle transitions;
+- whether a mutation committed and whether an exact retry matches it; and
+- uniquely mechanical pagination, retry, or prepared-operation continuation.
+
+The agent remains authoritative for:
+
+- choosing among multiple legal operations;
+- deciding when semantic work is ready for verification;
+- authoring titles, sections, issue content, review findings, and summaries;
+- deciding a review verdict from evidence;
+- changing repository content to remediate a failed check;
+- deciding whether completed work should be reopened; and
+- requesting user authority or performing external work when required.
+
+No result contains a general field named `next`, `recommended_next`, or
+equivalent. A state machine fact must not be presented as workflow advice.
+
+### P09-S21.2. Legal operation affordances
+
+Tool-specific results may expose a bounded `available_operations` collection.
+Each entry is equivalent to:
+
+```text
+OperationAffordance {
+  tool,
+  arguments,
+  effect,
+  basis
+}
+```
+
+`tool` is one exact registered name. `arguments` is a complete closed request
+accepted by that tool, not a fragment or placeholder template. `effect` is a
+bounded meaning-first description. `basis` carries the relevant cursor,
+generation, context, or recovery digest proving why the operation was legal at
+the observed point in time.
+
+Affordances obey all of these rules:
+
+1. every listed call is legal at the result's recorded basis;
+2. an affordance may become stale after concurrent progress and never promises
+   future success;
+3. the collection is semantically unordered and expresses no priority;
+4. serialization order is deterministic by tool name and canonical arguments;
+5. the collection is not exhaustive of useful reasoning or non-tool work;
+6. an operation requiring caller-authored content is omitted until complete
+   arguments exist; and
+7. absence of an affordance never means the agent is forbidden to inspect state
+   through another authorized read.
+
+### P09-S21.3. Mechanical continuation and recovery
+
+A singular `continuation` is allowed only when the protocol itself has one
+mechanical continuation, such as a next page or the attestation half of an exact
+prepared publication. A singular `recovery` is allowed only when one complete
+safe recovery request follows from a stable error code and current authority.
+Multiple legal recoveries use a bounded semantically unordered collection.
+
+Decision-required and work-required states are explicit data, not incomplete
+tool requests:
+
+```text
+DecisionRequired {
+  decision,
+  legal_outcomes,
+  required_fields_by_outcome
+}
+
+WorkRequired {
+  category,
+  description,
+  verification_guard?
+}
+```
+
+The public model never fills unknown authored content with null, placeholder
+text, or an invented default merely to manufacture a copyable call.
+
+## P09-S22. Shared central-loop presentation
+
+Every central-loop success returns complete structured content without a
+duplicated text representation. The requests contain no `format` field. Each
+result leads with meaning and defers diagnostic identity:
+
+1. entity or scope title, kind, and canonical path;
+2. current semantic state or operation outcome;
+3. objective, attention, blockers, or transition meaning;
+4. legal affordances, decisions, work, continuation, or recovery when present;
+5. concurrency guards and verification/publication digests; and
+6. internal UUIDs, ledger sequences, repository trees, and diagnostic hashes.
+
+Shared cards are embedded in tool-specific results rather than wrapping every
+operation in an untyped `data` object. Their conceptual forms are:
+
+```text
+EntityCard { title, kind, path }
+AssignmentGuard { generation, context_digest }
+LifecyclePosition { stage, assignment_state? }
+TransitionCard { before, outcome, after }
+AttentionItem { code, severity, title, detail, guard? }
+```
+
+Every collection and string is explicitly bounded. Dashboard and CLI rendering
+may consume the same cards, but the structured MCP result is independently
+complete and contains every state, blocker, truncation, decision, continuation,
+and recovery fact.
+
+## P09-S23. Status contract
+
+`coordinator_status` becomes a closed semantic read rather than one optional
+path plus representation flags. Its request selects one of these concerns:
+
+- workspace discovery;
+- scoped overview;
+- bounded planning-review records; or
+- interrupted-operation recovery.
+
+The exact review and recovery page fields remain aligned with their existing
+cursor and journal guards. Standalone Git commit/span evidence remains owned by
+`git_evidence` and is not embedded in the default status overview.
+
+Workspace discovery leads with registered project title/path cards and the
+allocation guard. A scoped overview leads with the requested entity card,
+project lifecycle position, parent-reopen state, current planning summary,
+current assignment cards, and bounded attention items. It includes counts for
+findings, issues, and omitted detail rather than embedding full review history,
+issue pages, or commit sets.
+
+Attention items use stable semantic codes for conditions such as blocked
+assignment, failed or incomplete gate, incomplete process cleanup, requested
+review changes, stale candidate, and interrupted Git operation. A status result
+may expose complete currently legal read or recovery affordances, but it does
+not select the agent's next action.
+
+## P09-S24. Deterministic assignment selection
+
+`coordinator_next` keeps its deterministic reservation and selection semantics.
+Its result replaces the storage-oriented assignment-only response with an
+assignment card containing:
+
+- entity title, kind, and canonical path;
+- role, action, lifecycle stage, assignment state, and objective excerpt;
+- checkout disposition: `new_checkout`, `existing_checkout`, or
+  `resumed_blocked`;
+- a stable selection-reason code and bounded explanation;
+- generation/context and planning/check-policy guards;
+- repository basis and authorized write paths; and
+- the complete role-specific prompt affordance valid at that basis.
+
+Selection reason explains an existing deterministic choice; it does not rank
+alternative agent plans. The result does not expose or imply a caller-selectable
+alternative assignment list.
+
+## P09-S25. Prompt contracts
+
+Coordinator, worker, and reviewer prompts retain the frozen `PromptEnvelope`
+semantics: objective, constraints, acceptance, semantic sections, dependencies,
+repository authority, checks, required skill/profile, and return contract. P09
+adds the entity title/kind card and emits complete structure plus human text in
+one response.
+
+The return contract becomes operationally explicit without choosing an outcome:
+
+- exact assignment guard;
+- allowed outcomes for the role/action/stage;
+- fields required for each outcome;
+- whether a structured review report is required or forbidden;
+- whether passing verification is required before a terminal outcome; and
+- the complete verification request that will evaluate the frozen check policy.
+
+The verification request is prepared data for use when the agent decides work
+is ready. It is not labeled as the next action. Coordinator author prompts retain
+their live server-owned creation context; requests needing a new title, edit
+batch, review report, reason, attestation, or other authored value remain
+decision/work contracts rather than fake complete calls.
+
+## P09-S26. Verification contracts
+
+All three verification tools return a shared meaning-first summary before
+detailed check evidence:
+
+```text
+VerificationSummary {
+  disposition,
+  selected_check_count,
+  passed_count,
+  failed_count,
+  omitted_count,
+  required_gate,
+  cleanup_safety,
+  failed_check_ids,
+  bundle_digest
+}
+```
+
+`disposition` distinguishes `passed`, `failed`, `incomplete`, and
+`unsafe_cleanup`. `cleanup_safety` preserves every direct or descendant cleanup
+failure. `unsafe_cleanup` is never flattened into an ordinary failed check and
+never exposes a submit affordance.
+
+Detailed results retain command, class, exit status, timeout, truncation,
+cleanup, bounded output, and output digests. Failed results lead with bounded
+diagnostic excerpts; large output remains bounded and its omission is explicit.
+
+On failure or incomplete selection, the result returns the exact reusable
+verification guard and represents repository remediation or broader check
+selection as required work. On a passing coordinator gate, it exposes the
+submission guard and legal outcome requirements, not a server-selected verdict.
+Worker and reviewer verification provide one complete handoff card containing
+the frozen guard, verification summary, and return-contract requirements for the
+coordinator; they do not persist a new identity or select a submission outcome.
+
+## P09-S27. Submission contract
+
+`CoordinatorSubmitRequest` retains canonical path, generation, context, outcome,
+optional summary, and the stage-specific structured review report. Validation
+continues to reject outcomes or report shapes illegal for the frozen
+role/action/stage.
+
+Every normalized submission becomes receipt-backed. An exact retry before or
+after later workspace progress returns the original byte-equivalent result. A
+request with the same consumed assignment identity but changed outcome, summary,
+or report fails without mutation. A response lost after commit is recovered by
+the exact original request rather than status inference.
+
+The result is a semantic submission receipt containing:
+
+- entity card and frozen assignment role/action/generation;
+- submitted outcome and normalized summary;
+- assignment state and lifecycle position before and after the transition;
+- workspace cursor and relevant resulting review/publication receipt;
+- released or retained reservation state;
+- durable submission-receipt digest; and
+- bounded complete operation affordances legal immediately after the committed
+  transition.
+
+The result does not predict which assignment `coordinator_next` will reserve,
+automatically invoke it, or label any affordance as recommended. Newly eligible
+work remains discoverable through the existing deterministic selector when the
+agent chooses to call it.
+
+## P09-S28. Central-loop failure and retry behavior
+
+Central-loop failures use the repository's structured `ToolFailure` boundary and
+add complete guards or recoveries only after normal authority checks. Stable
+codes distinguish invalid input, unavailable assignment, wrong role, stale
+generation/context, failed verification prerequisite, unsafe cleanup,
+interrupted Git operation, authorization denial, backend failure, and corrupt
+ledger.
+
+Failures obey these rules:
+
+- invalid authored content explains required correction but invents no request;
+- stale assignment authority returns the submitted guard and a complete safe
+  status or prompt refresh recovery when uniquely determined;
+- failed gate submission returns the persisted/current gate summary and the
+  verification guard, without selecting how to remediate source;
+- incomplete cleanup marks continued execution unsafe and returns no false retry
+  or submission affordance;
+- interrupted prepared operations expose only journal-valid recovery options;
+- backend failure before commit permits exact retry;
+- commit-before-ack returns the original success on exact retry; and
+- corruption fails closed with no continuation.
+
+No failure leaks another workspace's entity title, assignment, guard, evidence,
+or operation state.
+
+## P09-S29. Tentative central-loop acceptance
+
+The central-loop portion is semantically ready for broader initiative review
+when all of these statements remain true after the remaining tool-family audit:
+
+1. every result leads with scope or assignment meaning rather than internal
+   identity and diagnostics;
+2. central-loop requests contain no presentation selector and every success
+   carries complete structured content without duplicated prose;
+3. deterministic checkout remains deterministic while agent planning, authored
+   work, review judgment, and reopen intent remain agent-owned;
+4. singular continuations exist only for uniquely mechanical protocol steps;
+5. available operations are complete, point-in-time legal, semantically
+   unordered, bounded, and non-prescriptive;
+6. prompt return contracts and verification summaries eliminate manual guard
+   reconstruction without inventing authored payloads;
+7. every submission outcome is receipt-backed, exactly retryable, and reports
+   semantic before/after state;
+8. incomplete process cleanup is visible as unsafe and cannot yield a submit
+   affordance;
+9. existing selection, authority, lifecycle, verification, Git ownership,
+   replay, and corruption invariants remain intact; and
+10. direct service, raw stdio, compiled discovery/help, dashboard adapters,
+    guidance, restart, and rebuild tests agree on the complete contract.
