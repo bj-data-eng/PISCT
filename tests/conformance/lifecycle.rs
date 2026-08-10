@@ -691,16 +691,40 @@ impl LifecycleScenario {
     }
 
     pub(crate) fn create_document(&mut self, path: &str, title: &str) -> Result<Value, String> {
-        let (parent, _) = path
-            .rsplit_once('/')
-            .ok_or_else(|| self.decorate(format!("child path has no parent: {path}")))?;
         let project = path
             .split('/')
             .next()
-            .ok_or_else(|| self.decorate(format!("child path has no project: {path}")))?;
+            .ok_or_else(|| self.decorate(format!("child path has no project: {path}")))?
+            .to_owned();
+        self.create_document_with_prompt(path, title, &project)
+    }
+
+    pub(crate) fn create_document_from_author(
+        &mut self,
+        path: &str,
+        title: &str,
+        author: &Action,
+    ) -> Result<Value, String> {
+        if author.role != "coordinator" || author.action != "author" {
+            return Err(self.decorate(format!(
+                "child creation requires a coordinator author action: {author:?}"
+            )));
+        }
+        self.create_document_with_prompt(path, title, &author.path)
+    }
+
+    fn create_document_with_prompt(
+        &mut self,
+        path: &str,
+        title: &str,
+        prompt_path: &str,
+    ) -> Result<Value, String> {
+        let (parent, _) = path
+            .rsplit_once('/')
+            .ok_or_else(|| self.decorate(format!("child path has no parent: {path}")))?;
         let prompt = self.call(
             "coordinator_prompt",
-            json!({"path": project, "format": "json"}),
+            json!({"path": prompt_path, "format": "json"}),
         )?;
         let creation = prompt
             .pointer("/structuredContent/creation_context")

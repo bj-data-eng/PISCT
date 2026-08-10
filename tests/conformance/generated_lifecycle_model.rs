@@ -25,6 +25,7 @@ impl Axis {
 pub(super) enum LifecycleAction {
     FreshStart,
     ImportedCandidateStart,
+    Reopen,
     Reserve,
     Reseed,
     RecordCompletion,
@@ -42,6 +43,7 @@ impl LifecycleAction {
         match self {
             Self::FreshStart => "fresh start",
             Self::ImportedCandidateStart => "imported-candidate start",
+            Self::Reopen => "reopen",
             Self::Reserve => "reserve",
             Self::Reseed => "reseed",
             Self::RecordCompletion => "record completion",
@@ -77,6 +79,7 @@ impl Role {
 pub(super) enum Stage {
     NotStarted,
     AuthoredPlanning,
+    Reauthoring,
     PlanningReview,
     Implementation,
     TaskReview,
@@ -90,6 +93,7 @@ impl Stage {
         match self {
             Self::NotStarted => "not started",
             Self::AuthoredPlanning => "authored planning",
+            Self::Reauthoring => "reauthoring",
             Self::PlanningReview => "planning review",
             Self::Implementation => "implementation",
             Self::TaskReview => "task review",

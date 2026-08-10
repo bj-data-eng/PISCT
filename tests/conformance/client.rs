@@ -332,21 +332,23 @@ impl McpClient {
         let raw_response = self.finish_request_wire(request)?;
         let outcome =
             match Self::result_from_wire_response(&self.state, &method, raw_response.clone()) {
-                Ok(result)
-                    if result
-                        .get("isError")
-                        .and_then(Value::as_bool)
-                        .is_some_and(|is_error| is_error) =>
-                {
-                    ToolCallOutcome::Failure(
+                Ok(result) => match result.get("isError").and_then(Value::as_bool) {
+                    Some(true) => ToolCallOutcome::Failure(
                         self.error(
                             FailureClass::McpTool,
                             format!("{name} returned an MCP tool error"),
                         )
                         .with_response(result),
-                    )
-                }
-                Ok(result) => ToolCallOutcome::Success(result),
+                    ),
+                    Some(false) => ToolCallOutcome::Success(result),
+                    None => ToolCallOutcome::Failure(
+                        self.error(
+                            FailureClass::Protocol,
+                            format!("{name} tool result omitted its boolean isError marker"),
+                        )
+                        .with_response(result),
+                    ),
+                },
                 Err(error) => ToolCallOutcome::Failure(error),
             };
         Ok(ToolCallWireRecord {

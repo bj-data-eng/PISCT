@@ -76,6 +76,7 @@ impl Path {
 pub(crate) enum OracleStage {
     NotStarted,
     AuthoredPlanning,
+    Reauthoring,
     PlanningReview,
     Implementation,
     TaskReview,
@@ -289,6 +290,7 @@ pub(crate) enum PublicResult {
     AssignmentsInvalidated,
     PublicationAttested,
     Published,
+    ParentReopened,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -302,6 +304,7 @@ pub(crate) enum IntentBranch {
     CoordinatorEditDependencyAdd,
     CoordinatorEditDependencyRemove,
     CoordinatorStart,
+    CoordinatorReopen,
     CoordinatorNext,
     CoordinatorPrompt,
     CoordinatorVerify,
@@ -333,6 +336,7 @@ impl IntentBranch {
     pub(crate) const fn expected_operation(self) -> Option<&'static str> {
         match self {
             Self::CoordinatorStart => Some("coordinator_start"),
+            Self::CoordinatorReopen => Some("parent_reopened"),
             Self::CoordinatorSubmitBlocked
             | Self::CoordinatorSubmitReturned
             | Self::CoordinatorSubmitCompleted
@@ -361,6 +365,7 @@ impl IntentBranch {
         matches!(
             self,
             Self::CoordinatorStart
+                | Self::CoordinatorReopen
                 | Self::CoordinatorSubmitBlocked
                 | Self::CoordinatorSubmitReturned
                 | Self::CoordinatorSubmitCompleted
@@ -531,6 +536,7 @@ fn parse_intent(tool: &str, arguments: &Value) -> Result<ParsedIntent, IntentRej
             &["path", "execution_workspace"],
             IntentBranch::CoordinatorStart,
         ),
+        "coordinator_reopen" => parse_reopen(arguments),
         "coordinator_next" => parse_path_only(arguments, &["path"], IntentBranch::CoordinatorNext),
         "coordinator_prompt" => parse_prompt(arguments, IntentBranch::CoordinatorPrompt),
         "coordinator_verify" => parse_verify(arguments, IntentBranch::CoordinatorVerify),
@@ -546,6 +552,25 @@ fn parse_intent(tool: &str, arguments: &Value) -> Result<ParsedIntent, IntentRej
         "admin_purge" => parse_purge(arguments),
         _ => Err(IntentRejectionCode::UnknownTool),
     }
+}
+
+fn parse_reopen(arguments: &Value) -> Result<ParsedIntent, IntentRejectionCode> {
+    let object = exact_object(
+        arguments,
+        &["path", "expected_generation", "reason"],
+        &["path", "expected_generation", "reason"],
+    )?;
+    let path = canonical_path(nonempty_string(object, "path")?)?;
+    if matches!(path, Path::TaskOne | Path::TaskTwo) {
+        return Err(IntentRejectionCode::CoordinationRejected);
+    }
+    let generation = unsigned(object, "expected_generation")?;
+    nonempty_string(object, "reason")?;
+    Ok(parsed(
+        IntentBranch::CoordinatorReopen,
+        Some(path),
+        Some(generation),
+    ))
 }
 
 fn parse_create(arguments: &Value) -> Result<ParsedIntent, IntentRejectionCode> {
@@ -1189,14 +1214,28 @@ fn lower_parsed_intent(intent: ParsedIntent, before: &LifecycleOracle) -> Intent
             } else if before.state == LifecycleState::Published
                 && intent.path == Some(Path::Project)
             {
-                mutate_intent(
-                    branch,
-                    MutationEffect::Lifecycle(LifecycleAction::start_fresh()),
-                )
+                mutate_intent(branch, MutationEffect::None)
             } else if intent.path == Some(Path::Project) {
                 rejected_lifecycle_intent(IntentRejectionCode::CoordinationRejected, lifecycle)
             } else {
                 rejected_intent(IntentRejectionCode::CoordinationRejected)
+            }
+        }
+        IntentBranch::CoordinatorReopen => {
+            let Some(path) = intent.path else {
+                return rejected_intent(IntentRejectionCode::MalformedArguments)
+                    .with_rejection_branch(branch);
+            };
+            let generation = intent.generation.unwrap_or(u64::MAX);
+            if before.state != LifecycleState::Published {
+                rejected_intent(IntentRejectionCode::CoordinationRejected)
+            } else if generation != before.reopen_generation(path) {
+                rejected_intent(IntentRejectionCode::StaleGeneration)
+            } else {
+                mutate_intent(
+                    branch,
+                    MutationEffect::Lifecycle(LifecycleAction::reopen_parent(path, generation)),
+                )
             }
         }
         IntentBranch::CoordinatorNext => lower_next(branch, intent.path, before),
@@ -2623,6 +2662,7 @@ impl PublicObservation {
         match self.stage {
             OracleStage::NotStarted => "not_started",
             OracleStage::AuthoredPlanning => "authored_planning",
+            OracleStage::Reauthoring => "reauthoring",
             OracleStage::PlanningReview => "planning_review",
             OracleStage::Implementation | OracleStage::TaskReview => "implementation",
             OracleStage::HolisticReview => "holistic_cycle_review",
@@ -2813,6 +2853,7 @@ const fn oracle_stage_label(stage: OracleStage) -> &'static str {
     match stage {
         OracleStage::NotStarted => "not_started",
         OracleStage::AuthoredPlanning => "authored_planning",
+        OracleStage::Reauthoring => "reauthoring",
         OracleStage::PlanningReview => "planning_review",
         OracleStage::Implementation => "implementation",
         OracleStage::TaskReview => "task_review",
@@ -2894,6 +2935,10 @@ impl StableRejection {
 pub(crate) enum LifecycleAction {
     StartFresh,
     StartImportedCandidate,
+    ReopenParent {
+        path: Path,
+        expected_generation: u64,
+    },
     Reserve(EligibleAction),
     Reseed(EligibleAction),
     RecordCompletion(EligibleAction),
@@ -2912,6 +2957,13 @@ impl LifecycleAction {
 
     pub(crate) fn start_imported_candidate() -> Self {
         Self::StartImportedCandidate
+    }
+
+    pub(crate) fn reopen_parent(path: Path, expected_generation: u64) -> Self {
+        Self::ReopenParent {
+            path,
+            expected_generation,
+        }
     }
 
     pub(crate) fn reserve(action: EligibleAction) -> Self {
@@ -3004,6 +3056,7 @@ pub(crate) struct LifecycleOracle {
     task_two: TaskProgress,
     invalidation: Invalidation,
     publication_attested: bool,
+    reopen_generations: BTreeMap<Path, u64>,
 }
 
 impl LifecycleOracle {
@@ -3027,7 +3080,12 @@ impl LifecycleOracle {
             task_two: TaskProgress::Pending,
             invalidation: Invalidation::None,
             publication_attested: false,
+            reopen_generations: BTreeMap::new(),
         }
+    }
+
+    fn reopen_generation(&self, path: Path) -> u64 {
+        self.reopen_generations.get(&path).copied().unwrap_or(0)
     }
 
     pub(crate) fn observation(&self) -> PublicObservation {
@@ -3404,12 +3462,20 @@ impl LifecycleOracle {
 
     pub(crate) fn transition(self, action: LifecycleAction) -> Transition {
         if self.state == LifecycleState::Published {
-            if action == LifecycleAction::StartFresh {
-                return self.accept(PublicResult::LifecycleStarted);
+            if let LifecycleAction::ReopenParent {
+                path,
+                expected_generation,
+            } = action
+            {
+                return self.reopen_parent(path, expected_generation);
             }
             return self.reject(StableErrorCode::CoordinationRejected);
         }
         match action {
+            LifecycleAction::ReopenParent {
+                path,
+                expected_generation,
+            } => self.reopen_parent(path, expected_generation),
             LifecycleAction::StartFresh
                 if self.state == LifecycleState::NotStarted
                     && self.project_origin != Some(ProjectOrigin::Imported) =>
@@ -3441,6 +3507,29 @@ impl LifecycleOracle {
                 self.reject(StableErrorCode::CoordinationRejected)
             }
         }
+    }
+
+    fn reopen_parent(mut self, path: Path, expected_generation: u64) -> Transition {
+        let current_generation = self.reopen_generation(path);
+        if self.state != LifecycleState::Published
+            || matches!(path, Path::TaskOne | Path::TaskTwo)
+            || expected_generation != current_generation
+        {
+            return self.reject(if expected_generation != current_generation {
+                StableErrorCode::StaleGeneration
+            } else {
+                StableErrorCode::CoordinationRejected
+            });
+        }
+        let Some(generation) = expected_generation.checked_add(1) else {
+            return self.reject(StableErrorCode::CoordinationRejected);
+        };
+        self.reopen_generations.insert(path, generation);
+        self.publication_attested = false;
+        self.advance_to(
+            LifecycleState::Work(Work::ReauthoringAuthor(path)),
+            PublicResult::ParentReopened,
+        )
     }
 
     pub(crate) fn exact_matrix_case_for_compatibility(
@@ -3501,10 +3590,32 @@ impl LifecycleOracle {
         LifecycleOracle,
     ) {
         if self.state == LifecycleState::Published {
-            if action == &LifecycleAction::StartFresh {
-                return self.expected_matrix_accept(self.clone(), PublicResult::LifecycleStarted);
-            }
-            return self.expected_matrix_rejection(StableErrorCode::CoordinationRejected);
+            return match action {
+                LifecycleAction::ReopenParent {
+                    path,
+                    expected_generation,
+                } if !matches!(path, Path::TaskOne | Path::TaskTwo)
+                    && *expected_generation == self.reopen_generation(*path) =>
+                {
+                    let mut next = self.clone();
+                    let generation = expected_generation
+                        .checked_add(1)
+                        .expect("matrix reopen generation overflow");
+                    next.reopen_generations.insert(*path, generation);
+                    next.publication_attested = false;
+                    next.state = LifecycleState::Work(Work::ReauthoringAuthor(*path));
+                    next.lifecycle_revision += 1;
+                    next.allocate_assignment_for_state(next.state);
+                    next.assignment_completed = false;
+                    next.reservation = ReservationState::Available;
+                    next.wire_reservation_active = None;
+                    self.expected_matrix_accept(next, PublicResult::ParentReopened)
+                }
+                LifecycleAction::ReopenParent { .. } => {
+                    self.expected_matrix_rejection(StableErrorCode::StaleGeneration)
+                }
+                _ => self.expected_matrix_rejection(StableErrorCode::CoordinationRejected),
+            };
         }
 
         match action {
@@ -3525,6 +3636,9 @@ impl LifecycleOracle {
                     LifecycleState::Work(Work::PlanningReview),
                     PublicResult::ImportedReviewSeeded,
                 )
+            }
+            LifecycleAction::ReopenParent { .. } => {
+                self.expected_matrix_rejection(StableErrorCode::CoordinationRejected)
             }
             LifecycleAction::Reserve(supplied) => {
                 if let Some(error) = self.expected_assignment_error(supplied, false) {
@@ -3880,7 +3994,7 @@ impl LifecycleOracle {
             return self.reject(StableErrorCode::CoordinationRejected);
         }
         match self.state {
-            LifecycleState::Work(Work::Author) => self.advance_to(
+            LifecycleState::Work(Work::Author | Work::ReauthoringAuthor(_)) => self.advance_to(
                 LifecycleState::Work(Work::PlanningReview),
                 PublicResult::SubmissionAccepted,
             ),
@@ -4108,6 +4222,7 @@ impl LifecycleOracle {
         match self.state {
             LifecycleState::NotStarted => OracleStage::NotStarted,
             LifecycleState::Work(Work::Author) => OracleStage::AuthoredPlanning,
+            LifecycleState::Work(Work::ReauthoringAuthor(_)) => OracleStage::Reauthoring,
             LifecycleState::Work(Work::PlanningReview) => OracleStage::PlanningReview,
             LifecycleState::Work(
                 Work::TaskOneImplementation
@@ -4135,6 +4250,7 @@ impl LifecycleOracle {
         };
         let (role, kind, path, publication_assignment) = match work {
             Work::Author => (Role::Coordinator, ActionKind::Author, Path::Project, None),
+            Work::ReauthoringAuthor(path) => (Role::Coordinator, ActionKind::Author, path, None),
             Work::PlanningReview => (
                 Role::Reviewer,
                 ActionKind::PlanningReview,
@@ -4309,6 +4425,7 @@ enum ProjectOrigin {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Work {
     Author,
+    ReauthoringAuthor(Path),
     PlanningReview,
     TaskOneImplementation,
     TaskOneCorrection,
@@ -4325,6 +4442,7 @@ enum Work {
 
 const fn work_path(work: Work) -> Path {
     match work {
+        Work::ReauthoringAuthor(path) => path,
         Work::TaskOneImplementation | Work::TaskOneCorrection | Work::TaskOneReview => {
             Path::TaskOne
         }
@@ -4340,9 +4458,112 @@ const fn work_path(work: Work) -> Path {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn completed_project() -> LifecycleOracle {
+        let mut oracle = LifecycleOracle::initial_for_fixture_authority("fixture", None);
+        oracle.project_origin = Some(ProjectOrigin::Created);
+        oracle.allocation_cursor = Some(5);
+        oracle.allocated_paths = BTreeSet::from([
+            Path::Project,
+            Path::Initiative,
+            Path::Sequence,
+            Path::Cycle,
+            Path::TaskOne,
+        ]);
+        oracle.state = LifecycleState::Published;
+        oracle.lifecycle_revision = 18;
+        oracle.task_one = TaskProgress::ReviewAccepted;
+        oracle.publication_attested = true;
+        oracle
+    }
+
+    #[test]
+    fn complete_is_inert_until_explicit_reopen_restores_normal_closure() {
+        let complete = completed_project();
+
+        assert!(matches!(
+            lower_mcp_intent("coordinator_next", &json!({"path": "P01"}), &complete),
+            IntentLowering::Rejected(_)
+        ));
+        let started = lower_mcp_intent("coordinator_start", &json!({"path": "P01"}), &complete);
+        assert!(matches!(
+            started,
+            IntentLowering::Action(McpSemanticAction::Mutate {
+                effect: MutationEffect::None,
+                ..
+            })
+        ));
+        assert_eq!(complete.observation().public_readback_stage(), "complete");
+
+        let lowered = lower_mcp_intent(
+            "coordinator_reopen",
+            &json!({
+                "path": "P01",
+                "expected_generation": 0,
+                "reason": "extend the completed project"
+            }),
+            &complete,
+        );
+        let IntentLowering::Action(action) = lowered else {
+            panic!("an explicit valid reopen must be accepted: {lowered:?}");
+        };
+        let lifecycle = action
+            .lifecycle_action()
+            .expect("reopen intent must own one lifecycle transition")
+            .clone();
+        let reopened = complete
+            .transition(lifecycle)
+            .expect_accepted("explicit reopen must restore authored work");
+
+        assert_eq!(
+            reopened.observation().public_readback_stage(),
+            "reauthoring"
+        );
+        assert_eq!(
+            reopened
+                .observation()
+                .eligible_action()
+                .map(EligibleAction::path),
+            Some(Path::Project)
+        );
+
+        let author = reopened
+            .observation()
+            .eligible_action()
+            .expect("reopen must restore an author action")
+            .clone();
+        let reserved = reopened
+            .transition(LifecycleAction::reserve(author))
+            .expect_accepted("reopened author must reserve normally");
+        let checked_out = reserved
+            .observation()
+            .eligible_action()
+            .expect("reserved reopen author must remain current")
+            .clone();
+        let recorded = reserved
+            .transition(LifecycleAction::record_completion(checked_out))
+            .expect_accepted("reopened author completion must record normally");
+        let completed = recorded
+            .observation()
+            .eligible_action()
+            .expect("completed reopen author must remain current")
+            .clone();
+        let planning_review = recorded
+            .transition(LifecycleAction::complete(completed))
+            .expect_accepted("reopened author acceptance must resume normal closure");
+        assert_eq!(
+            planning_review.observation().public_readback_stage(),
+            "planning_review"
+        );
+    }
+}
+
 const fn normalized_assignment_kind(work: Work) -> NormalizedAssignmentKind {
     match work {
-        Work::Author => NormalizedAssignmentKind::Author,
+        Work::Author | Work::ReauthoringAuthor(_) => NormalizedAssignmentKind::Author,
         Work::PlanningReview => NormalizedAssignmentKind::PlanningReview,
         Work::TaskOneImplementation | Work::TaskTwoImplementation => {
             NormalizedAssignmentKind::Implement

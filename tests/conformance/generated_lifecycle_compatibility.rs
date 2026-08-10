@@ -1001,6 +1001,7 @@ fn assignment_action(action: &OracleAction) -> Option<&EligibleAction> {
         | OracleAction::ReturnAssignment(action) => Some(action),
         OracleAction::StartFresh
         | OracleAction::StartImportedCandidate
+        | OracleAction::ReopenParent { .. }
         | OracleAction::InvalidateFrom(_)
         | OracleAction::AttestPublication => None,
     }
@@ -1293,6 +1294,11 @@ fn oracle_action(action: &OracleAction) -> Option<(LifecycleAction, Role, PathKi
             Role::Coordinator,
             PathKind::Project,
         ),
+        OracleAction::ReopenParent { path, .. } => fixed(
+            LifecycleAction::Reopen,
+            Role::Coordinator,
+            oracle_path(*path),
+        ),
         OracleAction::Reserve(inner) => fixed(
             LifecycleAction::Reserve,
             oracle_role(inner.role()),
@@ -1350,6 +1356,7 @@ const fn oracle_stage(stage: OracleStage) -> Stage {
     match stage {
         OracleStage::NotStarted => Stage::NotStarted,
         OracleStage::AuthoredPlanning => Stage::AuthoredPlanning,
+        OracleStage::Reauthoring => Stage::Reauthoring,
         OracleStage::PlanningReview => Stage::PlanningReview,
         OracleStage::Implementation => Stage::Implementation,
         OracleStage::TaskReview => Stage::TaskReview,

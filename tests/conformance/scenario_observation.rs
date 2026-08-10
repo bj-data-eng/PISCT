@@ -906,7 +906,7 @@ fn observed_raw_success(expectation: &RawSuccessWireExpectation, result: &Value)
         })
     };
     json!({
-        "is_error": result.get("isError").and_then(Value::as_bool).unwrap_or(false),
+        "is_error": result.get("isError").cloned().unwrap_or(Value::Null),
         "path": path_key.and_then(|key| structured.get(key)).cloned().unwrap_or(Value::Null),
         "operation": operation_key.and_then(|key| structured.get(key)).cloned().unwrap_or(Value::Null),
         "detail": detail_key.and_then(|key| structured.get(key)).cloned().unwrap_or(Value::Null),
@@ -920,7 +920,7 @@ fn observed_create_success(expectation: &RawSuccessWireExpectation, result: &Val
     let target = structured.get("target_workspace").and_then(Value::as_str);
     let (actor_workspace, target_workspace) = expectation.create_workspace_values(actor, target);
     json!({
-        "is_error": result.get("isError").and_then(Value::as_bool).unwrap_or(false),
+        "is_error": result.get("isError").cloned().unwrap_or(Value::Null),
         "field_count": structured.as_object().map(|object| object.len()),
         "kind": structured.get("kind").cloned().unwrap_or(Value::Null),
         "path": structured.get("path").cloned().unwrap_or(Value::Null),
@@ -934,7 +934,7 @@ fn observed_import_success(expectation: &RawSuccessWireExpectation, result: &Val
     let structured = result.get("structuredContent").unwrap_or(&Value::Null);
     let workspace = structured.get("workspace").and_then(Value::as_str);
     json!({
-        "is_error": result.get("isError").and_then(Value::as_bool).unwrap_or(false),
+        "is_error": result.get("isError").cloned().unwrap_or(Value::Null),
         "field_count": structured.as_object().map(|object| object.len()),
         "workspace": expectation.canonical_success_workspace_value("workspace", workspace),
         "project_path": structured.get("project_path").cloned().unwrap_or(Value::Null),
@@ -951,7 +951,7 @@ fn observed_purge_success(expectation: &RawSuccessWireExpectation, result: &Valu
     let incarnation = structured.get("incarnation").and_then(Value::as_str);
     let confirmation = structured.get("confirmation").and_then(Value::as_str);
     json!({
-        "is_error": result.get("isError").and_then(Value::as_bool).unwrap_or(false),
+        "is_error": result.get("isError").cloned().unwrap_or(Value::Null),
         "field_count": structured.as_object().map(|object| object.len()),
         "workspace": expectation.canonical_success_workspace_value("workspace", workspace),
         "incarnation": if incarnation.is_some_and(|value| !value.is_empty()) { json!("<nonempty>") } else { Value::Null },
@@ -996,6 +996,9 @@ fn observed_lifecycle_selection(lowered: &IntentLowering) -> Option<Value> {
         OracleLifecycleAction::StartFresh => ("fresh_start", "coordinator", "P01"),
         OracleLifecycleAction::StartImportedCandidate => {
             ("imported_candidate_start", "coordinator", "P01")
+        }
+        OracleLifecycleAction::ReopenParent { path, .. } => {
+            ("reopen", "coordinator", path.normalized())
         }
         OracleLifecycleAction::Reserve(inner) => (
             "reserve",

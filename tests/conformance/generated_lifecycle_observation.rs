@@ -192,6 +192,7 @@ fn action_label(action: LifecycleAction) -> &'static str {
     match action {
         LifecycleAction::FreshStart => "fresh_start",
         LifecycleAction::ImportedCandidateStart => "imported_candidate_start",
+        LifecycleAction::Reopen => "reopen",
         LifecycleAction::Reserve => "reserve",
         LifecycleAction::Reseed => "reseed",
         LifecycleAction::RecordCompletion => "record_completion",
@@ -1240,6 +1241,21 @@ fn accepted_transition_matches(
                 && before_reservation == Some("none")
                 && after_reservation == Some("available")
         }
+        LifecycleAction::Reopen => {
+            revision_advanced
+                && before_stage == Some("published")
+                && after_stage == Some("reauthoring")
+                && before_action.is_none()
+                && action_matches(
+                    after_action,
+                    "author",
+                    "coordinator",
+                    &["eligible", "pending"],
+                )
+                && action_generation_is(after_action, 1)
+                && before_reservation == Some("none")
+                && after_reservation == Some("available")
+        }
         LifecycleAction::Reserve => {
             same_revision
                 && before_stage == Some("authored_planning")
@@ -1660,6 +1676,7 @@ fn validate_transition_relationships(
         }
         LifecycleAction::FreshStart
         | LifecycleAction::ImportedCandidateStart
+        | LifecycleAction::Reopen
         | LifecycleAction::Reserve
         | LifecycleAction::Reseed
         | LifecycleAction::RecordCompletion
@@ -2951,6 +2968,7 @@ fn public_stage_matches(stage: Stage, public: &str) -> bool {
     match stage {
         Stage::NotStarted => public == "not_started",
         Stage::AuthoredPlanning => public == "authored_planning",
+        Stage::Reauthoring => public == "reauthoring",
         Stage::PlanningReview => public == "planning_review",
         Stage::Implementation | Stage::TaskReview => public == "implementation",
         Stage::HolisticReview => public == "holistic_cycle_review",

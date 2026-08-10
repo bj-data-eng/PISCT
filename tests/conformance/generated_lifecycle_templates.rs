@@ -500,6 +500,7 @@ fn expected_post_stage(cell: &CapabilityCell) -> &'static str {
         LifecycleAction::FreshStart if cell.stage == Stage::Published => public_stage(cell.stage),
         LifecycleAction::FreshStart => "authored_planning",
         LifecycleAction::ImportedCandidateStart => "planning_review",
+        LifecycleAction::Reopen => "reauthoring",
         LifecycleAction::Reserve
         | LifecycleAction::Reseed
         | LifecycleAction::RecordCompletion
@@ -517,6 +518,7 @@ const fn public_stage(stage: Stage) -> &'static str {
     match stage {
         Stage::NotStarted => "not_started",
         Stage::AuthoredPlanning => "authored_planning",
+        Stage::Reauthoring => "reauthoring",
         Stage::PlanningReview => "planning_review",
         Stage::Implementation | Stage::TaskReview => "implementation",
         Stage::HolisticReview => "holistic_cycle_review",

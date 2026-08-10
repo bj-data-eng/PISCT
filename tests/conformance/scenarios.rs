@@ -209,62 +209,159 @@ fn run_legacy_fast_production_boundary() {
 fn run_fast_issue_transport() {
     let mut scenario =
         LifecycleScenario::new("fast-issue-transport", FAST_COMMAND).expect("issue scenario");
-    scenario
-        .create_project("P01", "Issue Transport")
-        .expect("issue project");
-    let create_arguments = json!({
-        "command": {
-            "operation": "create",
-            "path": "P01",
-            "expected_issue_cursor": 0,
-            "title": "Transport issue",
-            "detail": "Raw MCP mutation and readback",
-            "priority": "high"
+    let _author = scenario
+        .start("P01", "Issue Transport")
+        .expect("issue author checkout");
+    author_project(&mut scenario, "P01", 1).expect("issue hierarchy");
+    let lifecycle_before = scenario
+        .status("P01")
+        .expect("lifecycle before issue traffic");
+    let paths = [
+        "P01",
+        "P01/I01",
+        "P01/I01/S01",
+        "P01/I01/S01/C01",
+        "P01/I01/S01/C01/T01",
+    ];
+    let mut created = Vec::new();
+    for (cursor, path) in paths.into_iter().enumerate() {
+        let arguments = json!({
+            "command": {
+                "operation": "create",
+                "path": path,
+                "expected_issue_cursor": cursor,
+                "title": format!("Transport issue for {path}"),
+                "detail": "Raw MCP mutation and readback",
+                "priority": "high"
+            }
+        });
+        let result = scenario
+            .call("coordinator_issue", arguments.clone())
+            .expect("coordinator_issue create");
+        assert_strict_success_marker(&scenario, &result);
+        let receipt = result
+            .get("structuredContent")
+            .expect("structured issue receipt");
+        scenario_assert_eq!(scenario, receipt["path"], path);
+        scenario_assert_eq!(scenario, receipt["revision"], 1);
+        scenario_assert_eq!(scenario, receipt["issue_cursor"], cursor + 1);
+        if cursor == 0 {
+            let retry = scenario
+                .call("coordinator_issue", arguments)
+                .expect("exact issue retry");
+            scenario_assert_eq!(scenario, retry, result);
         }
-    });
-    let created = scenario
-        .call("coordinator_issue", create_arguments.clone())
-        .expect("coordinator_issue create");
-    let receipt = created
-        .get("structuredContent")
-        .expect("structured issue receipt");
-    scenario_assert_eq!(scenario, receipt["path"], "P01");
-    scenario_assert_eq!(scenario, receipt["revision"], 1);
-    scenario_assert_eq!(scenario, receipt["issue_cursor"], 1);
-    let issue_id = receipt["issue_id"]
-        .as_str()
+        created.push(result);
+    }
+    let issue_id = created[0]
+        .pointer("/structuredContent/issue_id")
+        .and_then(Value::as_str)
         .expect("server issue identity")
         .to_owned();
 
-    let retry = scenario
-        .call("coordinator_issue", create_arguments)
-        .expect("exact issue retry");
-    scenario_assert_eq!(scenario, retry, created);
-
-    let compact = scenario
+    let first_page_arguments = json!({
+        "path": "P01",
+        "query": {
+            "kind": "list",
+            "include_descendants": true,
+            "states": null,
+            "priorities": null,
+            "after": null,
+            "limit": 2,
+            "issue_cursor": null
+        },
+        "format": "json"
+    });
+    let first_page = scenario
+        .call("issue_read", first_page_arguments.clone())
+        .expect("JSON issue first page");
+    assert_strict_success_marker(&scenario, &first_page);
+    scenario_assert_eq!(
+        scenario,
+        first_page.pointer("/structuredContent/result/total"),
+        Some(&json!(5))
+    );
+    let first_cursor = first_page
+        .pointer("/structuredContent/issue_cursor")
+        .and_then(Value::as_u64)
+        .expect("first page issue cursor");
+    let first_after = first_page
+        .pointer("/structuredContent/result/next_issue_id")
+        .and_then(Value::as_str)
+        .expect("first page continuation")
+        .to_owned();
+    let second_page = scenario
         .call(
             "issue_read",
             json!({
                 "path": "P01",
                 "query": {
                     "kind": "list",
-                    "include_descendants": false,
+                    "include_descendants": true,
                     "states": null,
                     "priorities": null,
-                    "after": null,
-                    "limit": 1,
-                    "issue_cursor": null
-                }
+                    "after": first_after.clone(),
+                    "limit": 2,
+                    "issue_cursor": first_cursor
+                },
+                "format": "json"
             }),
         )
+        .expect("JSON issue continuation");
+    scenario_assert_eq!(
+        scenario,
+        second_page
+            .pointer("/structuredContent/result/items")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(2)
+    );
+
+    let exact_list_arguments = json!({
+        "path": "P01",
+        "query": {
+            "kind": "list",
+            "include_descendants": false,
+            "states": null,
+            "priorities": null,
+            "after": null,
+            "limit": 2,
+            "issue_cursor": null
+        }
+    });
+    let compact = scenario
+        .call("issue_read", exact_list_arguments.clone())
         .expect("compact issue list");
     scenario_assert!(scenario, compact.get("structuredContent").is_none());
+    let compact_text = compact
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .expect("compact issue text");
     scenario_assert!(
         scenario,
-        compact
-            .pointer("/content/0/text")
-            .and_then(Value::as_str)
-            .is_some_and(|text| text.contains("list total=1 shown=1 next=-"))
+        compact_text.contains("path=P01 issue_cursor=5")
+            && compact_text.contains("list total=1 shown=1 next=-")
+            && compact_text.contains(&issue_id)
+    );
+    let mut exact_json_arguments = exact_list_arguments;
+    exact_json_arguments["format"] = json!("json");
+    let exact_json = scenario
+        .call("issue_read", exact_json_arguments)
+        .expect("JSON exact-scope issue list");
+    scenario_assert_eq!(
+        scenario,
+        exact_json.pointer("/structuredContent/issue_cursor"),
+        Some(&json!(5))
+    );
+    scenario_assert_eq!(
+        scenario,
+        exact_json.pointer("/structuredContent/result/total"),
+        Some(&json!(1))
+    );
+    scenario_assert_eq!(
+        scenario,
+        exact_json.pointer("/structuredContent/result/items/0/issue_id"),
+        Some(&json!(issue_id.clone()))
     );
 
     let detail = scenario
@@ -298,6 +395,153 @@ fn run_fast_issue_transport() {
             .is_some_and(Vec::is_empty)
     );
 
+    let edited = scenario
+        .call(
+            "coordinator_issue",
+            json!({
+                "command": {
+                    "operation": "edit",
+                    "path": "P01",
+                    "issue_id": issue_id,
+                    "expected_issue_cursor": 5,
+                    "expected_revision": 1,
+                    "title": "Edited transport issue",
+                    "detail": "Edited over raw MCP",
+                    "priority": "critical"
+                }
+            }),
+        )
+        .expect("raw issue edit");
+    assert_strict_success_marker(&scenario, &edited);
+    scenario_assert_eq!(
+        scenario,
+        edited.pointer("/structuredContent/revision"),
+        Some(&json!(2))
+    );
+    let commented = scenario
+        .call(
+            "coordinator_issue",
+            json!({
+                "command": {
+                    "operation": "comment",
+                    "path": "P01",
+                    "issue_id": issue_id,
+                    "expected_issue_cursor": 6,
+                    "expected_revision": 2,
+                    "body": "Raw transport comment"
+                }
+            }),
+        )
+        .expect("raw issue comment");
+    scenario_assert_eq!(
+        scenario,
+        commented.pointer("/structuredContent/revision"),
+        Some(&json!(3))
+    );
+    let transitioned = scenario
+        .call(
+            "coordinator_issue",
+            json!({
+                "command": {
+                    "operation": "transition",
+                    "path": "P01",
+                    "issue_id": issue_id,
+                    "expected_issue_cursor": 7,
+                    "expected_revision": 3,
+                    "state": "resolved",
+                    "reason": "Raw transport resolution"
+                }
+            }),
+        )
+        .expect("raw issue transition");
+    scenario_assert_eq!(
+        scenario,
+        transitioned.pointer("/structuredContent/state"),
+        Some(&json!("resolved"))
+    );
+
+    let stale_page = scenario
+        .call_rejected(
+            "issue_read",
+            json!({
+                "path": "P01",
+                "query": {
+                    "kind": "list",
+                    "include_descendants": true,
+                    "states": null,
+                    "priorities": null,
+                    "after": first_after,
+                    "limit": 2,
+                    "issue_cursor": first_cursor
+                },
+                "format": "json"
+            }),
+        )
+        .expect("stale issue continuation");
+    require_tool_failure(&scenario, &stale_page, "stale_generation", true)
+        .expect("stale continuation ToolFailure");
+
+    let wrong_scope = scenario
+        .call_rejected(
+            "issue_read",
+            json!({
+                "path": "P01/I01",
+                "query": {
+                    "kind": "detail",
+                    "issue_id": issue_id,
+                    "history_after_revision": null,
+                    "limit": 2,
+                    "issue_cursor": null
+                },
+                "format": "json"
+            }),
+        )
+        .expect("wrong-scope issue detail");
+    require_tool_failure(&scenario, &wrong_scope, "coordination_rejected", false)
+        .expect("wrong-scope ToolFailure");
+
+    let stale_revision = scenario
+        .call_rejected(
+            "coordinator_issue",
+            json!({
+                "command": {
+                    "operation": "edit",
+                    "path": "P01",
+                    "issue_id": issue_id,
+                    "expected_issue_cursor": 8,
+                    "expected_revision": 3,
+                    "title": "Stale edit",
+                    "detail": "Must not mutate",
+                    "priority": "low"
+                }
+            }),
+        )
+        .expect("stale issue revision");
+    let stale_revision_failure =
+        require_tool_failure(&scenario, &stale_revision, "stale_generation", true)
+            .expect("stale revision ToolFailure");
+    scenario_assert_eq!(scenario, stale_revision_failure["expected_generation"], 4);
+    scenario_assert_eq!(scenario, stale_revision_failure["observed_generation"], 3);
+
+    let malformed = scenario
+        .call_error(
+            "coordinator_issue",
+            json!({
+                "command": {
+                    "operation": "create",
+                    "path": "P01",
+                    "expected_issue_cursor": 8,
+                    "title": "Malformed",
+                    "detail": "Unknown fields remain closed",
+                    "priority": "normal",
+                    "attachment": "P01/I01"
+                }
+            }),
+        )
+        .expect("closed issue schema rejection");
+    scenario_assert_eq!(scenario, malformed.class, FailureClass::McpTool);
+    scenario_assert!(scenario, malformed.structured_tool_failure().is_err());
+
     let changed = scenario
         .call_rejected(
             "coordinator_issue",
@@ -305,7 +549,7 @@ fn run_fast_issue_transport() {
                 "command": {
                     "operation": "create",
                     "path": "P01",
-                    "expected_issue_cursor": 0,
+                    "expected_issue_cursor": 5,
                     "title": "Changed transport issue",
                     "detail": "Must not replace the receipt",
                     "priority": "low"
@@ -315,10 +559,33 @@ fn run_fast_issue_transport() {
         .expect("changed stale issue request");
     let failure = require_tool_failure(&scenario, &changed, "stale_generation", true)
         .expect("stale issue ToolFailure");
-    scenario_assert_eq!(scenario, failure["expected_generation"], 1);
-    scenario_assert_eq!(scenario, failure["observed_generation"], 0);
+    scenario_assert_eq!(scenario, failure["expected_generation"], 8);
+    scenario_assert_eq!(scenario, failure["observed_generation"], 5);
+
+    let lifecycle_after = scenario
+        .status("P01")
+        .expect("lifecycle after issue traffic");
+    for pointer in [
+        "/structuredContent/scope/lifecycle_stage",
+        "/structuredContent/scope/current_action",
+        "/structuredContent/workspace/cursor",
+    ] {
+        scenario_assert_eq!(
+            scenario,
+            lifecycle_after.pointer(pointer),
+            lifecycle_before.pointer(pointer)
+        );
+    }
 
     scenario.finish().expect("issue scenario cleanup");
+}
+
+fn assert_strict_success_marker(scenario: &LifecycleScenario, result: &Value) {
+    scenario_assert_eq!(
+        scenario,
+        result.get("isError").and_then(Value::as_bool),
+        Some(false)
+    );
 }
 
 fn run_fast_contract_baseline() {
@@ -3787,8 +4054,18 @@ fn run_stress_imperative_overlay() {
 }
 
 fn run_comprehensive_observability_generation_and_recovery() {
-    let mut scenario = LifecycleScenario::new("comprehensive-observability", OBSERVABILITY_COMMAND)
-        .expect("lifecycle scenario");
+    run_comprehensive_observability_generation_and_recovery_mode(false);
+    run_comprehensive_observability_generation_and_recovery_mode(true);
+}
+
+fn run_comprehensive_observability_generation_and_recovery_mode(reopen_transport: bool) {
+    let label = if reopen_transport {
+        "comprehensive-parent-reopen"
+    } else {
+        "comprehensive-observability"
+    };
+    let mut scenario =
+        LifecycleScenario::new(label, OBSERVABILITY_COMMAND).expect("lifecycle scenario");
     let author = scenario
         .start("P01", "Observability Fixture")
         .expect("initial author checkout");
@@ -4294,6 +4571,13 @@ fn run_comprehensive_observability_generation_and_recovery() {
         Some("complete")
     );
 
+    if reopen_transport {
+        close_completed_parent_reopen_transport(&mut scenario)
+            .expect("completed-parent reopen transport");
+        scenario.finish().expect("parent reopen scenario cleanup");
+        return;
+    }
+
     scenario
         .create_project("P02", "Second Fixture Project")
         .expect("second project creation");
@@ -4372,6 +4656,346 @@ fn run_comprehensive_observability_generation_and_recovery() {
     );
 
     scenario.finish().expect("observability scenario cleanup");
+}
+
+fn close_completed_parent_reopen_transport(scenario: &mut LifecycleScenario) -> Result<(), String> {
+    let before_start = scenario.status("P01")?;
+    scenario.call("coordinator_start", json!({"path": "P01"}))?;
+    let after_start = scenario.status("P01")?;
+    scenario_assert_eq!(
+        scenario,
+        after_start.pointer("/structuredContent/scope/lifecycle_stage"),
+        before_start.pointer("/structuredContent/scope/lifecycle_stage")
+    );
+    scenario
+        .call_rejected("coordinator_next", json!({"path": "P01"}))
+        .map_err(|error| scenario.decorate(error))?;
+
+    let parent = "P01/I01/S01/C01";
+    let reopen_arguments = json!({
+        "path": parent,
+        "expected_generation": 0,
+        "reason": "add one raw transport task"
+    });
+    let opened = scenario.call("coordinator_reopen", reopen_arguments.clone())?;
+    assert_strict_success_marker(scenario, &opened);
+    scenario_assert_eq!(
+        scenario,
+        opened.pointer("/structuredContent/operation"),
+        Some(&json!("parent_reopened"))
+    );
+    let retry = scenario.call("coordinator_reopen", reopen_arguments)?;
+    scenario_assert_eq!(scenario, retry, opened);
+    let changed = scenario.call_rejected(
+        "coordinator_reopen",
+        json!({
+            "path": parent,
+            "expected_generation": 0,
+            "reason": "changed raw transport task"
+        }),
+    )?;
+    let changed_failure = require_tool_failure(scenario, &changed, "stale_generation", true)?;
+    scenario_assert_eq!(scenario, changed_failure["expected_generation"], 1);
+    scenario_assert_eq!(scenario, changed_failure["observed_generation"], 0);
+
+    let reopened_status = scenario.status(parent)?;
+    scenario_assert_eq!(
+        scenario,
+        reopened_status.pointer("/structuredContent/scope/lifecycle_stage"),
+        Some(&json!("reauthoring"))
+    );
+    scenario_assert_eq!(
+        scenario,
+        reopened_status.pointer("/structuredContent/scope/reopen/state"),
+        Some(&json!("reauthoring"))
+    );
+    let author = scenario.next(parent)?;
+    assert_action(
+        scenario,
+        &author,
+        parent,
+        "coordinator",
+        "author",
+        "reauthoring",
+    );
+    scenario.prompt(&author)?;
+    scenario.create_document_from_author("P01/I01/S01/C01/T02", "Raw reopen task", &author)?;
+    scenario.insert_objective(
+        "P01/I01/S01/C01/T02",
+        "Close completed-parent transport through republishing.",
+    )?;
+    let (_, cycle_section) = document_generation_and_objective(scenario, parent)?;
+    scenario.replace_objective(
+        parent,
+        1,
+        &cycle_section,
+        "Complete the original and raw reopened tasks.",
+    )?;
+    scenario.publish_revision(parent, 2)?;
+    scenario.publish_revision("P01/I01/S01/C01/T02", 1)?;
+    let mut first_candidate = revision_paths("P01", 2, 1);
+    replace_revision(&mut first_candidate, parent, 2)?;
+    scenario.publish_snapshot("P01", &first_candidate)?;
+    scenario.submit(&author, "completed")?;
+    scenario.submit(&author, "accepted")?;
+
+    let candidate_status = scenario.status("P01")?;
+    scenario_assert_eq!(
+        scenario,
+        candidate_status.pointer("/structuredContent/scope/lifecycle_stage"),
+        Some(&json!("planning_review"))
+    );
+    let review = scenario.next("P01")?;
+    assert_action(
+        scenario,
+        &review,
+        "P01",
+        "reviewer",
+        "review",
+        "planning_review",
+    );
+    scenario.prompt(&review)?;
+    scenario.submit_review_recorded(
+        &review,
+        "returned",
+        json!({
+            "disposition": "changes_requested",
+            "findings": [{
+                "revision_path": format!("{parent}/V02"),
+                "section_id": cycle_section,
+                "severity": "medium",
+                "summary": "Clarify raw reopen closure",
+                "detail": "The replacement cycle must state the resumed closure basis."
+            }]
+        }),
+    )?;
+
+    let correction_author = scenario.next(parent)?;
+    assert_action(
+        scenario,
+        &correction_author,
+        parent,
+        "coordinator",
+        "author",
+        "reauthoring",
+    );
+    scenario.prompt(&correction_author)?;
+    scenario.replace_objective(
+        parent,
+        2,
+        &cycle_section,
+        "Complete both tasks and repeat affected review, generation, and publication.",
+    )?;
+    scenario.publish_revision(parent, 3)?;
+    let mut corrected_candidate = revision_paths("P01", 2, 1);
+    replace_revision(&mut corrected_candidate, parent, 3)?;
+    scenario.publish_snapshot("P01", &corrected_candidate)?;
+    scenario.submit(&correction_author, "completed")?;
+    scenario.submit(&correction_author, "accepted")?;
+
+    let clean_review = scenario.next("P01")?;
+    assert_action(
+        scenario,
+        &clean_review,
+        "P01",
+        "reviewer",
+        "review",
+        "planning_review",
+    );
+    scenario.prompt(&clean_review)?;
+    scenario.submit(&clean_review, "completed")?;
+    scenario.submit(&clean_review, "accepted")?;
+
+    let after_acceptance = scenario.status("P01")?;
+    let original = current_action(
+        scenario,
+        &after_acceptance,
+        "P01/I01/S01/C01/T01",
+        "implement",
+    )?;
+    let added = current_action(
+        scenario,
+        &after_acceptance,
+        "P01/I01/S01/C01/T02",
+        "implement",
+    )?;
+    scenario_assert_eq!(scenario, original.state, "pending");
+    scenario_assert_eq!(scenario, added.state, "pending");
+
+    for (path, label) in [
+        ("P01/I01/S01/C01/T01", "reopened-original"),
+        ("P01/I01/S01/C01/T02", "reopened-added"),
+    ] {
+        let worker = scenario.next("P01")?;
+        scenario_assert_eq!(scenario, worker.path, path);
+        implement_and_accept_review(scenario, worker, label)?;
+    }
+    complete_reopened_project_publication(scenario)?;
+
+    let complete = scenario.status("P01")?;
+    scenario_assert_eq!(
+        scenario,
+        complete.pointer("/structuredContent/scope/lifecycle_stage"),
+        Some(&json!("complete"))
+    );
+    let completed_parent = scenario.status(parent)?;
+    scenario_assert_eq!(
+        scenario,
+        completed_parent.pointer("/structuredContent/scope/reopen/state"),
+        Some(&json!("eligible"))
+    );
+    scenario_assert_eq!(
+        scenario,
+        completed_parent.pointer("/structuredContent/scope/reopen/generation"),
+        Some(&json!(1))
+    );
+    for parent in ["P01", "P01/I01", "P01/I01/S01"] {
+        reopen_and_return_completed_parent(scenario, parent)?;
+    }
+    Ok(())
+}
+
+fn reopen_and_return_completed_parent(
+    scenario: &mut LifecycleScenario,
+    parent: &str,
+) -> Result<(), String> {
+    let arguments = json!({
+        "path": parent,
+        "expected_generation": 0,
+        "reason": format!("probe raw reopen for {parent}")
+    });
+    let opened = scenario.call("coordinator_reopen", arguments.clone())?;
+    let retry = scenario.call("coordinator_reopen", arguments)?;
+    scenario_assert_eq!(scenario, retry, opened);
+    let author = scenario.next(parent)?;
+    assert_action(
+        scenario,
+        &author,
+        parent,
+        "coordinator",
+        "author",
+        "reauthoring",
+    );
+    scenario.prompt(&author)?;
+    scenario.call(
+        "admin_correct",
+        json!({
+            "correction": {
+                "operation": "return_assignment",
+                "path": author.path,
+                "generation": author.generation,
+                "context_digest": author.context_digest,
+                "reason": "restore completed parent after raw reopen probe"
+            }
+        }),
+    )?;
+    let restored = scenario.status("P01")?;
+    scenario_assert_eq!(
+        scenario,
+        restored.pointer("/structuredContent/scope/lifecycle_stage"),
+        Some(&json!("complete"))
+    );
+    Ok(())
+}
+
+fn replace_revision(revisions: &mut [String], path: &str, generation: u64) -> Result<(), String> {
+    let prefix = format!("{path}/V");
+    let revision = revisions
+        .iter_mut()
+        .find(|revision| revision.starts_with(&prefix))
+        .ok_or_else(|| format!("candidate omitted revision for {path}"))?;
+    *revision = format!("{path}/V{generation:02}");
+    Ok(())
+}
+
+fn complete_reopened_project_publication(scenario: &mut LifecycleScenario) -> Result<(), String> {
+    for (path, role, action, stage) in [
+        (
+            "P01/I01/S01/C01",
+            "reviewer",
+            "review",
+            "holistic_cycle_review",
+        ),
+        ("P01/I01", "reviewer", "review", "initiative_sprawl_review"),
+        ("P01/I01", "coordinator", "verify", "semver_classification"),
+    ] {
+        let assignment = scenario.next("P01")?;
+        complete_lifecycle_action(scenario, &assignment, path, role, action, stage)?;
+    }
+
+    let generation = scenario.next("P01")?;
+    assert_action(
+        scenario,
+        &generation,
+        "P01",
+        "coordinator",
+        "generate",
+        "generated_planning_snapshot",
+    );
+    scenario.prompt(&generation)?;
+    let preview = scenario.call(
+        "coordinator_generate",
+        json!({"path": "P01", "mode": "preview"}),
+    )?;
+    let snapshot_digest =
+        required_response_str(scenario, &preview, "/structuredContent/snapshot_digest")?.to_owned();
+    scenario.call(
+        "coordinator_generate",
+        json!({"path": "P01", "mode": "apply"}),
+    )?;
+    scenario.verify(&generation)?;
+    scenario.submit(&generation, "completed")?;
+    scenario.submit(&generation, "accepted")?;
+
+    let publication = scenario.next("P01")?;
+    assert_action(
+        scenario,
+        &publication,
+        "P01",
+        "coordinator",
+        "publish",
+        "authorized_publication",
+    );
+    scenario.prompt(&publication)?;
+    let prepared = scenario.call(
+        "coordinator_publish",
+        json!({
+            "command": {
+                "operation": "publication_prepare",
+                "path": "P01",
+                "target": {"target": "fsck"},
+                "snapshot_digest": snapshot_digest
+            }
+        }),
+    )?;
+    let expected_head = required_response_str(
+        scenario,
+        &prepared,
+        "/structuredContent/publication_preparation/expected_head",
+    )?;
+    let prepared_digest = required_response_str(
+        scenario,
+        &prepared,
+        "/structuredContent/publication_preparation/prepared_operation_digest",
+    )?;
+    scenario.call(
+        "coordinator_publish",
+        json!({
+            "command": {
+                "operation": "publication_attestation",
+                "path": "P01",
+                "target": {"target": "fsck"},
+                "snapshot_digest": snapshot_digest,
+                "expected_head": expected_head,
+                "prepared_operation_digest": prepared_digest,
+                "one_use_proof": "raw-reopen-publication-proof-01"
+            }
+        }),
+    )?;
+    scenario.verify(&publication)?;
+    scenario.submit(&publication, "completed")?;
+    scenario.submit(&publication, "accepted")?;
+    Ok(())
 }
 
 fn run_comprehensive_repository_topology_is_isolated() {

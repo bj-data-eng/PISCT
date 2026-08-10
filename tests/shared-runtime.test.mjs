@@ -11,6 +11,34 @@ import { mcpBinary } from "./mcp-binary-path.mjs";
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const deadlineMs = 30_000;
+const expectedTools = [
+  "admin_correct",
+  "admin_import",
+  "admin_purge",
+  "commit_validate",
+  "coordinator_create",
+  "coordinator_edit",
+  "coordinator_generate",
+  "coordinator_issue",
+  "coordinator_next",
+  "coordinator_prompt",
+  "coordinator_publish",
+  "coordinator_reopen",
+  "coordinator_start",
+  "coordinator_status",
+  "coordinator_submit",
+  "coordinator_verify",
+  "dashboard_open",
+  "document_read",
+  "document_search",
+  "git_evidence",
+  "issue_read",
+  "reviewer_prompt",
+  "reviewer_verify",
+  "tool_help",
+  "worker_prompt",
+  "worker_verify"
+];
 
 function withTimeout(promise, message) {
   let timer;
@@ -174,7 +202,7 @@ test("two stdio clients share one coordination service and recover after leader 
     leader.resources(),
     follower.resources()
   ]);
-  assert.equal(leaderTools.length, 26);
+  assert.deepEqual(leaderTools.map((tool) => tool.name), expectedTools);
   assert.deepEqual(followerTools, leaderTools);
   assert.equal(leaderResources.length, 1);
   assert.deepEqual(followerResources, leaderResources);
@@ -260,7 +288,7 @@ test("seventeen plugin processes converge on one recorded leader", async (t) => 
   await Promise.all(clients.map((client) => client.initialize()));
   const inventories = await Promise.all(clients.map((client) => client.tools()));
   for (const inventory of inventories) {
-    assert.equal(inventory.length, 26);
+    assert.deepEqual(inventory.map((tool) => tool.name), expectedTools);
   }
 
   const creates = await Promise.allSettled(
