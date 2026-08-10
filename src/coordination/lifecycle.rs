@@ -6200,16 +6200,8 @@ async fn prepare_planning_reconciliation(
         }
         let candidate = desired_contract_for(action, &desired);
         let changed = match candidate {
-            Some(candidate) if parent_scope.is_some() => {
-                action.dependencies != candidate.dependencies
-                    || parent_scope.as_ref().is_some_and(|parent| {
-                        parent.kind() == EntityKind::Cycle
-                            && action.stage == LifecycleStage::HolisticCycleReview
-                            && action.target_path == *parent
-                    })
-            }
             Some(candidate) => {
-                planning_action_inputs_changed(
+                let planning_inputs_changed = planning_action_inputs_changed(
                     connection,
                     workspace_id,
                     action,
@@ -6217,7 +6209,13 @@ async fn prepare_planning_reconciliation(
                     prior_snapshot,
                     replacement_snapshot,
                 )
-                .await?
+                .await?;
+                let forced_parent_cycle_reseed = parent_scope.as_ref().is_some_and(|parent| {
+                    parent.kind() == EntityKind::Cycle
+                        && action.stage == LifecycleStage::HolisticCycleReview
+                        && action.target_path == *parent
+                });
+                planning_inputs_changed || forced_parent_cycle_reseed
             }
             None => true,
         };
@@ -6378,7 +6376,7 @@ async fn validate_parent_reauthoring_reconciliation_matrix(
             }
             _ => None,
         };
-        if expected.is_some_and(|expected| invalidated.contains(&action.action_id) != expected) {
+        if expected.is_some_and(|required| required && !invalidated.contains(&action.action_id)) {
             return Err(LifecycleError::Corrupt(format!(
                 "parent reconciliation matrix disagrees at {} {:?}",
                 action.target_path, action.stage

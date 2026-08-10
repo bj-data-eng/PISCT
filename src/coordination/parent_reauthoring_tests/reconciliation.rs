@@ -421,41 +421,37 @@ async fn sibling_evidence(
     output
 }
 
-async fn initiative_closure_evidence(
+async fn current_existing_descendant_contracts(
     store: &CoordinationStore,
     workspace: &crate::coordination::domain::WorkspaceId,
-) -> Vec<String> {
+) -> BTreeSet<(String, String, String, String)> {
     let connection = store.database.connect().unwrap();
     let mut rows = connection
         .sql_query(
-            "SELECT action_id, target_path, lifecycle_stage, action_kind, state, generation,
-                COALESCE(assignment_id, ''), COALESCE(planning_snapshot_id, ''),
-                COALESCE(planning_snapshot_digest, ''), last_sequence
-         FROM coordination_action_projection
-         WHERE workspace_id = ? AND target_path = 'P02/I01'
-           AND lifecycle_stage IN ('initiative_sprawl_review', 'semver_classification')
-           AND invalidated_sequence IS NULL
-         ORDER BY action_id",
+            "SELECT target_path, lifecycle_stage, action_kind, state
+             FROM coordination_action_projection
+             WHERE workspace_id = ?
+               AND target_path IN ('P02/I01/S01/C02', 'P02/I01/S01/C02/T01')
+               AND invalidated_sequence IS NULL
+             ORDER BY target_path, lifecycle_stage, action_kind",
             vec![Value::Text(workspace.to_string())],
         )
         .await
         .unwrap();
-    let mut output = Vec::new();
+    let mut contracts = BTreeSet::new();
     while let Some(row) = rows.next().await.unwrap() {
-        let mut values = Vec::new();
-        for column in 0..row.column_count() {
-            values.push(
-                row.get::<String>(column)
-                    .unwrap_or_else(|_| row.get::<i64>(column).unwrap().to_string()),
-            );
-        }
-        output.push(values.join("\u{1f}"));
+        contracts.insert((
+            row.get::<String>(0).unwrap(),
+            row.get::<String>(1).unwrap(),
+            row.get::<String>(2).unwrap(),
+            row.get::<String>(3).unwrap(),
+        ));
     }
-    output
+    contracts
 }
 
 #[tokio::test]
-async fn accepted_s_i_p_extensions_preserve_unchanged_existing_descendant_closure() {
+async fn changed_p_i_s_ancestor_inputs_invalidate_affected_descendant_closure() {
     for (index, parent, new_cycle) in [
         (935, "P02/I01/S01", "P02/I01/S01/C03"),
         (936, "P02/I01", "P02/I01/S02/C01"),
@@ -463,15 +459,39 @@ async fn accepted_s_i_p_extensions_preserve_unchanged_existing_descendant_closur
     ] {
         let (store, workspace, project, repository) = completed_fixture_with_sibling_cycle().await;
         let before_descendant = sibling_evidence(&store, &workspace).await;
-        let before_initiative = initiative_closure_evidence(&store, &workspace).await;
         let (store, workspace, project, repository, _) =
             publish_parent_candidate(store, workspace, project, repository, parent).await;
         accept_parent_candidate(&store, &workspace, &project, &repository, index).await;
 
+        let after_descendant = sibling_evidence(&store, &workspace).await;
+        assert_ne!(
+            after_descendant[0], before_descendant[0],
+            "{parent} revision did not invalidate descendant C02/T01 actions"
+        );
         assert_eq!(
-            sibling_evidence(&store, &workspace).await,
-            before_descendant,
-            "{parent} extension replaced unchanged C02/T01 closure evidence"
+            &after_descendant[1..],
+            &before_descendant[1..],
+            "{parent} revision rewrote immutable descendant evidence"
+        );
+        assert_eq!(
+            current_existing_descendant_contracts(&store, &workspace).await,
+            [
+                (
+                    "P02/I01/S01/C02".into(),
+                    "holistic_cycle_review".into(),
+                    "review".into(),
+                    "pending".into(),
+                ),
+                (
+                    "P02/I01/S01/C02/T01".into(),
+                    "implementation".into(),
+                    "implement".into(),
+                    "pending".into(),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+            "{parent} revision did not reseed exactly the affected existing descendant closure"
         );
         let contracts = pending_contracts(&store, &workspace).await;
         assert!(contracts.contains(&(
@@ -479,28 +499,16 @@ async fn accepted_s_i_p_extensions_preserve_unchanged_existing_descendant_closur
             "holistic_cycle_review".into(),
             "review".into()
         )));
-        assert!(!contracts.contains(&(
-            "P02/I01/S01/C02".into(),
-            "holistic_cycle_review".into(),
+        assert!(contracts.contains(&(
+            "P02/I01".into(),
+            "initiative_sprawl_review".into(),
             "review".into()
         )));
-        if parent == "P02" {
-            assert_eq!(
-                initiative_closure_evidence(&store, &workspace).await,
-                before_initiative,
-                "project extension replaced unchanged I01 closure evidence"
-            );
-            assert!(!contracts.contains(&(
-                "P02/I01".into(),
-                "initiative_sprawl_review".into(),
-                "review".into()
-            )));
-            assert!(!contracts.contains(&(
-                "P02/I01".into(),
-                "semver_classification".into(),
-                "verify".into()
-            )));
-        }
+        assert!(contracts.contains(&(
+            "P02/I01".into(),
+            "semver_classification".into(),
+            "verify".into()
+        )));
     }
 }
 
