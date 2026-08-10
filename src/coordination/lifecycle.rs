@@ -48,8 +48,9 @@ use super::{
     issue_mutation::IssueMutationEvent,
     issues::{IssueId, IssueModelError, IssueOperation},
     parent_reauthoring::{
-        FrozenParentReauthoringAuthority, ParentInterruptedStage, ParentReauthoringGeneration,
-        ParentReauthoringOpenCommand, ParentReauthoringScope, ParentReauthoringSession,
+        FrozenParentReauthoringAuthority, ParentInterruptedStage, ParentReauthoringCreatedEntity,
+        ParentReauthoringGeneration, ParentReauthoringOpenCommand, ParentReauthoringReturnCommand,
+        ParentReauthoringScope, ParentReauthoringSequence, ParentReauthoringSession,
         ParentReauthoringSessionId,
     },
     path::{EntityKind, HierarchyPath},
@@ -606,6 +607,22 @@ pub(super) struct ParentReauthoringOpening {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ParentReauthoringReturn {
+    pub(super) command: ParentReauthoringReturnCommand,
+    pub(super) session_id: ParentReauthoringSessionId,
+    pub(super) project_entity_id: EntityId,
+    pub(super) parent_entity_id: EntityId,
+    pub(super) session_generation: ParentReauthoringGeneration,
+    pub(super) opened_sequence: ParentReauthoringSequence,
+    pub(super) interrupted_stage: ParentInterruptedStage,
+    pub(super) action: ActionRecord,
+    pub(super) released_assignment_id: AssignmentId,
+    pub(super) created_entities: Vec<ParentReauthoringCreatedEntity>,
+    pub(super) lifecycle_resume: LifecycleAdvance,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 enum RoleEventPayload {
     ProjectStarted {
@@ -697,6 +714,9 @@ enum RoleEventPayload {
     ParentReauthoringOpened {
         opening: Box<ParentReauthoringOpening>,
     },
+    ParentReauthoringReturned {
+        returning: Box<ParentReauthoringReturn>,
+    },
     IssueCreated {
         mutation: Box<IssueMutationEvent>,
     },
@@ -758,6 +778,9 @@ impl RoleEventPayload {
             Self::ParentReauthoringOpened { .. } => {
                 MutationClassification::LifecycleParentReauthoringOpened
             }
+            Self::ParentReauthoringReturned { .. } => {
+                MutationClassification::LifecycleParentReauthoringReturned
+            }
             Self::IssueCreated { .. }
             | Self::IssueEdited { .. }
             | Self::IssueCommented { .. }
@@ -796,6 +819,17 @@ impl RoleEventPayload {
         match self {
             Self::ParentReauthoringOpened { opening } => {
                 Some((&opening.command, opening.command.scope().parent()))
+            }
+            _ => None,
+        }
+    }
+
+    fn parent_reauthoring_return_command(
+        &self,
+    ) -> Option<(&ParentReauthoringReturnCommand, &HierarchyPath)> {
+        match self {
+            Self::ParentReauthoringReturned { returning } => {
+                Some((&returning.command, returning.command.parent_path()))
             }
             _ => None,
         }
@@ -924,35 +958,179 @@ async fn validate_parent_reauthoring_opened_events_read_only(
         .await
         .map_err(|error| parent_reauthoring_ledger_corrupt(0, error))?;
     let mut opened = 0_u64;
+    let mut returned = 0_u64;
+    let mut opened_sessions = BTreeSet::new();
+    let mut returned_sessions = BTreeSet::new();
+    let mut latest_by_parent = BTreeMap::<(WorkspaceId, String), (String, u64, bool)>::new();
     for event in &events {
-        let RoleEventPayload::ParentReauthoringOpened { opening } = &event.payload else {
-            continue;
-        };
-        opened = opened
-            .checked_add(1)
-            .ok_or_else(|| parent_reauthoring_ledger_corrupt(event.sequence, "event overflow"))?;
-        reducer::parent_reauthoring::validate_persisted_opened(
-            source,
-            &event.workspace_id,
-            opening,
-            &event.event_id,
-            event.sequence,
-            event.workspace_sequence,
-        )
-        .await
-        .map_err(|error| parent_reauthoring_ledger_corrupt(event.sequence, error))?;
+        match &event.payload {
+            RoleEventPayload::ParentReauthoringOpened { opening } => {
+                opened = opened.checked_add(1).ok_or_else(|| {
+                    parent_reauthoring_ledger_corrupt(event.sequence, "event overflow")
+                })?;
+                if !opened_sessions.insert(opening.session.session_id().as_str().to_owned()) {
+                    return Err(parent_reauthoring_ledger_corrupt(
+                        event.sequence,
+                        "session identity opened more than once",
+                    ));
+                }
+                let parent_key = (
+                    event.workspace_id.clone(),
+                    opening.command.scope().parent().to_string(),
+                );
+                if let Some((_, generation, was_returned)) = latest_by_parent.get(&parent_key)
+                    && (!was_returned
+                        || generation.checked_add(1) != Some(opening.session.generation().get()))
+                {
+                    return Err(parent_reauthoring_ledger_corrupt(
+                        event.sequence,
+                        "parent generation reopened without an ordered return",
+                    ));
+                }
+                latest_by_parent.insert(
+                    parent_key,
+                    (
+                        opening.session.session_id().as_str().to_owned(),
+                        opening.session.generation().get(),
+                        false,
+                    ),
+                );
+                reducer::parent_reauthoring::validate_persisted_opened(
+                    source,
+                    &event.workspace_id,
+                    opening,
+                    &event.event_id,
+                    event.sequence,
+                    event.workspace_sequence,
+                )
+                .await
+                .map_err(|error| parent_reauthoring_ledger_corrupt(event.sequence, error))?;
+            }
+            RoleEventPayload::ParentReauthoringReturned { returning } => {
+                returned = returned.checked_add(1).ok_or_else(|| {
+                    parent_reauthoring_ledger_corrupt(event.sequence, "event overflow")
+                })?;
+                let session_id = returning.session_id.as_str().to_owned();
+                if !opened_sessions.contains(&session_id)
+                    || !returned_sessions.insert(session_id.clone())
+                {
+                    return Err(parent_reauthoring_ledger_corrupt(
+                        event.sequence,
+                        "session return is missing its unique prior open",
+                    ));
+                }
+                let parent_key = (
+                    event.workspace_id.clone(),
+                    returning.command.parent_path().to_string(),
+                );
+                let Some((latest_session, generation, was_returned)) =
+                    latest_by_parent.get_mut(&parent_key)
+                else {
+                    return Err(parent_reauthoring_ledger_corrupt(
+                        event.sequence,
+                        "session return has no parent generation",
+                    ));
+                };
+                if latest_session != &session_id
+                    || *generation != returning.session_generation.get()
+                    || *was_returned
+                {
+                    return Err(parent_reauthoring_ledger_corrupt(
+                        event.sequence,
+                        "session return order or generation disagrees",
+                    ));
+                }
+                *was_returned = true;
+                reducer::parent_reauthoring::validate_persisted_returned(
+                    source,
+                    &event.workspace_id,
+                    returning,
+                    event.sequence,
+                    event.workspace_sequence,
+                )
+                .await
+                .map_err(|error| parent_reauthoring_ledger_corrupt(event.sequence, error))?;
+            }
+            _ => {}
+        }
     }
-    for table in [
-        "coordination_parent_reauthoring_projection",
-        "coordination_parent_reauthoring_receipts",
-    ] {
-        let observed = scalar_u64(source, &format!("SELECT COUNT(*) FROM {table}"), Vec::new())
+    let receipts = scalar_u64(
+        source,
+        "SELECT COUNT(*) FROM coordination_parent_reauthoring_receipts",
+        Vec::new(),
+    )
+    .await
+    .map_err(|error| parent_reauthoring_ledger_corrupt(0, error))?;
+    let projections = scalar_u64(
+        source,
+        "SELECT COUNT(*) FROM coordination_parent_reauthoring_projection",
+        Vec::new(),
+    )
+    .await
+    .map_err(|error| parent_reauthoring_ledger_corrupt(0, error))?;
+    let returned_actions = scalar_u64(
+        source,
+        "SELECT COUNT(*) FROM coordination_action_projection
+         WHERE lifecycle_stage = 'reauthoring' AND action_kind = 'author'
+           AND state = 'returned'",
+        Vec::new(),
+    )
+    .await
+    .map_err(|error| parent_reauthoring_ledger_corrupt(0, error))?;
+    if receipts != opened
+        || projections != u64::try_from(latest_by_parent.len()).unwrap_or(u64::MAX)
+        || returned_actions != returned
+    {
+        return Err(parent_reauthoring_ledger_corrupt(
+            0,
+            "parent session projection, receipt, action, or event counts disagree",
+        ));
+    }
+    for ((workspace_id, parent_path), (session_id, generation, was_returned)) in latest_by_parent {
+        let mut rows = source
+            .sql_query(
+                "SELECT session_id, generation, state
+                 FROM coordination_parent_reauthoring_projection
+                 WHERE workspace_id = ? AND parent_path = ? LIMIT 2",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(parent_path),
+                ],
+            )
             .await
             .map_err(|error| parent_reauthoring_ledger_corrupt(0, error))?;
-        if observed != opened {
+        let row = rows
+            .next()
+            .await
+            .map_err(|error| parent_reauthoring_ledger_corrupt(0, error))?
+            .ok_or_else(|| parent_reauthoring_ledger_corrupt(0, "latest session is missing"))?;
+        if row
+            .get::<String>(0)
+            .map_err(|error| parent_reauthoring_ledger_corrupt(0, error))?
+            != session_id
+            || u64::try_from(
+                row.get::<i64>(1)
+                    .map_err(|error| parent_reauthoring_ledger_corrupt(0, error))?,
+            )
+            .ok()
+                != Some(generation)
+            || row
+                .get::<String>(2)
+                .map_err(|error| parent_reauthoring_ledger_corrupt(0, error))?
+                != if was_returned {
+                    "returned"
+                } else {
+                    "authoring"
+                }
+            || rows
+                .next()
+                .await
+                .map_err(|error| parent_reauthoring_ledger_corrupt(0, error))?
+                .is_some()
+        {
             return Err(parent_reauthoring_ledger_corrupt(
                 0,
-                format!("{table} row count {observed} disagrees with {opened} opened events"),
+                "latest parent session state or generation disagrees",
             ));
         }
     }
@@ -1225,6 +1403,17 @@ async fn decode_role_events(
             {
                 return Err(LifecycleError::Corrupt(format!(
                     "parent reauthoring role command and payload differ at sequence {sequence}"
+                )));
+            }
+        } else if let Some((command, expected_subject)) =
+            payload.parent_reauthoring_return_command()
+        {
+            if command_kind != "parent_reauthoring_returned"
+                || subject_path != expected_subject.to_string()
+                || serde_json::to_string(command)? != command_json
+            {
+                return Err(LifecycleError::Corrupt(format!(
+                    "parent reauthoring return command and payload differ at sequence {sequence}"
                 )));
             }
         } else if command_json != payload_json {
@@ -2020,10 +2209,9 @@ impl CoordinationStore {
         }
         actions.retain(|action| {
             action_is_current_for_project_stage(stage, action.stage)
-                && matches!(
-                    action.state,
-                    StoredAssignmentState::Pending | StoredAssignmentState::Returned
-                )
+                && (action.state == StoredAssignmentState::Pending
+                    || (action.state == StoredAssignmentState::Returned
+                        && action.stage != LifecycleStage::Reauthoring))
         });
         actions.sort_by(action_order);
         for action in actions {
@@ -2540,6 +2728,27 @@ impl CoordinationStore {
         validate_assignment_identity(&connection, &action, generation, context_digest).await?;
         require_action_mutation_allowed(&connection, &action).await?;
         let from: AssignmentStateInput = action.state.into();
+        if action.stage == LifecycleStage::Reauthoring
+            && action.role == CoordinationRole::Coordinator
+            && action.action == StoredActionKind::Author
+        {
+            match outcome {
+                SubmissionOutcome::Returned => {
+                    let command = ParentReauthoringReturnCommand::new(
+                        workspace_id.clone(),
+                        path.clone(),
+                        generation,
+                        context_digest.clone(),
+                    )?;
+                    drop(connection);
+                    return self.return_parent_reauthoring(command).await;
+                }
+                SubmissionOutcome::Completed | SubmissionOutcome::Accepted => {
+                    return Err(LifecycleError::InvalidTransition { from, to: outcome });
+                }
+                SubmissionOutcome::Blocked => {}
+            }
+        }
         let next_state = transition_state(action.state, outcome)
             .ok_or(LifecycleError::InvalidTransition { from, to: outcome })?;
         if outcome.terminally_advances() {
@@ -4311,6 +4520,16 @@ async fn apply_role_payload(
                 workspace_id,
                 opening,
                 event_id,
+                event_sequence,
+                workspace_sequence,
+            )
+            .await?;
+        }
+        RoleEventPayload::ParentReauthoringReturned { returning } => {
+            reducer::parent_reauthoring::apply_returned(
+                connection,
+                workspace_id,
+                returning,
                 event_sequence,
                 workspace_sequence,
             )

@@ -3,6 +3,7 @@ pub(super) mod completion;
 pub(super) mod creation;
 pub(super) mod opening;
 pub(super) mod replay;
+pub(super) mod returning;
 
 use crate::coordination::{
     domain::{
@@ -13,7 +14,7 @@ use crate::coordination::{
     lifecycle::{ActionRecord, CoordinatorCreateResolutionRequest, LifecycleError},
     path::HierarchyPath,
     role::CoordinatorCreateResult,
-    role_tests::{PolicyRepository, checkout_lifecycle_action},
+    role_tests::{PolicyRepository, checkout_lifecycle_action_with_git},
     store::CoordinationStore,
 };
 
@@ -27,7 +28,7 @@ pub(super) async fn checkout_reauthoring_author(
         .next_action(workspace, scope)
         .await
         .expect("reauthoring author action");
-    let context = checkout_lifecycle_action(store, repository, action.clone(), 100).await;
+    let context = checkout_lifecycle_action_with_git(store, repository, action.clone(), 100).await;
     (action, context)
 }
 

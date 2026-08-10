@@ -3273,36 +3273,32 @@ pub(super) async fn validate_parent_reauthoring_entity_origins_read_only(
         let session_action_count = scalar_u64(
             source,
             "SELECT COUNT(*)
-             FROM coordination_parent_reauthoring_projection session
+             FROM coordination_parent_reauthoring_receipts receipt
              JOIN coordination_action_projection action
-               ON action.workspace_id = session.workspace_id
-              AND action.action_id = session.author_action_id
+               ON action.workspace_id = receipt.workspace_id
+              AND action.assignment_id = ?
              JOIN coordination_role_assignment_context context
                ON context.assignment_id = action.assignment_id
-             WHERE session.workspace_id = ? AND session.session_id = ?
-               AND session.parent_entity_id = ? AND session.parent_path = ?
-               AND session.generation = ? AND session.accepted_snapshot_id = ?
-               AND session.accepted_snapshot_digest = ? AND session.interrupted_stage = ?
-               AND session.state = 'authoring'
-               AND action.assignment_id = ? AND action.target_path = session.parent_path
+             WHERE receipt.workspace_id = ? AND receipt.session_id = ?
+               AND receipt.parent_entity_id = ? AND receipt.incarnation = ?
+               AND action.target_path = ?
                AND action.generation = ? AND action.role = 'coordinator'
                AND action.action_kind = 'author' AND action.lifecycle_stage = 'reauthoring'
-               AND action.state IN ('checked_out', 'blocked')
+               AND action.state IN ('checked_out', 'blocked', 'returned')
+               AND action.planning_snapshot_id = ?
+               AND action.planning_snapshot_digest = ?
                AND action.invalidated_sequence IS NULL
                AND context.context_digest = ?",
             vec![
+                Value::Text(frozen.assignment_id.to_string()),
                 Value::Text(stored_workspace.to_string()),
                 Value::Text(session_id.as_str().to_owned()),
                 Value::Text(session.parent_entity_id().to_string()),
+                Value::Text(frozen.target.incarnation.to_string()),
                 Value::Text(session.scope().parent().to_string()),
-                Value::Integer(to_i64(session.generation().get())?),
+                Value::Integer(to_i64(frozen.generation)?),
                 Value::Text(session.base_snapshot_id().to_string()),
                 Value::Text(session.base_snapshot_digest().as_str().to_owned()),
-                Value::Text(
-                    super::lifecycle::stage_text(session.interrupted_stage().get()).to_owned(),
-                ),
-                Value::Text(frozen.assignment_id.to_string()),
-                Value::Integer(to_i64(frozen.generation)?),
                 Value::Text(authorization.context_digest.as_str().to_owned()),
             ],
         )
@@ -3310,7 +3306,7 @@ pub(super) async fn validate_parent_reauthoring_entity_origins_read_only(
         if session_action_count != 1 {
             return Err(corrupt_ledger(
                 sequence,
-                "reauthoring entity event has no matching active session author authority",
+                "reauthoring entity event has no matching historical session author authority",
             ));
         }
         let parent_is_reopened = authorization.parent_path == *session.scope().parent()

@@ -497,6 +497,81 @@ pub(super) struct ParentReauthoringOpenCommand {
     reason: ParentReauthoringReason,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ParentReauthoringReturnCommand {
+    workspace_id: WorkspaceId,
+    parent_path: HierarchyPath,
+    generation: ParentReauthoringActionGeneration,
+    context_digest: ContextDigest,
+}
+
+impl ParentReauthoringReturnCommand {
+    pub(super) fn new(
+        workspace_id: WorkspaceId,
+        parent_path: HierarchyPath,
+        generation: u64,
+        context_digest: ContextDigest,
+    ) -> Result<Self, ParentReauthoringModelError> {
+        Ok(Self {
+            workspace_id,
+            parent_path,
+            generation: ParentReauthoringActionGeneration::new(generation)?,
+            context_digest,
+        })
+    }
+
+    pub(super) const fn workspace_id(&self) -> &WorkspaceId {
+        &self.workspace_id
+    }
+
+    pub(super) const fn parent_path(&self) -> &HierarchyPath {
+        &self.parent_path
+    }
+
+    pub(super) const fn generation(&self) -> ParentReauthoringActionGeneration {
+        self.generation
+    }
+
+    pub(super) const fn context_digest(&self) -> &ContextDigest {
+        &self.context_digest
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ParentReauthoringCreatedEntity {
+    entity_id: EntityId,
+    path: HierarchyPath,
+    creation_sequence: ParentReauthoringSequence,
+}
+
+impl ParentReauthoringCreatedEntity {
+    pub(super) const fn new(
+        entity_id: EntityId,
+        path: HierarchyPath,
+        creation_sequence: ParentReauthoringSequence,
+    ) -> Self {
+        Self {
+            entity_id,
+            path,
+            creation_sequence,
+        }
+    }
+
+    pub(super) const fn entity_id(&self) -> &EntityId {
+        &self.entity_id
+    }
+
+    pub(super) const fn path(&self) -> &HierarchyPath {
+        &self.path
+    }
+
+    pub(super) const fn creation_sequence(&self) -> ParentReauthoringSequence {
+        self.creation_sequence
+    }
+}
+
 impl ParentReauthoringOpenCommand {
     pub(super) fn normalize(
         actor_workspace_id: WorkspaceId,

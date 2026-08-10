@@ -1,9 +1,9 @@
 use turso::{Connection, Value};
 
 use super::super::{
-    LifecycleError, ParentReauthoringOpening, StoredActionKind, StoredAssignmentState,
-    insert_lifecycle_advance, next_action_generation, project_stage, role_cursor, upsert_action,
-    workspace_runtime_by_id,
+    LifecycleError, ParentReauthoringOpening, ParentReauthoringReturn, StoredActionKind,
+    StoredAssignmentState, insert_lifecycle_advance, next_action_generation, project_stage,
+    read_action, role_cursor, upsert_action, workspace_runtime_by_id,
 };
 use crate::coordination::{
     domain::{ActionKind, CoordinationRole, EventId, LifecycleStage, WorkspaceId},
@@ -12,6 +12,399 @@ use crate::coordination::{
     path::{EntityKind, HierarchyPath},
     transaction_boundary::StoreSql as _,
 };
+
+pub(in crate::coordination::lifecycle) async fn apply_returned(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    returning: &ParentReauthoringReturn,
+    event_sequence: u64,
+    workspace_sequence: u64,
+) -> Result<(), LifecycleError> {
+    let command = &returning.command;
+    let action = &returning.action;
+    if command.workspace_id() != workspace_id
+        || command.parent_path() != &action.target_path
+        || command.generation().get() != action.generation
+        || action.workspace_id != *workspace_id
+        || action.role != CoordinationRole::Coordinator
+        || action.action != StoredActionKind::Author
+        || action.stage != LifecycleStage::Reauthoring
+        || action.state != StoredAssignmentState::Returned
+        || action.assignment_id.as_ref() != Some(&returning.released_assignment_id)
+    {
+        return Err(LifecycleError::Corrupt(
+            "parent reauthoring return command or action disagrees".into(),
+        ));
+    }
+    let expected_workspace_sequence = role_cursor(connection, workspace_id)
+        .await?
+        .checked_add(1)
+        .ok_or_else(|| LifecycleError::Corrupt("role cursor overflow".into()))?;
+    if workspace_sequence != expected_workspace_sequence {
+        return Err(LifecycleError::Corrupt(
+            "parent reauthoring return workspace sequence is not contiguous".into(),
+        ));
+    }
+    if project_stage(connection, workspace_id, &action.project_path).await?
+        != Some(LifecycleStage::Reauthoring)
+        || returning.lifecycle_resume.from != LifecycleStage::Reauthoring
+        || returning.lifecycle_resume.to != returning.interrupted_stage.get()
+    {
+        return Err(LifecycleError::Corrupt(
+            "parent reauthoring return restores an invalid stage".into(),
+        ));
+    }
+
+    let mut rows = connection
+        .sql_query(
+            "SELECT project_entity_id, parent_entity_id, generation, opened_sequence,
+                    interrupted_stage, author_action_id, state
+             FROM coordination_parent_reauthoring_projection
+             WHERE workspace_id = ? AND session_id = ? AND parent_path = ? LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(returning.session_id.as_str().to_owned()),
+                Value::Text(command.parent_path().to_string()),
+            ],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("parent reauthoring return session is missing".into())
+    })?;
+    if row.get::<String>(0)? != returning.project_entity_id.to_string()
+        || row.get::<String>(1)? != returning.parent_entity_id.to_string()
+        || u64::try_from(row.get::<i64>(2)?).ok() != Some(returning.session_generation.get())
+        || u64::try_from(row.get::<i64>(3)?).ok() != Some(returning.opened_sequence.get())
+        || super::super::parse_stage(&row.get::<String>(4)?)? != returning.interrupted_stage.get()
+        || row.get::<String>(5)? != action.action_id
+        || row.get::<String>(6)? != "authoring"
+        || rows.next().await?.is_some()
+    {
+        return Err(LifecycleError::Corrupt(
+            "parent reauthoring return session facts disagree".into(),
+        ));
+    }
+
+    let mut rows = connection
+        .sql_query(
+            "SELECT action.state, context.context_digest
+             FROM coordination_action_projection action
+             JOIN coordination_role_assignment_context context
+               ON context.assignment_id = action.assignment_id
+             WHERE action.action_id = ? AND action.workspace_id = ? LIMIT 2",
+            vec![
+                Value::Text(action.action_id.clone()),
+                Value::Text(workspace_id.to_string()),
+            ],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("parent reauthoring return assignment is missing".into())
+    })?;
+    if !matches!(row.get::<String>(0)?.as_str(), "checked_out" | "blocked")
+        || row.get::<String>(1)? != command.context_digest().as_str()
+        || rows.next().await?.is_some()
+    {
+        return Err(LifecycleError::Corrupt(
+            "parent reauthoring return reservation or context disagrees".into(),
+        ));
+    }
+
+    let mut rows = connection
+        .sql_query(
+            "SELECT origin.entity_id, origin.canonical_path, origin.creation_sequence,
+                    entity.archived
+             FROM coordination_parent_reauthoring_entities origin
+             JOIN coordination_entity_projection entity
+               ON entity.workspace_id = origin.workspace_id
+              AND entity.entity_id = origin.entity_id
+              AND entity.canonical_path = origin.canonical_path
+             WHERE origin.workspace_id = ? AND origin.session_id = ?
+             ORDER BY origin.creation_sequence, origin.entity_id",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(returning.session_id.as_str().to_owned()),
+            ],
+        )
+        .await?;
+    let mut observed = Vec::new();
+    while let Some(row) = rows.next().await? {
+        if row.get::<i64>(3)? != 0 {
+            return Err(LifecycleError::Corrupt(
+                "parent reauthoring entity was archived before return".into(),
+            ));
+        }
+        observed.push(
+            crate::coordination::parent_reauthoring::ParentReauthoringCreatedEntity::new(
+                crate::coordination::domain::EntityId::parse(row.get::<String>(0)?)?,
+                HierarchyPath::parse(&row.get::<String>(1)?)?,
+                crate::coordination::parent_reauthoring::ParentReauthoringSequence::new(
+                    u64::try_from(row.get::<i64>(2)?).map_err(|_| {
+                        LifecycleError::Corrupt("negative reauthoring entity sequence".into())
+                    })?,
+                )?,
+            ),
+        );
+    }
+    if observed != returning.created_entities {
+        return Err(LifecycleError::Corrupt(
+            "parent reauthoring return entity order or set disagrees".into(),
+        ));
+    }
+    for entity in &returning.created_entities {
+        let changed = connection
+            .sql_execute(
+                "UPDATE coordination_entity_projection
+                 SET archived = 1, last_sequence = ?
+                 WHERE workspace_id = ? AND entity_id = ? AND canonical_path = ?
+                   AND archived = 0",
+                vec![
+                    Value::Integer(super::super::to_i64(event_sequence)?),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(entity.entity_id().to_string()),
+                    Value::Text(entity.path().to_string()),
+                ],
+            )
+            .await?;
+        if changed != 1 {
+            return Err(LifecycleError::Corrupt(
+                "parent reauthoring entity archive transition disagrees".into(),
+            ));
+        }
+    }
+
+    upsert_action(connection, action, event_sequence).await?;
+    let changed = connection
+        .sql_execute(
+            "UPDATE coordination_parent_reauthoring_projection
+             SET state = 'returned', last_sequence = ?
+             WHERE workspace_id = ? AND session_id = ? AND author_action_id = ?
+               AND state = 'authoring'",
+            vec![
+                Value::Integer(super::super::to_i64(event_sequence)?),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(returning.session_id.as_str().to_owned()),
+                Value::Text(action.action_id.clone()),
+            ],
+        )
+        .await?;
+    if changed != 1 {
+        return Err(LifecycleError::Corrupt(
+            "parent reauthoring session return transition disagrees".into(),
+        ));
+    }
+    insert_lifecycle_advance(
+        connection,
+        workspace_id,
+        &action.project_path,
+        &returning.lifecycle_resume,
+        event_sequence,
+    )
+    .await
+}
+
+pub(in crate::coordination::lifecycle) async fn validate_persisted_returned(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    returning: &ParentReauthoringReturn,
+    event_sequence: u64,
+    workspace_sequence: u64,
+) -> Result<(), LifecycleError> {
+    let command = &returning.command;
+    let action = &returning.action;
+    if command.workspace_id() != workspace_id
+        || command.parent_path() != &action.target_path
+        || command.generation().get() != action.generation
+        || action.workspace_id != *workspace_id
+        || action.role != CoordinationRole::Coordinator
+        || action.action != StoredActionKind::Author
+        || action.stage != LifecycleStage::Reauthoring
+        || action.state != StoredAssignmentState::Returned
+        || action.assignment_id.as_ref() != Some(&returning.released_assignment_id)
+        || returning.lifecycle_resume.from != LifecycleStage::Reauthoring
+        || returning.lifecycle_resume.to != returning.interrupted_stage.get()
+        || returning.lifecycle_resume.basis_digest
+            != super::super::parent_reauthoring_mutation::return_basis_digest(
+                command,
+                &returning.session_id,
+                &returning.created_entities,
+            )?
+    {
+        return Err(LifecycleError::Corrupt(
+            "persisted parent reauthoring return is internally inconsistent".into(),
+        ));
+    }
+    let persisted_action = read_action(connection, &action.action_id).await?;
+    if persisted_action != *action {
+        return Err(LifecycleError::Corrupt(
+            "persisted parent reauthoring returned action disagrees".into(),
+        ));
+    }
+    let mut rows = connection
+        .sql_query(
+            "SELECT project_entity_id, parent_entity_id, generation, opened_sequence,
+                    interrupted_stage, author_action_id, state, last_sequence
+             FROM coordination_parent_reauthoring_projection
+             WHERE workspace_id = ? AND session_id = ? LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(returning.session_id.as_str().to_owned()),
+            ],
+        )
+        .await?;
+    if let Some(row) = rows.next().await?
+        && (row.get::<String>(0)? != returning.project_entity_id.to_string()
+            || row.get::<String>(1)? != returning.parent_entity_id.to_string()
+            || u64::try_from(row.get::<i64>(2)?).ok() != Some(returning.session_generation.get())
+            || u64::try_from(row.get::<i64>(3)?).ok() != Some(returning.opened_sequence.get())
+            || super::super::parse_stage(&row.get::<String>(4)?)?
+                != returning.interrupted_stage.get()
+            || row.get::<String>(5)? != action.action_id
+            || row.get::<String>(6)? != "returned"
+            || u64::try_from(row.get::<i64>(7)?).ok() != Some(event_sequence)
+            || rows.next().await?.is_some())
+    {
+        return Err(LifecycleError::Corrupt(
+            "persisted parent returned session projection disagrees".into(),
+        ));
+    }
+    let mut rows = connection
+        .sql_query(
+            "SELECT last_sequence, invalidated_sequence
+             FROM coordination_action_projection WHERE action_id = ? LIMIT 2",
+            vec![Value::Text(action.action_id.clone())],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("persisted parent returned action sequence is missing".into())
+    })?;
+    if u64::try_from(row.get::<i64>(0)?).ok() != Some(event_sequence)
+        || row.get::<Option<i64>>(1)?.is_some()
+        || rows.next().await?.is_some()
+    {
+        return Err(LifecycleError::Corrupt(
+            "persisted parent returned action sequence disagrees".into(),
+        ));
+    }
+    let mut rows = connection
+        .sql_query(
+            "SELECT assignment.state, context.context_digest
+             FROM coordination_assignments assignment
+             JOIN coordination_role_assignment_context context
+               ON context.assignment_id = assignment.assignment_id
+             WHERE assignment.assignment_id = ? AND assignment.workspace_id = ?
+               AND assignment.target_path = ? AND assignment.generation = ? LIMIT 2",
+            vec![
+                Value::Text(returning.released_assignment_id.to_string()),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(command.parent_path().to_string()),
+                Value::Integer(super::super::to_i64(command.generation().get())?),
+            ],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("persisted parent return reservation is missing".into())
+    })?;
+    if row.get::<String>(0)? != "returned"
+        || row.get::<String>(1)? != command.context_digest().as_str()
+        || rows.next().await?.is_some()
+    {
+        return Err(LifecycleError::Corrupt(
+            "persisted parent return reservation or context disagrees".into(),
+        ));
+    }
+
+    let mut rows = connection
+        .sql_query(
+            "SELECT origin.entity_id, origin.canonical_path, origin.creation_sequence,
+                    entity.archived, entity.last_sequence
+             FROM coordination_parent_reauthoring_entities origin
+             JOIN coordination_entity_projection entity
+               ON entity.workspace_id = origin.workspace_id
+              AND entity.entity_id = origin.entity_id
+              AND entity.canonical_path = origin.canonical_path
+             WHERE origin.workspace_id = ? AND origin.session_id = ?
+             ORDER BY origin.creation_sequence, origin.entity_id",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(returning.session_id.as_str().to_owned()),
+            ],
+        )
+        .await?;
+    let mut observed = Vec::new();
+    while let Some(row) = rows.next().await? {
+        if row.get::<i64>(3)? != 1 || u64::try_from(row.get::<i64>(4)?).ok() != Some(event_sequence)
+        {
+            return Err(LifecycleError::Corrupt(
+                "persisted parent return entity archive transition disagrees".into(),
+            ));
+        }
+        observed.push(
+            crate::coordination::parent_reauthoring::ParentReauthoringCreatedEntity::new(
+                crate::coordination::domain::EntityId::parse(row.get::<String>(0)?)?,
+                HierarchyPath::parse(&row.get::<String>(1)?)?,
+                crate::coordination::parent_reauthoring::ParentReauthoringSequence::new(
+                    u64::try_from(row.get::<i64>(2)?).map_err(|_| {
+                        LifecycleError::Corrupt("negative reauthoring entity sequence".into())
+                    })?,
+                )?,
+            ),
+        );
+    }
+    if observed != returning.created_entities {
+        return Err(LifecycleError::Corrupt(
+            "persisted parent return entity order or set disagrees".into(),
+        ));
+    }
+
+    let mut rows = connection
+        .sql_query(
+            "SELECT workspace_sequence FROM coordination_parent_reauthoring_receipts
+             WHERE workspace_id = ? AND session_id = ? AND parent_entity_id = ? LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(returning.session_id.as_str().to_owned()),
+                Value::Text(returning.parent_entity_id.to_string()),
+            ],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("persisted parent return opening receipt is missing".into())
+    })?;
+    if u64::try_from(row.get::<i64>(0)?).ok() != Some(returning.opened_sequence.get())
+        || returning.opened_sequence.get() >= workspace_sequence
+        || rows.next().await?.is_some()
+    {
+        return Err(LifecycleError::Corrupt(
+            "persisted parent return opening/return order disagrees".into(),
+        ));
+    }
+
+    let mut rows = connection
+        .sql_query(
+            "SELECT workspace_id, project_path, from_stage, to_stage, basis_digest,
+                    recorded_sequence
+             FROM coordination_lifecycle_decisions WHERE decision_id = ? LIMIT 2",
+            vec![Value::Text(returning.lifecycle_resume.decision_id.clone())],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("persisted parent return lifecycle decision is missing".into())
+    })?;
+    if row.get::<String>(0)? != workspace_id.to_string()
+        || row.get::<String>(1)? != action.project_path.to_string()
+        || row.get::<String>(2)? != "reauthoring"
+        || super::super::parse_stage(&row.get::<String>(3)?)? != returning.interrupted_stage.get()
+        || row.get::<String>(4)? != returning.lifecycle_resume.basis_digest.as_str()
+        || u64::try_from(row.get::<i64>(5)?).ok() != Some(event_sequence)
+        || rows.next().await?.is_some()
+    {
+        return Err(LifecycleError::Corrupt(
+            "persisted parent return lifecycle decision disagrees".into(),
+        ));
+    }
+    Ok(())
+}
 
 pub(in crate::coordination::lifecycle) async fn apply_opened(
     connection: &Connection,

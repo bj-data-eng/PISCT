@@ -116,14 +116,29 @@ pub(super) async fn insert_opened(
     workspace_sequence: u64,
     result_json: &str,
 ) -> Result<(), LifecycleError> {
-    connection
+    let changed = connection
         .sql_execute(
             "INSERT INTO coordination_parent_reauthoring_projection (
                 workspace_id, project_entity_id, parent_entity_id, session_id,
                 parent_path, parent_kind, generation, accepted_snapshot_id,
                 accepted_snapshot_digest, interrupted_stage, author_action_id,
                 state, opened_sequence, last_sequence
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'authoring', ?, ?)",
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'authoring', ?, ?)
+             ON CONFLICT (workspace_id, parent_entity_id) DO UPDATE SET
+                project_entity_id = excluded.project_entity_id,
+                session_id = excluded.session_id,
+                parent_path = excluded.parent_path,
+                parent_kind = excluded.parent_kind,
+                generation = excluded.generation,
+                accepted_snapshot_id = excluded.accepted_snapshot_id,
+                accepted_snapshot_digest = excluded.accepted_snapshot_digest,
+                interrupted_stage = excluded.interrupted_stage,
+                author_action_id = excluded.author_action_id,
+                state = excluded.state,
+                opened_sequence = excluded.opened_sequence,
+                last_sequence = excluded.last_sequence
+             WHERE coordination_parent_reauthoring_projection.state = 'returned'
+               AND excluded.generation = coordination_parent_reauthoring_projection.generation + 1",
             vec![
                 Value::Text(session.workspace_id().to_string()),
                 Value::Text(session.project_entity_id().to_string()),
@@ -147,6 +162,11 @@ pub(super) async fn insert_opened(
             ],
         )
         .await?;
+    if changed != 1 {
+        return Err(LifecycleError::Corrupt(
+            "parent reauthoring projection did not advance exactly once".into(),
+        ));
+    }
     connection
         .sql_execute(
             "INSERT INTO coordination_parent_reauthoring_receipts (
@@ -203,20 +223,26 @@ pub(super) async fn validate_persisted_opened(
     let row = rows.next().await?.ok_or_else(|| {
         LifecycleError::Corrupt("parent reauthoring projection is missing".into())
     })?;
-    let projection_matches = row.get::<String>(0)? == session.project_entity_id().to_string()
-        && row.get::<String>(1)? == session.parent_entity_id().to_string()
-        && row.get::<String>(2)? == session.session_id().as_str()
-        && row.get::<String>(3)? == session.scope().parent().to_string()
-        && row.get::<String>(4)? == kind_text(session.scope().parent().kind())
-        && u64::try_from(row.get::<i64>(5)?).ok() == Some(session.generation().get())
-        && row.get::<String>(6)? == session.completion_basis().snapshot_id().to_string()
-        && row.get::<String>(7)? == session.completion_basis().snapshot_digest().as_str()
-        && row.get::<String>(8)? == stage_text(session.interrupted_stage().get())
-        && row.get::<String>(9)? == session.author_action_id().to_string()
-        && row.get::<String>(10)? == "authoring"
-        && u64::try_from(row.get::<i64>(11)?).ok() == Some(workspace_sequence)
-        && u64::try_from(row.get::<i64>(12)?).ok() == Some(event_sequence)
-        && rows.next().await?.is_none();
+    let persisted_session_id = row.get::<String>(2)?;
+    let persisted_generation = u64::try_from(row.get::<i64>(5)?).ok();
+    let projection_matches = if persisted_session_id == session.session_id().as_str() {
+        row.get::<String>(0)? == session.project_entity_id().to_string()
+            && row.get::<String>(1)? == session.parent_entity_id().to_string()
+            && row.get::<String>(3)? == session.scope().parent().to_string()
+            && row.get::<String>(4)? == kind_text(session.scope().parent().kind())
+            && persisted_generation == Some(session.generation().get())
+            && row.get::<String>(6)? == session.completion_basis().snapshot_id().to_string()
+            && row.get::<String>(7)? == session.completion_basis().snapshot_digest().as_str()
+            && row.get::<String>(8)? == stage_text(session.interrupted_stage().get())
+            && row.get::<String>(9)? == session.author_action_id().to_string()
+            && matches!(row.get::<String>(10)?.as_str(), "authoring" | "returned")
+            && u64::try_from(row.get::<i64>(11)?).ok() == Some(workspace_sequence)
+            && u64::try_from(row.get::<i64>(12)?)
+                .ok()
+                .is_some_and(|last| last >= event_sequence)
+    } else {
+        persisted_generation.is_some_and(|generation| generation > session.generation().get())
+    } && rows.next().await?.is_none();
     if !projection_matches {
         return Err(LifecycleError::Corrupt(
             "parent reauthoring projection disagrees with its opened event".into(),
@@ -280,6 +306,10 @@ pub(super) async fn validate_persisted_opened(
         "checked_out" | "blocked" => {
             persisted_assignment.is_some()
                 && persisted_last_sequence.is_some_and(|sequence| sequence >= event_sequence)
+        }
+        "returned" => {
+            persisted_assignment.is_some()
+                && persisted_last_sequence.is_some_and(|sequence| sequence > event_sequence)
         }
         _ => false,
     };
