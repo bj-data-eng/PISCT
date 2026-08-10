@@ -8,9 +8,9 @@
 - Reviewed specification:
   `plans/specs/p08-extensible-hierarchy-and-issue-tracking.md`
 - Reviewed specification commit:
-  `d7661766bf0406561a9fcac8bba68e4504e31303`
+  `36a890e7f282fa7c195c84fd358d23d7db616ad3`
 - Reviewed specification normalized SHA-256:
-  `6d5306547a7de47185e1daa48c26b3f433895f99400b11309186a514759dbf04`
+  `d2078a4dc600f83601f08d620b94342fdc204cf9e5330837cd6dbe94b07a17f3`
 - Initiative boundary: leaf-owned hierarchy reauthoring, first-class issue
   tracking, persistence/replay, MCP contracts, dashboard presentation,
   conformance, and bundled guidance. Root integration is excluded.
