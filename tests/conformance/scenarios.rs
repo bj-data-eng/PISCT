@@ -223,7 +223,7 @@ fn run_fast_issue_transport() {
         "P01/I01/S01/C01",
         "P01/I01/S01/C01/T01",
     ];
-    let mut created = Vec::new();
+    let mut expected_issues = Vec::new();
     for (cursor, path) in paths.into_iter().enumerate() {
         let arguments = json!({
             "command": {
@@ -251,71 +251,29 @@ fn run_fast_issue_transport() {
                 .expect("exact issue retry");
             scenario_assert_eq!(scenario, retry, result);
         }
-        created.push(result);
+        let issue_id = receipt["issue_id"]
+            .as_str()
+            .expect("server issue identity")
+            .to_owned();
+        expected_issues.push((issue_id, path.to_owned()));
     }
-    let issue_id = created[0]
-        .pointer("/structuredContent/issue_id")
-        .and_then(Value::as_str)
-        .expect("server issue identity")
-        .to_owned();
-
-    let first_page_arguments = json!({
-        "path": "P01",
-        "query": {
-            "kind": "list",
-            "include_descendants": true,
-            "states": null,
-            "priorities": null,
-            "after": null,
-            "limit": 2,
-            "issue_cursor": null
-        },
-        "format": "json"
-    });
-    let first_page = scenario
-        .call("issue_read", first_page_arguments.clone())
-        .expect("JSON issue first page");
-    assert_strict_success_marker(&scenario, &first_page);
-    scenario_assert_eq!(
-        scenario,
-        first_page.pointer("/structuredContent/result/total"),
-        Some(&json!(5))
-    );
-    let first_cursor = first_page
-        .pointer("/structuredContent/issue_cursor")
-        .and_then(Value::as_u64)
-        .expect("first page issue cursor");
-    let first_after = first_page
-        .pointer("/structuredContent/result/next_issue_id")
-        .and_then(Value::as_str)
-        .expect("first page continuation")
-        .to_owned();
-    let second_page = scenario
-        .call(
-            "issue_read",
-            json!({
-                "path": "P01",
-                "query": {
-                    "kind": "list",
-                    "include_descendants": true,
-                    "states": null,
-                    "priorities": null,
-                    "after": first_after.clone(),
-                    "limit": 2,
-                    "issue_cursor": first_cursor
-                },
-                "format": "json"
-            }),
-        )
-        .expect("JSON issue continuation");
-    scenario_assert_eq!(
-        scenario,
-        second_page
-            .pointer("/structuredContent/result/items")
-            .and_then(Value::as_array)
-            .map(Vec::len),
-        Some(2)
-    );
+    expected_issues.sort();
+    let initial_pages = read_all_descendant_issue_pages(&mut scenario, "P01", 2)
+        .expect("initial issue continuation pages");
+    scenario_assert_eq!(scenario, initial_pages.issue_cursor, 5);
+    scenario_assert_eq!(scenario, initial_pages.total, 5);
+    scenario_assert_eq!(scenario, initial_pages.items, expected_issues);
+    scenario_assert_eq!(scenario, initial_pages.page_lengths, vec![2, 2, 1]);
+    let first_cursor = initial_pages.issue_cursor;
+    let first_after = initial_pages
+        .first_continuation
+        .expect("first page continuation");
+    let issue_id = expected_issues
+        .iter()
+        .find(|(_, path)| path == "P01")
+        .expect("project issue identity")
+        .0
+        .clone();
 
     let exact_list_arguments = json!({
         "path": "P01",
@@ -394,6 +352,42 @@ fn run_fast_issue_transport() {
             .and_then(Value::as_array)
             .is_some_and(Vec::is_empty)
     );
+    for (issue_id, path) in expected_issues
+        .iter()
+        .filter(|(_, path)| path.ends_with("/I01") || path.ends_with("/T01"))
+    {
+        let detail = scenario
+            .call(
+                "issue_read",
+                json!({
+                    "path": path,
+                    "query": {
+                        "kind": "detail",
+                        "issue_id": issue_id,
+                        "history_after_revision": null,
+                        "limit": 2,
+                        "issue_cursor": null
+                    },
+                    "format": "json"
+                }),
+            )
+            .expect("non-project exact-scope issue detail");
+        scenario_assert_eq!(
+            scenario,
+            detail.pointer("/structuredContent/result/issue/summary/issue_id"),
+            Some(&json!(issue_id))
+        );
+        scenario_assert_eq!(
+            scenario,
+            detail.pointer("/structuredContent/result/issue/summary/path"),
+            Some(&json!(path))
+        );
+        scenario_assert_eq!(
+            scenario,
+            detail.pointer("/structuredContent/result/history/0/event/operation"),
+            Some(&json!("created"))
+        );
+    }
 
     let edited = scenario
         .call(
@@ -460,6 +454,13 @@ fn run_fast_issue_transport() {
         Some(&json!("resolved"))
     );
 
+    let advanced_pages = read_all_descendant_issue_pages(&mut scenario, "P01", 2)
+        .expect("post-mutation issue continuation pages");
+    scenario_assert_eq!(scenario, advanced_pages.issue_cursor, 8);
+    scenario_assert_eq!(scenario, advanced_pages.total, 5);
+    scenario_assert_eq!(scenario, advanced_pages.items, expected_issues);
+    scenario_assert_eq!(scenario, advanced_pages.page_lengths, vec![2, 2, 1]);
+
     let stale_page = scenario
         .call_rejected(
             "issue_read",
@@ -481,14 +482,18 @@ fn run_fast_issue_transport() {
     require_tool_failure(&scenario, &stale_page, "stale_generation", true)
         .expect("stale continuation ToolFailure");
 
+    let task_issue = expected_issues
+        .iter()
+        .find(|(_, path)| path.ends_with("/T01"))
+        .expect("task issue identity");
     let wrong_scope = scenario
         .call_rejected(
             "issue_read",
             json!({
-                "path": "P01/I01",
+                "path": "P01/I01/S01/C01",
                 "query": {
                     "kind": "detail",
-                    "issue_id": issue_id,
+                    "issue_id": task_issue.0,
                     "history_after_revision": null,
                     "limit": 2,
                     "issue_cursor": null
@@ -578,6 +583,142 @@ fn run_fast_issue_transport() {
     }
 
     scenario.finish().expect("issue scenario cleanup");
+}
+
+#[derive(Debug)]
+struct IssuePageReadback {
+    issue_cursor: u64,
+    total: u64,
+    first_continuation: Option<String>,
+    page_lengths: Vec<usize>,
+    items: Vec<(String, String)>,
+}
+
+fn read_all_descendant_issue_pages(
+    scenario: &mut LifecycleScenario,
+    path: &str,
+    limit: u64,
+) -> Result<IssuePageReadback, String> {
+    let mut issue_cursor = None;
+    let mut total = None;
+    let mut after = None;
+    let mut first_continuation = None;
+    let mut page_lengths = Vec::new();
+    let mut items = Vec::new();
+    let mut seen = BTreeSet::new();
+    loop {
+        let page = scenario.call(
+            "issue_read",
+            json!({
+                "path": path,
+                "query": {
+                    "kind": "list",
+                    "include_descendants": true,
+                    "states": null,
+                    "priorities": null,
+                    "after": after,
+                    "limit": limit,
+                    "issue_cursor": issue_cursor
+                },
+                "format": "json"
+            }),
+        )?;
+        assert_strict_success_marker(scenario, &page);
+        let page_cursor = page
+            .pointer("/structuredContent/issue_cursor")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| scenario.decorate("issue list page omitted its cursor"))?;
+        if issue_cursor.is_some_and(|cursor| cursor != page_cursor) {
+            return Err(scenario.decorate(format!(
+                "issue list continuation changed cursor from {issue_cursor:?} to {page_cursor}"
+            )));
+        }
+        issue_cursor = Some(page_cursor);
+        let page_total = page
+            .pointer("/structuredContent/result/total")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| scenario.decorate("issue list page omitted its total"))?;
+        if total.is_some_and(|expected| expected != page_total) {
+            return Err(scenario.decorate(format!(
+                "issue list continuation changed total from {total:?} to {page_total}"
+            )));
+        }
+        total = Some(page_total);
+        let page_items = page
+            .pointer("/structuredContent/result/items")
+            .and_then(Value::as_array)
+            .ok_or_else(|| scenario.decorate("issue list page omitted its items"))?;
+        let mut page_pairs = Vec::with_capacity(page_items.len());
+        for item in page_items {
+            let issue_id = item
+                .get("issue_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| scenario.decorate("issue summary omitted its issue_id"))?
+                .to_owned();
+            let attachment = item
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| scenario.decorate("issue summary omitted its attachment path"))?
+                .to_owned();
+            if items
+                .last()
+                .is_some_and(|(previous, _)| previous >= &issue_id)
+            {
+                return Err(scenario.decorate(format!(
+                    "issue continuation is not strictly ordered: previous={:?} next={issue_id}",
+                    items.last()
+                )));
+            }
+            if !seen.insert(issue_id.clone()) {
+                return Err(
+                    scenario.decorate(format!("issue continuation repeated issue {issue_id}"))
+                );
+            }
+            page_pairs.push((issue_id, attachment));
+        }
+        let next = page
+            .pointer("/structuredContent/result/next_issue_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if next.as_ref()
+            != page_pairs
+                .last()
+                .map(|(issue_id, _)| issue_id)
+                .filter(|_| items.len() + page_pairs.len() < page_total as usize)
+        {
+            return Err(scenario.decorate(format!(
+                "issue continuation token does not identify the last non-final item: next={next:?} page={page_pairs:?} total={page_total}"
+            )));
+        }
+        if page_lengths.is_empty() {
+            first_continuation = next.clone();
+        }
+        page_lengths.push(page_pairs.len());
+        items.extend(page_pairs);
+        match next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+        if page_lengths.len() > page_total as usize {
+            return Err(scenario.decorate("issue continuation did not terminate within its total"));
+        }
+    }
+    let issue_cursor = issue_cursor
+        .ok_or_else(|| scenario.decorate("issue pagination returned no first-page cursor"))?;
+    let total = total.ok_or_else(|| scenario.decorate("issue pagination returned no total"))?;
+    if items.len() != total as usize {
+        return Err(scenario.decorate(format!(
+            "issue continuation returned {} items for total {total}",
+            items.len()
+        )));
+    }
+    Ok(IssuePageReadback {
+        issue_cursor,
+        total,
+        first_continuation,
+        page_lengths,
+        items,
+    })
 }
 
 fn assert_strict_success_marker(scenario: &LifecycleScenario, result: &Value) {
@@ -4671,11 +4812,112 @@ fn close_completed_parent_reopen_transport(scenario: &mut LifecycleScenario) -> 
         .call_rejected("coordinator_next", json!({"path": "P01"}))
         .map_err(|error| scenario.decorate(error))?;
 
-    let parent = "P01/I01/S01/C01";
+    let mut revisions = revision_paths("P01", 1, 1);
+    close_completed_parent_reopen_case(
+        scenario,
+        &mut revisions,
+        ReopenTransportCase {
+            parent: "P01/I01/S01/C01",
+            suffix_paths: &["P01/I01/S01/C01/T02"],
+            tasks_to_execute: &[
+                ("P01/I01/S01/C01/T01", "cycle-original"),
+                ("P01/I01/S01/C01/T02", "cycle-added"),
+            ],
+            affected_cycles: &["P01/I01/S01/C01"],
+            affected_initiatives: &["P01/I01"],
+            publication_proof: "raw-reopen-cycle-publication-proof-01",
+        },
+    )?;
+    close_completed_parent_reopen_case(
+        scenario,
+        &mut revisions,
+        ReopenTransportCase {
+            parent: "P01/I01/S01",
+            suffix_paths: &["P01/I01/S01/C02", "P01/I01/S01/C02/T01"],
+            tasks_to_execute: &[
+                ("P01/I01/S01/C01/T01", "sequence-existing-1"),
+                ("P01/I01/S01/C01/T02", "sequence-existing-2"),
+                ("P01/I01/S01/C02/T01", "sequence-added"),
+            ],
+            affected_cycles: &["P01/I01/S01/C01", "P01/I01/S01/C02"],
+            affected_initiatives: &["P01/I01"],
+            publication_proof: "raw-reopen-sequence-publication-proof-01",
+        },
+    )?;
+    close_completed_parent_reopen_case(
+        scenario,
+        &mut revisions,
+        ReopenTransportCase {
+            parent: "P01/I01",
+            suffix_paths: &["P01/I01/S02", "P01/I01/S02/C01", "P01/I01/S02/C01/T01"],
+            tasks_to_execute: &[
+                ("P01/I01/S01/C01/T01", "initiative-existing-1"),
+                ("P01/I01/S01/C01/T02", "initiative-existing-2"),
+                ("P01/I01/S01/C02/T01", "initiative-existing-3"),
+                ("P01/I01/S02/C01/T01", "initiative-added"),
+            ],
+            affected_cycles: &["P01/I01/S01/C01", "P01/I01/S01/C02", "P01/I01/S02/C01"],
+            affected_initiatives: &["P01/I01"],
+            publication_proof: "raw-reopen-initiative-publication-proof-01",
+        },
+    )?;
+    close_completed_parent_reopen_case(
+        scenario,
+        &mut revisions,
+        ReopenTransportCase {
+            parent: "P01",
+            suffix_paths: &[
+                "P01/I02",
+                "P01/I02/S01",
+                "P01/I02/S01/C01",
+                "P01/I02/S01/C01/T01",
+            ],
+            tasks_to_execute: &[
+                ("P01/I01/S01/C01/T01", "project-existing-1"),
+                ("P01/I01/S01/C01/T02", "project-existing-2"),
+                ("P01/I01/S01/C02/T01", "project-existing-3"),
+                ("P01/I01/S02/C01/T01", "project-existing-4"),
+                ("P01/I02/S01/C01/T01", "project-added"),
+            ],
+            affected_cycles: &[
+                "P01/I01/S01/C01",
+                "P01/I01/S01/C02",
+                "P01/I01/S02/C01",
+                "P01/I02/S01/C01",
+            ],
+            affected_initiatives: &["P01/I01", "P01/I02"],
+            publication_proof: "raw-reopen-project-publication-proof-01",
+        },
+    )?;
+    Ok(())
+}
+
+struct ReopenTransportCase<'a> {
+    parent: &'a str,
+    suffix_paths: &'a [&'a str],
+    tasks_to_execute: &'a [(&'a str, &'a str)],
+    affected_cycles: &'a [&'a str],
+    affected_initiatives: &'a [&'a str],
+    publication_proof: &'a str,
+}
+
+fn close_completed_parent_reopen_case(
+    scenario: &mut LifecycleScenario,
+    revisions: &mut Vec<String>,
+    case: ReopenTransportCase<'_>,
+) -> Result<(), String> {
+    let ReopenTransportCase {
+        parent,
+        suffix_paths,
+        tasks_to_execute,
+        affected_cycles,
+        affected_initiatives,
+        publication_proof,
+    } = case;
     let reopen_arguments = json!({
         "path": parent,
         "expected_generation": 0,
-        "reason": "add one raw transport task"
+        "reason": format!("add a complete raw transport suffix beneath {parent}")
     });
     let opened = scenario.call("coordinator_reopen", reopen_arguments.clone())?;
     assert_strict_success_marker(scenario, &opened);
@@ -4691,12 +4933,20 @@ fn close_completed_parent_reopen_transport(scenario: &mut LifecycleScenario) -> 
         json!({
             "path": parent,
             "expected_generation": 0,
-            "reason": "changed raw transport task"
+            "reason": format!("change the raw transport suffix beneath {parent}")
         }),
     )?;
-    let changed_failure = require_tool_failure(scenario, &changed, "stale_generation", true)?;
-    scenario_assert_eq!(scenario, changed_failure["expected_generation"], 1);
-    scenario_assert_eq!(scenario, changed_failure["observed_generation"], 0);
+    let (changed_code, changed_retryable) = if parent == "P01" {
+        ("coordination_rejected", false)
+    } else {
+        ("stale_generation", true)
+    };
+    let changed_failure =
+        require_tool_failure(scenario, &changed, changed_code, changed_retryable)?;
+    if changed_code == "stale_generation" {
+        scenario_assert_eq!(scenario, changed_failure["expected_generation"], 1);
+        scenario_assert_eq!(scenario, changed_failure["observed_generation"], 0);
+    }
 
     let reopened_status = scenario.status(parent)?;
     scenario_assert_eq!(
@@ -4719,23 +4969,25 @@ fn close_completed_parent_reopen_transport(scenario: &mut LifecycleScenario) -> 
         "reauthoring",
     );
     scenario.prompt(&author)?;
-    scenario.create_document_from_author("P01/I01/S01/C01/T02", "Raw reopen task", &author)?;
-    scenario.insert_objective(
-        "P01/I01/S01/C01/T02",
-        "Close completed-parent transport through republishing.",
-    )?;
-    let (_, cycle_section) = document_generation_and_objective(scenario, parent)?;
+    for path in suffix_paths {
+        scenario.create_document_from_author(path, &format!("Raw reopen {path}"), &author)?;
+        scenario.insert_objective(
+            path,
+            &format!("Close completed-parent transport for {path}."),
+        )?;
+        scenario.publish_revision(path, 1)?;
+        revisions.push(format!("{path}/V01"));
+    }
+    let (_, parent_section) = document_generation_and_objective(scenario, parent)?;
     scenario.replace_objective(
         parent,
         1,
-        &cycle_section,
-        "Complete the original and raw reopened tasks.",
+        &parent_section,
+        &format!("Complete the new raw transport suffix beneath {parent}."),
     )?;
     scenario.publish_revision(parent, 2)?;
-    scenario.publish_revision("P01/I01/S01/C01/T02", 1)?;
-    let mut first_candidate = revision_paths("P01", 2, 1);
-    replace_revision(&mut first_candidate, parent, 2)?;
-    scenario.publish_snapshot("P01", &first_candidate)?;
+    replace_revision(revisions, parent, 2)?;
+    scenario.publish_snapshot("P01", revisions)?;
     scenario.submit(&author, "completed")?;
     scenario.submit(&author, "accepted")?;
 
@@ -4762,7 +5014,7 @@ fn close_completed_parent_reopen_transport(scenario: &mut LifecycleScenario) -> 
             "disposition": "changes_requested",
             "findings": [{
                 "revision_path": format!("{parent}/V02"),
-                "section_id": cycle_section,
+                "section_id": parent_section,
                 "severity": "medium",
                 "summary": "Clarify raw reopen closure",
                 "detail": "The replacement cycle must state the resumed closure basis."
@@ -4783,13 +5035,14 @@ fn close_completed_parent_reopen_transport(scenario: &mut LifecycleScenario) -> 
     scenario.replace_objective(
         parent,
         2,
-        &cycle_section,
-        "Complete both tasks and repeat affected review, generation, and publication.",
+        &parent_section,
+        &format!(
+            "Complete the new suffix beneath {parent} and repeat affected review, generation, and publication."
+        ),
     )?;
     scenario.publish_revision(parent, 3)?;
-    let mut corrected_candidate = revision_paths("P01", 2, 1);
-    replace_revision(&mut corrected_candidate, parent, 3)?;
-    scenario.publish_snapshot("P01", &corrected_candidate)?;
+    replace_revision(revisions, parent, 3)?;
+    scenario.publish_snapshot("P01", revisions)?;
     scenario.submit(&correction_author, "completed")?;
     scenario.submit(&correction_author, "accepted")?;
 
@@ -4807,30 +5060,36 @@ fn close_completed_parent_reopen_transport(scenario: &mut LifecycleScenario) -> 
     scenario.submit(&clean_review, "accepted")?;
 
     let after_acceptance = scenario.status("P01")?;
-    let original = current_action(
-        scenario,
-        &after_acceptance,
-        "P01/I01/S01/C01/T01",
-        "implement",
-    )?;
-    let added = current_action(
-        scenario,
-        &after_acceptance,
-        "P01/I01/S01/C01/T02",
-        "implement",
-    )?;
-    scenario_assert_eq!(scenario, original.state, "pending");
-    scenario_assert_eq!(scenario, added.state, "pending");
+    for (path, _) in tasks_to_execute {
+        let task = current_action(scenario, &after_acceptance, path, "implement")?;
+        scenario_assert_eq!(scenario, task.state, "pending");
+    }
+    for path in affected_cycles {
+        let enclosing = current_action(scenario, &after_acceptance, path, "review")?;
+        scenario_assert_eq!(scenario, enclosing.state, "pending");
+    }
+    for path in affected_initiatives {
+        for action in ["review", "verify"] {
+            let enclosing = current_action(scenario, &after_acceptance, path, action)?;
+            scenario_assert_eq!(scenario, enclosing.state, "pending");
+        }
+    }
+    for action in ["generate", "publish"] {
+        let enclosing = current_action(scenario, &after_acceptance, "P01", action)?;
+        scenario_assert_eq!(scenario, enclosing.state, "pending");
+    }
 
-    for (path, label) in [
-        ("P01/I01/S01/C01/T01", "reopened-original"),
-        ("P01/I01/S01/C01/T02", "reopened-added"),
-    ] {
+    for (path, label) in tasks_to_execute {
         let worker = scenario.next("P01")?;
-        scenario_assert_eq!(scenario, worker.path, path);
+        scenario_assert_eq!(scenario, worker.path, *path);
         implement_and_accept_review(scenario, worker, label)?;
     }
-    complete_reopened_project_publication(scenario)?;
+    complete_reopened_project_publication(
+        scenario,
+        affected_cycles,
+        affected_initiatives,
+        publication_proof,
+    )?;
 
     let complete = scenario.status("P01")?;
     scenario_assert_eq!(
@@ -4838,6 +5097,36 @@ fn close_completed_parent_reopen_transport(scenario: &mut LifecycleScenario) -> 
         complete.pointer("/structuredContent/scope/lifecycle_stage"),
         Some(&json!("complete"))
     );
+    scenario_assert_eq!(
+        scenario,
+        complete.pointer("/structuredContent/scope/generated_operation/state"),
+        Some(&json!("recorded"))
+    );
+    scenario_assert_eq!(
+        scenario,
+        complete.pointer("/structuredContent/scope/publication/state"),
+        Some(&json!("recorded"))
+    );
+    for (path, _) in tasks_to_execute {
+        for action in ["implement", "review"] {
+            let closed = current_action(scenario, &complete, path, action)?;
+            scenario_assert_eq!(scenario, closed.state, "accepted");
+        }
+    }
+    for path in affected_cycles {
+        let closed = current_action(scenario, &complete, path, "review")?;
+        scenario_assert_eq!(scenario, closed.state, "accepted");
+    }
+    for path in affected_initiatives {
+        for action in ["review", "verify"] {
+            let closed = current_action(scenario, &complete, path, action)?;
+            scenario_assert_eq!(scenario, closed.state, "accepted");
+        }
+    }
+    for action in ["generate", "publish"] {
+        let closed = current_action(scenario, &complete, "P01", action)?;
+        scenario_assert_eq!(scenario, closed.state, "accepted");
+    }
     let completed_parent = scenario.status(parent)?;
     scenario_assert_eq!(
         scenario,
@@ -4848,52 +5137,6 @@ fn close_completed_parent_reopen_transport(scenario: &mut LifecycleScenario) -> 
         scenario,
         completed_parent.pointer("/structuredContent/scope/reopen/generation"),
         Some(&json!(1))
-    );
-    for parent in ["P01", "P01/I01", "P01/I01/S01"] {
-        reopen_and_return_completed_parent(scenario, parent)?;
-    }
-    Ok(())
-}
-
-fn reopen_and_return_completed_parent(
-    scenario: &mut LifecycleScenario,
-    parent: &str,
-) -> Result<(), String> {
-    let arguments = json!({
-        "path": parent,
-        "expected_generation": 0,
-        "reason": format!("probe raw reopen for {parent}")
-    });
-    let opened = scenario.call("coordinator_reopen", arguments.clone())?;
-    let retry = scenario.call("coordinator_reopen", arguments)?;
-    scenario_assert_eq!(scenario, retry, opened);
-    let author = scenario.next(parent)?;
-    assert_action(
-        scenario,
-        &author,
-        parent,
-        "coordinator",
-        "author",
-        "reauthoring",
-    );
-    scenario.prompt(&author)?;
-    scenario.call(
-        "admin_correct",
-        json!({
-            "correction": {
-                "operation": "return_assignment",
-                "path": author.path,
-                "generation": author.generation,
-                "context_digest": author.context_digest,
-                "reason": "restore completed parent after raw reopen probe"
-            }
-        }),
-    )?;
-    let restored = scenario.status("P01")?;
-    scenario_assert_eq!(
-        scenario,
-        restored.pointer("/structuredContent/scope/lifecycle_stage"),
-        Some(&json!("complete"))
     );
     Ok(())
 }
@@ -4908,19 +5151,44 @@ fn replace_revision(revisions: &mut [String], path: &str, generation: u64) -> Re
     Ok(())
 }
 
-fn complete_reopened_project_publication(scenario: &mut LifecycleScenario) -> Result<(), String> {
-    for (path, role, action, stage) in [
-        (
-            "P01/I01/S01/C01",
+fn complete_reopened_project_publication(
+    scenario: &mut LifecycleScenario,
+    affected_cycles: &[&str],
+    affected_initiatives: &[&str],
+    publication_proof: &str,
+) -> Result<(), String> {
+    for path in affected_cycles {
+        let assignment = scenario.next("P01")?;
+        complete_lifecycle_action(
+            scenario,
+            &assignment,
+            path,
             "reviewer",
             "review",
             "holistic_cycle_review",
-        ),
-        ("P01/I01", "reviewer", "review", "initiative_sprawl_review"),
-        ("P01/I01", "coordinator", "verify", "semver_classification"),
-    ] {
+        )?;
+    }
+    for path in affected_initiatives {
         let assignment = scenario.next("P01")?;
-        complete_lifecycle_action(scenario, &assignment, path, role, action, stage)?;
+        complete_lifecycle_action(
+            scenario,
+            &assignment,
+            path,
+            "reviewer",
+            "review",
+            "initiative_sprawl_review",
+        )?;
+    }
+    for path in affected_initiatives {
+        let assignment = scenario.next("P01")?;
+        complete_lifecycle_action(
+            scenario,
+            &assignment,
+            path,
+            "coordinator",
+            "verify",
+            "semver_classification",
+        )?;
     }
 
     let generation = scenario.next("P01")?;
@@ -4988,7 +5256,7 @@ fn complete_reopened_project_publication(scenario: &mut LifecycleScenario) -> Re
                 "snapshot_digest": snapshot_digest,
                 "expected_head": expected_head,
                 "prepared_operation_digest": prepared_digest,
-                "one_use_proof": "raw-reopen-publication-proof-01"
+                "one_use_proof": publication_proof
             }
         }),
     )?;
