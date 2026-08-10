@@ -165,7 +165,9 @@ contract, documentation, plugin metadata, and coordinator guidance.
   passes; and the leaf handoff names the exact public/persistence effects
   without root mutation.
 - Handoff: publish and remotely verify the clean C05 candidate; provide its
-  immutable SHA, v7/tool-contract impacts, and separately owned root follow-up.
+  immutable SHA, v7 impacts, and the breaking three-variant expansion of the
+  public exhaustive `ToolName` enum; require a separately authorized root cycle
+  to promote that exact leaf pointer and refresh root-owned API audit artifacts.
 
 ## Completion boundary
 
@@ -175,5 +177,6 @@ parent-session state, C04 public reopening, then C05 presentation and contract
 closure. The final leaf source satisfies P08-S21 with canonical v7, 26 exact MCP
 tools, extensible completed P/I/S/C parents, first-class issues on P/I/S/C/T,
 deterministic dashboard/readback, no new dependency or unsafe code, and no root
-mutation. Any root gitlink or generated product API refresh remains a
-separately authorized root integration cycle.
+mutation. The immutable published leaf SHA and breaking `ToolName` expansion are
+the handoff to a separately authorized root pointer-promotion and API-audit
+refresh cycle.
