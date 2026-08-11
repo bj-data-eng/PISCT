@@ -2427,7 +2427,9 @@ async fn git_evidence_rejects_a_workspace_key_collision_from_an_unregistered_rep
         .git_evidence(
             Parameters(GitEvidenceRequest {
                 path: assignment.path,
-                format: Some(ReadFormat::Json),
+                aggregation: GitEvidenceAggregation::Direct,
+                limit: None,
+                continuation: None,
             }),
             caller_metadata(&unregistered.canonical_path()),
         )

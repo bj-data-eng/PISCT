@@ -22,13 +22,16 @@ use super::{
     git_operation::{GeneratedOperationStop, GitOperationError},
     git_publication::{PublicationError, PublicationTarget},
     git_span::{
-        AuthorizedWriteSet, SpanError, capture_basis, derive_stable_submission_span_with_probe,
-        derive_submission_span,
+        AuthorizedWriteSet, GitPathChangeKind, SpanError, capture_basis,
+        derive_stable_submission_span_with_probe, derive_submission_span,
     },
     git_store::{GitCheckoutRequest, GitStoreError, ReservationRelease},
     mcp::{CoordinationService, CoordinationServiceConfig},
     path::HierarchyPath,
-    role::DashboardInfo,
+    role::{
+        DashboardInfo, GitCommitView, GitEvidenceAggregation, GitEvidenceRequest,
+        GitEvidenceSetView, GitPathChangeView, GitSpanView, RepositoryBasisView,
+    },
     store::{
         CoordinationStore, RepositoryMutationAdmissionRegistry,
         RetainedRepositoryMutationDiagnostic,
@@ -36,6 +39,131 @@ use super::{
 };
 
 const REPOSITORY_MUTATION_DEADLINE: Duration = Duration::from_secs(5);
+
+#[test]
+fn git_evidence_requires_one_aggregation() {
+    assert!(
+        serde_json::from_value::<GitEvidenceRequest>(serde_json::json!({
+            "path": "P02/I01/S01/C01/T01"
+        }))
+        .is_err(),
+        "an omitted aggregation must not select both views"
+    );
+    for aggregation in ["direct", "recursive"] {
+        let _request = serde_json::from_value::<GitEvidenceRequest>(serde_json::json!({
+            "path": "P02/I01/S01/C01/T01",
+            "aggregation": aggregation
+        }))
+        .expect("one closed aggregation");
+    }
+}
+
+#[test]
+fn git_evidence_pages_only_between_complete_commits() {
+    let basis = RepositoryBasisView {
+        repository_root: "/repo/.git".into(),
+        worktree_root: "/repo".into(),
+        branch: "refs/heads/main".into(),
+        base_commit: "1".repeat(40),
+        base_tree: "2".repeat(40),
+        status_digest: format!("sha256:{}", "3".repeat(64)),
+        authorized_write_paths: vec!["src".into()],
+    };
+    let first_commit_id = "4".repeat(40);
+    let second_commit_id = "7".repeat(40);
+    let evidence = GitEvidenceSetView {
+        aggregation: GitEvidenceAggregation::Direct,
+        spans: vec![GitSpanView {
+            path: "P02/I01/S01/C01/T01".into(),
+            repository_basis: basis,
+            head_commit: second_commit_id.clone(),
+            commit_ids: vec![first_commit_id.clone(), second_commit_id.clone()],
+        }],
+        commits: vec![
+            GitCommitView {
+                commit_id: first_commit_id.clone(),
+                tree_id: "5".repeat(40),
+                parents: vec!["1".repeat(40)],
+                subject: "subject\né".into(),
+                changes: vec![
+                    GitPathChangeView {
+                        kind: GitPathChangeKind::Modified,
+                        path: "src/line\nbreak.rs".into(),
+                    },
+                    GitPathChangeView {
+                        kind: GitPathChangeKind::Added,
+                        path: "src/unicode-é.rs".into(),
+                    },
+                ],
+            },
+            GitCommitView {
+                commit_id: second_commit_id.clone(),
+                tree_id: "8".repeat(40),
+                parents: vec![first_commit_id.clone()],
+                subject: "second".into(),
+                changes: vec![GitPathChangeView {
+                    kind: GitPathChangeKind::Deleted,
+                    path: "src/old.rs".into(),
+                }],
+            },
+        ],
+    };
+    let request = GitEvidenceRequest {
+        path: "P02/I01/S01/C01/T01".into(),
+        aggregation: GitEvidenceAggregation::Direct,
+        limit: Some(1),
+        continuation: None,
+    };
+    let snapshot =
+        ContentDigest::parse(format!("sha256:{}", "6".repeat(64))).expect("snapshot digest");
+
+    let span_ids = ["019ff278-4ca7-7883-8adf-bec449a48e1b".into()];
+    let first = super::command_boundary::render_git_evidence_page(
+        &request, &evidence, &span_ids, &snapshot, 0, 1,
+    )
+    .expect("first complete commit page");
+    assert!(first.contains(&format!(
+        "{} \"subject\\n\\u00E9\"\nM \"src/line\\nbreak.rs\"\nA \"src/unicode-\\u00E9.rs\"\n",
+        first_commit_id
+    )));
+    assert_eq!(
+        first.matches(&second_commit_id).count(),
+        1,
+        "the second commit may appear only as the captured span head"
+    );
+    assert_eq!(first.matches("--next git_evidence ").count(), 1);
+    assert!(first.is_ascii(), "rendered evidence is line-safe ASCII");
+
+    let continuation = first
+        .lines()
+        .find_map(|line| line.strip_prefix("--next git_evidence "))
+        .expect("first page continuation");
+    let next_request: GitEvidenceRequest =
+        serde_json::from_str(continuation).expect("canonical continuation request");
+    assert_eq!(
+        next_request
+            .continuation
+            .as_ref()
+            .expect("continuation state")
+            .next_commit_index,
+        1
+    );
+    let second = super::command_boundary::render_git_evidence_page(
+        &next_request,
+        &evidence,
+        &span_ids,
+        &snapshot,
+        1,
+        1,
+    )
+    .expect("second complete commit page");
+    assert!(second.contains(&format!(
+        "{} \"second\"\nD \"src/old.rs\"\n",
+        second_commit_id
+    )));
+    assert!(!second.contains(&first_commit_id));
+    assert!(!second.contains("--next git_evidence "));
+}
 
 #[tokio::test]
 async fn runtime_family_rejects_every_mutation_after_fail_closed_admission() {
@@ -465,13 +593,14 @@ async fn linear_submission_derives_commit_tree_parents_and_paths() {
     assert_eq!(span.head().as_str(), authored);
     assert_eq!(span.commits().len(), 1);
     assert_eq!(span.commits()[0].object_id().as_str(), authored);
+    assert_eq!(span.commits()[0].subject(), "result");
     assert_eq!(
         span.commits()[0]
-            .changed_paths()
+            .changes()
             .iter()
-            .map(RepositoryRelativePath::as_str)
+            .map(|change| (change.kind(), change.path().as_str()))
             .collect::<Vec<_>>(),
-        vec!["owned.txt"]
+        vec![(GitPathChangeKind::Modified, "owned.txt")]
     );
 }
 

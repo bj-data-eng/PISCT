@@ -1812,7 +1812,6 @@ impl CoordinationService {
         Parameters(request): Parameters<GitEvidenceRequest>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, ToolError> {
-        let _removed_presentation_selector = request.format;
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;

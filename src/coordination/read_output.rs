@@ -4,15 +4,15 @@ use rmcp::{
 };
 use serde::Serialize;
 
-use super::concise_output::MAX_CONCISE_RESPONSE_BYTES;
+use super::concise_output::{AsciiJsonString, MAX_CONCISE_RESPONSE_BYTES};
 use super::tool_registry::ToolHelpView;
 use super::{
     commit_message::CommitMessageValidationResult,
     role::{
         AssignmentView, CoordinatorPromptResult, DocumentReadView, DocumentSearchView,
-        DocumentView, GitEvidenceSetView, GitEvidenceView, IssueHistoryEventView,
-        IssuePriorityInput, IssueReadResult, IssueReadView, IssueStateInput, IssueSummaryView,
-        PromptEnvelope, ReadFormat, StatusView, VerificationBundle,
+        DocumentView, GitEvidenceReadView, GitEvidenceSetView, GitEvidenceView,
+        IssueHistoryEventView, IssuePriorityInput, IssueReadResult, IssueReadView, IssueStateInput,
+        IssueSummaryView, PromptEnvelope, ReadFormat, StatusView, VerificationBundle,
     },
 };
 
@@ -165,6 +165,12 @@ impl CompactRead for GitEvidenceView {
     }
 }
 
+impl CompactRead for GitEvidenceReadView {
+    fn compact(&self) -> String {
+        self.concise.clone()
+    }
+}
+
 impl CompactRead for AssignmentView {
     fn compact(&self) -> String {
         format!(
@@ -254,11 +260,18 @@ impl CompactRead for DocumentView {
                 planning.planning.candidate.as_ref(),
             );
             for dependency in &planning.dependencies {
-                let _ = writeln!(
-                    output,
-                    "- dependency: {} -> {}",
-                    dependency.depends_on, dependency.path
-                );
+                match &dependency.precedent {
+                    Some(precedent) => {
+                        let _ = writeln!(
+                            output,
+                            "- dependency: {precedent} -> {}",
+                            dependency.dependent
+                        );
+                    }
+                    None => {
+                        let _ = writeln!(output, "- dependency: {}", dependency.dependent);
+                    }
+                }
             }
         }
         output
@@ -600,11 +613,19 @@ fn append_git_evidence_set(output: &mut String, evidence: &GitEvidenceSetView) {
     for commit in &evidence.commits {
         let _ = writeln!(
             output,
-            "  {} tree={} paths={}",
+            "  {} tree={} subject={}",
             commit.commit_id,
             commit.tree_id,
-            commit.changed_paths.join(",")
+            AsciiJsonString::new(&commit.subject)
         );
+        for change in &commit.changes {
+            let _ = writeln!(
+                output,
+                "    {} {}",
+                change.kind.as_str(),
+                AsciiJsonString::new(&change.path)
+            );
+        }
     }
 }
 

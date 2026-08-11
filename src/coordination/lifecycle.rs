@@ -2490,10 +2490,20 @@ impl CoordinationStore {
         scope: &HierarchyPath,
     ) -> Result<ActionRecord, LifecycleError> {
         let connection = self.database.connect()?;
-        let stage = project_stage(&connection, workspace_id, &project_of(scope))
+        let project = project_of(scope);
+        let stage = project_stage(&connection, workspace_id, &project)
             .await?
-            .ok_or_else(|| LifecycleError::NotStarted(project_of(scope)))?;
-        let mut actions = read_actions(&connection, workspace_id, scope).await?;
+            .ok_or_else(|| LifecycleError::NotStarted(project.clone()))?;
+        let current =
+            current_validated_dependency_state(&connection, workspace_id, &project).await?;
+        let mut actions = current
+            .actions
+            .iter()
+            .filter(|action| {
+                action.target_path == *scope || action.target_path.is_descendant_of(scope)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
         if let Some(existing) = actions
             .iter()
             .filter(|action| {
@@ -2516,7 +2526,9 @@ impl CoordinationStore {
         actions.sort_by(action_order);
         for action in actions {
             if lower_precedence_satisfied(&connection, workspace_id, &action).await?
-                && dependencies_satisfied(&connection, workspace_id, &action).await?
+                && current
+                    .dependencies
+                    .is_action_eligible(&action, &current.actions)
             {
                 return Ok(action);
             }
@@ -3881,7 +3893,16 @@ impl CoordinationStore {
                 resume_stage: None,
             }
         };
-        let actions = read_actions_bounded(&connection, workspace_id, scope).await?;
+        let current =
+            current_validated_dependency_state(&connection, workspace_id, &project).await?;
+        let actions = current
+            .actions
+            .iter()
+            .filter(|action| {
+                action.target_path == *scope || action.target_path.is_descendant_of(scope)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
         let selected_action = actions
             .iter()
             .filter(|action| action.target_path == *scope)
@@ -3897,22 +3918,10 @@ impl CoordinationStore {
                 .or(planning_state.accepted.as_ref())
                 .map(snapshot_basis_view)
         });
-        let mut dependencies = BTreeSet::new();
-        for action in actions {
-            for dependency in action.dependencies {
-                dependencies.insert((action.target_path.clone(), dependency));
-            }
-        }
         Ok(PlanningReadbackView {
             selected_snapshot,
             planning: planning_status_view(&planning_state),
-            dependencies: dependencies
-                .into_iter()
-                .map(|(path, depends_on)| DependencyEdgeView {
-                    path: path.to_string(),
-                    depends_on: depends_on.to_string(),
-                })
-                .collect(),
+            dependencies: current.dependencies.display_rows(scope),
         })
     }
 
@@ -4503,81 +4512,264 @@ async fn current_implementation_dependency_graph(
     Ok(graph)
 }
 
-fn validate_dependency_graph(
-    graph: &BTreeMap<HierarchyPath, BTreeSet<HierarchyPath>>,
-) -> Result<(), String> {
-    if graph.len() > OBSERVABILITY_ACTION_LIMIT {
-        return Err(format!(
-            "dependency graph exceeds the {OBSERVABILITY_ACTION_LIMIT}-task bound"
-        ));
-    }
-    let mut edge_count = 0_usize;
-    let mut indegree = graph
-        .keys()
-        .cloned()
-        .map(|path| (path, 0_usize))
-        .collect::<BTreeMap<_, _>>();
-    let mut dependents = BTreeMap::<HierarchyPath, BTreeSet<HierarchyPath>>::new();
-    for (target, dependencies) in graph {
-        if target.kind() != super::path::EntityKind::Task {
-            return Err(format!("dependency target '{target}' is not a task"));
-        }
-        edge_count = edge_count
-            .checked_add(dependencies.len())
-            .ok_or_else(|| "dependency edge count overflow".to_owned())?;
-        if edge_count > OBSERVABILITY_DEPENDENCY_LIMIT {
+#[derive(Debug)]
+struct CurrentValidatedDependencyState {
+    actions: Vec<ActionRecord>,
+    dependencies: ValidatedDependencyGraph,
+}
+
+#[derive(Debug)]
+struct ValidatedDependencyGraph {
+    dependencies: BTreeMap<HierarchyPath, BTreeSet<HierarchyPath>>,
+    waves: Vec<Vec<HierarchyPath>>,
+}
+
+impl ValidatedDependencyGraph {
+    fn new(dependencies: BTreeMap<HierarchyPath, BTreeSet<HierarchyPath>>) -> Result<Self, String> {
+        if dependencies.len() > OBSERVABILITY_ACTION_LIMIT {
             return Err(format!(
-                "dependency graph exceeds the {OBSERVABILITY_DEPENDENCY_LIMIT}-edge bound"
+                "dependency graph exceeds the {OBSERVABILITY_ACTION_LIMIT}-task bound"
             ));
         }
-        for dependency in dependencies {
-            if dependency.kind() != super::path::EntityKind::Task {
-                return Err(format!("dependency '{dependency}' is not a task"));
+        let mut edge_count = 0_usize;
+        let mut indegree = dependencies
+            .keys()
+            .cloned()
+            .map(|path| (path, 0_usize))
+            .collect::<BTreeMap<_, _>>();
+        let mut dependents = BTreeMap::<HierarchyPath, BTreeSet<HierarchyPath>>::new();
+        for (target, precedents) in &dependencies {
+            if target.kind() != super::path::EntityKind::Task {
+                return Err(format!("dependency target '{target}' is not a task"));
             }
-            if dependency == target {
-                return Err(format!("task '{target}' cannot depend on itself"));
-            }
-            if project_of(dependency) != project_of(target) {
+            edge_count = edge_count
+                .checked_add(precedents.len())
+                .ok_or_else(|| "dependency edge count overflow".to_owned())?;
+            if edge_count > OBSERVABILITY_DEPENDENCY_LIMIT {
                 return Err(format!(
-                    "dependency '{dependency}' is outside target project '{}'",
-                    project_of(target)
+                    "dependency graph exceeds the {OBSERVABILITY_DEPENDENCY_LIMIT}-edge bound"
                 ));
             }
-            if !graph.contains_key(dependency) {
-                return Err(format!(
-                    "dependency '{dependency}' has no current implementation task"
-                ));
+            for precedent in precedents {
+                if precedent.kind() != super::path::EntityKind::Task {
+                    return Err(format!("dependency '{precedent}' is not a task"));
+                }
+                if precedent == target {
+                    return Err(format!("task '{target}' cannot depend on itself"));
+                }
+                if project_of(precedent) != project_of(target) {
+                    return Err(format!(
+                        "dependency '{precedent}' is outside target project '{}'",
+                        project_of(target)
+                    ));
+                }
+                if !dependencies.contains_key(precedent) {
+                    return Err(format!(
+                        "dependency '{precedent}' has no current implementation task"
+                    ));
+                }
+                *indegree.get_mut(target).expect("graph target initialized") += 1;
+                dependents
+                    .entry(precedent.clone())
+                    .or_default()
+                    .insert(target.clone());
             }
-            *indegree.get_mut(target).expect("graph target initialized") += 1;
-            dependents
-                .entry(dependency.clone())
-                .or_default()
-                .insert(target.clone());
         }
+
+        let mut ready = indegree
+            .iter()
+            .filter_map(|(path, degree)| (*degree == 0).then_some(path.clone()))
+            .collect::<BTreeSet<_>>();
+        let mut waves = Vec::new();
+        let mut visited = 0_usize;
+        while !ready.is_empty() {
+            let wave = std::mem::take(&mut ready).into_iter().collect::<Vec<_>>();
+            visited = visited.saturating_add(wave.len());
+            let mut next = BTreeSet::new();
+            for path in &wave {
+                if let Some(children) = dependents.get(path) {
+                    for child in children {
+                        let degree = indegree
+                            .get_mut(child)
+                            .expect("dependent graph target initialized");
+                        *degree -= 1;
+                        if *degree == 0 {
+                            next.insert(child.clone());
+                        }
+                    }
+                }
+            }
+            waves.push(wave);
+            ready = next;
+        }
+        if visited != dependencies.len() {
+            return Err("dependency graph contains a cycle".into());
+        }
+        Ok(Self {
+            dependencies,
+            waves,
+        })
     }
-    let mut ready = indegree
-        .iter()
-        .filter_map(|(path, degree)| (*degree == 0).then_some(path.clone()))
-        .collect::<BTreeSet<_>>();
-    let mut visited = 0_usize;
-    while let Some(path) = ready.pop_first() {
-        visited += 1;
-        if let Some(children) = dependents.get(&path) {
-            for child in children {
-                let degree = indegree
-                    .get_mut(child)
-                    .expect("dependent graph target initialized");
-                *degree -= 1;
-                if *degree == 0 {
-                    ready.insert(child.clone());
+
+    fn display_rows(&self, scope: &HierarchyPath) -> Vec<DependencyEdgeView> {
+        let mut rows = Vec::new();
+        for (wave_index, wave) in self.waves.iter().enumerate() {
+            for dependent in wave
+                .iter()
+                .filter(|path| *path == scope || path.is_descendant_of(scope))
+            {
+                if wave_index == 0 {
+                    rows.push(DependencyEdgeView {
+                        precedent: None,
+                        dependent: dependent.to_string(),
+                    });
+                    continue;
+                }
+                for precedent in self
+                    .dependencies
+                    .get(dependent)
+                    .expect("validated graph wave member")
+                {
+                    rows.push(DependencyEdgeView {
+                        precedent: Some(precedent.to_string()),
+                        dependent: dependent.to_string(),
+                    });
                 }
             }
         }
+        rows
     }
-    if visited != graph.len() {
-        return Err("dependency graph contains a cycle".into());
+
+    fn is_action_eligible(&self, action: &ActionRecord, actions: &[ActionRecord]) -> bool {
+        if action.action != StoredActionKind::Implement {
+            return true;
+        }
+        let Some(precedents) = self.dependencies.get(&action.target_path) else {
+            return false;
+        };
+        precedents.iter().all(|precedent| {
+            actions.iter().any(|candidate| {
+                candidate.target_path == *precedent
+                    && candidate.action == StoredActionKind::Review
+                    && candidate.stage == LifecycleStage::TaskReview
+                    && candidate.state == StoredAssignmentState::Accepted
+            })
+        })
+    }
+}
+
+async fn current_validated_dependency_state(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+) -> Result<CurrentValidatedDependencyState, LifecycleError> {
+    let actions = read_actions_bounded(connection, workspace_id, project_path).await?;
+    let mut projected = BTreeMap::new();
+    let mut implementation_actions = BTreeMap::new();
+    for action in &actions {
+        if action.action != StoredActionKind::Implement {
+            continue;
+        }
+        if projected
+            .insert(
+                action.target_path.clone(),
+                action.dependencies.iter().cloned().collect(),
+            )
+            .is_some()
+        {
+            return Err(LifecycleError::Corrupt(format!(
+                "project '{project_path}' has multiple current implementation actions for one task"
+            )));
+        }
+        implementation_actions.insert(action.action_id.clone(), action);
+    }
+    validate_dependency_projection(connection, workspace_id, &implementation_actions).await?;
+    let dependencies = ValidatedDependencyGraph::new(projected).map_err(LifecycleError::Corrupt)?;
+    Ok(CurrentValidatedDependencyState {
+        actions,
+        dependencies,
+    })
+}
+
+async fn validate_dependency_projection(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    current: &BTreeMap<String, &ActionRecord>,
+) -> Result<(), LifecycleError> {
+    let wanted = current.keys().cloned().collect::<BTreeSet<_>>();
+    let mut authoritative = BTreeMap::<String, BTreeSet<HierarchyPath>>::new();
+    for event in decode_role_events(connection).await? {
+        if event.workspace_id != *workspace_id {
+            continue;
+        }
+        let value = serde_json::to_value(&event.payload)?;
+        collect_action_dependency_records(&value, &wanted, &mut authoritative)?;
+    }
+    for (action_id, action) in current {
+        let expected = authoritative.get(action_id).ok_or_else(|| {
+            LifecycleError::Corrupt(format!(
+                "dependency projection disagrees with its ledger for action '{action_id}'"
+            ))
+        })?;
+        let observed = action.dependencies.iter().cloned().collect::<BTreeSet<_>>();
+        if expected != &observed {
+            return Err(LifecycleError::Corrupt(format!(
+                "dependency projection disagrees with its ledger for action '{action_id}'"
+            )));
+        }
     }
     Ok(())
+}
+
+fn collect_action_dependency_records(
+    value: &serde_json::Value,
+    wanted: &BTreeSet<String>,
+    output: &mut BTreeMap<String, BTreeSet<HierarchyPath>>,
+) -> Result<(), LifecycleError> {
+    match value {
+        serde_json::Value::Object(object) => {
+            if let (Some(action_id), Some(dependencies)) = (
+                object.get("action_id").and_then(serde_json::Value::as_str),
+                object
+                    .get("dependencies")
+                    .and_then(serde_json::Value::as_array),
+            ) && wanted.contains(action_id)
+            {
+                let dependencies = dependencies
+                    .iter()
+                    .map(|value| {
+                        value
+                            .as_str()
+                            .ok_or_else(|| {
+                                LifecycleError::Corrupt(
+                                    "ledger action dependency is not a path".into(),
+                                )
+                            })
+                            .and_then(|path| {
+                                HierarchyPath::parse(path).map_err(LifecycleError::from)
+                            })
+                    })
+                    .collect::<Result<BTreeSet<_>, _>>()?;
+                output.insert(action_id.to_owned(), dependencies);
+            }
+            for child in object.values() {
+                collect_action_dependency_records(child, wanted, output)?;
+            }
+        }
+        serde_json::Value::Array(values) => {
+            for child in values {
+                collect_action_dependency_records(child, wanted, output)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_dependency_graph(
+    graph: &BTreeMap<HierarchyPath, BTreeSet<HierarchyPath>>,
+) -> Result<(), String> {
+    ValidatedDependencyGraph::new(graph.clone()).map(|_| ())
 }
 
 async fn append_role_event_in_transaction<C: Serialize>(
@@ -7744,30 +7936,6 @@ async fn read_action_projection(
             .transpose()?,
         dependencies: Vec::new(),
     })
-}
-
-async fn dependencies_satisfied(
-    connection: &Connection,
-    workspace_id: &WorkspaceId,
-    action: &ActionRecord,
-) -> Result<bool, LifecycleError> {
-    for dependency in &action.dependencies {
-        let mut rows = connection
-            .sql_query(
-                "SELECT 1 FROM coordination_action_projection
-                 WHERE workspace_id = ? AND target_path = ? AND state = 'accepted'
-                   AND invalidated_sequence IS NULL LIMIT 1",
-                vec![
-                    Value::Text(workspace_id.to_string()),
-                    Value::Text(dependency.to_string()),
-                ],
-            )
-            .await?;
-        if rows.next().await?.is_none() {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }
 
 async fn lower_precedence_satisfied(

@@ -320,11 +320,18 @@ impl<'a> ContinuationRequest<'a> {
         request: &'a GitEvidenceRequest,
     ) -> Result<Self, ConciseOutputError> {
         let tool = ToolName::GitEvidence;
-        if request.format.is_some() {
-            return Err(invalid_continuation(tool, "format"));
-        }
         if HierarchyPath::parse(&request.path).is_err() {
             return Err(invalid_continuation(tool, "path"));
+        }
+        if request.limit.is_some_and(|limit| limit == 0 || limit > 128) {
+            return Err(invalid_continuation(tool, "limit"));
+        }
+        if let Some(continuation) = &request.continuation
+            && (DigestToken::parse(&continuation.snapshot_digest).is_err()
+                || continuation.span_ids.len() > 128
+                || continuation.next_commit_index > 512)
+        {
+            return Err(invalid_continuation(tool, "continuation"));
         }
         Ok(Self(ContinuationRequestKind::GitEvidence(request)))
     }
@@ -341,16 +348,7 @@ impl<'a> ContinuationRequest<'a> {
         match self.0 {
             ContinuationRequestKind::DocumentRead(request) => ascii_json(request),
             ContinuationRequestKind::DocumentSearch(request) => ascii_json(request),
-            ContinuationRequestKind::GitEvidence(request) => {
-                #[derive(Serialize)]
-                struct WireRequest<'a> {
-                    path: &'a str,
-                }
-
-                ascii_json(&WireRequest {
-                    path: &request.path,
-                })
-            }
+            ContinuationRequestKind::GitEvidence(request) => ascii_json(request),
         }
     }
 }
@@ -769,13 +767,15 @@ mod tests {
 
         let git_evidence = GitEvidenceRequest {
             path: "P01/I01/S01/C01/T01".into(),
-            format: Some(super::super::role::ReadFormat::Json),
+            aggregation: super::super::role::GitEvidenceAggregation::Direct,
+            limit: Some(0),
+            continuation: None,
         };
         assert!(matches!(
             ContinuationRequest::git_evidence(&git_evidence),
             Err(ConciseOutputError::InvalidContinuationRequest {
                 tool: ToolName::GitEvidence,
-                field: "format"
+                field: "limit"
             })
         ));
     }

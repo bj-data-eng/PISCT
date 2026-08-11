@@ -1596,8 +1596,8 @@ async fn prompt_includes_only_direct_dependency_sections_and_frozen_revision() {
     assert_eq!(
         document["planning"]["dependencies"],
         json!([{
-            "path": "P02/I01/S01/C01/T02",
-            "depends_on": "P02/I01/S01/C01/T01",
+            "precedent": "P02/I01/S01/C01/T01",
+            "dependent": "P02/I01/S01/C01/T02",
         }])
     );
     let connection = service.store.database.connect().expect("connection");
@@ -1983,8 +1983,12 @@ async fn task_reviewer_prompt_and_git_read_use_typed_direct_and_recursive_eviden
         1
     );
     assert_eq!(
-        prompt["git_evidence"]["commits"][0]["changed_paths"],
-        json!(["src/lib.rs"])
+        prompt["git_evidence"]["commits"][0]["changes"],
+        json!([{"kind": "A", "path": "src/lib.rs"}])
+    );
+    assert_eq!(
+        prompt["git_evidence"]["commits"][0]["subject"],
+        "implement assignment"
     );
     assert_eq!(
         prompt["git_evidence"]["spans"][0]["repository_basis"]["worktree_root"],
@@ -1995,34 +1999,56 @@ async fn task_reviewer_prompt_and_git_read_use_typed_direct_and_recursive_eviden
     );
 
     for scope in ["P02/I01/S01/C01", "P02/I01/S01", "P02/I01", "P02"] {
-        let evidence = service
+        let direct = service
             .git_evidence(
                 Parameters(GitEvidenceRequest {
                     path: scope.into(),
-                    format: Some(ReadFormat::Json),
+                    aggregation: GitEvidenceAggregation::Direct,
+                    limit: None,
+                    continuation: None,
                 }),
                 caller_metadata(&repository.canonical_path()),
             )
             .await
-            .expect("aggregate evidence")
-            .structured_content
-            .expect("structured aggregate evidence");
+            .expect("selected direct evidence");
+        assert!(direct.structured_content.is_none());
         assert_eq!(
-            evidence["direct"]["commits"]
-                .as_array()
-                .expect("aggregate direct commits")
-                .len(),
-            0,
+            direct
+                .content
+                .first()
+                .and_then(|content| content.as_text())
+                .expect("direct evidence text")
+                .text,
+            "",
             "{scope}"
         );
-        assert_eq!(
-            evidence["recursive"]["commits"]
-                .as_array()
-                .expect("aggregate recursive commits")
-                .len(),
-            1,
-            "{scope}"
+
+        let recursive = service
+            .git_evidence(
+                Parameters(GitEvidenceRequest {
+                    path: scope.into(),
+                    aggregation: GitEvidenceAggregation::Recursive,
+                    limit: None,
+                    continuation: None,
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("selected recursive evidence");
+        assert!(recursive.structured_content.is_none());
+        let evidence = &recursive
+            .content
+            .first()
+            .and_then(|content| content.as_text())
+            .expect("recursive evidence text")
+            .text;
+        assert!(
+            evidence.contains("\"implement assignment\""),
+            "{scope}: {evidence}"
         );
+        assert!(evidence.contains("A \"src/lib.rs\""), "{scope}: {evidence}");
+        assert!(!evidence.contains("Direct"), "{scope}: {evidence}");
+        assert!(!evidence.contains("Recursive"), "{scope}: {evidence}");
     }
 }
 

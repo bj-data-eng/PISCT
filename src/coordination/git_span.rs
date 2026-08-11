@@ -5,6 +5,7 @@ use std::{
 };
 
 use gix::bstr::ByteSlice;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -185,11 +186,13 @@ impl AssignmentGitBasis {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct DerivedCommit {
     object_id: GitObjectId,
     tree_id: GitObjectId,
     parents: Vec<GitObjectId>,
-    changed_paths: Vec<RepositoryRelativePath>,
+    subject: String,
+    changes: Vec<DerivedPathChange>,
 }
 
 impl DerivedCommit {
@@ -197,13 +200,15 @@ impl DerivedCommit {
         object_id: GitObjectId,
         tree_id: GitObjectId,
         parents: Vec<GitObjectId>,
-        changed_paths: Vec<RepositoryRelativePath>,
+        subject: String,
+        changes: Vec<DerivedPathChange>,
     ) -> Self {
         Self {
             object_id,
             tree_id,
             parents,
-            changed_paths,
+            subject,
+            changes,
         }
     }
 
@@ -211,8 +216,12 @@ impl DerivedCommit {
         &self.object_id
     }
 
-    pub(super) fn changed_paths(&self) -> &[RepositoryRelativePath] {
-        &self.changed_paths
+    pub(super) fn subject(&self) -> &str {
+        &self.subject
+    }
+
+    pub(super) fn changes(&self) -> &[DerivedPathChange] {
+        &self.changes
     }
 
     pub(super) fn parents(&self) -> &[GitObjectId] {
@@ -221,6 +230,54 @@ impl DerivedCommit {
 
     pub(super) const fn tree_id(&self) -> &GitObjectId {
         &self.tree_id
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(super) enum GitPathChangeKind {
+    #[serde(rename = "A")]
+    #[schemars(rename = "A")]
+    Added,
+    #[serde(rename = "M")]
+    #[schemars(rename = "M")]
+    Modified,
+    #[serde(rename = "D")]
+    #[schemars(rename = "D")]
+    Deleted,
+    #[serde(rename = "T")]
+    #[schemars(rename = "T")]
+    TypeChanged,
+}
+
+impl GitPathChangeKind {
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Added => "A",
+            Self::Modified => "M",
+            Self::Deleted => "D",
+            Self::TypeChanged => "T",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DerivedPathChange {
+    kind: GitPathChangeKind,
+    path: RepositoryRelativePath,
+}
+
+impl DerivedPathChange {
+    pub(super) const fn new(kind: GitPathChangeKind, path: RepositoryRelativePath) -> Self {
+        Self { kind, path }
+    }
+
+    pub(super) const fn kind(&self) -> GitPathChangeKind {
+        self.kind
+    }
+
+    pub(super) const fn path(&self) -> &RepositoryRelativePath {
+        &self.path
     }
 }
 
@@ -464,9 +521,16 @@ fn derive_span_blocking(
             .parent_ids()
             .map(|id| GitObjectId::parse(id.to_string()).map_err(SpanError::Model))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut changed_paths = BTreeSet::new();
+        let subject = commit
+            .message()
+            .map_err(|error| SpanError::Open(error.to_string()))?
+            .summary()
+            .to_str()
+            .map_err(|error| SpanError::Open(error.to_string()))?
+            .to_owned();
+        let mut changes = std::collections::BTreeMap::new();
         if parents.is_empty() {
-            collect_changed_paths(&repository.empty_tree(), &tree, &mut changed_paths)?;
+            collect_changes(&repository.empty_tree(), &tree, &mut changes)?;
         } else {
             for parent in commit.parent_ids() {
                 let parent_object = parent
@@ -478,10 +542,10 @@ fn derive_span_blocking(
                 let parent_tree = parent_commit
                     .tree()
                     .map_err(|error| SpanError::Open(error.to_string()))?;
-                collect_changed_paths(&parent_tree, &tree, &mut changed_paths)?;
+                collect_changes(&parent_tree, &tree, &mut changes)?;
             }
         }
-        for changed_path in &changed_paths {
+        for changed_path in changes.keys() {
             if !basis.authorized_write_set().owns(changed_path) {
                 return Err(SpanError::OutOfScope(changed_path.clone()));
             }
@@ -490,7 +554,11 @@ fn derive_span_blocking(
             object_id: GitObjectId::parse(commit.id().to_string()).map_err(SpanError::Model)?,
             tree_id: GitObjectId::parse(tree.id().to_string()).map_err(SpanError::Model)?,
             parents,
-            changed_paths: changed_paths.into_iter().collect(),
+            subject,
+            changes: changes
+                .into_iter()
+                .map(|(path, kind)| DerivedPathChange::new(kind, path))
+                .collect(),
         });
     }
     if head_commit.id().to_string() != observed.head_commit().as_str() {
@@ -502,10 +570,10 @@ fn derive_span_blocking(
     })
 }
 
-fn collect_changed_paths(
+fn collect_changes(
     old_tree: &gix::Tree<'_>,
     new_tree: &gix::Tree<'_>,
-    output: &mut BTreeSet<RepositoryRelativePath>,
+    output: &mut std::collections::BTreeMap<RepositoryRelativePath, GitPathChangeKind>,
 ) -> Result<(), SpanError> {
     let mut changes = old_tree
         .changes()
@@ -520,14 +588,18 @@ fn collect_changed_paths(
                     location,
                     entry_mode,
                     ..
+                } => {
+                    if !entry_mode.is_tree() {
+                        insert_change(location, GitPathChangeKind::Added, output)?;
+                    }
                 }
-                | gix::object::tree::diff::Change::Deletion {
+                gix::object::tree::diff::Change::Deletion {
                     location,
                     entry_mode,
                     ..
                 } => {
                     if !entry_mode.is_tree() {
-                        insert_path(location, output)?;
+                        insert_change(location, GitPathChangeKind::Deleted, output)?;
                     }
                 }
                 gix::object::tree::diff::Change::Modification {
@@ -537,7 +609,12 @@ fn collect_changed_paths(
                     ..
                 } => {
                     if !previous_entry_mode.is_tree() || !entry_mode.is_tree() {
-                        insert_path(location, output)?;
+                        let kind = if previous_entry_mode.kind() == entry_mode.kind() {
+                            GitPathChangeKind::Modified
+                        } else {
+                            GitPathChangeKind::TypeChanged
+                        };
+                        insert_change(location, kind, output)?;
                     }
                 }
                 gix::object::tree::diff::Change::Rewrite {
@@ -545,8 +622,8 @@ fn collect_changed_paths(
                     location,
                     ..
                 } => {
-                    insert_path(source_location, output)?;
-                    insert_path(location, output)?;
+                    insert_change(source_location, GitPathChangeKind::Deleted, output)?;
+                    insert_change(location, GitPathChangeKind::Added, output)?;
                 }
             }
             Ok::<_, SpanError>(std::ops::ControlFlow::Continue(()))
@@ -555,13 +632,22 @@ fn collect_changed_paths(
     Ok(())
 }
 
-fn insert_path(
+fn insert_change(
     path: &gix::bstr::BStr,
-    output: &mut BTreeSet<RepositoryRelativePath>,
+    kind: GitPathChangeKind,
+    output: &mut std::collections::BTreeMap<RepositoryRelativePath, GitPathChangeKind>,
 ) -> Result<(), SpanError> {
     let path = path
         .to_str()
         .map_err(|error| SpanError::Open(error.to_string()))?;
-    output.insert(RepositoryRelativePath::normalize(path.to_owned()).map_err(SpanError::Model)?);
+    let path = RepositoryRelativePath::normalize(path.to_owned()).map_err(SpanError::Model)?;
+    output
+        .entry(path)
+        .and_modify(|existing| {
+            if *existing != kind {
+                *existing = GitPathChangeKind::TypeChanged;
+            }
+        })
+        .or_insert(kind);
     Ok(())
 }

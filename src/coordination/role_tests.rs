@@ -235,6 +235,93 @@ async fn dependency_replay_accepts_valid_events_and_rejects_corrupt_graphs() {
     );
 }
 
+#[tokio::test]
+async fn dependency_display_matches_eligibility_topological_waves() {
+    let (store, workspace_id, project, repository) =
+        lifecycle_store_with_task_count_and_dependencies(4, true).await;
+    accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
+    let task = |index: u8| {
+        HierarchyPath::parse(&format!("P02/I01/S01/C01/T{index:02}")).expect("canonical task path")
+    };
+    store
+        .edit_action_dependencies(&workspace_id, &task(3), 1, vec![task(1)], Vec::new())
+        .await
+        .expect("parallel second-wave dependency");
+    store
+        .edit_action_dependencies(
+            &workspace_id,
+            &task(4),
+            1,
+            vec![task(2), task(3)],
+            Vec::new(),
+        )
+        .await
+        .expect("third-wave dependencies");
+
+    let planning = store
+        .planning_readback(&workspace_id, &project)
+        .await
+        .expect("validated dependency display");
+    let lines = planning
+        .dependencies
+        .iter()
+        .map(|edge| {
+            edge.precedent.as_ref().map_or_else(
+                || edge.dependent.clone(),
+                |precedent| format!("{precedent} -> {}", edge.dependent),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        lines,
+        [
+            "P02/I01/S01/C01/T01",
+            "P02/I01/S01/C01/T01 -> P02/I01/S01/C01/T02",
+            "P02/I01/S01/C01/T01 -> P02/I01/S01/C01/T03",
+            "P02/I01/S01/C01/T02 -> P02/I01/S01/C01/T04",
+            "P02/I01/S01/C01/T03 -> P02/I01/S01/C01/T04",
+        ]
+    );
+    assert_eq!(
+        store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("first eligible topological root")
+            .target_path,
+        task(1)
+    );
+}
+
+#[tokio::test]
+async fn dependency_display_rejects_projection_disagreement() {
+    let (store, workspace_id, project, repository) =
+        lifecycle_store_with_task_count_and_dependencies(3, true).await;
+    accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
+    let connection = store.database.connect().expect("dependency connection");
+    connection
+        .sql_execute(
+            "INSERT INTO coordination_action_dependencies (action_id, dependency_path)
+             SELECT action_id, 'P02/I01/S01/C01/T02'
+             FROM coordination_action_projection
+             WHERE workspace_id = ? AND target_path = 'P02/I01/S01/C01/T03'
+               AND action_kind = 'implement' AND invalidated_sequence IS NULL",
+            vec![turso::Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .expect("corrupt dependency projection only");
+
+    let error = store
+        .planning_readback(&workspace_id, &project)
+        .await
+        .expect_err("display must fail when projection differs from its ledger");
+    assert!(
+        error
+            .to_string()
+            .contains("dependency projection disagrees"),
+        "unexpected dependency disagreement: {error}"
+    );
+}
+
 #[test]
 fn check_policy_denies_unknown_fields_and_duplicate_ids() {
     let unknown = br#"{

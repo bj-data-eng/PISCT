@@ -12,27 +12,28 @@ use turso::{Connection, Error as TursoError, Value};
 use super::{
     domain::{
         ActionKind, AssignmentId, ContentDigest, ContextDigest, CoordinationRole, GitBasisId,
-        GitObjectId, GitSpanId, PlanningSnapshotId, RepositoryId, RepositoryRelativePath,
-        WorkspaceId, WorktreeId,
+        GitObjectId, GitSpanId, PlanningSnapshotId, RepositoryId, WorkspaceId, WorktreeId,
     },
     git_adapter::{GitAdapterError, RepositoryObservation, inspect_worktree},
     git_journal::{GitJournalError, append_checkpoint},
     git_span::{
-        AssignmentGitBasis, AuthorizedWriteSet, DerivedCommit, DerivedGitSpan, SpanError,
-        derive_generated_submission_span, derive_stable_submission_span,
+        AssignmentGitBasis, AuthorizedWriteSet, DerivedCommit, DerivedGitSpan, DerivedPathChange,
+        SpanError, derive_generated_submission_span, derive_stable_submission_span,
     },
     lifecycle::project_of,
     path::HierarchyPath,
     role::{
-        GitCommitView, GitEvidenceAggregation, GitEvidenceSetView, GitEvidenceView, GitSpanView,
-        RepositoryBasisView,
+        GitCommitView, GitEvidenceAggregation, GitEvidenceSetView, GitEvidenceView,
+        GitPathChangeView, GitSpanView, RepositoryBasisView,
     },
     store::{CoordinationStore, RetainedRepositoryMutationDiagnostic},
     transaction_boundary::{MutationClassification, MutationProcedure},
 };
 
 #[cfg(test)]
-use super::git_journal::reduce_events;
+use super::{
+    domain::RepositoryRelativePath, git_journal::reduce_events, git_span::GitPathChangeKind,
+};
 
 #[derive(Debug)]
 pub(super) enum GitStoreError {
@@ -325,6 +326,7 @@ pub(super) struct ReviewGitEvidence {
 
 #[derive(Debug, Clone)]
 struct EvidenceSpan {
+    span_id: String,
     path: HierarchyPath,
     basis: AssignmentGitBasis,
     head_commit: GitObjectId,
@@ -790,6 +792,34 @@ impl CoordinationStore {
         Ok(view)
     }
 
+    pub(super) async fn selected_git_evidence(
+        &self,
+        workspace_id: &WorkspaceId,
+        scope: &HierarchyPath,
+        aggregation: GitEvidenceAggregation,
+        span_ids: Option<&[String]>,
+    ) -> Result<(GitEvidenceSetView, Vec<String>), GitStoreError> {
+        let connection = self.database.connect()?;
+        let spans = match span_ids {
+            Some(span_ids) => {
+                read_exact_evidence_spans(&connection, workspace_id, scope, aggregation, span_ids)
+                    .await?
+            }
+            None => read_current_evidence_spans(&connection, workspace_id, scope).await?,
+        };
+        let selected = spans
+            .iter()
+            .filter(|span| {
+                span.path == *scope
+                    || (aggregation == GitEvidenceAggregation::Recursive
+                        && span.path.is_descendant_of(scope))
+            })
+            .collect::<Vec<_>>();
+        let selected_ids = selected.iter().map(|span| span.span_id.clone()).collect();
+        let evidence = evidence_set(aggregation, selected.into_iter())?;
+        Ok((evidence, selected_ids))
+    }
+
     #[cfg(test)]
     pub(super) async fn review_git_evidence(
         &self,
@@ -927,9 +957,91 @@ async fn read_current_evidence_spans(
             });
         }
         spans.push(EvidenceSpan {
+            span_id,
             path,
             basis,
             head_commit,
+            commits,
+        });
+    }
+    Ok(spans)
+}
+
+async fn read_exact_evidence_spans(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    scope: &HierarchyPath,
+    aggregation: GitEvidenceAggregation,
+    span_ids: &[String],
+) -> Result<Vec<EvidenceSpan>, GitStoreError> {
+    if span_ids.len() > MAX_GIT_EVIDENCE_SPANS
+        || span_ids.iter().collect::<BTreeSet<_>>().len() != span_ids.len()
+    {
+        return Err(GitStoreError::Corrupt(
+            "Git evidence continuation span identities are invalid".into(),
+        ));
+    }
+    let mut spans = Vec::with_capacity(span_ids.len());
+    let mut payload_budget = EvidencePayloadBudget::default();
+    let mut commit_count = 0_usize;
+    for span_id in span_ids {
+        GitSpanId::parse(span_id.clone())
+            .map_err(|error| GitStoreError::Corrupt(error.to_string()))?;
+        let mut rows = connection
+            .sql_query(
+                "SELECT span.target_path, span.head_commit,
+                        length(CAST(basis.basis_json AS BLOB)), basis.basis_json
+                 FROM coordination_git_spans span
+                 JOIN coordination_git_bases basis
+                   ON basis.git_basis_id = span.git_basis_id
+                  AND basis.assignment_id = span.assignment_id
+                  AND basis.workspace_id = span.workspace_id
+                 WHERE span.workspace_id = ? AND span.git_span_id = ? LIMIT 2",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(span_id.clone()),
+                ],
+            )
+            .await?;
+        let row = rows.next().await?.ok_or_else(|| {
+            GitStoreError::Corrupt("captured Git evidence snapshot is unavailable".into())
+        })?;
+        if rows.next().await?.is_some() {
+            return Err(GitStoreError::Corrupt(
+                "captured Git evidence span identity is ambiguous".into(),
+            ));
+        }
+        let path = HierarchyPath::parse(&row.get::<String>(0)?)
+            .map_err(|error| GitStoreError::Corrupt(error.to_string()))?;
+        let in_scope = path == *scope
+            || (aggregation == GitEvidenceAggregation::Recursive && path.is_descendant_of(scope));
+        if !in_scope {
+            return Err(GitStoreError::Corrupt(
+                "captured Git evidence continuation changes scope or aggregation".into(),
+            ));
+        }
+        let basis_bytes = usize::try_from(row.get::<i64>(2)?)
+            .map_err(|_| GitStoreError::Corrupt("negative Git basis length".into()))?;
+        require_payload_limit(
+            "assignment basis JSON",
+            basis_bytes,
+            MAX_GIT_BASIS_JSON_BYTES,
+        )?;
+        payload_budget.consume(basis_bytes)?;
+        let commits = read_bounded_span_commits(connection, span_id, &mut payload_budget).await?;
+        commit_count = commit_count.saturating_add(commits.len());
+        if commit_count > MAX_GIT_EVIDENCE_COMMITS {
+            return Err(GitStoreError::EvidenceLimitExceeded {
+                spans: spans.len() + 1,
+                commits: commit_count,
+            });
+        }
+        spans.push(EvidenceSpan {
+            span_id: span_id.clone(),
+            path,
+            basis: serde_json::from_str(&row.get::<String>(3)?)?,
+            head_commit: GitObjectId::parse(row.get::<String>(1)?)
+                .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
             commits,
         });
     }
@@ -997,10 +1109,14 @@ fn git_commit_view(commit: &DerivedCommit) -> GitCommitView {
             .iter()
             .map(|parent| parent.as_str().to_owned())
             .collect(),
-        changed_paths: commit
-            .changed_paths()
+        subject: commit.subject().to_owned(),
+        changes: commit
+            .changes()
             .iter()
-            .map(|path| path.as_str().to_owned())
+            .map(|change| GitPathChangeView {
+                kind: change.kind(),
+                path: change.path().as_str().to_owned(),
+            })
             .collect(),
     }
 }
@@ -1183,6 +1299,13 @@ struct EncodedCommitPayload {
     changed_paths_json: String,
 }
 
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredCommitEvidence {
+    subject: String,
+    changes: Vec<DerivedPathChange>,
+}
+
 fn encode_span_commit_payloads(
     span: &DerivedGitSpan,
 ) -> Result<Vec<EncodedCommitPayload>, GitStoreError> {
@@ -1201,11 +1324,14 @@ fn encode_span_commit_payloads(
         )?;
         require_payload_limit(
             "commit changed-path count",
-            commit.changed_paths().len(),
+            commit.changes().len(),
             MAX_GIT_COMMIT_CHANGED_PATHS,
         )?;
         let parents_json = serde_json::to_string(commit.parents())?;
-        let changed_paths_json = serde_json::to_string(commit.changed_paths())?;
+        let changed_paths_json = serde_json::to_string(&StoredCommitEvidence {
+            subject: commit.subject().to_owned(),
+            changes: commit.changes().to_vec(),
+        })?;
         require_payload_limit(
             "commit parents JSON",
             parents_json.len(),
@@ -1601,18 +1727,24 @@ fn decode_stored_commit(
         MAX_GIT_COMMIT_CHANGED_PATHS_JSON_BYTES,
     )?;
     let parents = serde_json::from_str::<Vec<GitObjectId>>(&parents_json)?;
-    let changed_paths = serde_json::from_str::<Vec<RepositoryRelativePath>>(&changed_paths_json)?;
+    let evidence =
+        serde_json::from_str::<StoredCommitEvidence>(&changed_paths_json).map_err(|_| {
+            GitStoreError::Corrupt(
+                "captured Git commit evidence lacks a subject or path change kind".into(),
+            )
+        })?;
     require_payload_limit("commit parent count", parents.len(), MAX_GIT_COMMIT_PARENTS)?;
     require_payload_limit(
         "commit changed-path count",
-        changed_paths.len(),
+        evidence.changes.len(),
         MAX_GIT_COMMIT_CHANGED_PATHS,
     )?;
     Ok(DerivedCommit::from_parts(
         GitObjectId::parse(commit_id).map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
         GitObjectId::parse(tree_id).map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
         parents,
-        changed_paths,
+        evidence.subject,
+        evidence.changes,
     ))
 }
 
@@ -1728,7 +1860,11 @@ mod evidence_bound_tests {
             object_id('a'),
             object_id('b'),
             Vec::new(),
-            changed_paths(MAX_GIT_COMMIT_CHANGED_PATHS + 1),
+            "subject".into(),
+            changed_paths(MAX_GIT_COMMIT_CHANGED_PATHS + 1)
+                .into_iter()
+                .map(|path| DerivedPathChange::new(GitPathChangeKind::Modified, path))
+                .collect(),
         );
         let span = DerivedGitSpan::from_parts(object_id('a'), vec![commit]);
 
@@ -1772,8 +1908,14 @@ mod evidence_bound_tests {
 
     #[test]
     fn stored_payload_rejects_decoded_changed_path_overflow() {
-        let paths_json = serde_json::to_string(&changed_paths(MAX_GIT_COMMIT_CHANGED_PATHS + 1))
-            .expect("changed paths serialize");
+        let paths_json = serde_json::to_string(&StoredCommitEvidence {
+            subject: "subject".into(),
+            changes: changed_paths(MAX_GIT_COMMIT_CHANGED_PATHS + 1)
+                .into_iter()
+                .map(|path| DerivedPathChange::new(GitPathChangeKind::Modified, path))
+                .collect(),
+        })
+        .expect("changed paths serialize");
         let error =
             decode_stored_commit("a".repeat(40), "b".repeat(40), "[]".to_owned(), paths_json)
                 .expect_err("decoded changed paths must be bounded");
@@ -1827,7 +1969,11 @@ mod evidence_bound_tests {
                     commit_id: "a".repeat(40),
                     tree_id: "b".repeat(40),
                     parents: Vec::new(),
-                    changed_paths: vec![oversized_path],
+                    subject: "subject".into(),
+                    changes: vec![GitPathChangeView {
+                        kind: GitPathChangeKind::Modified,
+                        path: oversized_path,
+                    }],
                 }],
             },
             recursive: GitEvidenceSetView {

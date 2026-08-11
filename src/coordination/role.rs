@@ -637,32 +637,27 @@ pub struct StatusRequest {
     pub review_page: Option<ReviewPageInput>,
 }
 
-#[derive(Debug, Clone, JsonSchema)]
-#[schemars(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct GitEvidenceRequest {
     /// Canonical P/I/S/C/T evidence scope.
     pub path: String,
-    #[schemars(skip)]
-    pub format: Option<ReadFormat>,
+    pub aggregation: GitEvidenceAggregation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 128))]
+    pub limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<GitEvidenceContinuationInput>,
 }
 
-impl<'de> Deserialize<'de> for GitEvidenceRequest {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct WireRequest {
-            path: String,
-        }
-
-        let request = WireRequest::deserialize(deserializer)?;
-        Ok(Self {
-            path: request.path,
-            format: None,
-        })
-    }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GitEvidenceContinuationInput {
+    pub snapshot_digest: String,
+    #[schemars(length(max = 128))]
+    pub span_ids: Vec<String>,
+    #[schemars(range(min = 0, max = 512))]
+    pub next_commit_index: u32,
 }
 
 #[derive(Debug, Clone, JsonSchema)]
@@ -1018,7 +1013,15 @@ pub struct GitCommitView {
     pub commit_id: String,
     pub tree_id: String,
     pub parents: Vec<String>,
-    pub changed_paths: Vec<String>,
+    pub subject: String,
+    pub changes: Vec<GitPathChangeView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GitPathChangeView {
+    pub kind: super::git_span::GitPathChangeKind,
+    pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1044,6 +1047,13 @@ pub struct GitEvidenceView {
     pub path: String,
     pub direct: GitEvidenceSetView,
     pub recursive: GitEvidenceSetView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct GitEvidenceReadView {
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(super) concise: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1283,8 +1293,9 @@ pub struct PlanningStatusView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DependencyEdgeView {
-    pub path: String,
-    pub depends_on: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub precedent: Option<String>,
+    pub dependent: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]

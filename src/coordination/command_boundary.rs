@@ -30,8 +30,8 @@ use super::{
         DocumentReadRequest, DocumentReadSelectionInput, DocumentReadView,
         DocumentSearchArchivedInput, DocumentSearchBasisInput, DocumentSearchInput,
         DocumentSearchQueryInput, DocumentSearchView, DocumentSourceInput, DocumentView,
-        GitEvidenceRequest, GitEvidenceView, OperationResult, ReadFormat, SectionKindInput,
-        StatusRequest, StatusView,
+        GitEvidenceContinuationInput, GitEvidenceReadView, GitEvidenceRequest, OperationResult,
+        ReadFormat, SectionKindInput, StatusRequest, StatusView,
     },
     search::{
         ClosedDocumentSearchBasis, ClosedDocumentSearchRequest, DocumentSearchRequest,
@@ -936,6 +936,125 @@ fn concise_document_read_error(error: ConciseOutputError) -> ToolError {
     })
 }
 
+fn git_evidence_failure(
+    code: &'static str,
+    message: impl Into<String>,
+    retryable: bool,
+) -> ToolError {
+    ToolError::Domain(super::mcp::ToolFailure {
+        code,
+        message: message.into(),
+        retryable,
+        path: None,
+        expected_generation: None,
+        observed_generation: None,
+    })
+}
+
+fn concise_git_evidence_error(error: ConciseOutputError) -> ToolError {
+    let code = match error {
+        ConciseOutputError::ResponseTooLarge => "response_too_large",
+        _ => "invalid_input",
+    };
+    git_evidence_failure(code, error.to_string(), false)
+}
+
+pub(super) fn render_git_evidence_page(
+    request: &GitEvidenceRequest,
+    evidence: &super::role::GitEvidenceSetView,
+    span_ids: &[String],
+    snapshot_digest: &ContentDigest,
+    start: usize,
+    limit: usize,
+) -> Result<String, ToolError> {
+    let mut header = String::new();
+    for span in &evidence.spans {
+        use std::fmt::Write as _;
+        writeln!(
+            header,
+            "{} {}..{}",
+            span.path, span.repository_basis.base_commit, span.head_commit
+        )
+        .expect("writing to String cannot fail");
+    }
+    let page_end = start.saturating_add(limit).min(evidence.commits.len());
+    let continuation_for =
+        |next_commit_index: usize| -> Result<Option<ContinuationLine>, ToolError> {
+            if next_commit_index >= evidence.commits.len() {
+                return Ok(None);
+            }
+            let next = GitEvidenceRequest {
+                path: request.path.clone(),
+                aggregation: request.aggregation,
+                limit: request.limit,
+                continuation: Some(GitEvidenceContinuationInput {
+                    snapshot_digest: snapshot_digest.as_str().to_owned(),
+                    span_ids: span_ids.to_vec(),
+                    next_commit_index: u32::try_from(next_commit_index)
+                        .map_err(|_| invalid("Git evidence continuation index is too large"))?,
+                }),
+            };
+            let request =
+                ContinuationRequest::git_evidence(&next).map_err(concise_git_evidence_error)?;
+            ContinuationLine::new(&request, ResponseByteBudget::maximum())
+                .map(Some)
+                .map_err(concise_git_evidence_error)
+        };
+
+    let initial_continuation = continuation_for(start)?;
+    let mut output = ConciseOutputBuilder::new(ResponseByteBudget::maximum());
+    if !header.is_empty() {
+        output
+            .try_push(&header, initial_continuation)
+            .map_err(concise_git_evidence_error)?;
+    }
+    for (emitted, (index, commit)) in evidence
+        .commits
+        .iter()
+        .enumerate()
+        .take(page_end)
+        .skip(start)
+        .enumerate()
+    {
+        use std::fmt::Write as _;
+        let mut block = String::new();
+        writeln!(
+            block,
+            "{} {}",
+            commit.commit_id,
+            AsciiJsonString::new(&commit.subject)
+        )
+        .expect("writing to String cannot fail");
+        for change in &commit.changes {
+            writeln!(
+                block,
+                "{} {}",
+                change.kind.as_str(),
+                AsciiJsonString::new(&change.path)
+            )
+            .expect("writing to String cannot fail");
+        }
+        let next = continuation_for(index + 1)?;
+        if !output
+            .try_push(&block, next)
+            .map_err(concise_git_evidence_error)?
+        {
+            if emitted == 0 {
+                return Err(git_evidence_failure(
+                    "response_too_large",
+                    "one complete captured Git commit does not fit the response",
+                    false,
+                ));
+            }
+            break;
+        }
+    }
+    if header.is_empty() && evidence.commits.is_empty() {
+        return Ok(String::new());
+    }
+    Ok(output.finish())
+}
+
 fn invalid_document_read_continuation() -> ToolError {
     document_read_error(CoordinationStoreError::InvalidDocumentReadContinuation)
 }
@@ -1590,8 +1709,17 @@ impl CoordinationCommandBoundary {
         &self,
         canonical_repository: &str,
         request: GitEvidenceRequest,
-    ) -> Result<GitEvidenceView, ToolError> {
+    ) -> Result<GitEvidenceReadView, ToolError> {
         let path = parse_path(&request.path)?;
+        let limit = usize::try_from(request.limit.unwrap_or(32))
+            .map_err(|_| invalid("Git evidence limit is too large"))?;
+        if !(1..=128).contains(&limit) {
+            return Err(invalid("Git evidence limit must be in 1..=128"));
+        }
+        let span_ids = request
+            .continuation
+            .as_ref()
+            .map(|continuation| continuation.span_ids.as_slice());
         let runtime = self
             .store
             .workspace_for_repository(canonical_repository)
@@ -1600,10 +1728,40 @@ impl CoordinationCommandBoundary {
             .ok_or_else(|| invalid("workspace is not registered"))?;
         let workspace_id = runtime.workspace_id();
         self.require_project_registered(workspace_id, &path).await?;
-        self.store
-            .git_evidence(workspace_id, &path)
+        let (evidence, captured_span_ids) = self
+            .store
+            .selected_git_evidence(workspace_id, &path, request.aggregation, span_ids)
             .await
-            .map_err(tool_error)
+            .map_err(tool_error)?;
+        let snapshot_digest = ContentDigest::parse(super::sha256::digest_hex(
+            &serde_json::to_vec(&(path.to_string(), request.aggregation, &evidence))
+                .map_err(tool_error)?,
+        ))
+        .map_err(tool_error)?;
+        let start = request
+            .continuation
+            .as_ref()
+            .map_or(0, |continuation| continuation.next_commit_index as usize);
+        if let Some(continuation) = &request.continuation
+            && (continuation.snapshot_digest != snapshot_digest.as_str()
+                || continuation.span_ids != captured_span_ids
+                || start > evidence.commits.len())
+        {
+            return Err(git_evidence_failure(
+                "stale_generation",
+                "captured Git evidence continuation is stale",
+                true,
+            ));
+        }
+        let concise = render_git_evidence_page(
+            &request,
+            &evidence,
+            &captured_span_ids,
+            &snapshot_digest,
+            start,
+            limit,
+        )?;
+        Ok(GitEvidenceReadView { concise })
     }
 
     pub(super) async fn snapshot(

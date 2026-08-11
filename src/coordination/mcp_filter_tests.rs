@@ -44,6 +44,13 @@ pub(super) mod workspace_admission {
     }
 }
 
+pub(super) mod evidence_reads {
+    #[tokio::test]
+    async fn git_evidence_schema_requires_one_selected_aggregation_and_closed_page() {
+        crate::coordination::mcp::tests::evidence_reads::verify_git_evidence_schema_requires_one_selected_aggregation_and_closed_page().await;
+    }
+}
+
 pub(super) mod router_schema {
     use crate::{CoordinationService, ToolName};
 
