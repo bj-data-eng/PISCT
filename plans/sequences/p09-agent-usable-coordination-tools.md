@@ -4,13 +4,13 @@
 
 - Owning repository: `surgeist-agent`
 - Initiative baseline: `main` at
-  `a6a83a9a242f3a9c0a411feed9216a1ea19a72bb`
+  `9fdffbf7046c4fe4bf05e7ed17e72d4d49527aa8`
 - Reviewed specification:
   `plans/specs/p09-agent-usable-coordination-tools.md`
 - Reviewed specification commit:
-  `a6a83a9a242f3a9c0a411feed9216a1ea19a72bb`
+  `9fdffbf7046c4fe4bf05e7ed17e72d4d49527aa8`
 - Reviewed specification normalized SHA-256:
-  `5520c0a671d705f93fd7147e77506a8170275752eaa5d646d6cd9fd30bf3672e`
+  `d84683b85cf8b676acc8a3d757beaa73606af89324198bd53c56731207fcfb7d`
 - Initiative boundary: one standalone leaf initiative covering the local MCP,
   persistence and replay, runtime, dashboard, conformance, public Rust surface,
   documentation, plugin metadata, and tracked bundled guidance. Root integration,
