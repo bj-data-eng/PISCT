@@ -2,21 +2,21 @@
 
 ## P09-S00. Administrative status
 
-This specification is tentative. It records the issue-tool and central
-coordination-loop decisions resolved through direct user discussion and source
-inspection, but it is not reviewed planning authority and does not authorize
-implementation. No implementation sequence or cycle plan may consume it until
-the remaining coordination-tool families have been evaluated, the initiative
-boundary is finite, and a `surgeist-planning-reviewer` returns a clean verdict
-on the resulting semantic revision.
+This specification is tentative. It records the issue-tool, central
+coordination-loop, and document-search decisions resolved through direct user
+discussion and source inspection, but it is not reviewed planning authority and
+does not authorize implementation. No implementation sequence or cycle plan may
+consume it until the remaining coordination-tool families have been evaluated,
+the initiative boundary is finite, and a `surgeist-planning-reviewer` returns a
+clean verdict on the resulting semantic revision.
 
-This revision settles the issue domain and the agent-facing contract of the
-`status -> next -> prompt -> verify -> submit` loop. Document discovery and the
-remaining evidence, navigation, authoring, publication, dashboard, and
-administrative families remain outside this revision. Later tentative revisions
-may add independently resolved tool-family sections to the same initiative;
-they must not reinterpret settled decisions without recording the changed
-behavior explicitly.
+This revision settles the issue domain, the agent-facing contract of the
+`status -> next -> prompt -> verify -> submit` loop, and `document_search`.
+`document_read` and the remaining evidence, navigation, authoring, publication,
+dashboard, and administrative families remain outside this revision. Later
+tentative revisions may add independently resolved tool-family sections to the
+same initiative; they must not reinterpret settled decisions without recording
+the changed behavior explicitly.
 
 ## P09-S01. Outcome
 
@@ -85,6 +85,10 @@ handoff.
 - Explicit distinction among mechanical continuations, legal operation
   affordances, agent decisions, non-tool work, and terminal state.
 - Receipt-backed exact retry for every coordinator submission outcome.
+- Explicit-basis document search across titles, section headings, and bodies
+  using literal matching or Turso-native regular expressions.
+- Meaning-first document/section hits, match-centered excerpts, explainable
+  deterministic ordering, cursor-pinned pages, and compact typed references.
 
 ### P09-S02.2. Excluded
 
@@ -106,12 +110,13 @@ handoff.
 - Backward-compatible MCP aliases, schema migration for pre-P09 databases, or
   preservation of development-only database contents. An incompatible existing
   catalog is rejected explicitly and never overwritten silently.
-- Changes to document discovery, standalone Git evidence, commit validation,
+- Changes to `document_read`, standalone Git evidence, commit validation,
   dashboard navigation, compiled help, administration, or the detailed
   authoring/publication contracts in this tentative revision.
-- A root repository change, API artifact, gitlink, sibling dependency, new Cargo
-  dependency, new feature, CI workflow, repository hook, or any Surgeist-owned
-  `unsafe` code.
+- A root repository change, API artifact, gitlink, sibling dependency, Cargo
+  dependency other than a direct declaration of Turso's already-locked Rust
+  regex engine, new feature, CI workflow, repository hook, or any
+  Surgeist-owned `unsafe` code.
 
 ## P09-S03. Current evidence and confirmed usability defects
 
@@ -192,6 +197,39 @@ These are presentation and protocol-usability defects. P09 does not weaken the
 deterministic selector, frozen assignment authority, accepted-tree verification,
 Git ownership, lifecycle transition table, or corruption checks that produce
 the facts.
+
+### P09-S03.3. Document search
+
+The current search correctly treats SQL wildcard characters as literal input,
+holds one deferred read transaction, validates candidate count and identity
+bytes before materialization, sorts the complete draft/revision union before
+limiting, uses numeric hierarchy ordering, and excludes the first omitted row
+from its payload charge. Its agent contract remains too ambiguous and lossy:
+
+- `include_revisions` mixes mutable drafts with every immutable revision instead
+  of naming an authoritative document basis. Repeated historical content can
+  dominate results, while an implementation agent cannot request the exact
+  snapshot frozen into its assignment.
+- search covers section headings and bodies but not document titles;
+- the only query is one ASCII-case-insensitive literal substring;
+- results omit document title, section number, section kind, matched field,
+  match range, document generation or snapshot basis, and a compact exact source
+  reference;
+- excerpts truncate the selected heading or body from byte zero rather than
+  around the match, so a body result can omit the text that caused the match;
+- ordering is canonical path, revision, and section UUID rather than an
+  explainable semantic field priority followed by document tree order;
+- a `truncated` boolean exposes no cursor-pinned continuation, total, or basis
+  digest; and
+- the retained-candidate payload gate charges complete source heading/body bytes
+  even though the result returns only a bounded excerpt.
+
+Turso `0.8.0-pre.1`, pinned by this repository, natively registers SQL
+`REGEXP` with Rust regex semantics. Invalid patterns return SQL null rather than
+a diagnostic. P09 uses that native operation through bound parameters and adds
+an explicit validity signal to the existing aggregate search statement; it does
+not introduce a custom query grammar, parser, AST, fuzzy matcher, embedding
+model, or raw SQL surface.
 
 ## P09-S04. Agent-usability invariants
 
@@ -861,6 +899,17 @@ without moving lifecycle authority into the MCP adapter:
 | rendering | derive concise meaning-first dashboard/CLI text from structured read models |
 | MCP adapter/registry | preserve core-loop tool names, remove format branches, and emit complete structured results |
 
+Document search remains decomposed from document reading and editing:
+
+| Area | Responsibility |
+| --- | --- |
+| search query model | basis, literal/regex normalization, field/kind/archive filters, bounds |
+| search basis resolver | assignment, accepted, candidate, draft-set, and explicit-revision guards |
+| search selector | parameterized SQL candidate selection, native-regex validity, scan limits |
+| search presentation | semantic hit classification, match spans/excerpts, ordering, paging, references |
+| MCP adapter | authority, closed request/result schemas, structured-only framing |
+| conformance/tests | basis isolation, regex parity, continuation drift, result budgets, raw stdio |
+
 Public protocol types remain in the intentional coordination protocol boundary.
 Private semantic fields are not made public merely to simplify tests or schema
 generation. Source continues to expose no Surgeist-owned `unsafe` code.
@@ -959,17 +1008,50 @@ generation. Source continues to expose no Surgeist-owned `unsafe` code.
   lifecycle transitions, restart admission, and rebuild behavior remain
   semantically unchanged except for generalized submit receipts.
 
+### P09-S16.6. Document search
+
+- Literal percent, underscore, backslash, ASCII case, non-ASCII exactness, empty,
+  maximum, and over-bound query cases.
+- Native regex anchors, grouping, alternation, repetition, character classes,
+  Unicode, inline flags, invalid syntax, maximum pattern bytes, and expressions
+  that exceed candidate or scan budgets.
+- The aggregate validity sentinel distinguishes invalid regex from a valid
+  zero-match expression without a separate query or duplicate search.
+- Title-only, heading-only, body-only, and multi-field matches return the exact
+  matched fields, centered excerpt, bounded match ranges, and compact source
+  reference.
+- Assignment, accepted, candidate, drafts, and explicit-revision bases cannot
+  leak content across one another or across workspaces.
+- Draft-set or snapshot changes between pages fail stale before returning a
+  mixed-basis page; immutable revision pages remain stable.
+- Exact semantic ordering precedes canonical numeric path, revision, section
+  tree, and UUID tie-breaking and is independent of insertion order.
+- Limits 1 and 128, empty page, exact total, complete continuation, continuation
+  membership, query mismatch, and first-omitted-row accounting.
+- Candidate count, identity bytes, scanned source bytes, and returned payload
+  bytes fail at exact one-over boundaries without partial results.
+- Returned-payload accounting charges document/section cards, match metadata,
+  excerpts, basis, and continuation only, never complete source bodies that are
+  not returned.
+- Search performs no authoritative write and leaves documents, snapshots,
+  lifecycle, issues, findings, assignments, and cursors unchanged.
+
 ## P09-S17. Compatibility, dependency, and artifact effects
 
 - MCP/public Rust: deliberately breaking replacement of the issue tool names,
   requests, results, and closed `ToolName` variants; deliberately breaking
   central-loop result models and removal of their format selectors while
-  retaining the established central-loop tool names. Other non-issue public
-  contracts are unchanged in this revision.
+  retaining the established central-loop tool names; deliberately breaking the
+  `document_search` request/result while retaining its tool name. Other
+  non-issue public contracts are unchanged in this revision.
 - Persistence: deliberately breaking greenfield catalog replacement; no migration
   compatibility requirement and no implicit database destruction.
-- Dependencies/features: none added; existing serde/JSON and Turso SQL capability
-  are sufficient.
+- Dependencies/features: no feature is added. Existing serde/JSON and Turso SQL
+  capability are sufficient for issues and the central loop. Document regex
+  selection uses Turso's existing native `REGEXP`; one direct dependency
+  declaration for the same locked Rust `regex` package is permitted only for
+  selected-result match spans and excerpt derivation, not for a second selector
+  or custom query language.
 - MSRV: unchanged at the repository-declared value.
 - Generated artifacts: none owned by this leaf; compiled descriptors and
   conformance fingerprints remain source-derived test expectations.
@@ -1006,6 +1088,19 @@ generation. Source continues to expose no Surgeist-owned `unsafe` code.
   reason about, retry, reconcile, and replay than one bounded atomic intent.
 - Silently merge probable duplicates: rejected because similarity is evidence,
   not identity or authority.
+- Build a Boolean/pattern query grammar or public AST: rejected because Turso
+  already supplies bounded native regex and a second parser/planner creates
+  avoidable correctness and security surface.
+- Expose raw SQL, raw FTS syntax, or caller-authored predicates: rejected because
+  storage syntax is not a stable public contract and must not become query
+  authority.
+- Retain one `include_revisions` switch over drafts and all history: rejected
+  because search basis must identify the semantic document epoch being searched.
+- Run a separate regex-validation search: rejected because the existing
+  aggregate selection statement can return one native validity sentinel while
+  counting candidates in the same stable transaction.
+- Return prefix-only excerpts for body matches: rejected because an excerpt that
+  omits the matching content is not useful discovery evidence.
 
 ## P09-S19. Tentative issue acceptance
 
@@ -1354,3 +1449,277 @@ when all of these statements remain true after the remaining tool-family audit:
    replay, and corruption invariants remain intact; and
 10. direct service, raw stdio, compiled discovery/help, dashboard adapters,
     guidance, restart, and rebuild tests agree on the complete contract.
+
+## P09-S30. Document-search outcome and tool boundary
+
+P09 retains the registered `document_search` name and replaces its request and
+result shapes. It does not add a second search tool. An agent explicitly selects
+the semantic document basis, searches titles/headings/bodies with either literal
+text or Turso-native regex, receives meaning-first stable hits, and continues a
+cursor-pinned page without mixing document epochs.
+
+`document_search` remains read-only. It neither creates a persistent search
+session nor advances an allocation, issue, document, lifecycle, or role cursor.
+Its continuation is derived from the normalized request, basis digest, and last
+retained stable position.
+
+This section defines compact document and section references emitted by search.
+It does not settle the subsequent `document_read` request, batching, body-page,
+or planning-readback contract; that tool remains a separate audit.
+
+## P09-S31. Document-search request
+
+The authored request is equivalent to:
+
+```text
+DocumentSearchRequest {
+  scope,
+  basis,
+  query,
+  fields?,
+  section_kinds?,
+  archived?,
+  limit?,
+  basis_digest?,
+  after?
+}
+```
+
+`scope` is one canonical P/I/S/C/T path. Search uses parsed hierarchy ancestry,
+never unvalidated textual prefix semantics. The caller workspace must own the
+scope and every selected source.
+
+`fields`, when present, is a nonempty duplicate-free subset of `title`,
+`heading`, and `body`. Omission means all three in canonical order. A
+`section_kinds` filter is a duplicate-free subset of the existing closed section
+kinds and applies to section hits; it does not silently remove a matching
+document title. `archived` is `exclude`, `include`, or `only` and defaults to
+`exclude`.
+
+`limit` defaults to 32 and is bounded from 1 through 128. `basis_digest` and
+`after` are both absent on a first page and both present on a continuation. A
+half continuation is invalid. Every returned next page supplies a complete
+`next_request` accepted by `document_search`.
+
+## P09-S32. Explicit document bases
+
+`basis` is one closed variant:
+
+```text
+DocumentSearchBasis =
+  assignment { assignment_path, generation, context_digest }
+| accepted_snapshot
+| candidate_snapshot
+| drafts
+| revisions { revision_paths: [1..128] }
+```
+
+An assignment basis resolves the exact frozen selected snapshot for that
+assignment. The search scope must be inside the same registered project and
+within the assignment's semantic read authority. A stale, foreign, unavailable,
+or report-only assignment fails before revealing document content.
+
+Accepted and candidate bases resolve the corresponding complete project
+snapshot containing the scope. They search only immutable selected revisions,
+never current drafts or unselected historical revisions. Absence of the
+requested snapshot is explicit.
+
+A drafts basis searches current active draft documents at or below the parsed
+scope. Its digest frames every selected document identity, generation, content
+digest, and archive state in numeric path order. Any relevant edit between pages
+makes a continuation stale.
+
+An explicit revisions basis requires unique immutable revision paths in one
+workspace and project, each at or below scope. The canonical sorted revision set
+and its content digests form the basis digest. The server never interprets this
+variant as "all history."
+
+The first result returns the resolved closed basis plus `basis_digest`. Every
+continuation recomputes and compares that digest inside its stable read
+transaction before selecting a page.
+
+## P09-S33. Literal and native-regex queries
+
+`query` is exactly one variant:
+
+```text
+DocumentSearchQuery =
+  literal { value }
+| regex { pattern }
+```
+
+A literal is normalized exactly as the current safe literal search: trim outer
+whitespace, require 1 through 256 UTF-8 bytes, escape SQL wildcard characters,
+fold ASCII case only, and preserve non-ASCII exactness. It is never
+auto-interpreted as regex because it contains punctuation.
+
+A regex pattern is 1 through 1,024 UTF-8 bytes and is passed as a bound parameter
+to Turso's native `REGEXP`. Its public syntax and matching semantics are the Rust
+regex semantics supplied by the pinned Turso engine: grouping, alternation,
+anchors, repetition, character classes, word boundaries, Unicode, and inline
+flags are available; backreferences and lookaround are not.
+
+Regex validation is not a separate search or public preflight. The existing
+aggregate candidate statement returns a constant validity sentinel equivalent
+to `regexp(pattern, '') IS NOT NULL` while it computes candidate count and
+identity bytes. Invalid Turso regex returns null and becomes `invalid_input`;
+valid zero-match regex returns an ordinary empty result. The candidate predicate
+is guarded by the same validity value so an invalid expression cannot cause an
+unbounded repeated scan.
+
+The SQL selector remains the search authority. A direct declaration of the same
+locked Rust `regex` package already used by Turso may compile the validated
+pattern once after selection solely to derive match spans and centered excerpts
+for retained rows. It cannot select an additional row, implement another query
+language, or disagree silently: any native/direct match disagreement fails the
+operation as an internal search inconsistency.
+
+## P09-S34. Stable selection, limits, and paging
+
+Search holds one deferred read transaction across basis resolution, regex
+validity, aggregate bounds, candidate selection, retained-row materialization,
+match-span derivation, ordering, pagination, and basis revalidation.
+
+The safety budgets are:
+
+- at most 4,096 matched candidates before paging;
+- at most 512 KiB of candidate identity metadata;
+- at most 8 MiB of selected title/heading/body source bytes scanned or
+  materialized for one request; and
+- at most 1 MiB of structured result bytes.
+
+Candidate and scan budgets protect evaluation. The response budget charges only
+the resolved basis, normalized query/filter facts, hit cards, returned excerpts,
+total, and continuation actually emitted. It never charges a complete source
+body merely because a bounded excerpt came from it, and it never charges the
+first omitted result card.
+
+More than 4,096 matches or more than 8 MiB of matched source fails
+`query_too_broad` without a partial page. A result that cannot retain even one
+required hit under the response budget fails explicitly. Otherwise the server
+retains up to `limit`, reports the exact total, and returns one complete
+continuation when more positions remain.
+
+`after` is one opaque canonical position bound to the normalized query, filters,
+basis digest, and last returned stable identity. It is not a human identifier or
+a caller-authored sort key. A foreign, malformed, nonmember, or query-mismatched
+position fails without content. Pagination performs no write.
+
+## P09-S35. Meaning-first document-search hits
+
+The result is equivalent to:
+
+```text
+DocumentSearchResult {
+  scope,
+  basis,
+  basis_digest,
+  query,
+  fields,
+  section_kinds?,
+  archived,
+  total,
+  hits: [DocumentSearchHit],
+  next_request?
+}
+
+DocumentSearchHit =
+  document { document, match, reference }
+| section { document, section, match, reference }
+```
+
+A document card contains title, canonical entity path, and exact immutable
+revision path or mutable draft generation. A section card adds heading, display
+number, section kind, archive state, parent identity where useful for context,
+and section UUID after semantic content.
+
+`match` contains all matched requested fields, one primary matched field, a
+bounded match-centered excerpt, up to 16 UTF-8 byte ranges relative to that
+excerpt, and `truncated_before`/`truncated_after`. A title match produces a
+document hit. Heading or body matches produce one section hit even when both
+fields match. The excerpt always contains the primary match; it cannot be a
+prefix that omits the selecting text.
+
+`reference` is a compact typed source identity:
+
+```text
+DocumentReference {
+  path,
+  revision_path?,
+  draft_generation?,
+  section_id?,
+  basis_digest
+}
+```
+
+Exactly one of immutable `revision_path` or mutable `draft_generation` is
+present. `section_id` is absent for document-title hits. The future
+`document_read` contract may consume one or a bounded batch of these references;
+search does not duplicate a complete read call into every hit.
+
+## P09-S36. Explainable ordering
+
+Search has no opaque relevance score. The stable semantic match classes are:
+
+1. full document-title match;
+2. full section-heading match;
+3. other document-title match;
+4. other section-heading match; and
+5. section-body match.
+
+For literal search, full means the normalized field equals the normalized
+literal. For regex, full means one native-equivalent match spans the complete
+field. A row matching multiple fields uses its highest class while retaining all
+matched-field facts.
+
+Ties order by canonical numeric entity path, immutable revision number or draft
+position, document section-tree order, and section UUID only as the final stable
+tie-breaker. Insertion order and SQL lexical path order cannot affect selection
+or paging.
+
+## P09-S37. Document-search failures
+
+Structured failures distinguish:
+
+| Condition | Code | Recovery semantics |
+| --- | --- | --- |
+| malformed scope, filters, bounds, or literal | `invalid_input` | corrected authored request required |
+| invalid native regex | `invalid_input` | pattern error; no search result |
+| unknown/foreign source or assignment | `authorization_denied` | no source facts leaked |
+| requested accepted/candidate basis absent | `coordination_rejected` | choose an existing basis |
+| continuation basis changed | `stale_generation` | repeat the first-page request |
+| malformed/nonmember continuation | `invalid_input` | repeat the first page |
+| candidate or scan budget exceeded | `query_too_broad` | narrow scope, fields, filters, or expression |
+| first required hit exceeds response budget | `response_too_large` | reduce excerpt/result bounds |
+| native/direct regex disagreement or source drift inside stable read | `backend_error` | fail closed; no partial result |
+| malformed authoritative document/snapshot state | `corrupt_ledger` | fail closed |
+
+Recovery requests are returned only after normal workspace and source authority
+checks. No error leaks a foreign title, revision, section, basis digest, total,
+or match fact.
+
+## P09-S38. Tentative document-search acceptance
+
+The document-search portion is semantically ready for broader initiative review
+when all of these statements remain true after the remaining tool-family audit:
+
+1. one explicit basis prevents accidental mixing of drafts, accepted/candidate
+   snapshots, assignment authority, and historical revisions;
+2. literal input remains literal and native regex requires an explicit variant;
+3. regex validity and candidate aggregation occur in one stable search operation
+   and distinguish invalid syntax from a valid empty result;
+4. no public query DSL, AST, raw SQL/FTS syntax, fuzzy matcher, or embedding model
+   exists;
+5. every title, heading, or body hit identifies what matched and includes a
+   match-centered bounded excerpt;
+6. ordering is semantic, explainable, numeric, stable, and independent of
+   insertion order;
+7. every page is basis-pinned and supplies one complete mechanical continuation
+   without persisting a search session;
+8. candidate, identity, scan, and response budgets are independent and charge
+   only their own material;
+9. every hit carries a compact exact source reference without duplicating a full
+   read request; and
+10. direct service, raw stdio, closed schemas, help, guidance, basis drift,
+    bounds, and corruption tests agree without root work or Surgeist-owned
+    `unsafe`.
