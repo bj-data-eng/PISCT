@@ -3,23 +3,25 @@
 ## P09-S00. Administrative status
 
 This specification is tentative. It records the issue-tool, central
-coordination-loop, and document-search decisions resolved through direct user
-discussion and source inspection, but it is not reviewed planning authority and
-does not authorize implementation. No implementation sequence or cycle plan may
-consume it until the remaining coordination-tool families have been evaluated,
-the initiative boundary is finite, and a `surgeist-planning-reviewer` returns a
-clean verdict on the resulting semantic revision.
+coordination-loop, document-search, and MCP protocol-baseline decisions resolved
+through direct user discussion and source inspection, but it is not reviewed
+planning authority and does not authorize implementation. No implementation
+sequence or cycle plan may consume it until the remaining coordination-tool
+families have been evaluated, the initiative boundary is finite, and a
+`surgeist-planning-reviewer` returns a clean verdict on the resulting semantic
+revision.
 
 This revision settles the issue domain, the agent-facing contract of the
 `status -> next -> prompt -> verify -> submit` loop, `document_search`, and the
 cross-tool rule for choosing concise text versus structured control results.
 It also fixes the locator-first presentation that later read-family contracts
-must use. `document_read` paging and body selection and the remaining detailed
-evidence, navigation, authoring, publication, dashboard, and administrative
-contracts remain outside this revision. Later tentative revisions may add
-independently resolved tool-family sections to the same initiative; they must
-not reinterpret settled decisions without recording the changed behavior
-explicitly.
+must use and the RMCP `3.1.2` / MCP `2026-07-28` transport baseline that every
+P09 tool contract targets. `document_read` paging and body selection and the
+remaining detailed evidence, navigation, authoring, publication, dashboard, and
+administrative contracts remain outside this revision. Later tentative
+revisions may add independently resolved tool-family sections to the same
+initiative; they must not reinterpret settled decisions without recording the
+changed behavior explicitly.
 
 ## P09-S01. Outcome
 
@@ -29,6 +31,13 @@ an agent can create one or hundreds of records atomically, recognize every
 returned issue without another read, search by narrative and structured facts,
 read complete current state and history, apply atomic updates, and recover from
 stale state by copying exact continuation or structured recovery arguments.
+
+P09 upgrades the official Rust MCP SDK from RMCP `2.2.0` to `3.1.2` and makes
+MCP `2026-07-28` the sole canonical protocol contract. The transport uses modern
+stateless discovery and self-describing requests rather than the retired
+`initialize` / `notifications/initialized` handshake. This changes protocol
+lifecycle, not Surgeist's durable coordination state or authenticated local
+runtime ownership.
 
 The issue contract has these observable properties:
 
@@ -100,6 +109,12 @@ handoff.
 - A shared locator-first line discipline for issue search, status inventories,
   review findings, prompt document sections, dependency/evidence inventories,
   and later document reads wherever repeated structured keys add no authority.
+- RMCP `3.1.2`, the MCP `2026-07-28` stateless lifecycle, `server/discover`,
+  per-request protocol/client/capability metadata, modern list-result cache
+  hints, current result/error semantics, and complete direct/raw conformance.
+- Adaptation of the shared local runtime and every Rust/Node MCP harness so
+  application authentication remains explicit without relying on an MCP
+  handshake or protocol session.
 
 ### P09-S02.2. Excluded
 
@@ -125,10 +140,14 @@ handoff.
   Git evidence, commit validation, dashboard navigation, compiled help,
   administration, or authoring/publication in this tentative revision. Those
   later audits are already bound by the locator-first presentation invariant.
+- Streamable HTTP, HTTP routing infrastructure, OAuth, protocol Tasks, MRTR
+  input-required flows, sampling, elicitation, roots, logging, subscription
+  products, or legacy lifecycle compatibility. P09 adapts only the existing
+  local stdio/custom-stream server surface.
 - A root repository change, API artifact, gitlink, sibling dependency, Cargo
-  dependency other than a direct declaration of Turso's already-locked Rust
-  regex engine, new feature, CI workflow, repository hook, or any
-  Surgeist-owned `unsafe` code.
+  dependency other than the explicit RMCP upgrade and a direct declaration of
+  Turso's already-locked Rust regex engine, new feature, CI workflow, repository
+  hook, or any Surgeist-owned `unsafe` code.
 
 ## P09-S03. Current evidence and confirmed usability defects
 
@@ -242,6 +261,32 @@ a diagnostic. P09 uses that native operation through bound parameters and adds
 an explicit validity signal to the existing aggregate search statement; it does
 not introduce a custom query grammar, parser, AST, fuzzy matcher, embedding
 model, or raw SQL surface.
+
+### P09-S03.4. MCP protocol baseline
+
+The repository currently declares RMCP `2.2.0`. Its Rust and JavaScript raw MCP
+clients send `initialize` with protocol `2025-06-18`, send
+`notifications/initialized`, and pin the returned initialization object. The
+service does not itself select MCP `2026-07-28`; the old client handshake decides
+the tested negotiated version.
+
+The current upstream stable Rust SDK baseline is RMCP `3.1.2`. RMCP 3 implements
+MCP `2026-07-28`, whose core lifecycle removes `initialize`,
+`notifications/initialized`, and protocol sessions. A client may discover server
+capabilities with `server/discover`; every subsequent request carries its
+protocol version, client information, and capabilities in request metadata.
+The release also makes list results explicitly cacheable, moves Tasks to an
+extension, introduces MRTR-aware result envelopes, permits general JSON Schema
+2020-12 output roots and JSON structured content, and uses standard invalid
+parameters for missing resources.
+
+This repository already requires Rust `1.97`, above RMCP 3's Rust `1.88`
+minimum. It uses local stdio and authenticated custom byte streams rather than
+Streamable HTTP, OAuth, Tasks, sampling, roots, or logging. The material P09
+migration surface is therefore the SDK API, lifecycle/discovery, per-request
+metadata and authority, resource/tool result models, deterministic cache hints,
+and the direct/raw conformance harnesses—not HTTP deployment or identity
+infrastructure.
 
 ## P09-S04. Agent-usability invariants
 
@@ -1013,6 +1058,23 @@ Document search remains decomposed from document reading and editing:
 | MCP adapter | authority, closed request schema, line-oriented success framing |
 | conformance/tests | basis isolation, regex parity, continuation drift, result budgets, raw stdio |
 
+The protocol migration remains separate from coordination and persistence
+authority:
+
+| Area | Responsibility |
+| --- | --- |
+| RMCP adapter | MCP `2026-07-28` discovery, per-request metadata, typed request/result lowering, cache hints, and error mapping |
+| shared runtime leader | own the one writable coordination service/store across all requests and authenticated followers |
+| authenticated peer admission | authenticate the local peer and bind it to the live leader without becoming an MCP protocol session |
+| request authority | resolve workspace/client authority independently on every request from authenticated transport context and request metadata |
+| Rust/Node conformance clients | exercise modern discovery and self-describing requests without `initialize` or hidden session state |
+
+Protocol statelessness never constructs a writable store, database connection
+family, runtime leader, or mutation owner per request. A fresh RMCP handler may
+be created when the SDK requires it, but it receives the same leader-owned
+service state and cannot bypass the existing one-writer Turso transaction
+boundary.
+
 Public protocol types remain in the intentional coordination protocol boundary.
 Private semantic fields are not made public merely to simplify tests or schema
 generation. Source continues to expose no Surgeist-owned `unsafe` code.
@@ -1147,22 +1209,63 @@ generation. Source continues to expose no Surgeist-owned `unsafe` code.
 - Search performs no authoritative write and leaves documents, snapshots,
   lifecycle, issues, findings, assignments, and cursors unchanged.
 
+### P09-S16.7. MCP `2026-07-28` and RMCP 3
+
+- The manifest declares RMCP `=3.1.2`, the lockfile resolves that exact release,
+  and all configured
+  features compile at repository MSRV without adding an HTTP, OAuth, Tasks, or
+  other unplanned feature surface.
+- The `server/discover` exchange returns the exact server identity, supported
+  protocol, capabilities, tool/resource support, and registered MCP Apps
+  extension through the required result/response metadata; no test or production
+  path requires `initialize` or `notifications/initialized`.
+- Every tool and resource request carries valid protocol, client identity, and
+  capability metadata. Missing, malformed, contradictory, foreign, or
+  unsupported metadata fails before tool dispatch or workspace disclosure.
+- Tool/resource lists and resource reads retain deterministic order/content and
+  return the conservative exact cache hints `ttlMs=0` and
+  `cacheScope="private"`. Cache metadata never weakens workspace authority or
+  caches mutable tool results.
+- Text-only concise successes and structured-only control successes follow
+  P09-S04.3 under the modern result model without semantic duplication. Missing
+  resources use the current standard invalid-parameters mapping.
+- MRTR-aware RMCP handler types are adapted completely, but no P09 operation
+  returns `input_required`, creates a protocol Task, or invents an interactive
+  flow not specified by its tool contract.
+- One connection can carry multiple independently self-describing requests, and
+  multiple authenticated followers can concurrently read or submit requests
+  while exactly one leader-owned Turso mutation owner performs all writes.
+- Cancellation, leader shutdown, follower replacement, request failure, and
+  malformed metadata leave no peer task, process, pipe reader, transaction, or
+  writable database owner alive beyond its authority.
+- Direct Rust, raw stdio, authenticated follower, replacement-leader,
+  comprehensive, stress, and Node fixtures use the modern lifecycle and prove
+  zero surviving processes plus unchanged coordination replay/rebuild behavior.
+- No test accepts success merely because RMCP's legacy `serve()` path still
+  negotiates an older protocol. Legacy compatibility is incidental SDK behavior,
+  not a Surgeist product contract.
+
 ## P09-S17. Compatibility, dependency, and artifact effects
 
 - MCP/public Rust: deliberately breaking replacement of the issue tool names,
   requests, results, and closed `ToolName` variants; deliberately breaking
   central-loop result models and removal of their format selectors while
   retaining the established central-loop tool names; deliberately breaking the
-  `document_search` request/result while retaining its tool name. Other
-  non-issue public contracts are unchanged in this revision.
+  `document_search` request/result while retaining its tool name; deliberately
+  breaking replacement of the tested `2025-06-18` initialization lifecycle with
+  MCP `2026-07-28` discovery and self-describing requests. Other non-issue public
+  contracts are unchanged in this revision.
 - Persistence: deliberately breaking greenfield catalog replacement; no migration
   compatibility requirement and no implicit database destruction.
-- Dependencies/features: no feature is added. Existing serde/JSON and Turso SQL
-  capability are sufficient for issues and the central loop. Document regex
-  selection uses Turso's existing native `REGEXP`; one direct dependency
-  declaration for the same locked Rust `regex` package is permitted only for
-  selected-result match spans and excerpt derivation, not for a second selector
-  or custom query language.
+- Dependencies/features: upgrade the direct RMCP dependency and lockfile from
+  `2.2.0` to exact stable `=3.1.2` with the existing `schemars` and
+  `transport-io` capability surface. No HTTP, OAuth, Tasks, elicitation,
+  sampling, roots, logging, or subscription product feature is enabled. Existing
+  serde/JSON and Turso SQL capability remain sufficient for issues and the
+  central loop. Document regex selection uses Turso's existing native `REGEXP`;
+  one direct dependency declaration for the same locked Rust `regex` package is
+  permitted only for selected-result match spans and excerpt derivation, not for
+  a second selector or custom query language.
 - MSRV: unchanged at the repository-declared value.
 - Generated artifacts: none owned by this leaf; compiled descriptors and
   conformance fingerprints remain source-derived test expectations.
@@ -1192,6 +1295,19 @@ generation. Source continues to expose no Surgeist-owned `unsafe` code.
 - Preserve separate summary/JSON request modes or duplicate text and structured
   representations: rejected because each operation needs one complete canonical
   form and should not spend a call, branch, or token budget on presentation.
+- Change only the requested protocol string while retaining RMCP 2 and the
+  initialization handshake: rejected because MCP `2026-07-28` changes lifecycle,
+  metadata, discovery, results, caching, and error behavior rather than defining
+  a compatible version label.
+- Maintain two Surgeist lifecycle/conformance implementations for legacy and
+  modern MCP: rejected because no deployed consumer requires compatibility and a
+  dual product contract would preserve the session assumptions P09 is removing.
+- Treat modern stateless MCP as permission to open one writable coordination
+  store per request: rejected because protocol lifecycle and Turso write
+  ownership are independent; the existing leader remains the sole writer.
+- Add Streamable HTTP, OAuth, Tasks, or MRTR input-required behavior merely
+  because RMCP 3 supports them: rejected because capability availability does
+  not create a product requirement or expand the local coordination boundary.
 - Return only cursor fragments or natural-language retry advice: rejected because
   complete continuation, guard, and recovery objects remove avoidable agent
   reconstruction errors.
@@ -1240,7 +1356,8 @@ all of these statements remain true after the other tool-family audit:
    structured create/read/update results without duplicated representations
    through direct service and raw stdio paths; and
 10. source, tests, dashboard, documentation, plugin guidance, and tool help agree
-    without adding dependencies, root work, or Surgeist-owned `unsafe`.
+    with only the explicitly authorized RMCP/regex dependency changes and no root
+    work or Surgeist-owned `unsafe`.
 
 ## P09-S20. Central coordination-loop outcome
 
@@ -1875,3 +1992,112 @@ when all of these statements remain true after the remaining tool-family audit:
 10. direct service, raw stdio, the closed request schema, exact success-line
     grammar, help, guidance, basis drift, bounds, and corruption tests agree
     without root work or Surgeist-owned `unsafe`.
+
+## P09-S39. MCP `2026-07-28` transport baseline
+
+### P09-S39.1. Exact SDK and protocol target
+
+P09 replaces RMCP `2.2.0` with exact stable RMCP `=3.1.2` and targets only MCP
+`2026-07-28` as the canonical Surgeist protocol. The manifest retains only the
+RMCP capabilities needed by the existing local server and schema generation.
+The lockfile records the exact resolved SDK and transitive graph. A newer RMCP
+release discovered before executable cycle planning requires an explicit
+dependency/API audit and a new specification revision; it cannot silently
+replace this reviewed baseline.
+
+Surgeist does not promise protocol compatibility with `2025-06-18`,
+`2025-11-25`, or the RMCP legacy initialization lifecycle. Incidental legacy
+support inside RMCP is not advertised, documented, or accepted as conformance
+evidence.
+
+### P09-S39.2. Modern lifecycle and request authority
+
+The production and conformance clients do not send `initialize` or
+`notifications/initialized`. A client may call `server/discover` to retrieve the
+server's supported protocol and capability contract. Every later request is
+self-describing and supplies MCP `2026-07-28`, client identity, and client
+capabilities through the exact RMCP request-metadata model.
+
+The server validates protocol metadata before tool/resource dispatch. Request
+workspace authority continues to combine the authenticated local transport
+context with the request's Codex workspace metadata. No handler caches client
+identity, capabilities, workspace selection, or authorization from an earlier
+request on the same stream. Missing or inconsistent metadata cannot inherit a
+previous request's authority.
+
+`server/discover`, `tools/list`, and `resources/list` expose only the actual
+server capabilities and deterministic compiled inventory. Every cacheable list
+or resource-read result uses `ttlMs=0` and `cacheScope="private"`. This preserves
+the current always-fresh local behavior and forbids cross-authority reuse while
+meeting the modern wire contract. Cache hints never apply to tool results,
+workspace state, authorization decisions, or mutable document/issue/status
+pages.
+
+### P09-S39.3. One-writer Turso ownership is unchanged
+
+MCP statelessness applies only to protocol lifecycle. The shared runtime leader
+continues to own exactly one writable coordination service and Turso mutation
+boundary for the configured database family. Every direct or follower request
+borrows that leader-owned state. Reads may execute concurrently under the
+existing transaction rules; mutations continue through the named serialized
+coordination transactions and role ledger.
+
+An authenticated follower connection remains a Surgeist application transport,
+not an MCP protocol session. Its bearer-token admission, lease binding,
+replacement-leader exclusion, cancellation owner, and shutdown cleanup remain
+intact. Neither `server/discover` nor a fresh per-request RMCP handler may create
+another runtime leader, writable store, lease, database family, mutation queue,
+or detached process owner.
+
+The observable storage contract is unchanged: one writer advances authoritative
+state, receipts preserve exact retry, read projections remain cursor-pinned,
+restart admission and rebuild remain deterministic, and a replacement leader
+cannot overlap a surviving predecessor request.
+
+### P09-S39.4. Result, resource, and extension behavior
+
+All P09 tools use RMCP 3's MCP `2026-07-28` result model. Concise operations
+return only their specified text content. Structured control operations return
+only schema-valid structured content, which may use any JSON Schema 2020-12 root
+per the modern protocol. No operation serializes structured content into a
+duplicate text block for legacy compatibility.
+
+Manual resource handlers and macro-generated tool handlers adapt to RMCP 3's
+MRTR-aware response types. Current P09 operations complete with ordinary success
+or structured failure; they never return `input_required`. Missing resource
+identity uses standard invalid parameters. The existing MCP Apps capability is
+advertised through the modern extensions contract and its widget resource
+remains read-only.
+
+Tasks, subscriptions, sampling, elicitation, roots, logging, and HTTP routing or
+authorization capabilities are neither advertised nor implemented. Their SDK
+types remain dependency internals and cannot enter the public `surgeist-agent`
+front door without a later reviewed specification.
+
+### P09-S39.5. Tentative protocol acceptance
+
+The protocol portion of P09 is semantically ready for broader initiative review
+when all of these statements remain true:
+
+1. manifest, lockfile, source, compiled schemas, help, plugin guidance, and raw
+   clients agree on exact RMCP `=3.1.2` and MCP `2026-07-28`;
+2. no production or conformance path depends on `initialize`,
+   `notifications/initialized`, protocol session IDs, or cached handshake
+   authority;
+3. discovery and every request validate exact modern metadata before workspace
+   or tool/resource disclosure;
+4. all cacheable list and resource-read results carry exact `ttlMs=0` and
+   `cacheScope="private"`, and inventories remain deterministic and bounded;
+5. concise and structured successes obey their one-representation contracts
+   without legacy duplication;
+6. manual and generated handlers compile against the complete RMCP 3 result and
+   error model without exposing unplanned MRTR or extension behavior;
+7. direct stdio, authenticated follower, concurrent request, cancellation,
+   shutdown, and replacement-leader tests prove exactly one writable Turso owner
+   and zero surviving request/process owners;
+8. authoritative database, ledger, cursor, receipt, restart, and rebuild
+   behavior remains byte-equivalent across the protocol migration;
+9. the existing repository MSRV, feature boundary, public front door, and
+   absolute prohibition on Surgeist-owned `unsafe` remain satisfied; and
+10. no Streamable HTTP, OAuth, Tasks, MRTR product flow, root change, or legacy
+    compatibility surface is introduced.
