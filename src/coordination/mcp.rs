@@ -35,9 +35,7 @@ use super::{
     bootstrap::{BootstrapError, BootstrapPacket, NormalizedBootstrapImport},
     check_policy::load_accepted_policy,
     command_boundary::{CoordinationCommandBoundary, PublishDocumentRevision},
-    commit_message::{
-        CommitMessageValidationResult, ValidateCommitMessageRequest, validate_commit_message,
-    },
+    commit_message::{ValidateCommitMessageRequest, validate_commit_message},
     document::NormalizedPublishSnapshot,
     domain::{
         AssignmentId, AuthoredCreateIntent, CommandId, ContentDigest, ContextDigest,
@@ -63,7 +61,7 @@ use super::{
     planning_review::NormalizedPlanningReviewReport,
     prompt::compile_prompt,
     protocol_transport::StatelessIoTransport,
-    read_output::{CompactRead, read_response},
+    read_output::{CompactRead, concise_response, read_response},
     request_workspace::{
         CallerMetadata, CallerWorkspace, CallerWorkspaceError, admit_request_context,
     },
@@ -75,12 +73,12 @@ use super::{
         CoordinatorPromptResult, CoordinatorPublishOperation, CoordinatorPublishRequest,
         CoordinatorReopenRequest, CoordinatorReopenResult, CoordinatorStartRequest,
         CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult, DocumentReadRequest,
-        DocumentSearchInput, DocumentSearchView, DocumentSectionView, DocumentView, GenerationMode,
-        GenerationResult, GitEvidenceRequest, GitEvidenceView, ImportResult, IssueMutationResult,
-        IssueReadRequest, IssueReadResult, OpenDashboardRequest, OperationResult,
-        ParentReopenOperationView, PathRequest, PromptEnvelope, PromptRequest,
-        PublicationPreparationView, PublicationTargetInput, PurgePreview, StatusRequest,
-        StatusView, SubmissionOutcome, VerificationBundle, VerifyRequest,
+        DocumentSearchInput, DocumentSectionView, DocumentView, GenerationMode, GenerationResult,
+        GitEvidenceRequest, ImportResult, IssueMutationResult, IssueReadRequest, IssueReadResult,
+        OpenDashboardRequest, OperationResult, ParentReopenOperationView, PathRequest,
+        PromptEnvelope, PromptRequest, PublicationPreparationView, PublicationTargetInput,
+        PurgePreview, StatusRequest, StatusView, SubmissionOutcome, VerificationBundle,
+        VerifyRequest,
     },
     store::{CoordinationStore, CoordinationStoreError},
     tool_registry::{ToolHelpRequest, ToolHelpView, ToolName},
@@ -1714,8 +1712,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Read one bounded draft or immutable revision; compact output is default and format json returns the complete typed view.",
-        output_schema = read_output_schema::<DocumentView>(),
+        description = "Read one bounded draft or immutable revision as one concise result.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1728,10 +1725,10 @@ impl CoordinationService {
         Parameters(request): Parameters<DocumentReadRequest>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, ToolError> {
+        let _removed_presentation_selector = request.format;
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
-        let format = request.format;
         let (document_path, _) = parse_document_address(&request.path)?;
         let runtime = self
             .resolve_workspace_runtime(&caller, &document_path)
@@ -1739,12 +1736,11 @@ impl CoordinationService {
         let view = CoordinationCommandBoundary::new(self.store.clone())
             .read_document(runtime.workspace_key(), request)
             .await?;
-        read_response(format, &view).map_err(ToolError::Protocol)
+        concise_response(&view).map_err(ToolError::Protocol)
     }
 
     #[tool(
-        description = "Search bounded headings and bodies under the smallest canonical scope; compact output is default and format json is complete.",
-        output_schema = read_output_schema::<DocumentSearchView>(),
+        description = "Search bounded headings and bodies under the smallest canonical scope as one concise result.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1757,16 +1753,16 @@ impl CoordinationService {
         Parameters(request): Parameters<DocumentSearchInput>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, ToolError> {
+        let _removed_presentation_selector = request.format;
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
-        let format = request.format;
         let path = parse_path(&request.path)?;
         let runtime = self.resolve_workspace_runtime(&caller, &path).await?;
         let view = CoordinationCommandBoundary::new(self.store.clone())
             .search(runtime.workspace_key(), request)
             .await?;
-        read_response(format, &view).map_err(ToolError::Protocol)
+        concise_response(&view).map_err(ToolError::Protocol)
     }
 
     #[tool(
@@ -1803,8 +1799,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Read bounded current Git evidence for one canonical P/I/S/C/T path, with direct and recursive producer spans distinguished explicitly.",
-        output_schema = read_output_schema::<GitEvidenceView>(),
+        description = "Read bounded current Git evidence for one canonical P/I/S/C/T path as one concise result.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1817,21 +1812,20 @@ impl CoordinationService {
         Parameters(request): Parameters<GitEvidenceRequest>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, ToolError> {
+        let _removed_presentation_selector = request.format;
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
-        let format = request.format;
         let path = parse_path(&request.path)?;
         let runtime = self.resolve_workspace_runtime(&caller, &path).await?;
         let view = CoordinationCommandBoundary::new(self.store.clone())
             .git_evidence(runtime.canonical_repository().as_str(), request)
             .await?;
-        read_response(format, &view).map_err(ToolError::Protocol)
+        concise_response(&view).map_err(ToolError::Protocol)
     }
 
     #[tool(
-        description = "Validate a Surgeist commit message statelessly under the final coordination API.",
-        output_schema = read_output_schema::<CommitMessageValidationResult>(),
+        description = "Validate a Surgeist commit message statelessly as one concise result.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1843,8 +1837,9 @@ impl CoordinationService {
         &self,
         Parameters(request): Parameters<ValidateCommitMessageRequest>,
     ) -> Result<CallToolResult, ToolError> {
+        let _removed_presentation_selector = request.format;
         let result = validate_commit_message(&request.message);
-        read_response(request.format, &result).map_err(ToolError::Protocol)
+        concise_response(&result).map_err(ToolError::Protocol)
     }
 
     #[tool(
@@ -1956,8 +1951,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Describe one registered MCP operation from the exact finalized router. The default is concise text; format json returns the complete descriptor used by tools/list.",
-        output_schema = read_output_schema::<ToolHelpView>(),
+        description = "Describe one registered MCP operation as concise semantic help; tools/list remains schema authority.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1969,13 +1963,14 @@ impl CoordinationService {
         &self,
         Parameters(request): Parameters<ToolHelpRequest>,
     ) -> Result<CallToolResult, ToolError> {
+        let _removed_presentation_selector = request.format;
         let route = self
             .tool_router
             .map
             .get(request.tool.as_str())
             .ok_or_else(|| invalid("requested MCP operation is not registered"))?;
         let view = ToolHelpView::new(request.tool, route.attr.clone());
-        read_response(request.format, &view).map_err(ToolError::Protocol)
+        concise_response(&view).map_err(ToolError::Protocol)
     }
 
     #[tool(

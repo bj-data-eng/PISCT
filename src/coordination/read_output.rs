@@ -4,6 +4,7 @@ use rmcp::{
 };
 use serde::Serialize;
 
+use super::concise_output::MAX_CONCISE_RESPONSE_BYTES;
 use super::tool_registry::ToolHelpView;
 use super::{
     commit_message::CommitMessageValidationResult,
@@ -42,6 +43,20 @@ where
             Ok(response)
         }
     }
+}
+
+pub(super) fn concise_response<T>(result: &T) -> Result<CallToolResult, ErrorData>
+where
+    T: CompactRead,
+{
+    let output = result.compact();
+    if output.len() > MAX_CONCISE_RESPONSE_BYTES {
+        return Err(ErrorData::internal_error(
+            "concise coordination output exceeded one MiB",
+            None,
+        ));
+    }
+    Ok(CallToolResult::success(vec![ContentBlock::text(output)]))
 }
 
 impl CompactRead for PromptEnvelope {
@@ -643,6 +658,25 @@ mod tests {
         RequiredGateOutcome, RoleInput, VerificationBundle, VerificationCleanupState,
     };
     use super::*;
+
+    #[test]
+    fn concise_success_has_exactly_one_text_representation() {
+        struct ResultView;
+
+        impl CompactRead for ResultView {
+            fn compact(&self) -> String {
+                "one concise result\n".into()
+            }
+        }
+
+        let response = concise_response(&ResultView).expect("concise response");
+        assert_eq!(response.content.len(), 1);
+        assert_eq!(
+            response.content[0].as_text().expect("text content").text,
+            "one concise result\n"
+        );
+        assert!(response.structured_content.is_none());
+    }
 
     #[test]
     fn verification_outputs_distinguish_every_required_gate_outcome() {

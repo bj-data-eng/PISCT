@@ -6,10 +6,31 @@ use super::role::ReadFormat;
 const MAX_COMMIT_MESSAGE_BYTES: usize = 64 * 1024;
 const MAX_SUBJECT_CHARACTERS: usize = 72;
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct ValidateCommitMessageRequest {
     pub message: String,
+    #[schemars(skip)]
     pub format: Option<ReadFormat>,
+}
+
+impl<'de> Deserialize<'de> for ValidateCommitMessageRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct WireRequest {
+            message: String,
+        }
+
+        let request = WireRequest::deserialize(deserializer)?;
+        Ok(Self {
+            message: request.message,
+            format: None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]

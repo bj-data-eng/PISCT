@@ -243,13 +243,32 @@ impl FromStr for ToolName {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub(super) struct ToolHelpRequest {
     /// Exact MCP operation name.
     pub(super) tool: ToolName,
-    /// Omit for concise text. Use `json` for the exact finalized MCP tool descriptor.
+    #[schemars(skip)]
     pub(super) format: Option<ReadFormat>,
+}
+
+impl<'de> Deserialize<'de> for ToolHelpRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct WireRequest {
+            tool: ToolName,
+        }
+
+        let request = WireRequest::deserialize(deserializer)?;
+        Ok(Self {
+            tool: request.tool,
+            format: None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]

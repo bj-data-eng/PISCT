@@ -2,6 +2,11 @@ mod bootstrap;
 mod check_policy;
 mod command_boundary;
 mod commit_message;
+#[expect(
+    dead_code,
+    reason = "the concise grammar owner precedes its document and evidence consumers in later cycle tasks"
+)]
+mod concise_output;
 mod dashboard;
 mod dashboard_projection;
 mod dashboard_transport;

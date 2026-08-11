@@ -635,34 +635,108 @@ pub struct StatusRequest {
     pub review_page: Option<ReviewPageInput>,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct GitEvidenceRequest {
     /// Canonical P/I/S/C/T evidence scope.
     pub path: String,
+    #[schemars(skip)]
     pub format: Option<ReadFormat>,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+impl<'de> Deserialize<'de> for GitEvidenceRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct WireRequest {
+            path: String,
+        }
+
+        let request = WireRequest::deserialize(deserializer)?;
+        Ok(Self {
+            path: request.path,
+            format: None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct DocumentReadRequest {
     /// Canonical document or immutable revision path.
     pub path: String,
     pub offset: Option<u32>,
     pub limit: Option<u32>,
     pub body_limit_bytes: Option<u32>,
+    #[schemars(skip)]
     pub format: Option<ReadFormat>,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+impl<'de> Deserialize<'de> for DocumentReadRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct WireRequest {
+            path: String,
+            offset: Option<u32>,
+            limit: Option<u32>,
+            body_limit_bytes: Option<u32>,
+        }
+
+        let request = WireRequest::deserialize(deserializer)?;
+        Ok(Self {
+            path: request.path,
+            offset: request.offset,
+            limit: request.limit,
+            body_limit_bytes: request.body_limit_bytes,
+            format: None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct DocumentSearchInput {
     pub path: String,
     pub query: String,
     pub limit: Option<u32>,
     pub excerpt_bytes: Option<u32>,
     pub include_revisions: Option<bool>,
+    #[schemars(skip)]
     pub format: Option<ReadFormat>,
+}
+
+impl<'de> Deserialize<'de> for DocumentSearchInput {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct WireRequest {
+            path: String,
+            query: String,
+            limit: Option<u32>,
+            excerpt_bytes: Option<u32>,
+            include_revisions: Option<bool>,
+        }
+
+        let request = WireRequest::deserialize(deserializer)?;
+        Ok(Self {
+            path: request.path,
+            query: request.query,
+            limit: request.limit,
+            excerpt_bytes: request.excerpt_bytes,
+            include_revisions: request.include_revisions,
+            format: None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
