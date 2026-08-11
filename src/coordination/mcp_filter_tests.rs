@@ -197,6 +197,7 @@ pub(super) mod document_tools {
                 "archived": "exclude",
                 "limit": 1,
                 "continuation": {
+                    "request_digest": "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
                     "basis_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
                     "after": {
                         "rank": 4,
@@ -234,6 +235,26 @@ pub(super) mod document_tools {
                 serde_json::from_value::<DocumentSearchInput>(request).is_ok(),
                 "a valid literal request must admit an empty concise success"
             );
+        }
+
+        #[tokio::test]
+        async fn document_search_continuation_rejects_modified_query_without_rows() {
+            crate::coordination::mcp::tests::document_tools::verify_continuation_rejects_modified_query_without_rows().await;
+        }
+
+        #[tokio::test]
+        async fn document_search_continuation_rejects_modified_filters_without_rows() {
+            crate::coordination::mcp::tests::document_tools::verify_continuation_rejects_modified_filters_without_rows().await;
+        }
+
+        #[tokio::test]
+        async fn document_search_continuation_rejects_modified_scope_without_rows() {
+            crate::coordination::mcp::tests::document_tools::verify_continuation_rejects_modified_scope_without_rows().await;
+        }
+
+        #[tokio::test]
+        async fn document_search_continuation_rejects_modified_limit_without_rows() {
+            crate::coordination::mcp::tests::document_tools::verify_continuation_rejects_modified_limit_without_rows().await;
         }
     }
 }

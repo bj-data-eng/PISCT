@@ -224,7 +224,15 @@ fn normalize_document_search(
     request: DocumentSearchInput,
     workspace_id: WorkspaceId,
     scope: HierarchyPath,
-) -> Result<(DocumentSearchInput, ClosedDocumentSearchRequest, usize), ToolError> {
+) -> Result<
+    (
+        DocumentSearchInput,
+        ClosedDocumentSearchRequest,
+        usize,
+        ContentDigest,
+    ),
+    ToolError,
+> {
     let DocumentSearchInput {
         basis,
         scope: _,
@@ -282,13 +290,7 @@ fn normalize_document_search(
     }
 
     let (basis, normalized_basis) = normalize_search_basis(basis, &scope)?;
-    let (continuation_basis_digest, after, normalized_continuation) = continuation
-        .map(|continuation| normalize_search_continuation(continuation, &basis, &scope))
-        .transpose()?
-        .map_or((None, None, None), |(digest, after, normalized)| {
-            (Some(digest), Some(after), Some(normalized))
-        });
-    let normalized = DocumentSearchInput {
+    let mut normalized = DocumentSearchInput {
         basis: normalized_basis,
         scope: scope.to_string(),
         query: DocumentSearchQueryInput::Literal {
@@ -298,8 +300,18 @@ fn normalize_document_search(
         section_kinds: normalized_section_kinds,
         archived: Some(archived),
         limit: Some(u32::try_from(limit).expect("bounded search limit")),
-        continuation: normalized_continuation,
+        continuation: None,
     };
+    let request_digest = normalized_document_search_digest(&normalized)?;
+    let (continuation_basis_digest, after, normalized_continuation) = continuation
+        .map(|continuation| {
+            normalize_search_continuation(continuation, &basis, &scope, &request_digest)
+        })
+        .transpose()?
+        .map_or((None, None, None), |(digest, after, normalized)| {
+            (Some(digest), Some(after), Some(normalized))
+        });
+    normalized.continuation = normalized_continuation;
     if serde_json::to_vec(&normalized).map_err(tool_error)?.len()
         > super::concise_output::MAX_CONCISE_RESPONSE_BYTES
     {
@@ -326,7 +338,16 @@ fn normalize_document_search(
             after,
         },
         limit,
+        request_digest,
     ))
+}
+
+fn normalized_document_search_digest(
+    first_page: &DocumentSearchInput,
+) -> Result<ContentDigest, ToolError> {
+    debug_assert!(first_page.continuation.is_none());
+    let bytes = serde_json::to_vec(first_page).map_err(tool_error)?;
+    ContentDigest::parse(super::sha256::digest_hex(&bytes)).map_err(tool_error)
 }
 
 fn normalize_search_basis(
@@ -464,6 +485,7 @@ fn normalize_search_continuation(
     continuation: super::role::DocumentSearchContinuationInput,
     basis: &ClosedDocumentSearchBasis,
     scope: &HierarchyPath,
+    request_digest: &ContentDigest,
 ) -> Result<
     (
         ContentDigest,
@@ -472,6 +494,11 @@ fn normalize_search_continuation(
     ),
     ToolError,
 > {
+    let submitted_request_digest =
+        ContentDigest::parse(continuation.request_digest.clone()).map_err(invalid)?;
+    if &submitted_request_digest != request_digest {
+        return Err(invalid("document search continuation is invalid"));
+    }
     let digest = ContentDigest::parse(continuation.basis_digest.clone()).map_err(invalid)?;
     if continuation.after.rank > 4 {
         return Err(invalid("document search continuation rank is invalid"));
@@ -522,7 +549,15 @@ fn normalize_search_continuation(
         }
         _ => return Err(invalid("continuation source kind does not match its basis")),
     }
-    Ok((digest, continuation.after.clone(), continuation))
+    Ok((
+        digest.clone(),
+        continuation.after.clone(),
+        super::role::DocumentSearchContinuationInput {
+            request_digest: request_digest.as_str().to_owned(),
+            basis_digest: digest.as_str().to_owned(),
+            after: continuation.after,
+        },
+    ))
 }
 
 fn require_search_scope(
@@ -901,7 +936,8 @@ impl CoordinationCommandBoundary {
     ) -> Result<DocumentSearchView, ToolError> {
         let scope = parse_path(&request.scope)?;
         let workspace_id = self.resolve_workspace(workspace_key, &scope).await?;
-        let (normalized, search, limit) = normalize_document_search(request, workspace_id, scope)?;
+        let (normalized, search, limit, request_digest) =
+            normalize_document_search(request, workspace_id, scope)?;
         let result = self
             .store
             .search_document_page(&search)
@@ -915,6 +951,7 @@ impl CoordinationCommandBoundary {
                 .then(|| {
                     let mut next = normalized.clone();
                     next.continuation = Some(super::role::DocumentSearchContinuationInput {
+                        request_digest: request_digest.as_str().to_owned(),
                         basis_digest: result.basis_digest.as_str().to_owned(),
                         after: matched.position(),
                     });

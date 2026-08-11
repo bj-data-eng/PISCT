@@ -795,6 +795,7 @@ pub enum DocumentSourceInput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DocumentSearchContinuationInput {
+    pub request_digest: String,
     pub basis_digest: String,
     pub after: DocumentSearchPositionInput,
 }
