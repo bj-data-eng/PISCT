@@ -11,12 +11,15 @@ the initiative boundary is finite, and a `surgeist-planning-reviewer` returns a
 clean verdict on the resulting semantic revision.
 
 This revision settles the issue domain, the agent-facing contract of the
-`status -> next -> prompt -> verify -> submit` loop, and `document_search`.
-`document_read` and the remaining evidence, navigation, authoring, publication,
-dashboard, and administrative families remain outside this revision. Later
-tentative revisions may add independently resolved tool-family sections to the
-same initiative; they must not reinterpret settled decisions without recording
-the changed behavior explicitly.
+`status -> next -> prompt -> verify -> submit` loop, `document_search`, and the
+cross-tool rule for choosing concise text versus structured control results.
+It also fixes the locator-first presentation that later read-family contracts
+must use. `document_read` paging and body selection and the remaining detailed
+evidence, navigation, authoring, publication, dashboard, and administrative
+contracts remain outside this revision. Later tentative revisions may add
+independently resolved tool-family sections to the same initiative; they must
+not reinterpret settled decisions without recording the changed behavior
+explicitly.
 
 ## P09-S01. Outcome
 
@@ -25,7 +28,7 @@ agents while preserving separate human-oriented dashboard and CLI views. For iss
 an agent can create one or hundreds of records atomically, recognize every
 returned issue without another read, search by narrative and structured facts,
 read complete current state and history, apply atomic updates, and recover from
-stale state by copying structured continuation or recovery arguments.
+stale state by copying exact continuation or structured recovery arguments.
 
 The issue contract has these observable properties:
 
@@ -34,8 +37,8 @@ The issue contract has these observable properties:
 2. Every mutation result includes a title-first current issue summary rather
    than returning an opaque identity receipt.
 3. Search results include title, bounded contextual excerpt, state, priority,
-   labels, attachment, revision, and comment count before opaque identity and
-   concurrency metadata.
+   labels, attachment, revision, and comment count, place opaque identity last,
+   and emit the shared concurrency cursor once per page.
 4. Expanded reads include the complete current issue, structured attributes and
    references, and an immutable ordered activity timeline.
 5. One create request can atomically create a bounded issue log containing
@@ -43,10 +46,11 @@ The issue contract has these observable properties:
 6. Narrative body, open normalized labels, bounded canonical JSON attributes,
    and typed references support different issue-log use cases without a global
    issue-type taxonomy.
-7. Every issue-family and central-loop MCP result supplies complete structured
-   content without a duplicated human-readable rendering or a `summary` versus
-   `json` mode. High-volume document search uses its separately specified
-   line-oriented discovery result.
+7. Each operation has one canonical representation selected by its semantics,
+   never by a `summary` versus `json` request flag. Scan-heavy discovery and
+   reading use concise locator-first text; mutations, reservations, exact
+   guards, receipts, and recoveries use closed structured results. Neither form
+   is duplicated into the other.
 8. Issue pagination, mutation guards, retry results, and failures carry directly
    reusable arguments for mechanical continuation or recovery instead of
    requiring an agent to reconstruct them from prose.
@@ -71,7 +75,8 @@ handoff.
 - Expanded issue readback with complete current content and immutable activity.
 - Single and bounded bulk issue updates, including edits, comments, and state
   transitions.
-- Title-first mutation, search, read, compact, and dashboard summaries.
+- Title-first mutation and expanded-read results plus locator-first search,
+  status, prompt-section, compact, and dashboard views.
 - Open normalized labels, bounded canonical JSON attributes, and typed
   references.
 - Structured continuation, mutation-guard, exact-retry, and recovery objects.
@@ -82,8 +87,9 @@ handoff.
   coordinator/worker/reviewer prompt and verification, and
   `coordinator_submit`.
 - Meaning-first assignment, scope, verification, and transition cards.
-- Complete structured-only MCP output across the central loop, with human
-  rendering confined to human-facing surfaces.
+- One concern-selected canonical representation across the central loop:
+  concise text for scan-heavy state and prompt views, closed structured output
+  for state-changing or guard-bearing control results, and no duplicate form.
 - Explicit distinction among mechanical continuations, legal operation
   affordances, agent decisions, non-tool work, and terminal state.
 - Receipt-backed exact retry for every coordinator submission outcome.
@@ -91,6 +97,9 @@ handoff.
   using literal matching or Turso-native regular expressions.
 - Git-like one-line document/section hits, match-centered excerpts, explainable
   deterministic ordering, and cursor-pinned pages without repeated cards.
+- A shared locator-first line discipline for issue search, status inventories,
+  review findings, prompt document sections, dependency/evidence inventories,
+  and later document reads wherever repeated structured keys add no authority.
 
 ### P09-S02.2. Excluded
 
@@ -112,9 +121,10 @@ handoff.
 - Backward-compatible MCP aliases, schema migration for pre-P09 databases, or
   preservation of development-only database contents. An incompatible existing
   catalog is rejected explicitly and never overwritten silently.
-- Changes to `document_read`, standalone Git evidence, commit validation,
-  dashboard navigation, compiled help, administration, or the detailed
-  authoring/publication contracts in this tentative revision.
+- Detailed request, paging, and mutation changes to `document_read`, standalone
+  Git evidence, commit validation, dashboard navigation, compiled help,
+  administration, or authoring/publication in this tentative revision. Those
+  later audits are already bound by the locator-first presentation invariant.
 - A root repository change, API artifact, gitlink, sibling dependency, Cargo
   dependency other than a direct declaration of Turso's already-locked Rust
   regex engine, new feature, CI workflow, repository hook, or any
@@ -143,8 +153,8 @@ The current agent-facing surface does not expose that foundation effectively:
   rendering leads with path, cursor, UUID, and internal sequences rather than
   the issue's meaning.
 - The caller selects `summary` or `json`; summary withholds typed content while
-  returning both would duplicate tokens. An agent-facing MCP needs one complete
-  structured result.
+  returning both would duplicate tokens. An agent-facing operation needs one
+  canonical representation appropriate to its semantics.
 - Pagination returns cursor and last identity as separate facts that a caller
   must reconstruct into a continuation request.
 - A stale failure names cursor or revision values but does not provide a complete
@@ -214,8 +224,9 @@ from its payload charge. Its agent contract remains too ambiguous and lossy:
   snapshot frozen into its assignment.
 - search covers section headings and bodies but not document titles;
 - the only query is one ASCII-case-insensitive literal substring;
-- results do not expose the exact revision or draft generation plus section
-  locator as one compact, stable discovery line;
+- results do not expose an immutable revision or current-draft path plus section
+  locator as one compact discovery line, nor bind multi-page draft results to
+  one exact generation set;
 - excerpts truncate the selected heading or body from byte zero rather than
   around the match, so a body result can omit the text that caused the match;
 - ordering is canonical path, revision, and section UUID rather than an
@@ -248,35 +259,42 @@ The issue family has three information depths:
 | Depth | Required content | Excluded content |
 | --- | --- | --- |
 | Mutation summary | operation, title, excerpt, attachment, state, priority, labels, identity, final revision, batch cursor | complete body, attributes, references, activity |
-| Search card | title, match-context excerpt, attachment, state, priority, labels, identity, revision, comment count, match reasons | complete body and activity |
+| Search row | title, match-context excerpt, attachment, state, priority, labels, identity, revision, comment count | complete body, activity, repeated field names, and match metadata already evident from the excerpt |
 | Expanded read | complete current issue, attributes, references, immutable activity page, continuation | unrelated issues |
 
 No depth silently omits a continuation or truncation fact. Search never returns a
 complete large body merely because it matched.
 
-### P09-S04.3. Structured mutation and coordination output
+### P09-S04.3. One canonical representation per operation
 
-Every issue-family and central-loop MCP success produces one complete closed
-structured result suitable for tool chaining. Public requests contain no output
-format selector. MCP `content` is empty when the transport permits it; when a
-host requires nonempty text, it contains only a bounded non-semantic
-acknowledgement and never duplicates or replaces structured fields.
+Public requests contain no output-format selector. Each operation or closed
+request concern has exactly one success representation selected at schema
+design time:
 
-High-volume discovery is a deliberate exception where a stable line protocol is
-smaller and clearer than repeated structured cards. `document_search` returns
-only the line-oriented success representation in P09-S35; it never duplicates
-those lines into `structuredContent`.
+- concise UTF-8 text for browsing, search, inventories, semantic document
+  context, and other repeated read rows whose canonical locators already carry
+  their identity; or
+- closed structured content for mutations, reservations, exact receipts,
+  concurrency guards, destructive confirmations, recovery, and other control
+  results whose fields are consumed mechanically.
 
-Human-oriented dashboard and CLI renderings derive from the same read models but
-are not included in those structured agent MCP responses. No issue-family or
-central-loop state, truncation, continuation, or recovery fact exists only in
-prose.
+The MCP adapter never returns both representations. A concise text result is the
+complete machine contract, not a lossy human summary. A structured result uses
+empty text when the transport permits it or one bounded non-semantic
+acknowledgement when required. A concern-discriminated tool may have a concise
+read variant and a structured recovery variant; callers still never select a
+format.
+
+Human-oriented dashboard and CLI views may derive different layouts from the
+same semantic read models. No truncation, continuation, guard, or recovery fact
+may exist only in explanatory prose.
 
 ### P09-S04.4. Mechanical continuations and legal affordances
 
-Every issue-family page with more results returns a complete `next_request`
-object accepted by the same tool. Every mutable issue summary returns a complete
-mutation guard.
+Every issue-family page with more results returns one complete continuation
+accepted by the same tool: the exact `--next` line for issue search or a closed
+`next_request` object for expanded activity. Every mutable issue summary returns
+a complete mutation guard.
 Every uniquely recoverable failure returns a closed `recovery` object naming one
 tool and complete arguments; multiple legal recoveries return bounded recovery
 options. Human prose explains the problem but is never the only source of
@@ -296,6 +314,58 @@ correlation, pagination, retries, and errors are deterministic. Every string,
 collection, request, result, and retained search candidate has an explicit count
 or byte bound. Payload budgets charge only material actually returned.
 
+### P09-S04.6. Locator-first concise views
+
+Every concise row begins with the strongest canonical locator already owned by
+the domain. It then contains only state that cannot be derived from that locator,
+followed by quoted semantic text. Opaque UUIDs, cursors, generations, digests,
+and sequences appear last, once per page, or in a continuation/guard line only
+when a subsequent operation actually needs them.
+
+The canonical document locator is:
+
+- `<revision_path> <section_number>` for an active section in immutable
+  published content;
+- `<document_path> <section_number>` for an active section in the current draft,
+  with the draft generation or set digest emitted once in the enclosing page or
+  request guard when exact draft state is required;
+- `<source> title` for a document title; and
+- `<source> @<section_uuid>` only for archived or recovery content that has no
+  display number.
+
+A revision path already contains its entity path, so a row never repeats both.
+A draft generation is a concurrency guard for the one current draft, not a
+user-facing document identity, and is never suffixed to every draft hit. Section
+UUIDs are not exposed for ordinarily numbered active sections. A server accepts
+the same revision/document path plus section-number locator in the corresponding
+follow-up read wherever the basis is immutable or generation-pinned; concise
+display cannot be merely cosmetic.
+
+The currently settled and required representations are:
+
+| Surface or concern | Canonical success representation |
+| --- | --- |
+| `issue_search` | locator-first issue rows with one page cursor line and optional continuation line |
+| `issue_read` | one complete structured current issue and activity page |
+| issue create/update | closed structured receipt with meaningful issue summaries and exact guards |
+| `document_search` | revision/document path, section number or `title`, and quoted excerpt |
+| status workspace/scoped overview | bounded locator-first inventory text |
+| status planning-review page | revision/document locator, severity/state, quoted finding summary, and finding UUID last when resolution needs it |
+| status interrupted-operation recovery | closed structured recovery result |
+| coordinator/worker/reviewer prompt | one bounded semantic text block; repeated document context uses document locators and generation appears once |
+| `coordinator_next`, verification, and submission | closed structured control result; repeated diagnostic output inside it is not duplicated as a second rendering |
+
+Later tool-family audits must apply the same rule. `document_read`, dependency
+topology, Git attribution/evidence, changed-path or drift inventories,
+commit-validation diagnostics, and compiled help default to concise locator-first
+text unless an exact guard, receipt, recovery, or destructive operation requires
+a structured result. This requirement settles presentation economy, not the
+still-open request, paging, and mutation semantics of those tools.
+
+Concise views form a small family of domain-specific line grammars. P09 does not
+force unrelated records into one universal grammar, add a public AST, or require
+agents to parse natural-language prose to recover control fields.
+
 ## P09-S05. Issue semantic model
 
 ### P09-S05.1. Ownership and phases
@@ -306,7 +376,7 @@ or byte bound. Payload budgets charge only material actually returned.
 | Title, body, labels, attributes, references, state, priority, and actions | private issue domain | normalized |
 | Workspace, attachment entity, UUIDv7 identity, revisions, cursor, request identity | issue service | resolved/runtime |
 | Role events, current issue rows, activity rows, receipts, search rows | issue persistence/reducer | persistence |
-| Mutation summary, search card, expanded read, continuation, recovery | issue read/presentation model | protocol/read model |
+| Mutation summary, search row, expanded read, continuation, recovery | issue read/presentation model | protocol/read model |
 
 Authored values never enter a transaction before complete normalization. Protocol
 types do not become persistence types. Search excerpts and compact text are
@@ -556,32 +626,55 @@ low.
 Each result excerpt is derived from the highest-ranked matching field. A title
 match uses the beginning of the body as context. A body, comment, or string
 attribute match uses a bounded window around the first normalized match. A
-filter-only result uses the beginning of the body. `matched_fields` names the
-closed set of fields responsible for inclusion and never exposes hidden content.
+filter-only result uses the beginning of the body. The excerpt supplies the
+match evidence without repeating matched-field metadata.
 
 ### P09-S08.3. Result and continuation
 
+A successful result is one concise UTF-8 text block. Its first line pins the
+complete issue projection:
+
 ```text
-IssueSearchResult {
-  issue_cursor,
-  total,
-  items: [0..128] IssueSearchCard,
-  next_request: IssueSearchRequest?
-}
+@issues <issue_cursor>
 ```
 
-`IssueSearchCard` includes issue ID, title, excerpt, path, state, priority,
-labels, revision, comment count, updated role sequence, matched fields, and a
-complete mutation guard. The first request may omit `issue_cursor`.
-`next_request`, when present, is a complete closed request accepted byte-for-byte
-by `issue_search`; it contains the pinned cursor and last ordering identity. Any
-intervening issue mutation produces a structured stale-projection failure before
-returning rows.
+Each retained issue then occupies exactly one line:
 
-`total` is the exact count for the pinned query. Result and payload limits charge
-only returned cards, not the first omitted continuation candidate. Structured
-content plus derived text share a 1 MiB response budget; a page stops before the
-first card that would exceed it and returns that card through `next_request`.
+```text
+<path> <priority>/<state> r<revision> c<comment_count> [<labels>] "<title>" "<excerpt>" <issue_uuid>
+```
+
+For example:
+
+```text
+@issues 117
+P01/I06/S01/C10 high/open r3 c2 [api,parity] "Compact read loses section context" "...section numbers are omitted from compact output..." 0198f2a1-3b4c-7d5e-8f90-123456789abc
+```
+
+Labels are normalized in canonical lexical order inside one bracketed field;
+the empty set is `[]`. Title and excerpt use JSON string escaping and contain no
+literal LF. UUID is last because multiple issues can share the same attachment
+path and an update or expanded read needs persistent identity. Revision plus the
+page cursor form the directly reusable mutation guard. Updated role sequence,
+matched-field names, an exact total, repeated keys, and a parallel structured
+card are omitted because they add no discovery or control authority.
+
+When another page exists, exactly one final line follows:
+
+```text
+--next <issue_cursor> <after>
+```
+
+The caller repeats its normalized query and filters with those two values. The
+line is the complete mechanical continuation; no structured `next_request` is
+duplicated beside it. Any intervening issue mutation produces a structured
+stale-projection failure before returning rows.
+
+Result and payload limits charge only the cursor line, retained issue lines, and
+optional continuation line, not the first omitted candidate. A page stops
+before the first issue line that would exceed the 1 MiB response budget. If no
+issue line can fit, the operation fails explicitly rather than returning an
+unusable partial record. Zero matches return only the cursor line.
 
 ## P09-S09. Expanded read contract
 
@@ -743,12 +836,14 @@ prose. This rendering is not duplicated into MCP responses.
 
 ### P09-S11.3. MCP framing
 
-The MCP adapter returns one success with complete structured content. Its text
-content is empty when permitted or a minimal non-semantic acknowledgement when
-required by the host. A success marker is absent or boolean false according to
-the repository's strict transport convention. Null, string, number, or true
-success markers are invalid. Tool errors retain structured `ToolFailure` content
-and do not masquerade as successful issue results.
+Issue create, expanded read, and update return one success with complete
+structured content. Their text content is empty when permitted or a minimal
+non-semantic acknowledgement when required by the host. Issue search returns
+only the P09-S08.3 concise text contract and no parallel structured card. A
+success marker is absent or boolean false according to the repository's strict
+transport convention. Null, string, number, or true success markers are
+invalid. Tool errors retain structured `ToolFailure` content and do not
+masquerade as successful issue results.
 
 ## P09-S12. Retry, concurrency, and recovery
 
@@ -854,12 +949,12 @@ receipts.
 
 ## P09-S14. Dashboard, guidance, and authority
 
-The dashboard remains read-only. Its issue view consumes the same title-first
-summary semantics as MCP search, shows state/priority/labels/path before UUID and
-cursor metadata, and provides expanded body, attributes, references, and bounded
-activity without becoming mutation authority. Dashboard bounds and global/project
-retention validate every selected and omitted source row before emitting a
-snapshot.
+The dashboard remains read-only. Its issue view consumes the same issue semantic
+fields as MCP search but may use a human-oriented title-first layout. It shows
+state/priority/labels/path before UUID and cursor metadata and provides expanded
+body, attributes, references, and bounded activity without becoming mutation
+authority. Dashboard bounds and global/project retention validate every selected
+and omitted source row before emitting a snapshot.
 
 README, MCP reference, conformance guidance, compiled tool help, bundled
 coordination skill, and plugin metadata describe the same four-tool issue flow.
@@ -870,8 +965,8 @@ They instruct an agent to:
 3. retain returned issue summaries and guards;
 4. read the expanded issue only when full context or activity is needed;
 5. update with the returned cursor/revision guard; and
-6. use structured mechanical continuation or recovery arguments when applicable
-   without treating them as general workflow direction.
+6. use exact mechanical continuation or structured recovery arguments when
+   applicable without treating them as general workflow direction.
 
 Issue content remains evidence and coordination context, not implementation
 authority. Accepted intent still enters canonical planning/task/review workflow
@@ -888,9 +983,9 @@ one mixed issue module:
 | issue command service | create/update batch normalization, guards, receipts, atomic orchestration |
 | issue reducer/storage | role events, current/activity/label/search projections, replay and corruption checks |
 | issue search | query normalization, scope/filter evaluation, ranking, excerpts, paging |
-| issue read model | mutation summaries, search cards, expanded results, continuations, recoveries |
-| issue rendering | deterministic dashboard/CLI text derived from structured results |
-| MCP adapter/registry | four closed tools, authority, annotations, structured-result framing |
+| issue read model | mutation summaries, concise search rows, expanded results, continuations, recoveries |
+| issue rendering | deterministic search line protocol and dashboard/CLI views derived from semantic read models |
+| MCP adapter/registry | four closed tools, authority, annotations, concern-selected concise or structured framing |
 | dashboard projection/UI | bounded read-only consumption of the same semantic summaries |
 | conformance/tests | direct, restart/rebuild, raw stdio, discovery/help, dashboard, and corruption evidence |
 
@@ -904,8 +999,8 @@ without moving lifecycle authority into the MCP adapter:
 | verification read model | summarize gate disposition, failed checks, cleanup safety, and reusable guards |
 | submission service | receipt-backed exact retry and semantic transition result |
 | operation affordance model | represent only complete point-in-time legal calls without prioritizing agent work |
-| rendering | derive concise meaning-first dashboard/CLI text from structured read models |
-| MCP adapter/registry | preserve core-loop tool names, remove format branches, and emit complete structured results |
+| rendering | derive locator-first prompt/status text and meaning-first dashboard/CLI views from semantic read models |
+| MCP adapter/registry | preserve core-loop tool names, remove format branches, and emit each concern's one canonical concise or structured result |
 
 Document search remains decomposed from document reading and editing:
 
@@ -960,9 +1055,9 @@ generation. Source continues to expose no Surgeist-owned `unsafe` code.
 - State, priority, label-all, label-any, scalar attribute, array attribute, and
   intersection filters.
 - Relevance and every explicit sort with deterministic IssueId tie-breaking.
-- Limits 1 and 128, exact totals, empty pages, continuation membership, stale
-  cursor, omitted-candidate payload accounting, and complete reusable
-  `next_request` equality.
+- Limits 1 and 128, empty pages, cursor headers, continuation membership, stale
+  cursor, omitted-candidate payload accounting, and byte-exact reusable
+  `--next` lines.
 - Expanded read without caller-supplied path, complete current fields, immutable
   ascending activity, history continuation, current guard, and foreign identity
   non-leakage.
@@ -973,8 +1068,10 @@ generation. Source continues to expose no Surgeist-owned `unsafe` code.
 - Fresh database, file restart, full rebuild, purge/reincarnation, exact receipt
   replay, malformed batch event, revision gap, cursor gap, label/attribute/
   reference drift, search-projection drift, and transaction rollback.
-- Structured MCP results contain every identity, title, excerpt, state,
-  priority, label, count, cursor, and continuation fact without requiring text.
+- Issue search lines contain every identity, title, excerpt, state, priority,
+  label, revision, comment count, cursor, and continuation fact without repeated
+  field names or parallel structured content; mutation and expanded reads retain
+  their complete structured contracts.
 - Dashboard and CLI rendering derives from the same read model, is title-first,
   and places UUID/cursor/sequence diagnostics after semantic content.
 - Raw stdio proves discovery, help, closed schemas, create/search/read/update,
@@ -995,8 +1092,9 @@ generation. Source continues to expose no Surgeist-owned `unsafe` code.
 - Every new, resumed, and existing checkout returns the correct title,
   objective excerpt, checkout disposition, stable selection reason, frozen
   guard, and role-specific prompt affordance.
-- Coordinator, worker, and reviewer prompts return complete structured semantics
-  without a format request field or duplicated text.
+- Coordinator, worker, and reviewer prompts return complete bounded semantic
+  text with exact guard lines, without a format request field or duplicated
+  structured content.
 - Verification produces passed, failed, incomplete, and incomplete-cleanup
   summaries with exact agreement to detailed check results and no false submit
   affordance.
@@ -1009,9 +1107,9 @@ generation. Source continues to expose no Surgeist-owned `unsafe` code.
 - Available-operation arrays contain only complete requests legal at their
   recorded basis, have deterministic byte ordering, and do not claim semantic
   priority or completeness over non-tool agent work.
-- Raw stdio proves complete structured framing, absent or empty success text,
-  and strict success/error markers for status, next, all prompt/verify variants,
-  and submit.
+- Raw stdio proves exact concise framing for status browse and prompt concerns,
+  complete structured framing for next, verification, submission, and recovery,
+  no duplicated representation, and strict success/error markers.
 - Existing action selection, authority, gate persistence, Git ownership,
   lifecycle transitions, restart admission, and rebuild behavior remain
   semantically unchanged except for generalized submit receipts.
@@ -1091,10 +1189,9 @@ generation. Source continues to expose no Surgeist-owned `unsafe` code.
 - Adopt Turso experimental `json`/`jsonb` custom types: rejected because canonical
   JSON text supplies the required flexibility without enabling an experimental
   storage contract.
-- Preserve separate summary/JSON request modes or duplicate both representations
-  for issue and central-loop operations: rejected because agents need one
-  complete structured result and should not spend a call, branch, or token
-  budget on presentation.
+- Preserve separate summary/JSON request modes or duplicate text and structured
+  representations: rejected because each operation needs one complete canonical
+  form and should not spend a call, branch, or token budget on presentation.
 - Return only cursor fragments or natural-language retry advice: rejected because
   complete continuation, guard, and recovery objects remove avoidable agent
   reconstruction errors.
@@ -1126,12 +1223,12 @@ all of these statements remain true after the other tool-family audit:
 
 1. a caller can create the 388-row census in one atomic bounded request and map
    every returned UUID to a meaningful title without a read;
-2. mutation summaries, search cards, expanded reads, and dashboard/CLI views use
-   one meaning-first information hierarchy;
+2. mutation summaries, concise search rows, expanded reads, and dashboard/CLI
+   views use one meaning-first information hierarchy;
 3. narrative, labels, canonical attributes, and typed references represent
    multiple issue-log use cases without a fixed global type;
 4. every continuation, mutation guard, exact retry, and recoverable error is
-   directly reusable as structured tool input;
+   directly reusable as tool input without interpreting natural-language prose;
 5. current state, activity, labels, attributes, references, search, and receipts
    replay and rebuild exactly through one atomic persistence boundary;
 6. issue actions remain independent from lifecycle and planning authority;
@@ -1139,8 +1236,9 @@ all of these statements remain true after the other tool-family audit:
    incompatible database implicitly;
 8. all public collections and payloads are bounded, all ordering is deterministic,
    and only returned material consumes response budgets;
-9. the four issue tools expose closed schemas and complete structured output
-   without duplicated text through direct service and raw stdio paths; and
+9. the four issue tools expose closed schemas, concise search text, and complete
+   structured create/read/update results without duplicated representations
+   through direct service and raw stdio paths; and
 10. source, tests, dashboard, documentation, plugin guidance, and tool help agree
     without adding dependencies, root work, or Surgeist-owned `unsafe`.
 
@@ -1255,9 +1353,12 @@ text, or an invented default merely to manufacture a copyable call.
 
 ## P09-S22. Shared central-loop presentation
 
-Every central-loop success returns complete structured content without a
-duplicated text representation. The requests contain no `format` field. Each
-result leads with meaning and defers diagnostic identity:
+Every central-loop concern has one canonical representation without a
+duplicated alternative. The requests contain no `format` field. Workspace
+discovery, scoped status overview, planning-review pages, and all three prompt
+families are concise text. Assignment reservation, verification, submission,
+and interrupted-operation recovery are closed structured control results. Each
+form leads with meaning and defers diagnostic identity:
 
 1. entity or scope title, kind, and canonical path;
 2. current semantic state or operation outcome;
@@ -1266,8 +1367,9 @@ result leads with meaning and defers diagnostic identity:
 5. concurrency guards and verification/publication digests; and
 6. internal UUIDs, ledger sequences, repository trees, and diagnostic hashes.
 
-Shared cards are embedded in tool-specific results rather than wrapping every
-operation in an untyped `data` object. Their conceptual forms are:
+Shared semantic records are embedded in structured tool-specific results or
+rendered into their concise concern's exact line grammar rather than wrapping
+every operation in an untyped `data` object. Their conceptual forms are:
 
 ```text
 EntityCard { title, kind, path }
@@ -1278,9 +1380,10 @@ AttentionItem { code, severity, title, detail, guard? }
 ```
 
 Every collection and string is explicitly bounded. Dashboard and CLI rendering
-may consume the same cards, but the structured MCP result is independently
-complete and contains every state, blocker, truncation, decision, continuation,
-and recovery fact.
+may consume the same records, but an MCP success contains only its canonical
+form. Text concerns carry any page basis or continuation once in an exact guard
+line; structured control concerns carry every state, blocker, decision,
+continuation, and recovery field mechanically.
 
 ## P09-S23. Status contract
 
@@ -1302,6 +1405,21 @@ project lifecycle position, parent-reopen state, current planning summary,
 current assignment cards, and bounded attention items. It includes counts for
 findings, issues, and omitted detail rather than embedding full review history,
 issue pages, or commit sets.
+
+Discovery and overview use bounded path-led records. Repeated projects,
+assignments, and attention items do not serialize field names, UUIDs, cursors,
+or digests on every row. One header identifies the concern and its workspace
+cursor/basis. A planning-review page identifies each ordinary finding as:
+
+```text
+<revision_path> <section_number> <severity>/<state> "<summary>" <finding_uuid>
+```
+
+The finding UUID is last because resolution needs it; section UUID, kind,
+revision path decomposition, and repeated document metadata are omitted. A
+fallback `@<section_uuid>` is allowed only when the authoritative finding points
+to archived or recovery content without a current display number. Review-page
+continuation is one final exact guard line.
 
 Attention items use stable semantic codes for conditions such as blocked
 assignment, failed or incomplete gate, incomplete process cleanup, requested
@@ -1333,8 +1451,22 @@ alternative assignment list.
 Coordinator, worker, and reviewer prompts retain the frozen `PromptEnvelope`
 semantics: objective, constraints, acceptance, semantic sections, dependencies,
 repository authority, checks, required skill/profile, and return contract. P09
-adds the entity title/kind card and emits complete structure plus human text in
-one response.
+adds the entity title/kind header and emits one bounded semantic text contract,
+not complete structure plus a duplicated human rendering.
+
+Repeated relevant-document context uses locator-first records:
+
+```text
+<revision_path> <section_number> "<heading>" "<body>"
+<document_path> <section_number> "<heading>" "<body>"
+```
+
+For a current draft, one enclosing `document_generation=<n>` guard binds all
+rows from that draft basis; `@G<n>` is not repeated in each source token. Active
+sections omit UUID and kind. Prompt headers and trailers carry the assignment
+generation/context, repository basis, check-policy digest, and exact prepared
+verification request once. The text grammar is closed and machine-tested; it is
+not free-form prose whose control fields must be guessed.
 
 The return contract becomes operationally explicit without choosing an outcome:
 
@@ -1449,8 +1581,10 @@ when all of these statements remain true after the remaining tool-family audit:
 
 1. every result leads with scope or assignment meaning rather than internal
    identity and diagnostics;
-2. central-loop requests contain no presentation selector and every success
-   carries complete structured content without duplicated prose;
+2. central-loop requests contain no presentation selector; browse and prompt
+   concerns carry complete concise text while reservation, verification,
+   submission, and recovery carry complete structured content, with no
+   duplicated representation;
 3. deterministic checkout remains deterministic while agent planning, authored
    work, review judgment, and reopen intent remain agent-owned;
 4. singular continuations exist only for uniquely mechanical protocol steps;
@@ -1551,10 +1685,13 @@ workspace and project, each at or below scope. The canonical sorted revision set
 and its content digests form the basis digest. The server never interprets this
 variant as "all history."
 
-Each hit's source token identifies the resolved immutable revision or exact draft
-generation that produced it. When another page exists, the final continuation
-line returns `basis_digest`; every continuation recomputes and compares that
-digest inside its stable read transaction before selecting a page.
+Each hit's source token identifies the resolved immutable revision or current
+draft path that produced it. For drafts, the page-level `basis_digest` binds the
+exact generation and content digest of every selected current draft; generation
+is not repeated as if it were a second user-visible document identity. When
+another page exists, the final continuation line returns `basis_digest`; every
+continuation recomputes and compares that digest inside its stable read
+transaction before selecting a page.
 
 ## P09-S33. Literal and native-regex queries
 
@@ -1638,9 +1775,11 @@ P01/I01/S01/V01 07.01 "...the remaining cases require explicit review before pub
 P01/I02/S01/V03 title "...public comparison census for the supported agent-facing contract..."
 ```
 
-`source` is the canonical revision path for immutable content. A draft uses the
-canonical document path suffixed by its exact generation as `@G<number>`; for
-example, `P01/I01/S01/C10@G12`. Source and locator contain no whitespace.
+`source` is the canonical revision path for immutable content. A current draft
+uses its canonical document path, for example `P01/I01/S01/C10`. The drafts
+basis digest binds its exact generation for paging, and a later `document_read`
+contract must emit the current draft generation once as its read/edit guard.
+Source and locator contain no whitespace.
 
 `locator` is `title` for a document-title hit or the canonical display number for
 an active section. Archived sections have no display number, so an archived-only
@@ -1663,10 +1802,10 @@ final non-hit line follows:
 ```
 
 The caller repeats its original request with those two continuation values. No
-header, total, source table, structured hit array, duplicated title, duplicated
-text rendering, or persistent search session exists. The future `document_read`
-contract may consume one or a bounded batch of source/locator pairs; search does
-not embed a read request into every line.
+header, total, source table, per-hit draft generation, structured hit array,
+duplicated title, duplicated text rendering, or persistent search session
+exists. The future `document_read` contract may consume one or a bounded batch
+of source/locator pairs; search does not embed a read request into every line.
 
 ## P09-S36. Explainable ordering
 
