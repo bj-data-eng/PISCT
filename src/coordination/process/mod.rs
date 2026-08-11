@@ -4,7 +4,9 @@ mod execution;
 mod platform;
 mod stream_capture;
 
-use execution::execute_with_policy;
+use execution::{
+    execute_with_policy, execute_with_policy_cancellation, execute_with_policy_cancellation_owned,
+};
 use platform::Terminator;
 
 #[derive(Clone, Copy)]
@@ -153,6 +155,12 @@ pub(super) enum ProcessOutcome {
     ExecutorOwnerLost,
 }
 
+#[derive(Debug)]
+pub(super) enum CancellableProcessOutcome {
+    Completed(ProcessOutcome),
+    Cancelled { cleanup: CleanupReport },
+}
+
 #[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SupervisorCompletion {
@@ -187,6 +195,57 @@ pub(super) async fn execute(request: ProcessRequest) -> ProcessOutcome {
         },
     )
     .await
+}
+
+pub(super) async fn execute_cancellable(
+    request: ProcessRequest,
+    cancellation: impl Future<Output = ()> + Send + 'static,
+) -> CancellableProcessOutcome {
+    execute_with_policy_cancellation(
+        request,
+        ExecutionPolicy {
+            terminator_budget: TERMINATOR_BUDGET,
+            cleanup_budget: CLEANUP_BUDGET,
+            terminator: Terminator::Platform,
+            #[cfg(test)]
+            supervisor_completion: SupervisorCompletion::Report,
+            #[cfg(test)]
+            drain_lifecycle_probe: None,
+        },
+        cancellation,
+    )
+    .await
+}
+
+pub(super) async fn execute_cancellable_owned(
+    request: ProcessRequest,
+    cancellation: impl Future<Output = ()> + Send + 'static,
+    ownership: impl Send + 'static,
+) -> CancellableProcessOutcome {
+    execute_with_policy_cancellation_owned(
+        request,
+        ExecutionPolicy {
+            terminator_budget: TERMINATOR_BUDGET,
+            cleanup_budget: CLEANUP_BUDGET,
+            terminator: Terminator::Platform,
+            #[cfg(test)]
+            supervisor_completion: SupervisorCompletion::Report,
+            #[cfg(test)]
+            drain_lifecycle_probe: None,
+        },
+        cancellation,
+        ownership,
+    )
+    .await
+}
+
+#[cfg(test)]
+async fn execute_with_policy_cancellable(
+    request: ProcessRequest,
+    policy: ExecutionPolicy,
+    cancellation: impl Future<Output = ()> + Send + 'static,
+) -> CancellableProcessOutcome {
+    execute_with_policy_cancellation(request, policy, cancellation).await
 }
 
 #[cfg(test)]

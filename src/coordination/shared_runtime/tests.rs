@@ -1311,11 +1311,11 @@ async fn admitted_session_survives_an_overflow_connection() {
     let (read, mut write) = admitted.into_split();
     write
         .write_all(
-            br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"admission-test","version":"1.0.0"}}}
+            br#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"admission-test","version":"1.0.0"}}}}
 "#,
         )
         .await
-        .expect("initialize admitted session");
+        .expect("discover admitted session");
     let mut response = String::new();
     let mut reader = BufReader::new(read);
     timeout(Duration::from_secs(1), reader.read_line(&mut response))
@@ -1325,10 +1325,8 @@ async fn admitted_session_survives_an_overflow_connection() {
     let response: serde_json::Value =
         serde_json::from_str(&response).expect("admitted JSON-RPC response");
     assert_eq!(
-        response
-            .pointer("/result/protocolVersion")
-            .and_then(serde_json::Value::as_str),
-        Some("2025-06-18")
+        response.pointer("/result/supportedVersions"),
+        Some(&serde_json::json!(["2026-07-28"]))
     );
 
     drop(held);
@@ -1367,20 +1365,20 @@ async fn leader_shutdown_closes_authenticated_peers_before_releasing_lease() {
     let (read, mut write) = peer.into_split();
     write
         .write_all(
-            br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"shutdown-test","version":"1.0.0"}}}
+            br#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"shutdown-test","version":"1.0.0"}}}}
 "#,
         )
         .await
-        .expect("initialize authenticated peer");
+        .expect("discover authenticated peer");
     let mut reader = BufReader::new(read);
     let mut response = String::new();
     timeout(Duration::from_secs(1), reader.read_line(&mut response))
         .await
-        .expect("initialize response deadline")
-        .expect("initialize response");
+        .expect("discover response deadline")
+        .expect("discover response");
     assert!(
-        response.contains(r#""protocolVersion":"2025-06-18""#),
-        "unexpected initialize response: {response}"
+        response.contains(r#""supportedVersions":["2026-07-28"]"#),
+        "unexpected discovery response: {response}"
     );
 
     leader
@@ -1426,6 +1424,8 @@ async fn nonresponsive_authenticated_peer_is_aborted_before_shutdown_deadline() 
     let RuntimeRole::Leader(leader) = runtime else {
         panic!("uncontended runtime was not leader");
     };
+    let peer_control = leader.peer_task_control_for_test();
+    peer_control.pause();
     let record = read_record(&paths.record)
         .expect("runtime record read")
         .expect("runtime record");
@@ -1443,11 +1443,11 @@ async fn nonresponsive_authenticated_peer_is_aborted_before_shutdown_deadline() 
     )
     .await
     .expect("nonresponsive peer authentication");
+    peer_control.wait_until_reached().await;
 
     let shutdown_started = Instant::now();
     let shutdown_deadline = shutdown_started + ABSOLUTE_PEER_SHUTDOWN;
     let shutdown = tokio::spawn(leader.shutdown_for_test());
-    sleep(Duration::from_millis(100)).await;
     assert!(
         RuntimeLease::acquire(&paths)
             .expect("lease state during shutdown")
@@ -1486,6 +1486,90 @@ async fn nonresponsive_authenticated_peer_is_aborted_before_shutdown_deadline() 
         .expect("replacement runtime lease")
         .expect("released runtime lease after peer abort");
     drop(replacement);
+    fs::remove_dir_all(root).expect("runtime cleanup");
+}
+
+#[tokio::test]
+async fn leader_replacement_waits_for_zero_old_generation_owners() {
+    let root = temporary_root("leader-replacement-owner-drain");
+    fs::create_dir(&root).expect("runtime root");
+    let config = test_config(&root);
+    let database = normalize_database_path(&config.database_path).expect("database path");
+    let paths = RuntimePaths::for_database(&database);
+    let runtime = RuntimeRole::elect(config.clone())
+        .await
+        .expect("original shared runtime leader");
+    let RuntimeRole::Leader(leader) = runtime else {
+        panic!("uncontended original runtime was not leader");
+    };
+    let peer_control = leader.peer_task_control_for_test();
+    peer_control.pause();
+    let process_owner = leader.verification_process_owner_for_test();
+    let old_generation = lease_generation(&paths.lease).expect("original runtime generation");
+    let record = read_record(&paths.record)
+        .expect("original runtime record read")
+        .expect("original runtime record");
+    let validated = record
+        .validate(&RuntimeIdentity::for_database(&database), old_generation)
+        .expect("validated original runtime record");
+    let mut old_peer = authenticate_follower(
+        TcpStream::connect(validated.endpoint.address())
+            .await
+            .expect("old-generation peer connection"),
+        &validated,
+    )
+    .await
+    .expect("old-generation peer authentication");
+    peer_control.wait_until_reached().await;
+
+    let old_shutdown = tokio::spawn(leader.shutdown_for_test());
+    let replacement = tokio::spawn(RuntimeRole::elect(config));
+
+    let mut byte = [0_u8; 1];
+    let closed = timeout(ABSOLUTE_PEER_SHUTDOWN, old_peer.read(&mut byte))
+        .await
+        .expect("old-generation peer close deadline");
+    assert!(
+        matches!(closed, Ok(0))
+            || matches!(
+                closed,
+                Err(ref error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::ConnectionAborted
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::BrokenPipe
+                    )
+            ),
+        "old-generation peer survived its owner drain: {closed:?}"
+    );
+    assert!(
+        RuntimeLease::acquire(&paths)
+            .expect("lease state with old process owner")
+            .is_none(),
+        "old generation released its writer while a process owner remained"
+    );
+    drop(process_owner);
+
+    let replacement = timeout(ABSOLUTE_PEER_SHUTDOWN + Duration::from_secs(2), replacement)
+        .await
+        .expect("replacement election diagnostic deadline")
+        .expect("replacement election join");
+    old_shutdown
+        .await
+        .expect("old-generation shutdown join")
+        .expect("old-generation shutdown");
+    let replacement = replacement.expect("replacement waits for the old generation to drain");
+    let RuntimeRole::Leader(replacement) = replacement else {
+        panic!("replacement election did not produce the new leader");
+    };
+    let new_generation = lease_generation(&paths.lease).expect("replacement runtime generation");
+    assert_ne!(new_generation, old_generation);
+
+    replacement
+        .shutdown_for_test()
+        .await
+        .expect("replacement runtime shutdown");
     fs::remove_dir_all(root).expect("runtime cleanup");
 }
 

@@ -34,6 +34,7 @@ pub(super) struct CallerMetadata {
     _client_info: Option<Implementation>,
     _client_info_json: Option<serde_json::Value>,
     resolved_workspace: Option<CallerWorkspace>,
+    request_context: Option<rmcp::service::RequestContext<rmcp::RoleServer>>,
 }
 
 impl CallerMetadata {
@@ -93,6 +94,7 @@ impl CallerMetadata {
             _client_info: client_info,
             _client_info_json: client_info_json,
             resolved_workspace: None,
+            request_context: None,
         })
     }
 
@@ -147,6 +149,12 @@ impl CallerMetadata {
         self.resolved_workspace = Some(workspace);
     }
 
+    pub(super) fn request_cancellation(&self) -> RequestCancellation {
+        RequestCancellation {
+            context: self.request_context.clone(),
+        }
+    }
+
     #[cfg(test)]
     fn client_info_json(&self) -> Option<&serde_json::Value> {
         self._client_info_json.as_ref()
@@ -167,14 +175,37 @@ where
         if let Some(admission) = context.extensions.get::<Self>() {
             return Ok(admission.clone());
         }
-        Self::admit(context.meta.clone())
+        let mut admission = Self::admit(context.meta.clone())?;
+        admission.request_context = Some(context.clone());
+        Ok(admission)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct RequestCancellation {
+    context: Option<rmcp::service::RequestContext<rmcp::RoleServer>>,
+}
+
+impl RequestCancellation {
+    #[cfg(test)]
+    pub(super) const fn pending() -> Self {
+        Self { context: None }
+    }
+
+    pub(super) async fn cancelled(self) {
+        match self.context {
+            Some(context) => context.ct.cancelled().await,
+            None => std::future::pending().await,
+        }
     }
 }
 
 pub(super) fn admit_request_context(
     context: &rmcp::service::RequestContext<rmcp::RoleServer>,
 ) -> Result<CallerMetadata, ErrorData> {
-    CallerMetadata::admit(context.meta.clone())
+    let mut admission = CallerMetadata::admit(context.meta.clone())?;
+    admission.request_context = Some(context.clone());
+    Ok(admission)
 }
 
 pub(super) fn admit_request_meta_value(

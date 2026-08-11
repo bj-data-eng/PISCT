@@ -40,7 +40,9 @@ const RUNTIME_PROTOCOL: &str = "SURGEIST-COORDINATION";
 const MAX_HANDSHAKE_BYTES: usize = 512;
 const MAX_MCP_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_RUNTIME_CONNECTIONS: usize = 32;
-const DISCOVERY_ATTEMPTS: usize = 100;
+// The election window must cover the old generation's full five-second owned
+// shutdown before declaring the shared runtime unavailable.
+const DISCOVERY_ATTEMPTS: usize = 240;
 const DISCOVERY_INTERVAL: Duration = Duration::from_millis(25);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -288,6 +290,7 @@ async fn accept_connections(
     service: CoordinationService,
     record: RuntimeRecord,
     mut shutdown_request: oneshot::Receiver<PeerShutdownDeadlines>,
+    #[cfg(test)] peer_control: leader::PeerTaskTestControl,
 ) -> PeerTaskSetExit {
     let permits = Arc::new(Semaphore::new(MAX_RUNTIME_CONNECTIONS));
     let (peer_shutdown, _) = watch::channel(false);
@@ -314,9 +317,19 @@ async fn accept_connections(
                 let service = service.clone();
                 let record = record.clone();
                 let shutdown = peer_shutdown.subscribe();
+                #[cfg(test)]
+                let peer_control = peer_control.clone();
                 peers.spawn(async move {
                     let _permit = permit;
-                    serve_authenticated_peer(stream, service, &record, shutdown).await
+                    serve_authenticated_peer(
+                        stream,
+                        service,
+                        &record,
+                        shutdown,
+                        #[cfg(test)]
+                        peer_control,
+                    )
+                    .await
                 });
             }
         }
@@ -357,6 +370,7 @@ async fn serve_authenticated_peer(
     service: CoordinationService,
     record: &RuntimeRecord,
     mut shutdown: watch::Receiver<bool>,
+    #[cfg(test)] peer_control: leader::PeerTaskTestControl,
 ) -> Result<(), SharedRuntimeError> {
     let request = timeout(HANDSHAKE_TIMEOUT, read_bounded_line(&mut stream))
         .await
@@ -372,6 +386,8 @@ async fn serve_authenticated_peer(
     }
     let response = format!("{RUNTIME_PROTOCOL} OK {}\n", record.generation);
     stream.write_all(response.as_bytes()).await?;
+    #[cfg(test)]
+    peer_control.pause_after_authentication().await;
     let (read, write) = stream.into_split();
     let read = BoundedLineReader::new(read, MAX_MCP_MESSAGE_BYTES);
     let running = service

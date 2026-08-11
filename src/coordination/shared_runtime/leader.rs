@@ -24,6 +24,7 @@ use crate::coordination::{
     mcp::CoordinationService,
     runtime::{CoordinationRuntime, CoordinationRuntimeConfig},
     store::RepositoryMutationAdmissionRegistry,
+    verification::VerificationProcessOwners,
 };
 
 pub(super) const COOPERATIVE_PEER_SHUTDOWN: std::time::Duration = std::time::Duration::from_secs(4);
@@ -75,6 +76,7 @@ impl LeaderRuntime {
         record.publish(&lease.paths)?;
 
         let repository_mutations = Arc::clone(runtime.repository_mutation_registry());
+        let verification_process_owners = runtime.service().verification_process_owners().clone();
         let service = runtime.service().clone();
         let accept_record = record.clone();
         let tasks = SharedTaskSetOwner::spawn(listener, service, accept_record);
@@ -83,6 +85,7 @@ impl LeaderRuntime {
                 tasks,
                 runtime,
                 repository_mutations,
+                verification_process_owners,
                 lease,
             }),
             retention: FailClosedRetentionDestination::default(),
@@ -118,7 +121,15 @@ impl LeaderRuntime {
             .resources
             .take()
             .expect("leader resources exist until shutdown");
-        let shutdown = resources.tasks.shutdown().await;
+        let (mut shutdown, deadlines) = resources.tasks.shutdown().await;
+        if shutdown.is_ok()
+            && !resources
+                .verification_process_owners
+                .wait_for_zero_until(deadlines.absolute)
+                .await
+        {
+            shutdown = Err(IncompletePeerShutdown::unresolved_owner());
+        }
         let admission_available = !resources.repository_mutations.has_fail_closed_admission();
         if shutdown.is_ok() && admission_available {
             resources.release_after_proven_shutdown();
@@ -164,6 +175,27 @@ impl LeaderRuntime {
     }
 
     #[cfg(test)]
+    pub(super) fn peer_task_control_for_test(&self) -> PeerTaskTestControl {
+        self.resources
+            .as_ref()
+            .expect("leader resources")
+            .tasks
+            .peer_control
+            .clone()
+    }
+
+    #[cfg(test)]
+    pub(super) fn verification_process_owner_for_test(
+        &self,
+    ) -> crate::coordination::verification::VerificationProcessOwner {
+        self.resources
+            .as_ref()
+            .expect("leader resources")
+            .verification_process_owners
+            .acquire()
+    }
+
+    #[cfg(test)]
     pub(super) fn repository_mutation_registry_for_test(
         &self,
     ) -> &Arc<RepositoryMutationAdmissionRegistry> {
@@ -188,6 +220,7 @@ struct LeaderResources {
     tasks: SharedTaskSetOwner,
     runtime: CoordinationRuntime,
     repository_mutations: Arc<RepositoryMutationAdmissionRegistry>,
+    verification_process_owners: VerificationProcessOwners,
     lease: RuntimeLease,
 }
 
@@ -197,11 +230,13 @@ impl LeaderResources {
             tasks,
             runtime,
             repository_mutations,
+            verification_process_owners,
             lease,
         } = self;
         drop(tasks);
         drop(runtime);
         drop(repository_mutations);
+        drop(verification_process_owners);
         drop(lease);
     }
 }
@@ -244,13 +279,24 @@ impl ShutdownReaperOwner {
             control.after_ownership_transfer().await;
         }
 
-        let shutdown = self
+        let (mut shutdown, deadlines) = self
             .resources
             .as_mut()
             .expect("reaper owns leader resources")
             .tasks
             .await_shutdown()
             .await;
+        if shutdown.is_ok()
+            && !self
+                .resources
+                .as_ref()
+                .expect("reaper owns leader resources")
+                .verification_process_owners
+                .wait_for_zero_until(deadlines.absolute)
+                .await
+        {
+            shutdown = Err(IncompletePeerShutdown::unresolved_owner());
+        }
         let admission_available = !self
             .resources
             .as_ref()
@@ -288,7 +334,7 @@ impl Drop for LeaderRuntime {
         let Some(mut resources) = self.resources.take() else {
             return;
         };
-        resources.tasks.request_shutdown();
+        let _ = resources.tasks.request_shutdown();
         #[cfg(test)]
         let control = self.reaper_control.take();
         let reaper = ShutdownReaperOwner {
@@ -502,46 +548,64 @@ impl PeerShutdownDeadlines {
 struct SharedTaskSetOwner {
     shutdown: Option<oneshot::Sender<PeerShutdownDeadlines>>,
     task: JoinHandle<PeerTaskSetExit>,
+    shutdown_deadlines: Option<PeerShutdownDeadlines>,
     #[cfg(test)]
     shutdown_requests: Arc<AtomicUsize>,
     #[cfg(test)]
     force_incomplete: bool,
+    #[cfg(test)]
+    peer_control: PeerTaskTestControl,
 }
 
 impl SharedTaskSetOwner {
     fn spawn(listener: TcpListener, service: CoordinationService, record: RuntimeRecord) -> Self {
         let (shutdown, shutdown_request) = oneshot::channel();
+        #[cfg(test)]
+        let peer_control = PeerTaskTestControl::new();
         let task = tokio::spawn(accept_connections(
             listener,
             service,
             record,
             shutdown_request,
+            #[cfg(test)]
+            peer_control.clone(),
         ));
         Self {
             shutdown: Some(shutdown),
             task,
+            shutdown_deadlines: None,
             #[cfg(test)]
             shutdown_requests: Arc::new(AtomicUsize::new(0)),
             #[cfg(test)]
             force_incomplete: false,
+            #[cfg(test)]
+            peer_control,
         }
     }
 
-    fn request_shutdown(&mut self) {
+    fn request_shutdown(&mut self) -> PeerShutdownDeadlines {
+        if let Some(deadlines) = self.shutdown_deadlines {
+            return deadlines;
+        }
+        let deadlines = PeerShutdownDeadlines::from_now();
+        self.shutdown_deadlines = Some(deadlines);
         if let Some(shutdown) = self.shutdown.take() {
             #[cfg(test)]
             self.shutdown_requests.fetch_add(1, Ordering::SeqCst);
-            let deadlines = PeerShutdownDeadlines::from_now();
             let _ = shutdown.send(deadlines);
         }
+        deadlines
     }
 
-    async fn shutdown(&mut self) -> Result<(), IncompletePeerShutdown> {
+    async fn shutdown(&mut self) -> (Result<(), IncompletePeerShutdown>, PeerShutdownDeadlines) {
         self.request_shutdown();
         self.await_shutdown().await
     }
 
-    async fn await_shutdown(&mut self) -> Result<(), IncompletePeerShutdown> {
+    async fn await_shutdown(
+        &mut self,
+    ) -> (Result<(), IncompletePeerShutdown>, PeerShutdownDeadlines) {
+        let deadlines = self.request_shutdown();
         let shutdown = match (&mut self.task).await {
             Ok(PeerTaskSetExit::Complete) => Ok(()),
             Ok(PeerTaskSetExit::Incomplete(tasks)) => Err(IncompletePeerShutdown {
@@ -557,12 +621,70 @@ impl SharedTaskSetOwner {
         if self.force_incomplete {
             let mut tasks = JoinSet::new();
             tasks.spawn(std::future::pending::<Result<(), SharedRuntimeError>>());
-            return Err(IncompletePeerShutdown {
-                pending_peers: Some(1),
-                tasks: Some(tasks),
-            });
+            return (
+                Err(IncompletePeerShutdown {
+                    pending_peers: Some(1),
+                    tasks: Some(tasks),
+                }),
+                deadlines,
+            );
         }
-        shutdown
+        (shutdown, deadlines)
+    }
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub(super) struct PeerTaskTestControl {
+    inner: Arc<PeerTaskTestControlInner>,
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+struct PeerTaskTestControlInner {
+    paused: AtomicBool,
+    reached_flag: AtomicBool,
+    reached: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+#[cfg(test)]
+impl PeerTaskTestControl {
+    fn new() -> Self {
+        Self {
+            inner: Arc::new(PeerTaskTestControlInner {
+                paused: AtomicBool::new(false),
+                reached_flag: AtomicBool::new(false),
+                reached: tokio::sync::Notify::new(),
+                release: tokio::sync::Notify::new(),
+            }),
+        }
+    }
+
+    pub(super) fn pause(&self) {
+        self.inner.paused.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) async fn wait_until_reached(&self) {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let reached = self.inner.reached.notified();
+                if self.inner.reached_flag.load(Ordering::SeqCst) {
+                    return;
+                }
+                reached.await;
+            }
+        })
+        .await
+        .expect("paused peer task reach deadline");
+    }
+
+    pub(super) async fn pause_after_authentication(&self) {
+        if self.inner.paused.load(Ordering::SeqCst) {
+            self.inner.reached_flag.store(true, Ordering::SeqCst);
+            self.inner.reached.notify_waiters();
+            self.inner.release.notified().await;
+        }
     }
 }
 
@@ -570,6 +692,15 @@ impl SharedTaskSetOwner {
 struct IncompletePeerShutdown {
     pending_peers: Option<usize>,
     tasks: Option<JoinSet<Result<(), SharedRuntimeError>>>,
+}
+
+impl IncompletePeerShutdown {
+    const fn unresolved_owner() -> Self {
+        Self {
+            pending_peers: None,
+            tasks: None,
+        }
+    }
 }
 
 impl Drop for IncompletePeerShutdown {

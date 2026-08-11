@@ -3,6 +3,10 @@ use std::{
     fmt, fs,
     io::Write,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -19,7 +23,11 @@ use super::{
     },
     git_adapter::{AcceptedRepositoryExecutable, accepted_repository_executable, inspect_worktree},
     lifecycle::{ActionRecord, FrozenAssignmentContext, LifecycleError},
-    process::{ProcessOutcome, ProcessOutput, ProcessRequest, StreamLimit, execute},
+    process::{
+        CancellableProcessOutcome, ProcessOutcome, ProcessOutput, ProcessRequest, StreamLimit,
+        execute_cancellable_owned,
+    },
+    request_workspace::RequestCancellation,
     role::{
         CheckDispositionInput, CheckResult, CheckResultClass, OmittedCheck, ProcessInvocation,
         PromptEnvelope, RequiredGateOutcome, VerificationBundle, VerificationCleanupState,
@@ -36,6 +44,8 @@ pub(super) enum VerificationError {
     DuplicateCheck(String),
     UnknownCheck(String),
     StalePolicy,
+    Cancelled,
+    CancelledCleanupIncomplete,
     Internal(String),
 }
 
@@ -57,6 +67,9 @@ impl fmt::Display for VerificationError {
             Self::StalePolicy => {
                 formatter.write_str("accepted check policy no longer matches the frozen assignment")
             }
+            Self::Cancelled => formatter.write_str("verification request was cancelled"),
+            Self::CancelledCleanupIncomplete => formatter
+                .write_str("verification request was cancelled but process cleanup is incomplete"),
             Self::Internal(error) => write!(formatter, "verification failed: {error}"),
         }
     }
@@ -79,6 +92,56 @@ impl From<CheckPolicyError> for VerificationError {
 impl From<serde_json::Error> for VerificationError {
     fn from(error: serde_json::Error) -> Self {
         Self::Serialize(error)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct VerificationProcessOwners {
+    inner: Arc<VerificationProcessOwnersInner>,
+}
+
+#[derive(Debug, Default)]
+struct VerificationProcessOwnersInner {
+    active: AtomicUsize,
+    changed: tokio::sync::Notify,
+}
+
+impl VerificationProcessOwners {
+    pub(super) fn acquire(&self) -> VerificationProcessOwner {
+        self.inner.active.fetch_add(1, Ordering::SeqCst);
+        VerificationProcessOwner {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+
+    pub(super) async fn wait_for_zero_until(&self, deadline: tokio::time::Instant) -> bool {
+        if self.inner.active.load(Ordering::SeqCst) == 0 {
+            return true;
+        }
+        tokio::time::timeout_at(deadline, async {
+            loop {
+                let changed = self.inner.changed.notified();
+                if self.inner.active.load(Ordering::SeqCst) == 0 {
+                    return;
+                }
+                changed.await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct VerificationProcessOwner {
+    inner: Arc<VerificationProcessOwnersInner>,
+}
+
+impl Drop for VerificationProcessOwner {
+    fn drop(&mut self) {
+        let previous = self.inner.active.fetch_sub(1, Ordering::SeqCst);
+        debug_assert!(previous != 0, "verification process owner underflow");
+        self.inner.changed.notify_waiters();
     }
 }
 
@@ -176,6 +239,42 @@ pub(super) struct ValidatedFrozenAssignment {
     pub(super) policy: AcceptedCheckPolicy,
 }
 
+pub(super) struct VerificationRequest<'a> {
+    required_role: Option<CoordinationRole>,
+    generation: u64,
+    context_digest: &'a ContextDigest,
+    check_ids: Option<&'a [String]>,
+    cancellation: RequestCancellation,
+    process_owners: &'a VerificationProcessOwners,
+}
+
+impl<'a> VerificationRequest<'a> {
+    pub(super) const fn new(
+        required_role: Option<CoordinationRole>,
+        generation: u64,
+        context_digest: &'a ContextDigest,
+        check_ids: Option<&'a [String]>,
+        cancellation: RequestCancellation,
+        process_owners: &'a VerificationProcessOwners,
+    ) -> Self {
+        Self {
+            required_role,
+            generation,
+            context_digest,
+            check_ids,
+            cancellation,
+            process_owners,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct VerificationRunContext<'a> {
+    execution: VerificationExecution,
+    cancellation: RequestCancellation,
+    process_owners: &'a VerificationProcessOwners,
+}
+
 pub(super) async fn validate_frozen_assignment(
     store: &CoordinationStore,
     workspace_id: &WorkspaceId,
@@ -249,31 +348,32 @@ pub(super) async fn verify_assignment(
     store: &CoordinationStore,
     workspace_id: &WorkspaceId,
     path: &super::path::HierarchyPath,
-    required_role: Option<CoordinationRole>,
-    generation: u64,
-    context_digest: &ContextDigest,
-    check_ids: Option<&[String]>,
+    request: VerificationRequest<'_>,
 ) -> Result<VerificationBundle, VerificationError> {
     let validated = validate_frozen_assignment(
         store,
         workspace_id,
         path,
-        required_role,
-        generation,
-        context_digest,
+        request.required_role,
+        request.generation,
+        request.context_digest,
     )
     .await?;
     let action = validated.action;
     let frozen = validated.frozen;
     let accepted = validated.policy;
-    let selected = select_checks(&accepted, &action, check_ids)?;
+    let selected = select_checks(&accepted, &action, request.check_ids)?;
     let (results, omitted_checks) = run_selected_definitions(
         store,
         workspace_id,
         &action,
         &frozen,
         selected.definitions,
-        VerificationExecution::Platform,
+        VerificationRunContext {
+            execution: VerificationExecution::Platform,
+            cancellation: request.cancellation,
+            process_owners: request.process_owners,
+        },
     )
     .await?;
     let (selected_passed, required_gate) =
@@ -283,8 +383,8 @@ pub(super) async fn verify_assignment(
     let mut bundle = VerificationBundle {
         workspace_id: workspace_id.to_string(),
         path: path.to_string(),
-        generation,
-        context_digest: context_digest.as_str().to_owned(),
+        generation: request.generation,
+        context_digest: request.context_digest.as_str().to_owned(),
         policy_blob: accepted.blob_id().as_str().to_owned(),
         policy_digest: accepted.digest().as_str().to_owned(),
         repository_basis: frozen.repository_basis.clone(),
@@ -307,13 +407,20 @@ async fn run_selected_definitions(
     action: &ActionRecord,
     frozen: &FrozenAssignmentContext,
     definitions: Vec<&CheckDefinition>,
-    execution: VerificationExecution,
+    runtime: VerificationRunContext<'_>,
 ) -> Result<(Vec<CheckResult>, Vec<OmittedCheck>), VerificationError> {
     let mut results = Vec::with_capacity(definitions.len());
     let mut definitions = definitions.into_iter();
     while let Some(definition) = definitions.next() {
-        let result =
-            run_definition(store, workspace_id, action, frozen, definition, execution).await?;
+        let result = run_definition(
+            store,
+            workspace_id,
+            action,
+            frozen,
+            definition,
+            runtime.clone(),
+        )
+        .await?;
         let cleanup_incomplete = result.cleanup == VerificationCleanupState::Incomplete;
         results.push(result);
         if cleanup_incomplete {
@@ -499,7 +606,7 @@ async fn run_definition(
     _action: &ActionRecord,
     frozen: &FrozenAssignmentContext,
     definition: &CheckDefinition,
-    execution: VerificationExecution,
+    runtime: VerificationRunContext<'_>,
 ) -> Result<CheckResult, VerificationError> {
     match definition.provider() {
         CheckProvider::GeneratedPlans { project, mode } => {
@@ -512,7 +619,14 @@ async fn run_definition(
                 Path::new(&frozen.repository_basis.worktree_root),
                 &frozen.repository_basis.base_commit,
             )?;
-            run_process_check(spec, definition, execution).await
+            run_process_check_cancellable(
+                spec,
+                definition,
+                runtime.execution,
+                runtime.cancellation.cancelled(),
+                runtime.process_owners.acquire(),
+            )
+            .await
         }
     }
 }
@@ -708,10 +822,28 @@ async fn run_generated_plans(
     ))
 }
 
+#[cfg(test)]
 async fn run_process_check(
     spec: ProcessSpec,
     definition: &CheckDefinition,
     execution: VerificationExecution,
+) -> Result<CheckResult, VerificationError> {
+    run_process_check_cancellable(
+        spec,
+        definition,
+        execution,
+        std::future::pending(),
+        VerificationProcessOwners::default().acquire(),
+    )
+    .await
+}
+
+async fn run_process_check_cancellable(
+    spec: ProcessSpec,
+    definition: &CheckDefinition,
+    execution: VerificationExecution,
+    cancellation: impl Future<Output = ()> + Send + 'static,
+    ownership: VerificationProcessOwner,
 ) -> Result<CheckResult, VerificationError> {
     let timeout = Duration::from_millis(definition.timeout_ms());
     let limit = usize::try_from(definition.output_limit_bytes())
@@ -757,17 +889,35 @@ async fn run_process_check(
         format!("verification check '{}'", definition.id()),
     );
     let outcome = match execution {
-        VerificationExecution::Platform => execute(request).await,
+        VerificationExecution::Platform => {
+            execute_cancellable_owned(request, cancellation, ownership).await
+        }
         #[cfg(test)]
         VerificationExecution::FailedTerminator => {
-            super::process::execute_with_failed_terminator(request).await
+            drop(ownership);
+            CancellableProcessOutcome::Completed(
+                super::process::execute_with_failed_terminator(request).await,
+            )
         }
         #[cfg(test)]
         VerificationExecution::ExecutorOwnerLoss => {
-            super::process::execute_with_owner_loss(request).await
+            drop(ownership);
+            CancellableProcessOutcome::Completed(
+                super::process::execute_with_owner_loss(request).await,
+            )
         }
     };
-    Ok(map_process_outcome(definition, invocation, outcome, limit))
+    match outcome {
+        CancellableProcessOutcome::Completed(outcome) => {
+            Ok(map_process_outcome(definition, invocation, outcome, limit))
+        }
+        CancellableProcessOutcome::Cancelled { cleanup, .. } if cleanup.is_complete() => {
+            Err(VerificationError::Cancelled)
+        }
+        CancellableProcessOutcome::Cancelled { .. } => {
+            Err(VerificationError::CancelledCleanupIncomplete)
+        }
+    }
 }
 
 fn map_process_outcome(
@@ -1091,6 +1241,7 @@ mod tests {
         role::{RepositoryBasisView, RoleInput},
     };
     use super::*;
+    use tokio::time::timeout;
 
     #[tokio::test]
     async fn zero_exit_is_classified_as_passed() {
@@ -1167,6 +1318,79 @@ mod tests {
         assert_eq!(result.class, CheckResultClass::TimedOut);
         assert_eq!(result.cleanup, VerificationCleanupState::Complete);
         assert!(result.timed_out);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelled_stateless_verification_reaps_child_tree() {
+        const OBSERVATION_DEADLINE: Duration = Duration::from_secs(4);
+
+        let repository = VerificationRepository::new();
+        let readiness = repository.path().join("cancelled-verification-processes");
+        let script = format!(
+            "(while :; do :; done) & descendant=$!; printf '%s %s\\n' $$ \"$descendant\" > '{}'; while :; do :; done",
+            readiness.display()
+        );
+        let spec = process_fixture("sh", &["-c", &script], repository.path().to_path_buf());
+        let definition = process_definition(30_000, 256);
+        let (cancel, cancelled) = tokio::sync::oneshot::channel();
+        let verification = tokio::spawn(async move {
+            run_process_check_cancellable(
+                spec,
+                &definition,
+                VerificationExecution::Platform,
+                async move {
+                    let _ = cancelled.await;
+                },
+                VerificationProcessOwners::default().acquire(),
+            )
+            .await
+        });
+        let (direct_child, descendant) = timeout(OBSERVATION_DEADLINE, async {
+            loop {
+                if let Ok(contents) = fs::read_to_string(&readiness) {
+                    let mut fields = contents.split_whitespace();
+                    if let (Some(direct_child), Some(descendant), None) =
+                        (fields.next(), fields.next(), fields.next())
+                        && process_is_live(direct_child).await
+                        && process_is_live(descendant).await
+                    {
+                        return (direct_child.to_owned(), descendant.to_owned());
+                    }
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("verification process tree readiness deadline");
+
+        cancel.send(()).expect("cancel stateless verification");
+        let result = timeout(OBSERVATION_DEADLINE, verification)
+            .await
+            .expect("cancelled verification completion deadline")
+            .expect("cancelled verification task join");
+        let reaped = timeout(OBSERVATION_DEADLINE, async {
+            loop {
+                if !process_is_live(&direct_child).await && !process_is_live(&descendant).await {
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .is_ok();
+        if !reaped {
+            terminate_process_group(direct_child.parse().expect("direct child process id"));
+        }
+
+        assert!(
+            matches!(result, Err(VerificationError::Cancelled)),
+            "request cancellation must finish cleanup before returning its terminal state: {result:?}"
+        );
+        assert!(
+            reaped,
+            "cancelled verification left direct child {direct_child} or descendant {descendant} live"
+        );
     }
 
     #[cfg(unix)]
@@ -2091,13 +2315,18 @@ mod tests {
             },
         };
         let definitions = policy.checks().iter().collect();
+        let process_owners = VerificationProcessOwners::default();
         let (results, omitted_checks) = run_selected_definitions(
             &store,
             &action.workspace_id,
             &action,
             &frozen,
             definitions,
-            execution,
+            VerificationRunContext {
+                execution,
+                cancellation: RequestCancellation::pending(),
+                process_owners: &process_owners,
+            },
         )
         .await
         .expect("incomplete cleanup verification run");
@@ -2106,6 +2335,24 @@ mod tests {
 
     fn fixture_root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    }
+
+    #[cfg(unix)]
+    async fn process_is_live(process_id: &str) -> bool {
+        let mut command = tokio::process::Command::new("ps");
+        command
+            .args(["-o", "state=", "-p", process_id])
+            .kill_on_drop(true);
+        let output = timeout(Duration::from_secs(1), command.output())
+            .await
+            .expect("process observation deadline")
+            .expect("process observation");
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout)
+                .trim()
+                .chars()
+                .next()
+                .is_some_and(|state| state != 'Z')
     }
 
     fn process_fixture(executable: &str, arguments: &[&str], cwd: PathBuf) -> ProcessSpec {

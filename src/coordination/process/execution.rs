@@ -7,7 +7,8 @@ use tokio::{
 };
 
 use super::{
-    CleanupReport, ExecutionPolicy, ProcessOutcome, ProcessRequest, TimeoutCleanup,
+    CancellableProcessOutcome, CleanupReport, ExecutionPolicy, ProcessOutcome, ProcessRequest,
+    TimeoutCleanup,
     platform::{Terminator, configure_process_group, terminator_command},
     stream_capture::DrainTasks,
 };
@@ -16,20 +17,41 @@ pub(super) async fn execute_with_policy(
     request: ProcessRequest,
     policy: ExecutionPolicy,
 ) -> ProcessOutcome {
+    match execute_with_policy_cancellation(request, policy, std::future::pending()).await {
+        CancellableProcessOutcome::Completed(outcome) => outcome,
+        CancellableProcessOutcome::Cancelled { .. } => ProcessOutcome::ExecutorOwnerLost,
+    }
+}
+
+pub(super) async fn execute_with_policy_cancellation(
+    request: ProcessRequest,
+    policy: ExecutionPolicy,
+    cancellation: impl Future<Output = ()> + Send + 'static,
+) -> CancellableProcessOutcome {
+    execute_with_policy_cancellation_owned(request, policy, cancellation, ()).await
+}
+
+pub(super) async fn execute_with_policy_cancellation_owned(
+    request: ProcessRequest,
+    policy: ExecutionPolicy,
+    cancellation: impl Future<Output = ()> + Send + 'static,
+    ownership: impl Send + 'static,
+) -> CancellableProcessOutcome {
     let execution_deadline = Instant::now() + request.wall_deadline;
     let (completion_sender, completion_receiver) = oneshot::channel();
     tokio::spawn(async move {
+        let _ownership = ownership;
         #[cfg(test)]
         if policy.supervisor_completion == super::SupervisorCompletion::Close {
             return;
         }
-        let outcome = supervise(request, policy, execution_deadline).await;
+        let outcome = supervise(request, policy, execution_deadline, cancellation).await;
         let _ = completion_sender.send(outcome);
     });
 
     match completion_receiver.await {
         Ok(outcome) => outcome,
-        Err(_) => ProcessOutcome::ExecutorOwnerLost,
+        Err(_) => CancellableProcessOutcome::Completed(ProcessOutcome::ExecutorOwnerLost),
     }
 }
 
@@ -37,7 +59,8 @@ async fn supervise(
     request: ProcessRequest,
     policy: ExecutionPolicy,
     execution_deadline: Instant,
-) -> ProcessOutcome {
+    cancellation: impl Future<Output = ()> + Send,
+) -> CancellableProcessOutcome {
     let ProcessRequest {
         executable,
         arguments,
@@ -63,29 +86,29 @@ async fn supervise(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            return ProcessOutcome::SpawnFailure {
+            return CancellableProcessOutcome::Completed(ProcessOutcome::SpawnFailure {
                 label: diagnostic_label,
                 error,
-            };
+            });
         }
     };
     let Some(process_id) = child.id() else {
-        return ProcessOutcome::SpawnFailure {
+        return CancellableProcessOutcome::Completed(ProcessOutcome::SpawnFailure {
             label: diagnostic_label,
             error: io::Error::other("spawned child has no process identifier"),
-        };
+        });
     };
     let Some(stdout) = child.stdout.take() else {
-        return ProcessOutcome::SpawnFailure {
+        return CancellableProcessOutcome::Completed(ProcessOutcome::SpawnFailure {
             label: diagnostic_label,
             error: io::Error::other("spawned child has no stdout pipe"),
-        };
+        });
     };
     let Some(stderr) = child.stderr.take() else {
-        return ProcessOutcome::SpawnFailure {
+        return CancellableProcessOutcome::Completed(ProcessOutcome::SpawnFailure {
             label: diagnostic_label,
             error: io::Error::other("spawned child has no stderr pipe"),
-        };
+        });
     };
     #[cfg(not(test))]
     let mut drains = DrainTasks::spawn(stdout, stdout_limit, stderr, stderr_limit);
@@ -98,45 +121,55 @@ async fn supervise(
         policy.drain_lifecycle_probe.clone(),
     );
 
-    match timeout_at(execution_deadline, child.wait()).await {
-        Ok(Ok(status)) => {
+    tokio::pin!(cancellation);
+    let completion = tokio::select! {
+        biased;
+        result = child.wait() => ProcessCompletion::Wait(result),
+        () = &mut cancellation => ProcessCompletion::Cancelled,
+        () = tokio::time::sleep_until(execution_deadline) => ProcessCompletion::TimedOut,
+    };
+
+    match completion {
+        ProcessCompletion::Wait(Ok(status)) => {
             if drains.complete_until(execution_deadline).await {
                 let output = drains.output();
                 if drains.completed_successfully() {
                     if status.success() {
-                        ProcessOutcome::Success {
+                        CancellableProcessOutcome::Completed(ProcessOutcome::Success {
                             label: diagnostic_label,
                             status,
                             output,
-                        }
+                        })
                     } else {
-                        ProcessOutcome::NonZeroExit {
+                        CancellableProcessOutcome::Completed(ProcessOutcome::NonZeroExit {
                             label: diagnostic_label,
                             status,
                             output,
-                        }
+                        })
                     }
                 } else {
-                    ProcessOutcome::OutputFailure {
+                    CancellableProcessOutcome::Completed(ProcessOutcome::OutputFailure {
                         label: diagnostic_label,
                         cleanup: drains.report(true, true),
                         output,
-                    }
+                    })
                 }
             } else {
-                timeout_outcome(
-                    diagnostic_label,
-                    process_id,
-                    &mut child,
-                    true,
-                    &mut drains,
-                    policy,
-                    execution_deadline,
+                CancellableProcessOutcome::Completed(
+                    timeout_outcome(
+                        diagnostic_label,
+                        process_id,
+                        &mut child,
+                        true,
+                        &mut drains,
+                        policy,
+                        execution_deadline,
+                    )
+                    .await,
                 )
-                .await
             }
         }
-        Ok(Err(error)) => {
+        ProcessCompletion::Wait(Err(error)) => {
             let cleanup_deadline = Instant::now() + policy.cleanup_budget;
             let terminator_deadline =
                 (Instant::now() + policy.terminator_budget).min(cleanup_deadline);
@@ -150,14 +183,14 @@ async fn supervise(
                 cleanup_deadline,
             )
             .await;
-            ProcessOutcome::WaitFailure {
+            CancellableProcessOutcome::Completed(ProcessOutcome::WaitFailure {
                 label: diagnostic_label,
                 error,
                 output: drains.output(),
                 cleanup,
-            }
+            })
         }
-        Err(_) => {
+        ProcessCompletion::TimedOut => CancellableProcessOutcome::Completed(
             timeout_outcome(
                 diagnostic_label,
                 process_id,
@@ -167,9 +200,31 @@ async fn supervise(
                 policy,
                 execution_deadline,
             )
-            .await
+            .await,
+        ),
+        ProcessCompletion::Cancelled => {
+            let cleanup_deadline = Instant::now() + policy.cleanup_budget;
+            let terminator_deadline =
+                (Instant::now() + policy.terminator_budget).min(cleanup_deadline);
+            let cleanup = cleanup_process(
+                process_id,
+                &mut child,
+                false,
+                &mut drains,
+                policy.terminator,
+                terminator_deadline,
+                cleanup_deadline,
+            )
+            .await;
+            CancellableProcessOutcome::Cancelled { cleanup }
         }
     }
+}
+
+enum ProcessCompletion {
+    Wait(io::Result<std::process::ExitStatus>),
+    TimedOut,
+    Cancelled,
 }
 
 async fn timeout_outcome(

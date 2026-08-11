@@ -85,8 +85,8 @@ use super::{
     store::{CoordinationStore, CoordinationStoreError},
     tool_registry::{ToolHelpRequest, ToolHelpView, ToolName},
     verification::{
-        VerificationBoundary, VerificationDecision, VerificationError, validate_frozen_assignment,
-        verify_assignment,
+        VerificationBoundary, VerificationDecision, VerificationError, VerificationProcessOwners,
+        VerificationRequest, validate_frozen_assignment, verify_assignment,
     },
 };
 
@@ -749,6 +749,7 @@ pub struct CoordinationService {
     store: CoordinationStore,
     dashboard: DashboardInfo,
     tool_router: ToolRouter<Self>,
+    verification_process_owners: VerificationProcessOwners,
 }
 
 #[tool_router(router = tool_router)]
@@ -793,6 +794,7 @@ impl CoordinationService {
             store,
             dashboard: config.dashboard,
             tool_router,
+            verification_process_owners: VerificationProcessOwners::default(),
         })
     }
 
@@ -800,6 +802,10 @@ impl CoordinationService {
         &self,
     ) -> &std::sync::Arc<super::store::RepositoryMutationAdmissionRegistry> {
         self.store.repository_mutation_registry()
+    }
+
+    pub(super) const fn verification_process_owners(&self) -> &VerificationProcessOwners {
+        &self.verification_process_owners
     }
 
     #[cfg(test)]
@@ -1489,6 +1495,7 @@ impl CoordinationService {
         Parameters(request): Parameters<VerifyRequest>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, ToolError> {
+        let cancellation = metadata.request_cancellation();
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
@@ -1510,10 +1517,14 @@ impl CoordinationService {
             &self.store,
             &workspace_id,
             &path,
-            None,
-            request.generation,
-            &context,
-            request.check_ids.as_deref(),
+            VerificationRequest::new(
+                None,
+                request.generation,
+                &context,
+                request.check_ids.as_deref(),
+                cancellation,
+                &self.verification_process_owners,
+            ),
         )
         .await
         .map_err(tool_error)?;
@@ -1649,10 +1660,11 @@ impl CoordinationService {
         Parameters(request): Parameters<VerifyRequest>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, ToolError> {
+        let cancellation = metadata.request_cancellation();
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
-        self.role_verify(request, CoordinationRole::Worker, &caller)
+        self.role_verify(request, CoordinationRole::Worker, &caller, cancellation)
             .await
     }
 
@@ -1693,10 +1705,11 @@ impl CoordinationService {
         Parameters(request): Parameters<VerifyRequest>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, ToolError> {
+        let cancellation = metadata.request_cancellation();
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
-        self.role_verify(request, CoordinationRole::Reviewer, &caller)
+        self.role_verify(request, CoordinationRole::Reviewer, &caller, cancellation)
             .await
     }
 
@@ -2090,6 +2103,7 @@ impl CoordinationService {
         request: VerifyRequest,
         role: CoordinationRole,
         caller: &CallerWorkspace,
+        cancellation: super::request_workspace::RequestCancellation,
     ) -> Result<CallToolResult, ToolError> {
         let _unscoped_lookup = CoordinationStore::current_action_for_request_unscoped;
         let path = parse_path(&request.path)?;
@@ -2107,10 +2121,14 @@ impl CoordinationService {
             &self.store,
             &workspace_id,
             &path,
-            Some(role),
-            request.generation,
-            &context,
-            request.check_ids.as_deref(),
+            VerificationRequest::new(
+                Some(role),
+                request.generation,
+                &context,
+                request.check_ids.as_deref(),
+                cancellation,
+                &self.verification_process_owners,
+            ),
         )
         .await
         .map_err(tool_error)?;

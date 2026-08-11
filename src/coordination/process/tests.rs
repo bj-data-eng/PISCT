@@ -10,8 +10,9 @@ use std::{
 use tokio::sync::mpsc;
 
 use super::{
-    ExecutionPolicy, ProcessOutcome, ProcessRequest, StreamLimit, SupervisorCompletion, Terminator,
-    TimeoutCleanup, execute_with_policy,
+    CancellableProcessOutcome, ExecutionPolicy, ProcessOutcome, ProcessRequest, StreamLimit,
+    SupervisorCompletion, Terminator, TimeoutCleanup, execute_with_policy,
+    execute_with_policy_cancellable,
     stream_capture::{DrainLifecycleEvent, DrainLifecycleProbe, DrainStream},
 };
 
@@ -277,6 +278,14 @@ async fn assert_process_left_owned_group_by(
 
 #[cfg(unix)]
 fn cancellation_fixture(readiness: &std::path::Path) -> ProcessRequest {
+    cancellation_fixture_with_deadline(readiness, EXECUTION_DEADLINE)
+}
+
+#[cfg(unix)]
+fn cancellation_fixture_with_deadline(
+    readiness: &std::path::Path,
+    wall_deadline: Duration,
+) -> ProcessRequest {
     ProcessRequest::new(
         OsString::from("sh"),
         vec![
@@ -290,7 +299,7 @@ fn cancellation_fixture(readiness: &std::path::Path) -> ProcessRequest {
             readiness.as_os_str().to_owned(),
         ],
         PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-        EXECUTION_DEADLINE,
+        wall_deadline,
         StreamLimit::new(128),
         StreamLimit::new(128),
         "caller-cancellation process-tree fixture".to_owned(),
@@ -478,6 +487,57 @@ async fn caller_cancellation_keeps_supervisor_until_child_tree_and_drains_are_cl
         cleaned,
         "cancelled caller left direct child {direct_child} or descendant {descendant} live"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stateless_peer_cancellation_reaps_request_and_readers() {
+    let readiness = FixtureReadinessFile::new("stateless-request-cancellation");
+    let (probe, gates, mut events) = DrainLifecycleProbe::closed();
+    let mut gates = Some(gates);
+    let mut execution_policy = policy(Terminator::Platform);
+    execution_policy.drain_lifecycle_probe = Some(probe);
+    let (cancel, cancelled) = tokio::sync::oneshot::channel();
+    let execution = tokio::spawn(execute_with_policy_cancellable(
+        cancellation_fixture_with_deadline(readiness.path(), Duration::from_secs(30)),
+        execution_policy,
+        async move {
+            let _ = cancelled.await;
+        },
+    ));
+    let (direct_child, descendant) = await_fixture_processes(readiness.path()).await;
+    await_ready_drains(&mut events).await;
+
+    cancel.send(()).expect("cancel stateless process request");
+    let outcome = tokio::time::timeout(ASYNC_ASSERTION_DEADLINE, execution)
+        .await
+        .expect("stateless process cancellation deadline")
+        .expect("stateless process cancellation join");
+    let lifecycle = tokio::spawn(async move {
+        await_owned_drain_shutdown(&mut events).await;
+    });
+    let lifecycle = tokio::time::timeout(ASYNC_ASSERTION_DEADLINE, lifecycle).await;
+    let tree_reaped = await_process_tree_not_live(&direct_child, &descendant).await;
+    if !matches!(lifecycle, Ok(Ok(()))) || !tree_reaped {
+        terminate_fixture_group(&direct_child);
+        drop(gates.take());
+        let _ = await_process_tree_not_live(&direct_child, &descendant).await;
+    }
+
+    let CancellableProcessOutcome::Cancelled { cleanup, .. } = outcome else {
+        panic!("request cancellation did not reach its owned terminal disposition: {outcome:?}");
+    };
+    assert!(cleanup.terminator_succeeded());
+    assert!(cleanup.direct_child_reaped());
+    assert!(
+        matches!(lifecycle, Ok(Ok(()))),
+        "request cancellation did not join both stream readers: {lifecycle:?}"
+    );
+    assert!(
+        tree_reaped,
+        "request cancellation left direct child {direct_child} or descendant {descendant} live"
+    );
+    drop(gates);
 }
 
 #[tokio::test]
