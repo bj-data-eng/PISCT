@@ -18,6 +18,7 @@ use super::{
     domain::{CanonicalRepositoryRoot, CommandId, NormalizedCommand, WorkspaceId},
     drift::DriftError,
     path::{HierarchyPath, RevisionPath},
+    read_output::CompactRead as _,
     renderer::{RenderError, candidate_rejects_paths},
     store::{CoordinationStore, CoordinationStoreError},
 };
@@ -490,7 +491,60 @@ async fn drift_reports_added_removed_changed_and_unexpected_paths_without_mutati
     assert!(drift.changed()[0].observed_digest().is_some());
     assert!(drift.unexpected()[0].path().ends_with("/notes.txt"));
 
+    let preview = candidate
+        .generation_preview(Some(&project_root))
+        .expect("concise changed preview");
+    assert_eq!(filesystem_fingerprint(&project_root), before);
+    let output = preview.compact();
+    assert!(output.contains(&format!(
+        "A {}\n",
+        serde_json::to_string(removed_expected.path().as_str()).expect("path JSON")
+    )));
+    assert!(output.contains(&format!(
+        "M {}\n",
+        serde_json::to_string(&format!("{PROJECT_FOLDER}/manifest.json")).expect("path JSON")
+    )));
+    assert!(output.contains(&format!(
+        "D {}\n",
+        serde_json::to_string(&format!(
+            "{PROJECT_FOLDER}/tasks/P02-I01-S01-C01-T99-old-task.md"
+        ))
+        .expect("path JSON")
+    )));
+    let unexpected = serde_json::to_string(&format!("{PROJECT_FOLDER}/notes.txt"))
+        .expect("unexpected path JSON");
+    assert!(output.contains(&format!("? {unexpected}\n")));
+    assert!(!output.contains(&format!("D {unexpected}\n")));
+
     fs::remove_dir_all(&temporary_root).expect("remove exact temporary root");
+}
+
+#[test]
+fn generation_preview_leads_with_change_kind_and_exact_basis() {
+    let candidate = super::renderer::test_candidate(
+        "plans/P02-generated",
+        vec![
+            ("plans/P02-generated/zeta.md".to_owned(), b"zeta\n".to_vec()),
+            (
+                "plans/P02-generated/alpha\nquoted.md".to_owned(),
+                b"alpha\n".to_vec(),
+            ),
+        ],
+    );
+
+    let preview = candidate
+        .generation_preview(None)
+        .expect("missing folder preview");
+    let output = preview.compact();
+    let expected = format!(
+        "A \"plans/P02-generated/alpha\\nquoted.md\"\n\
+         A \"plans/P02-generated/zeta.md\"\n\
+         --basis {} {}\n",
+        candidate.snapshot_digest().as_str(),
+        candidate.digest().as_str(),
+    );
+
+    assert_eq!(output, expected);
 }
 
 #[cfg(unix)]

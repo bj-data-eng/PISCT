@@ -1,36 +1,14 @@
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::role::ReadFormat;
-
 const MAX_COMMIT_MESSAGE_BYTES: usize = 64 * 1024;
 const MAX_SUBJECT_CHARACTERS: usize = 72;
+const MAX_COMMIT_MESSAGE_DIAGNOSTICS: usize = 64;
 
-#[derive(Debug, Clone, JsonSchema)]
-#[schemars(deny_unknown_fields)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ValidateCommitMessageRequest {
     pub message: String,
-    #[schemars(skip)]
-    pub format: Option<ReadFormat>,
-}
-
-impl<'de> Deserialize<'de> for ValidateCommitMessageRequest {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct WireRequest {
-            message: String,
-        }
-
-        let request = WireRequest::deserialize(deserializer)?;
-        Ok(Self {
-            message: request.message,
-            format: None,
-        })
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -527,6 +505,9 @@ impl CommitMessageValidationResult {
         line: Option<u32>,
         message: impl Into<String>,
     ) {
+        if self.errors.len() >= MAX_COMMIT_MESSAGE_DIAGNOSTICS {
+            return;
+        }
         self.errors.push(CommitMessageViolation {
             code,
             line,
@@ -538,6 +519,7 @@ impl CommitMessageValidationResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::coordination::read_output::CompactRead as _;
 
     fn error_codes(message: &str) -> Vec<CommitMessageViolationCode> {
         validate_commit_message(message)
@@ -545,6 +527,42 @@ mod tests {
             .into_iter()
             .map(|error| error.code)
             .collect()
+    }
+
+    #[test]
+    fn commit_validation_is_one_line_safe_result() {
+        let valid = validate_commit_message("feat(reads): make diagnostics concise").compact();
+        assert_eq!(valid, "valid\n");
+
+        let invalid = validate_commit_message("fix(reads): Invalid.\nbody").compact();
+        assert!(invalid.starts_with("invalid\n"));
+        assert!(
+            !invalid.contains("fix(reads)"),
+            "must not echo submitted input"
+        );
+        assert!(
+            !invalid.contains('\t'),
+            "diagnostics use space-delimited rows"
+        );
+        for line in invalid.lines().skip(1) {
+            let mut fields = line.splitn(3, ' ');
+            assert!(fields.next().is_some_and(|code| !code.is_empty()));
+            assert!(fields.next().is_some_and(|line| {
+                line == "-" || line.bytes().all(|byte| byte.is_ascii_digit())
+            }));
+            let message = fields.next().expect("escaped diagnostic message");
+            assert!(message.starts_with('"') && message.ends_with('"'));
+            assert!(!message.contains('\n'));
+            let _: String = serde_json::from_str(message).expect("one JSON string");
+        }
+
+        let many_trailers = (0..200)
+            .map(|index| format!("Unknown{index}: value"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let bounded =
+            validate_commit_message(&format!("fix(reads): bound diagnostics\n\n{many_trailers}"));
+        assert_eq!(bounded.errors.len(), MAX_COMMIT_MESSAGE_DIAGNOSTICS);
     }
 
     #[test]

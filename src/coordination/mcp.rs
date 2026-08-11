@@ -64,6 +64,7 @@ use super::{
     prompt::compile_prompt,
     protocol_transport::StatelessIoTransport,
     read_output::{CompactRead, concise_response, read_response},
+    renderer::GenerationPreview,
     request_workspace::{
         CallerMetadata, CallerWorkspace, CallerWorkspaceError, admit_request_context,
     },
@@ -451,6 +452,12 @@ impl NextCheckoutDecision {
 enum GenerationDecision {
     Preview,
     Apply,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GenerationResponse {
+    Preview(GenerationPreview),
+    Apply(GenerationResult),
 }
 
 impl GenerationDecision {
@@ -1605,6 +1612,7 @@ impl CoordinationService {
 
     #[tool(
         description = "Preview deterministic generated-plan drift or apply the exact journaled candidate for the current generation action.",
+        output_schema = read_output_schema::<GenerationResult>(),
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -1616,11 +1624,26 @@ impl CoordinationService {
         &self,
         Parameters(request): Parameters<CoordinatorGenerateRequest>,
         metadata: CallerMetadata,
-    ) -> Result<Json<GenerationResult>, ToolError> {
+    ) -> Result<CallToolResult, ToolError> {
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
-        self.generate(request, &caller).await.map(Json)
+        match self.generate(request, &caller).await? {
+            GenerationResponse::Preview(preview) => {
+                concise_response(&preview).map_err(ToolError::Protocol)
+            }
+            GenerationResponse::Apply(result) => {
+                let value = serde_json::to_value(result).map_err(|error| {
+                    ToolError::Protocol(ErrorData::internal_error(
+                        format!("failed to serialize generation receipt: {error}"),
+                        None,
+                    ))
+                })?;
+                let mut response = CallToolResult::structured(value);
+                response.content.clear();
+                Ok(response)
+            }
+        }
     }
 
     #[tool(
@@ -1836,7 +1859,6 @@ impl CoordinationService {
         &self,
         Parameters(request): Parameters<ValidateCommitMessageRequest>,
     ) -> Result<CallToolResult, ToolError> {
-        let _removed_presentation_selector = request.format;
         let result = validate_commit_message(&request.message);
         concise_response(&result).map_err(ToolError::Protocol)
     }
@@ -1962,7 +1984,6 @@ impl CoordinationService {
         &self,
         Parameters(request): Parameters<ToolHelpRequest>,
     ) -> Result<CallToolResult, ToolError> {
-        let _removed_presentation_selector = request.format;
         let route = self
             .tool_router
             .map
@@ -2607,7 +2628,7 @@ impl CoordinationService {
         &self,
         request: CoordinatorGenerateRequest,
         caller: &CallerWorkspace,
-    ) -> Result<GenerationResult, ToolError> {
+    ) -> Result<GenerationResponse, ToolError> {
         let decision = GenerationDecision::select(request.mode);
         let project = parse_project(&request.path)?;
         let workspace_id = self.resolve_workspace(caller, &project).await?;
@@ -2623,21 +2644,11 @@ impl CoordinationService {
             .await
             .map_err(tool_error)?;
         let project_folder = caller.worktree_root().join(candidate.project_folder());
-        let drift = candidate
-            .preview_drift(Some(&project_folder))
+        let preview = candidate
+            .generation_preview(Some(&project_folder))
             .map_err(tool_error)?;
-        let mut changed_paths = drift
-            .added()
-            .iter()
-            .chain(drift.removed())
-            .chain(drift.changed())
-            .chain(drift.unexpected())
-            .map(|entry| entry.path().to_owned())
-            .collect::<Vec<_>>();
-        changed_paths.sort();
-        let mut resulting_commit = None;
         match decision {
-            GenerationDecision::Preview => {}
+            GenerationDecision::Preview => Ok(GenerationResponse::Preview(preview)),
             GenerationDecision::Apply => {
                 let assignment_id = action
                     .assignment_id
@@ -2648,7 +2659,7 @@ impl CoordinationService {
                     .prepare_generated_operation(assignment_id, &candidate)
                     .await
                     .map_err(tool_error)?;
-                resulting_commit = Some(
+                let resulting_commit = Some(
                     self.store
                         .reconcile_generated_operation(operation.id())
                         .await
@@ -2657,17 +2668,21 @@ impl CoordinationService {
                         .as_str()
                         .to_owned(),
                 );
+                Ok(GenerationResponse::Apply(GenerationResult {
+                    path: project.to_string(),
+                    mode: request.mode,
+                    snapshot_digest: candidate.snapshot_digest().as_str().to_owned(),
+                    candidate_digest: candidate.digest().as_str().to_owned(),
+                    clean: preview.is_clean(),
+                    changed_paths: preview
+                        .drift()
+                        .iter()
+                        .map(|fact| fact.path().to_owned())
+                        .collect(),
+                    resulting_commit,
+                }))
             }
         }
-        Ok(GenerationResult {
-            path: project.to_string(),
-            mode: request.mode,
-            snapshot_digest: candidate.snapshot_digest().as_str().to_owned(),
-            candidate_digest: candidate.digest().as_str().to_owned(),
-            clean: drift.is_clean(),
-            changed_paths,
-            resulting_commit,
-        })
     }
 
     #[expect(

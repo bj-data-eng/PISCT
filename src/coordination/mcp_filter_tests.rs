@@ -51,6 +51,23 @@ pub(super) mod evidence_reads {
     }
 }
 
+pub(super) mod diagnostic_reads {
+    #[tokio::test]
+    async fn commit_validation_returns_one_line_safe_text_result() {
+        crate::coordination::mcp::tests::diagnostic_reads::verify_commit_validation_returns_one_line_safe_text_result().await;
+    }
+
+    #[tokio::test]
+    async fn tool_help_returns_semantics_without_descriptor_or_next_action() {
+        crate::coordination::mcp::tests::diagnostic_reads::verify_tool_help_returns_semantics_without_descriptor_or_next_action().await;
+    }
+
+    #[tokio::test]
+    async fn diagnostic_schemas_and_registry_agree_on_exact_inventory() {
+        crate::coordination::mcp::tests::diagnostic_reads::verify_diagnostic_schemas_and_registry_agree_on_exact_inventory().await;
+    }
+}
+
 pub(super) mod router_schema {
     use crate::{CoordinationService, ToolName};
 

@@ -1,6 +1,6 @@
 use super::transaction_boundary::StoreSql as _;
 
-use std::{collections::BTreeMap, fmt};
+use std::{collections::BTreeMap, fmt, path::Path};
 
 use turso::Value;
 
@@ -151,6 +151,66 @@ pub(super) struct GeneratedProjectCandidate {
     digest: ContentDigest,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum GenerationDriftKind {
+    Added,
+    Modified,
+    Deleted,
+    Unexpected,
+}
+
+impl GenerationDriftKind {
+    pub(super) const fn code(self) -> char {
+        match self {
+            Self::Added => 'A',
+            Self::Modified => 'M',
+            Self::Deleted => 'D',
+            Self::Unexpected => '?',
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct GenerationDriftFact {
+    kind: GenerationDriftKind,
+    path: String,
+}
+
+impl GenerationDriftFact {
+    pub(super) const fn kind(&self) -> GenerationDriftKind {
+        self.kind
+    }
+
+    pub(super) fn path(&self) -> &str {
+        &self.path
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct GenerationPreview {
+    snapshot_digest: ContentDigest,
+    candidate_digest: ContentDigest,
+    drift: Vec<GenerationDriftFact>,
+}
+
+impl GenerationPreview {
+    pub(super) const fn snapshot_digest(&self) -> &ContentDigest {
+        &self.snapshot_digest
+    }
+
+    pub(super) const fn candidate_digest(&self) -> &ContentDigest {
+        &self.candidate_digest
+    }
+
+    pub(super) fn drift(&self) -> &[GenerationDriftFact] {
+        &self.drift
+    }
+
+    pub(super) const fn is_clean(&self) -> bool {
+        self.drift.is_empty()
+    }
+}
+
 impl GeneratedProjectCandidate {
     fn new(
         project_path: HierarchyPath,
@@ -198,6 +258,33 @@ impl GeneratedProjectCandidate {
 
     pub(super) const fn digest(&self) -> &ContentDigest {
         &self.digest
+    }
+
+    pub(super) fn generation_preview(
+        &self,
+        existing_project_folder: Option<&Path>,
+    ) -> Result<GenerationPreview, super::drift::DriftError> {
+        let preview = self.preview_drift(existing_project_folder)?;
+        let mut drift = BTreeMap::new();
+        for (kind, entries) in [
+            (GenerationDriftKind::Added, preview.added()),
+            (GenerationDriftKind::Modified, preview.changed()),
+            (GenerationDriftKind::Deleted, preview.removed()),
+            (GenerationDriftKind::Unexpected, preview.unexpected()),
+        ] {
+            for entry in entries {
+                drift.insert(entry.path().to_owned(), kind);
+            }
+        }
+        let drift = drift
+            .into_iter()
+            .map(|(path, kind)| GenerationDriftFact { kind, path })
+            .collect();
+        Ok(GenerationPreview {
+            snapshot_digest: self.snapshot_digest.clone(),
+            candidate_digest: self.digest.clone(),
+            drift,
+        })
     }
 }
 

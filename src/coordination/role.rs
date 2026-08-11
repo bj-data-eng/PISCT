@@ -1592,6 +1592,7 @@ pub struct StatusView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct GenerationResult {
     pub path: String,
     pub mode: GenerationMode,

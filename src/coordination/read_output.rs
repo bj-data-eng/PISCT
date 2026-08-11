@@ -5,6 +5,7 @@ use rmcp::{
 use serde::Serialize;
 
 use super::concise_output::{AsciiJsonString, MAX_CONCISE_RESPONSE_BYTES};
+use super::renderer::GenerationPreview;
 use super::tool_registry::ToolHelpView;
 use super::{
     commit_message::CommitMessageValidationResult,
@@ -522,23 +523,43 @@ const fn issue_state_text(state: IssueStateInput) -> &'static str {
 
 impl CompactRead for CommitMessageValidationResult {
     fn compact(&self) -> String {
-        let mut output = format!(
-            "{}\t{}\n",
-            if self.valid { "VALID" } else { "INVALID" },
-            encode_compact_field(&self.subject)
-        );
+        if self.valid {
+            return "valid\n".into();
+        }
+        let mut output = String::from("invalid\n");
         for error in &self.errors {
             let line = error
                 .line
-                .map_or_else(|| String::from(r"\N"), |line| line.to_string());
+                .map_or_else(|| String::from("-"), |line| line.to_string());
             let _ = writeln!(
                 output,
-                "ERR\t{}\t{}\t{}",
+                "{} {} {}",
                 error.code.as_str(),
                 line,
-                encode_compact_field(&error.message)
+                AsciiJsonString::new(&error.message)
             );
         }
+        output
+    }
+}
+
+impl CompactRead for GenerationPreview {
+    fn compact(&self) -> String {
+        let mut output = String::new();
+        for fact in self.drift() {
+            let _ = writeln!(
+                output,
+                "{} {}",
+                fact.kind().code(),
+                AsciiJsonString::new(fact.path())
+            );
+        }
+        let _ = writeln!(
+            output,
+            "--basis {} {}",
+            self.snapshot_digest().as_str(),
+            self.candidate_digest().as_str()
+        );
         output
     }
 }

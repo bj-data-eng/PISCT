@@ -165,17 +165,9 @@ pub(crate) async fn verify_existing_registry_results_add_only_complete_result_ty
     let compact = service
         .tool_help(Parameters(ToolHelpRequest {
             tool: ToolName::CoordinatorPublish,
-            format: None,
         }))
         .await
         .expect("compact tool result");
-    let structured = service
-        .tool_help(Parameters(ToolHelpRequest {
-            tool: ToolName::CoordinatorPublish,
-            format: Some(ReadFormat::Json),
-        }))
-        .await
-        .expect("structured tool result");
     let failure = ToolError::Domain(ToolFailure {
         code: "expected_failure",
         message: "expected domain failure".into(),
@@ -196,10 +188,6 @@ pub(crate) async fn verify_existing_registry_results_add_only_complete_result_ty
         (
             "compact tool",
             serde_json::to_value(compact).expect("compact JSON"),
-        ),
-        (
-            "structured tool",
-            serde_json::to_value(structured).expect("structured JSON"),
         ),
         (
             "tool error",

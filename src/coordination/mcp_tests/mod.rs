@@ -2,6 +2,7 @@ pub(super) use super::*;
 
 mod assignment_review;
 mod dashboard_runtime;
+pub(crate) mod diagnostic_reads;
 pub(crate) mod document_tools;
 pub(crate) mod evidence_reads;
 mod hierarchy_lifecycle;

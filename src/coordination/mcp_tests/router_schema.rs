@@ -624,10 +624,11 @@ async fn create_schema_result_annotations_and_help_are_exact() {
         .parse::<ToolName>()
         .expect("canonical create tool name");
     let compact = ToolHelpView::new(create_tool, route.attr.clone()).compact();
-    assert!(compact.contains("CoordinatorCreateRequest"));
-    assert!(compact.contains("CoordinatorCreateResult"));
+    assert!(compact.starts_with("coordinator_create\n\nPurpose\n"));
+    assert!(!compact.contains("CoordinatorCreateRequest"));
+    assert!(!compact.contains("CoordinatorCreateResult"));
     assert!(compact.contains("server-owned"));
-    assert!(compact.contains(r#"{"parent":"P01","title":"Initiative""#));
+    assert!(compact.contains(r#"{"title":"Project","expected_workspace_cursor":0}"#));
     let complete = serde_json::to_value(ToolHelpView::new(create_tool, route.attr.clone()))
         .expect("JSON create help");
     assert_eq!(complete["name"], "coordinator_create");
@@ -743,7 +744,7 @@ async fn submit_schema_and_help_expose_closed_review_report_and_receipt() {
     );
 
     let help = ToolHelpView::new(ToolName::CoordinatorSubmit, route.attr.clone());
-    assert!(help.compact().contains("review_report"));
+    assert!(help.compact().contains("Records one outcome"));
     let complete = serde_json::to_value(help).expect("JSON submit help");
     assert!(complete.to_string().contains("changes_requested"));
     assert_eq!(complete["inputSchema"], input);
@@ -906,7 +907,7 @@ async fn public_admin_import_contract_is_exact_closed_and_inlined() {
     assert!(compact.contains("expected_workspace_cursor"));
     assert!(compact.contains("retired"));
     assert!(compact.contains("one atomic"));
-    assert!(compact.contains("idempotent: yes"));
+    assert!(compact.contains("Exact retries are idempotent"));
     let provenance = WorkspaceProvenanceKey::for_repository(
         &CanonicalRepositoryRoot::normalize("/tmp/public-import-contract")
             .expect("canonical repository"),
@@ -1064,7 +1065,7 @@ fn help_and_inline_closed_schemas_are_final() {
         .expect("coordinator prompt descriptor");
     let prompt_tool = prompt_help.tool();
     assert!(prompt_help.compact().contains("byte-stable"));
-    assert!(prompt_help.compact().contains("expected_workspace_cursor"));
+    assert!(prompt_help.compact().contains("live creation_context"));
     assert!(
         prompt_tool
             .description
@@ -1409,7 +1410,7 @@ async fn issue_tools_have_closed_inline_schemas_annotations_and_help() {
         (ToolName::IssueRead, "issue_cursor"),
     ] {
         let help = service
-            .tool_help(Parameters(ToolHelpRequest { tool, format: None }))
+            .tool_help(Parameters(ToolHelpRequest { tool }))
             .await
             .expect("issue tool help");
         let text = help.content[0].as_text().expect("compact help");
@@ -1447,7 +1448,6 @@ async fn tool_help_is_one_descriptive_text_result_without_presentation_selector(
     let compact = service
         .tool_help(Parameters(ToolHelpRequest {
             tool: ToolName::ToolHelp,
-            format: None,
         }))
         .await
         .expect("descriptive help");
@@ -1459,10 +1459,26 @@ async fn tool_help_is_one_descriptive_text_result_without_presentation_selector(
         .and_then(|content| content.as_text())
         .expect("sole help text");
     assert!(compact.text.contains("tool_help"));
-    assert!(compact.text.contains("\nParameters\n"));
-    assert!(compact.text.contains("- tool:"));
+    for heading in [
+        "\nPurpose\n",
+        "\nExample\n",
+        "\nPrecondition\n",
+        "\nEffect\n",
+        "\nRecovery\n",
+        "\nRelated tools\n",
+    ] {
+        assert!(compact.text.contains(heading));
+    }
     let lowercase_help = compact.text.to_ascii_lowercase();
-    for rejected in ["format=json", "format json", r#"\"format\""#] {
+    for rejected in [
+        "parameters",
+        "next action",
+        "inputschema",
+        "outputschema",
+        "format=json",
+        "format json",
+        r#"\"format\""#,
+    ] {
         assert!(
             !lowercase_help.contains(rejected),
             "help retained presentation alternative {rejected:?}: {}",
