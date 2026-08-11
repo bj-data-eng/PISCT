@@ -628,11 +628,6 @@ async fn create_schema_result_annotations_and_help_are_exact() {
     assert!(compact.contains("CoordinatorCreateResult"));
     assert!(compact.contains("server-owned"));
     assert!(compact.contains(r#"{"parent":"P01","title":"Initiative""#));
-    let complete = serde_json::to_value(ToolHelpView::new(create_tool, route.attr.clone()))
-        .expect("JSON create help");
-    assert_eq!(complete["name"], "coordinator_create");
-    assert_eq!(complete["inputSchema"], input);
-    assert_eq!(complete["outputSchema"], output);
 }
 
 #[tokio::test]
@@ -743,11 +738,9 @@ async fn submit_schema_and_help_expose_closed_review_report_and_receipt() {
     );
 
     let help = ToolHelpView::new(ToolName::CoordinatorSubmit, route.attr.clone());
-    assert!(help.compact().contains("review_report"));
-    let complete = serde_json::to_value(help).expect("JSON submit help");
-    assert!(complete.to_string().contains("changes_requested"));
-    assert_eq!(complete["inputSchema"], input);
-    assert_eq!(complete["outputSchema"], output);
+    assert!(help.compact().contains("Records one outcome"));
+    assert!(!help.compact().contains("input schema"));
+    assert!(!help.compact().contains("output schema"));
 }
 
 #[tokio::test]
@@ -906,7 +899,6 @@ async fn public_admin_import_contract_is_exact_closed_and_inlined() {
     assert!(compact.contains("expected_workspace_cursor"));
     assert!(compact.contains("retired"));
     assert!(compact.contains("one atomic"));
-    assert!(compact.contains("idempotent: yes"));
     let provenance = WorkspaceProvenanceKey::for_repository(
         &CanonicalRepositoryRoot::normalize("/tmp/public-import-contract")
             .expect("canonical repository"),
@@ -1064,7 +1056,6 @@ fn help_and_inline_closed_schemas_are_final() {
         .expect("coordinator prompt descriptor");
     let prompt_tool = prompt_help.tool();
     assert!(prompt_help.compact().contains("byte-stable"));
-    assert!(prompt_help.compact().contains("expected_workspace_cursor"));
     assert!(
         prompt_tool
             .description
@@ -1418,7 +1409,7 @@ async fn issue_tools_have_closed_inline_schemas_annotations_and_help() {
 }
 
 #[tokio::test]
-async fn tool_help_reads_the_exact_finalized_router_descriptor() {
+async fn tool_help_returns_only_semantic_registry_backed_text() {
     let service = CoordinationService::open_memory_isolated(CoordinationServiceConfig {
         dashboard: DashboardInfo {
             dashboard_url: "http://127.0.0.1:1/dashboard".into(),
@@ -1428,26 +1419,29 @@ async fn tool_help_reads_the_exact_finalized_router_descriptor() {
     })
     .await
     .expect("coordination service");
-    let expected = service
+    let expected_purpose = service
         .tool_router
         .map
         .get(ToolName::CoordinatorPublish.as_str())
         .expect("registered route")
         .attr
-        .clone();
+        .description
+        .clone()
+        .expect("registered purpose");
 
-    let complete = service
+    let internal_selector = service
         .tool_help(Parameters(ToolHelpRequest {
             tool: ToolName::CoordinatorPublish,
             format: Some(ReadFormat::Json),
         }))
         .await
-        .expect("complete help");
-    assert_eq!(
-        complete.structured_content,
-        Some(serde_json::to_value(&expected).expect("serialized route"))
-    );
-    assert!(complete.content.is_empty());
+        .expect("semantic help");
+    assert!(internal_selector.structured_content.is_none());
+    let internal_selector = internal_selector.content[0]
+        .as_text()
+        .expect("semantic help text")
+        .text
+        .clone();
 
     let compact = service
         .tool_help(Parameters(ToolHelpRequest {
@@ -1463,6 +1457,8 @@ async fn tool_help_reads_the_exact_finalized_router_descriptor() {
         .and_then(|content| content.as_text())
         .expect("compact text");
     assert!(compact.text.contains("coordinator_publish"));
-    assert!(compact.text.contains("expected_generation"));
-    assert!(compact.text.contains("publication_attestation"));
+    assert!(compact.text.contains(expected_purpose.as_ref()));
+    assert!(compact.text.contains("\nExample\n"));
+    assert!(compact.text.contains("\nRelated tools\n"));
+    assert_eq!(compact.text, internal_selector);
 }
