@@ -43,9 +43,11 @@ The issue contract has these observable properties:
 6. Narrative body, open normalized labels, bounded canonical JSON attributes,
    and typed references support different issue-log use cases without a global
    issue-type taxonomy.
-7. Every public MCP result supplies complete structured content without a
-   duplicated human-readable rendering or a `summary` versus `json` mode.
-8. Pagination, mutation guards, retry results, and failures carry directly
+7. Every issue-family and central-loop MCP result supplies complete structured
+   content without a duplicated human-readable rendering or a `summary` versus
+   `json` mode. High-volume document search uses its separately specified
+   line-oriented discovery result.
+8. Issue pagination, mutation guards, retry results, and failures carry directly
    reusable arguments for mechanical continuation or recovery instead of
    requiring an agent to reconstruct them from prose.
 9. Issue mutations remain independent from planning findings, documents, tasks,
@@ -87,8 +89,8 @@ handoff.
 - Receipt-backed exact retry for every coordinator submission outcome.
 - Explicit-basis document search across titles, section headings, and bodies
   using literal matching or Turso-native regular expressions.
-- Meaning-first document/section hits, match-centered excerpts, explainable
-  deterministic ordering, cursor-pinned pages, and page-interned source cards.
+- Git-like one-line document/section hits, match-centered excerpts, explainable
+  deterministic ordering, and cursor-pinned pages without repeated cards.
 
 ### P09-S02.2. Excluded
 
@@ -212,15 +214,14 @@ from its payload charge. Its agent contract remains too ambiguous and lossy:
   snapshot frozen into its assignment.
 - search covers section headings and bodies but not document titles;
 - the only query is one ASCII-case-insensitive literal substring;
-- results omit document title, section number, section kind, matched field,
-  match range, document generation or snapshot basis, and a compact exact source
-  reference;
+- results do not expose the exact revision or draft generation plus section
+  locator as one compact, stable discovery line;
 - excerpts truncate the selected heading or body from byte zero rather than
   around the match, so a body result can omit the text that caused the match;
 - ordering is canonical path, revision, and section UUID rather than an
   explainable semantic field priority followed by document tree order;
-- a `truncated` boolean exposes no cursor-pinned continuation, total, or basis
-  digest; and
+- a `truncated` boolean exposes no cursor-pinned continuation or basis digest;
+  and
 - the retained-candidate payload gate charges complete source heading/body bytes
   even though the result returns only a bounded excerpt.
 
@@ -253,22 +254,29 @@ The issue family has three information depths:
 No depth silently omits a continuation or truncation fact. Search never returns a
 complete large body merely because it matched.
 
-### P09-S04.3. Structured MCP output
+### P09-S04.3. Structured mutation and coordination output
 
-Every MCP success produces one complete closed structured result suitable for
-tool chaining. Public requests contain no output format selector. MCP `content`
-is empty when the transport permits it; when a host requires nonempty text, it
-contains only a bounded non-semantic acknowledgement and never duplicates or
-replaces structured fields.
+Every issue-family and central-loop MCP success produces one complete closed
+structured result suitable for tool chaining. Public requests contain no output
+format selector. MCP `content` is empty when the transport permits it; when a
+host requires nonempty text, it contains only a bounded non-semantic
+acknowledgement and never duplicates or replaces structured fields.
+
+High-volume discovery is a deliberate exception where a stable line protocol is
+smaller and clearer than repeated structured cards. `document_search` returns
+only the line-oriented success representation in P09-S35; it never duplicates
+those lines into `structuredContent`.
 
 Human-oriented dashboard and CLI renderings derive from the same read models but
-are not included in agent MCP responses. No state, truncation, continuation, or
-recovery fact exists only in prose.
+are not included in those structured agent MCP responses. No issue-family or
+central-loop state, truncation, continuation, or recovery fact exists only in
+prose.
 
 ### P09-S04.4. Mechanical continuations and legal affordances
 
-Every page with more results returns a complete `next_request` object accepted by
-the same tool. Every mutable issue summary returns a complete mutation guard.
+Every issue-family page with more results returns a complete `next_request`
+object accepted by the same tool. Every mutable issue summary returns a complete
+mutation guard.
 Every uniquely recoverable failure returns a closed `recovery` object naming one
 tool and complete arguments; multiple legal recoveries return bounded recovery
 options. Human prose explains the problem but is never the only source of
@@ -906,8 +914,8 @@ Document search remains decomposed from document reading and editing:
 | search query model | basis, literal/regex normalization, field/kind/archive filters, bounds |
 | search basis resolver | assignment, accepted, candidate, draft-set, and explicit-revision guards |
 | search selector | parameterized SQL candidate selection, native-regex validity, scan limits |
-| search presentation | page-interned sources, compact hits, centered excerpts, ordering, paging |
-| MCP adapter | authority, closed request/result schemas, structured-only framing |
+| search presentation | one-line source/locator/excerpt records, centered excerpts, ordering, paging |
+| MCP adapter | authority, closed request schema, line-oriented success framing |
 | conformance/tests | basis isolation, regex parity, continuation drift, result budgets, raw stdio |
 
 Public protocol types remain in the intentional coordination protocol boundary.
@@ -1018,22 +1026,26 @@ generation. Source continues to expose no Surgeist-owned `unsafe` code.
 - The aggregate validity sentinel distinguishes invalid regex from a valid
   zero-match expression without a separate query or duplicate search.
 - Title-only, heading-only, body-only, and multi-field matches select the exact
-  highest-priority field and return its centered excerpt in a compact hit row.
-- Repeated hits from one document emit one page-local source card; source indices
-  are valid, first-use ordered, duplicate-free, and preserve global hit order.
+  highest-priority field and return its centered excerpt in one compact line.
+- Excerpts include zero through five complete surrounding words on each side,
+  preserve the selected match under the 256-byte ceiling, escape quote and
+  backslash deterministically, and mark every clipped side with `...`.
+- Repeated hits from one document repeat only the exact source token, section
+  locator, and excerpt; they emit no source cards, indices, headings, kinds,
+  field labels, or UUIDs for ordinarily numbered sections.
 - Assignment, accepted, candidate, drafts, and explicit-revision bases cannot
   leak content across one another or across workspaces.
 - Draft-set or snapshot changes between pages fail stale before returning a
   mixed-basis page; immutable revision pages remain stable.
 - Exact semantic ordering precedes canonical numeric path, revision, section
   tree, and UUID tie-breaking and is independent of insertion order.
-- Limits 1 and 128, empty page, exact total, complete continuation, continuation
-  membership, query mismatch, and first-omitted-row accounting.
+- Limits 1 and 128, empty successful output, one final `--next` marker containing
+  both continuation values, continuation membership, query mismatch, and
+  first-omitted-row accounting.
 - Candidate count, identity bytes, scanned source bytes, and returned payload
   bytes fail at exact one-over boundaries without partial results.
-- Returned-payload accounting charges document/section cards, match metadata,
-  excerpts, basis, and continuation only, never complete source bodies that are
-  not returned.
+- Returned-payload accounting charges emitted hit lines and the optional
+  continuation line only, never complete source bodies that are not returned.
 - Search performs no authoritative write and leaves documents, snapshots,
   lifecycle, issues, findings, assignments, and cursors unchanged.
 
@@ -1079,9 +1091,10 @@ generation. Source continues to expose no Surgeist-owned `unsafe` code.
 - Adopt Turso experimental `json`/`jsonb` custom types: rejected because canonical
   JSON text supplies the required flexibility without enabling an experimental
   storage contract.
-- Preserve separate summary/JSON request modes or duplicate both
-  representations: rejected because agents need one complete structured result
-  and should not spend a call, branch, or token budget on presentation.
+- Preserve separate summary/JSON request modes or duplicate both representations
+  for issue and central-loop operations: rejected because agents need one
+  complete structured result and should not spend a call, branch, or token
+  budget on presentation.
 - Return only cursor fragments or natural-language retry advice: rejected because
   complete continuation, guard, and recovery objects remove avoidable agent
   reconstruction errors.
@@ -1102,6 +1115,9 @@ generation. Source continues to expose no Surgeist-owned `unsafe` code.
   counting candidates in the same stable transaction.
 - Return prefix-only excerpts for body matches: rejected because an excerpt that
   omits the matching content is not useful discovery evidence.
+- Return nested or columnar JSON search cards: rejected because the canonical
+  source token and section locator already carry the useful identity, while
+  repeated keys, source tables, indices, and metadata increase agent token cost.
 
 ## P09-S19. Tentative issue acceptance
 
@@ -1456,7 +1472,7 @@ when all of these statements remain true after the remaining tool-family audit:
 P09 retains the registered `document_search` name and replaces its request and
 result shapes. It does not add a second search tool. An agent explicitly selects
 the semantic document basis, searches titles/headings/bodies with either literal
-text or Turso-native regex, receives meaning-first stable hits, and continues a
+text or Turso-native regex, receives stable Git-like hit lines, and continues a
 cursor-pinned page without mixing document epochs.
 
 `document_search` remains read-only. It neither creates a persistent search
@@ -1499,8 +1515,8 @@ document title. `archived` is `exclude`, `include`, or `only` and defaults to
 
 `limit` defaults to 32 and is bounded from 1 through 128. `basis_digest` and
 `after` are both absent on a first page and both present on a continuation. A
-half continuation is invalid. Every returned next page supplies a complete
-`next_request` accepted by `document_search`.
+half continuation is invalid. When another page exists, the final output line
+supplies both exact values; the caller repeats its otherwise unchanged request.
 
 ## P09-S32. Explicit document bases
 
@@ -1535,9 +1551,10 @@ workspace and project, each at or below scope. The canonical sorted revision set
 and its content digests form the basis digest. The server never interprets this
 variant as "all history."
 
-The first result returns the resolved closed basis plus `basis_digest`. Every
-continuation recomputes and compares that digest inside its stable read
-transaction before selecting a page.
+Each hit's source token identifies the resolved immutable revision or exact draft
+generation that produced it. When another page exists, the final continuation
+line returns `basis_digest`; every continuation recomputes and compares that
+digest inside its stable read transaction before selecting a page.
 
 ## P09-S33. Literal and native-regex queries
 
@@ -1587,84 +1604,69 @@ The safety budgets are:
 - at most 512 KiB of candidate identity metadata;
 - at most 8 MiB of selected title/heading/body source bytes scanned or
   materialized for one request; and
-- at most 1 MiB of structured result bytes.
+- at most 1 MiB of UTF-8 success-output bytes.
 
 Candidate and scan budgets protect evaluation. The response budget charges only
-the resolved basis, normalized query/filter facts, hit cards, returned excerpts,
-total, and continuation actually emitted. It never charges a complete source
-body merely because a bounded excerpt came from it, and it never charges the
-first omitted result card.
+the hit lines and continuation line actually emitted. It never charges a
+complete source body merely because a bounded excerpt came from it, and it never
+charges the first omitted hit.
 
 More than 4,096 matches or more than 8 MiB of matched source fails
 `query_too_broad` without a partial page. A result that cannot retain even one
 required hit under the response budget fails explicitly. Otherwise the server
-retains up to `limit`, reports the exact total, and returns one complete
-continuation when more positions remain.
+retains up to `limit` and emits one continuation line when more positions
+remain. It does not spend output tokens reporting an exact total.
 
 `after` is one opaque canonical position bound to the normalized query, filters,
 basis digest, and last returned stable identity. It is not a human identifier or
 a caller-authored sort key. A foreign, malformed, nonmember, or query-mismatched
 position fails without content. Pagination performs no write.
 
-## P09-S35. Meaning-first document-search hits
+## P09-S35. Git-like document-search hits
 
-The result is equivalent to:
+A successful result is one UTF-8 text block. Each hit occupies exactly one line:
 
 ```text
-DocumentSearchResult {
-  scope,
-  basis,
-  basis_digest,
-  total,
-  sources: [DocumentSourceCard],
-  hits: [CompactDocumentHit],
-  next_request?
-}
-
-DocumentSourceCard =
-  revision { title, revision_path }
-| draft { title, path, generation }
-
-CompactDocumentHit =
-  document { source, field, excerpt }
-| section {
-    source,
-    number,
-    heading,
-    section_kind,
-    field,
-    excerpt,
-    section_id
-  }
+<source> <locator> "<excerpt>"
 ```
 
-`sources` interns document metadata once per page. `source` in a hit is the
-zero-based index into that page-local array. The index is ephemeral correlation,
-not persistent document identity. Source rows are ordered by first occurrence in
-the globally ordered hit list; every source row is referenced and no duplicate
-source identity occurs.
+Typical output is:
 
-An immutable source needs only title and canonical revision path because the
-revision path contains its document path. A mutable source needs title,
-canonical document path, and exact generation. `basis_digest` appears once at
-result level rather than in every source or hit.
+```text
+P01/I01/S01/V01 04.02 "...the public comparison identified three unsupported variants in the generated surface..."
+P01/I01/S01/V01 07.01 "...the remaining cases require explicit review before publication can proceed..."
+P01/I02/S01/V03 title "...public comparison census for the supported agent-facing contract..."
+```
 
-A document-title hit contains only its source index, selected field, and
-excerpt. A section hit adds display number, heading, section kind, and section
-UUID after the semantic fields. Parent identity, archive state, duplicated
-document path/revision, all-matched-field arrays, match-range arrays, and nested
-reference objects are omitted from hit rows.
+`source` is the canonical revision path for immutable content. A draft uses the
+canonical document path suffixed by its exact generation as `@G<number>`; for
+example, `P01/I01/S01/C10@G12`. Source and locator contain no whitespace.
 
-`field` is the single highest-priority matched requested field that selected the
-hit. Heading or body matches produce one section hit even when several fields
-match. The bounded excerpt is centered on that selected match. A clipped excerpt
-uses a leading or trailing ellipsis in the excerpt itself; separate truncation
-booleans are forbidden as redundant.
+`locator` is `title` for a document-title hit or the canonical display number for
+an active section. Archived sections have no display number, so an archived-only
+or archived-inclusive search uses `@<section_uuid>` as the exact fallback
+locator. The ordinary active-section path contains no UUID.
 
-The pair `(sources[hit.source], hit.section_id?)` is the complete compact source
-identity. The future `document_read` contract may consume one or a bounded batch
-of those pairs; search does not duplicate a complete source card or read call
-into every hit.
+`excerpt` is one LF-free quoted field. Quote and backslash use JSON string
+escaping so every line has one deterministic parse. Starting from the selected
+match span, the server includes up to five complete whitespace-delimited words
+before and five after it, subject to a 256-byte UTF-8 ceiling. A longer selected
+match is clipped safely within that ceiling. Leading or trailing ellipses show
+every clipped side. Separate field, heading, kind, match-range, and truncation
+metadata are not emitted.
+
+Zero hits is a successful empty text block. When another page exists, exactly one
+final non-hit line follows:
+
+```text
+--next <basis_digest> <after>
+```
+
+The caller repeats its original request with those two continuation values. No
+header, total, source table, structured hit array, duplicated title, duplicated
+text rendering, or persistent search session exists. The future `document_read`
+contract may consume one or a bounded batch of source/locator pairs; search does
+not embed a read request into every line.
 
 ## P09-S36. Explainable ordering
 
@@ -1678,9 +1680,9 @@ Search has no opaque relevance score. The stable semantic match classes are:
 
 For literal search, full means the normalized field equals the normalized
 literal. For regex, full means one native-equivalent match spans the complete
-field. A row matching multiple fields uses and reports only its highest class;
-the excerpt supplies the discovery evidence without repeating lower-priority
-matches.
+field. A row matching multiple fields uses only its highest class for ordering
+and excerpt selection. The line does not label that internal class; the excerpt
+supplies the discovery evidence without repeating match metadata.
 
 Ties order by canonical numeric entity path, immutable revision number or draft
 position, document section-tree order, and section UUID only as the final stable
@@ -1700,7 +1702,7 @@ Structured failures distinguish:
 | continuation basis changed | `stale_generation` | repeat the first-page request |
 | malformed/nonmember continuation | `invalid_input` | repeat the first page |
 | candidate or scan budget exceeded | `query_too_broad` | narrow scope, fields, filters, or expression |
-| first required hit exceeds response budget | `response_too_large` | reduce excerpt/result bounds |
+| first required hit exceeds response budget | `response_too_large` | reduce the requested limit |
 | native/direct regex disagreement or source drift inside stable read | `backend_error` | fail closed; no partial result |
 | malformed authoritative document/snapshot state | `corrupt_ledger` | fail closed |
 
@@ -1720,17 +1722,17 @@ when all of these statements remain true after the remaining tool-family audit:
    and distinguish invalid syntax from a valid empty result;
 4. no public query DSL, AST, raw SQL/FTS syntax, fuzzy matcher, or embedding model
    exists;
-5. every title, heading, or body hit identifies its selected field and includes
-   a match-centered bounded excerpt without redundant match metadata;
+5. every title, heading, or body hit is one source/locator/excerpt line with a
+   match-centered bounded excerpt and no repeated card metadata;
 6. ordering is semantic, explainable, numeric, stable, and independent of
    insertion order;
-7. every page is basis-pinned and supplies one complete mechanical continuation
-   without persisting a search session;
+7. every page is basis-pinned and, only when needed, supplies one final
+   `--next` line without persisting a search session;
 8. candidate, identity, scan, and response budgets are independent and charge
    only their own material;
-9. each page interns every exact document source once and compact hit rows refer
-   to it by ephemeral index without duplicating a full source or read request;
-   and
-10. direct service, raw stdio, closed schemas, help, guidance, basis drift,
-    bounds, and corruption tests agree without root work or Surgeist-owned
-    `unsafe`.
+9. each hit repeats only its exact source token, locator, and excerpt; no source
+   card, ephemeral index, full read request, or structured/text duplication is
+   returned; and
+10. direct service, raw stdio, the closed request schema, exact success-line
+    grammar, help, guidance, basis drift, bounds, and corruption tests agree
+    without root work or Surgeist-owned `unsafe`.
