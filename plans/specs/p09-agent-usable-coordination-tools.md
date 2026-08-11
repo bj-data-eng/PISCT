@@ -1634,11 +1634,12 @@ number, section kind, archive state, parent identity where useful for context,
 and section UUID after semantic content.
 
 `match` contains all matched requested fields, one primary matched field, a
-bounded match-centered excerpt, up to 16 UTF-8 byte ranges relative to that
-excerpt, and `truncated_before`/`truncated_after`. A title match produces a
-document hit. Heading or body matches produce one section hit even when both
-fields match. The excerpt always contains the primary match; it cannot be a
-prefix that omits the selecting text.
+bounded match-centered excerpt, and up to 16 UTF-8 byte ranges relative to that
+excerpt. A clipped excerpt uses a leading or trailing ellipsis in the excerpt
+itself; separate before/after truncation booleans are forbidden as redundant.
+A title match produces a document hit. Heading or body matches produce one
+section hit even when both fields match. The excerpt always contains the primary
+match; it cannot be a prefix that omits the selecting text.
 
 `reference` is a compact typed source identity:
 
