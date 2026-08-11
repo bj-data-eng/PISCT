@@ -31,9 +31,10 @@ use super::{
     mcp::{CoordinationService, lifecycle_error},
     path::{HierarchyPath, RevisionPath},
     role::{
-        CheckDispositionInput, CheckResult, CheckResultClass, LifecycleStageInput, OmittedCheck,
-        ProcessInvocation, RepositoryBasisView, RequiredGateOutcome, StatusView, SubmissionOutcome,
-        VerificationBundle, VerificationCleanupState,
+        CheckDispositionInput, CheckResult, CheckResultClass, DependencyEdgeView,
+        LifecycleStageInput, OmittedCheck, ProcessInvocation, RepositoryBasisView,
+        RequiredGateOutcome, StatusView, SubmissionOutcome, VerificationBundle,
+        VerificationCleanupState,
     },
     store::CoordinationStore,
     tool_registry::ToolName,
@@ -289,6 +290,98 @@ async fn dependency_display_matches_eligibility_topological_waves() {
             .expect("first eligible topological root")
             .target_path,
         task(1)
+    );
+}
+
+#[tokio::test]
+async fn dependency_independent_roots_are_check_outable_while_dependent_is_blocked() {
+    let (store, workspace_id, project, repository) =
+        lifecycle_store_with_task_count_and_dependencies(3, false).await;
+    accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
+    let task = |index: u8| {
+        HierarchyPath::parse(&format!("P02/I01/S01/C01/T{index:02}")).expect("canonical task path")
+    };
+    store
+        .edit_action_dependencies(&workspace_id, &task(3), 1, vec![task(1)], Vec::new())
+        .await
+        .expect("dependent task edge");
+
+    let first_root = store
+        .next_action(&workspace_id, &task(1))
+        .await
+        .expect("first independent root is eligible");
+    let initially_eligible_second_root = store
+        .next_action(&workspace_id, &task(2))
+        .await
+        .expect("second independent root is simultaneously eligible");
+    assert_eq!(first_root.target_path, task(1));
+    assert_eq!(initially_eligible_second_root.target_path, task(2));
+    assert!(matches!(
+        store.next_action(&workspace_id, &task(3)).await,
+        Err(LifecycleError::NoEligibleAction(_))
+    ));
+
+    let first_context =
+        checkout_lifecycle_action(&store, &repository, first_root.clone(), 201).await;
+    store
+        .transition_assignment(
+            &workspace_id,
+            &first_root.target_path,
+            first_root.generation,
+            &first_context,
+            SubmissionOutcome::Completed,
+        )
+        .await
+        .expect("complete first independent root");
+    let pending_review = store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("completed root review has deterministic project priority");
+    assert_eq!(pending_review.action, StoredActionKind::Review);
+    assert_eq!(pending_review.target_path, task(1));
+
+    let second_root = store
+        .next_action(&workspace_id, &task(2))
+        .await
+        .expect("independent root remains eligible during peer review");
+    assert_eq!(
+        second_root.action_id,
+        initially_eligible_second_root.action_id
+    );
+    checkout_lifecycle_action(&store, &repository, second_root, 202).await;
+    assert_eq!(
+        store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("current checkout remains session authority")
+            .target_path,
+        task(2)
+    );
+    assert!(matches!(
+        store.next_action(&workspace_id, &task(3)).await,
+        Err(LifecycleError::NoEligibleAction(_))
+    ));
+
+    let planning = store
+        .planning_readback(&workspace_id, &project)
+        .await
+        .expect("validated dependency display");
+    assert_eq!(
+        planning.dependencies,
+        [
+            DependencyEdgeView {
+                precedent: None,
+                dependent: task(1).to_string(),
+            },
+            DependencyEdgeView {
+                precedent: None,
+                dependent: task(2).to_string(),
+            },
+            DependencyEdgeView {
+                precedent: Some(task(1).to_string()),
+                dependent: task(3).to_string(),
+            },
+        ]
     );
 }
 

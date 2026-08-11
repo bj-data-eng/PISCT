@@ -2525,7 +2525,9 @@ impl CoordinationStore {
         });
         actions.sort_by(action_order);
         for action in actions {
-            if lower_precedence_satisfied(&connection, workspace_id, &action).await?
+            let precedence_satisfied = action.action == StoredActionKind::Implement
+                || lower_precedence_satisfied(&connection, workspace_id, &action).await?;
+            if precedence_satisfied
                 && current
                     .dependencies
                     .is_action_eligible(&action, &current.actions)
