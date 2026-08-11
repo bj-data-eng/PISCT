@@ -3,29 +3,37 @@ use super::transaction_boundary::StoreSql as _;
 use turso::Value;
 
 use super::{
+    concise_output::{
+        ConciseOutputError, ContinuationLine, ContinuationRequest, DigestToken, LocatorToken,
+        ResponseByteBudget, SourceToken,
+    },
     dashboard_projection::{self, DashboardSnapshotError, SerializedDashboardSnapshot},
     document::{
         DocumentEditBatch, DocumentEditOperation, NormalizedEditDocument,
         NormalizedPublishRevision, SectionContent, SectionPlacement,
     },
     domain::{
-        Body, CanonicalRepositoryRoot, CommandId, NormalizedCommand, SectionId, SectionKind, Title,
-        WorkspaceId, WorkspaceProvenanceKey,
+        Body, CanonicalRepositoryRoot, CommandId, ContentDigest, ContextDigest, NormalizedCommand,
+        PlanningSnapshotId, SectionId, SectionKind, Title, WorkspaceId, WorkspaceProvenanceKey,
     },
     lifecycle::project_of,
     mcp::{
         ToolError, dependency_edit_error, document_view, invalid, lifecycle_error,
         parse_document_address, parse_path, status_error, tool_error,
     },
-    path::HierarchyPath,
+    path::{EntityKind, HierarchyPath, RevisionPath},
     role::{
         CoordinatorEditRequest, DependencyEditInput, DocumentEditInput, DocumentReadRequest,
-        DocumentSearchInput, DocumentSearchMatchView, DocumentSearchView, DocumentView,
+        DocumentSearchArchivedInput, DocumentSearchBasisInput, DocumentSearchInput,
+        DocumentSearchQueryInput, DocumentSearchView, DocumentSourceInput, DocumentView,
         GitEvidenceRequest, GitEvidenceView, OperationResult, ReadFormat, SectionKindInput,
         StatusRequest, StatusView,
     },
-    search::DocumentSearchRequest,
-    store::CoordinationStore,
+    search::{
+        ClosedDocumentSearchBasis, ClosedDocumentSearchRequest, DocumentSearchRequest,
+        MAX_SEARCH_QUERY_BYTES, MAX_SEARCH_RESULTS,
+    },
+    store::{CoordinationStore, CoordinationStoreError},
 };
 
 #[derive(Debug, Clone)]
@@ -40,6 +48,21 @@ pub(super) struct CoordinationCommandBoundary {
 pub(super) enum SnapshotCommandError {
     Resource(DashboardSnapshotError),
     Tool(ToolError),
+}
+
+#[derive(Debug, serde::Serialize)]
+pub(super) struct DashboardDocumentSearchView {
+    matches: Vec<DashboardDocumentSearchMatchView>,
+    truncated: bool,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct DashboardDocumentSearchMatchView {
+    path: String,
+    revision_path: Option<String>,
+    section_id: String,
+    heading: String,
+    excerpt: String,
 }
 
 impl From<DashboardSnapshotError> for SnapshotCommandError {
@@ -195,6 +218,374 @@ impl DocumentMutationDecision {
 enum DependencyMutationDecision {
     Add(String),
     Remove(String),
+}
+
+fn normalize_document_search(
+    request: DocumentSearchInput,
+    workspace_id: WorkspaceId,
+    scope: HierarchyPath,
+) -> Result<(DocumentSearchInput, ClosedDocumentSearchRequest, usize), ToolError> {
+    let DocumentSearchInput {
+        basis,
+        scope: _,
+        query,
+        fields,
+        section_kinds,
+        archived,
+        limit,
+        continuation,
+    } = request;
+    let query = match query {
+        DocumentSearchQueryInput::Literal { value } => value.trim().to_owned(),
+    };
+    if query.is_empty() || query.len() > MAX_SEARCH_QUERY_BYTES {
+        return Err(invalid(
+            "literal query must contain 1..=256 normalized UTF-8 bytes",
+        ));
+    }
+    let mut normalized_fields = fields.clone();
+    normalized_fields.sort();
+    let fields = fields
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    if fields.is_empty() || fields.len() != normalized_fields.len() {
+        return Err(invalid("fields must be a nonempty duplicate-free subset"));
+    }
+    normalized_fields.dedup();
+
+    let (section_kinds, normalized_section_kinds) = match section_kinds {
+        Some(mut values) => {
+            let original_len = values.len();
+            values.sort();
+            values.dedup();
+            if values.is_empty() || values.len() != original_len {
+                return Err(invalid(
+                    "section_kinds must be omitted or duplicate-free and nonempty",
+                ));
+            }
+            (
+                Some(
+                    values
+                        .iter()
+                        .copied()
+                        .collect::<std::collections::BTreeSet<_>>(),
+                ),
+                Some(values),
+            )
+        }
+        None => (None, None),
+    };
+    let archived = archived.unwrap_or(DocumentSearchArchivedInput::Exclude);
+    let limit = usize::try_from(limit.unwrap_or(32)).map_err(|_| invalid("limit is too large"))?;
+    if limit == 0 || limit > MAX_SEARCH_RESULTS {
+        return Err(invalid("limit must be in 1..=128"));
+    }
+
+    let (basis, normalized_basis) = normalize_search_basis(basis, &scope)?;
+    let (continuation_basis_digest, after, normalized_continuation) = continuation
+        .map(|continuation| normalize_search_continuation(continuation, &basis, &scope))
+        .transpose()?
+        .map_or((None, None, None), |(digest, after, normalized)| {
+            (Some(digest), Some(after), Some(normalized))
+        });
+    let normalized = DocumentSearchInput {
+        basis: normalized_basis,
+        scope: scope.to_string(),
+        query: DocumentSearchQueryInput::Literal {
+            value: query.clone(),
+        },
+        fields: normalized_fields,
+        section_kinds: normalized_section_kinds,
+        archived: Some(archived),
+        limit: Some(u32::try_from(limit).expect("bounded search limit")),
+        continuation: normalized_continuation,
+    };
+    if serde_json::to_vec(&normalized).map_err(tool_error)?.len()
+        > super::concise_output::MAX_CONCISE_RESPONSE_BYTES
+    {
+        return Err(super::mcp::ToolError::Domain(super::mcp::ToolFailure {
+            code: "request_too_large",
+            message: "document_search request exceeds one MiB".into(),
+            retryable: false,
+            path: Some(scope.to_string()),
+            expected_generation: None,
+            observed_generation: None,
+        }));
+    }
+    Ok((
+        normalized,
+        ClosedDocumentSearchRequest {
+            workspace_id,
+            basis,
+            scope,
+            query,
+            fields,
+            section_kinds,
+            archived,
+            continuation_basis_digest,
+            after,
+        },
+        limit,
+    ))
+}
+
+fn normalize_search_basis(
+    basis: DocumentSearchBasisInput,
+    scope: &HierarchyPath,
+) -> Result<(ClosedDocumentSearchBasis, DocumentSearchBasisInput), ToolError> {
+    match basis {
+        DocumentSearchBasisInput::Assignment {
+            path,
+            generation,
+            context_digest,
+        } => {
+            let path = parse_path(&path)?;
+            require_search_scope(scope, &path)?;
+            let context_digest = ContextDigest::parse(context_digest).map_err(invalid)?;
+            Ok((
+                ClosedDocumentSearchBasis::Assignment {
+                    path: path.clone(),
+                    generation,
+                    context_digest: context_digest.clone(),
+                },
+                DocumentSearchBasisInput::Assignment {
+                    path: path.to_string(),
+                    generation,
+                    context_digest: context_digest.as_str().to_owned(),
+                },
+            ))
+        }
+        DocumentSearchBasisInput::Accepted {
+            project_path,
+            snapshot_id,
+            snapshot_digest,
+        } => normalize_snapshot_search_basis(
+            false,
+            project_path,
+            snapshot_id,
+            snapshot_digest,
+            scope,
+        ),
+        DocumentSearchBasisInput::Candidate {
+            project_path,
+            snapshot_id,
+            snapshot_digest,
+        } => {
+            normalize_snapshot_search_basis(true, project_path, snapshot_id, snapshot_digest, scope)
+        }
+        DocumentSearchBasisInput::Drafts { scope: basis_scope } => {
+            let basis_scope = parse_path(&basis_scope)?;
+            require_search_scope(scope, &basis_scope)?;
+            Ok((
+                ClosedDocumentSearchBasis::Drafts {
+                    scope: basis_scope.clone(),
+                },
+                DocumentSearchBasisInput::Drafts {
+                    scope: basis_scope.to_string(),
+                },
+            ))
+        }
+        DocumentSearchBasisInput::ExplicitRevisions { revision_paths } => {
+            if revision_paths.is_empty() || revision_paths.len() > 128 {
+                return Err(invalid("explicit revisions require 1..=128 paths"));
+            }
+            let original_len = revision_paths.len();
+            let mut revision_paths = revision_paths
+                .into_iter()
+                .map(|value| RevisionPath::parse(&value).map_err(invalid))
+                .collect::<Result<Vec<_>, _>>()?;
+            if revision_paths
+                .iter()
+                .any(|revision| !search_scope_contains(scope, revision.document()))
+            {
+                return Err(invalid("explicit revision lies outside search scope"));
+            }
+            revision_paths.sort();
+            revision_paths.dedup();
+            if revision_paths.len() != original_len {
+                return Err(invalid("explicit revisions must be distinct"));
+            }
+            Ok((
+                ClosedDocumentSearchBasis::ExplicitRevisions {
+                    revision_paths: revision_paths.clone(),
+                },
+                DocumentSearchBasisInput::ExplicitRevisions {
+                    revision_paths: revision_paths.iter().map(ToString::to_string).collect(),
+                },
+            ))
+        }
+    }
+}
+
+fn normalize_snapshot_search_basis(
+    candidate: bool,
+    project_path: String,
+    snapshot_id: String,
+    snapshot_digest: String,
+    scope: &HierarchyPath,
+) -> Result<(ClosedDocumentSearchBasis, DocumentSearchBasisInput), ToolError> {
+    let project_path = parse_path(&project_path)?;
+    if project_path.kind() != EntityKind::Project {
+        return Err(invalid("snapshot basis project_path must be a project"));
+    }
+    require_search_scope(scope, &project_path)?;
+    let snapshot_id = PlanningSnapshotId::parse(snapshot_id).map_err(invalid)?;
+    let snapshot_digest = ContentDigest::parse(snapshot_digest).map_err(invalid)?;
+    if candidate {
+        Ok((
+            ClosedDocumentSearchBasis::Candidate {
+                project_path: project_path.clone(),
+                snapshot_id: snapshot_id.clone(),
+                snapshot_digest: snapshot_digest.clone(),
+            },
+            DocumentSearchBasisInput::Candidate {
+                project_path: project_path.to_string(),
+                snapshot_id: snapshot_id.to_string(),
+                snapshot_digest: snapshot_digest.as_str().to_owned(),
+            },
+        ))
+    } else {
+        Ok((
+            ClosedDocumentSearchBasis::Accepted {
+                project_path: project_path.clone(),
+                snapshot_id: snapshot_id.clone(),
+                snapshot_digest: snapshot_digest.clone(),
+            },
+            DocumentSearchBasisInput::Accepted {
+                project_path: project_path.to_string(),
+                snapshot_id: snapshot_id.to_string(),
+                snapshot_digest: snapshot_digest.as_str().to_owned(),
+            },
+        ))
+    }
+}
+
+fn normalize_search_continuation(
+    continuation: super::role::DocumentSearchContinuationInput,
+    basis: &ClosedDocumentSearchBasis,
+    scope: &HierarchyPath,
+) -> Result<
+    (
+        ContentDigest,
+        super::role::DocumentSearchPositionInput,
+        super::role::DocumentSearchContinuationInput,
+    ),
+    ToolError,
+> {
+    let digest = ContentDigest::parse(continuation.basis_digest.clone()).map_err(invalid)?;
+    if continuation.after.rank > 4 {
+        return Err(invalid("document search continuation rank is invalid"));
+    }
+    LocatorToken::parse(&continuation.after.locator).map_err(invalid)?;
+    match (&continuation.after.source, basis) {
+        (
+            DocumentSourceInput::Revision { revision_path },
+            ClosedDocumentSearchBasis::ExplicitRevisions { revision_paths },
+        ) => {
+            let revision = RevisionPath::parse(revision_path).map_err(invalid)?;
+            if !revision_paths.contains(&revision)
+                || !search_scope_contains(scope, revision.document())
+            {
+                return Err(invalid("continuation revision is outside the exact basis"));
+            }
+            SourceToken::revision(&revision);
+        }
+        (
+            DocumentSourceInput::Revision { revision_path },
+            ClosedDocumentSearchBasis::Accepted { .. }
+            | ClosedDocumentSearchBasis::Candidate { .. }
+            | ClosedDocumentSearchBasis::Assignment { .. },
+        ) => {
+            let revision = RevisionPath::parse(revision_path).map_err(invalid)?;
+            if !search_scope_contains(scope, revision.document()) {
+                return Err(invalid("continuation revision is outside search scope"));
+            }
+            SourceToken::revision(&revision);
+        }
+        (
+            DocumentSourceInput::Draft {
+                path,
+                generation,
+                basis_digest,
+            },
+            ClosedDocumentSearchBasis::Drafts { scope: basis_scope },
+        ) => {
+            let path = parse_path(path)?;
+            if !search_scope_contains(scope, &path) || !search_scope_contains(basis_scope, &path) {
+                return Err(invalid("continuation draft is outside the exact basis"));
+            }
+            if ContentDigest::parse(basis_digest.clone()).map_err(invalid)? != digest {
+                return Err(invalid("continuation draft and page basis digests differ"));
+            }
+            SourceToken::draft(&path, *generation, &DigestToken::from_content(&digest))
+                .map_err(invalid)?;
+        }
+        _ => return Err(invalid("continuation source kind does not match its basis")),
+    }
+    Ok((digest, continuation.after.clone(), continuation))
+}
+
+fn require_search_scope(
+    scope: &HierarchyPath,
+    basis_scope: &HierarchyPath,
+) -> Result<(), ToolError> {
+    if search_scope_contains(basis_scope, scope) {
+        Ok(())
+    } else {
+        Err(invalid("search scope lies outside its basis scope"))
+    }
+}
+
+fn search_scope_contains(scope: &HierarchyPath, candidate: &HierarchyPath) -> bool {
+    candidate == scope || candidate.is_descendant_of(scope)
+}
+
+fn document_search_error(error: CoordinationStoreError) -> ToolError {
+    let (code, retryable) = match &error {
+        CoordinationStoreError::SearchBasisStale => ("stale_generation", true),
+        CoordinationStoreError::InvalidSearchBound(_)
+        | CoordinationStoreError::InvalidSearchContinuation => ("invalid_input", false),
+        CoordinationStoreError::SearchCandidateLimitExceeded
+        | CoordinationStoreError::SearchCandidateByteLimitExceeded
+        | CoordinationStoreError::SearchScannedByteLimitExceeded => ("query_too_broad", false),
+        CoordinationStoreError::SearchPayloadByteLimitExceeded => ("query_too_broad", false),
+        CoordinationStoreError::UnknownEntity(_)
+        | CoordinationStoreError::UnknownRevision(_)
+        | CoordinationStoreError::UnknownSnapshot(_) => ("not_found", false),
+        CoordinationStoreError::Backend(_) => ("backend_error", true),
+        CoordinationStoreError::Serialize(_)
+        | CoordinationStoreError::Model(_)
+        | CoordinationStoreError::CorruptLedger { .. }
+        | CoordinationStoreError::CorruptPlanningData(_)
+        | CoordinationStoreError::ProjectionMismatch { .. }
+        | CoordinationStoreError::SnapshotDigestMismatch { .. }
+        | CoordinationStoreError::RevisionDigestMismatch { .. }
+        | CoordinationStoreError::MissingSnapshotRevision(_) => ("corrupt_ledger", false),
+        _ => ("coordination_rejected", false),
+    };
+    ToolError::Domain(super::mcp::ToolFailure {
+        code,
+        message: error.to_string(),
+        retryable,
+        path: None,
+        expected_generation: None,
+        observed_generation: None,
+    })
+}
+
+fn concise_search_error(error: ConciseOutputError) -> ToolError {
+    let code = match error {
+        ConciseOutputError::ResponseTooLarge => "response_too_large",
+        _ => "coordination_rejected",
+    };
+    ToolError::Domain(super::mcp::ToolFailure {
+        code,
+        message: error.to_string(),
+        retryable: false,
+        path: None,
+        expected_generation: None,
+        observed_generation: None,
+    })
 }
 
 impl DependencyMutationDecision {
@@ -508,29 +899,62 @@ impl CoordinationCommandBoundary {
         workspace_key: &str,
         request: DocumentSearchInput,
     ) -> Result<DocumentSearchView, ToolError> {
-        let path = parse_path(&request.path)?;
+        let scope = parse_path(&request.scope)?;
+        let workspace_id = self.resolve_workspace(workspace_key, &scope).await?;
+        let (normalized, search, limit) = normalize_document_search(request, workspace_id, scope)?;
+        let result = self
+            .store
+            .search_document_page(&search)
+            .await
+            .map_err(document_search_error)?;
+        let mut output =
+            super::concise_output::ConciseOutputBuilder::new(ResponseByteBudget::maximum());
+        for (index, matched) in result.matches.iter().take(limit).enumerate() {
+            let more = index + 1 < result.matches.len();
+            let continuation = more
+                .then(|| {
+                    let mut next = normalized.clone();
+                    next.continuation = Some(super::role::DocumentSearchContinuationInput {
+                        basis_digest: result.basis_digest.as_str().to_owned(),
+                        after: matched.position(),
+                    });
+                    let request = ContinuationRequest::document_search(&next)?;
+                    ContinuationLine::new(&request, ResponseByteBudget::maximum())
+                })
+                .transpose()
+                .map_err(concise_search_error)?;
+            if !output
+                .try_push(&matched.row(), continuation)
+                .map_err(concise_search_error)?
+            {
+                break;
+            }
+        }
+        Ok(DocumentSearchView {
+            concise: output.finish(),
+        })
+    }
+
+    pub(super) async fn search_dashboard(
+        &self,
+        workspace_key: &str,
+        path: String,
+        query: String,
+    ) -> Result<DashboardDocumentSearchView, ToolError> {
+        let path = parse_path(&path)?;
         let workspace_id = self.resolve_workspace(workspace_key, &path).await?;
-        let search = DocumentSearchRequest::new(
-            workspace_id,
-            path,
-            request.query,
-            usize::try_from(request.limit.unwrap_or(20))
-                .map_err(|_| invalid("limit is too large"))?,
-            usize::try_from(request.excerpt_bytes.unwrap_or(512))
-                .map_err(|_| invalid("excerpt limit is too large"))?,
-            request.include_revisions.unwrap_or(false),
-        )
-        .map_err(tool_error)?;
+        let search = DocumentSearchRequest::new(workspace_id, path, query, 50, 512, true)
+            .map_err(tool_error)?;
         let result = self
             .store
             .search_documents(&search)
             .await
             .map_err(tool_error)?;
-        Ok(DocumentSearchView {
+        Ok(DashboardDocumentSearchView {
             matches: result
                 .matches()
                 .iter()
-                .map(|entry| DocumentSearchMatchView {
+                .map(|entry| DashboardDocumentSearchMatchView {
                     path: entry.entity_path().to_string(),
                     revision_path: entry.revision_path().map(ToString::to_string),
                     section_id: entry.section_id().to_string(),

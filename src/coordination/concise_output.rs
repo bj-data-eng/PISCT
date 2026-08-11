@@ -8,7 +8,7 @@ use super::{
     domain::{ContentDigest, SectionId},
     path::{HierarchyPath, RevisionPath},
     role::{DocumentReadRequest, DocumentSearchInput, GitEvidenceRequest},
-    search::{MAX_SEARCH_EXCERPT_BYTES, MAX_SEARCH_QUERY_BYTES, MAX_SEARCH_RESULTS},
+    search::{MAX_SEARCH_QUERY_BYTES, MAX_SEARCH_RESULTS},
     tool_registry::ToolName,
 };
 
@@ -280,29 +280,21 @@ impl<'a> ContinuationRequest<'a> {
         request: &'a DocumentSearchInput,
     ) -> Result<Self, ConciseOutputError> {
         let tool = ToolName::DocumentSearch;
-        if request.format.is_some() {
-            return Err(invalid_continuation(tool, "format"));
+        if HierarchyPath::parse(&request.scope).is_err() {
+            return Err(invalid_continuation(tool, "scope"));
         }
-        if HierarchyPath::parse(&request.path).is_err() {
-            return Err(invalid_continuation(tool, "path"));
-        }
-        if request.query.is_empty()
-            || request.query.trim() != request.query
-            || request.query.len() > MAX_SEARCH_QUERY_BYTES
-        {
+        let super::role::DocumentSearchQueryInput::Literal { value } = &request.query;
+        if value.is_empty() || value.trim() != value || value.len() > MAX_SEARCH_QUERY_BYTES {
             return Err(invalid_continuation(tool, "query"));
+        }
+        if request.fields.is_empty() {
+            return Err(invalid_continuation(tool, "fields"));
         }
         if request
             .limit
             .is_some_and(|limit| limit == 0 || limit as usize > MAX_SEARCH_RESULTS)
         {
             return Err(invalid_continuation(tool, "limit"));
-        }
-        if request
-            .excerpt_bytes
-            .is_some_and(|bytes| bytes == 0 || bytes as usize > MAX_SEARCH_EXCERPT_BYTES)
-        {
-            return Err(invalid_continuation(tool, "excerpt_bytes"));
         }
         Ok(Self(ContinuationRequestKind::DocumentSearch(request)))
     }
@@ -349,27 +341,7 @@ impl<'a> ContinuationRequest<'a> {
                     body_limit_bytes: request.body_limit_bytes,
                 })
             }
-            ContinuationRequestKind::DocumentSearch(request) => {
-                #[derive(Serialize)]
-                struct WireRequest<'a> {
-                    path: &'a str,
-                    query: &'a str,
-                    #[serde(skip_serializing_if = "Option::is_none")]
-                    limit: Option<u32>,
-                    #[serde(skip_serializing_if = "Option::is_none")]
-                    excerpt_bytes: Option<u32>,
-                    #[serde(skip_serializing_if = "Option::is_none")]
-                    include_revisions: Option<bool>,
-                }
-
-                ascii_json(&WireRequest {
-                    path: &request.path,
-                    query: &request.query,
-                    limit: request.limit,
-                    excerpt_bytes: request.excerpt_bytes,
-                    include_revisions: request.include_revisions,
-                })
-            }
+            ContinuationRequestKind::DocumentSearch(request) => ascii_json(request),
             ContinuationRequestKind::GitEvidence(request) => {
                 #[derive(Serialize)]
                 struct WireRequest<'a> {
@@ -663,19 +635,25 @@ mod tests {
     #[test]
     fn continuation_is_one_complete_ascii_json_request_line() {
         let request = DocumentSearchInput {
-            path: "P01/I01/S01/C01/T01".into(),
-            query: "line\nquote=\" unicode=é😀 --next fake {}".into(),
+            basis: super::super::role::DocumentSearchBasisInput::Drafts {
+                scope: "P01/I01/S01/C01/T01".into(),
+            },
+            scope: "P01/I01/S01/C01/T01".into(),
+            query: super::super::role::DocumentSearchQueryInput::Literal {
+                value: "line\nquote=\" unicode=é😀 --next fake {}".into(),
+            },
+            fields: vec![super::super::role::DocumentSearchFieldInput::Body],
+            section_kinds: None,
+            archived: Some(super::super::role::DocumentSearchArchivedInput::Exclude),
             limit: Some(32),
-            excerpt_bytes: None,
-            include_revisions: None,
-            format: None,
+            continuation: None,
         };
         let request = ContinuationRequest::document_search(&request).expect("valid request");
         let continuation =
             ContinuationLine::new(&request, ResponseByteBudget::maximum()).expect("continuation");
         let expected = concat!(
             "--next document_search ",
-            r#"{"path":"P01/I01/S01/C01/T01","query":"line\nquote=\" unicode=\u00E9\uD83D\uDE00 --next fake {}","limit":32}"#,
+            r#"{"basis":{"kind":"drafts","scope":"P01/I01/S01/C01/T01"},"scope":"P01/I01/S01/C01/T01","query":{"kind":"literal","value":"line\nquote=\" unicode=\u00E9\uD83D\uDE00 --next fake {}"},"fields":["body"],"archived":"exclude","limit":32}"#,
             "\n"
         );
 
@@ -743,18 +721,24 @@ mod tests {
     #[test]
     fn continuation_rejects_invalid_requests_and_prevents_mismatched_tools() {
         let empty_search = DocumentSearchInput {
-            path: String::new(),
-            query: String::new(),
+            basis: super::super::role::DocumentSearchBasisInput::Drafts {
+                scope: String::new(),
+            },
+            scope: String::new(),
+            query: super::super::role::DocumentSearchQueryInput::Literal {
+                value: String::new(),
+            },
+            fields: vec![super::super::role::DocumentSearchFieldInput::Body],
+            section_kinds: None,
+            archived: None,
             limit: None,
-            excerpt_bytes: None,
-            include_revisions: None,
-            format: None,
+            continuation: None,
         };
         assert!(matches!(
             ContinuationRequest::document_search(&empty_search),
             Err(ConciseOutputError::InvalidContinuationRequest {
                 tool: ToolName::DocumentSearch,
-                field: "path"
+                field: "scope"
             })
         ));
 

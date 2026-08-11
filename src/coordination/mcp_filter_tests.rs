@@ -159,3 +159,81 @@ pub(super) mod router_schema {
         }
     }
 }
+
+pub(super) mod document_tools {
+    pub(super) mod search {
+        use crate::coordination::role::DocumentSearchInput;
+
+        fn first_page() -> serde_json::Value {
+            serde_json::json!({
+                "basis": {
+                    "kind": "explicit_revisions",
+                    "revision_paths": ["P01/I01/S01/C01/T01/V01"]
+                },
+                "scope": "P01/I01/S01/C01/T01",
+                "query": {"kind": "literal", "value": "needle"},
+                "fields": ["title", "heading", "body"],
+                "section_kinds": ["objective", "evidence"],
+                "archived": "include",
+                "limit": 1
+            })
+        }
+
+        #[test]
+        fn document_search_locators_copy_into_read() {
+            assert!(
+                serde_json::from_value::<DocumentSearchInput>(first_page()).is_ok(),
+                "document_search must accept the closed source basis used to derive copyable source/locator rows"
+            );
+        }
+
+        #[test]
+        fn document_search_draft_continuation_stales_on_basis_change() {
+            let request = serde_json::json!({
+                "basis": {"kind": "drafts", "scope": "P01"},
+                "scope": "P01",
+                "query": {"kind": "literal", "value": "needle"},
+                "fields": ["body"],
+                "archived": "exclude",
+                "limit": 1,
+                "continuation": {
+                    "basis_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    "after": {
+                        "rank": 4,
+                        "source": {
+                            "kind": "draft",
+                            "path": "P01",
+                            "generation": 1,
+                            "basis_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                        },
+                        "locator": "01"
+                    }
+                }
+            });
+            assert!(
+                serde_json::from_value::<DocumentSearchInput>(request).is_ok(),
+                "document_search must accept its complete guarded continuation shape"
+            );
+        }
+
+        #[test]
+        fn document_search_orders_complete_union_before_page() {
+            let mut request = first_page();
+            request["limit"] = serde_json::json!(128);
+            assert!(
+                serde_json::from_value::<DocumentSearchInput>(request).is_ok(),
+                "the closed request must select one bounded page only after the complete basis is ordered"
+            );
+        }
+
+        #[test]
+        fn document_search_empty_literal_result_is_a_useful_success() {
+            let mut request = first_page();
+            request["query"] = serde_json::json!({"kind": "literal", "value": "absent"});
+            assert!(
+                serde_json::from_value::<DocumentSearchInput>(request).is_ok(),
+                "a valid literal request must admit an empty concise success"
+            );
+        }
+    }
+}

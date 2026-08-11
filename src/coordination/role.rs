@@ -479,7 +479,9 @@ pub enum DocumentEditInput {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum SectionKindInput {
     Purpose,
@@ -700,43 +702,110 @@ impl<'de> Deserialize<'de> for DocumentReadRequest {
     }
 }
 
-#[derive(Debug, Clone, JsonSchema)]
-#[schemars(deny_unknown_fields)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DocumentSearchInput {
-    pub path: String,
-    pub query: String,
+    pub basis: DocumentSearchBasisInput,
+    pub scope: String,
+    pub query: DocumentSearchQueryInput,
+    #[schemars(length(min = 1, max = 3))]
+    pub fields: Vec<DocumentSearchFieldInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 9))]
+    pub section_kinds: Option<Vec<SectionKindInput>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<DocumentSearchArchivedInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 128))]
     pub limit: Option<u32>,
-    pub excerpt_bytes: Option<u32>,
-    pub include_revisions: Option<bool>,
-    #[schemars(skip)]
-    pub format: Option<ReadFormat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<DocumentSearchContinuationInput>,
 }
 
-impl<'de> Deserialize<'de> for DocumentSearchInput {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct WireRequest {
-            path: String,
-            query: String,
-            limit: Option<u32>,
-            excerpt_bytes: Option<u32>,
-            include_revisions: Option<bool>,
-        }
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DocumentSearchBasisInput {
+    Assignment {
+        path: String,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        generation: u64,
+        context_digest: String,
+    },
+    Accepted {
+        project_path: String,
+        snapshot_id: String,
+        snapshot_digest: String,
+    },
+    Candidate {
+        project_path: String,
+        snapshot_id: String,
+        snapshot_digest: String,
+    },
+    Drafts {
+        scope: String,
+    },
+    ExplicitRevisions {
+        #[schemars(length(min = 1, max = 128))]
+        revision_paths: Vec<String>,
+    },
+}
 
-        let request = WireRequest::deserialize(deserializer)?;
-        Ok(Self {
-            path: request.path,
-            query: request.query,
-            limit: request.limit,
-            excerpt_bytes: request.excerpt_bytes,
-            include_revisions: request.include_revisions,
-            format: None,
-        })
-    }
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DocumentSearchQueryInput {
+    Literal {
+        #[schemars(length(min = 1, max = 256))]
+        value: String,
+    },
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentSearchFieldInput {
+    Title,
+    Heading,
+    Body,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentSearchArchivedInput {
+    Exclude,
+    Include,
+    Only,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DocumentSourceInput {
+    Revision {
+        revision_path: String,
+    },
+    Draft {
+        path: String,
+        #[schemars(range(max = 9_223_372_036_854_775_807_u64))]
+        generation: u64,
+        basis_digest: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentSearchContinuationInput {
+    pub basis_digest: String,
+    pub after: DocumentSearchPositionInput,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentSearchPositionInput {
+    #[schemars(range(max = 4))]
+    pub rank: u8,
+    pub source: DocumentSourceInput,
+    pub locator: String,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -1132,17 +1201,9 @@ pub struct DocumentSectionView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct DocumentSearchView {
-    pub matches: Vec<DocumentSearchMatchView>,
-    pub truncated: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
-pub struct DocumentSearchMatchView {
-    pub path: String,
-    pub revision_path: Option<String>,
-    pub section_id: String,
-    pub heading: String,
-    pub excerpt: String,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(super) concise: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]

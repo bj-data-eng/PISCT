@@ -267,26 +267,7 @@ impl CompactRead for DocumentView {
 
 impl CompactRead for DocumentSearchView {
     fn compact(&self) -> String {
-        let mut output = format!(
-            "matches={} truncated={}\n",
-            self.matches.len(),
-            self.truncated
-        );
-        for result in &self.matches {
-            let _ = writeln!(
-                output,
-                "- {}{} {} id={}\n  {}\n",
-                result.path,
-                result
-                    .revision_path
-                    .as_ref()
-                    .map_or(String::new(), |revision| format!(" ({revision})")),
-                result.heading,
-                result.section_id,
-                one_line(&result.excerpt)
-            );
-        }
-        output
+        self.concise.clone()
     }
 }
 

@@ -131,6 +131,9 @@ pub enum CoordinationStoreError {
     SearchCandidateLimitExceeded,
     SearchCandidateByteLimitExceeded,
     SearchPayloadByteLimitExceeded,
+    SearchScannedByteLimitExceeded,
+    SearchBasisStale,
+    InvalidSearchContinuation,
     #[cfg(test)]
     UnknownFinding(super::domain::FindingId),
     UnknownSnapshot(HierarchyPath),
@@ -322,6 +325,15 @@ impl fmt::Display for CoordinationStoreError {
             }
             Self::SearchPayloadByteLimitExceeded => {
                 formatter.write_str("document search selected payload exceeds 1 MiB")
+            }
+            Self::SearchScannedByteLimitExceeded => {
+                formatter.write_str("document search scanned payload exceeds 8 MiB")
+            }
+            Self::SearchBasisStale => {
+                formatter.write_str("document search basis is no longer current")
+            }
+            Self::InvalidSearchContinuation => {
+                formatter.write_str("document search continuation is invalid")
             }
             #[cfg(test)]
             Self::UnknownFinding(finding_id) => {

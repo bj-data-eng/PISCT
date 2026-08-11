@@ -10,7 +10,11 @@ use super::domain::{
 };
 use super::path::{HierarchyPath, RevisionPath};
 use super::planning_store::load_revision_by_path;
-use super::search::{DocumentSearchRequest, SectionDocumentSelector, SectionReadRequest};
+use super::role::{DocumentSearchArchivedInput, DocumentSearchFieldInput, DocumentSourceInput};
+use super::search::{
+    ClosedDocumentSearchBasis, ClosedDocumentSearchRequest, DocumentSearchRequest,
+    SectionDocumentSelector, SectionReadRequest,
+};
 use super::store::{CoordinationStore, CoordinationStoreError};
 use super::transaction_boundary::StoreSql as _;
 use turso::Value;
@@ -477,6 +481,183 @@ async fn search_is_canonical_and_bounded_across_drafts_and_revisions() {
             ("P02/I01".to_owned(), Some("P02/I01/V02".to_owned())),
         ]
     );
+}
+
+async fn verify_document_search_locators_copy_into_read() {
+    let scenario = two_document_revisions().await;
+    let request = closed_revision_search(
+        scenario.workspace_id.clone(),
+        "P02/V02",
+        "needle",
+        [
+            DocumentSearchFieldInput::Heading,
+            DocumentSearchFieldInput::Body,
+        ],
+    );
+    let result = scenario
+        .store
+        .search_document_page(&request)
+        .await
+        .expect("closed revision search");
+    assert_eq!(result.matches.len(), 1);
+    let matched = &result.matches[0];
+    assert_eq!(matched.source_token, "P02/V02");
+    assert_eq!(matched.locator, "02");
+    assert!(super::concise_output::SourceToken::parse(&matched.source_token).is_ok());
+    assert!(super::concise_output::LocatorToken::parse(&matched.locator).is_ok());
+    assert_eq!(
+        matched.source,
+        DocumentSourceInput::Revision {
+            revision_path: "P02/V02".into()
+        }
+    );
+}
+
+async fn verify_document_search_draft_continuation_stales_on_basis_change() {
+    let scenario = two_document_revisions().await;
+    let first = closed_draft_search(
+        scenario.workspace_id.clone(),
+        "P02",
+        "needle",
+        [
+            DocumentSearchFieldInput::Heading,
+            DocumentSearchFieldInput::Body,
+        ],
+    );
+    let first_result = scenario
+        .store
+        .search_document_page(&first)
+        .await
+        .expect("first draft page");
+    let after = first_result.matches[0].position();
+    let workspace_sequence = scenario
+        .store
+        .core_workspace_cursor(&scenario.workspace_id)
+        .await
+        .expect("workspace sequence");
+    scenario
+        .store
+        .execute(&edit_command(
+            CommandId::generate(),
+            &scenario.workspace_id,
+            workspace_sequence,
+            "P02",
+            1,
+            vec![DocumentEditOperation::Replace {
+                section_id: scenario.project_section.clone(),
+                content: SectionContent::new(
+                    Title::normalize("Changed basis").expect("heading"),
+                    Body::normalize("still searchable").expect("body"),
+                    SectionKind::Objective,
+                ),
+            }],
+        ))
+        .await
+        .expect("draft basis change");
+    let mut continuation = first;
+    continuation.continuation_basis_digest = Some(first_result.basis_digest);
+    continuation.after = Some(after);
+    assert!(matches!(
+        scenario.store.search_document_page(&continuation).await,
+        Err(CoordinationStoreError::SearchBasisStale)
+    ));
+}
+
+async fn verify_document_search_orders_complete_union_before_page() {
+    let (store, workspace_id) =
+        store_with_imported_hierarchy(vec![("P02/I01", "Initiative")]).await;
+    store
+        .execute(&edit_command(
+            CommandId::generate(),
+            &workspace_id,
+            1,
+            "P02",
+            0,
+            vec![insert(
+                SectionId::generate(),
+                None,
+                1,
+                "Earlier document",
+                "body needle match",
+            )],
+        ))
+        .await
+        .expect("body fixture");
+    store
+        .execute(&edit_command(
+            CommandId::generate(),
+            &workspace_id,
+            2,
+            "P02/I01",
+            0,
+            vec![insert(
+                SectionId::generate(),
+                None,
+                1,
+                "needle",
+                "later document",
+            )],
+        ))
+        .await
+        .expect("exact heading fixture");
+    let result = store
+        .search_document_page(&closed_draft_search(
+            workspace_id,
+            "P02",
+            "needle",
+            [
+                DocumentSearchFieldInput::Heading,
+                DocumentSearchFieldInput::Body,
+            ],
+        ))
+        .await
+        .expect("ranked complete union");
+    assert_eq!(result.matches.len(), 2);
+    assert_eq!(result.matches[0].rank, 1);
+    assert!(matches!(
+        &result.matches[0].source,
+        DocumentSourceInput::Draft { path, .. } if path == "P02/I01"
+    ));
+    assert_eq!(result.matches[1].rank, 4);
+}
+
+async fn verify_document_search_empty_literal_result_is_a_useful_success() {
+    let (store, workspace_id) = store_with_imported_hierarchy(Vec::new()).await;
+    let result = store
+        .search_document_page(&closed_draft_search(
+            workspace_id,
+            "P02",
+            "absent literal",
+            [
+                DocumentSearchFieldInput::Title,
+                DocumentSearchFieldInput::Body,
+            ],
+        ))
+        .await
+        .expect("empty search is successful");
+    assert!(result.matches.is_empty());
+}
+
+mod search {
+    #[tokio::test]
+    async fn document_search_locators_copy_into_read() {
+        super::verify_document_search_locators_copy_into_read().await;
+    }
+
+    #[tokio::test]
+    async fn document_search_draft_continuation_stales_on_basis_change() {
+        super::verify_document_search_draft_continuation_stales_on_basis_change().await;
+    }
+
+    #[tokio::test]
+    async fn document_search_orders_complete_union_before_page() {
+        super::verify_document_search_orders_complete_union_before_page().await;
+    }
+
+    #[tokio::test]
+    async fn document_search_empty_literal_result_is_a_useful_success() {
+        super::verify_document_search_empty_literal_result_is_a_useful_success().await;
+    }
 }
 
 #[tokio::test]
@@ -1358,6 +1539,50 @@ fn number_for<'a>(read: &'a super::document::DocumentRead, section_id: &SectionI
         .and_then(|section| section.display_number())
         .map(String::as_str)
         .expect("display number")
+}
+
+fn closed_draft_search<const N: usize>(
+    workspace_id: WorkspaceId,
+    scope: &str,
+    query: &str,
+    fields: [DocumentSearchFieldInput; N],
+) -> ClosedDocumentSearchRequest {
+    let scope = path(scope);
+    ClosedDocumentSearchRequest {
+        workspace_id,
+        basis: ClosedDocumentSearchBasis::Drafts {
+            scope: scope.clone(),
+        },
+        scope,
+        query: query.into(),
+        fields: fields.into_iter().collect(),
+        section_kinds: None,
+        archived: DocumentSearchArchivedInput::Exclude,
+        continuation_basis_digest: None,
+        after: None,
+    }
+}
+
+fn closed_revision_search<const N: usize>(
+    workspace_id: WorkspaceId,
+    revision: &str,
+    query: &str,
+    fields: [DocumentSearchFieldInput; N],
+) -> ClosedDocumentSearchRequest {
+    let revision = RevisionPath::parse(revision).expect("revision path");
+    ClosedDocumentSearchRequest {
+        workspace_id,
+        basis: ClosedDocumentSearchBasis::ExplicitRevisions {
+            revision_paths: vec![revision.clone()],
+        },
+        scope: revision.document().clone(),
+        query: query.into(),
+        fields: fields.into_iter().collect(),
+        section_kinds: None,
+        archived: DocumentSearchArchivedInput::Exclude,
+        continuation_basis_digest: None,
+        after: None,
+    }
 }
 
 async fn store_with_project() -> (CoordinationStore, WorkspaceId) {

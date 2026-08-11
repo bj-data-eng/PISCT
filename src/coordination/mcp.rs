@@ -1753,11 +1753,10 @@ impl CoordinationService {
         Parameters(request): Parameters<DocumentSearchInput>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, ToolError> {
-        let _removed_presentation_selector = request.format;
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
-        let path = parse_path(&request.path)?;
+        let path = parse_path(&request.scope)?;
         let runtime = self.resolve_workspace_runtime(&caller, &path).await?;
         let view = CoordinationCommandBoundary::new(self.store.clone())
             .search(runtime.workspace_key(), request)

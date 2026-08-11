@@ -13,9 +13,8 @@ use super::{
     mcp::{ToolError, ToolFailure, invalid},
     role::{
         ActionStatusView, CoordinatorEditRequest, DashboardInfo, DocumentReadRequest,
-        DocumentSearchInput, FindingStatusView, GitEvidenceView, GitOperationStatusView,
-        LifecycleStageInput, PlanningStatusView, ScopedStatusView, StatusRequest, StatusView,
-        WorkspaceStatusView,
+        FindingStatusView, GitEvidenceView, GitOperationStatusView, LifecycleStageInput,
+        PlanningStatusView, ScopedStatusView, StatusRequest, StatusView, WorkspaceStatusView,
     },
     store::CoordinationStore,
 };
@@ -246,17 +245,7 @@ async fn search_route(
     };
     command_response(
         boundary
-            .search(
-                &scope.workspace,
-                DocumentSearchInput {
-                    path: scope.project,
-                    query,
-                    limit: Some(50),
-                    excerpt_bytes: Some(512),
-                    include_revisions: Some(true),
-                    format: None,
-                },
-            )
+            .search_dashboard(&scope.workspace, scope.project, query)
             .await,
     )
 }
