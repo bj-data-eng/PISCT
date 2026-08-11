@@ -565,11 +565,92 @@ pub enum GenerationMode {
     Apply,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GenerationDriftKind {
+    Added,
+    Modified,
+    Deleted,
+    Unexpected,
+}
+
+impl GenerationDriftKind {
+    pub(super) const fn code(self) -> char {
+        match self {
+            Self::Added => 'A',
+            Self::Modified => 'M',
+            Self::Deleted => 'D',
+            Self::Unexpected => '?',
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct GenerationDriftFact {
+    pub kind: GenerationDriftKind,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GenerationApplyBasis {
+    pub snapshot_digest: String,
+    pub candidate_digest: String,
+    pub drift_digest: String,
+    pub drift: Vec<GenerationDriftFact>,
+}
+
+#[derive(Debug, Clone, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct CoordinatorGenerateRequest {
     pub path: String,
     pub mode: GenerationMode,
+    pub basis: Option<GenerationApplyBasis>,
+}
+
+impl CoordinatorGenerateRequest {
+    pub(super) fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub(super) const fn mode(&self) -> GenerationMode {
+        self.mode
+    }
+
+    pub(super) const fn apply_basis(&self) -> Option<&GenerationApplyBasis> {
+        self.basis.as_ref()
+    }
+}
+
+impl<'de> Deserialize<'de> for CoordinatorGenerateRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct WireRequest {
+            path: String,
+            mode: GenerationMode,
+            basis: Option<GenerationApplyBasis>,
+        }
+
+        let request = WireRequest::deserialize(deserializer)?;
+        match (request.mode, request.basis.is_some()) {
+            (GenerationMode::Preview, false) | (GenerationMode::Apply, true) => Ok(Self {
+                path: request.path,
+                mode: request.mode,
+                basis: request.basis,
+            }),
+            (GenerationMode::Preview, true) => Err(serde::de::Error::custom(
+                "generation preview must omit apply basis",
+            )),
+            (GenerationMode::Apply, false) => Err(serde::de::Error::custom(
+                "generation apply requires exact preview basis",
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1599,8 +1680,8 @@ pub struct GenerationResult {
     pub snapshot_digest: String,
     pub candidate_digest: String,
     pub clean: bool,
-    pub changed_paths: Vec<String>,
-    pub resulting_commit: Option<String>,
+    pub drift: Vec<GenerationDriftFact>,
+    pub resulting_commit: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

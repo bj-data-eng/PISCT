@@ -1,3 +1,4 @@
+use super::support::tool_failure_json;
 use super::*;
 
 pub(crate) async fn verify_commit_validation_returns_one_line_safe_text_result() {
@@ -103,7 +104,7 @@ pub(crate) async fn verify_diagnostic_schemas_and_registry_agree_on_exact_invent
         (ToolName::ToolHelp, BTreeSet::from(["tool"]), false),
         (
             ToolName::CoordinatorGenerate,
-            BTreeSet::from(["mode", "path"]),
+            BTreeSet::from(["basis", "mode", "path"]),
             true,
         ),
     ] {
@@ -115,6 +116,30 @@ pub(crate) async fn verify_diagnostic_schemas_and_registry_agree_on_exact_invent
         let input = serde_json::Value::Object(route.attr.input_schema.as_ref().clone());
         assert_eq!(input["additionalProperties"], false);
         assert_eq!(object_property_names(&input), properties);
+        if name == ToolName::CoordinatorGenerate {
+            let basis_schema = input.pointer("/properties/basis").expect("basis schema");
+            let basis_schema = basis_schema.to_string();
+            assert!(basis_schema.contains("\"drift\""));
+            assert!(basis_schema.contains("\"drift_digest\""));
+            assert!(
+                serde_json::from_value::<CoordinatorGenerateRequest>(serde_json::json!({
+                    "path": "P01",
+                    "mode": "apply"
+                }))
+                .is_err()
+            );
+            assert!(serde_json::from_value::<CoordinatorGenerateRequest>(serde_json::json!({
+                "path": "P01",
+                "mode": "preview",
+                "basis": {
+                    "snapshot_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                    "candidate_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                    "drift_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                    "drift": []
+                }
+            }))
+            .is_err());
+        }
         assert_eq!(route.attr.output_schema.is_some(), has_apply_receipt);
         if let Some(output) = route.attr.output_schema.as_ref() {
             let output = serde_json::Value::Object(output.as_ref().clone());
@@ -123,8 +148,8 @@ pub(crate) async fn verify_diagnostic_schemas_and_registry_agree_on_exact_invent
                 object_property_names(&output),
                 BTreeSet::from([
                     "candidate_digest",
-                    "changed_paths",
                     "clean",
+                    "drift",
                     "mode",
                     "path",
                     "resulting_commit",
@@ -133,6 +158,71 @@ pub(crate) async fn verify_diagnostic_schemas_and_registry_agree_on_exact_invent
             );
         }
     }
+}
+
+pub(crate) fn verify_generation_preview_and_receipt_enforce_complete_response_budget() {
+    let files = (0..9_000)
+        .map(|index| {
+            (
+                format!(
+                    "plans/P02-generated/{index:05}-{}-generated.md",
+                    "x".repeat(96)
+                ),
+                b"generated\n".to_vec(),
+            )
+        })
+        .collect();
+    let candidate = crate::coordination::renderer::test_candidate("plans/P02-generated", files);
+    let preview = candidate
+        .generation_preview(None)
+        .expect("oversized in-memory preview");
+
+    let preview_error =
+        generation_preview_response(&preview).expect_err("complete preview over one MiB must fail");
+    assert_eq!(
+        tool_failure_json(preview_error)["code"],
+        "response_too_large"
+    );
+
+    let receipt_error = preflight_generation_receipt("P02", preview.basis())
+        .expect_err("complete receipt over one MiB must fail");
+    assert_eq!(
+        tool_failure_json(receipt_error)["code"],
+        "response_too_large"
+    );
+}
+
+pub(crate) fn verify_generation_apply_receipt_keeps_ordered_typed_drift() {
+    let candidate = crate::coordination::renderer::test_candidate(
+        "plans/P02-generated",
+        vec![
+            ("plans/P02-generated/zeta.md".to_owned(), b"zeta\n".to_vec()),
+            (
+                "plans/P02-generated/alpha.md".to_owned(),
+                b"alpha\n".to_vec(),
+            ),
+        ],
+    );
+    let preview = candidate.generation_preview(None).expect("preview");
+    let receipt = preflight_generation_receipt("P02", preview.basis()).expect("receipt");
+    assert_eq!(
+        receipt["drift"],
+        serde_json::json!([
+            {"kind": "added", "path": "plans/P02-generated/alpha.md"},
+            {"kind": "added", "path": "plans/P02-generated/zeta.md"}
+        ])
+    );
+
+    let mut unexpected = preview.basis().clone();
+    unexpected
+        .drift
+        .push(crate::coordination::role::GenerationDriftFact {
+            kind: crate::coordination::role::GenerationDriftKind::Unexpected,
+            path: "plans/P02-generated/notes.txt".into(),
+        });
+    let error = validate_generation_apply_basis(&unexpected)
+        .expect_err("unexpected drift must never authorize apply");
+    assert_eq!(tool_failure_json(error)["code"], "coordination_rejected");
 }
 
 fn sole_text(result: &CallToolResult) -> &str {

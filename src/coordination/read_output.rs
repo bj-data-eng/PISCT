@@ -4,7 +4,10 @@ use rmcp::{
 };
 use serde::Serialize;
 
-use super::concise_output::{AsciiJsonString, MAX_CONCISE_RESPONSE_BYTES};
+use super::concise_output::{
+    AsciiJsonString, ConciseOutputBuilder, ConciseOutputError, MAX_CONCISE_RESPONSE_BYTES,
+    ResponseByteBudget,
+};
 use super::renderer::GenerationPreview;
 use super::tool_registry::ToolHelpView;
 use super::{
@@ -545,23 +548,34 @@ impl CompactRead for CommitMessageValidationResult {
 
 impl CompactRead for GenerationPreview {
     fn compact(&self) -> String {
-        let mut output = String::new();
-        for fact in self.drift() {
-            let _ = writeln!(
-                output,
-                "{} {}",
-                fact.kind().code(),
-                AsciiJsonString::new(fact.path())
-            );
-        }
-        let _ = writeln!(
-            output,
-            "--basis {} {}",
-            self.snapshot_digest().as_str(),
-            self.candidate_digest().as_str()
-        );
-        output
+        generation_preview_text(self)
+            .expect("CompactRead is used only after bounded generation preview preflight")
     }
+}
+
+pub(super) fn generation_preview_text(
+    preview: &GenerationPreview,
+) -> Result<String, ConciseOutputError> {
+    let mut output = ConciseOutputBuilder::new(ResponseByteBudget::maximum());
+    for fact in preview.drift() {
+        let row = format!(
+            "{} {}\n",
+            fact.kind.code(),
+            AsciiJsonString::new(&fact.path)
+        );
+        if !output.try_push(&row, None)? {
+            return Err(ConciseOutputError::ResponseTooLarge);
+        }
+    }
+    let basis = preview.basis();
+    let basis_row = format!(
+        "--basis {} {} {}\n",
+        basis.snapshot_digest, basis.candidate_digest, basis.drift_digest
+    );
+    if !output.try_push(&basis_row, None)? {
+        return Err(ConciseOutputError::ResponseTooLarge);
+    }
+    Ok(output.finish())
 }
 
 impl CompactRead for ToolHelpView {

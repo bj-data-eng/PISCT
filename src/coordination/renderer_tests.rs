@@ -539,9 +539,10 @@ fn generation_preview_leads_with_change_kind_and_exact_basis() {
     let expected = format!(
         "A \"plans/P02-generated/alpha\\nquoted.md\"\n\
          A \"plans/P02-generated/zeta.md\"\n\
-         --basis {} {}\n",
+         --basis {} {} {}\n",
         candidate.snapshot_digest().as_str(),
         candidate.digest().as_str(),
+        preview.basis().drift_digest,
     );
 
     assert_eq!(output, expected);

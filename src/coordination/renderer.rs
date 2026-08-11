@@ -17,6 +17,7 @@ use super::{
     },
     domain::{ContentDigest, WorkspaceId},
     path::{EntityKind, HierarchyPath},
+    role::{GenerationApplyBasis, GenerationDriftFact, GenerationDriftKind},
     search::ValidatedProjectSnapshotRead,
     store::{CoordinationStore, CoordinationStoreError},
 };
@@ -151,68 +152,23 @@ pub(super) struct GeneratedProjectCandidate {
     digest: ContentDigest,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum GenerationDriftKind {
-    Added,
-    Modified,
-    Deleted,
-    Unexpected,
-}
-
-impl GenerationDriftKind {
-    pub(super) const fn code(self) -> char {
-        match self {
-            Self::Added => 'A',
-            Self::Modified => 'M',
-            Self::Deleted => 'D',
-            Self::Unexpected => '?',
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct GenerationDriftFact {
-    kind: GenerationDriftKind,
-    path: String,
-}
-
-impl GenerationDriftFact {
-    pub(super) const fn kind(&self) -> GenerationDriftKind {
-        self.kind
-    }
-
-    pub(super) fn path(&self) -> &str {
-        &self.path
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct GenerationPreview {
-    snapshot_digest: ContentDigest,
-    candidate_digest: ContentDigest,
-    drift: Vec<GenerationDriftFact>,
+    basis: GenerationApplyBasis,
 }
 
 impl GenerationPreview {
-    pub(super) const fn snapshot_digest(&self) -> &ContentDigest {
-        &self.snapshot_digest
-    }
-
-    pub(super) const fn candidate_digest(&self) -> &ContentDigest {
-        &self.candidate_digest
+    pub(super) const fn basis(&self) -> &GenerationApplyBasis {
+        &self.basis
     }
 
     pub(super) fn drift(&self) -> &[GenerationDriftFact] {
-        &self.drift
-    }
-
-    pub(super) const fn is_clean(&self) -> bool {
-        self.drift.is_empty()
+        &self.basis.drift
     }
 }
 
 impl GeneratedProjectCandidate {
-    fn new(
+    pub(super) fn new(
         project_path: HierarchyPath,
         project_folder: String,
         snapshot_digest: ContentDigest,
@@ -265,6 +221,14 @@ impl GeneratedProjectCandidate {
         existing_project_folder: Option<&Path>,
     ) -> Result<GenerationPreview, super::drift::DriftError> {
         let preview = self.preview_drift(existing_project_folder)?;
+        Ok(self.generation_preview_from_drift(&preview))
+    }
+
+    pub(super) fn generation_preview_from_drift(
+        &self,
+        preview: &super::drift::DriftPreview,
+    ) -> GenerationPreview {
+        let drift_digest = preview.digest();
         let mut drift = BTreeMap::new();
         for (kind, entries) in [
             (GenerationDriftKind::Added, preview.added()),
@@ -280,11 +244,14 @@ impl GeneratedProjectCandidate {
             .into_iter()
             .map(|(path, kind)| GenerationDriftFact { kind, path })
             .collect();
-        Ok(GenerationPreview {
-            snapshot_digest: self.snapshot_digest.clone(),
-            candidate_digest: self.digest.clone(),
-            drift,
-        })
+        GenerationPreview {
+            basis: GenerationApplyBasis {
+                snapshot_digest: self.snapshot_digest.as_str().to_owned(),
+                candidate_digest: self.digest.as_str().to_owned(),
+                drift_digest: drift_digest.as_str().to_owned(),
+                drift,
+            },
+        }
     }
 }
 

@@ -17,12 +17,12 @@ use rmcp::{
         wrapper::Parameters,
     },
     model::{
-        CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, DiscoverResult,
-        ExtensionCapabilities, Implementation, InitializeRequestParams, InitializeResult,
-        InitializeResultMethod, ListPromptsResult, ListResourcesResult, ListToolsResult,
-        MetaObject, PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams,
-        ReadResourceResponse, ReadResourceResult, Resource, ResourceContents, ResourcesCapability,
-        ServerCapabilities, ServerInfo, ToolsCapability,
+        CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
+        DiscoverResult, ExtensionCapabilities, Implementation, InitializeRequestParams,
+        InitializeResult, InitializeResultMethod, ListPromptsResult, ListResourcesResult,
+        ListToolsResult, MetaObject, PaginatedRequestParams, ProtocolVersion,
+        ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
+        ResourceContents, ResourcesCapability, ServerCapabilities, ServerInfo, ToolsCapability,
     },
     service::{RequestContext, RunningService},
     tool, tool_handler, tool_router,
@@ -45,6 +45,7 @@ use super::{
         RepositoryRelativePath, Title, WorkspaceAllocationCursor, WorkspaceDisplayLabel,
         WorkspaceId, WorkspaceProvenanceKey,
     },
+    git_operation::GitOperationError,
     git_publication::{PublicationTarget, RemoteName},
     git_span::AuthorizedWriteSet,
     git_store::{GitCheckoutRequest, ReservationRelease},
@@ -63,7 +64,7 @@ use super::{
     planning_review::NormalizedPlanningReviewReport,
     prompt::compile_prompt,
     protocol_transport::StatelessIoTransport,
-    read_output::{CompactRead, concise_response, read_response},
+    read_output::{CompactRead, concise_response, generation_preview_text, read_response},
     renderer::GenerationPreview,
     request_workspace::{
         CallerMetadata, CallerWorkspace, CallerWorkspaceError, admit_request_context,
@@ -76,12 +77,12 @@ use super::{
         CoordinatorPromptResult, CoordinatorPublishOperation, CoordinatorPublishRequest,
         CoordinatorReopenRequest, CoordinatorReopenResult, CoordinatorStartRequest,
         CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult, DocumentReadInput,
-        DocumentSearchInput, DocumentSectionView, DocumentView, GenerationMode, GenerationResult,
-        GitEvidenceRequest, ImportResult, IssueMutationResult, IssueReadRequest, IssueReadResult,
-        OpenDashboardRequest, OperationResult, ParentReopenOperationView, PathRequest,
-        PromptEnvelope, PromptRequest, PublicationPreparationView, PublicationTargetInput,
-        PurgePreview, StatusRequest, StatusView, SubmissionOutcome, VerificationBundle,
-        VerifyRequest,
+        DocumentSearchInput, DocumentSectionView, DocumentView, GenerationApplyBasis,
+        GenerationMode, GenerationResult, GitEvidenceRequest, ImportResult, IssueMutationResult,
+        IssueReadRequest, IssueReadResult, OpenDashboardRequest, OperationResult,
+        ParentReopenOperationView, PathRequest, PromptEnvelope, PromptRequest,
+        PublicationPreparationView, PublicationTargetInput, PurgePreview, StatusRequest,
+        StatusView, SubmissionOutcome, VerificationBundle, VerifyRequest,
     },
     store::{CoordinationStore, CoordinationStoreError},
     tool_registry::{ToolHelpRequest, ToolHelpView, ToolName},
@@ -457,7 +458,7 @@ enum GenerationDecision {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum GenerationResponse {
     Preview(GenerationPreview),
-    Apply(GenerationResult),
+    Apply(serde_json::Value),
 }
 
 impl GenerationDecision {
@@ -1629,16 +1630,8 @@ impl CoordinationService {
             .await
             .map_err(caller_workspace_error)?;
         match self.generate(request, &caller).await? {
-            GenerationResponse::Preview(preview) => {
-                concise_response(&preview).map_err(ToolError::Protocol)
-            }
-            GenerationResponse::Apply(result) => {
-                let value = serde_json::to_value(result).map_err(|error| {
-                    ToolError::Protocol(ErrorData::internal_error(
-                        format!("failed to serialize generation receipt: {error}"),
-                        None,
-                    ))
-                })?;
+            GenerationResponse::Preview(preview) => generation_preview_response(&preview),
+            GenerationResponse::Apply(value) => {
                 let mut response = CallToolResult::structured(value);
                 response.content.clear();
                 Ok(response)
@@ -2629,8 +2622,8 @@ impl CoordinationService {
         request: CoordinatorGenerateRequest,
         caller: &CallerWorkspace,
     ) -> Result<GenerationResponse, ToolError> {
-        let decision = GenerationDecision::select(request.mode);
-        let project = parse_project(&request.path)?;
+        let decision = GenerationDecision::select(request.mode());
+        let project = parse_project(request.path())?;
         let workspace_id = self.resolve_workspace(caller, &project).await?;
         let (action, frozen) = self
             .store
@@ -2650,37 +2643,38 @@ impl CoordinationService {
         match decision {
             GenerationDecision::Preview => Ok(GenerationResponse::Preview(preview)),
             GenerationDecision::Apply => {
+                let expected_preview = request
+                    .apply_basis()
+                    .ok_or_else(|| invalid("apply requires an exact preview basis"))?;
+                validate_generation_apply_basis(expected_preview)?;
+                let mut receipt =
+                    preflight_generation_receipt(&project.to_string(), expected_preview)?;
                 let assignment_id = action
                     .assignment_id
                     .as_ref()
                     .ok_or_else(|| invalid("generation assignment is not checked out"))?;
                 let operation = self
                     .store
-                    .prepare_generated_operation(assignment_id, &candidate)
+                    .prepare_generated_operation_against_basis(
+                        assignment_id,
+                        &candidate,
+                        expected_preview,
+                    )
                     .await
-                    .map_err(tool_error)?;
-                let resulting_commit = Some(
-                    self.store
-                        .reconcile_generated_operation(operation.id())
-                        .await
-                        .map_err(tool_error)?
-                        .commit()
-                        .as_str()
-                        .to_owned(),
-                );
-                Ok(GenerationResponse::Apply(GenerationResult {
-                    path: project.to_string(),
-                    mode: request.mode,
-                    snapshot_digest: candidate.snapshot_digest().as_str().to_owned(),
-                    candidate_digest: candidate.digest().as_str().to_owned(),
-                    clean: preview.is_clean(),
-                    changed_paths: preview
-                        .drift()
-                        .iter()
-                        .map(|fact| fact.path().to_owned())
-                        .collect(),
-                    resulting_commit,
-                }))
+                    .map_err(generation_git_error)?;
+                let resulting_commit = self
+                    .store
+                    .reconcile_generated_operation(operation.id())
+                    .await
+                    .map_err(generation_git_error)?
+                    .commit()
+                    .as_str()
+                    .to_owned();
+                *receipt
+                    .get_mut("resulting_commit")
+                    .ok_or_else(|| tool_error("generation receipt lost its commit field"))? =
+                    serde_json::Value::String(resulting_commit);
+                Ok(GenerationResponse::Apply(receipt))
             }
         }
     }
@@ -3960,6 +3954,96 @@ fn parent_reopen_error(
             None,
             workspaces(),
         ),
+    }
+}
+
+fn generation_preview_response(preview: &GenerationPreview) -> Result<CallToolResult, ToolError> {
+    let output = generation_preview_text(preview).map_err(|error| match error {
+        super::concise_output::ConciseOutputError::ResponseTooLarge => response_too_large(error),
+        error => tool_error(error),
+    })?;
+    Ok(CallToolResult::success(vec![ContentBlock::text(output)]))
+}
+
+fn validate_generation_apply_basis(basis: &GenerationApplyBasis) -> Result<(), ToolError> {
+    for digest in [
+        &basis.snapshot_digest,
+        &basis.candidate_digest,
+        &basis.drift_digest,
+    ] {
+        ContentDigest::parse(digest.clone()).map_err(invalid)?;
+    }
+    if let Some(unexpected) = basis
+        .drift
+        .iter()
+        .find(|fact| fact.kind == super::role::GenerationDriftKind::Unexpected)
+    {
+        return Err(ToolError::Domain(ToolFailure {
+            code: "coordination_rejected",
+            message: format!(
+                "generated plans refuse unexpected path '{}'",
+                unexpected.path
+            ),
+            retryable: false,
+            path: None,
+            expected_generation: None,
+            observed_generation: None,
+        }));
+    }
+    Ok(())
+}
+
+pub(super) fn preflight_generation_receipt(
+    path: &str,
+    basis: &GenerationApplyBasis,
+) -> Result<serde_json::Value, ToolError> {
+    let receipt = GenerationResult {
+        path: path.to_owned(),
+        mode: GenerationMode::Apply,
+        snapshot_digest: basis.snapshot_digest.clone(),
+        candidate_digest: basis.candidate_digest.clone(),
+        clean: basis.drift.is_empty(),
+        drift: basis.drift.clone(),
+        resulting_commit: "0".repeat(64),
+    };
+    let value = serde_json::to_value(receipt).map_err(tool_error)?;
+    let bytes = serde_json::to_vec(&value).map_err(tool_error)?;
+    if bytes.len() > super::concise_output::MAX_CONCISE_RESPONSE_BYTES {
+        return Err(response_too_large("generation receipt exceeds one MiB"));
+    }
+    Ok(value)
+}
+
+fn response_too_large(error: impl ToString) -> ToolError {
+    ToolError::Domain(ToolFailure {
+        code: "response_too_large",
+        message: error.to_string(),
+        retryable: false,
+        path: None,
+        expected_generation: None,
+        observed_generation: None,
+    })
+}
+
+fn generation_git_error(error: GitOperationError) -> ToolError {
+    match error {
+        error @ GitOperationError::StaleGenerationBasis => ToolError::Domain(ToolFailure {
+            code: "stale_generation",
+            message: error.to_string(),
+            retryable: true,
+            path: None,
+            expected_generation: None,
+            observed_generation: None,
+        }),
+        error @ GitOperationError::UnexpectedGeneratedDrift(_) => ToolError::Domain(ToolFailure {
+            code: "coordination_rejected",
+            message: error.to_string(),
+            retryable: false,
+            path: None,
+            expected_generation: None,
+            observed_generation: None,
+        }),
+        error => tool_error(error),
     }
 }
 

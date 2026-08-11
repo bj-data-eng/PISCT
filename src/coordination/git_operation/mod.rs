@@ -29,6 +29,7 @@ use super::{
     path::HierarchyPath,
     process::StreamLimit,
     renderer::GeneratedProjectCandidate,
+    role::GenerationApplyBasis,
     store::{CoordinationStore, RepositoryMutationGuard, RetainedRepositoryMutationDiagnostic},
     transaction_boundary::{MutationClassification, MutationProcedure},
 };
@@ -38,7 +39,7 @@ mod generated_commit;
 use generated_commit::{
     GeneratedCommitDisposition, GeneratedCommitExecution, GeneratedHeadDecision,
     align_generated_path_in_index, apply_and_commit, exact_generated_candidate_at_head,
-    generated_swap_paths,
+    generated_swap_paths, validate_current_drift_basis,
 };
 
 const GIT_LOCAL_MUTATION_DEADLINE: Duration = Duration::from_secs(120);
@@ -81,6 +82,8 @@ pub(super) enum GitOperationError {
     UnknownOperation(GitOperationId),
     AssignmentNotReserved,
     InvalidCandidate(&'static str),
+    StaleGenerationBasis,
+    UnexpectedGeneratedDrift(String),
     StaleHead,
     InvalidState(String),
     Filesystem {
@@ -116,6 +119,12 @@ impl fmt::Display for GitOperationError {
             }
             Self::InvalidCandidate(reason) => {
                 write!(formatter, "generated plans candidate is invalid: {reason}")
+            }
+            Self::StaleGenerationBasis => {
+                formatter.write_str("generated plans preview basis changed")
+            }
+            Self::UnexpectedGeneratedDrift(path) => {
+                write!(formatter, "generated plans refuse unexpected path '{path}'")
             }
             Self::StaleHead => formatter.write_str("generated plans expected HEAD changed"),
             Self::InvalidState(state) => {
@@ -401,6 +410,8 @@ struct GeneratedOperationMetadata {
     commit_message: String,
     candidate_digest: ContentDigest,
     prior_drift_digest: ContentDigest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    drift: Option<Vec<super::role::GenerationDriftFact>>,
 }
 
 #[derive(Debug, Clone)]
@@ -458,10 +469,28 @@ impl CoordinationStore {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) async fn prepare_generated_operation(
         &self,
         assignment_id: &AssignmentId,
         candidate: &GeneratedProjectCandidate,
+    ) -> Result<PreparedGeneratedOperation, GitOperationError> {
+        let operation = {
+            let connection = self.database.connect()?;
+            operation_basis(&connection, assignment_id).await?
+        };
+        let project_folder =
+            Path::new(operation.basis.worktree_root().as_str()).join(candidate.project_folder());
+        let preview = candidate.generation_preview(Some(&project_folder))?;
+        self.prepare_generated_operation_against_basis(assignment_id, candidate, preview.basis())
+            .await
+    }
+
+    pub(super) async fn prepare_generated_operation_against_basis(
+        &self,
+        assignment_id: &AssignmentId,
+        candidate: &GeneratedProjectCandidate,
+        expected_preview: &GenerationApplyBasis,
     ) -> Result<PreparedGeneratedOperation, GitOperationError> {
         let initial_basis = {
             let connection = self.database.connect()?;
@@ -484,7 +513,8 @@ impl CoordinationStore {
             return Err(GitOperationError::StaleHead);
         }
         if let Some(existing) =
-            matching_generated_operation(&transaction, assignment_id, candidate).await?
+            matching_generated_operation(&transaction, assignment_id, candidate, expected_preview)
+                .await?
         {
             return Ok(PreparedGeneratedOperation {
                 id: existing.id,
@@ -505,7 +535,6 @@ impl CoordinationStore {
         }
         let observation = inspect_worktree(Path::new(basis.basis.worktree_root().as_str())).await?;
         validate_observation(&basis.basis, &observation)?;
-        validate_status(&basis.basis, observation.status())?;
         if observation.head_commit() != basis.basis.base_commit() {
             return Err(GitOperationError::StaleHead);
         }
@@ -517,7 +546,10 @@ impl CoordinationStore {
         })
         .await
         .map_err(GitOperationError::Join)??;
-        let prior_drift_digest = drift_digest(&preview)?;
+        let live_preview = candidate.generation_preview_from_drift(&preview);
+        validate_expected_preview(expected_preview, &live_preview)?;
+        validate_status(&basis.basis, observation.status())?;
+        let prior_drift_digest = preview.digest();
         let operation_id = GitOperationId::generate();
         let prepared_digest = prepared_digest(
             &operation_id,
@@ -529,6 +561,7 @@ impl CoordinationStore {
             commit_message: format!("chore(plans): generate {}", candidate.project_path()),
             candidate_digest: candidate.digest().clone(),
             prior_drift_digest,
+            drift: Some(live_preview.drift().to_vec()),
         };
         transaction
             .sql_execute(
@@ -710,6 +743,7 @@ impl CoordinationStore {
             observation.head_commit() == &operation.expected_head,
         ) {
             GeneratedHeadDecision::ApplyAtExpectedHead => {
+                validate_current_drift_basis(&operation)?;
                 validate_status(&basis.basis, observation.status())?;
                 match apply_and_commit(&operation, &basis.basis, commit_execution).await? {
                     GeneratedCommitDisposition::Committed(commit) => commit,
@@ -984,6 +1018,7 @@ async fn matching_generated_operation(
     connection: &Connection,
     assignment_id: &AssignmentId,
     candidate: &GeneratedProjectCandidate,
+    expected_preview: &GenerationApplyBasis,
 ) -> Result<Option<StoredGeneratedOperation>, GitOperationError> {
     let mut rows = connection
         .sql_query(
@@ -1014,7 +1049,37 @@ async fn matching_generated_operation(
             "active generated-plan operation has a different candidate".into(),
         ));
     }
+    if expected_preview.snapshot_digest != candidate.snapshot_digest().as_str()
+        || expected_preview.candidate_digest != candidate.digest().as_str()
+        || expected_preview.drift_digest != operation.metadata.prior_drift_digest.as_str()
+        || operation
+            .metadata
+            .drift
+            .as_ref()
+            .is_some_and(|drift| drift != &expected_preview.drift)
+    {
+        return Err(GitOperationError::StaleGenerationBasis);
+    }
     Ok(Some(operation))
+}
+
+fn validate_expected_preview(
+    expected: &GenerationApplyBasis,
+    observed: &super::renderer::GenerationPreview,
+) -> Result<(), GitOperationError> {
+    if let Some(unexpected) = observed
+        .drift()
+        .iter()
+        .find(|fact| fact.kind == super::role::GenerationDriftKind::Unexpected)
+    {
+        return Err(GitOperationError::UnexpectedGeneratedDrift(
+            unexpected.path.clone(),
+        ));
+    }
+    if expected != observed.basis() {
+        return Err(GitOperationError::StaleGenerationBasis);
+    }
+    Ok(())
 }
 
 async fn operation_basis(
@@ -1372,36 +1437,6 @@ fn prepared_digest(
         drift_digest.as_str(),
     ] {
         append_part(&mut framed, value.as_bytes());
-    }
-    digest_bytes(&framed)
-}
-
-fn drift_digest(preview: &super::drift::DriftPreview) -> Result<ContentDigest, GitOperationError> {
-    let mut framed = b"surgeist-agent:coordination:generated-drift:v1".to_vec();
-    for (kind, entries) in [
-        ("added", preview.added()),
-        ("removed", preview.removed()),
-        ("changed", preview.changed()),
-        ("unexpected", preview.unexpected()),
-    ] {
-        for entry in entries {
-            append_part(&mut framed, kind.as_bytes());
-            append_part(&mut framed, entry.path().as_bytes());
-            append_part(
-                &mut framed,
-                entry
-                    .expected_digest()
-                    .map_or("", ContentDigest::as_str)
-                    .as_bytes(),
-            );
-            append_part(
-                &mut framed,
-                entry
-                    .observed_digest()
-                    .map_or("", ContentDigest::as_str)
-                    .as_bytes(),
-            );
-        }
     }
     digest_bytes(&framed)
 }

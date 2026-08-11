@@ -17,7 +17,10 @@ const FIXTURE_WATCHDOG: Duration = Duration::from_secs(5);
 #[tokio::test]
 async fn generated_plan_operation_reconciles_prepared_and_recorded_boundaries() {
     let repository = generated_repository();
-    repository.write("plans/P02-generated/removed.md", "remove me\n");
+    repository.write(
+        "plans/P02-generated/tasks/P02-I01-S01-C01-T99-removed.md",
+        "remove me\n",
+    );
     repository.commit_all("add obsolete generated file");
     repository.write("staged.txt", "staged\n");
     repository.git(&["add", "--", "staged.txt"]);
@@ -52,8 +55,15 @@ async fn generated_plan_operation_reconciles_prepared_and_recorded_boundaries() 
         ],
     );
     let before = repository.head();
+    let preview = candidate
+        .generation_preview(Some(&repository.path().join("plans/P02-generated")))
+        .expect("displayed preview");
     let prepared = store
-        .prepare_generated_operation(assignment.assignment_id(), &candidate)
+        .prepare_generated_operation_against_basis(
+            assignment.assignment_id(),
+            &candidate,
+            preview.basis(),
+        )
         .await
         .expect("prepare operation");
     assert_eq!(repository.head(), before, "prepare must not mutate Git");
@@ -94,7 +104,9 @@ async fn generated_plan_operation_reconciles_prepared_and_recorded_boundaries() 
         &["show", "--format=", "--name-status", "HEAD"],
     );
     assert!(committed_paths.contains("A\tplans/P02-generated/added.md"));
-    assert!(committed_paths.contains("D\tplans/P02-generated/removed.md"));
+    assert!(
+        committed_paths.contains("D\tplans/P02-generated/tasks/P02-I01-S01-C01-T99-removed.md")
+    );
     assert_eq!(
         store
             .reconcile_generated_operation(prepared.id())
@@ -104,10 +116,210 @@ async fn generated_plan_operation_reconciles_prepared_and_recorded_boundaries() 
         recorded.commit()
     );
     let retried = store
-        .prepare_generated_operation(assignment.assignment_id(), &candidate)
+        .prepare_generated_operation_against_basis(
+            assignment.assignment_id(),
+            &candidate,
+            preview.basis(),
+        )
         .await
         .expect("lost prepare response retry");
     assert_eq!(retried.id(), prepared.id());
+}
+
+#[tokio::test]
+async fn generated_apply_rejects_changed_basis_and_unexpected_drift_before_preparing() {
+    for unexpected in [false, true] {
+        let repository = generated_repository();
+        let (store, workspace_id) = registered_store(&repository).await;
+        let assignment = store
+            .checkout_git_assignment(checkout_request_with_paths(
+                &workspace_id,
+                repository.canonical_path(),
+                "T05",
+                &["plans/P02-generated"],
+                ActionKind::Generate,
+            ))
+            .await
+            .expect("generated checkout");
+        let candidate = generated_candidate("replacement\n");
+        let preview = candidate
+            .generation_preview(Some(&repository.path().join("plans/P02-generated")))
+            .expect("displayed preview");
+        if unexpected {
+            repository.write("plans/P02-generated/notes.txt", "preserve me\n");
+        } else {
+            repository.write(
+                "plans/P02-generated/P02-generated-directive.md",
+                "changed after preview\n",
+            );
+        }
+        let before = repository.head();
+
+        let error = store
+            .prepare_generated_operation_against_basis(
+                assignment.assignment_id(),
+                &candidate,
+                preview.basis(),
+            )
+            .await
+            .expect_err("changed or unexpected drift must reject apply");
+        assert!(
+            matches!(
+                error,
+                GitOperationError::StaleGenerationBasis
+                    | GitOperationError::UnexpectedGeneratedDrift(_)
+            ),
+            "unexpected rejection: {error}"
+        );
+        assert_eq!(repository.head(), before);
+        let connection = store.database.connect().expect("connection");
+        let mut rows = connection
+            .sql_query(
+                "SELECT COUNT(*) FROM coordination_git_operations WHERE assignment_id = ?",
+                vec![turso::Value::Text(assignment.assignment_id().to_string())],
+            )
+            .await
+            .expect("operation count");
+        assert_eq!(
+            rows.next()
+                .await
+                .expect("operation count row")
+                .expect("operation count")
+                .get::<i64>(0)
+                .expect("operation count value"),
+            0,
+            "rejected apply must not prepare a journal operation"
+        );
+        if unexpected {
+            assert_eq!(
+                fs::read_to_string(repository.path().join("plans/P02-generated/notes.txt"))
+                    .expect("unexpected file"),
+                "preserve me\n"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn generated_apply_revalidates_exact_drift_before_swapping() {
+    let repository = generated_repository();
+    let (store, workspace_id) = registered_store(&repository).await;
+    let assignment = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            &workspace_id,
+            repository.canonical_path(),
+            "T05",
+            &["plans/P02-generated"],
+            ActionKind::Generate,
+        ))
+        .await
+        .expect("generated checkout");
+    let candidate = generated_candidate("replacement\n");
+    let preview = candidate
+        .generation_preview(Some(&repository.path().join("plans/P02-generated")))
+        .expect("displayed preview");
+    let prepared = store
+        .prepare_generated_operation_against_basis(
+            assignment.assignment_id(),
+            &candidate,
+            preview.basis(),
+        )
+        .await
+        .expect("prepared exact preview");
+    repository.write(
+        "plans/P02-generated/P02-generated-directive.md",
+        "same path and kind, different bytes\n",
+    );
+    let before = repository.head();
+
+    assert!(matches!(
+        store.reconcile_generated_operation(prepared.id()).await,
+        Err(GitOperationError::StaleGenerationBasis)
+    ));
+    assert_eq!(repository.head(), before);
+    assert_eq!(
+        fs::read_to_string(
+            repository
+                .path()
+                .join("plans/P02-generated/P02-generated-directive.md")
+        )
+        .expect("changed generated file"),
+        "same path and kind, different bytes\n"
+    );
+}
+
+#[tokio::test]
+async fn oversized_generation_receipt_has_no_store_or_git_effect() {
+    let repository = generated_repository();
+    let (store, workspace_id) = registered_store(&repository).await;
+    let assignment = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            &workspace_id,
+            repository.canonical_path(),
+            "T05",
+            &["plans/P02-generated"],
+            ActionKind::Generate,
+        ))
+        .await
+        .expect("generated checkout");
+    let candidate = test_candidate(
+        "plans/P02-generated",
+        (0..9_000)
+            .map(|index| {
+                (
+                    format!(
+                        "plans/P02-generated/{index:05}-{}-generated.md",
+                        "x".repeat(96)
+                    ),
+                    b"generated\n".to_vec(),
+                )
+            })
+            .collect(),
+    );
+    let preview = candidate
+        .generation_preview(Some(&repository.path().join("plans/P02-generated")))
+        .expect("oversized preview");
+    let before_head = repository.head();
+    let before_directive = fs::read(
+        repository
+            .path()
+            .join("plans/P02-generated/P02-generated-directive.md"),
+    )
+    .expect("generated directive");
+
+    let error = super::mcp::preflight_generation_receipt("P02", preview.basis())
+        .expect_err("oversized apply receipt");
+    let super::mcp::ToolError::Domain(failure) = error else {
+        panic!("oversized receipt must be a domain failure");
+    };
+    assert_eq!(failure.code, "response_too_large");
+    assert_eq!(repository.head(), before_head);
+    assert_eq!(
+        fs::read(
+            repository
+                .path()
+                .join("plans/P02-generated/P02-generated-directive.md")
+        )
+        .expect("generated directive"),
+        before_directive
+    );
+    let connection = store.database.connect().expect("connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT COUNT(*) FROM coordination_git_operations WHERE assignment_id = ?",
+            vec![turso::Value::Text(assignment.assignment_id().to_string())],
+        )
+        .await
+        .expect("operation count");
+    assert_eq!(
+        rows.next()
+            .await
+            .expect("operation count row")
+            .expect("operation count")
+            .get::<i64>(0)
+            .expect("operation count value"),
+        0
+    );
 }
 
 #[tokio::test]

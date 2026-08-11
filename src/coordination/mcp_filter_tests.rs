@@ -66,6 +66,16 @@ pub(super) mod diagnostic_reads {
     async fn diagnostic_schemas_and_registry_agree_on_exact_inventory() {
         crate::coordination::mcp::tests::diagnostic_reads::verify_diagnostic_schemas_and_registry_agree_on_exact_inventory().await;
     }
+
+    #[test]
+    fn generation_preview_and_receipt_enforce_complete_response_budget() {
+        crate::coordination::mcp::tests::diagnostic_reads::verify_generation_preview_and_receipt_enforce_complete_response_budget();
+    }
+
+    #[test]
+    fn generation_apply_receipt_keeps_ordered_typed_drift() {
+        crate::coordination::mcp::tests::diagnostic_reads::verify_generation_apply_receipt_keeps_ordered_typed_drift();
+    }
 }
 
 pub(super) mod router_schema {

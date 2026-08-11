@@ -108,6 +108,42 @@ impl DriftPreview {
             && self.changed.is_empty()
             && self.unexpected.is_empty()
     }
+
+    pub(super) fn digest(&self) -> ContentDigest {
+        let mut framed = b"surgeist-agent:coordination:generated-drift:v1".to_vec();
+        for (kind, entries) in [
+            ("added", self.added()),
+            ("removed", self.removed()),
+            ("changed", self.changed()),
+            ("unexpected", self.unexpected()),
+        ] {
+            for entry in entries {
+                append_digest_part(&mut framed, kind.as_bytes());
+                append_digest_part(&mut framed, entry.path().as_bytes());
+                append_digest_part(
+                    &mut framed,
+                    entry
+                        .expected_digest()
+                        .map_or("", ContentDigest::as_str)
+                        .as_bytes(),
+                );
+                append_digest_part(
+                    &mut framed,
+                    entry
+                        .observed_digest()
+                        .map_or("", ContentDigest::as_str)
+                        .as_bytes(),
+                );
+            }
+        }
+        ContentDigest::parse(sha256::digest_hex(&framed))
+            .expect("sha256 helper emits a canonical drift digest")
+    }
+}
+
+fn append_digest_part(output: &mut Vec<u8>, value: &[u8]) {
+    output.extend_from_slice(&u64::try_from(value.len()).unwrap_or(u64::MAX).to_be_bytes());
+    output.extend_from_slice(value);
 }
 
 impl GeneratedProjectCandidate {

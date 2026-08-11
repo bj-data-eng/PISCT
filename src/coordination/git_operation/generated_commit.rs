@@ -15,6 +15,7 @@ use crate::coordination::{
     domain::{GitObjectId, RepositoryRelativePath},
     git_span::AssignmentGitBasis,
     process::{ProcessOutcome, ProcessOutput, ProcessRequest, TimeoutCleanup, execute},
+    renderer::GeneratedProjectCandidate,
 };
 
 use super::GeneratedMutationCleanupDisposition;
@@ -262,6 +263,7 @@ fn prepare_candidate_swap(
     operation: &StoredGeneratedOperation,
 ) -> Result<PreparedTreeSwap, GitOperationError> {
     super::validate_prepared_operation(operation)?;
+    validate_current_drift_basis(operation)?;
     let (target, backup) = generated_swap_paths(operation)?;
     let parent = target.parent().ok_or(GitOperationError::InvalidCandidate(
         "project folder has no parent",
@@ -299,6 +301,42 @@ fn prepare_candidate_swap(
         backup,
         had_target,
     })
+}
+
+pub(super) fn validate_current_drift_basis(
+    operation: &StoredGeneratedOperation,
+) -> Result<(), GitOperationError> {
+    let candidate = GeneratedProjectCandidate::new(
+        operation.project_path.clone(),
+        operation.project_folder.as_str().to_owned(),
+        operation.snapshot_digest.clone(),
+        operation
+            .files
+            .iter()
+            .map(|file| (file.path.as_str().to_owned(), file.bytes.clone()))
+            .collect(),
+    )
+    .map_err(|_| {
+        GitOperationError::InvalidCandidate("persisted candidate cannot be reconstructed")
+    })?;
+    if candidate.digest() != &operation.metadata.candidate_digest {
+        return Err(GitOperationError::InvalidCandidate(
+            "persisted candidate digest changed",
+        ));
+    }
+    let target = operation
+        .worktree_root
+        .join(operation.project_folder.as_str());
+    let preview = candidate.preview_drift(Some(&target))?;
+    if let Some(unexpected) = preview.unexpected().first() {
+        return Err(GitOperationError::UnexpectedGeneratedDrift(
+            unexpected.path().to_owned(),
+        ));
+    }
+    if preview.digest() != operation.metadata.prior_drift_digest {
+        return Err(GitOperationError::StaleGenerationBasis);
+    }
+    Ok(())
 }
 
 pub(super) fn generated_swap_paths(
