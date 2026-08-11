@@ -88,7 +88,7 @@ handoff.
 - Explicit-basis document search across titles, section headings, and bodies
   using literal matching or Turso-native regular expressions.
 - Meaning-first document/section hits, match-centered excerpts, explainable
-  deterministic ordering, cursor-pinned pages, and compact typed references.
+  deterministic ordering, cursor-pinned pages, and page-interned source cards.
 
 ### P09-S02.2. Excluded
 
@@ -906,7 +906,7 @@ Document search remains decomposed from document reading and editing:
 | search query model | basis, literal/regex normalization, field/kind/archive filters, bounds |
 | search basis resolver | assignment, accepted, candidate, draft-set, and explicit-revision guards |
 | search selector | parameterized SQL candidate selection, native-regex validity, scan limits |
-| search presentation | semantic hit classification, match spans/excerpts, ordering, paging, references |
+| search presentation | page-interned sources, compact hits, centered excerpts, ordering, paging |
 | MCP adapter | authority, closed request/result schemas, structured-only framing |
 | conformance/tests | basis isolation, regex parity, continuation drift, result budgets, raw stdio |
 
@@ -1017,9 +1017,10 @@ generation. Source continues to expose no Surgeist-owned `unsafe` code.
   that exceed candidate or scan budgets.
 - The aggregate validity sentinel distinguishes invalid regex from a valid
   zero-match expression without a separate query or duplicate search.
-- Title-only, heading-only, body-only, and multi-field matches return the exact
-  matched fields, centered excerpt, bounded match ranges, and compact source
-  reference.
+- Title-only, heading-only, body-only, and multi-field matches select the exact
+  highest-priority field and return its centered excerpt in a compact hit row.
+- Repeated hits from one document emit one page-local source card; source indices
+  are valid, first-use ordered, duplicate-free, and preserve global hit order.
 - Assignment, accepted, candidate, drafts, and explicit-revision bases cannot
   leak content across one another or across workspaces.
 - Draft-set or snapshot changes between pages fail stale before returning a
@@ -1614,49 +1615,56 @@ DocumentSearchResult {
   scope,
   basis,
   basis_digest,
-  query,
-  fields,
-  section_kinds?,
-  archived,
   total,
-  hits: [DocumentSearchHit],
+  sources: [DocumentSourceCard],
+  hits: [CompactDocumentHit],
   next_request?
 }
 
-DocumentSearchHit =
-  document { document, match, reference }
-| section { document, section, match, reference }
+DocumentSourceCard =
+  revision { title, revision_path }
+| draft { title, path, generation }
+
+CompactDocumentHit =
+  document { source, field, excerpt }
+| section {
+    source,
+    number,
+    heading,
+    section_kind,
+    field,
+    excerpt,
+    section_id
+  }
 ```
 
-A document card contains title, canonical entity path, and exact immutable
-revision path or mutable draft generation. A section card adds heading, display
-number, section kind, archive state, parent identity where useful for context,
-and section UUID after semantic content.
+`sources` interns document metadata once per page. `source` in a hit is the
+zero-based index into that page-local array. The index is ephemeral correlation,
+not persistent document identity. Source rows are ordered by first occurrence in
+the globally ordered hit list; every source row is referenced and no duplicate
+source identity occurs.
 
-`match` contains all matched requested fields, one primary matched field, a
-bounded match-centered excerpt, and up to 16 UTF-8 byte ranges relative to that
-excerpt. A clipped excerpt uses a leading or trailing ellipsis in the excerpt
-itself; separate before/after truncation booleans are forbidden as redundant.
-A title match produces a document hit. Heading or body matches produce one
-section hit even when both fields match. The excerpt always contains the primary
-match; it cannot be a prefix that omits the selecting text.
+An immutable source needs only title and canonical revision path because the
+revision path contains its document path. A mutable source needs title,
+canonical document path, and exact generation. `basis_digest` appears once at
+result level rather than in every source or hit.
 
-`reference` is a compact typed source identity:
+A document-title hit contains only its source index, selected field, and
+excerpt. A section hit adds display number, heading, section kind, and section
+UUID after the semantic fields. Parent identity, archive state, duplicated
+document path/revision, all-matched-field arrays, match-range arrays, and nested
+reference objects are omitted from hit rows.
 
-```text
-DocumentReference {
-  path,
-  revision_path?,
-  draft_generation?,
-  section_id?,
-  basis_digest
-}
-```
+`field` is the single highest-priority matched requested field that selected the
+hit. Heading or body matches produce one section hit even when several fields
+match. The bounded excerpt is centered on that selected match. A clipped excerpt
+uses a leading or trailing ellipsis in the excerpt itself; separate truncation
+booleans are forbidden as redundant.
 
-Exactly one of immutable `revision_path` or mutable `draft_generation` is
-present. `section_id` is absent for document-title hits. The future
-`document_read` contract may consume one or a bounded batch of these references;
-search does not duplicate a complete read call into every hit.
+The pair `(sources[hit.source], hit.section_id?)` is the complete compact source
+identity. The future `document_read` contract may consume one or a bounded batch
+of those pairs; search does not duplicate a complete source card or read call
+into every hit.
 
 ## P09-S36. Explainable ordering
 
@@ -1670,8 +1678,9 @@ Search has no opaque relevance score. The stable semantic match classes are:
 
 For literal search, full means the normalized field equals the normalized
 literal. For regex, full means one native-equivalent match spans the complete
-field. A row matching multiple fields uses its highest class while retaining all
-matched-field facts.
+field. A row matching multiple fields uses and reports only its highest class;
+the excerpt supplies the discovery evidence without repeating lower-priority
+matches.
 
 Ties order by canonical numeric entity path, immutable revision number or draft
 position, document section-tree order, and section UUID only as the final stable
@@ -1711,16 +1720,17 @@ when all of these statements remain true after the remaining tool-family audit:
    and distinguish invalid syntax from a valid empty result;
 4. no public query DSL, AST, raw SQL/FTS syntax, fuzzy matcher, or embedding model
    exists;
-5. every title, heading, or body hit identifies what matched and includes a
-   match-centered bounded excerpt;
+5. every title, heading, or body hit identifies its selected field and includes
+   a match-centered bounded excerpt without redundant match metadata;
 6. ordering is semantic, explainable, numeric, stable, and independent of
    insertion order;
 7. every page is basis-pinned and supplies one complete mechanical continuation
    without persisting a search session;
 8. candidate, identity, scan, and response budgets are independent and charge
    only their own material;
-9. every hit carries a compact exact source reference without duplicating a full
-   read request; and
+9. each page interns every exact document source once and compact hit rows refer
+   to it by ephemeral index without duplicating a full source or read request;
+   and
 10. direct service, raw stdio, closed schemas, help, guidance, basis drift,
     bounds, and corruption tests agree without root work or Surgeist-owned
     `unsafe`.
