@@ -364,6 +364,28 @@ for path, anchors in required_anchors.items():
     missing = [anchor for anchor in anchors if anchor not in decoded[path]]
     if missing:
         raise SystemExit(f"authority anchors missing from {path}: {missing}")
+
+cancellation_contract = {
+    "README.md": [
+        "Cancellation notifications are not requests and bypass request-metadata admission.",
+        "request-only protocol version, client capabilities, client information, or worktree metadata",
+    ],
+    "docs/mcp-reference.md": [
+        "Cancellation notifications are not requests and bypass request-metadata admission.",
+        "request-only protocol version, client capabilities, client information, or worktree metadata",
+    ],
+    "skills/coordination/SKILL.md": [
+        "Cancellation notifications are not requests and bypass request-metadata admission.",
+        "request-only protocol version, client capabilities, client information, or worktree metadata",
+    ],
+}
+for path, clauses in cancellation_contract.items():
+    normalized = re.sub(r"\s+", " ", decoded[path])
+    missing = [clause for clause in clauses if clause not in normalized]
+    if missing:
+        raise SystemExit(f"cancellation contract missing from {path}: {missing}")
+    if re.search(r"Discovery, cancellation(?: notifications)?,", normalized):
+        raise SystemExit(f"cancellation incorrectly listed after request admission in {path}")
 if plugin.get("name") != package["name"]:
     raise SystemExit("plugin/package name mismatch")
 if not str(plugin.get("version", "")).startswith(package["version"] + "+"):
@@ -416,7 +438,12 @@ cargo test --offline --locked --lib \
     coordination::mcp_tests::protocol_foundation -- --nocapture
 cargo test --offline --locked --lib \
     coordination::mcp_tests::router_schema -- --nocapture
+cargo test --offline --locked --lib \
+    coordination::mcp_tests::protocol_admission::cancellation_uses_distinct_notification_metadata \
+    -- --exact --nocapture
 cargo test --offline --locked --test coordination_runtime_contract -- --nocapture
+SURGEIST_CONFORMANCE_SCENARIO=stateless-protocol-transport \
+    cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 
 root_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- --help)
 reopen_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_reopen --help)

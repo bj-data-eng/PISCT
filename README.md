@@ -94,15 +94,22 @@ hints documented in the MCP reference. Prompts are not advertised.
 
 Every JSON-RPC request constructs a fresh `_meta` containing exact protocol
 version and a `ClientCapabilities` object. Optional standard client information
-is display/debug data only and never selects authority. Discovery, cancellation,
-`tools/list`, `resources/list`, the fixed launcher resource read,
-`commit_validate`, and `tool_help` are context-free after protocol admission.
-The other 24 tools also require exactly one current absolute Git worktree in
+is display/debug data only and never selects authority. Discovery, `tools/list`,
+`resources/list`, the fixed launcher resource read, `commit_validate`, and
+`tool_help` are context-free after request-metadata admission. The other 24 tools
+also require exactly one current absolute Git worktree in
 `_meta["x-codex-turn-metadata"].workspaces`; no request inherits metadata from a
 prior call or process state. Request shape, method, metadata, and version failures
 are partitioned as `-32600`, `-32601`, `-32602`, and `-32022` respectively.
-Successful discovery, list, resource, tool, and structured tool-failure results
-carry `resultType: "complete"`.
+
+Cancellation notifications are not requests and bypass request-metadata
+admission.
+They carry `requestId`, optional `reason`, and optional notification `_meta` only;
+request-only protocol version, client capabilities, client information, or
+worktree metadata are rejected. Valid cancellation notifications remain
+context-free and open no store or Git state. Successful discovery, list,
+resource, tool, and structured tool-failure results carry `resultType:
+"complete"`.
 
 Stateless request envelopes do not create a store per request. One elected leader
 continues to own the v7 Turso writer and dashboard while authenticated followers

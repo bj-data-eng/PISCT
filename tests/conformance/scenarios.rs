@@ -234,6 +234,16 @@ fn assert_raw_error(response: &Value, id: u64, code: i64) {
     assert_eq!(response["error"]["code"], code, "{response}");
 }
 
+fn raw_notification(client: &super::client::McpClient, notification: Value) {
+    client
+        .send_raw_notification(&notification)
+        .unwrap_or_else(|error| {
+            panic!(
+                "raw stateless MCP notification failed: {error}\nrerun: {STATELESS_PROTOCOL_COMMAND}"
+            )
+        });
+}
+
 fn run_stateless_protocol_transport() {
     let metrics = ScenarioMetrics::new();
     let fixture = ScenarioFixture::new("stateless-protocol", metrics.clone())
@@ -463,6 +473,67 @@ fn run_stateless_protocol_transport() {
     validate_complete_result(&admitted_workspace["result"], "admitted workspace status")
         .expect("admitted status resultType");
     assert_eq!(admitted_workspace["result"]["isError"], false);
+
+    raw_notification(
+        &client,
+        json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": {
+                "requestId": 16,
+                "reason": "request authority is invalid notification metadata",
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": EXPECTED_PROTOCOL_VERSION,
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                    "io.modelcontextprotocol/clientInfo": {
+                        "name": "invalid-cancellation-client",
+                        "version": "1.0.0"
+                    },
+                    "x-codex-turn-metadata": {"workspaces": {}}
+                }
+            }
+        }),
+    );
+    let after_rejected_cancellation = raw_request(
+        &client,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 17,
+            "method": "tools/list",
+            "params": {"_meta": raw_meta(None)}
+        }),
+    );
+    validate_complete_result(
+        &after_rejected_cancellation["result"],
+        "request-authority cancellation rejection",
+    )
+    .expect("request-authority cancellation rejection keeps raw stdio usable");
+
+    raw_notification(
+        &client,
+        json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": {
+                "requestId": 17,
+                "reason": "valid context-free cancellation notification",
+                "_meta": {"io.example/trace": "raw-stdio-cancellation"}
+            }
+        }),
+    );
+    let after_valid_cancellation = raw_request(
+        &client,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 18,
+            "method": "tools/list",
+            "params": {"_meta": raw_meta(None)}
+        }),
+    );
+    assert_eq!(
+        after_rejected_cancellation["result"], after_valid_cancellation["result"],
+        "valid context-free cancellation changed stateless descriptor discovery"
+    );
 
     process.close().expect("stateless protocol process close");
     let root = fixture

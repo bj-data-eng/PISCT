@@ -48,13 +48,19 @@ The registered server uses RMCP `=3.1.2` and MCP `2026-07-28`. Hosts discover it
 with `server/discover`; there is no initialization session, legacy ping, or
 prompts surface. Every request carries fresh standard protocol-version and
 client-capability metadata. Optional client information is display/debug data,
-not authority. Discovery, cancellation, `tools/list`, `resources/list`, fixed
-launcher-resource read, `commit_validate`, and `tool_help` are context-free
-after protocol admission. Every other tool carries exactly one current trusted
-worktree map on that same request. Never rely on an earlier call, stream,
-process directory, or client label to supply protocol or workspace authority.
-Successful MCP results use the complete result envelope; discovery and resource
-reads are private and immediately stale.
+not authority. Discovery, `tools/list`, `resources/list`, fixed launcher-resource
+read, `commit_validate`, and `tool_help` are context-free after request-metadata
+admission. Every other tool carries exactly one current trusted worktree map on
+that same request. Never rely on an earlier call, stream, process directory, or
+client label to supply protocol or workspace authority.
+
+Cancellation notifications are not requests and bypass request-metadata
+admission. They carry required `requestId`, optional `reason`, and optional
+notification `_meta`; request-only protocol version, client capabilities, client
+information, or worktree metadata are rejected. Valid cancellation remains
+context-free and opens no store or Git state. Successful MCP results use the
+complete result envelope; discovery and resource reads are private and
+immediately stale.
 
 ## Identity And Isolation
 

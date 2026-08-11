@@ -394,6 +394,12 @@ impl McpClient {
         )
     }
 
+    pub(crate) fn send_raw_notification(&self, notification: &Value) -> Result<(), HarnessError> {
+        self.write_line(&notification.to_string())?;
+        self.state.metrics.record_request();
+        Ok(())
+    }
+
     fn write_json(&self, value: &Value) -> Result<(), HarnessError> {
         self.write_line(&value.to_string())
     }

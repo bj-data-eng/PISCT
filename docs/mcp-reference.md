@@ -61,14 +61,21 @@ exactly `{"requested":"received-version","supported":["2026-07-28"]}`, where
 `received-version` is the submitted string. P09 has no
 `MissingRequiredClientCapability` (`-32021`) case.
 
-Discovery, cancellation notifications, `tools/list`, `resources/list`, read of
+Discovery, `tools/list`, `resources/list`, read of
 `ui://surgeist/dashboard-launcher.html`, `commit_validate`, and `tool_help` are
-context-free after protocol admission. Every other tool independently requires
-the one-worktree product metadata described below. A valid earlier call supplies
-nothing to a later request. Successful discovery, tool-list, resource-list,
-resource-read, tool-call, and structured tool-failure results carry
-`resultType: "complete"`; discovery and resource/list results also carry
-`ttlMs: 0` and `cacheScope: "private"`.
+context-free after request-metadata admission. Every other tool independently requires
+the one-worktree product metadata described below. A valid earlier call
+supplies nothing to a later request.
+
+Cancellation notifications are not requests and bypass request-metadata
+admission. Their params carry required `requestId`, optional string `reason`, and
+optional notification `_meta`. That `_meta` remains open to valid notification
+extensions; request-only protocol version, client capabilities, client
+information, or worktree metadata are rejected. A valid cancellation remains
+context-free, opens no store or Git state, and receives no JSON-RPC response.
+Successful discovery, tool-list, resource-list, resource-read, tool-call, and
+structured tool-failure results carry `resultType: "complete"`; discovery and
+resource/list results also carry `ttlMs: 0` and `cacheScope: "private"`.
 
 ## Tools
 

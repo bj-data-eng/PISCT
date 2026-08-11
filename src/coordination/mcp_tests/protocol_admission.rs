@@ -261,15 +261,35 @@ pub(crate) async fn verify_cancellation_uses_distinct_notification_metadata() {
         "jsonrpc": "2.0",
         "method": "notifications/cancelled",
         "params": {
-            "reason": "missing request id",
+            "requestId": "request-with-invalid-authority",
+            "reason": "request authority is invalid notification metadata",
             "_meta": {
                 "io.modelcontextprotocol/protocolVersion": "2026-07-28",
                 "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientInfo": {
+                    "name": "invalid-cancellation-client",
+                    "version": "1.0.0"
+                },
                 "x-codex-turn-metadata": {"workspaces": {}}
             }
         }
     });
-    let mut encoded = serde_json::to_vec(&invalid).expect("cancel notification JSON");
+    let valid = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": {
+            "requestId": "context-free-request",
+            "reason": "valid notification metadata",
+            "_meta": {"io.example/trace": "accepted"}
+        }
+    });
+    let mut encoded = serde_json::to_vec(&invalid).expect("invalid cancel notification JSON");
+    encoded.push(b'\n');
+    encoded.extend(
+        serde_json::to_vec(&valid)
+            .expect("valid cancel notification JSON")
+            .as_slice(),
+    );
     encoded.push(b'\n');
     client_write
         .write_all(&encoded)
@@ -278,10 +298,15 @@ pub(crate) async fn verify_cancellation_uses_distinct_notification_metadata() {
     drop(client_write);
 
     let mut transport = StatelessIoTransport::new(server_read, server_write);
-    let received = transport.receive().await;
+    let received = transport
+        .receive()
+        .await
+        .expect("valid context-free cancellation must enter request dispatch");
+    let received = serde_json::to_value(received).expect("accepted cancellation JSON");
+    assert_eq!(received, valid);
     assert!(
-        received.is_none(),
-        "invalid cancellation metadata must not enter request dispatch"
+        transport.receive().await.is_none(),
+        "request-authority cancellation must have been rejected before the valid notification"
     );
 }
 
