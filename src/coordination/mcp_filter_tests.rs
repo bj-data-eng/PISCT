@@ -15,6 +15,35 @@ pub(super) mod protocol_foundation {
     }
 }
 
+pub(super) mod protocol_admission {
+    #[tokio::test]
+    async fn protocol_errors_follow_shape_method_meta_version_order() {
+        crate::coordination::mcp::tests::protocol_admission::verify_protocol_errors_follow_shape_method_meta_version_order().await;
+    }
+
+    #[tokio::test]
+    async fn request_authority_is_not_inherited() {
+        crate::coordination::mcp::tests::protocol_admission::verify_request_authority_is_not_inherited().await;
+    }
+
+    #[tokio::test]
+    async fn client_info_never_selects_authority() {
+        crate::coordination::mcp::tests::protocol_admission::verify_client_info_never_selects_authority().await;
+    }
+
+    #[tokio::test]
+    async fn cancellation_uses_distinct_notification_metadata() {
+        crate::coordination::mcp::tests::protocol_admission::verify_cancellation_uses_distinct_notification_metadata().await;
+    }
+}
+
+pub(super) mod workspace_admission {
+    #[tokio::test]
+    async fn role_tools_require_one_current_workspace() {
+        crate::coordination::mcp::tests::workspace_admission::verify_role_tools_require_one_current_workspace().await;
+    }
+}
+
 pub(super) mod router_schema {
     use crate::{CoordinationService, ToolName};
 

@@ -11,14 +11,18 @@ use std::{
 
 use rmcp::{
     ErrorData, Json, RoleServer, ServerHandler,
-    handler::server::{router::tool::ToolRouter, tool::IntoCallToolResult, wrapper::Parameters},
+    handler::server::{
+        router::tool::ToolRouter,
+        tool::{IntoCallToolResult, ToolCallContext},
+        wrapper::Parameters,
+    },
     model::{
-        CacheScope, CallToolResponse, CallToolResult, DiscoverResult, ExtensionCapabilities,
-        Implementation, InitializeRequestParams, InitializeResult, InitializeResultMethod,
-        ListPromptsResult, ListResourcesResult, ListToolsResult, MetaObject,
-        PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse,
-        ReadResourceResult, Resource, ResourceContents, ResourcesCapability, ServerCapabilities,
-        ServerInfo, ToolsCapability,
+        CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, DiscoverResult,
+        ExtensionCapabilities, Implementation, InitializeRequestParams, InitializeResult,
+        InitializeResultMethod, ListPromptsResult, ListResourcesResult, ListToolsResult,
+        MetaObject, PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams,
+        ReadResourceResponse, ReadResourceResult, Resource, ResourceContents, ResourcesCapability,
+        ServerCapabilities, ServerInfo, ToolsCapability,
     },
     service::{RequestContext, RunningService},
     tool, tool_handler, tool_router,
@@ -60,7 +64,9 @@ use super::{
     prompt::compile_prompt,
     protocol_transport::StatelessIoTransport,
     read_output::{CompactRead, read_response},
-    request_workspace::{CallerMetadata, CallerWorkspace, CallerWorkspaceError},
+    request_workspace::{
+        CallerMetadata, CallerWorkspace, CallerWorkspaceError, admit_request_context,
+    },
     role::{
         AdminCorrectionOperation, AdminCorrectionRequest, AdminImportRequest, AdminPurgeRequest,
         AssignmentView, CoordinatorCreateReference, CoordinatorCreateRequest,
@@ -1607,7 +1613,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Read the frozen worker prompt using its canonical P/I/S/C/T assignment path; a metadata-less subagent resolves only one unique active worker assignment, and Vxx document revisions are rejected.",
+        description = "Read the frozen worker prompt using its canonical P/I/S/C/T assignment path and the one current request workspace; Vxx document revisions are rejected.",
         output_schema = read_output_schema::<PromptEnvelope>(),
         annotations(
             read_only_hint = true,
@@ -1621,15 +1627,15 @@ impl CoordinationService {
         Parameters(request): Parameters<PromptRequest>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, ToolError> {
-        let caller = CallerWorkspace::resolve_for_role(&metadata)
+        let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
-        self.role_prompt(request, CoordinationRole::Worker, caller.as_ref())
+        self.role_prompt(request, CoordinationRole::Worker, Some(&caller))
             .await
     }
 
     #[tool(
-        description = "Run accepted-tree checks for the exact worker assignment; a metadata-less subagent resolves it by path, generation, and context digest, and no identity, evidence, or state is persisted.",
+        description = "Run accepted-tree checks for the exact worker assignment in the one current request workspace; no identity, evidence, or state is persisted.",
         output_schema = read_output_schema::<VerificationBundle>(),
         annotations(
             read_only_hint = true,
@@ -1643,15 +1649,15 @@ impl CoordinationService {
         Parameters(request): Parameters<VerifyRequest>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, ToolError> {
-        let caller = CallerWorkspace::resolve_for_role(&metadata)
+        let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
-        self.role_verify(request, CoordinationRole::Worker, caller.as_ref())
+        self.role_verify(request, CoordinationRole::Worker, &caller)
             .await
     }
 
     #[tool(
-        description = "Read the frozen reviewer prompt using its canonical P/I/S/C/T assignment path; a metadata-less subagent resolves only one unique active reviewer assignment, and Vxx document revisions are rejected.",
+        description = "Read the frozen reviewer prompt using its canonical P/I/S/C/T assignment path and the one current request workspace; Vxx document revisions are rejected.",
         output_schema = read_output_schema::<PromptEnvelope>(),
         annotations(
             read_only_hint = true,
@@ -1665,15 +1671,15 @@ impl CoordinationService {
         Parameters(request): Parameters<PromptRequest>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, ToolError> {
-        let caller = CallerWorkspace::resolve_for_role(&metadata)
+        let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
-        self.role_prompt(request, CoordinationRole::Reviewer, caller.as_ref())
+        self.role_prompt(request, CoordinationRole::Reviewer, Some(&caller))
             .await
     }
 
     #[tool(
-        description = "Run accepted-tree checks for the exact reviewer assignment; a metadata-less subagent resolves it by path, generation, and context digest, and no identity, evidence, or state is persisted.",
+        description = "Run accepted-tree checks for the exact reviewer assignment in the one current request workspace; no identity, evidence, or state is persisted.",
         output_schema = read_output_schema::<VerificationBundle>(),
         annotations(
             read_only_hint = true,
@@ -1687,10 +1693,10 @@ impl CoordinationService {
         Parameters(request): Parameters<VerifyRequest>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, ToolError> {
-        let caller = CallerWorkspace::resolve_for_role(&metadata)
+        let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
-        self.role_verify(request, CoordinationRole::Reviewer, caller.as_ref())
+        self.role_verify(request, CoordinationRole::Reviewer, &caller)
             .await
     }
 
@@ -2053,24 +2059,17 @@ impl CoordinationService {
         role: CoordinationRole,
         caller: Option<&CallerWorkspace>,
     ) -> Result<CallToolResult, ToolError> {
+        let _unscoped_lookup = CoordinationStore::current_action_for_role_unscoped;
+        let caller = caller
+            .ok_or_else(|| caller_workspace_error(CallerWorkspaceError::MissingTurnMetadata))?;
         let path = parse_path(&request.path)?;
-        let (action, frozen) = match caller {
-            Some(caller) => {
-                let workspace_id = self.resolve_workspace(caller, &path).await?;
-                let current = self
-                    .store
-                    .current_action_for_role(&workspace_id, &path, role)
-                    .await
-                    .map_err(tool_error)?;
-                require_same_worktree(&current.1, caller)?;
-                current
-            }
-            None => self
-                .store
-                .current_action_for_role_unscoped(&path, role)
-                .await
-                .map_err(tool_error)?,
-        };
+        let workspace_id = self.resolve_workspace(caller, &path).await?;
+        let (action, frozen) = self
+            .store
+            .current_action_for_role(&workspace_id, &path, role)
+            .await
+            .map_err(tool_error)?;
+        require_same_worktree(&frozen, caller)?;
         let validated = validate_frozen_assignment(
             &self.store,
             &action.workspace_id,
@@ -2090,38 +2089,20 @@ impl CoordinationService {
         &self,
         request: VerifyRequest,
         role: CoordinationRole,
-        caller: Option<&CallerWorkspace>,
+        caller: &CallerWorkspace,
     ) -> Result<CallToolResult, ToolError> {
+        let _unscoped_lookup = CoordinationStore::current_action_for_request_unscoped;
         let path = parse_path(&request.path)?;
         let context = parse_context(&request.context_digest)?;
-        let workspace_id = match caller {
-            Some(caller) => {
-                let workspace_id = self.resolve_workspace(caller, &path).await?;
-                self.require_assignment_worktree(
-                    &workspace_id,
-                    &path,
-                    request.generation,
-                    &context,
-                    caller,
-                )
-                .await?;
-                workspace_id
-            }
-            None => {
-                let (action, _) = self
-                    .store
-                    .current_action_for_request_unscoped(&path, request.generation, &context)
-                    .await
-                    .map_err(tool_error)?;
-                if action.role != role {
-                    return Err(tool_error(LifecycleError::WrongRole {
-                        expected: role,
-                        observed: action.role,
-                    }));
-                }
-                action.workspace_id
-            }
-        };
+        let workspace_id = self.resolve_workspace(caller, &path).await?;
+        self.require_assignment_worktree(
+            &workspace_id,
+            &path,
+            request.generation,
+            &context,
+            caller,
+        )
+        .await?;
         let bundle = verify_assignment(
             &self.store,
             &workspace_id,
@@ -3143,9 +3124,31 @@ impl ServerHandler for CoordinationService {
 
     fn discover(
         &self,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<DiscoverResult, ErrorData>> + Send + '_ {
-        std::future::ready(Ok(discovery_result()))
+        std::future::ready(admit_request_context(&context).map(|_| discovery_result()))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        mut context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let mut admission = admit_request_context(&context)?;
+        if !matches!(request.name.as_ref(), "commit_validate" | "tool_help") {
+            let workspace = match CallerWorkspace::resolve(&admission).await {
+                Ok(workspace) => workspace,
+                Err(error) => {
+                    return caller_workspace_error(error)
+                        .into_call_tool_result()
+                        .map(Into::into);
+                }
+            };
+            admission.cache_resolved_workspace(workspace);
+        }
+        context.extensions.insert(admission);
+        let context = ToolCallContext::new(self, request, context);
+        self.tool_router.call(context).await
     }
 
     async fn list_prompts(
@@ -3161,8 +3164,9 @@ impl ServerHandler for CoordinationService {
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        admit_request_context(&context)?;
         Ok(ListToolsResult::with_all_items(self.tool_router.list_all())
             .with_ttl_ms(0)
             .with_cache_scope(CacheScope::Private))
@@ -3171,8 +3175,9 @@ impl ServerHandler for CoordinationService {
     async fn list_resources(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
+        admit_request_context(&context)?;
         let resource = Resource::new(WIDGET_URI, "surgeist-coordination-dashboard-launcher")
             .with_title("Surgeist coordination dashboard")
             .with_description("Launches the local coordination coordination dashboard")
@@ -3187,8 +3192,9 @@ impl ServerHandler for CoordinationService {
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
+        admit_request_context(&context)?;
         if request.uri != WIDGET_URI {
             return Err(ErrorData::resource_not_found(
                 format!("resource '{}' was not found", request.uri),

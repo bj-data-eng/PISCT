@@ -4,8 +4,11 @@ use std::{
 };
 
 use rmcp::{
+    ErrorData,
     handler::server::common::{AsRequestContext, FromContextPart},
-    model::RequestMetaObject as Meta,
+    model::{
+        ClientCapabilities, Implementation, ProtocolVersion, RequestId, RequestMetaObject as Meta,
+    },
 };
 
 use super::{
@@ -16,14 +19,95 @@ use super::{
 const TURN_METADATA_KEY: &str = "x-codex-turn-metadata";
 const WORKSPACES_KEY: &str = "workspaces";
 const MAX_WORKTREE_PATH_BYTES: usize = 16 * 1024;
+const PROTOCOL_VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+const CLIENT_CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
+const CLIENT_INFO_KEY: &str = "io.modelcontextprotocol/clientInfo";
+#[cfg(test)]
+const SUPPORTED_PROTOCOL_VERSION: &str = "2026-07-28";
 
 #[derive(Debug, Clone)]
-pub(super) struct CallerMetadata(Meta);
+pub(super) struct CallerMetadata {
+    meta: Meta,
+    _protocol_version: ProtocolVersion,
+    _client_capabilities: ClientCapabilities,
+    _client_capabilities_json: serde_json::Value,
+    _client_info: Option<Implementation>,
+    _client_info_json: Option<serde_json::Value>,
+    resolved_workspace: Option<CallerWorkspace>,
+}
 
 impl CallerMetadata {
+    fn admit(meta: Meta) -> Result<Self, ErrorData> {
+        let protocol_value = meta
+            .0
+            .get(PROTOCOL_VERSION_KEY)
+            .ok_or_else(|| invalid_request_metadata("request _meta is missing protocolVersion"))?;
+        let requested = serde_json::from_value::<ProtocolVersion>(protocol_value.clone())
+            .map_err(|_| invalid_request_metadata("request protocolVersion must be a string"))?;
+
+        let capabilities_json = meta
+            .0
+            .get(CLIENT_CAPABILITIES_KEY)
+            .ok_or_else(|| invalid_request_metadata("request _meta is missing clientCapabilities"))?
+            .clone();
+        validate_prefixed_extensions(
+            &capabilities_json,
+            &[
+                "experimental",
+                "extensions",
+                "roots",
+                "sampling",
+                "elicitation",
+            ],
+            "clientCapabilities",
+        )?;
+        let client_capabilities =
+            serde_json::from_value::<ClientCapabilities>(capabilities_json.clone()).map_err(
+                |_| invalid_request_metadata("request clientCapabilities must be an MCP object"),
+            )?;
+
+        let (client_info, client_info_json) = match meta.0.get(CLIENT_INFO_KEY) {
+            Some(value) => {
+                validate_implementation(value)?;
+                let implementation = serde_json::from_value::<Implementation>(value.clone())
+                    .map_err(|_| {
+                        invalid_request_metadata("request clientInfo must be an MCP Implementation")
+                    })?;
+                (Some(implementation), Some(value.clone()))
+            }
+            None => (None, None),
+        };
+
+        if requested != ProtocolVersion::V_2026_07_28 {
+            return Err(ErrorData::unsupported_protocol_version(
+                requested,
+                &[ProtocolVersion::V_2026_07_28],
+            ));
+        }
+
+        Ok(Self {
+            meta,
+            _protocol_version: requested,
+            _client_capabilities: client_capabilities,
+            _client_capabilities_json: capabilities_json,
+            _client_info: client_info,
+            _client_info_json: client_info_json,
+            resolved_workspace: None,
+        })
+    }
+
+    #[cfg(test)]
+    fn standard_meta() -> Meta {
+        serde_json::from_value(serde_json::json!({
+            PROTOCOL_VERSION_KEY: SUPPORTED_PROTOCOL_VERSION,
+            CLIENT_CAPABILITIES_KEY: {}
+        }))
+        .expect("canonical request metadata")
+    }
+
     #[cfg(test)]
     pub(super) fn for_worktree(worktree: &Path) -> Self {
-        let mut meta = Meta::new();
+        let mut meta = Self::standard_meta();
         meta.0.insert(
             TURN_METADATA_KEY.into(),
             serde_json::json!({
@@ -35,28 +119,42 @@ impl CallerMetadata {
                 }
             }),
         );
-        Self(meta)
+        Self::admit(meta).expect("canonical worktree request metadata")
     }
 
     #[cfg(test)]
     pub(super) fn without_turn_metadata() -> Self {
-        Self(Meta::new())
+        Self::admit(Self::standard_meta()).expect("canonical context-free request metadata")
     }
 
     #[cfg(test)]
     pub(super) fn with_workspaces(workspaces: serde_json::Value) -> Self {
-        let mut meta = Meta::new();
+        let mut meta = Self::standard_meta();
         meta.0.insert(
             TURN_METADATA_KEY.into(),
             serde_json::json!({
                 WORKSPACES_KEY: workspaces
             }),
         );
-        Self(meta)
+        Self::admit(meta).expect("canonical workspace request metadata")
     }
 
     pub(super) const fn meta(&self) -> &Meta {
-        &self.0
+        &self.meta
+    }
+
+    pub(super) fn cache_resolved_workspace(&mut self, workspace: CallerWorkspace) {
+        self.resolved_workspace = Some(workspace);
+    }
+
+    #[cfg(test)]
+    fn client_info_json(&self) -> Option<&serde_json::Value> {
+        self._client_info_json.as_ref()
+    }
+
+    #[cfg(test)]
+    fn client_capabilities_json(&self) -> &serde_json::Value {
+        &self._client_capabilities_json
     }
 }
 
@@ -65,8 +163,148 @@ where
     C: AsRequestContext,
 {
     fn from_context_part(context: &mut C) -> Result<Self, rmcp::ErrorData> {
-        Ok(Self(context.as_request_context().meta.clone()))
+        let context = context.as_request_context_mut();
+        if let Some(admission) = context.extensions.get::<Self>() {
+            return Ok(admission.clone());
+        }
+        Self::admit(context.meta.clone())
     }
+}
+
+pub(super) fn admit_request_context(
+    context: &rmcp::service::RequestContext<rmcp::RoleServer>,
+) -> Result<CallerMetadata, ErrorData> {
+    CallerMetadata::admit(context.meta.clone())
+}
+
+pub(super) fn admit_request_meta_value(
+    meta: &serde_json::Value,
+) -> Result<CallerMetadata, ErrorData> {
+    let meta = serde_json::from_value::<Meta>(meta.clone())
+        .map_err(|_| invalid_request_metadata("request _meta must be an object"))?;
+    CallerMetadata::admit(meta)
+}
+
+pub(super) fn validate_cancelled_notification_params(
+    params: &serde_json::Value,
+) -> Result<(), ErrorData> {
+    let params = params.as_object().ok_or_else(|| {
+        ErrorData::invalid_params("notifications/cancelled params must be an object", None)
+    })?;
+    if params
+        .keys()
+        .any(|key| !matches!(key.as_str(), "requestId" | "reason" | "_meta"))
+    {
+        return Err(ErrorData::invalid_params(
+            "notifications/cancelled params contain an unsupported field",
+            None,
+        ));
+    }
+    let request_id = params.get("requestId").ok_or_else(|| {
+        ErrorData::invalid_params("notifications/cancelled requires requestId", None)
+    })?;
+    serde_json::from_value::<RequestId>(request_id.clone()).map_err(|_| {
+        ErrorData::invalid_params("notifications/cancelled requestId is malformed", None)
+    })?;
+    if params
+        .get("reason")
+        .is_some_and(|reason| !reason.is_string())
+    {
+        return Err(ErrorData::invalid_params(
+            "notifications/cancelled reason must be a string",
+            None,
+        ));
+    }
+    if let Some(meta) = params.get("_meta") {
+        let meta = meta.as_object().ok_or_else(|| {
+            ErrorData::invalid_params(
+                "notifications/cancelled _meta must be a notification metadata object",
+                None,
+            )
+        })?;
+        if [
+            PROTOCOL_VERSION_KEY,
+            CLIENT_CAPABILITIES_KEY,
+            CLIENT_INFO_KEY,
+            TURN_METADATA_KEY,
+        ]
+        .iter()
+        .any(|key| meta.contains_key(*key))
+        {
+            return Err(ErrorData::invalid_params(
+                "notifications/cancelled _meta cannot carry request authority",
+                None,
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn invalid_request_metadata(message: &'static str) -> ErrorData {
+    ErrorData::invalid_params(message, None)
+}
+
+fn validate_implementation(value: &serde_json::Value) -> Result<(), ErrorData> {
+    validate_prefixed_extensions(
+        value,
+        &[
+            "name",
+            "title",
+            "version",
+            "description",
+            "icons",
+            "websiteUrl",
+        ],
+        "clientInfo",
+    )?;
+    if let Some(icons) = value.as_object().and_then(|object| object.get("icons")) {
+        let icons = icons
+            .as_array()
+            .ok_or_else(|| invalid_request_metadata("request clientInfo icons must be an array"))?;
+        for icon in icons {
+            validate_prefixed_extensions(
+                icon,
+                &["src", "mimeType", "sizes", "theme"],
+                "clientInfo icon",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_prefixed_extensions(
+    value: &serde_json::Value,
+    standard_fields: &[&str],
+    label: &'static str,
+) -> Result<(), ErrorData> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| invalid_request_metadata("request metadata member must be an object"))?;
+    if let Some(field) = object
+        .keys()
+        .find(|field| !standard_fields.contains(&field.as_str()) && !is_prefixed_extension(field))
+    {
+        return Err(ErrorData::invalid_params(
+            format!("request {label} field '{field}' is not a prefixed MCP extension"),
+            None,
+        ));
+    }
+    Ok(())
+}
+
+fn is_prefixed_extension(field: &str) -> bool {
+    let Some((prefix, name)) = field.split_once('/') else {
+        return false;
+    };
+    !prefix.is_empty()
+        && prefix.contains('.')
+        && !name.is_empty()
+        && prefix
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
 }
 
 #[derive(Debug, Clone)]
@@ -79,6 +317,9 @@ pub(super) struct CallerWorkspace {
 
 impl CallerWorkspace {
     pub(super) async fn resolve(metadata: &CallerMetadata) -> Result<Self, CallerWorkspaceError> {
+        if let Some(workspace) = &metadata.resolved_workspace {
+            return Ok(workspace.clone());
+        }
         let worktree = worktree_from_meta(metadata.meta())?;
         let observation = inspect_worktree(&worktree)
             .await
@@ -97,18 +338,6 @@ impl CallerWorkspace {
             provenance_key,
             display_label,
         })
-    }
-
-    pub(super) async fn resolve_for_role(
-        metadata: &CallerMetadata,
-    ) -> Result<Option<Self>, CallerWorkspaceError> {
-        match Self::resolve(metadata).await {
-            Ok(caller) => Ok(Some(caller)),
-            Err(
-                CallerWorkspaceError::MissingTurnMetadata | CallerWorkspaceError::MissingWorkspaces,
-            ) => Ok(None),
-            Err(error) => Err(error),
-        }
     }
 
     pub(super) const fn observation(&self) -> &RepositoryObservation {
@@ -293,23 +522,16 @@ mod tests {
 
     #[tokio::test]
     async fn missing_and_ambiguous_metadata_fail_before_git_inspection() {
-        let missing = CallerMetadata(Meta::new());
+        let missing = CallerMetadata::without_turn_metadata();
         assert!(matches!(
             CallerWorkspace::resolve(&missing).await,
             Err(CallerWorkspaceError::MissingTurnMetadata)
         ));
 
-        let mut ambiguous_meta = Meta::new();
-        ambiguous_meta.0.insert(
-            TURN_METADATA_KEY.into(),
-            serde_json::json!({
-                WORKSPACES_KEY: {
-                    "/tmp/one": {},
-                    "/tmp/two": {}
-                }
-            }),
-        );
-        let ambiguous = CallerMetadata(ambiguous_meta);
+        let ambiguous = CallerMetadata::with_workspaces(serde_json::json!({
+            "/tmp/one": {},
+            "/tmp/two": {}
+        }));
         assert!(matches!(
             CallerWorkspace::resolve(&ambiguous).await,
             Err(CallerWorkspaceError::AmbiguousWorkspaces)
@@ -332,43 +554,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn role_resolution_allows_absent_but_not_ambiguous_workspace_metadata() {
-        assert!(
-            CallerWorkspace::resolve_for_role(&CallerMetadata::without_turn_metadata())
-                .await
-                .expect("missing role metadata")
-                .is_none()
-        );
-
-        let mut ambiguous_meta = Meta::new();
-        ambiguous_meta.0.insert(
-            TURN_METADATA_KEY.into(),
-            serde_json::json!({
-                WORKSPACES_KEY: {
-                    "/tmp/one": {},
-                    "/tmp/two": {}
-                }
-            }),
-        );
+    async fn role_resolution_requires_exactly_one_workspace() {
         assert!(matches!(
-            CallerWorkspace::resolve_for_role(&CallerMetadata(ambiguous_meta)).await,
+            CallerWorkspace::resolve(&CallerMetadata::without_turn_metadata()).await,
+            Err(CallerWorkspaceError::MissingTurnMetadata)
+        ));
+
+        assert!(matches!(
+            CallerWorkspace::resolve(&CallerMetadata::with_workspaces(serde_json::json!({
+                "/tmp/one": {},
+                "/tmp/two": {}
+            })))
+            .await,
             Err(CallerWorkspaceError::AmbiguousWorkspaces)
         ));
     }
 
     #[tokio::test]
     async fn relative_and_non_git_workspace_roots_are_rejected() {
-        let mut relative_meta = Meta::new();
-        relative_meta.0.insert(
-            TURN_METADATA_KEY.into(),
-            serde_json::json!({
-                WORKSPACES_KEY: {
-                    "relative/repository": {}
-                }
-            }),
-        );
         assert!(matches!(
-            CallerWorkspace::resolve(&CallerMetadata(relative_meta)).await,
+            CallerWorkspace::resolve(&CallerMetadata::with_workspaces(serde_json::json!({
+                "relative/repository": {}
+            })))
+            .await,
             Err(CallerWorkspaceError::InvalidWorktreePath)
         ));
 
@@ -380,5 +588,55 @@ mod tests {
         let result = CallerWorkspace::resolve(&CallerMetadata::for_worktree(&non_git)).await;
         std::fs::remove_dir(&non_git).expect("remove non-Git workspace");
         assert!(matches!(result, Err(CallerWorkspaceError::Git(_))));
+    }
+
+    #[test]
+    fn request_admission_preserves_typed_open_client_metadata() {
+        let mut meta = CallerMetadata::standard_meta();
+        meta.0.insert(
+            CLIENT_CAPABILITIES_KEY.into(),
+            serde_json::json!({
+                "extensions": {"io.modelcontextprotocol/ui": {}},
+                "io.modelcontextprotocol/futureCapability": {"enabled": true}
+            }),
+        );
+        let client_info = serde_json::json!({
+            "name": "test-client",
+            "version": "1.0.0",
+            "title": "Test client",
+            "io.modelcontextprotocol/clientLabel": {"value": "preserved"}
+        });
+        meta.0.insert(CLIENT_INFO_KEY.into(), client_info.clone());
+
+        let admitted = CallerMetadata::admit(meta).expect("valid request admission");
+        assert_eq!(admitted.client_info_json(), Some(&client_info));
+        assert_eq!(
+            admitted.client_capabilities_json()["io.modelcontextprotocol/futureCapability"],
+            serde_json::json!({"enabled": true})
+        );
+    }
+
+    #[test]
+    fn cancellation_uses_notification_metadata_without_request_authority() {
+        validate_cancelled_notification_params(&serde_json::json!({
+            "requestId": "request-1",
+            "reason": "caller stopped",
+            "_meta": {"io.example/trace": "value"}
+        }))
+        .expect("valid cancellation notification");
+
+        for invalid in [
+            serde_json::json!({"reason": "missing request id"}),
+            serde_json::json!({
+                "requestId": "request-1",
+                "_meta": {(PROTOCOL_VERSION_KEY): SUPPORTED_PROTOCOL_VERSION}
+            }),
+            serde_json::json!({
+                "requestId": "request-1",
+                "_meta": {(TURN_METADATA_KEY): {(WORKSPACES_KEY): {}}}
+            }),
+        ] {
+            assert!(validate_cancelled_notification_params(&invalid).is_err());
+        }
     }
 }

@@ -2145,13 +2145,12 @@ async fn assignment_prompt_rejects_another_linked_worktree_without_mutation() {
     repository.remove_worktree(&linked);
 }
 
-#[tokio::test]
-async fn metadata_less_role_calls_resolve_one_exact_active_assignment() {
+pub(crate) async fn verify_role_tools_require_one_current_workspace() {
     let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
     let (_repository, service, _workspace_id, _project, assignment) =
         stale_submit_fixture_with_policy(&policy).await;
 
-    let prompt = service
+    let worker_prompt = service
         .worker_prompt(
             Parameters(PromptRequest {
                 path: assignment.path.clone(),
@@ -2160,15 +2159,52 @@ async fn metadata_less_role_calls_resolve_one_exact_active_assignment() {
             role_metadata_without_workspace(),
         )
         .await
-        .expect("metadata-less worker prompt")
-        .structured_content
-        .expect("structured worker prompt");
-    assert_eq!(prompt["path"], assignment.path);
+        .expect_err("worker prompt without a workspace");
+    let worker_prompt = worker_prompt.into_failure();
+    assert_eq!(
+        (worker_prompt.code, worker_prompt.retryable),
+        ("workspace_unavailable", true)
+    );
 
-    let verification = service
+    let worker_verify = service
         .worker_verify(
             Parameters(VerifyRequest {
                 path: assignment.path.clone(),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
+                check_ids: None,
+                format: Some(ReadFormat::Json),
+            }),
+            role_metadata_without_workspace(),
+        )
+        .await
+        .expect_err("worker verification without a workspace");
+    let worker_verify = worker_verify.into_failure();
+    assert_eq!(
+        (worker_verify.code, worker_verify.retryable),
+        ("workspace_unavailable", true)
+    );
+
+    let reviewer_prompt = service
+        .reviewer_prompt(
+            Parameters(PromptRequest {
+                path: assignment.path.clone(),
+                format: Some(ReadFormat::Json),
+            }),
+            role_metadata_without_workspace(),
+        )
+        .await
+        .expect_err("reviewer prompt without a workspace");
+    let reviewer_prompt = reviewer_prompt.into_failure();
+    assert_eq!(
+        (reviewer_prompt.code, reviewer_prompt.retryable),
+        ("workspace_unavailable", true)
+    );
+
+    let reviewer_verify = service
+        .reviewer_verify(
+            Parameters(VerifyRequest {
+                path: assignment.path,
                 generation: assignment.generation,
                 context_digest: assignment.context_digest,
                 check_ids: None,
@@ -2177,63 +2213,17 @@ async fn metadata_less_role_calls_resolve_one_exact_active_assignment() {
             role_metadata_without_workspace(),
         )
         .await
-        .expect("metadata-less worker verification")
-        .structured_content
-        .expect("structured worker verification");
-    assert_eq!(verification["required_gate"], "passed");
+        .expect_err("reviewer verification without a workspace");
+    let reviewer_verify = reviewer_verify.into_failure();
+    assert_eq!(
+        (reviewer_verify.code, reviewer_verify.retryable),
+        ("workspace_unavailable", true)
+    );
 }
 
 #[tokio::test]
-async fn metadata_less_role_prompt_rejects_cross_workspace_path_ambiguity() {
-    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
-    let (_repository, service, workspace_id, _project, assignment) =
-        stale_submit_fixture_with_policy(&policy).await;
-    let path = assignment.path;
-    let action = service
-        .store
-        .current_action_any_role(
-            &workspace_id,
-            &HierarchyPath::parse(&path).expect("assignment path"),
-        )
-        .await
-        .expect("active action")
-        .0;
-    let connection = service.store.database.connect().expect("connection");
-    connection
-        .sql_execute(
-            "INSERT INTO coordination_action_projection (
-                action_id, workspace_id, project_path, target_path, generation, role,
-                action_kind, lifecycle_stage, state, precedence, assignment_id,
-                planning_snapshot_id, planning_snapshot_digest, invalidated_sequence,
-                last_sequence
-             )
-             SELECT ?, ?, project_path, target_path, generation, role, action_kind,
-                lifecycle_stage, state, precedence, assignment_id, planning_snapshot_id,
-                planning_snapshot_digest, invalidated_sequence, last_sequence
-             FROM coordination_action_projection WHERE action_id = ?",
-            vec![
-                Value::Text(uuid::Uuid::now_v7().to_string()),
-                Value::Text(WorkspaceId::generate().to_string()),
-                Value::Text(action.action_id),
-            ],
-        )
-        .await
-        .expect("duplicate active path fixture");
-
-    let error = service
-        .worker_prompt(
-            Parameters(PromptRequest {
-                path: path.clone(),
-                format: Some(ReadFormat::Json),
-            }),
-            role_metadata_without_workspace(),
-        )
-        .await
-        .expect_err("ambiguous metadata-less role prompt");
-    assert_eq!(
-        error.into_failure().message,
-        format!("assignment path '{path}' is active for role Worker in more than one workspace")
-    );
+async fn role_tools_require_one_current_workspace() {
+    verify_role_tools_require_one_current_workspace().await;
 }
 
 #[tokio::test]

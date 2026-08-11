@@ -8,12 +8,13 @@ mod parent_reopen;
 mod planning_review_recovery;
 mod planning_review_submit;
 mod planning_review_support;
+pub(crate) mod protocol_admission;
 pub(crate) mod protocol_foundation;
 mod router_schema;
 mod status_readback;
 mod support;
 mod verification_git;
-mod workspace_admission;
+pub(crate) mod workspace_admission;
 
 pub(super) use std::{
     collections::BTreeSet,

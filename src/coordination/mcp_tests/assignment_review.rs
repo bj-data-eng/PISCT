@@ -516,7 +516,7 @@ async fn revised_snapshot_rolls_back_core_role_and_reservation_together() {
                     path: assignment.path,
                     format: Some(ReadFormat::Json),
                 }),
-                CallerMetadata::without_turn_metadata(),
+                caller_metadata(&repository.canonical_path()),
             )
             .await
             .is_ok()
