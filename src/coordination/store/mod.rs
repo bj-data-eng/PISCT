@@ -134,6 +134,9 @@ pub enum CoordinationStoreError {
     SearchScannedByteLimitExceeded,
     SearchBasisStale,
     InvalidSearchContinuation,
+    DocumentReadBasisStale,
+    DocumentReadBasisTooBroad,
+    InvalidDocumentReadContinuation,
     #[cfg(test)]
     UnknownFinding(super::domain::FindingId),
     UnknownSnapshot(HierarchyPath),
@@ -334,6 +337,15 @@ impl fmt::Display for CoordinationStoreError {
             }
             Self::InvalidSearchContinuation => {
                 formatter.write_str("document search continuation is invalid")
+            }
+            Self::DocumentReadBasisStale => {
+                formatter.write_str("document read basis is no longer current")
+            }
+            Self::DocumentReadBasisTooBroad => {
+                formatter.write_str("document read draft basis is too broad")
+            }
+            Self::InvalidDocumentReadContinuation => {
+                formatter.write_str("document read continuation is invalid")
             }
             #[cfg(test)]
             Self::UnknownFinding(finding_id) => {

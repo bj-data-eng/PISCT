@@ -1,4 +1,5 @@
 use super::*;
+use crate::coordination::role::DocumentReadRequest;
 
 pub(super) fn caller_metadata(worktree_root: &Path) -> CallerMetadata {
     CallerMetadata::for_worktree(worktree_root)

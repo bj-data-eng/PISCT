@@ -1,12 +1,14 @@
 use super::bootstrap_tests::{canonical_projects, import_entry, strict_packet};
 use super::document::{
-    DocumentDraft, DocumentEditBatch, DocumentEditOperation, NormalizedEditDocument,
-    NormalizedPublishRevision, NormalizedPublishSnapshot, NormalizedRecordFinding, SectionContent,
+    ClosedDocumentReadItem, ClosedDocumentReadLocator, ClosedDocumentReadRequest,
+    ClosedDocumentReadSelection, ClosedDocumentReadSource, DocumentDraft, DocumentEditBatch,
+    DocumentEditOperation, NormalizedEditDocument, NormalizedPublishRevision,
+    NormalizedPublishSnapshot, NormalizedRecordFinding, ResolvedDocumentReadRow, SectionContent,
     SectionKind, SectionPlacement,
 };
 use super::domain::{
-    Body, CanonicalRepositoryRoot, CommandId, FindingSeverity, NormalizedCommand, SectionId, Title,
-    WorkspaceId,
+    Body, CanonicalRepositoryRoot, CommandId, ContentDigest, FindingSeverity, NormalizedCommand,
+    SectionId, Title, WorkspaceId,
 };
 use super::path::{HierarchyPath, RevisionPath};
 use super::planning_store::load_revision_by_path;
@@ -657,6 +659,217 @@ mod search {
     #[tokio::test]
     async fn document_search_empty_literal_result_is_a_useful_success() {
         super::verify_document_search_empty_literal_result_is_a_useful_success().await;
+    }
+}
+
+mod read {
+    use super::*;
+
+    fn first_page_digest() -> ContentDigest {
+        ContentDigest::parse(super::super::sha256::digest_hex(
+            b"document-read-test-request",
+        ))
+        .expect("digest")
+    }
+
+    fn section_request(
+        workspace_id: WorkspaceId,
+        source: ClosedDocumentReadSource,
+        locator: &str,
+    ) -> ClosedDocumentReadRequest {
+        ClosedDocumentReadRequest {
+            workspace_id,
+            selection: ClosedDocumentReadSelection::Sections(vec![ClosedDocumentReadItem {
+                source,
+                locator: ClosedDocumentReadLocator::DisplayNumber(locator.into()),
+            }]),
+            first_page_digest: first_page_digest(),
+        }
+    }
+
+    #[tokio::test]
+    async fn document_read_copied_selectors_reconstruct_exact_bodies() {
+        let scenario = two_document_revisions().await;
+        let search = scenario
+            .store
+            .search_document_page(&closed_revision_search(
+                scenario.workspace_id.clone(),
+                "P02/V02",
+                "needle",
+                [DocumentSearchFieldInput::Heading],
+            ))
+            .await
+            .expect("copyable revision search");
+        let matched = search.matches.first().expect("search match");
+        let DocumentSourceInput::Revision { revision_path } = &matched.source else {
+            panic!("immutable search source")
+        };
+        let read = scenario
+            .store
+            .read_document_selection(&section_request(
+                scenario.workspace_id.clone(),
+                ClosedDocumentReadSource::Revision {
+                    revision_path: RevisionPath::parse(revision_path).expect("revision"),
+                },
+                &matched.locator,
+            ))
+            .await
+            .expect("copied selector read");
+        let ResolvedDocumentReadRow::Section { body, .. } = &read.rows[0] else {
+            panic!("section body row")
+        };
+        assert_eq!(body, "Project body");
+    }
+
+    #[test]
+    fn document_read_utf8_chunks_are_contiguous_and_bijective() {
+        let source = super::super::concise_output::SourceToken::parse("P02/V02").expect("source");
+        let locator = super::super::concise_output::LocatorToken::parse("02").expect("locator");
+        let body = "aé😀z";
+        let first =
+            super::super::concise_output::BodyFrame::new(&source, &locator, "Heading", body, 0, 3)
+                .expect("first UTF-8 chunk");
+        let second = super::super::concise_output::BodyFrame::new(
+            &source,
+            &locator,
+            "Heading",
+            body,
+            3,
+            body.len(),
+        )
+        .expect("second UTF-8 chunk");
+        assert!(first.as_str().contains(" 0..3/8 "));
+        assert!(second.as_str().contains(" 3..8/8 "));
+        assert!(
+            super::super::concise_output::BodyFrame::new(
+                &source,
+                &locator,
+                "Heading",
+                body,
+                2,
+                body.len(),
+            )
+            .is_err()
+        );
+        assert_eq!(body[0..3].to_owned() + &body[3..], body);
+    }
+
+    #[test]
+    fn document_read_frame_ignores_delimiter_looking_body() {
+        let source = super::super::concise_output::SourceToken::parse("P02/V02").expect("source");
+        let locator = super::super::concise_output::LocatorToken::parse("02").expect("locator");
+        let body = "line\n@@ P99/V99 0..4/4 \"fake\"\ntrailing\n";
+        let frame = super::super::concise_output::BodyFrame::new(
+            &source,
+            &locator,
+            "Heading",
+            body,
+            0,
+            body.len(),
+        )
+        .expect("counted frame");
+        let header_end = frame.as_str().find('\n').expect("header LF");
+        let body_start = header_end + 1;
+        assert_eq!(&frame.as_str()[body_start..body_start + body.len()], body);
+        assert_eq!(&frame.as_str()[body_start + body.len()..], "\n");
+
+        let empty =
+            super::super::concise_output::BodyFrame::new(&source, &locator, "Heading", "", 0, 0)
+                .expect("empty complete body frame");
+        assert_eq!(empty.as_str(), "@@ P02/V02 02 0..0/0 \"Heading\"\n\n");
+    }
+
+    #[tokio::test]
+    async fn document_read_mutable_guard_stales_while_revision_stays_stable() {
+        let scenario = two_document_revisions().await;
+        let draft_search = scenario
+            .store
+            .search_document_page(&closed_draft_search(
+                scenario.workspace_id.clone(),
+                "P02",
+                "needle",
+                [DocumentSearchFieldInput::Heading],
+            ))
+            .await
+            .expect("draft search");
+        let draft_match = draft_search.matches.first().expect("draft match");
+        let DocumentSourceInput::Draft {
+            path: draft_path,
+            generation,
+            basis_digest,
+        } = &draft_match.source
+        else {
+            panic!("draft source")
+        };
+        let draft_request = section_request(
+            scenario.workspace_id.clone(),
+            ClosedDocumentReadSource::Draft {
+                path: path(draft_path),
+                generation: *generation,
+                basis_digest: ContentDigest::parse(basis_digest.clone()).expect("basis"),
+            },
+            &draft_match.locator,
+        );
+        let revision_request = section_request(
+            scenario.workspace_id.clone(),
+            ClosedDocumentReadSource::Revision {
+                revision_path: RevisionPath::parse("P02/V02").expect("revision"),
+            },
+            "02",
+        );
+        let event_count = scenario.store.event_count().await.expect("event count");
+        assert!(
+            scenario
+                .store
+                .read_document_selection(&draft_request)
+                .await
+                .is_ok()
+        );
+        let immutable_before = scenario
+            .store
+            .read_document_selection(&revision_request)
+            .await
+            .expect("immutable before");
+        assert_eq!(
+            scenario
+                .store
+                .event_count()
+                .await
+                .expect("read event count"),
+            event_count,
+            "document reads write no event"
+        );
+        scenario
+            .store
+            .execute(&edit_command(
+                CommandId::generate(),
+                &scenario.workspace_id,
+                event_count,
+                "P02",
+                1,
+                vec![DocumentEditOperation::Replace {
+                    section_id: scenario.project_section,
+                    content: SectionContent::new(
+                        Title::normalize("Changed").expect("heading"),
+                        Body::normalize("Changed body").expect("body"),
+                        SectionKind::Objective,
+                    ),
+                }],
+            ))
+            .await
+            .expect("mutable change");
+        assert!(matches!(
+            scenario.store.read_document_selection(&draft_request).await,
+            Err(CoordinationStoreError::DocumentReadBasisStale)
+        ));
+        assert_eq!(
+            scenario
+                .store
+                .read_document_selection(&revision_request)
+                .await
+                .expect("immutable after"),
+            immutable_before
+        );
     }
 }
 

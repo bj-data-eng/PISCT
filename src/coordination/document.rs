@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::sha256;
 
 use super::{
+    concise_output::{DigestToken, LocatorToken, SourceToken},
     domain::{
         Body, CommandId, ContentDigest, DocumentId, DocumentRevisionId, EntityId, FindingId,
         FindingSeverity, NormalizedCreateIntent, PlanningSnapshotId, RepositoryId, SectionId,
@@ -39,6 +40,7 @@ pub(super) enum DocumentError {
     ArchivedAncestor,
     TooManySections,
     InvalidReadBound { field: &'static str },
+    UnknownReadLocator(String),
     DuplicateRevisionSelection(RevisionPath),
     EmptyRevisionSelection,
 }
@@ -77,6 +79,9 @@ impl fmt::Display for DocumentError {
             }
             Self::TooManySections => formatter.write_str("document contains too many sections"),
             Self::InvalidReadBound { field } => write!(formatter, "{field} is outside its bound"),
+            Self::UnknownReadLocator(locator) => {
+                write!(formatter, "document locator '{locator}' does not exist")
+            }
             Self::DuplicateRevisionSelection(path) => {
                 write!(formatter, "revision '{path}' was selected more than once")
             }
@@ -85,6 +90,115 @@ impl fmt::Display for DocumentError {
             }
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ClosedDocumentReadSource {
+    Revision {
+        revision_path: RevisionPath,
+    },
+    Draft {
+        path: HierarchyPath,
+        generation: u64,
+        basis_digest: ContentDigest,
+    },
+}
+
+impl ClosedDocumentReadSource {
+    pub(super) fn document_path(&self) -> &HierarchyPath {
+        match self {
+            Self::Revision { revision_path } => revision_path.document(),
+            Self::Draft { path, .. } => path,
+        }
+    }
+
+    pub(super) fn input(&self) -> super::role::DocumentSourceInput {
+        match self {
+            Self::Revision { revision_path } => super::role::DocumentSourceInput::Revision {
+                revision_path: revision_path.to_string(),
+            },
+            Self::Draft {
+                path,
+                generation,
+                basis_digest,
+            } => super::role::DocumentSourceInput::Draft {
+                path: path.to_string(),
+                generation: *generation,
+                basis_digest: basis_digest.as_str().to_owned(),
+            },
+        }
+    }
+
+    pub(super) fn token(&self) -> Result<SourceToken, DocumentError> {
+        match self {
+            Self::Revision { revision_path } => Ok(SourceToken::revision(revision_path)),
+            Self::Draft {
+                path,
+                generation,
+                basis_digest,
+            } => SourceToken::draft(path, *generation, &DigestToken::from_content(basis_digest))
+                .map_err(|_| DocumentError::InvalidReadBound { field: "source" }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ClosedDocumentReadLocator {
+    DisplayNumber(String),
+    Archived(SectionId),
+}
+
+impl ClosedDocumentReadLocator {
+    pub(super) fn token(&self) -> Result<LocatorToken, DocumentError> {
+        match self {
+            Self::DisplayNumber(number) => LocatorToken::display_number(number)
+                .map_err(|_| DocumentError::InvalidReadBound { field: "locator" }),
+            Self::Archived(section_id) => Ok(LocatorToken::archived(section_id)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ClosedDocumentReadItem {
+    pub(super) source: ClosedDocumentReadSource,
+    pub(super) locator: ClosedDocumentReadLocator,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ClosedDocumentReadSelection {
+    Outline(ClosedDocumentReadSource),
+    Sections(Vec<ClosedDocumentReadItem>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ClosedDocumentReadRequest {
+    pub(super) workspace_id: WorkspaceId,
+    pub(super) selection: ClosedDocumentReadSelection,
+    pub(super) first_page_digest: ContentDigest,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ResolvedDocumentReadRow {
+    Outline {
+        source: super::role::DocumentSourceInput,
+        source_token: SourceToken,
+        locator: LocatorToken,
+        heading: String,
+    },
+    Section {
+        source: super::role::DocumentSourceInput,
+        source_token: SourceToken,
+        locator: LocatorToken,
+        heading: String,
+        body: String,
+        body_digest: ContentDigest,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ResolvedDocumentRead {
+    pub(super) read_basis_digest: ContentDigest,
+    pub(super) rows: Vec<ResolvedDocumentReadRow>,
 }
 
 impl std::error::Error for DocumentError {}
@@ -1284,4 +1398,52 @@ pub(super) fn truncate_utf8(value: &str, byte_limit: usize) -> String {
         end -= 1;
     }
     value[..end].to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closed_read_sources_reuse_copyable_search_tokens() {
+        let revision = ClosedDocumentReadSource::Revision {
+            revision_path: RevisionPath::parse("P01/I01/S01/C01/T01/V01").expect("revision"),
+        };
+        assert_eq!(
+            revision.token().expect("revision token").as_str(),
+            "P01/I01/S01/C01/T01/V01"
+        );
+        let draft = ClosedDocumentReadSource::Draft {
+            path: HierarchyPath::parse("P01/I01/S01/C01/T01").expect("path"),
+            generation: 7,
+            basis_digest: ContentDigest::parse(
+                "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            )
+            .expect("digest"),
+        };
+        assert_eq!(
+            draft.token().expect("draft token").as_str(),
+            "draft:P01/I01/S01/C01/T01/G7@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        );
+    }
+
+    #[test]
+    fn closed_read_locators_preserve_numeric_and_archived_identity() {
+        let numeric = ClosedDocumentReadLocator::DisplayNumber("01.02".into());
+        assert_eq!(numeric.token().expect("numeric").as_str(), "01.02");
+        let section_id =
+            SectionId::parse("00000000-0000-7000-8000-000000000001").expect("section id");
+        let archived = ClosedDocumentReadLocator::Archived(section_id.clone());
+        assert_eq!(
+            archived.token().expect("archived").as_str(),
+            format!("@{section_id}")
+        );
+    }
+
+    #[test]
+    fn truncate_utf8_stops_only_at_scalar_boundaries() {
+        assert_eq!(truncate_utf8("aé😀z", 2), "a");
+        assert_eq!(truncate_utf8("aé😀z", 3), "aé");
+        assert_eq!(truncate_utf8("aé😀z", 7), "aé😀");
+    }
 }

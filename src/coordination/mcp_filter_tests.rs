@@ -76,7 +76,7 @@ pub(super) mod router_schema {
         }
 
         assert!(
-            serde_json::from_value::<crate::coordination::role::DocumentReadRequest>(
+            serde_json::from_value::<crate::coordination::role::DocumentReadInput>(
                 serde_json::json!({
                     "path": "P01/I01/S01/C01/T01",
                     "format": "json"
@@ -161,6 +161,56 @@ pub(super) mod router_schema {
 }
 
 pub(super) mod document_tools {
+    pub(super) mod read {
+        #[test]
+        fn continuation_requires_explicit_body_member() {
+            let request = serde_json::json!({
+                "selection": {
+                    "kind": "outline",
+                    "source": {
+                        "kind": "revision",
+                        "revision_path": "P01/V01"
+                    }
+                },
+                "limit": 1,
+                "continuation": {
+                    "read_basis_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    "next_item_index": 1
+                }
+            });
+            assert!(
+                serde_json::from_value::<crate::coordination::role::DocumentReadInput>(request)
+                    .is_err(),
+                "document read continuation must carry its explicit null-or-object body member"
+            );
+        }
+
+        #[tokio::test]
+        async fn copied_selector_returns_exact_counted_body_with_delimiter_text() {
+            crate::coordination::mcp::tests::document_tools::read::verify_copied_selector_returns_exact_counted_body_with_delimiter_text().await;
+        }
+
+        #[tokio::test]
+        async fn utf8_chunk_continuations_reconstruct_exact_body() {
+            crate::coordination::mcp::tests::document_tools::read::verify_utf8_chunk_continuations_reconstruct_exact_body().await;
+        }
+
+        #[tokio::test]
+        async fn outline_pages_are_minimal_and_copyable() {
+            crate::coordination::mcp::tests::document_tools::read::verify_outline_pages_are_minimal_and_copyable().await;
+        }
+
+        #[tokio::test]
+        async fn mutable_read_stales_without_disturbing_revision() {
+            crate::coordination::mcp::tests::document_tools::read::verify_mutable_read_stales_without_disturbing_revision().await;
+        }
+
+        #[tokio::test]
+        async fn invalid_and_missing_reads_fail_closed_without_writes() {
+            crate::coordination::mcp::tests::document_tools::read::verify_invalid_and_missing_reads_fail_closed_without_writes().await;
+        }
+    }
+
     pub(super) mod search {
         use crate::coordination::role::DocumentSearchInput;
 

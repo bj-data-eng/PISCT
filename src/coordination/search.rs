@@ -12,7 +12,11 @@ use super::sha256;
 
 use super::{
     concise_output::{AsciiJsonString, DigestToken, LocatorToken, SourceToken},
-    document::{DocumentRead, RevisionSnapshot, SectionSnapshot, display_numbers, truncate_utf8},
+    document::{
+        ClosedDocumentReadLocator, ClosedDocumentReadRequest, ClosedDocumentReadSelection,
+        ClosedDocumentReadSource, DocumentRead, ResolvedDocumentRead, ResolvedDocumentReadRow,
+        RevisionSnapshot, SectionSnapshot, display_numbers, truncate_utf8,
+    },
     domain::{
         ContentDigest, ContextDigest, DocumentRevisionId, PlanningSnapshotId, SectionId, Title,
         WorkspaceId,
@@ -512,6 +516,67 @@ impl CoordinationStore {
         let revision = load_revision_by_path(&connection, workspace_id, path).await?;
         DocumentRead::from_revision(&revision, offset, limit, body_limit)
             .map_err(CoordinationStoreError::Document)
+    }
+
+    pub(super) async fn read_document_selection(
+        &self,
+        request: &ClosedDocumentReadRequest,
+    ) -> Result<ResolvedDocumentRead, CoordinationStoreError> {
+        let mut connection = self.database.connect()?;
+        let transaction = super::transaction_boundary::begin_deferred_read(&mut connection).await?;
+        let mut sources = std::collections::BTreeMap::new();
+        let ordered_sources = match &request.selection {
+            ClosedDocumentReadSelection::Outline(source) => vec![source],
+            ClosedDocumentReadSelection::Sections(items) => {
+                items.iter().map(|item| &item.source).collect()
+            }
+        };
+        for source in &ordered_sources {
+            let key = source.token()?.as_str().to_owned();
+            if let std::collections::btree_map::Entry::Vacant(entry) = sources.entry(key) {
+                let resolved =
+                    resolve_document_read_source(&transaction, &request.workspace_id, source)
+                        .await?;
+                entry.insert(resolved);
+            }
+        }
+
+        let read_basis_digest =
+            document_read_basis_digest(&request.first_page_digest, &ordered_sources, &sources)?;
+        let rows = match &request.selection {
+            ClosedDocumentReadSelection::Outline(source) => {
+                let key = source.token()?.as_str().to_owned();
+                outline_rows(
+                    source,
+                    sources.get(&key).ok_or_else(|| {
+                        CoordinationStoreError::CorruptPlanningData(
+                            "resolved document outline source disappeared".into(),
+                        )
+                    })?,
+                )?
+            }
+            ClosedDocumentReadSelection::Sections(items) => {
+                let mut rows = Vec::with_capacity(items.len());
+                for item in items {
+                    let key = item.source.token()?.as_str().to_owned();
+                    rows.push(section_body_row(
+                        &item.source,
+                        &item.locator,
+                        sources.get(&key).ok_or_else(|| {
+                            CoordinationStoreError::CorruptPlanningData(
+                                "resolved document section source disappeared".into(),
+                            )
+                        })?,
+                    )?);
+                }
+                rows
+            }
+        };
+        transaction.commit().await?;
+        Ok(ResolvedDocumentRead {
+            read_basis_digest,
+            rows,
+        })
     }
 
     pub(super) async fn search_document_page(
@@ -1229,45 +1294,7 @@ async fn resolve_closed_search_basis(
 ) -> Result<(ContentDigest, Vec<ResolvedClosedSource>), CoordinationStoreError> {
     let mut sources = match &request.basis {
         ClosedDocumentSearchBasis::Drafts { scope } => {
-            let mut rows = connection
-                .sql_query(
-                    "SELECT entity.canonical_path
-                     FROM coordination_entity_projection entity
-                     JOIN coordination_document_projection document
-                       ON document.entity_id = entity.entity_id
-                     WHERE entity.workspace_id = ? AND entity.archived = 0
-                       AND (entity.canonical_path = ? OR entity.canonical_path LIKE ?)
-                     ORDER BY entity.canonical_path COLLATE BINARY",
-                    vec![
-                        Value::Text(request.workspace_id.to_string()),
-                        Value::Text(scope.to_string()),
-                        Value::Text(format!("{scope}/%")),
-                    ],
-                )
-                .await?;
-            let mut paths = Vec::new();
-            while let Some(row) = rows.next().await? {
-                paths.push(
-                    HierarchyPath::parse(&row.get::<String>(0)?)
-                        .map_err(super::domain::ModelError::from)?,
-                );
-            }
-            if paths.is_empty() {
-                return Err(CoordinationStoreError::UnknownEntity(scope.clone()));
-            }
-            let mut sources = Vec::with_capacity(paths.len());
-            for path in paths {
-                let (_, draft) = load_document(connection, &request.workspace_id, &path).await?;
-                sources.push(ResolvedClosedSource {
-                    entity_path: path,
-                    revision_path: None,
-                    generation: Some(draft.generation()),
-                    content_digest: None,
-                    title: draft.title().clone(),
-                    sections: draft.sections().to_vec(),
-                });
-            }
-            sources
+            resolved_draft_sources(connection, &request.workspace_id, scope).await?
         }
         ClosedDocumentSearchBasis::ExplicitRevisions { revision_paths } => {
             let mut sources = Vec::with_capacity(revision_paths.len());
@@ -1543,6 +1570,297 @@ fn closed_basis_digest(
         }
     }
     ContentDigest::parse(sha256::digest_hex(&framed)).map_err(CoordinationStoreError::from)
+}
+
+async fn resolved_draft_sources(
+    connection: &turso::Connection,
+    workspace_id: &WorkspaceId,
+    scope: &HierarchyPath,
+) -> Result<Vec<ResolvedClosedSource>, CoordinationStoreError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT entity.canonical_path
+             FROM coordination_entity_projection entity
+             JOIN coordination_document_projection document
+               ON document.entity_id = entity.entity_id
+             WHERE entity.workspace_id = ? AND entity.archived = 0
+               AND (entity.canonical_path = ? OR entity.canonical_path LIKE ?)
+             ORDER BY entity.canonical_path COLLATE BINARY",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(scope.to_string()),
+                Value::Text(format!("{scope}/%")),
+            ],
+        )
+        .await?;
+    let mut paths = Vec::new();
+    while let Some(row) = rows.next().await? {
+        paths.push(
+            HierarchyPath::parse(&row.get::<String>(0)?)
+                .map_err(super::domain::ModelError::from)?,
+        );
+    }
+    if paths.is_empty() {
+        return Err(CoordinationStoreError::UnknownEntity(scope.clone()));
+    }
+    let mut sources = Vec::with_capacity(paths.len());
+    for path in paths {
+        let (_, draft) = load_document(connection, workspace_id, &path).await?;
+        sources.push(ResolvedClosedSource {
+            entity_path: path,
+            revision_path: None,
+            generation: Some(draft.generation()),
+            content_digest: None,
+            title: draft.title().clone(),
+            sections: draft.sections().to_vec(),
+        });
+    }
+    Ok(sources)
+}
+
+async fn resolve_document_read_source(
+    connection: &turso::Connection,
+    workspace_id: &WorkspaceId,
+    source: &ClosedDocumentReadSource,
+) -> Result<ResolvedClosedSource, CoordinationStoreError> {
+    match source {
+        ClosedDocumentReadSource::Revision { revision_path } => {
+            let revision = load_revision_by_path(connection, workspace_id, revision_path).await?;
+            let expected_digest = revision.validated_content_digest()?;
+            if expected_digest != revision.content_digest {
+                return Err(CoordinationStoreError::RevisionDigestMismatch {
+                    revision: revision.revision_path,
+                    expected: expected_digest,
+                    observed: revision.content_digest,
+                });
+            }
+            Ok(resolved_revision_source(revision))
+        }
+        ClosedDocumentReadSource::Draft {
+            path,
+            generation,
+            basis_digest,
+        } => {
+            let (_, current) = load_document(connection, workspace_id, path).await?;
+            if current.generation() != *generation {
+                return Err(CoordinationStoreError::DocumentReadBasisStale);
+            }
+            let mut scope = Some(path.clone());
+            while let Some(candidate_scope) = scope {
+                let candidate_digest =
+                    match bounded_draft_basis_digest(connection, workspace_id, &candidate_scope)
+                        .await
+                    {
+                        Ok(digest) => digest,
+                        Err(CoordinationStoreError::UnknownEntity(_)) => {
+                            scope = candidate_scope.parent();
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    };
+                if candidate_digest == *basis_digest {
+                    return Ok(ResolvedClosedSource {
+                        entity_path: path.clone(),
+                        revision_path: None,
+                        generation: Some(*generation),
+                        content_digest: None,
+                        title: current.title().clone(),
+                        sections: current.sections().to_vec(),
+                    });
+                }
+                scope = candidate_scope.parent();
+            }
+            Err(CoordinationStoreError::DocumentReadBasisStale)
+        }
+    }
+}
+
+async fn bounded_draft_basis_digest(
+    connection: &turso::Connection,
+    workspace_id: &WorkspaceId,
+    scope: &HierarchyPath,
+) -> Result<ContentDigest, CoordinationStoreError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT entity.canonical_path, document.generation
+             FROM coordination_entity_projection entity
+             JOIN coordination_document_projection document
+               ON document.entity_id = entity.entity_id
+             WHERE entity.workspace_id = ? AND entity.archived = 0
+               AND (entity.canonical_path = ? OR entity.canonical_path LIKE ?)
+             ORDER BY entity.canonical_path COLLATE BINARY",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(scope.to_string()),
+                Value::Text(format!("{scope}/%")),
+            ],
+        )
+        .await?;
+    let mut framed = Vec::new();
+    append_digest_part(
+        &mut framed,
+        b"surgeist-agent:coordination:document-search-basis:v1",
+    );
+    let mut candidates = 0_usize;
+    let mut identity_bytes = 0_usize;
+    while let Some(row) = rows.next().await? {
+        candidates = candidates
+            .checked_add(1)
+            .ok_or(CoordinationStoreError::DocumentReadBasisTooBroad)?;
+        if candidates > MAX_SEARCH_CANDIDATES {
+            return Err(CoordinationStoreError::DocumentReadBasisTooBroad);
+        }
+        let raw_path = row.get::<String>(0)?;
+        identity_bytes = identity_bytes
+            .checked_add(raw_path.len())
+            .ok_or(CoordinationStoreError::DocumentReadBasisTooBroad)?;
+        if identity_bytes > MAX_SEARCH_CANDIDATE_IDENTITY_BYTES {
+            return Err(CoordinationStoreError::DocumentReadBasisTooBroad);
+        }
+        let path = HierarchyPath::parse(&raw_path).map_err(super::domain::ModelError::from)?;
+        let generation = u64::try_from(row.get::<i64>(1)?).map_err(|_| {
+            CoordinationStoreError::CorruptPlanningData(
+                "document read draft generation is negative".into(),
+            )
+        })?;
+        append_digest_part(&mut framed, path.to_string().as_bytes());
+        append_digest_part(&mut framed, &generation.to_be_bytes());
+    }
+    if candidates == 0 {
+        return Err(CoordinationStoreError::UnknownEntity(scope.clone()));
+    }
+    ContentDigest::parse(sha256::digest_hex(&framed)).map_err(CoordinationStoreError::from)
+}
+
+fn document_read_basis_digest(
+    first_page_digest: &ContentDigest,
+    ordered_sources: &[&ClosedDocumentReadSource],
+    sources: &BTreeMap<String, ResolvedClosedSource>,
+) -> Result<ContentDigest, CoordinationStoreError> {
+    let mut framed = Vec::new();
+    append_digest_part(
+        &mut framed,
+        b"surgeist-agent:coordination:document-read-basis:v1",
+    );
+    append_digest_part(&mut framed, first_page_digest.as_str().as_bytes());
+    for source in ordered_sources {
+        let token = source.token()?;
+        append_digest_part(&mut framed, token.as_str().as_bytes());
+        let resolved = sources.get(token.as_str()).ok_or_else(|| {
+            CoordinationStoreError::CorruptPlanningData(
+                "document read basis source was not resolved".into(),
+            )
+        })?;
+        match source {
+            ClosedDocumentReadSource::Revision { revision_path } => {
+                if resolved.revision_path.as_ref() != Some(revision_path) {
+                    return Err(CoordinationStoreError::CorruptPlanningData(
+                        "document read revision identity changed during resolution".into(),
+                    ));
+                }
+                append_digest_part(
+                    &mut framed,
+                    resolved
+                        .content_digest
+                        .as_ref()
+                        .ok_or_else(|| {
+                            CoordinationStoreError::CorruptPlanningData(
+                                "document read revision has no content digest".into(),
+                            )
+                        })?
+                        .as_str()
+                        .as_bytes(),
+                );
+            }
+            ClosedDocumentReadSource::Draft {
+                generation,
+                basis_digest,
+                ..
+            } => {
+                if resolved.generation != Some(*generation) {
+                    return Err(CoordinationStoreError::DocumentReadBasisStale);
+                }
+                append_digest_part(&mut framed, &generation.to_be_bytes());
+                append_digest_part(&mut framed, basis_digest.as_str().as_bytes());
+            }
+        }
+    }
+    ContentDigest::parse(sha256::digest_hex(&framed)).map_err(CoordinationStoreError::from)
+}
+
+fn outline_rows(
+    source: &ClosedDocumentReadSource,
+    resolved: &ResolvedClosedSource,
+) -> Result<Vec<ResolvedDocumentReadRow>, CoordinationStoreError> {
+    let source_input = source.input();
+    let source_token = source.token()?;
+    let mut rows = vec![ResolvedDocumentReadRow::Outline {
+        source: source_input.clone(),
+        source_token: source_token.clone(),
+        locator: LocatorToken::outline(),
+        heading: resolved.title.as_str().to_owned(),
+    }];
+    let numbers = display_numbers(&resolved.sections)?;
+    for section in ordered_search_sections(&resolved.sections)? {
+        let locator = match numbers.get(section.section_id()) {
+            Some(number) => LocatorToken::display_number(number).map_err(|_| {
+                CoordinationStoreError::CorruptPlanningData(
+                    "document outline contains an invalid display number".into(),
+                )
+            })?,
+            None if section.archived() => LocatorToken::archived(section.section_id()),
+            None => {
+                return Err(CoordinationStoreError::CorruptPlanningData(
+                    "active document outline section has no display number".into(),
+                ));
+            }
+        };
+        rows.push(ResolvedDocumentReadRow::Outline {
+            source: source_input.clone(),
+            source_token: source_token.clone(),
+            locator,
+            heading: section.heading().as_str().to_owned(),
+        });
+    }
+    Ok(rows)
+}
+
+fn section_body_row(
+    source: &ClosedDocumentReadSource,
+    locator: &ClosedDocumentReadLocator,
+    resolved: &ResolvedClosedSource,
+) -> Result<ResolvedDocumentReadRow, CoordinationStoreError> {
+    let numbers = display_numbers(&resolved.sections)?;
+    let section = match locator {
+        ClosedDocumentReadLocator::DisplayNumber(number) => resolved
+            .sections
+            .iter()
+            .find(|section| numbers.get(section.section_id()) == Some(number)),
+        ClosedDocumentReadLocator::Archived(section_id) => {
+            resolved.sections.iter().find(|section| {
+                section.section_id() == section_id
+                    && section.archived()
+                    && !numbers.contains_key(section_id)
+            })
+        }
+    }
+    .ok_or_else(|| {
+        CoordinationStoreError::Document(super::document::DocumentError::UnknownReadLocator(
+            locator
+                .token()
+                .map_or_else(|_| "invalid".into(), |token| token.as_str().to_owned()),
+        ))
+    })?;
+    let body = section.body().as_str().to_owned();
+    let body_digest = ContentDigest::parse(sha256::digest_hex(body.as_bytes()))?;
+    Ok(ResolvedDocumentReadRow::Section {
+        source: source.input(),
+        source_token: source.token()?,
+        locator: locator.token()?,
+        heading: section.heading().as_str().to_owned(),
+        body,
+        body_digest,
+    })
 }
 
 #[expect(

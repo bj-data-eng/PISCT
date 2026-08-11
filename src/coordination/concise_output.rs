@@ -4,10 +4,12 @@ use serde::Serialize;
 use serde_json::ser::{CharEscape, Formatter};
 
 use super::{
-    document::{MAX_BODY_READ_BYTES, MAX_READ_SECTIONS},
+    document::MAX_READ_SECTIONS,
     domain::{ContentDigest, SectionId},
     path::{HierarchyPath, RevisionPath},
-    role::{DocumentReadRequest, DocumentSearchInput, GitEvidenceRequest},
+    role::{
+        DocumentReadInput, DocumentReadSelectionInput, DocumentSearchInput, GitEvidenceRequest,
+    },
     search::{MAX_SEARCH_QUERY_BYTES, MAX_SEARCH_RESULTS},
     tool_registry::ToolName,
 };
@@ -243,35 +245,50 @@ pub(super) struct ContinuationRequest<'a>(ContinuationRequestKind<'a>);
 
 #[derive(Debug, Clone)]
 enum ContinuationRequestKind<'a> {
-    DocumentRead(&'a DocumentReadRequest),
+    DocumentRead(&'a DocumentReadInput),
     DocumentSearch(&'a DocumentSearchInput),
     GitEvidence(&'a GitEvidenceRequest),
 }
 
 impl<'a> ContinuationRequest<'a> {
     pub(super) fn document_read(
-        request: &'a DocumentReadRequest,
+        request: &'a DocumentReadInput,
     ) -> Result<Self, ConciseOutputError> {
         let tool = ToolName::DocumentRead;
-        if request.format.is_some() {
-            return Err(invalid_continuation(tool, "format"));
-        }
-        if HierarchyPath::parse(&request.path).is_err()
-            && RevisionPath::parse(&request.path).is_err()
-        {
-            return Err(invalid_continuation(tool, "path"));
+        let valid_source = |source: &super::role::DocumentSourceInput| match source {
+            super::role::DocumentSourceInput::Revision { revision_path } => {
+                RevisionPath::parse(revision_path).is_ok()
+            }
+            super::role::DocumentSourceInput::Draft {
+                path,
+                generation,
+                basis_digest,
+            } => {
+                HierarchyPath::parse(path).is_ok()
+                    && *generation <= i64::MAX as u64
+                    && DigestToken::parse(basis_digest).is_ok()
+            }
+        };
+        let selection_valid = match &request.selection {
+            DocumentReadSelectionInput::Outline { source } => valid_source(source),
+            DocumentReadSelectionInput::Sections { items } => {
+                !items.is_empty()
+                    && items.len() <= MAX_READ_SECTIONS
+                    && items.iter().all(|item| {
+                        valid_source(&item.source)
+                            && LocatorToken::parse(&item.locator).is_ok()
+                            && item.locator != "outline"
+                    })
+            }
+        };
+        if !selection_valid {
+            return Err(invalid_continuation(tool, "selection"));
         }
         if request
             .limit
             .is_some_and(|limit| limit == 0 || limit as usize > MAX_READ_SECTIONS)
         {
             return Err(invalid_continuation(tool, "limit"));
-        }
-        if request
-            .body_limit_bytes
-            .is_some_and(|limit| limit == 0 || limit as usize > MAX_BODY_READ_BYTES)
-        {
-            return Err(invalid_continuation(tool, "body_limit_bytes"));
         }
         Ok(Self(ContinuationRequestKind::DocumentRead(request)))
     }
@@ -322,25 +339,7 @@ impl<'a> ContinuationRequest<'a> {
 
     fn canonical_json(&self) -> Result<String, ConciseOutputError> {
         match self.0 {
-            ContinuationRequestKind::DocumentRead(request) => {
-                #[derive(Serialize)]
-                struct WireRequest<'a> {
-                    path: &'a str,
-                    #[serde(skip_serializing_if = "Option::is_none")]
-                    offset: Option<u32>,
-                    #[serde(skip_serializing_if = "Option::is_none")]
-                    limit: Option<u32>,
-                    #[serde(skip_serializing_if = "Option::is_none")]
-                    body_limit_bytes: Option<u32>,
-                }
-
-                ascii_json(&WireRequest {
-                    path: &request.path,
-                    offset: request.offset,
-                    limit: request.limit,
-                    body_limit_bytes: request.body_limit_bytes,
-                })
-            }
+            ContinuationRequestKind::DocumentRead(request) => ascii_json(request),
             ContinuationRequestKind::DocumentSearch(request) => ascii_json(request),
             ContinuationRequestKind::GitEvidence(request) => {
                 #[derive(Serialize)]
@@ -742,12 +741,17 @@ mod tests {
             })
         ));
 
-        let document_read = DocumentReadRequest {
-            path: "P01/I01/S01/C01/T01/V01".into(),
-            offset: Some(1),
+        let document_read = DocumentReadInput {
+            selection: DocumentReadSelectionInput::Sections {
+                items: vec![super::super::role::DocumentReadItemInput {
+                    source: super::super::role::DocumentSourceInput::Revision {
+                        revision_path: "P01/I01/S01/C01/T01/V01".into(),
+                    },
+                    locator: "01".into(),
+                }],
+            },
             limit: Some(32),
-            body_limit_bytes: Some(1024),
-            format: None,
+            continuation: None,
         };
         let request = ContinuationRequest::document_read(&document_read)
             .expect("schema-valid document_read request");
@@ -757,7 +761,7 @@ mod tests {
             continuation.as_str(),
             concat!(
                 "--next document_read ",
-                r#"{"path":"P01/I01/S01/C01/T01/V01","offset":1,"limit":32,"body_limit_bytes":1024}"#,
+                r#"{"selection":{"kind":"sections","items":[{"source":{"kind":"revision","revision_path":"P01/I01/S01/C01/T01/V01"},"locator":"01"}]},"limit":32}"#,
                 "\n"
             )
         );

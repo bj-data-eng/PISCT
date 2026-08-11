@@ -4,13 +4,15 @@ use turso::Value;
 
 use super::{
     concise_output::{
-        ConciseOutputError, ContinuationLine, ContinuationRequest, DigestToken, LocatorToken,
-        ResponseByteBudget, SourceToken,
+        AsciiJsonString, BodyFrame, ConciseOutputBuilder, ConciseOutputError, ContinuationLine,
+        ContinuationRequest, DigestToken, LocatorToken, ResponseByteBudget, SourceToken,
     },
     dashboard_projection::{self, DashboardSnapshotError, SerializedDashboardSnapshot},
     document::{
-        DocumentEditBatch, DocumentEditOperation, NormalizedEditDocument,
-        NormalizedPublishRevision, SectionContent, SectionPlacement,
+        ClosedDocumentReadItem, ClosedDocumentReadLocator, ClosedDocumentReadRequest,
+        ClosedDocumentReadSelection, ClosedDocumentReadSource, DocumentEditBatch,
+        DocumentEditOperation, NormalizedEditDocument, NormalizedPublishRevision,
+        ResolvedDocumentRead, ResolvedDocumentReadRow, SectionContent, SectionPlacement,
     },
     domain::{
         Body, CanonicalRepositoryRoot, CommandId, ContentDigest, ContextDigest, NormalizedCommand,
@@ -23,7 +25,9 @@ use super::{
     },
     path::{EntityKind, HierarchyPath, RevisionPath},
     role::{
-        CoordinatorEditRequest, DependencyEditInput, DocumentEditInput, DocumentReadRequest,
+        CoordinatorEditRequest, DependencyEditInput, DocumentBodyContinuationInput,
+        DocumentEditInput, DocumentReadContinuationInput, DocumentReadInput, DocumentReadItemInput,
+        DocumentReadRequest, DocumentReadSelectionInput, DocumentReadView,
         DocumentSearchArchivedInput, DocumentSearchBasisInput, DocumentSearchInput,
         DocumentSearchQueryInput, DocumentSearchView, DocumentSourceInput, DocumentView,
         GitEvidenceRequest, GitEvidenceView, OperationResult, ReadFormat, SectionKindInput,
@@ -218,6 +222,267 @@ impl DocumentMutationDecision {
 enum DependencyMutationDecision {
     Add(String),
     Remove(String),
+}
+
+#[derive(Debug)]
+struct NormalizedDocumentRead {
+    request: DocumentReadInput,
+    closed: ClosedDocumentReadRequest,
+    limit: usize,
+    start_index: usize,
+}
+
+fn normalize_document_read(
+    request: DocumentReadInput,
+    workspace_id: WorkspaceId,
+) -> Result<NormalizedDocumentRead, ToolError> {
+    if request.continuation.is_some() && request.limit.is_none() {
+        return Err(invalid(
+            "document read continuation must repeat the normalized limit",
+        ));
+    }
+    let limit = usize::try_from(request.limit.unwrap_or(32))
+        .map_err(|_| invalid("document read limit is too large"))?;
+    if limit == 0 || limit > super::document::MAX_READ_SECTIONS {
+        return Err(invalid("document read limit must be in 1..=128"));
+    }
+    let (selection, normalized_selection) = normalize_document_read_selection(request.selection)?;
+    let first_project = match &selection {
+        ClosedDocumentReadSelection::Outline(source) => project_of(source.document_path()),
+        ClosedDocumentReadSelection::Sections(items) => project_of(
+            items
+                .first()
+                .expect("nonempty section selection was normalized")
+                .source
+                .document_path(),
+        ),
+    };
+    let same_project = match &selection {
+        ClosedDocumentReadSelection::Outline(_) => true,
+        ClosedDocumentReadSelection::Sections(items) => items
+            .iter()
+            .all(|item| project_of(item.source.document_path()) == first_project),
+    };
+    if !same_project {
+        return Err(invalid(
+            "document read selections must belong to one canonical project",
+        ));
+    }
+
+    let mut normalized = DocumentReadInput {
+        selection: normalized_selection,
+        limit: Some(u32::try_from(limit).expect("bounded document read limit")),
+        continuation: None,
+    };
+    let first_page_bytes = serde_json::to_vec(&normalized).map_err(tool_error)?;
+    let first_page_digest =
+        ContentDigest::parse(super::sha256::digest_hex(&first_page_bytes)).map_err(tool_error)?;
+    let start_index = request
+        .continuation
+        .as_ref()
+        .map_or(Ok(0_usize), |continuation| {
+            if continuation.next_item_index > i64::MAX as u64 {
+                return Err(invalid("document read continuation index is too large"));
+            }
+            usize::try_from(continuation.next_item_index)
+                .map_err(|_| invalid("document read continuation index is too large"))
+        })?;
+    normalized.continuation = request
+        .continuation
+        .map(|continuation| {
+            normalize_document_read_continuation(continuation, &normalized.selection)
+        })
+        .transpose()?;
+    if serde_json::to_vec(&normalized).map_err(tool_error)?.len()
+        > super::concise_output::MAX_CONCISE_RESPONSE_BYTES
+    {
+        return Err(ToolError::Domain(super::mcp::ToolFailure {
+            code: "request_too_large",
+            message: "document_read request exceeds one MiB".into(),
+            retryable: false,
+            path: Some(first_project.to_string()),
+            expected_generation: None,
+            observed_generation: None,
+        }));
+    }
+    Ok(NormalizedDocumentRead {
+        request: normalized,
+        closed: ClosedDocumentReadRequest {
+            workspace_id,
+            selection,
+            first_page_digest,
+        },
+        limit,
+        start_index,
+    })
+}
+
+pub(super) fn document_read_anchor(
+    request: &DocumentReadInput,
+) -> Result<HierarchyPath, ToolError> {
+    let source = match &request.selection {
+        DocumentReadSelectionInput::Outline { source } => source,
+        DocumentReadSelectionInput::Sections { items } => {
+            &items
+                .first()
+                .ok_or_else(|| invalid("document read sections require 1..=128 items"))?
+                .source
+        }
+    };
+    match source {
+        DocumentSourceInput::Revision { revision_path } => RevisionPath::parse(revision_path)
+            .map(|revision| revision.document().clone())
+            .map_err(invalid),
+        DocumentSourceInput::Draft { path, .. } => parse_path(path),
+    }
+}
+
+fn normalize_document_read_selection(
+    selection: DocumentReadSelectionInput,
+) -> Result<(ClosedDocumentReadSelection, DocumentReadSelectionInput), ToolError> {
+    match selection {
+        DocumentReadSelectionInput::Outline { source } => {
+            let (source, normalized) = normalize_document_read_source(source)?;
+            Ok((
+                ClosedDocumentReadSelection::Outline(source),
+                DocumentReadSelectionInput::Outline { source: normalized },
+            ))
+        }
+        DocumentReadSelectionInput::Sections { items } => {
+            if items.is_empty() || items.len() > super::document::MAX_READ_SECTIONS {
+                return Err(invalid("document read sections require 1..=128 items"));
+            }
+            let mut closed = Vec::with_capacity(items.len());
+            let mut normalized = Vec::with_capacity(items.len());
+            let mut distinct = std::collections::BTreeSet::new();
+            for item in items {
+                let (source, source_input) = normalize_document_read_source(item.source)?;
+                let (locator, locator_input) = normalize_document_read_locator(&item.locator)?;
+                let normalized_item = DocumentReadItemInput {
+                    source: source_input,
+                    locator: locator_input,
+                };
+                if !distinct.insert(normalized_item.clone()) {
+                    return Err(invalid("document read section selectors must be distinct"));
+                }
+                closed.push(ClosedDocumentReadItem { source, locator });
+                normalized.push(normalized_item);
+            }
+            Ok((
+                ClosedDocumentReadSelection::Sections(closed),
+                DocumentReadSelectionInput::Sections { items: normalized },
+            ))
+        }
+    }
+}
+
+fn normalize_document_read_source(
+    source: DocumentSourceInput,
+) -> Result<(ClosedDocumentReadSource, DocumentSourceInput), ToolError> {
+    match source {
+        DocumentSourceInput::Revision { revision_path } => {
+            let revision_path = RevisionPath::parse(&revision_path).map_err(invalid)?;
+            SourceToken::revision(&revision_path);
+            Ok((
+                ClosedDocumentReadSource::Revision {
+                    revision_path: revision_path.clone(),
+                },
+                DocumentSourceInput::Revision {
+                    revision_path: revision_path.to_string(),
+                },
+            ))
+        }
+        DocumentSourceInput::Draft {
+            path,
+            generation,
+            basis_digest,
+        } => {
+            let path = parse_path(&path)?;
+            if generation > i64::MAX as u64 {
+                return Err(invalid("document draft generation is too large"));
+            }
+            let basis_digest = ContentDigest::parse(basis_digest).map_err(invalid)?;
+            SourceToken::draft(&path, generation, &DigestToken::from_content(&basis_digest))
+                .map_err(invalid)?;
+            Ok((
+                ClosedDocumentReadSource::Draft {
+                    path: path.clone(),
+                    generation,
+                    basis_digest: basis_digest.clone(),
+                },
+                DocumentSourceInput::Draft {
+                    path: path.to_string(),
+                    generation,
+                    basis_digest: basis_digest.as_str().to_owned(),
+                },
+            ))
+        }
+    }
+}
+
+fn normalize_document_read_locator(
+    locator: &str,
+) -> Result<(ClosedDocumentReadLocator, String), ToolError> {
+    let token = LocatorToken::parse(locator).map_err(invalid)?;
+    if token.as_str() == "outline" {
+        return Err(invalid(
+            "section selections require a numeric or archived section locator",
+        ));
+    }
+    let closed = if let Some(section_id) = token.as_str().strip_prefix('@') {
+        ClosedDocumentReadLocator::Archived(SectionId::parse(section_id).map_err(invalid)?)
+    } else {
+        ClosedDocumentReadLocator::DisplayNumber(token.as_str().to_owned())
+    };
+    Ok((closed, token.as_str().to_owned()))
+}
+
+fn normalize_document_read_continuation(
+    continuation: DocumentReadContinuationInput,
+    selection: &DocumentReadSelectionInput,
+) -> Result<DocumentReadContinuationInput, ToolError> {
+    if continuation.next_item_index > i64::MAX as u64 {
+        return Err(invalid("document read continuation index is too large"));
+    }
+    let read_basis_digest =
+        ContentDigest::parse(continuation.read_basis_digest).map_err(invalid)?;
+    let body = continuation
+        .body
+        .map(|body| {
+            if body.next_utf8_byte_offset == 0 || body.next_utf8_byte_offset > i64::MAX as u64 {
+                return Err(invalid(
+                    "document body continuation offset is outside its bound",
+                ));
+            }
+            let (_, source) = normalize_document_read_source(body.source)?;
+            let (_, locator) = normalize_document_read_locator(&body.locator)?;
+            let body_digest = ContentDigest::parse(body.body_digest).map_err(invalid)?;
+            let index = usize::try_from(continuation.next_item_index)
+                .map_err(|_| invalid("document read continuation index is too large"))?;
+            let matches_selection = match selection {
+                DocumentReadSelectionInput::Outline { .. } => false,
+                DocumentReadSelectionInput::Sections { items } => items
+                    .get(index)
+                    .is_some_and(|item| item.source == source && item.locator == locator),
+            };
+            if !matches_selection {
+                return Err(invalid(
+                    "document body continuation does not match its selected item",
+                ));
+            }
+            Ok(DocumentBodyContinuationInput {
+                source,
+                locator,
+                body_digest: body_digest.as_str().to_owned(),
+                next_utf8_byte_offset: body.next_utf8_byte_offset,
+            })
+        })
+        .transpose()?;
+    Ok(DocumentReadContinuationInput {
+        read_basis_digest: read_basis_digest.as_str().to_owned(),
+        next_item_index: continuation.next_item_index,
+        body,
+    })
 }
 
 fn normalize_document_search(
@@ -623,6 +888,252 @@ fn concise_search_error(error: ConciseOutputError) -> ToolError {
     })
 }
 
+fn document_read_error(error: CoordinationStoreError) -> ToolError {
+    let (code, retryable) = match &error {
+        CoordinationStoreError::DocumentReadBasisStale => ("stale_generation", true),
+        CoordinationStoreError::DocumentReadBasisTooBroad => ("query_too_broad", false),
+        CoordinationStoreError::InvalidDocumentReadContinuation
+        | CoordinationStoreError::InvalidSearchBound(_)
+        | CoordinationStoreError::Document(super::document::DocumentError::InvalidReadBound {
+            ..
+        }) => ("invalid_input", false),
+        CoordinationStoreError::UnknownEntity(_)
+        | CoordinationStoreError::UnknownRevision(_)
+        | CoordinationStoreError::Document(super::document::DocumentError::UnknownReadLocator(_)) => {
+            ("not_found", false)
+        }
+        CoordinationStoreError::Backend(_) => ("backend_error", true),
+        CoordinationStoreError::Serialize(_)
+        | CoordinationStoreError::Model(_)
+        | CoordinationStoreError::CorruptLedger { .. }
+        | CoordinationStoreError::CorruptPlanningData(_)
+        | CoordinationStoreError::ProjectionMismatch { .. }
+        | CoordinationStoreError::RevisionDigestMismatch { .. } => ("corrupt_ledger", false),
+        _ => ("coordination_rejected", false),
+    };
+    ToolError::Domain(super::mcp::ToolFailure {
+        code,
+        message: error.to_string(),
+        retryable,
+        path: None,
+        expected_generation: None,
+        observed_generation: None,
+    })
+}
+
+fn concise_document_read_error(error: ConciseOutputError) -> ToolError {
+    let code = match error {
+        ConciseOutputError::ResponseTooLarge => "response_too_large",
+        _ => "coordination_rejected",
+    };
+    ToolError::Domain(super::mcp::ToolFailure {
+        code,
+        message: error.to_string(),
+        retryable: false,
+        path: None,
+        expected_generation: None,
+        observed_generation: None,
+    })
+}
+
+fn invalid_document_read_continuation() -> ToolError {
+    document_read_error(CoordinationStoreError::InvalidDocumentReadContinuation)
+}
+
+fn render_document_read(
+    normalized: &NormalizedDocumentRead,
+    resolved: &ResolvedDocumentRead,
+) -> Result<String, ToolError> {
+    if let Some(continuation) = &normalized.request.continuation {
+        let submitted = ContentDigest::parse(continuation.read_basis_digest.clone())
+            .map_err(|_| invalid_document_read_continuation())?;
+        if submitted != resolved.read_basis_digest {
+            return Err(invalid_document_read_continuation());
+        }
+    }
+    if normalized.start_index >= resolved.rows.len() {
+        return Err(invalid_document_read_continuation());
+    }
+    if let Some(body) = normalized
+        .request
+        .continuation
+        .as_ref()
+        .and_then(|continuation| continuation.body.as_ref())
+    {
+        let row = resolved
+            .rows
+            .get(normalized.start_index)
+            .ok_or_else(invalid_document_read_continuation)?;
+        let ResolvedDocumentReadRow::Section {
+            source,
+            locator,
+            body: current_body,
+            body_digest,
+            ..
+        } = row
+        else {
+            return Err(invalid_document_read_continuation());
+        };
+        if source != &body.source
+            || locator.as_str() != body.locator
+            || body_digest.as_str() != body.body_digest
+        {
+            return Err(invalid_document_read_continuation());
+        }
+        let start = usize::try_from(body.next_utf8_byte_offset)
+            .map_err(|_| invalid_document_read_continuation())?;
+        if start == 0 || start >= current_body.len() || !current_body.is_char_boundary(start) {
+            return Err(invalid_document_read_continuation());
+        }
+        return render_document_body_chunk(
+            &normalized.request,
+            resolved,
+            normalized.start_index,
+            start,
+        );
+    }
+
+    let mut output = ConciseOutputBuilder::new(ResponseByteBudget::maximum());
+    let page_end = normalized
+        .start_index
+        .saturating_add(normalized.limit)
+        .min(resolved.rows.len());
+    for index in normalized.start_index..page_end {
+        let row = &resolved.rows[index];
+        let rendered = match row {
+            ResolvedDocumentReadRow::Outline {
+                source_token,
+                locator,
+                heading,
+                ..
+            } => format!(
+                "{} {} {}\n",
+                source_token,
+                locator,
+                AsciiJsonString::new(heading)
+            ),
+            ResolvedDocumentReadRow::Section {
+                source_token,
+                locator,
+                heading,
+                body,
+                ..
+            } => BodyFrame::new(source_token, locator, heading, body, 0, body.len())
+                .map_err(concise_document_read_error)?
+                .as_str()
+                .to_owned(),
+        };
+        let continuation =
+            document_read_continuation_line(&normalized.request, resolved, index + 1, None)?;
+        match output.try_push(&rendered, continuation) {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(ConciseOutputError::ResponseTooLarge)
+                if index == normalized.start_index
+                    && matches!(row, ResolvedDocumentReadRow::Section { body, .. } if !body.is_empty()) =>
+            {
+                return render_document_body_chunk(&normalized.request, resolved, index, 0);
+            }
+            Err(error) => return Err(concise_document_read_error(error)),
+        }
+    }
+    Ok(output.finish())
+}
+
+fn document_read_continuation_line(
+    request: &DocumentReadInput,
+    resolved: &ResolvedDocumentRead,
+    next_item_index: usize,
+    next_body_offset: Option<usize>,
+) -> Result<Option<ContinuationLine>, ToolError> {
+    if next_item_index >= resolved.rows.len() {
+        return Ok(None);
+    }
+    let body = next_body_offset
+        .map(|offset| {
+            let ResolvedDocumentReadRow::Section {
+                source,
+                locator,
+                body_digest,
+                ..
+            } = &resolved.rows[next_item_index]
+            else {
+                return Err(invalid_document_read_continuation());
+            };
+            Ok(DocumentBodyContinuationInput {
+                source: source.clone(),
+                locator: locator.as_str().to_owned(),
+                body_digest: body_digest.as_str().to_owned(),
+                next_utf8_byte_offset: u64::try_from(offset)
+                    .map_err(|_| invalid_document_read_continuation())?,
+            })
+        })
+        .transpose()?;
+    let mut next = request.clone();
+    next.continuation = Some(DocumentReadContinuationInput {
+        read_basis_digest: resolved.read_basis_digest.as_str().to_owned(),
+        next_item_index: u64::try_from(next_item_index)
+            .map_err(|_| invalid_document_read_continuation())?,
+        body,
+    });
+    let request = ContinuationRequest::document_read(&next).map_err(concise_document_read_error)?;
+    ContinuationLine::new(&request, ResponseByteBudget::maximum())
+        .map(Some)
+        .map_err(concise_document_read_error)
+}
+
+fn render_document_body_chunk(
+    request: &DocumentReadInput,
+    resolved: &ResolvedDocumentRead,
+    index: usize,
+    start: usize,
+) -> Result<String, ToolError> {
+    let ResolvedDocumentReadRow::Section {
+        source_token,
+        locator,
+        heading,
+        body,
+        ..
+    } = &resolved.rows[index]
+    else {
+        return Err(invalid_document_read_continuation());
+    };
+    let mut ends = body[start..]
+        .char_indices()
+        .skip(1)
+        .map(|(offset, _)| start + offset)
+        .collect::<Vec<_>>();
+    if ends.last().copied() != Some(body.len()) {
+        ends.push(body.len());
+    }
+    let mut low = 0_usize;
+    let mut high = ends.len();
+    let mut best = None;
+    while low < high {
+        let middle = low + (high - low) / 2;
+        let end = ends[middle];
+        let frame = BodyFrame::new(source_token, locator, heading, body, start, end)
+            .map_err(concise_document_read_error)?;
+        let (next_index, next_offset) = if end < body.len() {
+            (index, Some(end))
+        } else {
+            (index + 1, None)
+        };
+        let continuation =
+            document_read_continuation_line(request, resolved, next_index, next_offset)?;
+        let mut candidate = ConciseOutputBuilder::new(ResponseByteBudget::maximum());
+        match candidate.try_push(frame.as_str(), continuation) {
+            Ok(true) => {
+                best = Some(candidate.finish());
+                low = middle + 1;
+            }
+            Ok(false) | Err(ConciseOutputError::ResponseTooLarge) => high = middle,
+            Err(error) => return Err(concise_document_read_error(error)),
+        }
+    }
+    best.ok_or_else(|| concise_document_read_error(ConciseOutputError::ResponseTooLarge))
+}
+
 impl DependencyMutationDecision {
     fn select(operation: DependencyEditInput) -> Self {
         match operation {
@@ -836,6 +1347,7 @@ impl CoordinationCommandBoundary {
         workspace_key: &str,
         request: DocumentReadRequest,
     ) -> Result<DocumentView, ToolError> {
+        let _removed_presentation_selector = request.format;
         let (document_path, revision_path) = parse_document_address(&request.path)?;
         let workspace_id = self
             .resolve_workspace(workspace_key, &document_path)
@@ -867,6 +1379,23 @@ impl CoordinationCommandBoundary {
                 .map_err(tool_error)?,
         );
         Ok(view)
+    }
+
+    pub(super) async fn read_document_concise(
+        &self,
+        workspace_key: &str,
+        request: DocumentReadInput,
+    ) -> Result<DocumentReadView, ToolError> {
+        let anchor = document_read_anchor(&request)?;
+        let workspace_id = self.resolve_workspace(workspace_key, &anchor).await?;
+        let normalized = normalize_document_read(request, workspace_id)?;
+        let resolved = self
+            .store
+            .read_document_selection(&normalized.closed)
+            .await
+            .map_err(document_read_error)?;
+        let concise = render_document_read(&normalized, &resolved)?;
+        Ok(DocumentReadView { concise })
     }
 
     pub(super) async fn publish_revision(

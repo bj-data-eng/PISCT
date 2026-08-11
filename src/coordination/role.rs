@@ -677,6 +677,57 @@ pub struct DocumentReadRequest {
     pub format: Option<ReadFormat>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentReadInput {
+    pub selection: DocumentReadSelectionInput,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 128))]
+    pub limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<DocumentReadContinuationInput>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DocumentReadSelectionInput {
+    Outline {
+        source: DocumentSourceInput,
+    },
+    Sections {
+        #[schemars(length(min = 1, max = 128))]
+        items: Vec<DocumentReadItemInput>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentReadItemInput {
+    pub source: DocumentSourceInput,
+    pub locator: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentReadContinuationInput {
+    pub read_basis_digest: String,
+    #[schemars(range(max = 9_223_372_036_854_775_807_u64))]
+    pub next_item_index: u64,
+    #[serde(deserialize_with = "deserialize_required_option")]
+    #[schemars(required)]
+    pub body: Option<DocumentBodyContinuationInput>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentBodyContinuationInput {
+    pub source: DocumentSourceInput,
+    pub locator: String,
+    pub body_digest: String,
+    #[schemars(range(max = 9_223_372_036_854_775_807_u64))]
+    pub next_utf8_byte_offset: u64,
+}
+
 impl<'de> Deserialize<'de> for DocumentReadRequest {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -778,7 +829,7 @@ pub enum DocumentSearchArchivedInput {
     Only,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DocumentSourceInput {
     Revision {
@@ -1202,6 +1253,13 @@ pub struct DocumentSectionView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct DocumentSearchView {
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(super) concise: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct DocumentReadView {
     #[serde(skip)]
     #[schemars(skip)]
     pub(super) concise: String,

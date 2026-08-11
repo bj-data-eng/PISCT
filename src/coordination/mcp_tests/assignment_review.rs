@@ -1573,21 +1573,22 @@ async fn prompt_includes_only_direct_dependency_sections_and_frozen_revision() {
         .latest_snapshot(&workspace_id, &project)
         .await
         .expect("planning snapshot");
-    let document = service
-        .document_read(
-            Parameters(DocumentReadRequest {
-                path: "P02/I01/S01/C01/T02".into(),
-                offset: None,
-                limit: None,
-                body_limit_bytes: None,
-                format: Some(ReadFormat::Json),
-            }),
-            caller_metadata(&repository.canonical_path()),
-        )
-        .await
-        .expect("planning readback")
-        .structured_content
-        .expect("structured planning readback");
+    let document = serde_json::to_value(
+        CoordinationCommandBoundary::new(service.store.clone())
+            .read_document(
+                caller.workspace_key(),
+                crate::coordination::role::DocumentReadRequest {
+                    path: "P02/I01/S01/C01/T02".into(),
+                    offset: None,
+                    limit: None,
+                    body_limit_bytes: None,
+                    format: Some(ReadFormat::Json),
+                },
+            )
+            .await
+            .expect("planning readback"),
+    )
+    .expect("structured planning readback");
     assert_eq!(
         document["planning"]["selected_snapshot"]["snapshot_digest"],
         snapshot.digest().as_str()

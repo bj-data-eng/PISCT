@@ -9,10 +9,10 @@ use super::tool_registry::ToolHelpView;
 use super::{
     commit_message::CommitMessageValidationResult,
     role::{
-        AssignmentView, CoordinatorPromptResult, DocumentSearchView, DocumentView,
-        GitEvidenceSetView, GitEvidenceView, IssueHistoryEventView, IssuePriorityInput,
-        IssueReadResult, IssueReadView, IssueStateInput, IssueSummaryView, PromptEnvelope,
-        ReadFormat, StatusView, VerificationBundle,
+        AssignmentView, CoordinatorPromptResult, DocumentReadView, DocumentSearchView,
+        DocumentView, GitEvidenceSetView, GitEvidenceView, IssueHistoryEventView,
+        IssuePriorityInput, IssueReadResult, IssueReadView, IssueStateInput, IssueSummaryView,
+        PromptEnvelope, ReadFormat, StatusView, VerificationBundle,
     },
 };
 
@@ -266,6 +266,12 @@ impl CompactRead for DocumentView {
 }
 
 impl CompactRead for DocumentSearchView {
+    fn compact(&self) -> String {
+        self.concise.clone()
+    }
+}
+
+impl CompactRead for DocumentReadView {
     fn compact(&self) -> String {
         self.concise.clone()
     }

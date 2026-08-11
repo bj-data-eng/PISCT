@@ -34,7 +34,9 @@ use turso::Value;
 use super::{
     bootstrap::{BootstrapError, BootstrapPacket, NormalizedBootstrapImport},
     check_policy::load_accepted_policy,
-    command_boundary::{CoordinationCommandBoundary, PublishDocumentRevision},
+    command_boundary::{
+        CoordinationCommandBoundary, PublishDocumentRevision, document_read_anchor,
+    },
     commit_message::{ValidateCommitMessageRequest, validate_commit_message},
     document::NormalizedPublishSnapshot,
     domain::{
@@ -72,7 +74,7 @@ use super::{
         CoordinatorGenerateRequest, CoordinatorIssueRequest, CoordinatorPromptRequest,
         CoordinatorPromptResult, CoordinatorPublishOperation, CoordinatorPublishRequest,
         CoordinatorReopenRequest, CoordinatorReopenResult, CoordinatorStartRequest,
-        CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult, DocumentReadRequest,
+        CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult, DocumentReadInput,
         DocumentSearchInput, DocumentSectionView, DocumentView, GenerationMode, GenerationResult,
         GitEvidenceRequest, ImportResult, IssueMutationResult, IssueReadRequest, IssueReadResult,
         OpenDashboardRequest, OperationResult, ParentReopenOperationView, PathRequest,
@@ -1712,7 +1714,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Read one bounded draft or immutable revision as one concise result.",
+        description = "Read a copied outline or ordered section selection as exact concise rows or body frames.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1722,19 +1724,18 @@ impl CoordinationService {
     )]
     async fn document_read(
         &self,
-        Parameters(request): Parameters<DocumentReadRequest>,
+        Parameters(request): Parameters<DocumentReadInput>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, ToolError> {
-        let _removed_presentation_selector = request.format;
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
-        let (document_path, _) = parse_document_address(&request.path)?;
+        let document_path = document_read_anchor(&request)?;
         let runtime = self
             .resolve_workspace_runtime(&caller, &document_path)
             .await?;
         let view = CoordinationCommandBoundary::new(self.store.clone())
-            .read_document(runtime.workspace_key(), request)
+            .read_document_concise(runtime.workspace_key(), request)
             .await?;
         concise_response(&view).map_err(ToolError::Protocol)
     }

@@ -2,8 +2,10 @@ use super::support::*;
 use super::*;
 
 use crate::coordination::role::{
-    DocumentSearchArchivedInput, DocumentSearchBasisInput, DocumentSearchFieldInput,
-    DocumentSearchInput, DocumentSearchQueryInput, SectionKindInput,
+    CoordinatorEditRequest, DocumentEditInput, DocumentReadInput, DocumentReadItemInput,
+    DocumentReadSelectionInput, DocumentSearchArchivedInput, DocumentSearchBasisInput,
+    DocumentSearchFieldInput, DocumentSearchInput, DocumentSearchQueryInput, DocumentSourceInput,
+    SectionKindInput,
 };
 
 async fn continuation_fixture() -> (SubmitRepository, CoordinationService, DocumentSearchInput) {
@@ -112,4 +114,352 @@ pub(crate) async fn verify_continuation_rejects_modified_limit_without_rows() {
     let (repository, service, mut request) = continuation_fixture().await;
     request.limit = Some(2);
     assert_closed_invalid_continuation(&repository, &service, request).await;
+}
+
+async fn copied_draft_selector(
+    repository: &SubmitRepository,
+    service: &CoordinationService,
+    path: &str,
+    query: &str,
+) -> DocumentReadItemInput {
+    let result = service
+        .document_search(
+            Parameters(DocumentSearchInput {
+                basis: DocumentSearchBasisInput::Drafts { scope: path.into() },
+                scope: path.into(),
+                query: DocumentSearchQueryInput::Literal {
+                    value: query.into(),
+                },
+                fields: vec![DocumentSearchFieldInput::Body],
+                section_kinds: None,
+                archived: Some(DocumentSearchArchivedInput::Exclude),
+                limit: Some(32),
+                continuation: None,
+            }),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+        .expect("copyable document search");
+    let line = result.content[0]
+        .as_text()
+        .expect("concise search text")
+        .text
+        .lines()
+        .find(|line| !line.starts_with("--next "))
+        .expect("search row");
+    let mut columns = line.splitn(3, ' ');
+    let source = columns.next().expect("source token");
+    let locator = columns.next().expect("locator token").to_owned();
+    let draft = source.strip_prefix("draft:").expect("draft token");
+    let (path, guard) = draft.rsplit_once("/G").expect("draft generation");
+    let (generation, basis_digest) = guard.split_once('@').expect("draft guard");
+    DocumentReadItemInput {
+        source: DocumentSourceInput::Draft {
+            path: path.into(),
+            generation: generation.parse().expect("numeric generation"),
+            basis_digest: basis_digest.into(),
+        },
+        locator,
+    }
+}
+
+async fn replace_objective_body(
+    repository: &SubmitRepository,
+    service: &CoordinationService,
+    path: &str,
+    body: &str,
+) {
+    let caller = caller_workspace(&repository.canonical_path()).await;
+    let boundary = CoordinationCommandBoundary::new(service.store.clone());
+    let document = boundary
+        .read_document(
+            caller.workspace_key(),
+            crate::coordination::role::DocumentReadRequest {
+                path: path.into(),
+                offset: None,
+                limit: None,
+                body_limit_bytes: Some(16 * 1024),
+                format: None,
+            },
+        )
+        .await
+        .expect("draft fixture read");
+    let objective = document.sections.first().expect("objective section");
+    boundary
+        .edit(
+            caller.workspace_key(),
+            CoordinatorEditRequest {
+                path: path.into(),
+                expected_generation: document.generation.expect("draft generation"),
+                document_operations: vec![DocumentEditInput::Replace {
+                    section_id: objective.section_id.clone(),
+                    heading: objective.heading.clone(),
+                    body: body.into(),
+                    section_kind: objective.kind,
+                }],
+                dependency_operations: Vec::new(),
+            },
+        )
+        .await
+        .expect("replace objective body");
+}
+
+fn document_read_request(item: DocumentReadItemInput) -> DocumentReadInput {
+    DocumentReadInput {
+        selection: DocumentReadSelectionInput::Sections { items: vec![item] },
+        limit: Some(1),
+        continuation: None,
+    }
+}
+
+fn parse_frame(text: &str) -> (usize, usize, usize, &str, Option<&str>) {
+    let header_end = text.find('\n').expect("frame header LF");
+    let range = text[..header_end]
+        .split_whitespace()
+        .nth(3)
+        .expect("frame byte range");
+    let (range, total) = range.split_once('/').expect("frame total");
+    let (start, end) = range.split_once("..").expect("half-open range");
+    let start = start.parse::<usize>().expect("numeric start");
+    let end = end.parse::<usize>().expect("numeric end");
+    let total = total.parse::<usize>().expect("numeric total");
+    let body_start = header_end + 1;
+    let body_end = body_start + (end - start);
+    let body = text.get(body_start..body_end).expect("counted UTF-8 body");
+    assert_eq!(text.as_bytes().get(body_end), Some(&b'\n'), "framing LF");
+    let remainder = &text[body_end + 1..];
+    let next = if remainder.is_empty() {
+        None
+    } else {
+        Some(
+            remainder
+                .strip_prefix("--next document_read ")
+                .and_then(|line| line.strip_suffix('\n'))
+                .unwrap_or_else(|| panic!("one document read continuation, got {remainder:?}")),
+        )
+    };
+    (start, end, total, body, next)
+}
+
+pub(crate) mod read {
+    use super::*;
+
+    pub(crate) async fn verify_copied_selector_returns_exact_counted_body_with_delimiter_text() {
+        let (repository, service, _, _) =
+            submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+        let path = "P02/I01/S01/C01/T01";
+        let body = "first line\n@@ P99/V99 0..4/4 \"fake\"\nlast line\n";
+        replace_objective_body(&repository, &service, path, body).await;
+        let item = copied_draft_selector(&repository, &service, path, "fake").await;
+        let result = service
+            .document_read(
+                Parameters(document_read_request(item)),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("exact counted body frame");
+        assert!(result.structured_content.is_none());
+        let text = &result.content[0].as_text().expect("concise text").text;
+        let (start, end, total, selected, next) = parse_frame(text);
+        assert_eq!((start, end, total), (0, body.len(), body.len()));
+        assert_eq!(selected, body);
+        assert!(next.is_none());
+    }
+
+    pub(crate) async fn verify_utf8_chunk_continuations_reconstruct_exact_body() {
+        let (repository, service, _, _) =
+            submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+        let path = "P02/I01/S01/C01/T01";
+        let body = format!("chunk-start {}", "é😀".repeat(220_000));
+        replace_objective_body(&repository, &service, path, &body).await;
+        let item = copied_draft_selector(&repository, &service, path, "chunk-start").await;
+        let mut request = document_read_request(item);
+        let mut reconstructed = String::new();
+        let mut expected_start = 0_usize;
+        loop {
+            let result = service
+                .document_read(
+                    Parameters(request),
+                    caller_metadata(&repository.canonical_path()),
+                )
+                .await
+                .expect("UTF-8 body chunk");
+            let text = &result.content[0].as_text().expect("concise text").text;
+            let (start, end, total, selected, next) = parse_frame(text);
+            assert_eq!(start, expected_start);
+            assert!(body.is_char_boundary(start));
+            assert!(body.is_char_boundary(end));
+            assert_eq!(total, body.len());
+            reconstructed.push_str(selected);
+            expected_start = end;
+            let Some(next) = next else { break };
+            request = serde_json::from_str(next).expect("typed complete continuation");
+        }
+        assert_eq!(expected_start, body.len());
+        assert_eq!(reconstructed, body);
+    }
+
+    pub(crate) async fn verify_outline_pages_are_minimal_and_copyable() {
+        let (repository, service, _, _) =
+            submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+        let path = "P02/I01/S01/C01/T01";
+        let item = copied_draft_selector(&repository, &service, path, "Complete").await;
+        let mut request = DocumentReadInput {
+            selection: DocumentReadSelectionInput::Outline {
+                source: item.source,
+            },
+            limit: Some(1),
+            continuation: None,
+        };
+        let first = service
+            .document_read(
+                Parameters(request.clone()),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("outline title page");
+        let first = &first.content[0].as_text().expect("concise outline").text;
+        let mut lines = first.lines();
+        let title = lines.next().expect("title outline row");
+        assert!(title.contains(" outline \"Role Operations\""));
+        assert!(!title.contains("id="));
+        let next = lines
+            .next()
+            .and_then(|line| line.strip_prefix("--next document_read "))
+            .expect("outline continuation");
+        request = serde_json::from_str(next).expect("copyable outline continuation");
+        let second = service
+            .document_read(
+                Parameters(request),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("outline section page");
+        let second = &second.content[0].as_text().expect("concise outline").text;
+        assert!(second.contains(" 01 \"Objective\"\n"));
+        assert!(!second.contains("section_id"));
+        assert!(!second.contains("objective]"));
+    }
+
+    pub(crate) async fn verify_mutable_read_stales_without_disturbing_revision() {
+        let (repository, service, _, _) =
+            submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+        let path = "P02/I01/S01/C01/T01";
+        let draft_item = copied_draft_selector(&repository, &service, path, "Complete").await;
+        let draft_request = document_read_request(draft_item.clone());
+        let revision_request = document_read_request(DocumentReadItemInput {
+            source: DocumentSourceInput::Revision {
+                revision_path: format!("{path}/V01"),
+            },
+            locator: draft_item.locator,
+        });
+        let immutable_before = service
+            .document_read(
+                Parameters(revision_request.clone()),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("immutable revision before")
+            .content[0]
+            .as_text()
+            .expect("revision text")
+            .text
+            .clone();
+        replace_objective_body(&repository, &service, path, "Changed body").await;
+        let error = service
+            .document_read(
+                Parameters(draft_request),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect_err("guarded draft source must stale");
+        let failure = error
+            .into_call_tool_result()
+            .expect("domain failure result");
+        assert_eq!(
+            failure.structured_content.as_ref().expect("failure")["code"],
+            "stale_generation"
+        );
+        let failure_text = &failure.content[0].as_text().expect("failure text").text;
+        assert!(!failure_text.contains("@@ "));
+        assert!(!failure_text.contains("Complete P02"));
+        let immutable_after = service
+            .document_read(
+                Parameters(revision_request),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("immutable revision after")
+            .content[0]
+            .as_text()
+            .expect("revision text")
+            .text
+            .clone();
+        assert_eq!(immutable_after, immutable_before);
+    }
+
+    pub(crate) async fn verify_invalid_and_missing_reads_fail_closed_without_writes() {
+        let (repository, service, _, _) =
+            submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+        let path = "P02/I01/S01/C01/T01";
+        let item = copied_draft_selector(&repository, &service, path, "Complete").await;
+        let event_count = service.store.event_count().await.expect("event count");
+
+        let duplicate = DocumentReadInput {
+            selection: DocumentReadSelectionInput::Sections {
+                items: vec![item.clone(), item.clone()],
+            },
+            limit: Some(2),
+            continuation: None,
+        };
+        let invalid = service
+            .document_read(
+                Parameters(duplicate),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect_err("duplicate selectors are invalid")
+            .into_call_tool_result()
+            .expect("invalid result");
+        assert_eq!(
+            invalid.structured_content.as_ref().expect("failure")["code"],
+            "invalid_input"
+        );
+        assert!(
+            !invalid.content[0]
+                .as_text()
+                .expect("failure text")
+                .text
+                .contains("@@ ")
+        );
+
+        let missing = service
+            .document_read(
+                Parameters(document_read_request(DocumentReadItemInput {
+                    source: item.source,
+                    locator: "9999".into(),
+                })),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect_err("unknown locator is not found")
+            .into_call_tool_result()
+            .expect("not-found result");
+        assert_eq!(
+            missing.structured_content.as_ref().expect("failure")["code"],
+            "not_found"
+        );
+        assert!(
+            !missing.content[0]
+                .as_text()
+                .expect("failure text")
+                .text
+                .contains("@@ ")
+        );
+        assert_eq!(
+            service.store.event_count().await.expect("read event count"),
+            event_count,
+            "failed reads write no event"
+        );
+    }
 }
