@@ -628,6 +628,11 @@ async fn create_schema_result_annotations_and_help_are_exact() {
     assert!(compact.contains("CoordinatorCreateResult"));
     assert!(compact.contains("server-owned"));
     assert!(compact.contains(r#"{"parent":"P01","title":"Initiative""#));
+    let complete = serde_json::to_value(ToolHelpView::new(create_tool, route.attr.clone()))
+        .expect("JSON create help");
+    assert_eq!(complete["name"], "coordinator_create");
+    assert_eq!(complete["inputSchema"], input);
+    assert_eq!(complete["outputSchema"], output);
 }
 
 #[tokio::test]
@@ -738,9 +743,11 @@ async fn submit_schema_and_help_expose_closed_review_report_and_receipt() {
     );
 
     let help = ToolHelpView::new(ToolName::CoordinatorSubmit, route.attr.clone());
-    assert!(help.compact().contains("Records one outcome"));
-    assert!(!help.compact().contains("input schema"));
-    assert!(!help.compact().contains("output schema"));
+    assert!(help.compact().contains("review_report"));
+    let complete = serde_json::to_value(help).expect("JSON submit help");
+    assert!(complete.to_string().contains("changes_requested"));
+    assert_eq!(complete["inputSchema"], input);
+    assert_eq!(complete["outputSchema"], output);
 }
 
 #[tokio::test]
@@ -899,6 +906,7 @@ async fn public_admin_import_contract_is_exact_closed_and_inlined() {
     assert!(compact.contains("expected_workspace_cursor"));
     assert!(compact.contains("retired"));
     assert!(compact.contains("one atomic"));
+    assert!(compact.contains("idempotent: yes"));
     let provenance = WorkspaceProvenanceKey::for_repository(
         &CanonicalRepositoryRoot::normalize("/tmp/public-import-contract")
             .expect("canonical repository"),
@@ -1056,6 +1064,7 @@ fn help_and_inline_closed_schemas_are_final() {
         .expect("coordinator prompt descriptor");
     let prompt_tool = prompt_help.tool();
     assert!(prompt_help.compact().contains("byte-stable"));
+    assert!(prompt_help.compact().contains("expected_workspace_cursor"));
     assert!(
         prompt_tool
             .description
@@ -1409,7 +1418,7 @@ async fn issue_tools_have_closed_inline_schemas_annotations_and_help() {
 }
 
 #[tokio::test]
-async fn tool_help_returns_only_semantic_registry_backed_text() {
+async fn tool_help_is_one_descriptive_text_result_without_presentation_selector() {
     let service = CoordinationService::open_memory_isolated(CoordinationServiceConfig {
         dashboard: DashboardInfo {
             dashboard_url: "http://127.0.0.1:1/dashboard".into(),
@@ -1419,46 +1428,45 @@ async fn tool_help_returns_only_semantic_registry_backed_text() {
     })
     .await
     .expect("coordination service");
-    let expected_purpose = service
+    let help_route = service
         .tool_router
         .map
-        .get(ToolName::CoordinatorPublish.as_str())
-        .expect("registered route")
-        .attr
-        .description
-        .clone()
-        .expect("registered purpose");
-
-    let internal_selector = service
-        .tool_help(Parameters(ToolHelpRequest {
-            tool: ToolName::CoordinatorPublish,
-            format: Some(ReadFormat::Json),
+        .get(ToolName::ToolHelp.as_str())
+        .expect("registered help route");
+    let input = serde_json::Value::Object(help_route.attr.input_schema.as_ref().clone());
+    assert_eq!(input["additionalProperties"], false);
+    assert_eq!(object_property_names(&input), BTreeSet::from(["tool"]));
+    assert!(
+        serde_json::from_value::<ToolHelpRequest>(serde_json::json!({
+            "tool": "tool_help",
+            "format": "json"
         }))
-        .await
-        .expect("semantic help");
-    assert!(internal_selector.structured_content.is_none());
-    let internal_selector = internal_selector.content[0]
-        .as_text()
-        .expect("semantic help text")
-        .text
-        .clone();
+        .is_err()
+    );
 
     let compact = service
         .tool_help(Parameters(ToolHelpRequest {
-            tool: ToolName::CoordinatorPublish,
+            tool: ToolName::ToolHelp,
             format: None,
         }))
         .await
-        .expect("compact help");
+        .expect("descriptive help");
     assert!(compact.structured_content.is_none());
+    assert_eq!(compact.content.len(), 1);
     let compact = compact
         .content
         .first()
         .and_then(|content| content.as_text())
-        .expect("compact text");
-    assert!(compact.text.contains("coordinator_publish"));
-    assert!(compact.text.contains(expected_purpose.as_ref()));
-    assert!(compact.text.contains("\nExample\n"));
-    assert!(compact.text.contains("\nRelated tools\n"));
-    assert_eq!(compact.text, internal_selector);
+        .expect("sole help text");
+    assert!(compact.text.contains("tool_help"));
+    assert!(compact.text.contains("\nParameters\n"));
+    assert!(compact.text.contains("- tool:"));
+    let lowercase_help = compact.text.to_ascii_lowercase();
+    for rejected in ["format=json", "format json", r#"\"format\""#] {
+        assert!(
+            !lowercase_help.contains(rejected),
+            "help retained presentation alternative {rejected:?}: {}",
+            compact.text
+        );
+    }
 }

@@ -1565,7 +1565,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Read non-creating caller-workspace discovery when path is omitted, or bounded lifecycle, parent-reopen, planning, assignment, finding, verification, Git, recovery, and cursor-pinned review-record state for one canonical scope.",
+        description = "Read non-creating caller-workspace discovery when path is omitted, or bounded lifecycle, parent-reopen, planning, assignment, finding, verification, Git, recovery, and cursor-pinned review-record state for one canonical scope; review_page requires format json.",
         output_schema = read_output_schema::<StatusView>(),
         annotations(
             read_only_hint = true,
@@ -1766,7 +1766,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Read one cursor-pinned bounded issue list or exact issue detail/history page.",
+        description = "Read one cursor-pinned bounded issue list or exact issue detail/history page; compact summary is default and format json returns structured content only.",
         output_schema = read_output_schema::<IssueReadResult>(),
         annotations(
             read_only_hint = true,
@@ -1951,7 +1951,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Describe one registered MCP operation as concise semantic help; tools/list remains schema authority.",
+        description = "Describe one registered MCP operation from the exact finalized router as one concise text result.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
