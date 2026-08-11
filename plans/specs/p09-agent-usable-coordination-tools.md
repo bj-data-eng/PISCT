@@ -1,11 +1,11 @@
-# P09 Agent-Usable Coordination Tools — Tentative Specification
+# P09 Agent-Usable Coordination Tools Specification
 
 ## P09-S00. Status and authority
 
-This tentative specification defines observable changes to the existing
-`surgeist-agent` MCP. It is the product contract for one implementation
-initiative; it is not reviewed planning authority and does not authorize
-implementation.
+This reviewed specification defines observable changes to the existing
+`surgeist-agent` MCP. It is the product contract and planning authority for one
+implementation initiative when paired with its reviewed implementation sequence
+and current reviewed JIT cycle plan.
 
 Existing behavior is retained unless this document changes it explicitly.
 One implementation sequence will partition P09 into JIT cycle plans. Those
