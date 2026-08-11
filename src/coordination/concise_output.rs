@@ -4,8 +4,11 @@ use serde::Serialize;
 use serde_json::ser::{CharEscape, Formatter};
 
 use super::{
+    document::{MAX_BODY_READ_BYTES, MAX_READ_SECTIONS},
     domain::{ContentDigest, SectionId},
     path::{HierarchyPath, RevisionPath},
+    role::{DocumentReadRequest, DocumentSearchInput, GitEvidenceRequest},
+    search::{MAX_SEARCH_EXCERPT_BYTES, MAX_SEARCH_QUERY_BYTES, MAX_SEARCH_RESULTS},
     tool_registry::ToolName,
 };
 
@@ -16,7 +19,7 @@ pub(super) enum ConciseOutputError {
     InvalidBudget,
     InvalidToken(&'static str),
     InvalidBodyRange,
-    RequestMustBeObject,
+    InvalidContinuationRequest { tool: ToolName, field: &'static str },
     Serialization(String),
     ResponseTooLarge,
 }
@@ -27,8 +30,11 @@ impl fmt::Display for ConciseOutputError {
             Self::InvalidBudget => formatter.write_str("concise response byte budget is invalid"),
             Self::InvalidToken(kind) => write!(formatter, "invalid concise {kind} token"),
             Self::InvalidBodyRange => formatter.write_str("invalid concise body-frame range"),
-            Self::RequestMustBeObject => {
-                formatter.write_str("continuation request must be a JSON object")
+            Self::InvalidContinuationRequest { tool, field } => {
+                write!(
+                    formatter,
+                    "invalid {tool} continuation request field '{field}'"
+                )
             }
             Self::Serialization(message) => {
                 write!(formatter, "failed to serialize concise JSON: {message}")
@@ -232,19 +238,166 @@ impl fmt::Display for LocatorToken {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct ContinuationRequest<'a>(ContinuationRequestKind<'a>);
+
+#[derive(Debug, Clone)]
+enum ContinuationRequestKind<'a> {
+    DocumentRead(&'a DocumentReadRequest),
+    DocumentSearch(&'a DocumentSearchInput),
+    GitEvidence(&'a GitEvidenceRequest),
+}
+
+impl<'a> ContinuationRequest<'a> {
+    pub(super) fn document_read(
+        request: &'a DocumentReadRequest,
+    ) -> Result<Self, ConciseOutputError> {
+        let tool = ToolName::DocumentRead;
+        if request.format.is_some() {
+            return Err(invalid_continuation(tool, "format"));
+        }
+        if HierarchyPath::parse(&request.path).is_err()
+            && RevisionPath::parse(&request.path).is_err()
+        {
+            return Err(invalid_continuation(tool, "path"));
+        }
+        if request
+            .limit
+            .is_some_and(|limit| limit == 0 || limit as usize > MAX_READ_SECTIONS)
+        {
+            return Err(invalid_continuation(tool, "limit"));
+        }
+        if request
+            .body_limit_bytes
+            .is_some_and(|limit| limit == 0 || limit as usize > MAX_BODY_READ_BYTES)
+        {
+            return Err(invalid_continuation(tool, "body_limit_bytes"));
+        }
+        Ok(Self(ContinuationRequestKind::DocumentRead(request)))
+    }
+
+    pub(super) fn document_search(
+        request: &'a DocumentSearchInput,
+    ) -> Result<Self, ConciseOutputError> {
+        let tool = ToolName::DocumentSearch;
+        if request.format.is_some() {
+            return Err(invalid_continuation(tool, "format"));
+        }
+        if HierarchyPath::parse(&request.path).is_err() {
+            return Err(invalid_continuation(tool, "path"));
+        }
+        if request.query.is_empty()
+            || request.query.trim() != request.query
+            || request.query.len() > MAX_SEARCH_QUERY_BYTES
+        {
+            return Err(invalid_continuation(tool, "query"));
+        }
+        if request
+            .limit
+            .is_some_and(|limit| limit == 0 || limit as usize > MAX_SEARCH_RESULTS)
+        {
+            return Err(invalid_continuation(tool, "limit"));
+        }
+        if request
+            .excerpt_bytes
+            .is_some_and(|bytes| bytes == 0 || bytes as usize > MAX_SEARCH_EXCERPT_BYTES)
+        {
+            return Err(invalid_continuation(tool, "excerpt_bytes"));
+        }
+        Ok(Self(ContinuationRequestKind::DocumentSearch(request)))
+    }
+
+    pub(super) fn git_evidence(
+        request: &'a GitEvidenceRequest,
+    ) -> Result<Self, ConciseOutputError> {
+        let tool = ToolName::GitEvidence;
+        if request.format.is_some() {
+            return Err(invalid_continuation(tool, "format"));
+        }
+        if HierarchyPath::parse(&request.path).is_err() {
+            return Err(invalid_continuation(tool, "path"));
+        }
+        Ok(Self(ContinuationRequestKind::GitEvidence(request)))
+    }
+
+    const fn tool(&self) -> ToolName {
+        match self.0 {
+            ContinuationRequestKind::DocumentRead(_) => ToolName::DocumentRead,
+            ContinuationRequestKind::DocumentSearch(_) => ToolName::DocumentSearch,
+            ContinuationRequestKind::GitEvidence(_) => ToolName::GitEvidence,
+        }
+    }
+
+    fn canonical_json(&self) -> Result<String, ConciseOutputError> {
+        match self.0 {
+            ContinuationRequestKind::DocumentRead(request) => {
+                #[derive(Serialize)]
+                struct WireRequest<'a> {
+                    path: &'a str,
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    offset: Option<u32>,
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    limit: Option<u32>,
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    body_limit_bytes: Option<u32>,
+                }
+
+                ascii_json(&WireRequest {
+                    path: &request.path,
+                    offset: request.offset,
+                    limit: request.limit,
+                    body_limit_bytes: request.body_limit_bytes,
+                })
+            }
+            ContinuationRequestKind::DocumentSearch(request) => {
+                #[derive(Serialize)]
+                struct WireRequest<'a> {
+                    path: &'a str,
+                    query: &'a str,
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    limit: Option<u32>,
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    excerpt_bytes: Option<u32>,
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    include_revisions: Option<bool>,
+                }
+
+                ascii_json(&WireRequest {
+                    path: &request.path,
+                    query: &request.query,
+                    limit: request.limit,
+                    excerpt_bytes: request.excerpt_bytes,
+                    include_revisions: request.include_revisions,
+                })
+            }
+            ContinuationRequestKind::GitEvidence(request) => {
+                #[derive(Serialize)]
+                struct WireRequest<'a> {
+                    path: &'a str,
+                }
+
+                ascii_json(&WireRequest {
+                    path: &request.path,
+                })
+            }
+        }
+    }
+}
+
+const fn invalid_continuation(tool: ToolName, field: &'static str) -> ConciseOutputError {
+    ConciseOutputError::InvalidContinuationRequest { tool, field }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ContinuationLine(String);
 
 impl ContinuationLine {
     pub(super) fn new(
-        tool: ToolName,
-        request: &impl Serialize,
+        request: &ContinuationRequest<'_>,
         budget: ResponseByteBudget,
     ) -> Result<Self, ConciseOutputError> {
-        let request = ascii_json(request)?;
-        if !request.starts_with('{') || !request.ends_with('}') {
-            return Err(ConciseOutputError::RequestMustBeObject);
-        }
+        let tool = request.tool();
+        let request = request.canonical_json()?;
         let line = format!("--next {tool} {request}\n");
         if !line.is_ascii() || line[..line.len() - 1].contains('\n') {
             return Err(ConciseOutputError::InvalidToken("continuation"));
@@ -426,8 +579,6 @@ fn parse_canonical_u64(authored: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use serde::Serialize;
-
     use super::*;
 
     #[test]
@@ -511,24 +662,17 @@ mod tests {
 
     #[test]
     fn continuation_is_one_complete_ascii_json_request_line() {
-        #[derive(Serialize)]
-        struct Request<'a> {
-            path: &'a str,
-            query: &'a str,
-            limit: u32,
-        }
-
-        let request = Request {
-            path: "P01/I01/S01/C01/T01",
-            query: "line\nquote=\" unicode=é😀 --next fake {}",
-            limit: 32,
+        let request = DocumentSearchInput {
+            path: "P01/I01/S01/C01/T01".into(),
+            query: "line\nquote=\" unicode=é😀 --next fake {}".into(),
+            limit: Some(32),
+            excerpt_bytes: None,
+            include_revisions: None,
+            format: None,
         };
-        let continuation = ContinuationLine::new(
-            ToolName::DocumentSearch,
-            &request,
-            ResponseByteBudget::maximum(),
-        )
-        .expect("continuation");
+        let request = ContinuationRequest::document_search(&request).expect("valid request");
+        let continuation =
+            ContinuationLine::new(&request, ResponseByteBudget::maximum()).expect("continuation");
         let expected = concat!(
             "--next document_search ",
             r#"{"path":"P01/I01/S01/C01/T01","query":"line\nquote=\" unicode=\u00E9\uD83D\uDE00 --next fake {}","limit":32}"#,
@@ -548,19 +692,10 @@ mod tests {
         assert!(continuation.as_str().ends_with('\n'));
         assert!(matches!(
             ContinuationLine::new(
-                ToolName::DocumentSearch,
                 &request,
                 ResponseByteBudget::new(expected.len() - 1).expect("budget")
             ),
             Err(ConciseOutputError::ResponseTooLarge)
-        ));
-        assert!(matches!(
-            ContinuationLine::new(
-                ToolName::DocumentSearch,
-                &"not an object",
-                ResponseByteBudget::maximum()
-            ),
-            Err(ConciseOutputError::RequestMustBeObject)
         ));
 
         let source = SourceToken::parse("P01/I01/S01/C01/T01/V01").expect("source");
@@ -589,12 +724,8 @@ mod tests {
         let mut retained = ConciseOutputBuilder::new(
             ResponseByteBudget::new(row.len() + expected.len()).expect("page budget"),
         );
-        let retained_continuation = ContinuationLine::new(
-            ToolName::DocumentSearch,
-            &request,
-            ResponseByteBudget::maximum(),
-        )
-        .expect("continuation");
+        let retained_continuation =
+            ContinuationLine::new(&request, ResponseByteBudget::maximum()).expect("continuation");
         assert!(
             retained
                 .try_push(row, Some(retained_continuation.clone()))
@@ -607,5 +738,57 @@ mod tests {
         );
         assert_eq!(retained.finish(), format!("{row}{expected}"));
         assert!(ResponseByteBudget::new(MAX_CONCISE_RESPONSE_BYTES + 1).is_err());
+    }
+
+    #[test]
+    fn continuation_rejects_invalid_requests_and_prevents_mismatched_tools() {
+        let empty_search = DocumentSearchInput {
+            path: String::new(),
+            query: String::new(),
+            limit: None,
+            excerpt_bytes: None,
+            include_revisions: None,
+            format: None,
+        };
+        assert!(matches!(
+            ContinuationRequest::document_search(&empty_search),
+            Err(ConciseOutputError::InvalidContinuationRequest {
+                tool: ToolName::DocumentSearch,
+                field: "path"
+            })
+        ));
+
+        let document_read = DocumentReadRequest {
+            path: "P01/I01/S01/C01/T01/V01".into(),
+            offset: Some(1),
+            limit: Some(32),
+            body_limit_bytes: Some(1024),
+            format: None,
+        };
+        let request = ContinuationRequest::document_read(&document_read)
+            .expect("schema-valid document_read request");
+        let continuation = ContinuationLine::new(&request, ResponseByteBudget::maximum())
+            .expect("tool-bound continuation");
+        assert_eq!(
+            continuation.as_str(),
+            concat!(
+                "--next document_read ",
+                r#"{"path":"P01/I01/S01/C01/T01/V01","offset":1,"limit":32,"body_limit_bytes":1024}"#,
+                "\n"
+            )
+        );
+        assert!(!continuation.as_str().starts_with("--next document_search "));
+
+        let git_evidence = GitEvidenceRequest {
+            path: "P01/I01/S01/C01/T01".into(),
+            format: Some(super::super::role::ReadFormat::Json),
+        };
+        assert!(matches!(
+            ContinuationRequest::git_evidence(&git_evidence),
+            Err(ConciseOutputError::InvalidContinuationRequest {
+                tool: ToolName::GitEvidence,
+                field: "format"
+            })
+        ));
     }
 }
