@@ -319,7 +319,7 @@ impl<'a> ScenarioRuntime<'a> {
         }
 
         prepare_database_fixture(document.database_fixture(), &fixture, &metrics)?;
-        let process = spawn_initialized(&fixture)?;
+        let process = spawn_discovered(&fixture)?;
         let transport_client = process.client();
         let clients = build_clients(document.clients(), &repositories, &fixture)?;
         let oracle_adapter = document.lifecycle_oracle().map(|_| {
@@ -483,7 +483,7 @@ impl<'a> ScenarioRuntime<'a> {
                     self.stop_gracefully().map_err(|error| {
                         self.control_failure(index, id, "-", Value::Null, error)
                     })?;
-                    let process = spawn_initialized(&self.fixture).map_err(|error| {
+                    let process = spawn_discovered(&self.fixture).map_err(|error| {
                         self.control_failure(index, id, "-", Value::Null, error)
                     })?;
                     self.transport_client = process.client();
@@ -1375,11 +1375,11 @@ const fn runner_for(tier: Tier) -> RunnerTier {
     }
 }
 
-fn spawn_initialized(fixture: &ScenarioFixture) -> Result<McpProcess, String> {
+fn spawn_discovered(fixture: &ScenarioFixture) -> Result<McpProcess, String> {
     let process = McpProcess::spawn(fixture).map_err(|error| error.to_string())?;
     process
         .client()
-        .initialize()
+        .discover()
         .map_err(|error| error.to_string())?;
     Ok(process)
 }
@@ -1392,7 +1392,7 @@ fn prepare_database_fixture(
     match fixture_kind {
         DatabaseFixture::FamilyAbsent => Ok(()),
         DatabaseFixture::ExactV5 => {
-            let process = spawn_initialized(fixture)?;
+            let process = spawn_discovered(fixture)?;
             process.close().map_err(|error| error.to_string())?;
             if metrics.wait_until_no_processes(PROCESS_SETTLE_TIMEOUT) {
                 Ok(())

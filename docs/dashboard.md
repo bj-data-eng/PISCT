@@ -70,3 +70,10 @@ dashboard URL or a route with one complete full-provenance workspace/project
 scope from `dashboard_open`, then asks the MCP host to open that link. It
 rejects partial, duplicate, label-based, and non-loopback routes and does not
 execute a platform launcher.
+
+MCP `2026-07-28` discovery advertises this fixed resource through the
+`io.modelcontextprotocol/ui` extension without a prompts capability.
+`resources/list` and `resources/read` are context-free only after fresh standard
+request metadata admission; both return `resultType: "complete"`, `ttlMs: 0`,
+and `cacheScope: "private"`. `dashboard_open` remains stateful and requires one
+fresh trusted worktree map because it selects current coordination state.

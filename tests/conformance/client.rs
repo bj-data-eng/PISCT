@@ -120,20 +120,14 @@ impl McpClient {
             .clone()
     }
 
-    pub(crate) fn initialize(&self) -> Result<Value, HarnessError> {
-        let initialized = self.request(
-            "initialize",
-            json!({
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
-                "clientInfo": {
-                    "name": "surgeist-rust-conformance",
-                    "version": "1.0.0"
-                }
-            }),
-        )?;
-        self.notify("notifications/initialized", json!({}))?;
-        Ok(initialized)
+    pub(crate) fn discover(&self) -> Result<Value, HarnessError> {
+        let discovery = self.request("server/discover", json!({}))?;
+        if !self.state.startup_recorded.swap(true, Ordering::Relaxed) {
+            self.state
+                .metrics
+                .record_startup(self.state.spawned_at.elapsed());
+        }
+        Ok(discovery)
     }
 
     pub(crate) fn request(&self, method: &str, params: Value) -> Result<Value, HarnessError> {
@@ -144,9 +138,39 @@ impl McpClient {
     pub(crate) fn begin_request(
         &self,
         method: &str,
-        params: Value,
+        mut params: Value,
     ) -> Result<PendingRequest, HarnessError> {
         self.require_open_transport()?;
+        let params = params.as_object_mut().ok_or_else(|| {
+            self.error(
+                FailureClass::Harness,
+                format!("{method} request params must be an object"),
+            )
+        })?;
+        let custom_meta = params.remove("_meta").unwrap_or_else(|| json!({}));
+        let custom_meta = custom_meta.as_object().ok_or_else(|| {
+            self.error(
+                FailureClass::Harness,
+                format!("{method} request _meta must be an object"),
+            )
+        })?;
+        let mut request_meta = custom_meta.clone();
+        request_meta.insert(
+            "io.modelcontextprotocol/protocolVersion".into(),
+            Value::String("2026-07-28".into()),
+        );
+        request_meta.insert(
+            "io.modelcontextprotocol/clientCapabilities".into(),
+            json!({}),
+        );
+        request_meta.insert(
+            "io.modelcontextprotocol/clientInfo".into(),
+            json!({
+                "name": "surgeist-rust-conformance",
+                "version": "1.0.0"
+            }),
+        );
+        params.insert("_meta".into(), Value::Object(request_meta));
         let id = self.state.next_id.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = mpsc::sync_channel(1);
         self.state
@@ -234,22 +258,6 @@ impl McpClient {
         })
     }
 
-    pub(crate) fn notify(&self, method: &str, params: Value) -> Result<(), HarnessError> {
-        self.write_json(&json!({
-            "jsonrpc": "2.0",
-            "method": method,
-            "params": params
-        }))?;
-        if method == "notifications/initialized"
-            && !self.state.startup_recorded.swap(true, Ordering::Relaxed)
-        {
-            self.state
-                .metrics
-                .record_startup(self.state.spawned_at.elapsed());
-        }
-        Ok(())
-    }
-
     pub(crate) fn call_tool(
         &self,
         name: &str,
@@ -332,6 +340,17 @@ impl McpClient {
         let raw_response = self.finish_request_wire(request)?;
         let outcome =
             match Self::result_from_wire_response(&self.state, &method, raw_response.clone()) {
+                Ok(result)
+                    if result.get("resultType").and_then(Value::as_str) != Some("complete") =>
+                {
+                    ToolCallOutcome::Failure(
+                        self.error(
+                            FailureClass::Protocol,
+                            format!("{name} tool result omitted resultType=complete"),
+                        )
+                        .with_response(result),
+                    )
+                }
                 Ok(result) => match result.get("isError").and_then(Value::as_bool) {
                     Some(true) => ToolCallOutcome::Failure(
                         self.error(

@@ -154,7 +154,13 @@ pub(crate) fn apply_assertion(
                 .keys()
                 .cloned()
                 .collect::<BTreeSet<_>>();
-            let expected = keys.iter().cloned().collect::<BTreeSet<_>>();
+            let mut expected = keys.iter().cloned().collect::<BTreeSet<_>>();
+            if pointer.is_empty()
+                && expected.contains("isError")
+                && context.observed.get("resultType").and_then(Value::as_str) == Some("complete")
+            {
+                expected.insert("resultType".to_owned());
+            }
             if observed == expected {
                 Ok(())
             } else {

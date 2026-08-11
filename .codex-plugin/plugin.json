@@ -1,7 +1,7 @@
 {
   "name": "surgeist-agent",
-  "version": "0.8.0+codex.20260810120000",
-  "description": "Server-owned hierarchy, completed-parent reauthoring, issue coordination, role prompts, verification, and disciplined Surgeist delivery.",
+  "version": "0.8.0+codex.20260811120000",
+  "description": "Stateless MCP 2026-07-28 coordination, server-owned hierarchy, role prompts, verification, and disciplined Surgeist delivery.",
   "author": {
     "name": "bj-data-eng",
     "url": "https://github.com/bj-data-eng"
@@ -20,7 +20,7 @@
   "interface": {
     "displayName": "Surgeist Agent",
     "shortDescription": "Coordinate server-owned canonical paths",
-    "longDescription": "Use the exact local v7 coordination plane and compiled 26-tool contract: coordinator_reopen opens eligible completed parents for scoped reauthoring, coordinator_issue mutates first-class issues, and issue_read provides cursor-pinned readback alongside frozen role prompts, structured planning-review reports, report-free administrative recovery, and strict manifest v2 import.",
+    "longDescription": "Use the exact local v7 coordination plane through stateless MCP 2026-07-28 and RMCP 3.1.2 with fresh request metadata and the compiled 26-tool contract: coordinator_reopen opens eligible completed parents for scoped reauthoring, coordinator_issue mutates first-class issues, and issue_read provides cursor-pinned readback alongside frozen role prompts, structured planning-review reports, report-free administrative recovery, and strict manifest v2 import.",
     "developerName": "bj-data-eng",
     "category": "Developer Tools",
     "capabilities": [

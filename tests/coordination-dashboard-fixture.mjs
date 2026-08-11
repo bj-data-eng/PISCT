@@ -52,22 +52,35 @@ class Client {
 
   request(method, params) {
     const id = this.id++;
+    const requestParams = {
+      ...params,
+      _meta: {
+        ...(params._meta ?? {}),
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": {
+          name: "dashboard-fixture",
+          version: "1.0.0"
+        }
+      }
+    };
     const response = new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
     });
-    this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    this.child.stdin.write(`${JSON.stringify({
+      jsonrpc: "2.0", id, method, params: requestParams
+    })}\n`);
     return response;
   }
 
-  async initialize() {
-    await this.request("initialize", {
-      protocolVersion: "2025-06-18",
-      capabilities: {},
-      clientInfo: { name: "dashboard-fixture", version: "1.0.0" }
-    });
-    this.child.stdin.write(`${JSON.stringify({
-      jsonrpc: "2.0", method: "notifications/initialized", params: {}
-    })}\n`);
+  async discover() {
+    const discovery = await this.request("server/discover", {});
+    assert.equal(discovery.resultType, "complete");
+    assert.deepEqual(discovery.supportedVersions, ["2026-07-28"]);
+    assert.equal(discovery.capabilities.prompts, undefined);
+    assert.equal(discovery.ttlMs, 0);
+    assert.equal(discovery.cacheScope, "private");
+    return discovery;
   }
 
   async tool(name, args, workspaces = { [this.workspace]: {} }) {
@@ -81,6 +94,7 @@ class Client {
       };
     }
     const result = await this.request("tools/call", params);
+    assert.equal(result.resultType, "complete");
     if (result.isError) {
       throw new Error(result.content?.map((item) => item.text || "").join("\n") || name);
     }
@@ -205,8 +219,9 @@ async function main() {
   process.once("SIGINT", () => cleanupAfterSignal(130));
   process.once("SIGTERM", () => cleanupAfterSignal(143));
   try {
-    await client.initialize();
+    await client.discover();
     const tools = await client.request("tools/list", {});
+    assert.equal(tools.resultType, "complete");
     assert.equal(tools.tools.length, 26);
     assert.equal(tools.tools.some((tool) => tool.name === "launch_dashboard"), false);
     const emptyDashboard = await client.tool("dashboard_open", { format: "json" });

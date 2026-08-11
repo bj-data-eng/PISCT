@@ -458,7 +458,7 @@ const COORDINATOR_GENERATE_USAGE: ToolUsage = ToolUsage::new(
 );
 const WORKER_PROMPT_USAGE: ToolUsage = ToolUsage::new(
     "Exact checked-out worker P/I/S/C/T action path; never a Vxx revision path.",
-    "Exactly one active worker assignment matches the path, or caller metadata identifies its exact registered worktree.",
+    "Trusted caller-workspace metadata identifies the exact registered worktree for one active worker assignment matching the path.",
     "Returns the immutable worker envelope without persisting identity or state.",
     "Implement only the envelope scope, commit it, then call worker_verify.",
     "Return the prompt failure to the coordinator; never inspect storage, start a server, or choose another assignment.",
@@ -466,7 +466,7 @@ const WORKER_PROMPT_USAGE: ToolUsage = ToolUsage::new(
 );
 const WORKER_VERIFY_USAGE: ToolUsage = ToolUsage::new(
     "Exact checked-out worker P/I/S/C/T action path; never a Vxx revision path.",
-    "The worker assignment, generation, context digest, planning basis, check policy, and Git basis remain exact.",
+    "Trusted caller-workspace metadata and the worker assignment, generation, context digest, planning basis, check policy, and Git basis remain exact.",
     "Runs bounded accepted-tree checks and returns evidence without writing coordination state.",
     "Return the evidence and implementation result to the coordinator for submission and immediate review.",
     "Return stale or unavailable verification as a blocker; the coordinator obtains any fresh assignment or plugin action.",
@@ -474,7 +474,7 @@ const WORKER_VERIFY_USAGE: ToolUsage = ToolUsage::new(
 );
 const REVIEWER_PROMPT_USAGE: ToolUsage = ToolUsage::new(
     "Exact checked-out reviewer P/I/S/C/T action path; never a Vxx revision path.",
-    "Exactly one active reviewer assignment matches the path, or caller metadata identifies its exact registered worktree.",
+    "Trusted caller-workspace metadata identifies the exact registered worktree for one active reviewer assignment matching the path.",
     "Returns the immutable review envelope with bounded direct or recursive Git evidence and no state mutation.",
     "Review only the frozen scope, then call reviewer_verify and return its contract.",
     "Return the prompt failure to the coordinator; never inspect storage, start a server, or infer another scope.",
@@ -482,7 +482,7 @@ const REVIEWER_PROMPT_USAGE: ToolUsage = ToolUsage::new(
 );
 const REVIEWER_VERIFY_USAGE: ToolUsage = ToolUsage::new(
     "Exact checked-out reviewer P/I/S/C/T action path; never a Vxx revision path.",
-    "The reviewer assignment, generation, context digest, planning basis, check policy, and Git basis remain exact.",
+    "Trusted caller-workspace metadata and the reviewer assignment, generation, context digest, planning basis, check policy, and Git basis remain exact.",
     "Runs bounded accepted-tree checks and returns evidence without persisting reviewer identity, evidence, or state.",
     "Return one frozen-contract verdict to the coordinator for submission.",
     "Return stale or unavailable verification as a blocker; the coordinator obtains any fresh assignment or plugin action.",

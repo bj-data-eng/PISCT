@@ -84,6 +84,33 @@ descriptor for any operation; the development binary exposes the same contract
 through an operation name followed by `--help`. Role prompts and submissions retain their exact
 generation and context digest.
 
+`Cargo.toml` pins RMCP exactly at `=3.1.2`, disables default features, and enables
+only `server`, `macros`, `transport-io`, and `schemars`. MCP `2026-07-28` is the
+sole protocol. A client calls `server/discover`; `initialize`,
+`notifications/initialized`, legacy `ping`, and `prompts/list` are unavailable.
+Discovery returns the exact server information, instructions, tool/resource and
+MCP Apps capabilities, `resultType: "complete"`, and private zero-TTL cache
+hints documented in the MCP reference. Prompts are not advertised.
+
+Every JSON-RPC request constructs a fresh `_meta` containing exact protocol
+version and a `ClientCapabilities` object. Optional standard client information
+is display/debug data only and never selects authority. Discovery, cancellation,
+`tools/list`, `resources/list`, the fixed launcher resource read,
+`commit_validate`, and `tool_help` are context-free after protocol admission.
+The other 24 tools also require exactly one current absolute Git worktree in
+`_meta["x-codex-turn-metadata"].workspaces`; no request inherits metadata from a
+prior call or process state. Request shape, method, metadata, and version failures
+are partitioned as `-32600`, `-32601`, `-32602`, and `-32022` respectively.
+Successful discovery, list, resource, tool, and structured tool-failure results
+carry `resultType: "complete"`.
+
+Stateless request envelopes do not create a store per request. One elected leader
+continues to own the v7 Turso writer and dashboard while authenticated followers
+proxy requests. Request cancellation, stdin close, leader failure, replacement,
+and verification cancellation synchronously reap or retain ownership until peers,
+readers, leases, writers, and child processes are terminal. The v7 persistence
+catalog and all 26 domain tool semantics are unchanged by this protocol migration.
+
 At the planning-review decision boundary, `coordinator_submit` requires a closed
 `review_report`. An accepted decision carries `disposition: "clean"` with no
 findings; a returned decision carries `disposition: "changes_requested"` with
@@ -237,10 +264,13 @@ All commands use the checked-in lockfile and already-present dependencies:
 ```sh
 cargo fmt --check
 cargo test --offline --locked --all-targets
+SURGEIST_CONFORMANCE_SCENARIO=stateless-protocol-transport cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 checks/conformance-comprehensive
 checks/conformance-stress
 checks/node-tests
+checks/guidance-validation ff302f566d9f9cf2441b51d16504553773e84c57
+checks/plugin-validation
 cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
 cargo build --offline --locked --release --bin surgeist-agent-mcp
 cargo run --offline --locked --bin surgeist-agent-mcp -- --help
@@ -268,16 +298,13 @@ diagnostics, and cleanup from the executable harness. Scenario membership and
 expected behavior come from current harness source, not a copied catalog or
 planning ledger.
 
-## Root Integration Boundary
+## Standalone Boundary
 
-This leaf repository owns the MCP implementation, local storage contract,
-bundled guidance, tests, and published `main` candidate. The root `surgeist`
-repository separately owns its gitlink, public facade composition, product API
-generator, and generated API audit artifacts. A leaf change does not authorize
-root mutation. After a reviewed leaf candidate is published, hand off its exact
-commit and additive MCP contract effects. The three additive MCP methods add
-`CoordinatorReopen`, `CoordinatorIssue`, and `IssueRead` to the public exhaustive
-`ToolName` enum, which is a breaking Rust API change for exhaustive downstream
-matches. Root pointer promotion and root-owned API-audit refresh require a
-separately authorized root integration cycle; this leaf guidance neither
-performs that work nor claims a not-yet-published immutable leaf SHA.
+This leaf repository owns the MCP implementation, local v7 storage contract,
+bundled guidance, tests, and published `main` candidate. P09 is complete at this
+standalone crate boundary: it requires no root `surgeist` pointer promotion,
+facade change, or root-owned API-audit refresh. Root and sibling work require a
+separate explicit request and are not a P09 handoff or acceptance dependency.
+The RMCP-backed request/result envelope is a breaking Rust API change, while the
+public exhaustive `ToolName` enum and its existing 26 domain operations remain
+unchanged in this cycle.

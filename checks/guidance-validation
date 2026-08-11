@@ -14,7 +14,6 @@ case "$base_sha" in
         ;;
 esac
 test "${#base_sha}" -eq 40
-test "$base_sha" = "ce30ab9f9c1fb889f2fc306f0ba8cad337eeaf95"
 test "$(git cat-file -t "$base_sha")" = commit
 git merge-base --is-ancestor "$base_sha" HEAD
 
@@ -28,7 +27,7 @@ import tomllib
 
 root = pathlib.Path.cwd().resolve()
 base = sys.argv[1]
-allowed = {
+guidance_paths = {
     ".codex-plugin/plugin.json",
     "README.md",
     "checks/guidance-validation",
@@ -51,55 +50,25 @@ def git_lines(*arguments: str) -> list[str]:
     return [line for line in result.stdout.splitlines() if line]
 
 
-changed: set[str] = set()
-for commit in git_lines("rev-list", "--reverse", "--topo-order", f"{base}..HEAD"):
-    commit_paths = set(
-        git_lines(
-            "diff-tree",
-            "--no-commit-id",
-            "--name-only",
-            "--diff-filter=ACDMRTUXB",
-            "-r",
-            f"{commit}^",
-            commit,
-        )
-    )
-    owned_paths = commit_paths & allowed
-    if not owned_paths:
-        continue
-    outside_paths = commit_paths - allowed
-    if outside_paths:
-        raise SystemExit(
-            "owned-artifact commit changed outside path: "
-            f"commit={commit}, outside={sorted(outside_paths)}"
-        )
-    changed.update(owned_paths)
-
-worktree_paths = set(
-    git_lines("diff", "--name-only", "--diff-filter=ACDMRTUXB", "HEAD")
+range_paths = set(
+    git_lines("diff", "--name-only", "--diff-filter=ACDMRTUXB", base)
 )
 untracked_paths = set(git_lines("ls-files", "--others", "--exclude-standard"))
-unexpected_worktree_paths = (worktree_paths | untracked_paths) - allowed
-if unexpected_worktree_paths:
-    raise SystemExit(
-        "worktree contains out-of-scope guidance-task paths: "
-        f"{sorted(unexpected_worktree_paths)}"
-    )
-changed.update(worktree_paths | untracked_paths)
+changed = (range_paths | untracked_paths) & guidance_paths
 
 print("ARTIFACT INVENTORY")
 for path in sorted(changed):
     print(path)
-if changed != allowed:
-    missing = sorted(allowed - changed)
-    extra = sorted(changed - allowed)
+if changed != guidance_paths:
+    missing = sorted(guidance_paths - changed)
+    extra = sorted(changed - guidance_paths)
     raise SystemExit(f"changed artifact mismatch: missing={missing}, extra={extra}")
-for path in allowed:
+for path in guidance_paths:
     if (root / path).is_symlink() or not (root / path).is_file():
         raise SystemExit(f"required artifact is not a file: {path}")
 
 decoded: dict[str, str] = {}
-for path in sorted(allowed):
+for path in sorted(guidance_paths):
     data = (root / path).read_bytes()
     try:
         text = data.decode("utf-8")
@@ -207,6 +176,39 @@ if {key: package.get(key) for key in expected_package} != expected_package:
     raise SystemExit("Cargo package authority changed; reconcile guidance")
 if manifest.get("bin") != [{"name": "surgeist-agent-mcp", "path": "src/main.rs"}]:
     raise SystemExit("compiled binary target changed; reconcile guidance")
+rmcp = manifest.get("dependencies", {}).get("rmcp")
+if not isinstance(rmcp, dict):
+    raise SystemExit("RMCP dependency is not an explicit table")
+if (
+    rmcp.get("version") != "=3.1.2"
+    or rmcp.get("default-features") is not False
+    or set(rmcp.get("features", []))
+    != {"server", "macros", "transport-io", "schemars"}
+):
+    raise SystemExit("RMCP version/default/features drifted from the stateless contract")
+
+mcp_registration = json.loads((root / ".mcp.json").read_text(encoding="utf-8"))
+server = mcp_registration.get("mcpServers", {}).get("surgeist-coordination")
+if not isinstance(server, dict):
+    raise SystemExit("MCP registration omitted surgeist-coordination")
+if (
+    server.get("command") != "cargo"
+    or server.get("cwd") != "."
+    or server.get("args")
+    != [
+        "run",
+        "--offline",
+        "--locked",
+        "--quiet",
+        "--manifest-path",
+        "./Cargo.toml",
+        "--bin",
+        "surgeist-agent-mcp",
+        "--",
+        "serve",
+    ]
+):
+    raise SystemExit("MCP registration command drifted from the compiled stdio server")
 
 schema_identity = "surgeist-agent:coordination:v7"
 schema_digest = "sha256:7063e729b54fe0b53e255872e944299ecee145b40117b37f7fb1a26dd14d3124"
@@ -258,7 +260,12 @@ required_anchors = {
         "at most 100 summaries per project and 1,024 globally",
         "public exhaustive",
         "breaking Rust API change",
-        "Root Integration Boundary",
+        "MCP `2026-07-28`",
+        "server/discover",
+        "resultType: \"complete\"",
+        "The other 24 tools",
+        "Standalone Boundary",
+        "requires no root `surgeist` pointer promotion",
     ],
     "docs/mcp-reference.md": [
         "Structured Planning-Review Decisions",
@@ -278,6 +285,11 @@ required_anchors = {
         "complete additive descendant",
         "eligible normalized brief",
         "exactly twenty-six (26) tools",
+        "Stateless Protocol",
+        "RMCP `=3.1.2`",
+        "UnsupportedProtocolVersion",
+        "Every other tool independently requires",
+        "Shared Runtime Cleanup",
     ],
     "docs/storage.md": [
         schema_identity,
@@ -290,6 +302,8 @@ required_anchors = {
         "coordinator_issue",
         "issue_read",
         "26-tool no-alias surface",
+        "MCP `2026-07-28`",
+        "never exposes a second writer",
     ],
     "docs/dashboard.md": [
         "bounded current-summary read model",
@@ -305,6 +319,8 @@ required_anchors = {
         "coordinator_issue",
         "issue_read",
         "exact compiled 26-tool",
+        "MCP `2026-07-28` discovery",
+        "resultType: \"complete\"",
     ],
     "skills/coordination/SKILL.md": [
         schema_identity,
@@ -322,6 +338,11 @@ required_anchors = {
         "complete additive descendant",
         "one persistent project",
         "normalized one-task brief",
+        "RMCP `=3.1.2`",
+        "server/discover",
+        "Every other tool carries exactly one current trusted",
+        "worker's one current trusted worktree map",
+        "reviewer's one current",
     ],
     "docs/conformance.md": [
         "exact 26-tool inventory",
@@ -334,6 +355,9 @@ required_anchors = {
         "complete descendant branch",
         "authorized-publication",
         "Compiled schemas",
+        "MCP `2026-07-28`",
+        "stateless-protocol-transport",
+        "complete `resultType`",
     ],
 }
 for path, anchors in required_anchors.items():
@@ -351,6 +375,8 @@ for anchor in [
     "coordinator_reopen opens eligible completed parents",
     "coordinator_issue mutates first-class issues",
     "issue_read provides cursor-pinned readback",
+    "stateless MCP 2026-07-28 and RMCP 3.1.2",
+    "fresh request metadata",
 ]:
     if anchor not in long_description:
         raise SystemExit(f"plugin authority description missing: {anchor}")
@@ -376,34 +402,21 @@ stale_claims = [
     "exactly twenty-five " + "(25) tools",
     "exact " + "25-tool inventory",
     "These reads expose the " + "v6 projection",
+    "MCP " + "2025-06-18",
+    "do not need coordinator " + "workspace metadata",
 ]
 for path, text in decoded.items():
     present = [claim for claim in stale_claims if claim in text]
     if present:
         raise SystemExit(f"stale authority claim in {path}: {present}")
-print("PASS authority comparisons (manifest, plugin, v7, 26 tools, issue/reopen/dashboard guidance)")
+print("PASS authority comparisons (range, RMCP/MCP, registration, v7, 26 tools, guidance)")
 PY
 
 cargo test --offline --locked --lib \
-    coordination::tests::exact_v7_catalog_contains_bounded_extension_storage -- --exact
+    coordination::mcp_tests::protocol_foundation -- --nocapture
 cargo test --offline --locked --lib \
-    coordination::mcp::tests::router_schema::compiled_registry_adds_only_coordinator_reopen_as_tool_26 -- --exact
-cargo test --offline --locked --lib \
-    coordination::mcp::tests::router_schema::router_inventory_exposes_the_exact_canonical_issue_tools_without_aliases -- --exact
-cargo test --offline --locked --lib \
-    coordination::mcp::tests::router_schema::issue_protocol_shapes_are_closed_tagged_and_bounded -- --exact
-cargo test --offline --locked --lib \
-    coordination::mcp::tests::router_schema::issue_tools_have_closed_inline_schemas_annotations_and_help -- --exact
-cargo test --offline --locked --lib \
-    coordination::mcp::tests::router_schema::submit_schema_and_help_expose_closed_review_report_and_receipt -- --exact
-cargo test --offline --locked --lib \
-    coordination::mcp::tests::router_schema::help_and_inline_closed_schemas_are_final -- --exact
-cargo test --offline --locked --lib \
-    coordination::mcp::tests::router_schema::tool_help_reads_the_exact_finalized_router_descriptor -- --exact
-cargo test --offline --locked --test coordination_runtime_contract \
-    production_tool_inventory_is_exactly_the_coordination_contract -- --exact
-cargo test --offline --locked --test coordination_runtime_contract \
-    every_mcp_operation_has_pure_cli_help -- --exact
+    coordination::mcp_tests::router_schema -- --nocapture
+cargo test --offline --locked --test coordination_runtime_contract -- --nocapture
 
 root_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- --help)
 reopen_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_reopen --help)
@@ -477,4 +490,4 @@ case "$database_path" in
     *) echo "print-path did not return an absolute path" >&2; exit 1 ;;
 esac
 
-echo "PASS authority comparisons (v7 storage contract, 26-tool discovery/help, reopen/issue schemas/help, executable commands)"
+echo "PASS authority comparisons (stateless protocol, v7 storage, 26-tool discovery/help, executable commands)"

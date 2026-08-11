@@ -131,7 +131,7 @@ impl LifecycleScenario {
             }
         };
         let client = process.client();
-        if let Err(error) = initialize_client(&client, &mut trace) {
+        if let Err(error) = discover_client(&client, &mut trace) {
             return Err(setup_failure(
                 &mut fixture,
                 error.to_string(),
@@ -442,7 +442,7 @@ impl LifecycleScenario {
     pub(crate) fn spawn_peer(&mut self) -> Result<McpProcess, String> {
         let process = spawn_process(&self.fixture, &mut self.trace, "process/peer-spawn")
             .map_err(|error| self.decorate(error))?;
-        initialize_client(&process.client(), &mut self.trace)
+        discover_client(&process.client(), &mut self.trace)
             .map_err(|error| self.decorate(error.to_string()))?;
         Ok(process)
     }
@@ -1010,7 +1010,7 @@ impl LifecycleScenario {
         let process = spawn_process(&self.fixture, &mut self.trace, "process/restart-spawn")
             .map_err(|error| self.decorate(error))?;
         let client = process.client();
-        initialize_client(&client, &mut self.trace)
+        discover_client(&client, &mut self.trace)
             .map_err(|error| self.decorate(error.to_string()))?;
         self.process = Some(process);
         self.client = client;
@@ -1056,7 +1056,7 @@ impl LifecycleScenario {
         let process = spawn_process(&self.fixture, &mut self.trace, "process/recovery-spawn")
             .map_err(|error| self.decorate(error))?;
         let client = process.client();
-        initialize_client(&client, &mut self.trace)
+        discover_client(&client, &mut self.trace)
             .map_err(|error| self.decorate(error.to_string()))?;
         self.process = Some(process);
         self.client = client;
@@ -1286,19 +1286,21 @@ fn spawn_process(
     }
 }
 
-fn initialize_client(client: &McpClient, trace: &mut Vec<String>) -> Result<Value, HarnessError> {
+fn discover_client(client: &McpClient, trace: &mut Vec<String>) -> Result<Value, HarnessError> {
     let request = json!({
-        "protocolVersion": "2025-06-18",
-        "capabilities": {},
-        "clientInfo": {
-            "name": "surgeist-rust-conformance",
-            "version": "1.0.0"
+        "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": {
+                "name": "surgeist-rust-conformance",
+                "version": "1.0.0"
+            }
         }
     });
-    let initialized = match client.request("initialize", request.clone()) {
+    let discovery = match client.discover() {
         Ok(response) => {
             trace.push(step_trace(
-                "initialize",
+                "server/discover",
                 "-",
                 &request,
                 &response,
@@ -1309,7 +1311,7 @@ fn initialize_client(client: &McpClient, trace: &mut Vec<String>) -> Result<Valu
         }
         Err(error) => {
             trace.push(step_trace(
-                "initialize",
+                "server/discover",
                 "-",
                 &request,
                 &error_trace_value(&error),
@@ -1319,29 +1321,7 @@ fn initialize_client(client: &McpClient, trace: &mut Vec<String>) -> Result<Valu
             return Err(error);
         }
     };
-    let notification = json!({});
-    match client.notify("notifications/initialized", notification.clone()) {
-        Ok(()) => trace.push(step_trace(
-            "notifications/initialized",
-            "-",
-            &notification,
-            &json!({"status": "sent"}),
-            None,
-            "success",
-        )),
-        Err(error) => {
-            trace.push(step_trace(
-                "notifications/initialized",
-                "-",
-                &notification,
-                &error_trace_value(&error),
-                None,
-                "failure",
-            ));
-            return Err(error);
-        }
-    }
-    Ok(initialized)
+    Ok(discovery)
 }
 
 fn tool_trace_entry(

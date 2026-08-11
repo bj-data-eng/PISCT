@@ -12,11 +12,20 @@ The running router and public behavior are authority. Scenario source and the
 runner determine current membership; this guide does not duplicate a scenario
 registry, case total, digest, or planning ledger.
 
+Every harness request is self-describing MCP `2026-07-28`: it constructs fresh
+standard protocol and capability metadata, then adds one fresh worktree map only
+for a stateful tool. The clients call `server/discover` and never initialize a
+session. The raw stateless transport case asserts the exact discovery result,
+closed discovery params, private zero-TTL hints, absent prompts, unavailable
+legacy methods, error-code/ID/version-data partition, complete `resultType`
+envelopes, optional non-authoritative client information, and descriptor/help/
+resource parity against the production binary.
+
 ## Runner Tiers
 
 Fast conformance is part of the ordinary all-targets gate. It executes the
 registered fast cases and fast imperative behavior, including compiled
-discovery/help parity, the exact 26-tool inventory, closed reopen and issue
+stateless discovery/help parity, the exact 26-tool inventory, closed reopen and issue
 schemas, and structured planning-review, completed-parent reopening, and
 first-class issue transport:
 
@@ -46,10 +55,10 @@ wrapper files rather than copied here.
 Set `SURGEIST_CONFORMANCE_SCENARIO` to one registered stable scenario ID. The
 selected runner validates membership, prints `SURGEIST_CONFORMANCE_FILTER` with
 the exact reproduction command, and executes only that case after its runner
-foundation succeeds. For the structured planning-review public transport case:
+foundation succeeds. For the stateless protocol transport case:
 
 ```sh
-SURGEIST_CONFORMANCE_SCENARIO=structured-planning-review-transport cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
+SURGEIST_CONFORMANCE_SCENARIO=stateless-protocol-transport cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 ```
 
 An unknown ID or a scenario assigned to another tier fails before a fixture or
@@ -59,10 +68,12 @@ reproduction. The runner source owns those bounds.
 
 ## Public Transport Contract
 
-The harness uses `tools/list`, `tools/call`, resource discovery, and
+The harness uses `server/discover`, `tools/list`, `tools/call`, resource discovery, and
 `tool_help` through the real stdio client. It checks fully inlined closed
 schemas, annotations, compact help, JSON help equality, structured success, and
-structured `ToolFailure` errors. Product-semantic cases build hierarchy,
+structured `ToolFailure` errors. Every successful response is checked for the
+modern complete result envelope, while list and resource reads also prove the
+private zero-TTL cache contract. Product-semantic cases build hierarchy,
 documents, revisions, planning snapshots, assignments, reports, and readback
 through public operations rather than direct Turso access or private service
 calls.
@@ -125,4 +136,8 @@ checks/node-tests
 ```
 
 That executable wrapper builds the locked offline release binary, exports its
-validated path, and runs the current Node suite.
+validated path, and runs the current Node suite. Those Node clients also use
+`server/discover`, attach fresh standard metadata to every request, add worktree
+metadata only for stateful tools, compare leader/follower result shapes, exercise
+leader replacement and high contention, and finish with their owned processes
+and disposable resources reaped.

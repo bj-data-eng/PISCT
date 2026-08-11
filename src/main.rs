@@ -47,8 +47,9 @@ fn print_root_help() {
     println!(
         "surgeist-agent-mcp [serve|print-path]\n\n\
          Development commands:\n\
-         serve       Run the shared stdio MCP server and local dashboard\n\
+         serve       Run the stateless MCP 2026-07-28 stdio server and local dashboard\n\
          print-path  Print the local Turso database path\n\n\
+         Protocol: RMCP 3.1.2, server/discover, and request-local metadata\n\n\
          MCP operation help:\n\
          surgeist-agent-mcp <operation> --help"
     );
@@ -61,7 +62,7 @@ fn print_command_help(command: &str) -> Result<(), Box<dyn Error>> {
     match command {
         "serve" => {
             println!(
-                "surgeist-agent-mcp serve\n\nRun the shared stdio MCP server and local dashboard."
+                "surgeist-agent-mcp serve\n\nRun the shared stateless MCP 2026-07-28 stdio server and local dashboard. Clients call server/discover and send fresh protocol metadata with every request."
             );
             Ok(())
         }

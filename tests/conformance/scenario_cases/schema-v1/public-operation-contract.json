@@ -145,7 +145,7 @@
         {
           "kind": "pointer_equals",
           "pointer": "/error/code",
-          "value": -32002
+          "value": -32602
         }
       ],
       "captures": [],

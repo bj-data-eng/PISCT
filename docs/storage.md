@@ -36,9 +36,20 @@ stale runtime generation before opening Turso. Leader election therefore
 preserves one database owner while allowing independent sessions to receive the
 same MCP tool surface.
 
+RMCP `=3.1.2` and MCP `2026-07-28` make those sessions stateless at the protocol
+boundary: each follower request carries fresh protocol/capability metadata and,
+for every stateful tool, one fresh trusted-worktree map. This does not create a
+request-local store, writer, lease, or dashboard. Cancellation, stdin close,
+peer failure, leader shutdown, replacement, and verification cancellation keep
+runtime ownership until accepted peers, pipe readers, transactions, children,
+and the one writer are terminal. Successful replacement leaves no owner from the
+old generation and never exposes a second writer.
+
 The current schema identity is `surgeist-agent:coordination:v7`, with compiled
 schema contract digest
 `sha256:7063e729b54fe0b53e255872e944299ecee145b40117b37f7fb1a26dd14d3124`.
+The stateless protocol migration changes no v7 table, ledger, projection,
+migration, replay, rebuild, receipt, or purge behavior.
 Before any
 write-capable open, the primary database and its WAL/SHM sidecars are classified
 as one family. A completely absent family initializes directly as v7. Exact

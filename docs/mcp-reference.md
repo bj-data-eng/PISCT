@@ -5,6 +5,71 @@ live in [`src/coordination/mcp.rs`](../src/coordination/mcp.rs); public request 
 are reexported by [`src/lib.rs`](../src/lib.rs). Every tool schema is fully
 inlined before discovery.
 
+## Stateless Protocol
+
+The server uses exact RMCP `=3.1.2` with default features disabled and only
+`server`, `macros`, `transport-io`, and `schemars`. MCP `2026-07-28` is the sole
+supported version. Clients call `server/discover`; the session-oriented
+`initialize` and `notifications/initialized` methods, legacy `ping`, and
+`prompts/list` are unavailable and return `MethodNotFound` (`-32601`) when called
+as well-formed requests. The server advertises no prompts capability.
+
+`server/discover` accepts no parameter beside required `_meta` and returns this
+result, with object field order immaterial:
+
+```json
+{
+  "resultType": "complete",
+  "supportedVersions": ["2026-07-28"],
+  "capabilities": {
+    "tools": {"listChanged": false},
+    "resources": {"subscribe": false, "listChanged": false},
+    "extensions": {
+      "io.modelcontextprotocol/ui": {
+        "mimeTypes": ["text/html;profile=mcp-app"]
+      }
+    }
+  },
+  "_meta": {
+    "io.modelcontextprotocol/serverInfo": {
+      "name": "surgeist-agent-coordination",
+      "version": "0.8.0",
+      "title": "Surgeist Coordination Plane",
+      "description": "Local path-driven role coordination and verification"
+    }
+  },
+  "instructions": "Use tools/list for operation schemas. Stateful coordination requires one trusted Codex workspace; carry returned guards across calls.",
+  "ttlMs": 0,
+  "cacheScope": "private"
+}
+```
+
+Every JSON-RPC request independently supplies
+`_meta["io.modelcontextprotocol/protocolVersion"]` as `"2026-07-28"` and
+`_meta["io.modelcontextprotocol/clientCapabilities"]` as an MCP
+`ClientCapabilities` object. Optional
+`_meta["io.modelcontextprotocol/clientInfo"]` is an MCP `Implementation`; it is
+self-reported display/debug information and never affects dispatch, workspace
+selection, or authority. Protocol-valid extensions remain open where MCP types
+are open, but `server/discover` params remain closed.
+
+Admission order is request-object shape, method availability, metadata shape,
+and supported version. The corresponding JSON-RPC errors are `InvalidRequest`
+(`-32600`), `MethodNotFound` (`-32601`), `InvalidParams` (`-32602`), and
+`UnsupportedProtocolVersion` (`-32022`). The unsupported-version error data is
+exactly `{"requested":"received-version","supported":["2026-07-28"]}`, where
+`received-version` is the submitted string. P09 has no
+`MissingRequiredClientCapability` (`-32021`) case.
+
+Discovery, cancellation notifications, `tools/list`, `resources/list`, read of
+`ui://surgeist/dashboard-launcher.html`, `commit_validate`, and `tool_help` are
+context-free after protocol admission. Every other tool independently requires
+the one-worktree product metadata described below. A valid earlier call supplies
+nothing to a later request. Successful discovery, tool-list, resource-list,
+resource-read, tool-call, and structured tool-failure results carry
+`resultType: "complete"`; discovery and resource/list results also carry
+`ttlMs: 0` and `cacheScope: "private"`.
+
 ## Tools
 
 | Tool | Responsibility |
@@ -324,7 +389,7 @@ local fallback.
 
 ## Request Repository Identity
 
-Every path-based tool resolves the caller repository from
+Every stateful tool resolves the caller repository from
 `_meta["x-codex-turn-metadata"]["workspaces"]`. The metadata must identify
 exactly one absolute trusted Git worktree. The server validates it through
 `gix`; it never treats the MCP process directory, repository basename, display
@@ -339,8 +404,20 @@ Every assignment prompt exposes the enforced repository-relative write roots as
 `repository_basis.authorized_write_paths`; compact prompts render the same list.
 Workers must choose changed paths from that field, and submission rejects every
 derived commit path outside it.
-`commit_validate`, `tool_help`, tool discovery, and widget resource discovery are
-context-free.
+Worker and reviewer prompt/verify calls require this same fresh workspace
+metadata; an assignment path and role never replace current caller authority.
+Only the context-free set in the Stateless Protocol section may omit it.
+
+## Shared Runtime Cleanup
+
+Protocol statelessness preserves one leader-owned Turso v7 writer and dashboard.
+Authenticated followers proxy each self-describing request and never open a
+second store. Request cancellation is a distinct notification contract and does
+not carry request-only protocol/capability fields or workspace authority.
+Cancellation, stdin close, peer failure, leader shutdown/drop, replacement,
+verification cancellation, and timeout retain ownership until every accepted
+peer, pipe reader, transaction, lease, writer, and child process is terminal.
+Successful replacement leaves no owner from the old runtime generation.
 
 ## Read Modes And Errors
 

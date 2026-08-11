@@ -6,9 +6,9 @@ use std::{
 };
 
 use super::contract::{
-    EXPECTED_PROTOCOL_VERSION, validate_compact_help, validate_help_descriptor,
-    validate_initialization, validate_issue_shapes, validate_resource_read,
-    validate_resource_templates,
+    EXPECTED_PROTOCOL_VERSION, validate_compact_help, validate_complete_result,
+    validate_help_descriptor, validate_issue_shapes, validate_resource_read,
+    validate_server_discovery,
 };
 use super::error::HarnessError;
 use super::metrics::ScenarioMetrics;
@@ -27,6 +27,8 @@ use serde_json::{Value, json};
 
 const FAST_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=legacy-fast-production-boundary \
 cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture";
+const STATELESS_PROTOCOL_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=stateless-protocol-transport cargo test --offline --locked \
+--test mcp_conformance fast -- --exact --nocapture";
 const OBSERVABILITY_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=legacy-comprehensive-observability \
 cargo test --offline --locked --test mcp_conformance comprehensive \
 -- --ignored --exact --nocapture";
@@ -42,7 +44,7 @@ cargo test --offline --locked --test mcp_conformance comprehensive \
 const STRESS_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=legacy-stress-seventeen-processes \
 cargo test --offline --locked --test mcp_conformance stress -- --ignored --exact --nocapture";
 
-const IMPERATIVE_OVERLAYS: [ImperativeScenario; 8] = [
+const IMPERATIVE_OVERLAYS: [ImperativeScenario; 9] = [
     ImperativeScenario {
         id: super::generated_lifecycle_runner::GENERATED_SCENARIO_ID,
         minimum_tier: super::scenario_model::Tier::Comprehensive,
@@ -65,6 +67,10 @@ const IMPERATIVE_OVERLAYS: [ImperativeScenario; 8] = [
     },
     ImperativeScenario {
         id: "legacy-fast-production-boundary",
+        minimum_tier: super::scenario_model::Tier::Fast,
+    },
+    ImperativeScenario {
+        id: "stateless-protocol-transport",
         minimum_tier: super::scenario_model::Tier::Fast,
     },
     ImperativeScenario {
@@ -170,6 +176,7 @@ fn run_imperative_overlay(_authority: &ValidatedDispatch, id: &str) {
             run_legacy_fast_production_boundary();
             protocol_parser_rejects_non_json_and_non_rpc_stdout();
         }
+        "stateless-protocol-transport" => run_stateless_protocol_transport(),
         super::structured_planning_review_transport::SCENARIO_ID => {
             super::structured_planning_review_transport::run()
                 .unwrap_or_else(|error| panic!("{error}"));
@@ -194,6 +201,275 @@ fn run_imperative_overlay(_authority: &ValidatedDispatch, id: &str) {
         "legacy-stress-seventeen-processes" => run_stress_imperative_overlay(),
         _ => panic!("unregistered imperative conformance overlay {id:?}"),
     }
+}
+
+fn raw_request(client: &super::client::McpClient, request: Value) -> Value {
+    client
+        .send_raw_for_response(&request.to_string())
+        .unwrap_or_else(|error| {
+            panic!("raw stateless MCP request failed: {error}\nrerun: {STATELESS_PROTOCOL_COMMAND}")
+        })
+}
+
+fn raw_meta(client_info: Option<Value>) -> Value {
+    let mut meta = serde_json::Map::from_iter([
+        (
+            "io.modelcontextprotocol/protocolVersion".into(),
+            json!(EXPECTED_PROTOCOL_VERSION),
+        ),
+        (
+            "io.modelcontextprotocol/clientCapabilities".into(),
+            json!({}),
+        ),
+    ]);
+    if let Some(client_info) = client_info {
+        meta.insert("io.modelcontextprotocol/clientInfo".into(), client_info);
+    }
+    Value::Object(meta)
+}
+
+fn assert_raw_error(response: &Value, id: u64, code: i64) {
+    assert_eq!(response["jsonrpc"], "2.0", "{response}");
+    assert_eq!(response["id"], id, "{response}");
+    assert_eq!(response["error"]["code"], code, "{response}");
+}
+
+fn run_stateless_protocol_transport() {
+    let metrics = ScenarioMetrics::new();
+    let fixture = ScenarioFixture::new("stateless-protocol", metrics.clone())
+        .expect("stateless protocol fixture");
+    let process = McpProcess::spawn(&fixture).expect("stateless protocol MCP process");
+    let client = process.client();
+
+    let discovery_with_client = raw_request(
+        &client,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "server/discover",
+            "params": {"_meta": raw_meta(Some(json!({
+                "name": "raw-conformance-client",
+                "version": "1.0.0",
+                "title": "Raw conformance client",
+                "description": "Exercises stateless request metadata",
+                "websiteUrl": "https://surgeist.invalid/client",
+                "icons": [{"src": "data:image/png;base64,AA==", "mimeType": "image/png"}],
+                "io.modelcontextprotocol/clientLabel": {"value": "raw"}
+            })))}
+        }),
+    );
+    validate_server_discovery(&discovery_with_client["result"])
+        .expect("exact server/discover result");
+    assert!(
+        discovery_with_client["result"]["capabilities"]
+            .get("prompts")
+            .is_none(),
+        "discovery advertised prompts: {discovery_with_client}"
+    );
+
+    let discovery_without_client = raw_request(
+        &client,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "server/discover",
+            "params": {"_meta": raw_meta(None)}
+        }),
+    );
+    assert_eq!(
+        discovery_with_client["result"], discovery_without_client["result"],
+        "optional client info changed discovery"
+    );
+
+    let closed_discovery = raw_request(
+        &client,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "server/discover",
+            "params": {"_meta": raw_meta(None), "unexpected": true}
+        }),
+    );
+    assert_raw_error(&closed_discovery, 3, -32602);
+
+    for (id, method, params) in [
+        (
+            4,
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "legacy", "version": "1.0.0"}
+            }),
+        ),
+        (5, "ping", json!({"_meta": raw_meta(None)})),
+        (6, "prompts/list", json!({"_meta": raw_meta(None)})),
+    ] {
+        let response = raw_request(
+            &client,
+            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+        );
+        assert_raw_error(&response, id, -32601);
+    }
+
+    let malformed_shape = raw_request(
+        &client,
+        json!({
+            "jsonrpc": "1.0",
+            "id": 7,
+            "method": "missing/method",
+            "params": {"_meta": []}
+        }),
+    );
+    assert_raw_error(&malformed_shape, 7, -32600);
+    let unavailable_method = raw_request(
+        &client,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "missing/method",
+            "params": {"_meta": []}
+        }),
+    );
+    assert_raw_error(&unavailable_method, 8, -32601);
+    let malformed_meta = raw_request(
+        &client,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list",
+            "params": {"_meta": []}
+        }),
+    );
+    assert_raw_error(&malformed_meta, 9, -32602);
+    let unsupported_version = raw_request(
+        &client,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/list",
+            "params": {"_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2025-11-25",
+                "io.modelcontextprotocol/clientCapabilities": {}
+            }}
+        }),
+    );
+    assert_raw_error(&unsupported_version, 10, -32022);
+    assert_eq!(
+        unsupported_version["error"]["data"],
+        json!({"requested": "2025-11-25", "supported": [EXPECTED_PROTOCOL_VERSION]})
+    );
+
+    let tools = raw_request(
+        &client,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/list",
+            "params": {"_meta": raw_meta(None)}
+        }),
+    );
+    let resources = raw_request(
+        &client,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "resources/list",
+            "params": {"_meta": raw_meta(None)}
+        }),
+    );
+    validate_discovery(&tools["result"], &resources["result"])
+        .expect("raw descriptor and resource discovery");
+    let resource = raw_request(
+        &client,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "resources/read",
+            "params": {"uri": EXPECTED_RESOURCE_URI, "_meta": raw_meta(None)}
+        }),
+    );
+    validate_resource_read(&resource["result"]).expect("raw fixed resource result");
+
+    let help = raw_request(
+        &client,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "tools/call",
+            "params": {
+                "name": "tool_help",
+                "arguments": {"tool": "coordinator_start", "format": "json"},
+                "_meta": raw_meta(None)
+            }
+        }),
+    );
+    validate_complete_result(&help["result"], "raw tool_help").expect("raw help resultType");
+    let descriptor = tools["result"]["tools"]
+        .as_array()
+        .and_then(|tools| {
+            tools
+                .iter()
+                .find(|tool| tool.get("name").and_then(Value::as_str) == Some("coordinator_start"))
+        })
+        .expect("coordinator_start descriptor");
+    validate_help_descriptor(descriptor, &help["result"]["structuredContent"])
+        .expect("raw help descriptor parity");
+
+    let missing_workspace = raw_request(
+        &client,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 15,
+            "method": "tools/call",
+            "params": {
+                "name": "coordinator_status",
+                "arguments": {"format": "json"},
+                "_meta": raw_meta(None)
+            }
+        }),
+    );
+    validate_complete_result(&missing_workspace["result"], "workspace failure")
+        .expect("workspace failure resultType");
+    assert_eq!(
+        missing_workspace["result"]["structuredContent"]["code"],
+        "workspace_unavailable"
+    );
+
+    let mut workspace_meta = raw_meta(None);
+    workspace_meta
+        .as_object_mut()
+        .expect("raw request metadata object")
+        .extend(
+            fixture
+                .caller_metadata()
+                .as_object()
+                .expect("fixture metadata object")
+                .clone(),
+        );
+    let admitted_workspace = raw_request(
+        &client,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 16,
+            "method": "tools/call",
+            "params": {
+                "name": "coordinator_status",
+                "arguments": {"format": "json"},
+                "_meta": workspace_meta
+            }
+        }),
+    );
+    validate_complete_result(&admitted_workspace["result"], "admitted workspace status")
+        .expect("admitted status resultType");
+    assert_eq!(admitted_workspace["result"]["isError"], false);
+
+    process.close().expect("stateless protocol process close");
+    let root = fixture
+        .cleanup()
+        .expect("stateless protocol fixture cleanup");
+    assert!(!root.exists(), "stateless protocol fixture remained");
+    assert_eq!(metrics.snapshot().process_live, 0);
 }
 
 fn run_legacy_fast_production_boundary() {
@@ -747,12 +1023,8 @@ fn run_fast_contract_baseline() {
     let process = McpProcess::spawn(&fixture).expect("production MCP process");
     let client = process.client();
 
-    let initialized = client.initialize().expect("initialize");
-    validate_initialization(&initialized).expect("exact initialization contract");
-    assert_eq!(
-        initialized.get("protocolVersion").and_then(Value::as_str),
-        Some(EXPECTED_PROTOCOL_VERSION)
-    );
+    let discovery = client.discover().expect("server/discover");
+    validate_server_discovery(&discovery).expect("exact server/discover contract");
 
     let tools_client = client.clone();
     let resources_client = client.clone();
@@ -769,17 +1041,6 @@ fn run_fast_contract_baseline() {
         .expect("resources/list");
     validate_discovery(&tools, &resources).expect("exact discovery contract");
     validate_issue_shapes(&tools).expect("exact issue schema contract");
-    let templates = client
-        .request("resources/templates/list", json!({}))
-        .expect("resources/templates/list");
-    validate_resource_templates(&templates).expect("exact resource-template contract");
-    assert!(
-        templates
-            .get("resourceTemplates")
-            .and_then(Value::as_array)
-            .is_some_and(Vec::is_empty),
-        "resource templates must remain empty: {templates}"
-    );
     assert_eq!(
         resources
             .pointer("/resources/0/mimeType")
@@ -907,6 +1168,8 @@ fn run_fast_contract_baseline() {
                 None,
             )
             .expect("compact tool_help");
+        validate_complete_result(&compact_help, "compact tool_help")
+            .expect("compact tool_help resultType");
         let compact_text = compact_help
             .pointer("/content/0/text")
             .and_then(Value::as_str)
@@ -927,6 +1190,8 @@ fn run_fast_contract_baseline() {
                 None,
             )
             .expect("tool_help");
+        validate_complete_result(&json_help, "structured tool_help")
+            .expect("structured tool_help resultType");
         if json_help
             .get("content")
             .and_then(Value::as_array)
@@ -948,13 +1213,6 @@ fn run_fast_contract_baseline() {
         help_drift.join("\n")
     );
     validate_discovery(&tools, &resources).expect("exact discovery contract");
-    assert!(
-        templates
-            .get("resourceTemplates")
-            .and_then(Value::as_array)
-            .is_some_and(Vec::is_empty),
-        "resource templates must remain empty: {templates}"
-    );
     assert_eq!(
         resources
             .pointer("/resources/0/mimeType")
@@ -1197,7 +1455,11 @@ fn run_fast_contract_baseline() {
         .expect_err("unknown JSON-RPC method");
     assert_eq!(unknown_method.class, FailureClass::JsonRpc);
     let unknown_tool = client
-        .call_tool("surgeist_unknown", json!({}), None)
+        .call_tool(
+            "surgeist_unknown",
+            json!({}),
+            Some(fixture.caller_metadata()),
+        )
         .expect_err("unknown tool");
     assert_eq!(unknown_tool.class, FailureClass::JsonRpc);
 
@@ -4034,9 +4296,9 @@ fn run_stress_imperative_overlay() {
                 metrics.report("stress-seventeen-processes")
             )
         });
-        process.client().initialize().unwrap_or_else(|error| {
+        process.client().discover().unwrap_or_else(|error| {
             panic!(
-                "stress process {index} failed to initialize: {error}\n{}\nrerun: {STRESS_COMMAND}",
+                "stress process {index} failed to discover: {error}\n{}\nrerun: {STRESS_COMMAND}",
                 metrics.report("stress-seventeen-processes")
             )
         });

@@ -44,6 +44,18 @@ or host registration. If a required operation is absent, return the exact
 tool-unavailable blocker without reconstructing the contract from source or
 storage. Open the visual interface only through `dashboard_open`.
 
+The registered server uses RMCP `=3.1.2` and MCP `2026-07-28`. Hosts discover it
+with `server/discover`; there is no initialization session, legacy ping, or
+prompts surface. Every request carries fresh standard protocol-version and
+client-capability metadata. Optional client information is display/debug data,
+not authority. Discovery, cancellation, `tools/list`, `resources/list`, fixed
+launcher-resource read, `commit_validate`, and `tool_help` are context-free
+after protocol admission. Every other tool carries exactly one current trusted
+worktree map on that same request. Never rely on an earlier call, stream,
+process directory, or client label to supply protocol or workspace authority.
+Successful MCP results use the complete result envelope; discovery and resource
+reads are private and immediately stale.
+
 ## Identity And Isolation
 
 The hierarchy is:
@@ -68,12 +80,12 @@ human text only and never authority or selectors.
 
 A project is a logical planning and review scope independent from repository,
 branch, worktree, task, thread, or Codex-project identity. The MCP process
-directory is never the target repository. Coordinator, document, dashboard,
-and administrative operations resolve the caller's current canonical Git
-worktree from per-request Codex workspace context. A worker or reviewer call
-without that context resolves only one exact active assignment matching its
-path and role across the shared plane; zero or multiple matches fail closed.
-Its frozen assignment supplies the canonical worktree and Git basis. Multiple
+directory is never the target repository. Every stateful operation, including
+worker and reviewer prompt/verify calls, resolves the caller's current canonical
+Git worktree from per-request Codex workspace context. An exact path, role, or
+frozen assignment never substitutes for request-local caller authority. The
+frozen assignment supplies the canonical worktree and Git basis only after
+admission. Multiple
 projects may target one Git repository. One canonical worktree may have only
 one active assignment; concurrent assignments in one repository require
 distinct registered worktrees.
@@ -219,15 +231,16 @@ work resumes.
 Workers receive one canonical task/action path, call `worker_prompt`, obey the
 frozen envelope, implement and commit only its write scope, then call
 `worker_verify` for non-persisting bounded evidence. They never mutate the plane,
-publish, or choose another action. They do not need coordinator workspace
-metadata: the exact active path and worker role resolve the assignment or return
-an ambiguity blocker.
+publish, or choose another action. Both role calls carry fresh protocol metadata
+and the worker's one current trusted worktree map; the path and role then resolve
+the exact active assignment or fail closed.
 
 Reviewers receive one canonical review-action path, call `reviewer_prompt`, obey
 the frozen envelope, inspect read-only, then call `reviewer_verify` for
 non-persisting bounded evidence. They never mutate the plane, source, or Git.
-They do not need coordinator workspace metadata: the exact active path and
-reviewer role resolve the assignment or return an ambiguity blocker.
+Both role calls carry fresh protocol metadata and the reviewer's one current
+trusted worktree map; the path and role then resolve the exact active assignment
+or fail closed.
 
 ### Planning-review report procedure
 

@@ -691,11 +691,12 @@ fn derive_result(
         .ok_or(ReceiptMismatch::Result)?;
     if !exact_keys(
         raw,
-        &["isError", "structuredContent"],
+        &["resultType", "isError", "structuredContent"],
         &["content", "_meta"],
-    ) || raw
-        .get("content")
-        .is_some_and(|content| !content.is_array())
+    ) || raw.get("resultType").and_then(Value::as_str) != Some("complete")
+        || raw
+            .get("content")
+            .is_some_and(|content| !content.is_array())
         || raw.get("_meta").is_some_and(|meta| !meta.is_object())
     {
         return Err(ReceiptMismatch::Result);
@@ -2022,12 +2023,13 @@ fn validate_public_projection(
 
     if !exact_keys(
         projection,
-        &["content", "isError", "structuredContent"],
+        &["resultType", "content", "isError", "structuredContent"],
         &[],
-    ) || projection
-        .get("content")
-        .and_then(Value::as_array)
-        .is_none()
+    ) || projection.get("resultType").and_then(Value::as_str) != Some("complete")
+        || projection
+            .get("content")
+            .and_then(Value::as_array)
+            .is_none()
         || projection.get("isError").and_then(Value::as_bool) != Some(false)
     {
         return Err(ReceiptMismatch::Closure);

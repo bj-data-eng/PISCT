@@ -40,6 +40,31 @@ const expectedTools = [
   "worker_verify"
 ];
 
+const expectedDiscovery = {
+  resultType: "complete",
+  supportedVersions: ["2026-07-28"],
+  capabilities: {
+    tools: { listChanged: false },
+    resources: { subscribe: false, listChanged: false },
+    extensions: {
+      "io.modelcontextprotocol/ui": {
+        mimeTypes: ["text/html;profile=mcp-app"]
+      }
+    }
+  },
+  _meta: {
+    "io.modelcontextprotocol/serverInfo": {
+      name: "surgeist-agent-coordination",
+      version: "0.8.0",
+      title: "Surgeist Coordination Plane",
+      description: "Local path-driven role coordination and verification"
+    }
+  },
+  instructions: "Use tools/list for operation schemas. Stateful coordination requires one trusted Codex workspace; carry returned guards across calls.",
+  ttlMs: 0,
+  cacheScope: "private"
+};
+
 function withTimeout(promise, message) {
   let timer;
   const deadline = new Promise((_, reject) => {
@@ -91,36 +116,55 @@ class Client {
 
   request(method, params) {
     const id = this.id++;
+    const requestParams = {
+      ...params,
+      _meta: {
+        ...(params._meta ?? {}),
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": {
+          name: "surgeist-shared-runtime-test",
+          version: "1.0.0"
+        }
+      }
+    };
     const result = new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
     });
-    this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    this.child.stdin.write(`${JSON.stringify({
+      jsonrpc: "2.0", id, method, params: requestParams
+    })}\n`);
     return withTimeout(result, `${method} timed out for process ${this.pid}`);
   }
 
-  async initialize() {
-    await this.request("initialize", {
-      protocolVersion: "2025-06-18",
-      capabilities: {},
-      clientInfo: { name: "surgeist-shared-runtime-test", version: "1.0.0" }
-    });
-    this.child.stdin.write(`${JSON.stringify({
-      jsonrpc: "2.0",
-      method: "notifications/initialized",
-      params: {}
-    })}\n`);
+  async discover() {
+    const discovery = await this.request("server/discover", {});
+    assert.deepEqual(discovery, expectedDiscovery);
+    return discovery;
   }
 
   async tools() {
-    return (await this.request("tools/list", {})).tools;
+    const result = await this.request("tools/list", {});
+    assert.equal(result.resultType, "complete");
+    assert.equal(result.ttlMs, 0);
+    assert.equal(result.cacheScope, "private");
+    return result.tools;
   }
 
   async resources() {
-    return (await this.request("resources/list", {})).resources;
+    const result = await this.request("resources/list", {});
+    assert.equal(result.resultType, "complete");
+    assert.equal(result.ttlMs, 0);
+    assert.equal(result.cacheScope, "private");
+    return result.resources;
   }
 
   async readResource(uri) {
-    return (await this.request("resources/read", { uri })).contents;
+    const result = await this.request("resources/read", { uri });
+    assert.equal(result.resultType, "complete");
+    assert.equal(result.ttlMs, 0);
+    assert.equal(result.cacheScope, "private");
+    return result.contents;
   }
 
   async tool(name, args) {
@@ -134,6 +178,7 @@ class Client {
         }
       }
     });
+    assert.equal(result.resultType, "complete");
     if (result.isError) {
       throw new Error(result.content?.map((item) => item.text ?? "").join("\n") || name);
     }
@@ -191,10 +236,10 @@ test("two stdio clients share one coordination service and recover after leader 
 
   const leader = new Client(runtime.root, runtime.database);
   clients.push(leader);
-  await leader.initialize();
+  await leader.discover();
   const follower = new Client(runtime.root, runtime.database, "0.0.0.0:0");
   clients.push(follower);
-  await follower.initialize();
+  await follower.discover();
 
   const [leaderTools, followerTools, leaderResources, followerResources] = await Promise.all([
     leader.tools(),
@@ -262,7 +307,7 @@ test("two stdio clients share one coordination service and recover after leader 
 
   const replacement = new Client(runtime.root, runtime.database);
   clients.push(replacement);
-  await replacement.initialize();
+  await replacement.discover();
   const recovered = await replacement.tool("coordinator_status", {
     path: "P01",
     format: "json"
@@ -285,7 +330,7 @@ test("seventeen plugin processes converge on one recorded leader", async (t) => 
     await rm(runtime.root, { recursive: true, force: true });
   });
 
-  await Promise.all(clients.map((client) => client.initialize()));
+  await Promise.all(clients.map((client) => client.discover()));
   const inventories = await Promise.all(clients.map((client) => client.tools()));
   for (const inventory of inventories) {
     assert.deepEqual(inventory.map((tool) => tool.name), expectedTools);
@@ -358,7 +403,7 @@ test("seventeen plugin processes converge on one recorded leader", async (t) => 
 
   const replacement = new Client(runtime.root, runtime.database);
   clients.push(replacement);
-  await replacement.initialize();
+  await replacement.discover();
   const replacementRecord = JSON.parse(
     await readFile(`${runtime.database}.runtime.json`, "utf8")
   );

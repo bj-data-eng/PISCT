@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use serde_json::{Map, Value, json};
 
 pub(crate) const EXPECTED_RESOURCE_URI: &str = "ui://surgeist/dashboard-launcher.html";
-pub(crate) const EXPECTED_PROTOCOL_VERSION: &str = "2025-06-18";
+pub(crate) const EXPECTED_PROTOCOL_VERSION: &str = "2026-07-28";
 const EXPECTED_RESOURCE_TEXT_FINGERPRINT: u64 = 0x91bf_a1bd_e833_985d;
 
 const EXPECTED_ANNOTATION_FIELDS: [&str; 4] = [
@@ -240,8 +240,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         false,
         true,
         false,
-        0xd176_8ee5_3a86_655e,
-        0x9f30_5306_ac08_cea3,
+        0x9da7_631f_0988_ad5f,
+        0x8cc0_e69b_1167_d3ea,
     ),
     expected_tool(
         "reviewer_verify",
@@ -249,8 +249,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         false,
         true,
         false,
-        0x12eb_b396_04e2_1e99,
-        0xc736_78d1_c4dc_8771,
+        0xd191_c386_d35f_656c,
+        0xe024_4715_4fc1_f1be,
     ),
     expected_tool(
         "tool_help",
@@ -258,7 +258,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         false,
         true,
         false,
-        0x89bf_384e_cee4_78c3,
+        0xbf70_55cd_ce21_db81,
         0x58b8_9872_1e20_401c,
     ),
     expected_tool(
@@ -267,8 +267,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         false,
         true,
         false,
-        0xad84_bb51_2814_47b1,
-        0xcf49_26d4_91ab_8bcf,
+        0x8f9a_e654_5074_b721,
+        0xc1e8_643d_d7e5_f5ad,
     ),
     expected_tool(
         "worker_verify",
@@ -276,38 +276,58 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         false,
         true,
         false,
-        0x3169_de38_e2aa_ca13,
-        0x056f_ac88_465d_c53d,
+        0x3062_55fc_b911_b178,
+        0xccdb_05e7_9c67_4786,
     ),
 ];
 
-pub(crate) fn validate_initialization(result: &Value) -> Result<(), String> {
+pub(crate) fn validate_server_discovery(result: &Value) -> Result<(), String> {
     let expected = json!({
-        "protocolVersion": EXPECTED_PROTOCOL_VERSION,
+        "resultType": "complete",
+        "supportedVersions": [EXPECTED_PROTOCOL_VERSION],
         "capabilities": {
+            "tools": {"listChanged": false},
+            "resources": {"subscribe": false, "listChanged": false},
             "extensions": {
                 "io.modelcontextprotocol/ui": {
                     "mimeTypes": ["text/html;profile=mcp-app"]
                 }
-            },
-            "resources": {},
-            "tools": {}
+            }
         },
-        "serverInfo": {
-            "name": "surgeist-agent-coordination",
-            "title": "Surgeist Coordination Plane",
-            "version": "0.8.0",
-            "description": "Local path-driven role coordination and verification"
+        "_meta": {
+            "io.modelcontextprotocol/serverInfo": {
+                "name": "surgeist-agent-coordination",
+                "version": "0.8.0",
+                "title": "Surgeist Coordination Plane",
+                "description": "Local path-driven role coordination and verification"
+            }
         },
-        "instructions": "This is a local path-driven coordination plane. Use canonical PISCT paths \
-    only. The coordinator is the sole state writer; worker and reviewer tools only compile frozen \
-    prompts or return verification evidence. Prompts and submissions must retain the exact generation \
-    and context digest. Checks come from the accepted Git tree, never the mutable worktree. No tool \
-    accepts shell commands."
+        "instructions": "Use tools/list for operation schemas. Stateful coordination requires one trusted Codex workspace; carry returned guards across calls.",
+        "ttlMs": 0,
+        "cacheScope": "private"
     });
     if result != &expected {
         return Err(format!(
-            "initialization contract drift: expected {expected}, observed {result}"
+            "server discovery contract drift: expected {expected}, observed {result}"
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_complete_result(result: &Value, label: &str) -> Result<(), String> {
+    if result.get("resultType").and_then(Value::as_str) != Some("complete") {
+        return Err(format!("{label} omitted resultType=complete: {result}"));
+    }
+    Ok(())
+}
+
+fn validate_private_zero_ttl_result(result: &Value, label: &str) -> Result<(), String> {
+    validate_complete_result(result, label)?;
+    if result.get("ttlMs").and_then(Value::as_u64) != Some(0)
+        || result.get("cacheScope").and_then(Value::as_str) != Some("private")
+    {
+        return Err(format!(
+            "{label} omitted private zero-TTL cache hints: {result}"
         ));
     }
     Ok(())
@@ -317,6 +337,8 @@ pub(crate) fn validate_discovery(
     tools_result: &Value,
     resources_result: &Value,
 ) -> Result<(), String> {
+    validate_private_zero_ttl_result(tools_result, "tools/list")?;
+    validate_private_zero_ttl_result(resources_result, "resources/list")?;
     let tools = tools_result
         .get("tools")
         .and_then(Value::as_array)
@@ -446,17 +468,8 @@ pub(crate) fn validate_discovery(
     Ok(())
 }
 
-pub(crate) fn validate_resource_templates(result: &Value) -> Result<(), String> {
-    let expected = json!({"resourceTemplates": []});
-    if result != &expected {
-        return Err(format!(
-            "resource template contract drift: expected {expected}, observed {result}"
-        ));
-    }
-    Ok(())
-}
-
 pub(crate) fn validate_resource_read(result: &Value) -> Result<(), String> {
+    validate_private_zero_ttl_result(result, "resources/read")?;
     let contents = result
         .get("contents")
         .and_then(Value::as_array)
