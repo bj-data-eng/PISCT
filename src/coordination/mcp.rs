@@ -1,7 +1,9 @@
 use super::transaction_boundary::StoreSql as _;
 
 use std::{
+    borrow::Cow,
     collections::BTreeSet,
+    convert::Infallible,
     fmt,
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -11,11 +13,14 @@ use rmcp::{
     ErrorData, Json, RoleServer, ServerHandler,
     handler::server::{router::tool::ToolRouter, tool::IntoCallToolResult, wrapper::Parameters},
     model::{
-        CallToolResult, ExtensionCapabilities, Implementation, ListResourcesResult, Meta,
-        PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResult, Resource,
-        ResourceContents, ServerCapabilities, ServerInfo,
+        CacheScope, CallToolResponse, CallToolResult, DiscoverResult, ExtensionCapabilities,
+        Implementation, InitializeRequestParams, InitializeResult, InitializeResultMethod,
+        ListPromptsResult, ListResourcesResult, ListToolsResult, MetaObject,
+        PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse,
+        ReadResourceResult, Resource, ResourceContents, ResourcesCapability, ServerCapabilities,
+        ServerInfo, ToolsCapability,
     },
-    service::RequestContext,
+    service::{RequestContext, RunningService},
     tool, tool_handler, tool_router,
 };
 use serde::Serialize;
@@ -53,6 +58,7 @@ use super::{
     path::{EntityKind, HierarchyPath, RevisionPath},
     planning_review::NormalizedPlanningReviewReport,
     prompt::compile_prompt,
+    protocol_transport::StatelessIoTransport,
     read_output::{CompactRead, read_response},
     request_workspace::{CallerMetadata, CallerWorkspace, CallerWorkspaceError},
     role::{
@@ -85,6 +91,51 @@ const SERVER_INSTRUCTIONS: &str = concat!(
     "the exact generation and context digest. Checks come from the accepted Git tree, ",
     "never the mutable worktree. No tool accepts shell commands."
 );
+
+const DISCOVERY_INSTRUCTIONS: &str = concat!(
+    "Use tools/list for operation schemas. Stateful coordination requires one trusted Codex ",
+    "workspace; carry returned guards across calls."
+);
+
+fn server_capabilities() -> ServerCapabilities {
+    let mut capabilities = ServerCapabilities::default();
+    capabilities.tools = Some(ToolsCapability::default());
+    capabilities
+        .tools
+        .as_mut()
+        .expect("tools capability was inserted")
+        .list_changed = Some(false);
+    capabilities.resources = Some(ResourcesCapability::default());
+    let resources = capabilities
+        .resources
+        .as_mut()
+        .expect("resources capability was inserted");
+    resources.subscribe = Some(false);
+    resources.list_changed = Some(false);
+    let mut extensions = ExtensionCapabilities::new();
+    extensions.insert(
+        "io.modelcontextprotocol/ui".into(),
+        rmcp::object!({ "mimeTypes": [WIDGET_MIME_TYPE] }),
+    );
+    capabilities.extensions = Some(extensions);
+    capabilities
+}
+
+fn server_implementation() -> Implementation {
+    Implementation::new("surgeist-agent-coordination", env!("CARGO_PKG_VERSION"))
+        .with_title("Surgeist Coordination Plane")
+        .with_description("Local path-driven role coordination and verification")
+}
+
+fn discovery_result() -> DiscoverResult {
+    let mut result =
+        DiscoverResult::new(vec![ProtocolVersion::V_2026_07_28], server_capabilities())
+            .with_server_info(server_implementation())
+            .with_ttl_ms(0)
+            .with_cache_scope(CacheScope::Private);
+    result.instructions = Some(DISCOVERY_INSTRUCTIONS.into());
+    result
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct CoordinationServiceConfig {
@@ -167,7 +218,7 @@ fn finalized_tool_router() -> Result<ToolRouter<CoordinationService>, Coordinati
     let mut tool_router = CoordinationService::tool_router();
     inline_tool_router_schemas(&mut tool_router);
     if let Some(route) = tool_router.map.get_mut("dashboard_open") {
-        let mut meta = Meta::new();
+        let mut meta = MetaObject::new();
         meta.0
             .insert("ui".into(), json!({ "resourceUri": WIDGET_URI }));
         meta.0
@@ -258,6 +309,12 @@ pub(super) enum ToolError {
 }
 
 impl IntoCallToolResult for ToolError {
+    fn into_call_tool_result(self) -> Result<CallToolResponse, ErrorData> {
+        ToolError::into_call_tool_result(self).map(Into::into)
+    }
+}
+
+impl ToolError {
     fn into_call_tool_result(self) -> Result<CallToolResult, ErrorData> {
         match self {
             Self::Domain(failure) => serde_json::to_value(failure)
@@ -279,9 +336,7 @@ impl IntoCallToolResult for ToolError {
             Self::Protocol(error) => Err(error),
         }
     }
-}
 
-impl ToolError {
     pub(super) fn into_failure(self) -> ToolFailure {
         match self {
             Self::Domain(failure) => failure,
@@ -692,6 +747,21 @@ pub struct CoordinationService {
 
 #[tool_router(router = tool_router)]
 impl CoordinationService {
+    pub(super) async fn serve<R, W>(
+        self,
+        (read, write): (R, W),
+    ) -> Result<RunningService<RoleServer, Self>, Infallible>
+    where
+        R: tokio::io::AsyncRead + Send + Unpin + 'static,
+        W: tokio::io::AsyncWrite + Send + Unpin + 'static,
+    {
+        Ok(rmcp::service::serve_directly(
+            self,
+            StatelessIoTransport::new(read, write),
+            None,
+        ))
+    }
+
     /// Opens the coordination role service with an in-memory exact coordination database.
     ///
     /// # Errors
@@ -3053,24 +3123,49 @@ impl CoordinationService {
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for CoordinationService {
     fn get_info(&self) -> ServerInfo {
-        let mut extensions = ExtensionCapabilities::new();
-        extensions.insert(
-            "io.modelcontextprotocol/ui".into(),
-            rmcp::object!({ "mimeTypes": [WIDGET_MIME_TYPE] }),
-        );
-        ServerInfo::new(
-            ServerCapabilities::builder()
-                .enable_tools()
-                .enable_resources()
-                .enable_extensions_with(extensions)
-                .build(),
-        )
-        .with_server_info(
-            Implementation::new("surgeist-agent-coordination", env!("CARGO_PKG_VERSION"))
-                .with_title("Surgeist Coordination Plane")
-                .with_description("Local path-driven role coordination and verification"),
-        )
-        .with_instructions(SERVER_INSTRUCTIONS)
+        ServerInfo::new(server_capabilities())
+            .with_protocol_version(ProtocolVersion::V_2026_07_28)
+            .with_server_info(server_implementation())
+            .with_instructions(SERVER_INSTRUCTIONS)
+    }
+
+    fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
+        Cow::Borrowed(&[ProtocolVersion::V_2026_07_28])
+    }
+
+    fn initialize(
+        &self,
+        _request: InitializeRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<InitializeResult, ErrorData>> + Send + '_ {
+        std::future::ready(Err(ErrorData::method_not_found::<InitializeResultMethod>()))
+    }
+
+    fn discover(
+        &self,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<DiscoverResult, ErrorData>> + Send + '_ {
+        std::future::ready(Ok(discovery_result()))
+    }
+
+    async fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, ErrorData> {
+        Err(ErrorData::method_not_found::<
+            rmcp::model::ListPromptsRequestMethod,
+        >())
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        Ok(ListToolsResult::with_all_items(self.tool_router.list_all())
+            .with_ttl_ms(0)
+            .with_cache_scope(CacheScope::Private))
     }
 
     async fn list_resources(
@@ -3084,14 +3179,16 @@ impl ServerHandler for CoordinationService {
             .with_mime_type(WIDGET_MIME_TYPE)
             .with_size(WIDGET_HTML.len().try_into().unwrap_or(u64::MAX))
             .with_meta(widget_meta());
-        Ok(ListResourcesResult::with_all_items(vec![resource]))
+        Ok(ListResourcesResult::with_all_items(vec![resource])
+            .with_ttl_ms(0)
+            .with_cache_scope(CacheScope::Private))
     }
 
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
         _context: RequestContext<RoleServer>,
-    ) -> Result<ReadResourceResult, ErrorData> {
+    ) -> Result<ReadResourceResponse, ErrorData> {
         if request.uri != WIDGET_URI {
             return Err(ErrorData::resource_not_found(
                 format!("resource '{}' was not found", request.uri),
@@ -3101,7 +3198,10 @@ impl ServerHandler for CoordinationService {
         let contents = ResourceContents::text(WIDGET_HTML, WIDGET_URI)
             .with_mime_type(WIDGET_MIME_TYPE)
             .with_meta(widget_meta());
-        Ok(ReadResourceResult::new(vec![contents]))
+        Ok(ReadResourceResult::new(vec![contents])
+            .with_ttl_ms(0)
+            .with_cache_scope(CacheScope::Private)
+            .into())
     }
 }
 
@@ -4167,4 +4267,4 @@ impl CompactRead for DashboardOpenResult {
 
 #[cfg(test)]
 #[path = "mcp_tests/mod.rs"]
-mod tests;
+pub(crate) mod tests;

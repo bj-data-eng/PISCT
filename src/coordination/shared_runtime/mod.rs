@@ -21,7 +21,6 @@ use authority::{
 #[cfg(windows)]
 use authority::{normalize_database_candidate_path, validate_windows_user_local_database};
 use leader::{LeaderRuntime, PeerShutdownDeadlines, PeerTaskSetExit};
-use rmcp::ServiceExt;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf},
     net::{TcpListener, TcpStream},

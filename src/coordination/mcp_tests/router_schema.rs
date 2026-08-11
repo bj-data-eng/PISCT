@@ -97,13 +97,11 @@ fn issue_protocol_shapes_are_closed_tagged_and_bounded() {
     );
     let mutation_output = serde_json::Value::Object(
         rmcp::handler::server::tool::schema_for_output::<IssueMutationResult>()
-            .expect("issue mutation output schema")
             .as_ref()
             .clone(),
     );
     let read_output = serde_json::Value::Object(
         rmcp::handler::server::tool::schema_for_output::<IssueReadResult>()
-            .expect("issue read output schema")
             .as_ref()
             .clone(),
     );
@@ -233,7 +231,6 @@ async fn compiled_registry_adds_only_coordinator_reopen_as_tool_26() {
     fn output_schema<T: schemars::JsonSchema + 'static>() -> serde_json::Value {
         serde_json::Value::Object(
             rmcp::handler::server::tool::schema_for_output::<T>()
-                .expect("output schema")
                 .as_ref()
                 .clone(),
         )

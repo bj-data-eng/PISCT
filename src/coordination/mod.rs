@@ -42,6 +42,7 @@ mod planning_store;
 )]
 mod process;
 mod prompt;
+mod protocol_transport;
 mod read_output;
 mod renderer;
 mod request_workspace;
@@ -77,6 +78,9 @@ mod git_publication_tests;
 mod git_tests;
 #[cfg(test)]
 mod issue_tests;
+#[cfg(test)]
+#[path = "mcp_filter_tests.rs"]
+mod mcp_tests;
 #[cfg(test)]
 mod parent_reauthoring_tests;
 #[cfg(test)]

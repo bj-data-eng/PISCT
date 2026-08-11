@@ -5,7 +5,7 @@ use std::{
 
 use rmcp::{
     handler::server::common::{AsRequestContext, FromContextPart},
-    model::Meta,
+    model::RequestMetaObject as Meta,
 };
 
 use super::{

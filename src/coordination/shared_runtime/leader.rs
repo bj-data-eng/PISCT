@@ -9,7 +9,6 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use rmcp::ServiceExt;
 use tokio::{
     net::TcpListener,
     sync::oneshot,

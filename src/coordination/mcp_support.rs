@@ -1,6 +1,6 @@
 use rmcp::{
     handler::server::router::tool::ToolRouter,
-    model::{JsonObject, Meta},
+    model::{JsonObject, MetaObject},
 };
 use serde_json::{Value as JsonValue, json};
 
@@ -54,11 +54,10 @@ pub(super) fn inline_tool_router_schemas<S>(tool_router: &mut ToolRouter<S>) {
 pub(super) fn read_output_schema<T: rmcp::schemars::JsonSchema + 'static>()
 -> std::sync::Arc<JsonObject> {
     rmcp::handler::server::tool::schema_for_output::<T>()
-        .unwrap_or_else(|error| panic!("read output schema invariant failed: {error}"))
 }
 
-pub(super) fn widget_meta() -> Meta {
-    let mut meta = Meta::new();
+pub(super) fn widget_meta() -> MetaObject {
+    let mut meta = MetaObject::new();
     meta.0.insert(
         "ui".into(),
         json!({
