@@ -378,15 +378,22 @@ publication, use the exact Process audit and do not launch a duplicate.
 16. `cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_submit --help`
 17. `cargo doc --offline --locked --no-deps`
 18. `git fsck --full --strict`
-19. the exact shell-safe tracked plus non-ignored untracked owned-Rust unsafe scan
-   defined by the reviewed standalone skill and used by C04
-20. the exact Process audit
+19. `sh -c 'pattern="#\s*!?\s*\[\s*(?:(?:allow|expect)\s*\([^)]*\bunsafe_code\b|unsafe\s*\(|no_mangle\b|export_name\b)|\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)|\bstatic\s+mut\b|\bextern\s*(?:"[^"]*")?\s*\{"; status=0; git grep -n -P "$pattern" -- "*.rs" || status=$?; test "$status" -eq 1 || exit 1; status=0; rg -n --pcre2 "$pattern" --hidden --glob "*.rs" --glob "!.git/**" --glob "!target/**" . || status=$?; test "$status" -eq 1'`
+20. `git status --short --branch`
+21. `git diff --check`
+22. `git log --format='%H %P %s' --reverse c5a52b2e08c23e8ca44777955aecf2437349a4d5..HEAD`
+23. `git diff --name-status c5a52b2e08c23e8ca44777955aecf2437349a4d5..HEAD`
+24. the exact Process audit
 
 ## Completion and handoff
 
 - Every task range is implementation-reviewed clean; the status-only completion commit
   changes only this plan from `in_progress` to `complete` without changing its normalized
   semantic digest.
+- Reconcile commands 20 through 23 against the recorded ordered T01-T08 task spans,
+  fix ranges, and completion commit. Any uncommitted path, unexpected commit/parent,
+  missing task span, overlap, out-of-scope path, or diff failure returns this plan to
+  `in_progress` and the affected task through a fresh worker/reviewer loop.
 - A fresh holistic review covers the exact cycle-base-through-completion range and every
   relevant C05 surface. After a clean verdict, rerun the exact completion list, publish
   local `main` to authority `main` with compare-and-swap, and prove local, tracking, and
@@ -397,3 +404,14 @@ publication, use the exact Process audit and do not launch a duplicate.
   eligibility and affordance digests; materialization receipt and predecessor basis;
   central-loop schemas, continuations, and currentness; catalog identity/digest; exact
   public tool inventory; verification results; and zero-process/clean-worktree evidence.
+
+## Genuine blockers
+
+- C04 authority cannot yield an exact current sequence availability and verified
+  predecessor-publication basis without changing the reviewed C04 contract.
+- The one-writer transaction cannot atomically preserve receipt-first retry, complete
+  preflight, and no-write stale/failure semantics for review or materialization.
+- Completion would require C06 direct-reopen semantics, C07 final presentation/pruning,
+  a migration or compatibility path, a new dependency/feature/MSRV, root or sibling
+  changes, Surgeist-owned `unsafe`, an unowned process/state mutation, or non-fast-forward
+  publication authority. No such blocker is presently unresolved.
