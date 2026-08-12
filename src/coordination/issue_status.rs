@@ -1,19 +1,71 @@
 use super::{
-    concise_output::{ConciseOutputError, ResponseByteBudget},
+    concise_output::{ConciseOutputError, MAX_CONCISE_RESPONSE_BYTES, ResponseByteBudget},
     issue_storage::{
         self, StoredIssue, StoredIssueSearchCandidate, StoredIssueSearchSource,
         StoredIssueSearchSourceKind, StoredIssueSummary,
     },
     issues::{
         IssueReadPage, IssueReadPageResult, IssueSearchPosition, IssueSummary, IssueTotalCount,
-        NormalizedIssueRead, NormalizedIssueReadQuery, NormalizedIssueSearch,
+        NormalizedFinalIssueRead, NormalizedIssueRead, NormalizedIssueReadQuery,
+        NormalizedIssueSearch,
     },
     lifecycle::{LifecycleError, WorkspaceRuntime},
     read_output::{IssueSearchOutputRow, render_issue_search, render_issue_search_recovery},
-    role::issue_contract::IssueSearchSortInput,
+    role::issue_contract::{
+        IssueMutationGuardView, IssueReadNextView, IssueReadRequest as FinalIssueReadRequest,
+        IssueReadResult as FinalIssueReadResult, IssueSearchSortInput, IssueView,
+    },
     store::CoordinationStore,
     transaction_boundary::begin_deferred_read,
 };
+
+#[derive(Debug)]
+pub(super) enum IssueReadError {
+    Lifecycle(LifecycleError),
+    NotFound,
+    Stale { recovery: FinalIssueReadRequest },
+}
+
+impl std::fmt::Display for IssueReadError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Lifecycle(error) => error.fmt(formatter),
+            Self::NotFound => {
+                formatter.write_str("issue does not exist in the authorized workspace")
+            }
+            Self::Stale { .. } => formatter.write_str("issue activity continuation is stale"),
+        }
+    }
+}
+
+impl std::error::Error for IssueReadError {}
+
+impl From<LifecycleError> for IssueReadError {
+    fn from(error: LifecycleError) -> Self {
+        match error {
+            LifecycleError::UnknownIssue(_) => Self::NotFound,
+            LifecycleError::Issue(error) => {
+                Self::Lifecycle(LifecycleError::Corrupt(error.to_string()))
+            }
+            LifecycleError::Serialize(error) => {
+                Self::Lifecycle(LifecycleError::Corrupt(error.to_string()))
+            }
+            error => Self::Lifecycle(error),
+        }
+    }
+}
+
+impl From<super::issues::IssueModelError> for IssueReadError {
+    fn from(error: super::issues::IssueModelError) -> Self {
+        Self::Lifecycle(LifecycleError::Issue(error))
+    }
+}
+
+impl From<serde_json::Error> for IssueReadError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Lifecycle(LifecycleError::Serialize(error))
+    }
+}
 
 #[derive(Debug)]
 pub(super) enum IssueSearchError {
@@ -111,6 +163,115 @@ impl CoordinationStore {
             }
         }
     }
+
+    pub(super) async fn read_complete_issue(
+        &self,
+        actor: &WorkspaceRuntime,
+        read: NormalizedFinalIssueRead,
+    ) -> Result<FinalIssueReadResult, IssueReadError> {
+        let mut connection = self.database.connect().map_err(LifecycleError::from)?;
+        let transaction = begin_deferred_read(&mut connection)
+            .await
+            .map_err(LifecycleError::Backend)?;
+        let result = read_complete_in_transaction(&transaction, actor, &read).await;
+        match result {
+            Ok(page) => {
+                transaction
+                    .commit()
+                    .await
+                    .map_err(LifecycleError::Backend)?;
+                Ok(page)
+            }
+            Err(error) => {
+                transaction
+                    .rollback()
+                    .await
+                    .map_err(LifecycleError::Backend)?;
+                Err(error)
+            }
+        }
+    }
+}
+
+async fn read_complete_in_transaction(
+    connection: &turso::Connection,
+    actor: &WorkspaceRuntime,
+    read: &NormalizedFinalIssueRead,
+) -> Result<FinalIssueReadResult, IssueReadError> {
+    issue_storage::require_live_workspace(
+        connection,
+        actor.workspace_id(),
+        actor.incarnation_id(),
+        actor.provenance_key(),
+        actor.canonical_repository(),
+    )
+    .await?;
+    let cursor = issue_storage::read_cursor(connection, actor.workspace_id()).await?;
+    if let Some(observed) = read.issue_cursor()
+        && observed != cursor
+    {
+        return Err(IssueReadError::Stale {
+            recovery: read.fresh_request(),
+        });
+    }
+    let issue = issue_storage::read_final_issue(connection, actor.workspace_id(), read.issue_id())
+        .await
+        .map_err(IssueReadError::from)?;
+    let activity_page = issue_storage::read_final_issue_activity(
+        connection,
+        &issue,
+        read.activity_after(),
+        usize::from(read.limit()),
+    )
+    .await
+    .map_err(IssueReadError::from)?;
+    let issue_view = IssueView::from(&issue.current);
+    let guard = IssueMutationGuardView {
+        expected_issue_cursor: cursor.get(),
+        expected_revision: issue.current.revision().get(),
+    };
+    let mut result = FinalIssueReadResult {
+        issue: issue_view,
+        mutation_guard: guard,
+        activity: Vec::new(),
+        next: None,
+    };
+    if serde_json::to_vec(&result)?.len() > MAX_CONCISE_RESPONSE_BYTES {
+        return Err(LifecycleError::IssueResponseTooLarge {
+            maximum: MAX_CONCISE_RESPONSE_BYTES,
+            observed: serde_json::to_vec(&result)?.len(),
+        }
+        .into());
+    }
+    for (offset, activity) in activity_page.entries.iter().enumerate() {
+        result.activity.push(activity.clone().into());
+        let has_more = offset + 1 < activity_page.entries.len() || activity_page.has_more;
+        result.next = has_more.then(|| IssueReadNextView {
+            issue_id: read.issue_id().as_str().to_owned(),
+            activity_after: activity.revision().get(),
+            limit: read.limit(),
+            issue_cursor: cursor.get(),
+        });
+        let observed = serde_json::to_vec(&result)?.len();
+        if observed > MAX_CONCISE_RESPONSE_BYTES {
+            result.activity.pop();
+            let Some(last) = result.activity.last() else {
+                return Err(LifecycleError::IssueResponseTooLarge {
+                    maximum: MAX_CONCISE_RESPONSE_BYTES,
+                    observed,
+                }
+                .into());
+            };
+            result.next = Some(IssueReadNextView {
+                issue_id: read.issue_id().as_str().to_owned(),
+                activity_after: last.revision,
+                limit: read.limit(),
+                issue_cursor: cursor.get(),
+            });
+            break;
+        }
+    }
+    Ok(result)
 }
 
 async fn search_in_transaction(

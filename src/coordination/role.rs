@@ -712,7 +712,7 @@ pub mod issue_contract {
         }
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
     pub struct IssueReadRequest {
         #[schemars(regex(pattern = UUID_V7_PATTERN))]

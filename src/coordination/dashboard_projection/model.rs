@@ -4,6 +4,7 @@ use serde::{Serialize, Serializer};
 use serde_json::Value as JsonValue;
 
 use super::DashboardSnapshotError;
+use crate::coordination::issues::{IssueCurrent, IssueSequence};
 
 pub(in crate::coordination) const SNAPSHOT_OUTPUT_BYTE_LIMIT: usize = 1024 * 1024;
 
@@ -190,6 +191,21 @@ pub(in crate::coordination) struct DashboardIssue {
     pub comment_count: u64,
     #[serde(serialize_with = "serialize_u64_decimal")]
     pub updated_sequence: u64,
+}
+
+impl DashboardIssue {
+    pub(super) fn from_current(current: &IssueCurrent, updated_sequence: IssueSequence) -> Self {
+        Self {
+            issue_id: current.issue_id().as_str().to_owned(),
+            title: current.content().title().as_str().to_owned(),
+            state: current.state().as_str().to_owned(),
+            priority: current.content().priority().as_str().to_owned(),
+            attachment: current.path().to_string(),
+            revision: current.revision().get(),
+            comment_count: current.comment_count().get(),
+            updated_sequence: updated_sequence.get(),
+        }
+    }
 }
 
 fn serialize_u64_decimal<S>(value: &u64, serializer: S) -> Result<S::Ok, S::Error>

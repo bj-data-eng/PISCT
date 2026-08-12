@@ -15,8 +15,8 @@ use super::{
 use crate::coordination::{
     domain::WorkspaceId,
     issues::{
-        IssueCommentCount, IssueId, IssuePriority, IssueRevision, IssueSequence, IssueState,
-        IssueTitle,
+        IssueCommentCount, IssueCurrent, IssueCurrentStorage, IssueId, IssuePriority,
+        IssueRevision, IssueSequence, IssueState, IssueTitle,
     },
     lifecycle::{self, LifecycleError},
     path::{EntityKind, HierarchyPath},
@@ -1166,7 +1166,9 @@ async fn load_issues(
 ) -> Result<(), DashboardSnapshotError> {
     let validation_sql = format!(
         r#"{}
-        SELECT issue.title,
+        SELECT issue.issue_id, issue.canonical_path, issue.title, issue.body,
+               issue.priority, issue.state, issue.labels_json, issue.attributes_json,
+               issue.references_json, issue.revision, issue.comment_count,
                CASE
                    WHEN entity.canonical_path <> issue.canonical_path
                      OR entity.kind <> issue.entity_kind
@@ -1199,13 +1201,27 @@ async fn load_issues(
         .await?;
     while let Some(row) = validation_rows.next().await? {
         budget.check()?;
-        let title = row.get::<String>(0)?;
-        let normalized = IssueTitle::normalize(title.clone())
-            .map_err(|error| issue_model_error("title", error))?;
-        if normalized.as_str() != title {
-            return Err(corrupt("dashboard issue title is not normalized"));
-        }
-        if row.get::<i64>(1)? != 0 {
+        IssueCurrent::from_storage(IssueCurrentStorage {
+            issue_id: IssueId::parse(row.get::<String>(0)?)
+                .map_err(|error| issue_model_error("identity", error))?,
+            path: parse_dashboard_path(&row.get::<String>(1)?, "issues", "attachment path")?,
+            title: row.get::<String>(2)?,
+            body: row.get::<String>(3)?,
+            priority: parse_issue_priority(&row.get::<String>(4)?)?,
+            state: parse_issue_state(&row.get::<String>(5)?)?,
+            labels_json: row.get::<String>(6)?,
+            attributes_json: row.get::<String>(7)?,
+            references_json: row.get::<String>(8)?,
+            revision: IssueRevision::new(dashboard_u64(row.get::<i64>(9)?, "issue revision")?)
+                .map_err(|error| issue_model_error("revision", error))?,
+            comment_count: IssueCommentCount::new(dashboard_u64(
+                row.get::<i64>(10)?,
+                "issue comment count",
+            )?)
+            .map_err(|error| issue_model_error("comment count", error))?,
+        })
+        .map_err(|error| issue_model_error("current projection", error))?;
+        if row.get::<i64>(11)? != 0 {
             return Err(corrupt(
                 "dashboard issue projection contains an inconsistent current row",
             ));
@@ -1289,7 +1305,8 @@ async fn load_issues(
                    issue.issue_id, issue.canonical_path, issue.entity_kind, issue.entity_id,
                    entity.canonical_path AS entity_path, entity.kind AS projected_entity_kind,
                    issue.title, issue.priority, issue.state, issue.revision,
-                   issue.comment_count, issue.updated_sequence,
+                   issue.comment_count, issue.updated_sequence, issue.body,
+                   issue.labels_json, issue.attributes_json, issue.references_json,
                    ROW_NUMBER() OVER (
                        PARTITION BY project.workspace_id, project.project_path
                        ORDER BY
@@ -1316,7 +1333,8 @@ async fn load_issues(
         )
         SELECT workspace_id, project_path, project_ordinal, issue_id, canonical_path,
                entity_kind, entity_id, entity_path, projected_entity_kind, title,
-               priority, state, revision, comment_count, updated_sequence, collection_row
+               priority, state, revision, comment_count, updated_sequence, collection_row,
+               body, labels_json, attributes_json, references_json
           FROM issue_candidates
          WHERE collection_row <= {per_project}
          ORDER BY
@@ -1399,16 +1417,22 @@ async fn load_issues(
             "issue updated sequence",
         )?)
         .map_err(|error| issue_model_error("updated sequence", error))?;
-        let issue = DashboardIssue {
-            issue_id,
+        let current = IssueCurrent::from_storage(IssueCurrentStorage {
+            issue_id: IssueId::parse(issue_id.clone())
+                .map_err(|error| issue_model_error("identity", error))?,
+            path: attachment_path,
             title,
-            state: state.as_str().to_owned(),
-            priority: priority.as_str().to_owned(),
-            attachment,
-            revision: revision.get(),
-            comment_count: comment_count.get(),
-            updated_sequence: updated_sequence.get(),
-        };
+            body: row.get::<String>(16)?,
+            priority,
+            state,
+            labels_json: row.get::<String>(17)?,
+            attributes_json: row.get::<String>(18)?,
+            references_json: row.get::<String>(19)?,
+            revision,
+            comment_count,
+        })
+        .map_err(|error| issue_model_error("current projection", error))?;
+        let issue = DashboardIssue::from_current(&current, updated_sequence);
         field_budget.charge(&issue.issue_id)?;
         field_budget.charge(&issue.title)?;
         field_budget.charge(&issue.state)?;

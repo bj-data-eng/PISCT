@@ -81,6 +81,9 @@ pub(super) enum IssueModelError {
     InvalidSearch {
         reason: &'static str,
     },
+    InvalidActivity {
+        reason: &'static str,
+    },
     Path(PathError),
 }
 
@@ -173,6 +176,9 @@ impl fmt::Display for IssueModelError {
             }
             Self::InvalidSearch { reason } => {
                 write!(formatter, "issue search is invalid: {reason}")
+            }
+            Self::InvalidActivity { reason } => {
+                write!(formatter, "issue activity is invalid: {reason}")
             }
             Self::Path(error) => error.fmt(formatter),
         }
@@ -2133,6 +2139,88 @@ impl IssueCurrent {
         })
     }
 
+    pub(super) fn from_creation_event(
+        event: &IssuePersistedEvent,
+    ) -> Result<Self, IssueModelError> {
+        let IssuePersistedAction::Created { content, state } = event.action() else {
+            return Err(IssueModelError::InvalidActivity {
+                reason: "first activity is not create",
+            });
+        };
+        if event.revision().get() != 1 || *state != IssueState::Open {
+            return Err(IssueModelError::InvalidActivity {
+                reason: "create activity has an invalid revision or state",
+            });
+        }
+        Ok(Self {
+            issue_id: event.issue_id().clone(),
+            path: event.path().clone(),
+            content: content.clone(),
+            state: *state,
+            revision: event.revision(),
+            comment_count: IssueCommentCount::new(0)?,
+        })
+    }
+
+    pub(super) fn apply_persisted_event(
+        &mut self,
+        event: &IssuePersistedEvent,
+    ) -> Result<(), IssueModelError> {
+        if event.issue_id() != &self.issue_id
+            || event.path() != &self.path
+            || self.revision.advance().ok() != Some(event.revision())
+        {
+            return Err(IssueModelError::InvalidActivity {
+                reason: "activity identity, attachment, or revision is not contiguous",
+            });
+        }
+        match event.action() {
+            IssuePersistedAction::Created { .. } => {
+                return Err(IssueModelError::InvalidActivity {
+                    reason: "create activity is not first",
+                });
+            }
+            IssuePersistedAction::Edited { patch } => {
+                let before = self.content.clone();
+                if let Some(value) = &patch.title {
+                    self.content.title = value.clone();
+                }
+                if let Some(value) = &patch.body {
+                    self.content.body = value.clone();
+                }
+                if let Some(value) = patch.priority {
+                    self.content.priority = value;
+                }
+                if let Some(value) = &patch.labels {
+                    self.content.labels = value.clone();
+                }
+                if let Some(value) = &patch.attributes {
+                    self.content.attributes = value.clone();
+                }
+                if let Some(value) = &patch.references {
+                    self.content.references = value.clone();
+                }
+                if self.content == before {
+                    return Err(IssueModelError::NoOpEdit);
+                }
+            }
+            IssuePersistedAction::Commented { .. } => {
+                self.comment_count = self.comment_count.advance()?;
+            }
+            IssuePersistedAction::Transitioned { from, to, .. } => {
+                if *from != self.state {
+                    return Err(IssueModelError::InvalidActivity {
+                        reason: "transition activity does not start at current state",
+                    });
+                }
+                from.ensure_transition(*to)?;
+                self.state = *to;
+            }
+        }
+        self.revision = event.revision();
+        Ok(())
+    }
+
     pub(super) fn from_storage(record: IssueCurrentStorage) -> Result<Self, IssueModelError> {
         let normalized_title = IssueTitle::normalize(record.title.clone())?;
         let normalized_body = IssueBody::normalize(record.body.clone())?;
@@ -2367,6 +2455,12 @@ impl From<IssuePersistedEvent> for IssueActivityProjection {
             revision: event.revision,
             action: event.action,
         }
+    }
+}
+
+impl IssueActivityProjection {
+    pub(super) const fn revision(&self) -> IssueRevision {
+        self.revision
     }
 }
 
@@ -2898,6 +2992,33 @@ impl TryFrom<FinalIssueReadRequest> for NormalizedFinalIssueRead {
             limit: IssuePageLimit::new(request.limit)?,
             issue_cursor: request.issue_cursor.map(IssueCursor::new).transpose()?,
         })
+    }
+}
+
+impl NormalizedFinalIssueRead {
+    pub(super) const fn issue_id(&self) -> &IssueId {
+        &self.issue_id
+    }
+
+    pub(super) const fn activity_after(&self) -> Option<IssueRevision> {
+        self.activity_after
+    }
+
+    pub(super) const fn limit(&self) -> u16 {
+        self.limit.get()
+    }
+
+    pub(super) const fn issue_cursor(&self) -> Option<IssueCursor> {
+        self.issue_cursor
+    }
+
+    pub(super) fn fresh_request(&self) -> FinalIssueReadRequest {
+        FinalIssueReadRequest {
+            issue_id: self.issue_id.as_str().to_owned(),
+            activity_after: None,
+            limit: self.limit.get(),
+            issue_cursor: None,
+        }
     }
 }
 

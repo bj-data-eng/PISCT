@@ -12,11 +12,11 @@ use super::{
         IssueUpdateBatchEvent, IssueUpdateRowEvent,
     },
     issues::{
-        FinalIssueContent, IssueCommentCount, IssueContent, IssueCurrent, IssueCurrentStorage,
-        IssueCursor, IssueDetail, IssueHistoryEntry, IssueHistoryOperation, IssueId,
-        IssueModelError, IssueMutationReceipt, IssueOperation, IssuePriority, IssueRequestKey,
-        IssueRevision, IssueSequence, IssueState, IssueTitle, NormalizedIssueCreate,
-        NormalizedIssueUpdate,
+        FinalIssueContent, IssueActivityProjection, IssueCommentCount, IssueContent, IssueCurrent,
+        IssueCurrentStorage, IssueCursor, IssueDetail, IssueHistoryEntry, IssueHistoryOperation,
+        IssueId, IssueModelError, IssueMutationReceipt, IssueOperation, IssuePersistedEvent,
+        IssuePriority, IssueRequestKey, IssueRevision, IssueSequence, IssueState, IssueTitle,
+        NormalizedIssueCreate, NormalizedIssueUpdate,
     },
     lifecycle::LifecycleError,
     path::{EntityKind, HierarchyPath},
@@ -47,6 +47,11 @@ pub(super) struct StoredFinalIssue {
     pub(super) current: IssueCurrent,
     pub(super) created_sequence: IssueSequence,
     pub(super) updated_sequence: IssueSequence,
+}
+
+pub(super) struct StoredFinalIssueActivityPage {
+    pub(super) entries: Vec<IssueActivityProjection>,
+    pub(super) has_more: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -744,6 +749,105 @@ pub(super) async fn read_final_issue(
         ));
     }
     Ok(stored)
+}
+
+pub(super) async fn read_final_issue_activity(
+    connection: &Connection,
+    issue: &StoredFinalIssue,
+    after: Option<IssueRevision>,
+    limit: usize,
+) -> Result<StoredFinalIssueActivityPage, LifecycleError> {
+    if after.is_some_and(|revision| revision >= issue.current.revision()) {
+        return Err(IssueModelError::InvalidContinuation {
+            field: "activity_after",
+        }
+        .into());
+    }
+    let mut rows = connection
+        .sql_query(
+            "SELECT activity.activity_id, activity.event_id, activity.issue_id,
+                    activity.revision, activity.workspace_id,
+                    activity.canonical_path, activity.action_kind,
+                    activity.actor_workspace_id, activity.actor_incarnation,
+                    activity.role_event_sequence, activity.role_workspace_sequence,
+                    activity.payload_json,
+                    (SELECT COUNT(*) FROM coordination_issue_events event
+                      WHERE event.event_id = activity.event_id
+                        AND event.activity_id = activity.activity_id
+                        AND event.issue_id = activity.issue_id
+                        AND event.revision = activity.revision
+                        AND event.workspace_id = activity.workspace_id
+                        AND event.canonical_path = activity.canonical_path
+                        AND event.action_kind = activity.action_kind
+                        AND event.actor_workspace_id = activity.actor_workspace_id
+                        AND event.actor_incarnation = activity.actor_incarnation
+                        AND event.role_event_sequence = activity.role_event_sequence
+                        AND event.role_workspace_sequence = activity.role_workspace_sequence
+                        AND json(activity.payload_json) = json(json_extract(
+                            event.event_json,
+                            '$.mutation.events[' || event.action_ordinal || ']'
+                        )))
+             FROM coordination_issue_activity activity
+             WHERE activity.workspace_id = ? AND activity.issue_id = ?
+             ORDER BY activity.revision",
+            vec![
+                Value::Text(issue.workspace_id.to_string()),
+                Value::Text(issue.current.issue_id().as_str().to_owned()),
+            ],
+        )
+        .await?;
+    let mut activity = Vec::new();
+    let mut has_more = false;
+    let mut replayed = None;
+    while let Some(row) = rows.next().await? {
+        let _activity_id = EventId::parse(row.get::<String>(0)?)?;
+        let _event_id = EventId::parse(row.get::<String>(1)?)?;
+        let stored_issue_id = IssueId::parse(row.get::<String>(2)?)?;
+        let revision = IssueRevision::new(from_i64(row.get::<i64>(3)?)?)?;
+        let workspace_id = WorkspaceId::parse(row.get::<String>(4)?)?;
+        let path = HierarchyPath::parse(&row.get::<String>(5)?)?;
+        let action_kind = row.get::<String>(6)?;
+        let _actor_workspace = WorkspaceId::parse(row.get::<String>(7)?)?;
+        let _actor_incarnation = WorkspaceIncarnationId::parse(row.get::<String>(8)?)?;
+        let _role_event_sequence = IssueSequence::new(from_i64(row.get::<i64>(9)?)?)?;
+        let _role_workspace_sequence = IssueSequence::new(from_i64(row.get::<i64>(10)?)?)?;
+        let payload_json = row.get::<String>(11)?;
+        let event = serde_json::from_str::<IssuePersistedEvent>(&payload_json)?;
+        if serde_json::to_string(&event).ok().as_deref() != Some(payload_json.as_str())
+            || stored_issue_id != *issue.current.issue_id()
+            || event.issue_id() != issue.current.issue_id()
+            || workspace_id != issue.workspace_id
+            || path != *issue.current.path()
+            || event.path() != issue.current.path()
+            || revision != event.revision()
+            || action_kind != persisted_action_kind(event.action())
+            || row.get::<i64>(12)? != 1
+        {
+            return Err(LifecycleError::Corrupt(
+                "stored final issue activity row is inconsistent".into(),
+            ));
+        }
+        match replayed.as_mut() {
+            None => replayed = Some(IssueCurrent::from_creation_event(&event)?),
+            Some(current) => current.apply_persisted_event(&event)?,
+        }
+        if after.is_none_or(|after| revision > after) {
+            if activity.len() < limit {
+                activity.push(event.into());
+            } else {
+                has_more = true;
+            }
+        }
+    }
+    if replayed.as_ref() != Some(&issue.current) {
+        return Err(LifecycleError::Corrupt(
+            "immutable issue activity does not reproduce the current projection".into(),
+        ));
+    }
+    Ok(StoredFinalIssueActivityPage {
+        entries: activity,
+        has_more,
+    })
 }
 
 pub(super) async fn read_issue_search_candidates(

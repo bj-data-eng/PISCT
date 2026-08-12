@@ -870,6 +870,88 @@ async fn batched_payloads_preserve_project_identity_and_numeric_order() {
     assert!(projects[2].entities[0].revisions.is_empty());
 }
 
+mod issue {
+    use std::collections::BTreeMap;
+
+    use serde_json::json;
+    use turso::Value;
+
+    use super::{DashboardSnapshotError, expect_snapshot, non_expiring_snapshot};
+    use crate::coordination::{
+        issue_tests::issue_store,
+        issues::NormalizedIssueCreate,
+        role::{
+            IssuePriorityInput,
+            issue_contract::{
+                IssueCreateRequest, IssueCreateRowInput, IssueLabelInput, IssueReferenceInput,
+            },
+        },
+        store::CoordinationStoreError,
+        transaction_boundary::StoreSql as _,
+    };
+
+    #[tokio::test]
+    async fn dashboard_issue_summary_survives_projection_replacement() {
+        let repository = "/workspace/dashboard-final-issue-summary";
+        let store = issue_store(repository).await;
+        let runtime = store
+            .workspace_for_repository(repository)
+            .await
+            .unwrap()
+            .unwrap();
+        let created = store
+            .create_issues(
+                &runtime,
+                NormalizedIssueCreate::try_from(IssueCreateRequest {
+                    expected_issue_cursor: 0,
+                    rows: vec![IssueCreateRowInput {
+                        path: "P01".into(),
+                        title: "Final projection summary".into(),
+                        body: "Private complete body".into(),
+                        priority: IssuePriorityInput::Critical,
+                        labels: vec![IssueLabelInput::parse("Dashboard").unwrap()],
+                        attributes: BTreeMap::from([("surface".into(), json!("summary"))]),
+                        references: vec![IssueReferenceInput::Url {
+                            value: "https://example.test/dashboard".into(),
+                        }],
+                    }],
+                })
+                .unwrap(),
+            )
+            .await
+            .expect("seed final issue projection");
+
+        let projected = serde_json::to_value(expect_snapshot(&store).await).unwrap();
+        let summary = &projected["workspaces"][0]["projects"][0]["issues"][0];
+        assert_eq!(summary["issue_id"], created.items[0].summary.issue_id);
+        assert_eq!(summary["title"], "Final projection summary");
+        assert_eq!(summary["priority"], "critical");
+        for private in ["body", "labels", "attributes", "references", "activity"] {
+            assert!(summary.get(private).is_none(), "dashboard leaked {private}");
+        }
+
+        store
+            .database
+            .connect()
+            .unwrap()
+            .sql_execute(
+                "UPDATE coordination_issue_current SET labels_json = ? WHERE issue_id = ?",
+                vec![
+                    Value::Text("[\"NOT-NORMALIZED\"]".into()),
+                    Value::Text(created.items[0].summary.issue_id.clone()),
+                ],
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            non_expiring_snapshot(&store).await,
+            Err(DashboardSnapshotError::Store(
+                CoordinationStoreError::CorruptPlanningData(_)
+            ))
+        ));
+    }
+}
+
 #[tokio::test]
 async fn projects_without_actions_have_no_stage_and_latest_action_stage_wins() {
     let store = empty_store_with_projects(2).await;
