@@ -52,11 +52,14 @@
   current graphs, and availability views are distinct phases.
   Server-owned paths, generations, digests, statuses, and publication bases are
   semantic values; one reducer owns graph validation and deterministic ordering.
-- One ordered edit request may combine document, action-dependency, and sequence
+- One ordered sequence-author edit request may combine document and sequence
   operations against the same live `S/g`. It validates and accounts for the
   complete final graph and success receipt before one transaction writes anything.
-  Declared paths advance the workspace allocation cursor once per declaration;
-  every other operation leaves it unchanged.
+  A nonempty `dependency_operations` list is invalid and inapplicable to sequence
+  authoring, so a request that combines dependency and sequence operations writes
+  nothing. Declared paths advance the workspace allocation cursor once per
+  declaration; every other operation leaves it unchanged. Legacy task dependency
+  behavior outside sequence authoring remains unchanged.
 - Candidate publication freezes one exact document revision plus canonical graph
   digest. Review assignment, findings, accepted evidence, currentness, and later
   visibility bind that same `S/g`, revision, and digest. Rejected, superseded,
@@ -145,26 +148,35 @@ then the exact Process audit.
 - Dependencies: reviewed C04 plan only.
 - Intended commit: `feat(sequence): define declaration graph contracts`
 
-### P09-C04-T02. Apply mixed sequence authoring atomically
+### P09-C04-T02. Apply document and sequence authoring atomically
 
 - Files/area: sequence reducer/service, `planning_store.rs`, `lifecycle.rs`,
   `command_boundary.rs`, `transaction_boundary.rs`, `mcp.rs`, `role.rs`, and
   focused direct-service/MCP mutation tests.
 - Intended behavior/outcome: extend sequence-author `coordinator_edit` with ordered
   sequence operations, exact cursor rules, final-graph preflight, and the exact
-  `sequence_edited` receipt in the same transaction as existing document and
-  dependency edits.
-- RED evidence: add `sequence_edit_batch_is_atomic_and_allocates_in_order`,
+  `sequence_edited` receipt in the same transaction as document edits. Reject a
+  nonempty `dependency_operations` list as invalid and inapplicable to sequence
+  authoring without changing legacy task dependency behavior elsewhere.
+- RED evidence: add
+  `document_and_sequence_edit_batch_is_atomic_and_allocates_in_order`,
+  `dependency_and_sequence_edit_batch_is_rejected_without_writes`,
   `sequence_edit_stale_or_invalid_graph_writes_nothing`, and
   `sequence_declarations_never_create_cycle_work`; prove the current boundary
-  cannot author a graph and current child creation would create a body directly.
+  cannot author a graph, reject an inapplicable dependency-plus-sequence batch, or
+  avoid creating a body through current child creation.
 - Acceptance criteria:
   - `expected_workspace_cursor` is required iff a declaration exists; declared
     paths allocate in operation order, advance the cursor once each, and are never
     reused after remove; all other edits preserve the cursor;
-  - document, dependency, and sequence lists share one live `S/g`, apply in request
-    order, preflight the complete result/one-MiB budgets, and commit once or roll
-    back every semantic event, projection row, allocation, tombstone, and revision;
+  - document and sequence lists share one live `S/g`, apply in request order,
+    preflight the complete result/one-MiB budgets, and commit once or roll back
+    every semantic event, projection row, allocation, tombstone, and revision;
+  - any nonempty `dependency_operations` list on sequence authoring fails as
+    invalid and inapplicable with no semantic event, projection row, allocation,
+    tombstone, revision, or cursor movement; dependency-plus-sequence batches fail
+    as a unit, while legacy task dependency edits outside sequence authoring retain
+    their existing behavior;
   - revise/remove/edge mutations accept only current unmaterialized targets;
     remove tombstones one path and removes incident edges without erasing history;
   - success returns exactly operation/path/generation/workspace cursor/allocated
