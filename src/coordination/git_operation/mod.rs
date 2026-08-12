@@ -1049,14 +1049,13 @@ async fn matching_generated_operation(
             "active generated-plan operation has a different candidate".into(),
         ));
     }
+    let Some(persisted_drift) = operation.metadata.drift.as_ref() else {
+        return Err(GitOperationError::StaleGenerationBasis);
+    };
     if expected_preview.snapshot_digest != candidate.snapshot_digest().as_str()
         || expected_preview.candidate_digest != candidate.digest().as_str()
         || expected_preview.drift_digest != operation.metadata.prior_drift_digest.as_str()
-        || operation
-            .metadata
-            .drift
-            .as_ref()
-            .is_some_and(|drift| drift != &expected_preview.drift)
+        || persisted_drift != &expected_preview.drift
     {
         return Err(GitOperationError::StaleGenerationBasis);
     }

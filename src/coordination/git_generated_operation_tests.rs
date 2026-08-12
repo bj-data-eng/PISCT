@@ -201,6 +201,113 @@ async fn generated_apply_rejects_changed_basis_and_unexpected_drift_before_prepa
 }
 
 #[tokio::test]
+async fn legacy_generated_retry_without_persisted_drift_fails_closed_without_mutation() {
+    let repository = generated_repository();
+    let (store, workspace_id) = registered_store(&repository).await;
+    let assignment = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            &workspace_id,
+            repository.canonical_path(),
+            "T05",
+            &["plans/P02-generated"],
+            ActionKind::Generate,
+        ))
+        .await
+        .expect("generated checkout");
+    let candidate = generated_candidate("replacement\n");
+    let preview = candidate
+        .generation_preview(Some(&repository.path().join("plans/P02-generated")))
+        .expect("displayed preview");
+    let prepared = store
+        .prepare_generated_operation_against_basis(
+            assignment.assignment_id(),
+            &candidate,
+            preview.basis(),
+        )
+        .await
+        .expect("prepared exact preview");
+    let connection = store.database.connect().expect("connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT target_json FROM coordination_git_operations WHERE operation_id = ?",
+            vec![turso::Value::Text(prepared.id().to_string())],
+        )
+        .await
+        .expect("prepared metadata query");
+    let target_json = rows
+        .next()
+        .await
+        .expect("prepared metadata row read")
+        .expect("prepared metadata row")
+        .get::<String>(0)
+        .expect("prepared metadata");
+    let mut legacy_metadata =
+        serde_json::from_str::<serde_json::Value>(&target_json).expect("prepared metadata JSON");
+    assert!(
+        legacy_metadata
+            .as_object_mut()
+            .expect("prepared metadata object")
+            .remove("drift")
+            .is_some(),
+        "fixture must remove persisted ordered drift facts"
+    );
+    let legacy_json = serde_json::to_string(&legacy_metadata).expect("legacy metadata JSON");
+    connection
+        .sql_execute(
+            "UPDATE coordination_git_operations SET target_json = ? WHERE operation_id = ?",
+            vec![
+                turso::Value::Text(legacy_json.clone()),
+                turso::Value::Text(prepared.id().to_string()),
+            ],
+        )
+        .await
+        .expect("write legacy prepared metadata");
+
+    let mut substituted_basis = preview.basis().clone();
+    assert!(
+        substituted_basis.drift.len() > 1,
+        "fixture requires reorderable ordered drift facts"
+    );
+    substituted_basis.drift.reverse();
+    let head_before = repository.head();
+    let durable_before = generated_operation_state(&store, prepared.id()).await;
+
+    assert!(matches!(
+        store
+            .prepare_generated_operation_against_basis(
+                assignment.assignment_id(),
+                &candidate,
+                &substituted_basis,
+            )
+            .await,
+        Err(GitOperationError::StaleGenerationBasis)
+    ));
+    assert_eq!(repository.head(), head_before, "rejected retry mutated Git");
+    assert_eq!(
+        generated_operation_state(&store, prepared.id()).await,
+        durable_before,
+        "rejected retry mutated the prepared operation or journal"
+    );
+    let mut rows = connection
+        .sql_query(
+            "SELECT target_json FROM coordination_git_operations WHERE operation_id = ?",
+            vec![turso::Value::Text(prepared.id().to_string())],
+        )
+        .await
+        .expect("legacy metadata readback query");
+    assert_eq!(
+        rows.next()
+            .await
+            .expect("legacy metadata readback row")
+            .expect("legacy metadata readback")
+            .get::<String>(0)
+            .expect("legacy metadata readback value"),
+        legacy_json,
+        "rejected retry rewrote legacy metadata"
+    );
+}
+
+#[tokio::test]
 async fn generated_apply_revalidates_exact_drift_before_swapping() {
     let repository = generated_repository();
     let (store, workspace_id) = registered_store(&repository).await;
