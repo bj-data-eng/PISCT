@@ -222,7 +222,7 @@ async function main() {
     await client.discover();
     const tools = await client.request("tools/list", {});
     assert.equal(tools.resultType, "complete");
-    assert.equal(tools.tools.length, 26);
+    assert.equal(tools.tools.length, 28);
     assert.equal(tools.tools.some((tool) => tool.name === "launch_dashboard"), false);
     const emptyDashboard = await client.tool("dashboard_open", { format: "json" });
     const emptyUrl = new URL(emptyDashboard.dashboard.dashboard_url);
@@ -256,28 +256,27 @@ async function main() {
     assert.equal(created.path, "P01");
     await client.tool("coordinator_start", { path: "P01" });
     const escapedIssueTitle = "<img src=x onerror=alert(1)> & dashboard";
-    const createdIssue = await client.tool("coordinator_issue", {
-      command: {
-        operation: "create",
+    const issueCreateRequest = {
+      expected_issue_cursor: 0,
+      rows: [{
         path: "P01",
-        expected_issue_cursor: 0,
         title: escapedIssueTitle,
-        detail: "Dashboard summaries must omit this authored detail.",
-        priority: "critical"
-      }
-    });
+        body: "Dashboard summaries must omit this authored body.",
+        priority: "critical",
+        labels: ["dashboard"],
+        attributes: { fixture: true },
+        references: []
+      }]
+    };
+    const createdIssue = await client.tool("issue_create", issueCreateRequest);
+    const retriedIssue = await client.tool("issue_create", issueCreateRequest);
+    assert.deepEqual(retriedIssue, createdIssue);
+    const createdIssueItem = createdIssue.items[0];
     const issueRead = await client.tool("issue_read", {
-      path: "P01",
-      query: {
-        kind: "detail",
-        issue_id: createdIssue.issue_id,
-        history_after_revision: null,
-        limit: 1,
-        issue_cursor: null
-      },
-      format: "json"
+      issue_id: createdIssueItem.issue_id,
+      limit: 1
     });
-    const authoritativeIssueSummary = issueRead.result.issue.summary;
+    assert.equal(issueRead.issue.body, "Dashboard summaries must omit this authored body.");
     const opened = await client.tool("dashboard_open", { format: "json" });
     const url = opened.dashboard.dashboard_url;
     const dashboardUrl = new URL(url);
@@ -303,17 +302,23 @@ async function main() {
     assert.equal(project.path, "P01");
     assert.equal(project.issue_total, "1");
     assert.equal(project.issues_truncated, false);
-    assert.deepEqual(project.issues, [{
-      issue_id: createdIssue.issue_id,
+    assert.equal(project.issues.length, 1);
+    const projectedIssue = project.issues[0];
+    assert.deepEqual({
+      ...projectedIssue,
+      updated_sequence: undefined
+    }, {
+      issue_id: createdIssueItem.issue_id,
       title: escapedIssueTitle,
       state: "open",
       priority: "critical",
       attachment: "P01",
       revision: "1",
       comment_count: "0",
-      updated_sequence: String(authoritativeIssueSummary.updated_role_sequence)
-    }]);
-    assert.equal(JSON.stringify(project.issues).includes("authored detail"), false);
+      updated_sequence: undefined
+    });
+    assert.match(projectedIssue.updated_sequence, /^[1-9][0-9]*$/u);
+    assert.equal(JSON.stringify(project.issues).includes("authored body"), false);
     assert.deepEqual(project.entities[0].reopen, {
       state: "incomplete",
       generation: "0",

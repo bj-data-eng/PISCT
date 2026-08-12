@@ -921,13 +921,12 @@ async fn schema_base_catalog_and_storage_contract_survives_c02_cutover() {
     )
     .await;
     assert_eq!(metadata.len(), 2, "C02 has exactly two metadata rows");
+    let digest = catalog_digest(&connection).await;
     assert_eq!(
-        metadata[0],
-        (
-            "schema_contract_digest".to_owned(),
-            catalog_digest(&connection).await
-        )
+        digest, "sha256:ed078d1889d67e28ec8de15b3f900fc03333f01aff7014c19ea45b998426c95f",
+        "compiled C02 catalog digest drifted"
     );
+    assert_eq!(metadata[0], ("schema_contract_digest".to_owned(), digest));
     assert_eq!(
         metadata[1],
         (

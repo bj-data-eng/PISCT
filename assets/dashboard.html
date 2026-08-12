@@ -717,7 +717,7 @@
         });
         issueSurface.append(list);
         if (count.truncated) {
-          issueSurface.append(el("div", "truncation", count.label + ". Use issue_read for complete current detail and history."));
+          issueSurface.append(el("div", "truncation", count.label + ". Use issue_read for complete current content, mutation guard, and activity."));
         }
         shell.append(issueSurface);
         return shell;

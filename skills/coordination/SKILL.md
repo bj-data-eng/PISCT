@@ -13,15 +13,15 @@ publication, purge, or direct-database authority.
 
 - Turso documents and their immutable revisions own planning semantics.
 - The append-only command ledger owns accepted coordination history.
-- The local store uses exact `surgeist-agent:coordination:v7`, with compiled
+- The local store uses exact `surgeist-agent:coordination:v8`, with compiled
   schema contract digest
-  `sha256:7063e729b54fe0b53e255872e944299ecee145b40117b37f7fb1a26dd14d3124`.
-  Exact canonical v6 and v5 databases are its automatic predecessors and migrate
-  atomically through compiled additions before a store or runtime handle is
-  published. Fresh workspace bootstrap and rebuild seed one zero issue cursor per
-  workspace; purge removes all extension rows so a new incarnation starts at
-  zero. Failed migration or projection maintenance publishes no partial state,
-  and every other schema family fails closed.
+  `sha256:ed078d1889d67e28ec8de15b3f900fc03333f01aff7014c19ea45b998426c95f`.
+  A completely absent database family initializes directly as that exact
+  catalog. Every pre-v8, partial, extra, altered, future, unavailable, or corrupt
+  family fails closed without migration, reset, overwrite, or a published store
+  or runtime handle. Fresh workspace bootstrap and rebuild seed one zero issue
+  cursor per workspace; purge removes every workspace-owned issue row so a new
+  incarnation starts at zero.
 - Rebuildable projections own current lifecycle, assignment, evidence, issue,
   and dashboard views.
 - Git owns source objects, topology, repository history, and commit identity.
@@ -98,37 +98,50 @@ distinct registered worktrees.
 
 ## Tool Discovery
 
-The finalized router and `tools/list` own exactly 26 tools with no aliases.
+The finalized router and `tools/list` own exactly 28 tools with no aliases.
 Treat any mismatch between discovery and an expected operation as a contract
 failure. Compact text is the default for reads; request typed JSON only when the
-current decision requires fields omitted from the compact view.
+current decision requires fields omitted from a transitional compact view.
 
 When an operation or parameter is unclear, call `tool_help` with its exact tool
-name before acting. Its compact response states parameters, accepted path kinds,
-preconditions, effects, next action, recovery, and a minimal example;
-`format: "json"` returns the exact finalized descriptor exposed by `tools/list`.
+name before acting. Its concise response states purpose, a minimal example,
+precondition, effect, recovery, and related tools without a structured mirror or
+prescriptive next action. `tools/list` alone exposes the finalized descriptor.
 Never inspect repository source or the database to discover an MCP contract.
 
 ## First-Class Issue Flow
 
-Use `coordinator_issue` to create, edit, comment on, or transition an issue on
-any existing P/I/S/C/T attachment, including a completed or archived entity.
-Creation supplies the current workspace issue cursor. Every later mutation also
-supplies the server-owned issue ID and current positive revision. Preserve the
-normalized request until its response is confirmed: an exact retry returns the
-original byte-equivalent receipt even after its guards become old. A changed
-request with a stale issue cursor or revision returns retryable
-`stale_generation` without effect; call `issue_read`, then rebuild the request
-from the returned cursor and revision.
+Search before creating. Call `issue_search` at the smallest exact P/I/S/C/T
+scope, opt into parsed descendants only when needed, and combine its closed
+literal content, state, priority, label, and scalar-attribute filters. `%` and
+`_` are literal characters and matching is ASCII-case-insensitive. Omit
+`issue_cursor` and `after` on the first page; copy the complete `--next
+issue_search` request unchanged. The result is concise text without a structured
+mirror.
 
-Use `issue_read` at the smallest exact scope. A list can include parsed
-descendants and filter by the closed state and priority sets. A detail read must
-use the issue's immutable attachment path and returns current content plus
-immutable history. Limits are 1 through 128. Omit `issue_cursor` only on a first
-page; list and history continuations require the cursor returned by that page.
-Reuse it until completion. If any issue mutation makes it stale, restart from a
-fresh first page. Summary is the default; JSON returns the complete structured
-result without duplicate text.
+Use `issue_create` for one through 512 complete ordered rows on existing
+P/I/S/C/T attachments, including completed or archived entities. Supply the
+current workspace issue cursor plus each row's title, body, priority, labels,
+attributes, and references. Complete preflight makes the batch all-or-nothing.
+Success returns recognizable summaries and a complete next mutation guard for
+every allocated server-owned issue identity.
+
+Use `issue_read` with one issue identity to obtain complete current content, its
+exact mutation guard, and ascending immutable activity in pages of 1 through
+128. Omit `activity_after` and `issue_cursor` on the first page; repeat the
+returned cursor and activity position for continuation. Its one representation
+is a closed structured result.
+
+Use `issue_update` for one through 128 distinct issues with the workspace cursor,
+each current positive revision, and one through 16 ordered edit, comment, or
+transition actions per issue. Complete authority, guards, actions, and receipt
+preflight make the batch atomic; one failed action rolls back every row.
+Preserve a normalized create or update request until its response is confirmed:
+an exact retry returns the original byte-equivalent receipt after later progress.
+A changed stale request returns retryable `stale_generation` without effect;
+re-read and rebuild only from the returned mutation guard. Any mutation stales
+outstanding search and activity continuations. Requests and successful results
+are each limited to 1 MiB.
 
 An issue is not a planning-review finding, task, or document. Findings remain
 immutable review evidence, while tasks and structured documents own lifecycle
@@ -296,7 +309,7 @@ scanning for apparent delimiters. Mutable draft guards stale after basis change,
 while immutable revision sources remain stable. `git_evidence` selects one
 `direct|recursive` aggregation. Generation preview, `commit_validate`, and
 semantic `tool_help` have one concise text result and no structured mirror.
-`tools/list` is schema authority. Status, prompts, verification, issue/dashboard
+`tools/list` is schema authority. Status, prompts, verification, dashboard
 reads, and generation apply remain explicitly transitional until C07.
 
 Create one initiative, sequence, cycle, or task with `coordinator_create`, the

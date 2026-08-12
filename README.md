@@ -39,20 +39,16 @@ See [coordination authority](docs/coordination-authority.md), the
 
 ## Server-Owned Hierarchy
 
-The current local schema identity is `surgeist-agent:coordination:v7`, with
+The current local schema identity is `surgeist-agent:coordination:v8`, with
 compiled schema contract digest
-`sha256:7063e729b54fe0b53e255872e944299ecee145b40117b37f7fb1a26dd14d3124`.
-Exact canonical v6 and v5 databases are automatic predecessors: v6 receives the
-v7 additions, while v5 receives the compiled v6 and v7 additions in order.
-Migration is atomic, validates the exact v7 catalog before writing metadata last,
-and creates one zero issue cursor for every existing workspace. Fresh workspace
-bootstrap creates the same zero cursor with the workspace projection in one
-transaction; rebuild reseeds it from replayed workspaces, and purge removes it
-with every other extension row. A failed transaction publishes no partial state,
-and every unknown, partial, altered, future, or corrupt family fails closed before
-a store or runtime handle is published. Existing planning-review evidence and
-findings remain unlinked because migration never guesses a historical report
-association. Ordinary hierarchy creation has one public operation,
+`sha256:ed078d1889d67e28ec8de15b3f900fc03333f01aff7014c19ea45b998426c95f`.
+A completely absent database family initializes directly as that exact catalog.
+Every pre-v8, partial, extra, altered, future, unavailable, or corrupt family
+fails closed without migration, reset, overwrite, or a published store/runtime
+handle. Fresh workspace bootstrap creates its zero issue cursor with the
+workspace projection in one transaction; rebuild reseeds it from replayed
+workspaces, and purge removes it with every other workspace-owned issue row.
+Ordinary hierarchy creation has one public operation,
 `coordinator_create`; the server allocates the next canonical path and no caller
 supplies a new code or path. Parentless project creation reads the current
 allocation cursor from unscoped `coordinator_status`. Child creation copies the
@@ -75,7 +71,7 @@ remains ineligible until that task review is accepted.
 
 ## MCP And Dashboard Contract
 
-The exact no-alias 26-tool inventory is stated once in the
+The exact no-alias 28-tool inventory is stated once in the
 [MCP reference](docs/mcp-reference.md) and checked against the compiled router.
 Requests and results are typed Rust models with generated, fully inlined MCP
 schemas. The C03 reads `document_search`, `document_read`, `git_evidence`,
@@ -85,7 +81,7 @@ rows and one complete `--next` JSON request; read emits exact byte-counted UTF-8
 body frames. `tools/list` remains the descriptor/schema authority, while
 `tool_help` provides semantic purpose, example, precondition, effect, recovery,
 and related tools without a structured mirror or prescriptive next action.
-Unconverted status, prompts, verification, issue/dashboard reads, and generation
+Unconverted status, prompts, verification, dashboard reads, and generation
 apply remain explicitly transitional structured surfaces until C07. The development binary exposes the same contract
 through an operation name followed by `--help`. Role prompts and submissions retain their exact
 generation and context digest.
@@ -102,7 +98,7 @@ Every JSON-RPC request constructs a fresh `_meta` containing exact protocol
 version and a `ClientCapabilities` object. Optional standard client information
 is display/debug data only and never selects authority. Discovery, `tools/list`,
 `resources/list`, the fixed launcher resource read, `commit_validate`, and
-`tool_help` are context-free after request-metadata admission. The other 24 tools
+`tool_help` are context-free after request-metadata admission. The other 26 tools
 also require exactly one current absolute Git worktree in
 `_meta["x-codex-turn-metadata"].workspaces`; no request inherits metadata from a
 prior call or process state. Request shape, method, metadata, and version failures
@@ -118,11 +114,11 @@ resource, tool, and structured tool-failure results carry `resultType:
 "complete"`.
 
 Stateless request envelopes do not create a store per request. One elected leader
-continues to own the v7 Turso writer and dashboard while authenticated followers
+continues to own the v8 Turso writer and dashboard while authenticated followers
 proxy requests. Request cancellation, stdin close, leader failure, replacement,
 and verification cancellation synchronously reap or retain ownership until peers,
-readers, leases, writers, and child processes are terminal. The v7 persistence
-catalog and all 26 domain tool semantics are unchanged by this protocol migration.
+readers, leases, writers, and child processes are terminal. The v8 persistence
+catalog and all 28 tool semantics are identical through leaders and followers.
 
 At the planning-review decision boundary, `coordinator_submit` requires a closed
 `review_report`. An accepted decision carries `disposition: "clean"` with no
@@ -172,29 +168,38 @@ review cleanliness, paging, finding resolution, or submission.
 
 Issues are independent coordination records attached immutably to any existing
 project, initiative, sequence, cycle, or task, including completed and archived
-entities. `coordinator_issue` creates a server-identified issue and edits,
-comments on, or transitions that same issue through its closed state model.
-Every request carries the current workspace issue cursor; edits, comments, and
-transitions also carry the current issue revision. A successful mutation
-advances the issue revision and workspace issue cursor exactly once and appends
-immutable history without changing the attachment.
+entities. Search before creating: `issue_search` performs literal,
+ASCII-case-insensitive current-content search at one exact or descendant scope,
+combines its closed filters, sorts the complete matching set deterministically,
+and returns one concise page with at most one complete copyable `--next`
+request. Omit `issue_cursor` and `after` on the first page; use both values from
+the continuation exactly.
+
+`issue_create` creates one through 512 ordered rows atomically. Every row carries
+complete title, body, priority, labels, attributes, and references, while the
+batch carries the current workspace issue cursor. Complete preflight precedes
+allocation or writing. Success advances the issue cursor once and returns
+recognizable summaries plus complete next mutation guards for every server-owned
+issue identity.
+
+`issue_read` takes one issue identity and returns its complete current content,
+exact mutation guard, and an ascending immutable activity page of 1 through 128
+rows as one closed structured result. The first page omits `activity_after` and
+`issue_cursor`; a continuation repeats the pinned cursor and returned activity
+position. `issue_update` applies one through 128 distinct issue rows atomically,
+each with the current revision and one through 16 ordered edit, comment, or
+transition actions. Complete preflight and receipt lookup precede all writes;
+one invalid action rolls back the whole batch. Success advances each revision
+per action and the workspace issue cursor once. Requests and successful results
+are each limited to 1 MiB.
 
 Receipt lookup precedes live concurrency guards. Repeating the same normalized
-request therefore returns the original byte-equivalent result even when its
-submitted cursor and revision are now old. A changed request with a stale issue
-cursor or revision returns retryable `stale_generation` with the failed guard's
-expected and observed values and writes nothing. Re-read before rebuilding that
-request; do not guess either guard.
-
-`issue_read` lists issues at one exact P/I/S/C/T scope or its parsed descendants
-with optional state and priority filters, and reads exact issue detail plus
-immutable history only at the issue's attachment path. List rows use canonical
-issue-ID order. Pages are limited to 1 through 128 items and return an exact
-total, continuation, and pinned issue cursor. A first page may omit the cursor;
-`after` and history continuations require the cursor returned by the first page.
-Any intervening issue mutation makes that continuation stale. Compact summary
-is the default; `"format": "json"` returns structured detail and paging fields
-without duplicate text.
+request therefore returns the original byte-equivalent result even after later
+progress makes its submitted guards old. A changed request with a stale issue
+cursor or revision returns retryable `stale_generation` with the current guard
+and writes nothing. A mutation stales any outstanding search or activity
+continuation; restart the read and rebuild a mutation only from returned guards.
+Never guess a cursor or revision.
 
 An issue is not a planning-review finding, lifecycle task, or structured
 document. Findings remain immutable review evidence tied to frozen planning
@@ -241,8 +246,8 @@ It sorts the complete selected set by state (`blocked`, `in_progress`, `open`,
 updated role-event sequence descending, and canonical issue ID ascending. It
 retains at most 100 summaries per project and 1,024 globally while reporting
 exact pre-bound totals and truncation. Summaries contain attachment, title,
-state, priority, revision, comment count, and updated sequence; full detail and
-history remain in `issue_read`.
+state, priority, revision, comment count, and updated sequence; complete current
+content, mutation guards, and activity remain in `issue_read`.
 
 Selected P/I/S/C items show current reopen eligibility, generation, and active
 session state. Tasks and ineligible states are explicit and non-actionable.
@@ -277,19 +282,21 @@ All commands use the checked-in lockfile and already-present dependencies:
 ```sh
 cargo fmt --check
 cargo test --offline --locked --all-targets
-SURGEIST_CONFORMANCE_SCENARIO=stateless-protocol-transport cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
+SURGEIST_CONFORMANCE_SCENARIO=atomic-issue-log-transport cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 checks/conformance-comprehensive
 checks/conformance-stress
 checks/node-tests
-checks/guidance-validation ff302f566d9f9cf2441b51d16504553773e84c57
+checks/guidance-validation 23a6fe515dcfaca4cfdc499bc336f6b3a9e25efa
 checks/plugin-validation
 cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
 cargo build --offline --locked --release --bin surgeist-agent-mcp
 cargo run --offline --locked --bin surgeist-agent-mcp -- --help
 cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_reopen --help
-cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_issue --help
+cargo run --offline --locked --bin surgeist-agent-mcp -- issue_create --help
+cargo run --offline --locked --bin surgeist-agent-mcp -- issue_search --help
 cargo run --offline --locked --bin surgeist-agent-mcp -- issue_read --help
+cargo run --offline --locked --bin surgeist-agent-mcp -- issue_update --help
 cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
 cargo doc --offline --locked --no-deps
 ```
@@ -313,11 +320,9 @@ planning ledger.
 
 ## Standalone Boundary
 
-This leaf repository owns the MCP implementation, local v7 storage contract,
-bundled guidance, tests, and published `main` candidate. P09 is complete at this
-standalone crate boundary: it requires no root `surgeist` pointer promotion,
-facade change, or root-owned API-audit refresh. Root and sibling work require a
-separate explicit request and are not a P09 handoff or acceptance dependency.
-The RMCP-backed request/result envelope is a breaking Rust API change, while the
-public exhaustive `ToolName` enum and its existing 26 domain operations remain
-unchanged in this cycle.
+This leaf repository owns the MCP implementation, local v8 storage contract,
+bundled guidance, tests, and its independent `main` candidate. This change stays
+inside that crate boundary: it adds no product-facade composition, generated
+product API artifact, dependency, or later-cycle presentation conversion. The
+public exhaustive `ToolName` enum now exposes the exact 28-operation surface,
+including the four final issue operations.

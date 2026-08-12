@@ -86,7 +86,6 @@ resource/list results also carry `ttlMs: 0` and `cacheScope: "private"`.
 | `coordinator_prompt` | Compile the frozen coordinator prompt for one path. |
 | `coordinator_create` | Allocate one server-owned project or authorized child path. |
 | `coordinator_reopen` | Open one eligible completed P/I/S/C parent for scoped additive reauthoring with exact generation and retry guards. |
-| `coordinator_issue` | Create, edit, comment on, or transition one first-class issue attached to an existing P/I/S/C/T entity. |
 | `coordinator_edit` | Atomically edit structured sections and action dependencies. |
 | `coordinator_publish` | Publish a revision or snapshot, or prepare and attest a publication operation. |
 | `coordinator_verify` | Run and persist coordinator-owned verification evidence. |
@@ -99,7 +98,10 @@ resource/list results also carry `ttlMs: 0` and `cacheScope: "private"`.
 | `reviewer_verify` | Run bounded reviewer verification without writing coordination state. |
 | `document_read` | Read copied guarded selectors as outlines or exact UTF-8 body frames. |
 | `document_search` | Search one closed basis and return copyable guarded locator pages. |
-| `issue_read` | Read one cursor-pinned bounded issue list or exact detail and immutable history page. |
+| `issue_create` | Atomically create one bounded ordered issue batch after complete authority and receipt preflight. |
+| `issue_search` | Search current issue meaning with literal filters and return one concise deterministic page. |
+| `issue_read` | Read one issue's complete current content, mutation guard, and bounded immutable activity. |
+| `issue_update` | Atomically apply one bounded ordered issue update batch after complete authority and receipt preflight. |
 | `git_evidence` | Read one selected direct or recursive captured Git aggregation. |
 | `commit_validate` | Validate a Surgeist commit message without reading Git or Turso. |
 | `dashboard_open` | Return the service-owned loopback dashboard URL. |
@@ -108,7 +110,7 @@ resource/list results also carry `ttlMs: 0` and `cacheScope: "private"`.
 | `admin_import` | Validate and atomically import the canonical bootstrap packet. |
 | `admin_purge` | Preview or execute one confirmation-bound whole-workspace purge selected by project path. |
 
-The inventory is fixed at exactly twenty-six (26) tools. This table is the
+The inventory is fixed at exactly twenty-eight (28) tools. This table is the
 sole human-maintained inventory and is checked against the compiled
 `ToolName::ALL` registry.
 
@@ -127,7 +129,7 @@ or exact byte-counted UTF-8 body frames; mutable guards stale while immutable
 revision selectors remain stable. `git_evidence` requires exactly one
 `direct|recursive` aggregation. Generation preview, `commit_validate`, and
 `tool_help` return concise text only; generation apply stays structured. Status,
-prompts, verification, issue/dashboard reads, and apply remain explicitly
+prompts, verification, dashboard reads, and apply remain explicitly
 transitional until C07.
 
 For development of this crate, pass one operation name followed by `--help` to
@@ -174,53 +176,54 @@ eligible normalized brief.
 
 ## First-Class Issues
 
-`coordinator_issue` accepts one closed `command` variant:
+Search before creating. `issue_search` requires one existing P/I/S/C/T `scope`,
+an explicit `include_descendants`, `sort`, and `limit`, and accepts closed
+optional literal query, state, priority, label, and scalar-attribute filters.
+Literal matching is ASCII-case-insensitive and treats `%` and `_` as ordinary
+characters. The complete filtered set is ordered before pagination. A first
+request omits both `issue_cursor` and `after`; a later page uses the complete
+copyable `--next issue_search` request. The result is concise text only.
 
-| Operation | Required concurrency fields | Effect |
-| --- | --- | --- |
-| `create` | `path`, `expected_issue_cursor` | Create one server-owned UUIDv7 issue with normalized title, detail, and priority. |
-| `edit` | `path`, `issue_id`, `expected_issue_cursor`, `expected_revision` | Replace normalized title, detail, and priority; a no-op is rejected. |
-| `comment` | `path`, `issue_id`, `expected_issue_cursor`, `expected_revision` | Append one normalized immutable comment history entry. |
-| `transition` | `path`, `issue_id`, `expected_issue_cursor`, `expected_revision` | Apply one allowed state transition with a non-empty reason. |
+`issue_create` accepts `expected_issue_cursor` and one through 512 ordered
+`rows`. Each row contains an immutable P/I/S/C/T attachment plus complete title,
+body, priority, labels, attributes, and file/commit/issue/hierarchy/HTTPS
+references. Attachments include completed and archived entities. The server
+allocates UUIDv7 identities only after request-local authority and complete
+structured receipt preflight. One failed row writes nothing; success advances
+the workspace issue cursor once and returns ordered recognizable summaries with
+complete next mutation guards.
+
+`issue_read` accepts one server-owned `issue_id`, a limit from 1 through 128,
+and optional activity continuation fields. It authorizes the immutable
+attachment before returning the issue's complete current title, body, state,
+priority, labels, attributes, references, exact mutation guard, and ascending
+immutable activity. The first request omits `activity_after` and `issue_cursor`;
+a later page repeats the pinned cursor and returned activity position. Its one
+representation is a closed structured result without duplicate text.
+
+`issue_update` accepts `expected_issue_cursor` and one through 128 distinct issue
+rows. Each row carries its current positive `expected_revision` and one through
+16 ordered closed actions: `edit`, `comment`, or `transition`. Edit replaces any
+present complete content field and rejects a no-op. Comments append bounded
+immutable bodies. Transitions use one closed state plus a non-empty reason.
+Request-local authority, every guard, every action, and the complete receipt are
+preflighted before writing. One failing action rolls back the whole batch;
+success advances each issue revision once per action and the workspace cursor
+once. Requests and successful structured results are each limited to 1 MiB.
 
 Priority is one of `low`, `normal`, `high`, or `critical`. State is one of
-`open`, `in_progress`, `blocked`, `resolved`, or `closed`. Attachments accept
-every existing project, initiative, sequence, cycle, and task, including
-completed or archived entities. The server fixes the workspace, entity ID,
-canonical path, and kind at creation; later mutation cannot move an issue.
-Each successful operation advances the issue revision and the workspace issue
-cursor once and appends immutable history in the same receipt-backed
-transaction.
+`open`, `in_progress`, `blocked`, `resolved`, or `closed`. Later mutation cannot
+move an issue from its immutable attachment.
 
 The request receipt is resolved before live cursor and revision guards. An
 exact normalized retry returns the original byte-equivalent result. A changed
 request using an old issue cursor or revision returns retryable
-`stale_generation`; its `ToolFailure` message names the failed issue guard and
-its existing expected/observed generation fields carry the submitted and live
-values. A stale, no-op, invalid transition, mismatched attachment, or malformed
-request has no mutation effect.
-
-`issue_read` has two closed query variants:
-
-- `list` reads the exact `path` or its parsed descendants when
-  `include_descendants` is true. Optional `states` and `priorities` filters must
-  be non-empty and contain no duplicates. Results use canonical issue-ID order
-  and return `items`, the exact filtered `total`, nullable `next_issue_id`, and
-  the pinned `issue_cursor`.
-- `detail` requires the issue's exact immutable attachment path and returns full
-  current content plus immutable history in revision order and nullable
-  `next_history_revision`. Ancestor, descendant, and sibling paths cannot read
-  alternate detail.
-
-Both variants use limits from 1 through 128. The first page may omit
-`issue_cursor`; list `after` and `history_after_revision` continuations require
-the cursor returned by that first page. Reuse the same cursor on every page.
-Any intervening issue mutation returns retryable `stale_generation` before rows
-are returned, so restart from a fresh first page. Summary is the default and
-reports the cursor, count, and continuation facts; `"format": "json"` returns
-only the complete structured list or detail result. Foreign-workspace requests
-retain non-leaking authority/not-found framing, while a same-workspace detail
-path mismatch returns `coordination_rejected`.
+`stale_generation` with the current complete mutation guard and no effect.
+Exact retry remains byte-equivalent after unrelated progress. Any mutation
+stales an outstanding search or activity continuation before partial rows are
+returned; restart from the supplied fresh first-page request. A stale, no-op,
+invalid transition, unauthorized attachment, or malformed request writes
+nothing.
 
 Issues, planning-review findings, tasks, and documents are distinct. Findings
 are immutable reviewer evidence against frozen revisions. Tasks and structured
@@ -427,7 +430,7 @@ Only the context-free set in the Stateless Protocol section may omit it.
 
 ## Shared Runtime Cleanup
 
-Protocol statelessness preserves one leader-owned Turso v7 writer and dashboard.
+Protocol statelessness preserves one leader-owned Turso v8 writer and dashboard.
 Authenticated followers proxy each self-describing request and never open a
 second store. Request cancellation is a distinct notification contract and does
 not carry request-only protocol/capability fields or workspace authority.

@@ -19,7 +19,6 @@ const expectedTools = [
   "coordinator_create",
   "coordinator_edit",
   "coordinator_generate",
-  "coordinator_issue",
   "coordinator_next",
   "coordinator_prompt",
   "coordinator_publish",
@@ -32,7 +31,10 @@ const expectedTools = [
   "document_read",
   "document_search",
   "git_evidence",
+  "issue_create",
   "issue_read",
+  "issue_search",
+  "issue_update",
   "reviewer_prompt",
   "reviewer_verify",
   "tool_help",
@@ -278,6 +280,57 @@ test("two stdio clients share one coordination service and recover after leader 
   assert.equal(read.structuredContent.scope.scope, "P01");
   assert.equal(read.structuredContent.scope.lifecycle_stage, "authored_planning");
 
+  const issueRequest = {
+    expected_issue_cursor: 0,
+    rows: [{
+      path: "P01",
+      title: "Node follower issue",
+      body: "Literal %_node transport",
+      priority: "high",
+      labels: ["node", "transport"],
+      attributes: { client: "node" },
+      references: []
+    }]
+  };
+  const issueCreated = await leader.tool("issue_create", issueRequest);
+  assert.equal(issueCreated.content.length, 0);
+  assert.equal(issueCreated.structuredContent.items.length, 1);
+  const issueRetry = await follower.tool("issue_create", issueRequest);
+  assert.deepEqual(issueRetry, issueCreated);
+  const issueId = issueCreated.structuredContent.items[0].issue_id;
+  const issueSearch = await follower.tool("issue_search", {
+    scope: "P01",
+    include_descendants: false,
+    query: "%_node",
+    sort: "relevance",
+    limit: 1
+  });
+  assert.equal(issueSearch.structuredContent, undefined);
+  assert.equal(issueSearch.content.length, 1);
+  assert.match(issueSearch.content[0].text, /Node follower issue/u);
+  const issueUpdated = await follower.tool("issue_update", {
+    expected_issue_cursor: 1,
+    rows: [{
+      issue_id: issueId,
+      expected_revision: 1,
+      actions: [
+        { action: "comment", body: "Follower activity" },
+        { action: "transition", state: "blocked", reason: "Node transport guard" }
+      ]
+    }]
+  });
+  assert.equal(issueUpdated.structuredContent.items[0].revision, 3);
+  const issueRead = await leader.tool("issue_read", {
+    issue_id: issueId,
+    limit: 3
+  });
+  assert.equal(issueRead.content.length, 0);
+  assert.equal(issueRead.structuredContent.activity.length, 3);
+  assert.deepEqual(issueRead.structuredContent.mutation_guard, {
+    expected_issue_cursor: 2,
+    expected_revision: 3
+  });
+
   await leader.tool("coordinator_edit", {
     path: "P01",
     expected_generation: 0,
@@ -376,6 +429,12 @@ test("two stdio clients share one coordination service and recover after leader 
   });
   assert.equal(recovered.structuredContent.scope.scope, "P01");
   assert.equal(recovered.structuredContent.scope.lifecycle_stage, "authored_planning");
+  const recoveredIssue = await replacement.tool("issue_read", {
+    issue_id: issueId,
+    limit: 3
+  });
+  assert.equal(recoveredIssue.structuredContent.issue.state, "blocked");
+  assert.equal(recoveredIssue.structuredContent.activity.length, 3);
   await replacement.close();
 });
 

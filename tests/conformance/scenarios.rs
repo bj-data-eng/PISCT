@@ -45,8 +45,10 @@ cargo test --offline --locked --test mcp_conformance stress -- --ignored --exact
 
 const CONCISE_DOCUMENT_EVIDENCE_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=concise-document-evidence-transport cargo test --offline \
 --locked --test mcp_conformance fast -- --exact --nocapture";
+const ATOMIC_ISSUE_LOG_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=atomic-issue-log-transport cargo test --offline --locked \
+--test mcp_conformance fast -- --exact --nocapture";
 
-const IMPERATIVE_OVERLAYS: [ImperativeScenario; 10] = [
+const IMPERATIVE_OVERLAYS: [ImperativeScenario; 11] = [
     ImperativeScenario {
         id: super::generated_lifecycle_runner::GENERATED_SCENARIO_ID,
         minimum_tier: super::scenario_model::Tier::Comprehensive,
@@ -77,6 +79,10 @@ const IMPERATIVE_OVERLAYS: [ImperativeScenario; 10] = [
     },
     ImperativeScenario {
         id: "concise-document-evidence-transport",
+        minimum_tier: super::scenario_model::Tier::Fast,
+    },
+    ImperativeScenario {
+        id: "atomic-issue-log-transport",
         minimum_tier: super::scenario_model::Tier::Fast,
     },
     ImperativeScenario {
@@ -184,6 +190,7 @@ fn run_imperative_overlay(_authority: &ValidatedDispatch, id: &str) {
         }
         "stateless-protocol-transport" => run_stateless_protocol_transport(),
         "concise-document-evidence-transport" => run_concise_document_evidence_transport(),
+        "atomic-issue-log-transport" => run_atomic_issue_log_transport(),
         super::structured_planning_review_transport::SCENARIO_ID => {
             super::structured_planning_review_transport::run()
                 .unwrap_or_else(|error| panic!("{error}"));
@@ -1131,7 +1138,6 @@ fn counted_body(text: &str) -> Result<&str, String> {
 
 fn run_legacy_fast_production_boundary() {
     run_fast_contract_baseline();
-    run_fast_issue_transport();
     run_fast_normal_hierarchy_and_workspace_isolation();
     run_fast_strict_import_and_exclusivity();
     run_fast_candidate_and_immediate_task_review();
@@ -1139,366 +1145,401 @@ fn run_legacy_fast_production_boundary() {
     run_fast_non_allocation_public_cursor_stability();
 }
 
-fn run_fast_issue_transport() {
-    let mut scenario =
-        LifecycleScenario::new("fast-issue-transport", FAST_COMMAND).expect("issue scenario");
-    let _author = scenario
-        .start("P01", "Issue Transport")
-        .expect("issue author checkout");
-    author_project(&mut scenario, "P01", 1).expect("issue hierarchy");
+fn issue_create_row(index: usize) -> Value {
+    let mut body = format!("Recognizable census body {index:03}");
+    if index < 2 {
+        body.push_str(" literal %_needle");
+    }
+    json!({
+        "path": "P01",
+        "title": format!("Census issue {index:03}"),
+        "body": body,
+        "priority": if index == 0 { "high" } else { "normal" },
+        "labels": ["census", format!("row-{index:03}")],
+        "attributes": {"index": index, "source": "conformance"},
+        "references": []
+    })
+}
+
+fn issue_failure(scenario: &LifecycleScenario, error: &HarnessError, expected_code: &str) -> Value {
+    let failure = error
+        .structured_tool_failure()
+        .unwrap_or_else(|detail| panic!("{}", scenario.decorate(detail)));
+    scenario_assert_eq!(scenario, failure["code"], expected_code);
+    scenario_assert_eq!(
+        scenario,
+        failure["retryable"],
+        expected_code == "stale_generation"
+    );
+    failure.clone()
+}
+
+fn search_continuation(text: &str) -> Value {
+    let request = text
+        .lines()
+        .find_map(|line| line.strip_prefix("--next issue_search "))
+        .expect("issue search page has one continuation");
+    serde_json::from_str(request).expect("issue search continuation is copyable JSON")
+}
+
+fn run_atomic_issue_log_transport() {
+    let mut scenario = LifecycleScenario::new("atomic-issue-log", ATOMIC_ISSUE_LOG_COMMAND)
+        .expect("atomic issue-log scenario");
+    scenario
+        .create_project("P01", "Atomic Issue Log")
+        .expect("issue attachment project");
+    scenario
+        .call("coordinator_start", json!({"path": "P01"}))
+        .expect("start issue attachment project");
     let lifecycle_before = scenario
         .status("P01")
         .expect("lifecycle before issue traffic");
-    let paths = [
-        "P01",
-        "P01/I01",
-        "P01/I01/S01",
-        "P01/I01/S01/C01",
-        "P01/I01/S01/C01/T01",
-    ];
-    let mut expected_issues = Vec::new();
-    for (cursor, path) in paths.into_iter().enumerate() {
-        let arguments = json!({
-            "command": {
-                "operation": "create",
-                "path": path,
-                "expected_issue_cursor": cursor,
-                "title": format!("Transport issue for {path}"),
-                "detail": "Raw MCP mutation and readback",
-                "priority": "high"
-            }
-        });
-        let result = scenario
-            .call("coordinator_issue", arguments.clone())
-            .expect("coordinator_issue create");
-        assert_strict_success_marker(&scenario, &result);
-        let receipt = result
-            .get("structuredContent")
-            .expect("structured issue receipt");
-        scenario_assert_eq!(scenario, receipt["path"], path);
-        scenario_assert_eq!(scenario, receipt["revision"], 1);
-        scenario_assert_eq!(scenario, receipt["issue_cursor"], cursor + 1);
-        if cursor == 0 {
-            let retry = scenario
-                .call("coordinator_issue", arguments)
-                .expect("exact issue retry");
-            scenario_assert_eq!(scenario, retry, result);
-        }
-        let issue_id = receipt["issue_id"]
-            .as_str()
-            .expect("server issue identity")
-            .to_owned();
-        expected_issues.push((issue_id, path.to_owned()));
-    }
-    expected_issues.sort();
-    let initial_pages = read_all_descendant_issue_pages(&mut scenario, "P01", 2)
-        .expect("initial issue continuation pages");
-    scenario_assert_eq!(scenario, initial_pages.issue_cursor, 5);
-    scenario_assert_eq!(scenario, initial_pages.total, 5);
-    scenario_assert_eq!(scenario, initial_pages.items, expected_issues);
-    scenario_assert_eq!(scenario, initial_pages.page_lengths, vec![2, 2, 1]);
-    let first_cursor = initial_pages.issue_cursor;
-    let first_after = initial_pages
-        .first_continuation
-        .expect("first page continuation");
-    let issue_id = expected_issues
-        .iter()
-        .find(|(_, path)| path == "P01")
-        .expect("project issue identity")
-        .0
-        .clone();
+    let follower = scenario.spawn_peer().expect("follower MCP process");
 
-    let exact_list_arguments = json!({
-        "path": "P01",
-        "query": {
-            "kind": "list",
-            "include_descendants": false,
-            "states": null,
-            "priorities": null,
-            "after": null,
-            "limit": 2,
-            "issue_cursor": null
-        }
+    let request_oversized = json!({
+        "expected_issue_cursor": 0,
+        "rows": (0..512).map(|index| json!({
+            "path": "P01",
+            "title": format!("Request overflow {index:03}"),
+            "body": "x".repeat(3_000),
+            "priority": "normal",
+            "labels": [],
+            "attributes": {},
+            "references": []
+        })).collect::<Vec<_>>()
     });
-    let compact = scenario
-        .call("issue_read", exact_list_arguments.clone())
-        .expect("compact issue list");
-    scenario_assert!(scenario, compact.get("structuredContent").is_none());
-    let compact_text = compact
-        .pointer("/content/0/text")
-        .and_then(Value::as_str)
-        .expect("compact issue text");
-    scenario_assert!(
-        scenario,
-        compact_text.contains("path=P01 issue_cursor=5")
-            && compact_text.contains("list total=1 shown=1 next=-")
-            && compact_text.contains(&issue_id)
-    );
-    let mut exact_json_arguments = exact_list_arguments;
-    exact_json_arguments["format"] = json!("json");
-    let exact_json = scenario
-        .call("issue_read", exact_json_arguments)
-        .expect("JSON exact-scope issue list");
-    scenario_assert_eq!(
-        scenario,
-        exact_json.pointer("/structuredContent/issue_cursor"),
-        Some(&json!(5))
-    );
-    scenario_assert_eq!(
-        scenario,
-        exact_json.pointer("/structuredContent/result/total"),
-        Some(&json!(1))
-    );
-    scenario_assert_eq!(
-        scenario,
-        exact_json.pointer("/structuredContent/result/items/0/issue_id"),
-        Some(&json!(issue_id.clone()))
-    );
+    let request_error = scenario
+        .call_rejected("issue_create", request_oversized)
+        .expect("request byte limit");
+    issue_failure(&scenario, &request_error, "request_too_large");
 
-    let detail = scenario
-        .call(
-            "issue_read",
-            json!({
-                "path": "P01",
-                "query": {
-                    "kind": "detail",
-                    "issue_id": issue_id,
-                    "history_after_revision": null,
-                    "limit": 1,
-                    "issue_cursor": null
-                },
-                "format": "json"
-            }),
-        )
-        .expect("JSON issue detail");
-    scenario_assert_eq!(
-        scenario,
-        detail
-            .pointer("/structuredContent/result/history/0/event/operation")
-            .and_then(Value::as_str),
-        Some("created")
-    );
+    let large_labels = (0..13)
+        .map(|index| format!("l{index:02}{}", "x".repeat(61)))
+        .collect::<Vec<_>>();
+    let response_oversized = json!({
+        "expected_issue_cursor": 0,
+        "rows": (0..512).map(|index| json!({
+            "path": "P01",
+            "title": format!("{index:03}{}", "t".repeat(509)),
+            "body": "b".repeat(512),
+            "priority": "normal",
+            "labels": large_labels,
+            "attributes": {},
+            "references": []
+        })).collect::<Vec<_>>()
+    });
+    let response_error = scenario
+        .call_rejected("issue_create", response_oversized)
+        .expect("response byte limit");
+    issue_failure(&scenario, &response_error, "response_too_large");
+
+    let census_request = json!({
+        "expected_issue_cursor": 0,
+        "rows": (0..388).map(issue_create_row).collect::<Vec<_>>()
+    });
+    let census = scenario
+        .call("issue_create", census_request.clone())
+        .expect("388-row atomic create");
+    assert_strict_success_marker(&scenario, &census);
     scenario_assert!(
         scenario,
-        detail
+        census
             .get("content")
             .and_then(Value::as_array)
             .is_some_and(Vec::is_empty)
     );
-    for (issue_id, path) in expected_issues
-        .iter()
-        .filter(|(_, path)| path.ends_with("/I01") || path.ends_with("/T01"))
-    {
-        let detail = scenario
-            .call(
-                "issue_read",
-                json!({
-                    "path": path,
-                    "query": {
-                        "kind": "detail",
-                        "issue_id": issue_id,
-                        "history_after_revision": null,
-                        "limit": 2,
-                        "issue_cursor": null
-                    },
-                    "format": "json"
-                }),
-            )
-            .expect("non-project exact-scope issue detail");
-        scenario_assert_eq!(
-            scenario,
-            detail.pointer("/structuredContent/result/issue/summary/issue_id"),
-            Some(&json!(issue_id))
-        );
-        scenario_assert_eq!(
-            scenario,
-            detail.pointer("/structuredContent/result/issue/summary/path"),
-            Some(&json!(path))
-        );
-        scenario_assert_eq!(
-            scenario,
-            detail.pointer("/structuredContent/result/history/0/event/operation"),
-            Some(&json!("created"))
-        );
-    }
-
-    let edited = scenario
-        .call(
-            "coordinator_issue",
-            json!({
-                "command": {
-                    "operation": "edit",
-                    "path": "P01",
-                    "issue_id": issue_id,
-                    "expected_issue_cursor": 5,
-                    "expected_revision": 1,
-                    "title": "Edited transport issue",
-                    "detail": "Edited over raw MCP",
-                    "priority": "critical"
-                }
-            }),
-        )
-        .expect("raw issue edit");
-    assert_strict_success_marker(&scenario, &edited);
     scenario_assert_eq!(
         scenario,
-        edited.pointer("/structuredContent/revision"),
+        census.pointer("/structuredContent/operation"),
+        Some(&json!("created"))
+    );
+    scenario_assert_eq!(
+        scenario,
+        census.pointer("/structuredContent/issue_cursor"),
+        Some(&json!(1))
+    );
+    let items = census
+        .pointer("/structuredContent/items")
+        .and_then(Value::as_array)
+        .expect("census receipt items");
+    scenario_assert_eq!(scenario, items.len(), 388);
+    for (index, item) in items.iter().enumerate() {
+        scenario_assert_eq!(scenario, item["input_index"], index);
+        scenario_assert_eq!(scenario, item["title"], format!("Census issue {index:03}"));
+        scenario_assert_eq!(scenario, item["path"], "P01");
+        scenario_assert_eq!(scenario, item["revision"], 1);
+        scenario_assert_eq!(scenario, item["expected_revision"], 1);
+    }
+    let first_id = items[0]["issue_id"]
+        .as_str()
+        .expect("first census issue id")
+        .to_owned();
+    let second_id = items[1]["issue_id"]
+        .as_str()
+        .expect("second census issue id")
+        .to_owned();
+
+    let before_rollback = scenario
+        .call("issue_read", json!({"issue_id": first_id, "limit": 8}))
+        .expect("read before rollback");
+    let second_before_rollback = scenario
+        .call("issue_read", json!({"issue_id": second_id, "limit": 8}))
+        .expect("read second issue before rollback");
+    let rejected_update = scenario
+        .call_rejected(
+            "issue_update",
+            json!({
+                "expected_issue_cursor": 1,
+                "rows": [
+                    {
+                        "issue_id": first_id,
+                        "expected_revision": 1,
+                        "actions": [
+                            {"action": "edit", "title": "Must roll back"},
+                            {"action": "comment", "body": "Must also roll back"}
+                        ]
+                    },
+                    {
+                        "issue_id": second_id,
+                        "expected_revision": 1,
+                        "actions": [
+                            {"action": "comment", "body": "Provisional second row"},
+                            {"action": "transition", "state": "open", "reason": "Illegal self transition"}
+                        ]
+                    }
+                ]
+            }),
+        )
+        .expect("multi-action rollback");
+    scenario_assert_eq!(scenario, rejected_update.class, FailureClass::McpTool);
+    let after_rollback = scenario
+        .call("issue_read", json!({"issue_id": first_id, "limit": 8}))
+        .expect("read after rollback");
+    scenario_assert_eq!(scenario, after_rollback, before_rollback);
+    let second_after_rollback = scenario
+        .call("issue_read", json!({"issue_id": second_id, "limit": 8}))
+        .expect("read second issue after rollback");
+    scenario_assert_eq!(scenario, second_after_rollback, second_before_rollback);
+
+    let updated = scenario
+        .peer_call(
+            &follower,
+            "issue_update",
+            json!({
+                "expected_issue_cursor": 1,
+                "rows": [{
+                    "issue_id": first_id,
+                    "expected_revision": 1,
+                    "actions": [
+                        {"action": "edit", "title": "Atomic transport issue", "priority": "critical"},
+                        {"action": "comment", "body": "Follower-routed immutable activity"}
+                    ]
+                }]
+            }),
+        )
+        .expect("follower-routed atomic update");
+    assert_strict_success_marker(&scenario, &updated);
+    scenario_assert_eq!(
+        scenario,
+        updated.pointer("/structuredContent/issue_cursor"),
         Some(&json!(2))
     );
-    let commented = scenario
-        .call(
-            "coordinator_issue",
-            json!({
-                "command": {
-                    "operation": "comment",
-                    "path": "P01",
-                    "issue_id": issue_id,
-                    "expected_issue_cursor": 6,
-                    "expected_revision": 2,
-                    "body": "Raw transport comment"
-                }
-            }),
-        )
-        .expect("raw issue comment");
     scenario_assert_eq!(
         scenario,
-        commented.pointer("/structuredContent/revision"),
+        updated.pointer("/structuredContent/items/0/revision"),
         Some(&json!(3))
     );
-    let transitioned = scenario
+    follower.close().expect("follower exits after stdin close");
+
+    let search = scenario
         .call(
-            "coordinator_issue",
+            "issue_search",
             json!({
-                "command": {
-                    "operation": "transition",
-                    "path": "P01",
-                    "issue_id": issue_id,
-                    "expected_issue_cursor": 7,
-                    "expected_revision": 3,
-                    "state": "resolved",
-                    "reason": "Raw transport resolution"
-                }
+                "scope": "P01",
+                "include_descendants": false,
+                "query": "%_needle",
+                "sort": "relevance",
+                "limit": 1
             }),
         )
-        .expect("raw issue transition");
+        .expect("literal issue search");
+    scenario_assert!(scenario, search.get("structuredContent").is_none());
+    let search_text = search
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .expect("one concise issue search result");
     scenario_assert_eq!(
         scenario,
-        transitioned.pointer("/structuredContent/state"),
-        Some(&json!("resolved"))
+        search
+            .get("content")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+    scenario_assert!(scenario, search_text.contains("--cursor 2\n"));
+    let search_next = search_continuation(search_text);
+    let second_search = scenario
+        .call("issue_search", search_next.clone())
+        .expect("copyable issue search continuation");
+    scenario_assert!(
+        scenario,
+        second_search
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .is_some_and(|text| text.contains(&second_id))
     );
 
-    let advanced_pages = read_all_descendant_issue_pages(&mut scenario, "P01", 2)
-        .expect("post-mutation issue continuation pages");
-    scenario_assert_eq!(scenario, advanced_pages.issue_cursor, 8);
-    scenario_assert_eq!(scenario, advanced_pages.total, 5);
-    scenario_assert_eq!(scenario, advanced_pages.items, expected_issues);
-    scenario_assert_eq!(scenario, advanced_pages.page_lengths, vec![2, 2, 1]);
+    let read = scenario
+        .call("issue_read", json!({"issue_id": first_id, "limit": 1}))
+        .expect("expanded issue read");
+    assert_strict_success_marker(&scenario, &read);
+    scenario_assert!(
+        scenario,
+        read.get("content")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+    );
+    scenario_assert_eq!(
+        scenario,
+        read.pointer("/structuredContent/issue/title"),
+        Some(&json!("Atomic transport issue"))
+    );
+    scenario_assert_eq!(
+        scenario,
+        read.pointer("/structuredContent/mutation_guard"),
+        Some(&json!({"expected_issue_cursor": 2, "expected_revision": 3}))
+    );
+    scenario_assert_eq!(
+        scenario,
+        read.pointer("/structuredContent/activity/0/revision"),
+        Some(&json!(1))
+    );
+    let read_next = read
+        .pointer("/structuredContent/next")
+        .cloned()
+        .expect("expanded activity continuation");
+    let activity = scenario
+        .call("issue_read", read_next.clone())
+        .expect("expanded activity continuation");
+    scenario_assert_eq!(
+        scenario,
+        activity.pointer("/structuredContent/activity/0/revision"),
+        Some(&json!(2))
+    );
+    scenario_assert_eq!(
+        scenario,
+        activity.pointer("/structuredContent/activity/0/event/action"),
+        Some(&json!("edited"))
+    );
 
-    let stale_page = scenario
-        .call_rejected(
-            "issue_read",
-            json!({
-                "path": "P01",
-                "query": {
-                    "kind": "list",
-                    "include_descendants": true,
-                    "states": null,
-                    "priorities": null,
-                    "after": first_after,
-                    "limit": 2,
-                    "issue_cursor": first_cursor
-                },
-                "format": "json"
-            }),
-        )
-        .expect("stale issue continuation");
-    require_tool_failure(&scenario, &stale_page, "stale_generation", true)
-        .expect("stale continuation ToolFailure");
-
-    let task_issue = expected_issues
-        .iter()
-        .find(|(_, path)| path.ends_with("/T01"))
-        .expect("task issue identity");
-    let wrong_scope = scenario
-        .call_rejected(
-            "issue_read",
-            json!({
-                "path": "P01/I01/S01/C01",
-                "query": {
-                    "kind": "detail",
-                    "issue_id": task_issue.0,
-                    "history_after_revision": null,
-                    "limit": 2,
-                    "issue_cursor": null
-                },
-                "format": "json"
-            }),
-        )
-        .expect("wrong-scope issue detail");
-    require_tool_failure(&scenario, &wrong_scope, "coordination_rejected", false)
-        .expect("wrong-scope ToolFailure");
-
-    let stale_revision = scenario
-        .call_rejected(
-            "coordinator_issue",
-            json!({
-                "command": {
-                    "operation": "edit",
-                    "path": "P01",
-                    "issue_id": issue_id,
-                    "expected_issue_cursor": 8,
-                    "expected_revision": 3,
-                    "title": "Stale edit",
-                    "detail": "Must not mutate",
-                    "priority": "low"
-                }
-            }),
-        )
-        .expect("stale issue revision");
-    let stale_revision_failure =
-        require_tool_failure(&scenario, &stale_revision, "stale_generation", true)
-            .expect("stale revision ToolFailure");
-    scenario_assert_eq!(scenario, stale_revision_failure["expected_generation"], 4);
-    scenario_assert_eq!(scenario, stale_revision_failure["observed_generation"], 3);
-
-    let malformed = scenario
+    let stale_update = scenario
         .call_error(
-            "coordinator_issue",
+            "issue_update",
             json!({
-                "command": {
-                    "operation": "create",
-                    "path": "P01",
-                    "expected_issue_cursor": 8,
-                    "title": "Malformed",
-                    "detail": "Unknown fields remain closed",
-                    "priority": "normal",
-                    "attachment": "P01/I01"
-                }
+                "expected_issue_cursor": 1,
+                "rows": [{
+                    "issue_id": second_id,
+                    "expected_revision": 1,
+                    "actions": [{"action": "comment", "body": "stale guard"}]
+                }]
             }),
         )
-        .expect("closed issue schema rejection");
-    scenario_assert_eq!(scenario, malformed.class, FailureClass::McpTool);
-    scenario_assert!(scenario, malformed.structured_tool_failure().is_err());
+        .expect("stale mutation guard");
+    let failure = issue_failure(&scenario, &stale_update, "stale_generation");
+    scenario_assert_eq!(
+        scenario,
+        failure["mutation_guard"],
+        json!({"expected_issue_cursor": 2})
+    );
 
-    let changed = scenario
-        .call_rejected(
-            "coordinator_issue",
+    scenario
+        .call(
+            "issue_update",
             json!({
-                "command": {
-                    "operation": "create",
-                    "path": "P01",
-                    "expected_issue_cursor": 5,
-                    "title": "Changed transport issue",
-                    "detail": "Must not replace the receipt",
-                    "priority": "low"
-                }
+                "expected_issue_cursor": 2,
+                "rows": [{
+                    "issue_id": second_id,
+                    "expected_revision": 1,
+                    "actions": [{"action": "comment", "body": "advance issue cursor"}]
+                }]
             }),
         )
-        .expect("changed stale issue request");
-    let failure = require_tool_failure(&scenario, &changed, "stale_generation", true)
-        .expect("stale issue ToolFailure");
-    scenario_assert_eq!(scenario, failure["expected_generation"], 8);
-    scenario_assert_eq!(scenario, failure["observed_generation"], 5);
+        .expect("advance issue cursor");
+    let stale_search = scenario
+        .call_error("issue_search", search_next)
+        .expect("stale search continuation");
+    issue_failure(&scenario, &stale_search, "stale_generation");
+    let stale_read = scenario
+        .call_error("issue_read", read_next)
+        .expect("stale read continuation");
+    issue_failure(&scenario, &stale_read, "stale_generation");
+
+    let retry = scenario
+        .call("issue_create", census_request)
+        .expect("receipt-first exact retry after progress");
+    scenario_assert_eq!(scenario, retry, census);
+
+    let foreign = scenario
+        .add_repository("isolated-issue-workspace")
+        .expect("foreign repository");
+    scenario
+        .create_project_from(&foreign, "P01", "Foreign Issue Workspace")
+        .expect("foreign attachment project");
+    let foreign_create = scenario
+        .call_from(
+            &foreign,
+            "issue_create",
+            json!({"expected_issue_cursor": 0, "rows": [issue_create_row(999)]}),
+        )
+        .expect("workspace-isolated issue create");
+    scenario_assert_eq!(
+        scenario,
+        foreign_create.pointer("/structuredContent/issue_cursor"),
+        Some(&json!(1))
+    );
+    let foreign_id = foreign_create
+        .pointer("/structuredContent/items/0/issue_id")
+        .and_then(Value::as_str)
+        .expect("foreign issue identity")
+        .to_owned();
+    let foreign_cannot_read_main = scenario
+        .call_from_error(
+            &foreign,
+            "issue_read",
+            json!({"issue_id": first_id, "limit": 8}),
+        )
+        .expect("foreign workspace cannot read main issue");
+    issue_failure(&scenario, &foreign_cannot_read_main, "authorization_denied");
+    let main_cannot_read_foreign = scenario
+        .call_rejected("issue_read", json!({"issue_id": foreign_id, "limit": 8}))
+        .expect("main workspace cannot read foreign issue");
+    issue_failure(&scenario, &main_cannot_read_foreign, "authorization_denied");
+    let main_read = scenario
+        .call("issue_read", json!({"issue_id": first_id, "limit": 8}))
+        .expect("main workspace remains isolated");
+    scenario_assert_eq!(
+        scenario,
+        main_read.pointer("/structuredContent/mutation_guard/expected_issue_cursor"),
+        Some(&json!(3))
+    );
+
+    scenario.restart().expect("issue ledger restart");
+    let restarted = scenario
+        .call("issue_read", json!({"issue_id": first_id, "limit": 8}))
+        .expect("expanded issue read after restart");
+    scenario_assert_eq!(
+        scenario,
+        restarted.pointer("/structuredContent/issue/revision"),
+        Some(&json!(3))
+    );
+    scenario_assert_eq!(
+        scenario,
+        restarted
+            .pointer("/structuredContent/activity")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(3)
+    );
 
     let lifecycle_after = scenario
         .status("P01")
@@ -1506,7 +1547,6 @@ fn run_fast_issue_transport() {
     for pointer in [
         "/structuredContent/scope/lifecycle_stage",
         "/structuredContent/scope/current_action",
-        "/structuredContent/workspace/cursor",
     ] {
         scenario_assert_eq!(
             scenario,
@@ -1515,143 +1555,11 @@ fn run_fast_issue_transport() {
         );
     }
 
-    scenario.finish().expect("issue scenario cleanup");
-}
-
-#[derive(Debug)]
-struct IssuePageReadback {
-    issue_cursor: u64,
-    total: u64,
-    first_continuation: Option<String>,
-    page_lengths: Vec<usize>,
-    items: Vec<(String, String)>,
-}
-
-fn read_all_descendant_issue_pages(
-    scenario: &mut LifecycleScenario,
-    path: &str,
-    limit: u64,
-) -> Result<IssuePageReadback, String> {
-    let mut issue_cursor = None;
-    let mut total = None;
-    let mut after = None;
-    let mut first_continuation = None;
-    let mut page_lengths = Vec::new();
-    let mut items = Vec::new();
-    let mut seen = BTreeSet::new();
-    loop {
-        let page = scenario.call(
-            "issue_read",
-            json!({
-                "path": path,
-                "query": {
-                    "kind": "list",
-                    "include_descendants": true,
-                    "states": null,
-                    "priorities": null,
-                    "after": after,
-                    "limit": limit,
-                    "issue_cursor": issue_cursor
-                },
-                "format": "json"
-            }),
-        )?;
-        assert_strict_success_marker(scenario, &page);
-        let page_cursor = page
-            .pointer("/structuredContent/issue_cursor")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| scenario.decorate("issue list page omitted its cursor"))?;
-        if issue_cursor.is_some_and(|cursor| cursor != page_cursor) {
-            return Err(scenario.decorate(format!(
-                "issue list continuation changed cursor from {issue_cursor:?} to {page_cursor}"
-            )));
-        }
-        issue_cursor = Some(page_cursor);
-        let page_total = page
-            .pointer("/structuredContent/result/total")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| scenario.decorate("issue list page omitted its total"))?;
-        if total.is_some_and(|expected| expected != page_total) {
-            return Err(scenario.decorate(format!(
-                "issue list continuation changed total from {total:?} to {page_total}"
-            )));
-        }
-        total = Some(page_total);
-        let page_items = page
-            .pointer("/structuredContent/result/items")
-            .and_then(Value::as_array)
-            .ok_or_else(|| scenario.decorate("issue list page omitted its items"))?;
-        let mut page_pairs = Vec::with_capacity(page_items.len());
-        for item in page_items {
-            let issue_id = item
-                .get("issue_id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| scenario.decorate("issue summary omitted its issue_id"))?
-                .to_owned();
-            let attachment = item
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or_else(|| scenario.decorate("issue summary omitted its attachment path"))?
-                .to_owned();
-            if items
-                .last()
-                .is_some_and(|(previous, _)| previous >= &issue_id)
-            {
-                return Err(scenario.decorate(format!(
-                    "issue continuation is not strictly ordered: previous={:?} next={issue_id}",
-                    items.last()
-                )));
-            }
-            if !seen.insert(issue_id.clone()) {
-                return Err(
-                    scenario.decorate(format!("issue continuation repeated issue {issue_id}"))
-                );
-            }
-            page_pairs.push((issue_id, attachment));
-        }
-        let next = page
-            .pointer("/structuredContent/result/next_issue_id")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        if next.as_ref()
-            != page_pairs
-                .last()
-                .map(|(issue_id, _)| issue_id)
-                .filter(|_| items.len() + page_pairs.len() < page_total as usize)
-        {
-            return Err(scenario.decorate(format!(
-                "issue continuation token does not identify the last non-final item: next={next:?} page={page_pairs:?} total={page_total}"
-            )));
-        }
-        if page_lengths.is_empty() {
-            first_continuation = next.clone();
-        }
-        page_lengths.push(page_pairs.len());
-        items.extend(page_pairs);
-        match next {
-            Some(next) => after = Some(next),
-            None => break,
-        }
-        if page_lengths.len() > page_total as usize {
-            return Err(scenario.decorate("issue continuation did not terminate within its total"));
-        }
-    }
-    let issue_cursor = issue_cursor
-        .ok_or_else(|| scenario.decorate("issue pagination returned no first-page cursor"))?;
-    let total = total.ok_or_else(|| scenario.decorate("issue pagination returned no total"))?;
-    if items.len() != total as usize {
-        return Err(scenario.decorate(format!(
-            "issue continuation returned {} items for total {total}",
-            items.len()
-        )));
-    }
-    Ok(IssuePageReadback {
-        issue_cursor,
-        total,
-        first_continuation,
-        page_lengths,
-        items,
-    })
+    let cleanup = scenario
+        .finish_with_cleanup_report()
+        .expect("issue scenario cleanup");
+    assert_eq!(cleanup.spawned_processes, 0);
+    assert_eq!(cleanup.database_residue, 0);
 }
 
 fn assert_strict_success_marker(scenario: &LifecycleScenario, result: &Value) {
@@ -6809,16 +6717,18 @@ fn assert_public_rejection_contract(scenario: &mut LifecycleScenario) -> Result<
             }),
         ),
         (
-            "coordinator_issue",
+            "issue_create",
             json!({
-                "command": {
-                    "operation": "create",
+                "expected_issue_cursor": 0,
+                "rows": [{
                     "path": invalid_path,
-                    "expected_issue_cursor": 0,
                     "title": "Rejected issue",
-                    "detail": "Reject a non-canonical attachment path.",
-                    "priority": "normal"
-                }
+                    "body": "Reject a non-canonical attachment path.",
+                    "priority": "normal",
+                    "labels": [],
+                    "attributes": {},
+                    "references": []
+                }]
             }),
         ),
         (
@@ -6913,17 +6823,28 @@ fn assert_public_rejection_contract(scenario: &mut LifecycleScenario) -> Result<
         (
             "issue_read",
             json!({
-                "path": invalid_path,
-                "query": {
-                    "kind": "list",
-                    "include_descendants": false,
-                    "states": null,
-                    "priorities": null,
-                    "after": null,
-                    "limit": 1,
-                    "issue_cursor": null
-                },
-                "format": "json"
+                "issue_id": "018f0000-0000-7000-8000-000000000000",
+                "limit": 1
+            }),
+        ),
+        (
+            "issue_search",
+            json!({
+                "scope": invalid_path,
+                "include_descendants": false,
+                "sort": "updated_desc",
+                "limit": 1
+            }),
+        ),
+        (
+            "issue_update",
+            json!({
+                "expected_issue_cursor": 0,
+                "rows": [{
+                    "issue_id": "018f0000-0000-7000-8000-000000000000",
+                    "expected_revision": 1,
+                    "actions": [{"action": "comment", "body": "Rejected unknown issue"}]
+                }]
             }),
         ),
         (

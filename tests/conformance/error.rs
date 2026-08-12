@@ -95,8 +95,10 @@ impl HarnessError {
             "code",
             "expected_generation",
             "message",
+            "mutation_guard",
             "observed_generation",
             "path",
+            "recovery",
             "retryable",
             "target_workspace",
         ]

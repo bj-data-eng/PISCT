@@ -50,7 +50,8 @@ per project and 1,024 summaries globally. Project `issue_total` values count the
 pre-bound selected set exactly, and `issues_truncated` states whether the
 retained project prefix is incomplete. Each summary exposes only issue ID,
 attachment, title, state, priority, revision, comment count, and updated
-sequence. Full content and immutable history remain owned by cursor-pinned
+sequence. Complete current content, mutation guards, and immutable activity
+remain owned by cursor-pinned
 `issue_read`.
 
 P/I/S/C/T selection filters issue summaries by parsed hierarchy scope without
@@ -61,11 +62,13 @@ dashboard preserves numeric hierarchy order and renders the exact decimal
 counters supplied by the projection.
 
 The issue and reopen presentation is read-only and loopback-only. It adds no
-issue or reopen mutation endpoint: `coordinator_issue` owns issue mutation,
+issue or reopen mutation endpoint: `issue_create` and `issue_update` own atomic
+issue mutation,
 `coordinator_reopen` owns explicit completed-parent reopening, and neither is
 available through dashboard HTTP. Existing coordinator document edit and
 revision-publication routes remain unchanged. `coordinator_reopen`,
-`coordinator_issue`, and `issue_read` belong to the exact compiled 26-tool MCP
+`issue_create`, `issue_search`, `issue_read`, and `issue_update` belong to the
+exact compiled 28-tool MCP
 surface; dashboard state is not lifecycle, review, or implementation authority,
 and issue text must first become canonical planning or an eligible normalized
 one-task brief before implementation.

@@ -53,35 +53,24 @@ runtime ownership until accepted peers, pipe readers, transactions, children,
 and the one writer are terminal. Successful replacement leaves no owner from the
 old generation and never exposes a second writer.
 
-The current schema identity is `surgeist-agent:coordination:v7`, with compiled
+The current schema identity is `surgeist-agent:coordination:v8`, with compiled
 schema contract digest
-`sha256:7063e729b54fe0b53e255872e944299ecee145b40117b37f7fb1a26dd14d3124`.
-The stateless protocol migration changes no v7 table, ledger, projection,
-migration, replay, rebuild, receipt, or purge behavior.
-Before any
-write-capable open, the primary database and its WAL/SHM sidecars are classified
-as one family. A completely absent family initializes directly as v7. Exact
-canonical v6 and v5 families with valid typed ledgers are the automatic
-predecessors: one immediate transaction revalidates the source under the write
-boundary, applies the compiled v7 addition to v6 or the compiled v6 and v7
-additions in order to v5, validates exact v7, updates metadata last, and commits
-before a store or runtime handle is published. Migration creates exactly one
-zero issue cursor for every existing workspace. A failed transaction leaves the
-complete predecessor catalog, metadata, and rows unchanged; a committed but
-unacknowledged migration reopens as exact v7 without replaying DDL. Pre-v6
-planning-review evidence and findings remain readable but explicitly unlinked
-because migration never invents an association. Every other legacy, partial,
-mismatched, unavailable, or corrupt family fails closed without mutation or
-service startup.
+`sha256:ed078d1889d67e28ec8de15b3f900fc03333f01aff7014c19ea45b998426c95f`.
+Before any write-capable open, the primary database and its WAL/SHM sidecars are
+classified as one family. A completely absent family initializes directly as
+the exact v8 catalog. An exact catalog with matching identity and digest reopens
+read-only for validation before a handle is published. Every pre-v8, partial,
+extra, altered, future, unavailable, or corrupt family fails closed without
+migration, reset, overwrite, or service startup.
 
 Normal workspace bootstrap inserts its zero issue cursor in the same transaction
-as the workspace projection. Projection rebuild clears all v7 extension current,
-history, and receipt rows under the purge guard, replays the base workspace
-projection, and reseeds one zero cursor per workspace before later extension
-events can be replayed. Whole-workspace purge removes every extension row before
-the workspace row, so a later incarnation starts at zero and cannot observe an
-old receipt. Interruption rolls back the extension rows and workspace state as
-one boundary.
+as the workspace projection. Projection rebuild clears issue current, activity,
+search, and receipt rows under the purge guard, replays the base workspace
+projection, and reseeds one zero cursor per workspace before later issue events
+can be replayed. Whole-workspace purge removes every workspace-owned issue row
+before the workspace row, so a later incarnation starts at zero and cannot
+observe an old receipt. Interruption rolls back the issue rows and workspace
+state as one boundary.
 
 The storage model contains:
 
@@ -100,15 +89,20 @@ The storage model contains:
   records; and
 - projection metadata and bounded purge guards.
 
-Canonical v7 adds durable parent reauthoring sessions and receipts plus one
-workspace issue cursor, current issue records, immutable issue history, and
-issue receipts. Exact successful `coordinator_reopen` and `coordinator_issue`
-retries read those immutable receipts before live generation/cursor guards.
-`issue_read` is the bounded cursor-pinned read owner and performs no mutation.
-Issues remain separate from findings, tasks, and documents and never affect
-lifecycle eligibility. These responsibilities are part of the compiled exact
-26-tool no-alias surface; the ledger and typed projections, not prose or issue
-text, remain implementation authority.
+Canonical v8 contains durable parent reauthoring sessions and receipts plus one
+workspace issue cursor, current issue content, normalized labels, attributes,
+references, immutable issue activity, deterministic search projection, and
+create/update receipts. Exact `coordinator_reopen` retries continue to resolve
+their durable receipt before live generation guards. `issue_create` and
+`issue_update` resolve exact complete
+receipts before live cursor/revision guards and mutate their whole bounded batch
+atomically. `issue_search` is the concise literal current-content search owner;
+`issue_read` is the closed complete-content, mutation-guard, and activity read
+owner. Both reads pin continuation to the workspace issue cursor and perform no
+mutation. Issues remain separate from findings, tasks, and documents and never
+affect lifecycle eligibility. These responsibilities are part of the compiled
+exact 28-tool no-alias surface; the ledger and typed projections, not prose or
+issue text, remain implementation authority.
 
 Workspace runtime identity stores the full `WorkspaceProvenanceKey` and its
 unique canonical Git common directory, not a process directory, display label,

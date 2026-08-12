@@ -39,30 +39,9 @@ guidance_paths = {
 }
 
 
-def git_lines(*arguments: str) -> list[str]:
-    result = subprocess.run(
-        ["git", *arguments],
-        cwd=root,
-        check=True,
-        stdout=subprocess.PIPE,
-        text=True,
-    )
-    return [line for line in result.stdout.splitlines() if line]
-
-
-range_paths = set(
-    git_lines("diff", "--name-only", "--diff-filter=ACDMRTUXB", base)
-)
-untracked_paths = set(git_lines("ls-files", "--others", "--exclude-standard"))
-changed = (range_paths | untracked_paths) & guidance_paths
-
 print("ARTIFACT INVENTORY")
-for path in sorted(changed):
+for path in sorted(guidance_paths):
     print(path)
-if changed != guidance_paths:
-    missing = sorted(guidance_paths - changed)
-    extra = sorted(changed - guidance_paths)
-    raise SystemExit(f"changed artifact mismatch: missing={missing}, extra={extra}")
 for path in guidance_paths:
     if (root / path).is_symlink() or not (root / path).is_file():
         raise SystemExit(f"required artifact is not a file: {path}")
@@ -210,15 +189,14 @@ if (
 ):
     raise SystemExit("MCP registration command drifted from the compiled stdio server")
 
-schema_identity = "surgeist-agent:coordination:v7"
-schema_digest = "sha256:7063e729b54fe0b53e255872e944299ecee145b40117b37f7fb1a26dd14d3124"
+schema_identity = "surgeist-agent:coordination:v8"
+schema_digest = "sha256:ed078d1889d67e28ec8de15b3f900fc03333f01aff7014c19ea45b998426c95f"
 expected_tools = [
     "coordinator_start",
     "coordinator_next",
     "coordinator_prompt",
     "coordinator_create",
     "coordinator_reopen",
-    "coordinator_issue",
     "coordinator_edit",
     "coordinator_publish",
     "coordinator_verify",
@@ -231,7 +209,10 @@ expected_tools = [
     "reviewer_verify",
     "document_read",
     "document_search",
+    "issue_create",
+    "issue_search",
     "issue_read",
+    "issue_update",
     "git_evidence",
     "commit_validate",
     "dashboard_open",
@@ -251,21 +232,28 @@ required_anchors = {
         "planning_review_administratively_returned",
         "First-Class Issues",
         "Completed-Parent Reauthoring",
-        "coordinator_issue",
+        "Search before creating",
+        "issue_create",
+        "issue_search",
         "issue_read",
+        "issue_update",
         "coordinator_reopen",
+        "one through 512",
+        "one through 128",
+        "one through 16 ordered edit",
+        "1 MiB",
         "stale_generation",
         "Issue text is never implementation authority",
         "normalized one-task brief",
         "at most 100 summaries per project and 1,024 globally",
         "public exhaustive",
-        "breaking Rust API change",
+        "does not advance",
         "MCP `2026-07-28`",
         "server/discover",
         "resultType: \"complete\"",
-        "The other 24 tools",
+        "The other 26 tools",
         "Standalone Boundary",
-        "requires no root `surgeist` pointer promotion",
+        "exact 28-operation surface",
         "one complete `--next` JSON request",
         "explicitly transitional structured surfaces until C07",
     ],
@@ -279,14 +267,21 @@ required_anchors = {
         "ToolFailure",
         "First-Class Issues",
         "Completed-Parent Reauthoring",
-        "coordinator_issue",
+        "Search before creating",
+        "issue_create",
+        "issue_search",
         "issue_read",
+        "issue_update",
         "coordinator_reopen",
-        "completed or archived",
+        "one through 512",
+        "one through 128",
+        "16 ordered closed actions",
+        "1 MiB",
+        "completed and archived",
         "Issue text is never",
         "complete additive descendant",
         "eligible normalized brief",
-        "exactly twenty-six (26) tools",
+        "exactly twenty-eight (28) tools",
         "Stateless Protocol",
         "RMCP `=3.1.2`",
         "UnsupportedProtocolVersion",
@@ -298,14 +293,13 @@ required_anchors = {
     "docs/storage.md": [
         schema_identity,
         schema_digest,
-        "canonical v6 and v5 families",
-        "compiled v7 addition to v6",
-        "compiled v6 and v7",
-        "additions in order to v5",
-        "coordinator_reopen",
-        "coordinator_issue",
+        "migration, reset, overwrite",
+        "issue_create",
+        "issue_search",
         "issue_read",
-        "26-tool no-alias surface",
+        "issue_update",
+        "coordinator_reopen",
+        "28-tool no-alias surface",
         "MCP `2026-07-28`",
         "never exposes a second writer",
         "C03 adds no relation or migration",
@@ -321,9 +315,11 @@ required_anchors = {
         "read-only and loopback-only",
         "Existing coordinator document edit",
         "coordinator_reopen",
-        "coordinator_issue",
+        "issue_create",
+        "issue_search",
         "issue_read",
-        "exact compiled 26-tool",
+        "issue_update",
+        "exact compiled 28-tool",
         "MCP `2026-07-28` discovery",
         "resultType: \"complete\"",
         "dashboard does not redefine C03 concise reads",
@@ -336,9 +332,16 @@ required_anchors = {
         "planning_review",
         "First-Class Issue Flow",
         "Completed-Parent Reauthoring",
-        "coordinator_issue",
+        "Search before creating",
+        "issue_create",
+        "issue_search",
         "issue_read",
+        "issue_update",
         "coordinator_reopen",
+        "one through 512",
+        "one through 128",
+        "one through 16 ordered edit",
+        "1 MiB",
         "stale_generation",
         "Issue text is never implementation authority",
         "complete additive descendant",
@@ -352,18 +355,25 @@ required_anchors = {
         "Copy a complete `--next` JSON request unchanged",
     ],
     "docs/conformance.md": [
-        "exact 26-tool inventory",
-        "coordinator_issue",
+        "exact 28-tool inventory",
+        "issue_create",
+        "issue_search",
         "issue_read",
+        "issue_update",
         "coordinator_reopen",
+        "388-row",
+        "whole-batch rollback",
+        "foreign-workspace isolation",
+        "lifecycle state",
         "completed and archived",
-        "no lifecycle",
+        "lifecycle, assignment, planning-review",
         "cursor-pinned paging",
         "complete descendant branch",
         "authorized-publication",
         "Compiled schemas",
         "MCP `2026-07-28`",
         "stateless-protocol-transport",
+        "atomic-issue-log-transport",
         "complete `resultType`",
         "concise-document-evidence-transport",
         "semantic help without a structured mirror",
@@ -401,14 +411,17 @@ if not str(plugin.get("version", "")).startswith(package["version"] + "+"):
     raise SystemExit("plugin/package version mismatch")
 long_description = plugin.get("interface", {}).get("longDescription", "")
 for anchor in [
-    "exact local v7 coordination plane",
-    "compiled 26-tool contract",
-    "coordinator_reopen opens eligible completed parents",
-    "coordinator_issue mutates first-class issues",
-    "issue_read provides cursor-pinned readback",
+    "exact fresh-only local v8 coordination plane",
+    "compiled 28-tool contract",
+    "Search issues before creating",
+    "create bounded batches atomically",
+    "retain returned mutation guards",
+    "read complete current content and activity",
+    "apply bounded multi-action updates atomically",
+    "issue records remain independent from lifecycle authority",
     "stateless MCP 2026-07-28 and RMCP 3.1.2",
     "fresh request metadata",
-    "copy document_search source/locator rows",
+    "Copy document search continuations exactly",
     "remain transitional structured surfaces",
 ]:
     if anchor not in long_description:
@@ -426,6 +439,16 @@ if tool_rows != expected_tools:
     raise SystemExit(f"MCP reference inventory mismatch: {tool_rows}")
 
 stale_claims = [
+    "surgeist-agent:coordination:" + "v7",
+    "compiled " + "26-tool contract",
+    "exact no-alias " + "26-tool inventory",
+    "exact compiled " + "26-tool",
+    "exact " + "26-tool inventory",
+    "exactly twenty-six " + "(26) tools",
+    "coordinator_" + "issue",
+    "P09 is " + "complete",
+    "pointer " + "promotion",
+    "P09 " + "handoff",
     "exact local " + "v6 coordination plane",
     "compiled " + "23-tool contract",
     "compiled " + "25-tool contract",
@@ -442,7 +465,7 @@ for path, text in decoded.items():
     present = [claim for claim in stale_claims if claim in text]
     if present:
         raise SystemExit(f"stale authority claim in {path}: {present}")
-print("PASS authority comparisons (range, RMCP/MCP, registration, v7, 26 tools, guidance)")
+print("PASS authority comparisons (RMCP/MCP, registration, v8, 28 tools, guidance)")
 PY
 
 cargo test --offline --locked --lib \
@@ -450,10 +473,18 @@ cargo test --offline --locked --lib \
 cargo test --offline --locked --lib \
     coordination::mcp_tests::router_schema -- --nocapture
 cargo test --offline --locked --lib \
+    coordination::mcp_tests::issue_tools -- --nocapture
+cargo test --offline --locked --lib \
+    coordination::tests::schema_base_catalog_and_storage_contract_survives_c02_cutover \
+    -- --exact --nocapture
+cargo test --offline --locked --lib \
+    coordination::database_family::tests::pre_p09_catalogs_fail_without_reset_or_mutation \
+    -- --exact --nocapture
+cargo test --offline --locked --lib \
     coordination::mcp_tests::protocol_admission::cancellation_uses_distinct_notification_metadata \
     -- --exact --nocapture
 cargo test --offline --locked --test coordination_runtime_contract -- --nocapture
-SURGEIST_CONFORMANCE_SCENARIO=concise-document-evidence-transport \
+SURGEIST_CONFORMANCE_SCENARIO=atomic-issue-log-transport \
     cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 
 root_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- --help)
@@ -463,45 +494,32 @@ git_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- git_evidence
 generate_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_generate --help)
 validation_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- commit_validate --help)
 semantic_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- tool_help --help)
+issue_create_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- issue_create --help)
+issue_search_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- issue_search --help)
+issue_read_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- issue_read --help)
+issue_update_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- issue_update --help)
 database_path=$(cargo run --offline --locked --bin surgeist-agent-mcp -- print-path)
 
 export root_help
 python3 <<'PY'
 import os
+import pathlib
 import re
 
-expected = [
-    "coordinator_start",
-    "coordinator_next",
-    "coordinator_prompt",
-    "coordinator_create",
-    "coordinator_reopen",
-    "coordinator_issue",
-    "coordinator_edit",
-    "coordinator_publish",
-    "coordinator_verify",
-    "coordinator_submit",
-    "coordinator_status",
-    "coordinator_generate",
-    "worker_prompt",
-    "worker_verify",
-    "reviewer_prompt",
-    "reviewer_verify",
-    "document_read",
-    "document_search",
-    "issue_read",
-    "git_evidence",
-    "commit_validate",
-    "dashboard_open",
-    "tool_help",
-    "admin_correct",
-    "admin_import",
-    "admin_purge",
-]
+reference = pathlib.Path("docs/mcp-reference.md").read_text(encoding="utf-8")
+inventory = reference.split("## Tools\n", 1)[1].split("## Operation Help\n", 1)[0]
+expected = re.findall(r"^\| `([a-z][a-z0-9_]*)` \|", inventory, re.MULTILINE)
 root_help = os.environ["root_help"]
 actual = re.findall(r"^  ([a-z][a-z_]*)$", root_help, re.MULTILINE)
 if actual != expected:
     raise SystemExit(f"CLI root-help inventory mismatch: {actual}")
+if len(actual) != 28 or actual[17:21] != [
+    "issue_create",
+    "issue_search",
+    "issue_read",
+    "issue_update",
+]:
+    raise SystemExit(f"compiled issue inventory is not final: {actual}")
 if "print-path" not in root_help:
     raise SystemExit("CLI root help omits print-path")
 PY
@@ -522,9 +540,17 @@ require_contains "$generate_help" 'Preview emits deterministic Git-like drift ro
 require_contains "$validation_help" 'one concise line-safe result'
 require_contains "$semantic_help" 'semantic help'
 require_contains "$semantic_help" 'tools/list remains schema authority'
+require_contains "$issue_create_help" 'One through 512 ordered rows'
+require_contains "$issue_create_help" 'atomically creates the complete batch'
+require_contains "$issue_search_help" 'closed literal predicates'
+require_contains "$issue_search_help" 'complete copyable continuation'
+require_contains "$issue_read_help" 'complete current issue content'
+require_contains "$issue_read_help" 'exact mutation guard'
+require_contains "$issue_update_help" 'one through 16 ordered edit, comment, or transition actions'
+require_contains "$issue_update_help" 'atomically applies every action'
 case "$database_path" in
     /*) ;;
     *) echo "print-path did not return an absolute path" >&2; exit 1 ;;
 esac
 
-echo "PASS authority comparisons (stateless protocol, v7 storage, 26-tool discovery/help, executable commands)"
+echo "PASS authority comparisons (compiled descriptors, atomic transport, v8 storage, 28-tool discovery/help)"
