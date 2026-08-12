@@ -21,13 +21,6 @@ mod git_publication;
 mod git_span;
 mod git_status;
 mod git_store;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "atomic issue creation precedes its public MCP route in the later issue routing task"
-    )
-)]
 mod issue_mutation;
 #[cfg_attr(
     not(test),

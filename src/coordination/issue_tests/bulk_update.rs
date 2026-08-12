@@ -17,7 +17,7 @@ use crate::coordination::{
     transaction_boundary::StoreSql as _,
 };
 
-pub(super) fn create_row(index: usize) -> IssueCreateRowInput {
+pub(in crate::coordination) fn create_row(index: usize) -> IssueCreateRowInput {
     IssueCreateRowInput {
         path: "P01".into(),
         title: format!("Update issue {index}"),

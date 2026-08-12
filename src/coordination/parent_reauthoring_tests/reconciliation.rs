@@ -1,11 +1,11 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use turso::Value;
 
 use crate::coordination::{
     document::NormalizedPublishSnapshot,
     domain::{CommandId, LifecycleStage},
-    issues::NormalizedIssueMutation,
+    issues::NormalizedIssueCreate,
     parent_reauthoring_tests::{
         candidate::{
             add_task, completed_fixture_with_sibling_cycle, edit_and_publish,
@@ -17,9 +17,9 @@ use crate::coordination::{
     path::{HierarchyPath, RevisionPath},
     planning_review::NormalizedPlanningReviewReport,
     role::{
-        CoordinatorIssueCommandInput, CoordinatorIssueRequest, FindingSeverityInput,
-        IssuePriorityInput, PlanningReviewDispositionInput, PlanningReviewFindingInput,
-        PlanningReviewReportInput, SubmissionOutcome,
+        FindingSeverityInput, IssuePriorityInput, PlanningReviewDispositionInput,
+        PlanningReviewFindingInput, PlanningReviewReportInput, SubmissionOutcome,
+        issue_contract::{IssueCreateRequest, IssueCreateRowInput},
     },
     role_tests::{PolicyRepository, checkout_lifecycle_action, lifecycle_store_isolated},
     store::CoordinationStore,
@@ -521,17 +521,20 @@ async fn acceptance_preserves_unaffected_actions_git_reviews_findings_and_issues
         .await
         .unwrap()
         .unwrap();
-    let issue = NormalizedIssueMutation::try_from(CoordinatorIssueRequest {
-        command: CoordinatorIssueCommandInput::Create {
+    let issue = NormalizedIssueCreate::try_from(IssueCreateRequest {
+        expected_issue_cursor: 0,
+        rows: vec![IssueCreateRowInput {
             path: "P02/I01/S01/C02/T01".into(),
-            expected_issue_cursor: 0,
             title: "Preserved sibling issue".into(),
-            detail: "Reconciliation does not drive issue state.".into(),
+            body: "Reconciliation does not drive issue state.".into(),
             priority: IssuePriorityInput::High,
-        },
+            labels: Vec::new(),
+            attributes: BTreeMap::new(),
+            references: Vec::new(),
+        }],
     })
     .unwrap();
-    store.mutate_issue(&runtime, issue).await.unwrap();
+    store.create_issues(&runtime, issue).await.unwrap();
     let before_evidence = sibling_evidence(&store, &workspace).await;
     let before_issues = store.issue_projection_bytes().await.unwrap();
     let (store, workspace, project, repository, _) =

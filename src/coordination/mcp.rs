@@ -3962,9 +3962,7 @@ fn issue_lifecycle_error(error: LifecycleError) -> ToolError {
             issue_failure("response_too_large", error, false, None, None)
         }
         LifecycleError::UnknownIssue(_) => issue_not_found(),
-        LifecycleError::AuthorizationDenied(_) | LifecycleError::IssueAttachmentMismatch { .. } => {
-            issue_authorization_denied()
-        }
+        LifecycleError::AuthorizationDenied(_) => issue_authorization_denied(),
         error @ LifecycleError::Issue(
             IssueModelError::InvalidTransition { .. } | IssueModelError::NoOpEdit,
         ) => issue_failure("coordination_rejected", error, false, None, None),

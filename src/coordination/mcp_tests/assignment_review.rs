@@ -1,8 +1,13 @@
+use std::collections::BTreeMap;
+
 use super::support::*;
 use super::*;
 use crate::coordination::{
-    issues::NormalizedIssueMutation,
-    role::{CoordinatorIssueCommandInput, CoordinatorIssueRequest, IssuePriorityInput},
+    issues::NormalizedIssueCreate,
+    role::{
+        IssuePriorityInput,
+        issue_contract::{IssueCreateRequest, IssueCreateRowInput},
+    },
 };
 
 #[tokio::test]
@@ -1323,16 +1328,19 @@ async fn accepted_candidate_invalidates_ancestor_and_dependency_closures() {
         .expect("issue workspace");
     ancestor_service
         .store
-        .mutate_issue(
+        .create_issues(
             &issue_runtime,
-            NormalizedIssueMutation::try_from(CoordinatorIssueRequest {
-                command: CoordinatorIssueCommandInput::Create {
+            NormalizedIssueCreate::try_from(IssueCreateRequest {
+                expected_issue_cursor: 0,
+                rows: vec![IssueCreateRowInput {
                     path: "P02/I01/S01/C01/T01".into(),
-                    expected_issue_cursor: 0,
                     title: "Independent planning issue".into(),
-                    detail: "Planning invalidation must not rewrite issue state".into(),
+                    body: "Planning invalidation must not rewrite issue state".into(),
                     priority: IssuePriorityInput::Normal,
-                },
+                    labels: Vec::new(),
+                    attributes: BTreeMap::new(),
+                    references: Vec::new(),
+                }],
             })
             .expect("planning-independent issue command"),
         )

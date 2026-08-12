@@ -4,12 +4,10 @@ use super::{
     domain::{
         EntityId, EventId, GitObjectId, RepositoryRelativePath, WorkspaceId, WorkspaceIncarnationId,
     },
-    issue_storage::{self, StoredIssue},
+    issue_storage,
     issues::{
-        IssueCommentCount, IssueContent, IssueCurrent, IssueCursor, IssueHistoryOperation, IssueId,
-        IssueMutationCommand, IssueMutationReceipt, IssueOperation, IssueProvisionalMutation,
-        IssueReference, IssueRequestKey, IssueRevision, IssueState, NormalizedIssueCreate,
-        NormalizedIssueMutation, NormalizedIssueUpdate,
+        IssueCurrent, IssueCursor, IssueId, IssueProvisionalMutation, IssueReference,
+        IssueRequestKey, NormalizedIssueCreate, NormalizedIssueUpdate,
     },
     lifecycle::{LifecycleError, WorkspaceRuntime},
     path::{EntityKind, HierarchyPath},
@@ -69,69 +67,6 @@ impl CoordinationStore {
         let connection = self.database.connect()?;
         issue_storage::projection_bytes(&connection).await
     }
-
-    pub(super) async fn corrupt_latest_issue_event_for_test(&self) -> Result<(), LifecycleError> {
-        use super::transaction_boundary::StoreSql as _;
-        use turso::Value;
-
-        let connection = self.database.connect()?;
-        let mut rows = connection
-            .sql_query(
-                "SELECT sequence, payload_json FROM coordination_role_events
-                 WHERE command_kind LIKE 'issue_%' ORDER BY sequence DESC LIMIT 1",
-                Vec::<Value>::new(),
-            )
-            .await?;
-        let row = rows
-            .next()
-            .await?
-            .ok_or_else(|| LifecycleError::Corrupt("test fixture has no issue event".into()))?;
-        let sequence = row.get::<i64>(0)?;
-        let mut payload = serde_json::from_str::<serde_json::Value>(&row.get::<String>(1)?)?;
-        let cursor = payload["mutation"]["result_cursor"]
-            .as_u64()
-            .ok_or_else(|| LifecycleError::Corrupt("test issue cursor is missing".into()))?;
-        payload["mutation"]["result_cursor"] = serde_json::json!(cursor + 1);
-        let payload_json = serde_json::to_string(&payload)?;
-        let command_digest = super::sha256::digest_hex(payload_json.as_bytes());
-        connection
-            .sql_execute_batch("DROP TRIGGER coordination_role_events_no_update;")
-            .await?;
-        connection
-            .sql_execute(
-                "UPDATE coordination_role_events
-                 SET command_json = ?, payload_json = ?, command_digest = ?
-                 WHERE sequence = ?",
-                vec![
-                    Value::Text(payload_json.clone()),
-                    Value::Text(payload_json),
-                    Value::Text(command_digest),
-                    Value::Integer(sequence),
-                ],
-            )
-            .await?;
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct IssueMutationEvent {
-    pub(super) request_key: IssueRequestKey,
-    pub(super) command: IssueMutationCommand,
-    pub(super) actor_workspace_id: WorkspaceId,
-    pub(super) actor_incarnation: WorkspaceIncarnationId,
-    pub(super) workspace_id: WorkspaceId,
-    pub(super) workspace_incarnation: WorkspaceIncarnationId,
-    pub(super) attachment: IssueAttachment,
-    pub(super) issue_id: IssueId,
-    pub(super) result_cursor: IssueCursor,
-    pub(super) result_revision: IssueRevision,
-    pub(super) resulting_content: IssueContent,
-    pub(super) resulting_state: IssueState,
-    pub(super) resulting_comment_count: IssueCommentCount,
-    pub(super) history: IssueHistoryOperation,
-    pub(super) receipt: IssueMutationReceipt,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,12 +148,6 @@ impl IssueUpdateBatchEvent {
             .mutation
             .current()
             .path()
-    }
-}
-
-impl IssueMutationEvent {
-    pub(super) const fn operation(&self) -> IssueOperation {
-        self.command.operation()
     }
 }
 
@@ -468,97 +397,6 @@ impl CoordinationStore {
         transaction.commit().await?;
         Ok(result)
     }
-
-    pub(super) async fn mutate_issue(
-        &self,
-        actor: &WorkspaceRuntime,
-        mutation: NormalizedIssueMutation,
-    ) -> Result<IssueMutationReceipt, LifecycleError> {
-        let _writer = self.writer.lock().await;
-        let mut connection = self.database.connect()?;
-        let transaction = super::transaction_boundary::begin_mutation(
-            &mut connection,
-            MutationProcedure::MutateIssue,
-            MutationClassification::LifecycleIssueMutation,
-        )
-        .await?;
-        let (request_key, command) = mutation.into_parts();
-
-        if let Some(receipt) = issue_storage::read_receipt(
-            &transaction,
-            actor.workspace_id(),
-            actor.incarnation_id(),
-            &request_key,
-        )
-        .await?
-        {
-            transaction.commit().await?;
-            return Ok(receipt);
-        }
-
-        issue_storage::require_live_workspace(
-            &transaction,
-            actor.workspace_id(),
-            actor.incarnation_id(),
-            actor.provenance_key(),
-            actor.canonical_repository(),
-        )
-        .await?;
-        let attachment =
-            issue_storage::resolve_attachment(&transaction, actor.workspace_id(), command.path())
-                .await?;
-        let current = match &command {
-            IssueMutationCommand::Create(_) => None,
-            IssueMutationCommand::Edit(command) => Some(
-                issue_storage::read_bound_issue(
-                    &transaction,
-                    actor.workspace_id(),
-                    command.issue_id(),
-                    &attachment,
-                )
-                .await?,
-            ),
-            IssueMutationCommand::Comment(command) => Some(
-                issue_storage::read_bound_issue(
-                    &transaction,
-                    actor.workspace_id(),
-                    command.issue_id(),
-                    &attachment,
-                )
-                .await?,
-            ),
-            IssueMutationCommand::Transition(command) => Some(
-                issue_storage::read_bound_issue(
-                    &transaction,
-                    actor.workspace_id(),
-                    command.issue_id(),
-                    &attachment,
-                )
-                .await?,
-            ),
-        };
-
-        let cursor = issue_storage::read_cursor(&transaction, actor.workspace_id()).await?;
-        if command.expected_cursor() != cursor {
-            return Err(LifecycleError::StaleIssueCursor {
-                expected: cursor.get(),
-                observed: command.expected_cursor().get(),
-            });
-        }
-        let result_cursor = cursor.advance()?;
-        let event = build_event(
-            request_key,
-            command,
-            actor,
-            attachment,
-            current.as_ref(),
-            result_cursor,
-        )?;
-        let receipt = event.receipt.clone();
-        super::lifecycle::append_issue_event_in_transaction(&transaction, &event).await?;
-        transaction.commit().await?;
-        Ok(receipt)
-    }
 }
 
 fn create_result(
@@ -598,9 +436,7 @@ async fn validate_references<'a>(
     for reference in references {
         match reference {
             IssueReference::Issue { issue_id } => {
-                let valid = issue_storage::read_issue(connection, issue_id)
-                    .await?
-                    .is_some_and(|issue| issue.workspace_id == *workspace_id);
+                let valid = issue_storage::issue_exists(connection, workspace_id, issue_id).await?;
                 if !valid {
                     return Err(super::issues::IssueModelError::InvalidReference {
                         reason: "referenced issue does not exist in the actor workspace",
@@ -640,125 +476,4 @@ async fn validate_references<'a>(
         }
     }
     Ok(())
-}
-
-fn build_event(
-    request_key: IssueRequestKey,
-    command: IssueMutationCommand,
-    actor: &WorkspaceRuntime,
-    attachment: IssueAttachment,
-    current: Option<&StoredIssue>,
-    result_cursor: IssueCursor,
-) -> Result<IssueMutationEvent, LifecycleError> {
-    let (issue_id, result_revision, resulting_content, resulting_state, comment_count, history) =
-        match &command {
-            IssueMutationCommand::Create(command) => (
-                IssueId::generate(),
-                IssueRevision::new(1)?,
-                command.content().clone(),
-                IssueState::Open,
-                IssueCommentCount::new(0)?,
-                IssueHistoryOperation::Created {
-                    content: command.content().clone(),
-                },
-            ),
-            IssueMutationCommand::Edit(command) => {
-                let current = require_revision(
-                    current,
-                    command.expected_revision(),
-                    command.expected_cursor(),
-                )?;
-                command.ensure_not_noop(&current.content)?;
-                (
-                    current.issue_id.clone(),
-                    current.revision.advance()?,
-                    command.content().clone(),
-                    current.state,
-                    current.comment_count,
-                    IssueHistoryOperation::Edited {
-                        content: command.content().clone(),
-                    },
-                )
-            }
-            IssueMutationCommand::Comment(command) => {
-                let current = require_revision(
-                    current,
-                    command.expected_revision(),
-                    command.expected_cursor(),
-                )?;
-                (
-                    current.issue_id.clone(),
-                    current.revision.advance()?,
-                    current.content.clone(),
-                    current.state,
-                    current.comment_count.advance()?,
-                    IssueHistoryOperation::Commented {
-                        body: command.body().clone(),
-                    },
-                )
-            }
-            IssueMutationCommand::Transition(command) => {
-                let current = require_revision(
-                    current,
-                    command.expected_revision(),
-                    command.expected_cursor(),
-                )?;
-                command.ensure_transition_from(current.state)?;
-                (
-                    current.issue_id.clone(),
-                    current.revision.advance()?,
-                    current.content.clone(),
-                    command.state(),
-                    current.comment_count,
-                    IssueHistoryOperation::StateChanged {
-                        from: current.state,
-                        to: command.state(),
-                        reason: command.reason().clone(),
-                    },
-                )
-            }
-        };
-    let receipt = IssueMutationReceipt::new(
-        issue_id.clone(),
-        attachment.canonical_path.clone(),
-        command.operation(),
-        result_revision,
-        result_cursor,
-        resulting_state,
-        resulting_content.priority(),
-    );
-    Ok(IssueMutationEvent {
-        request_key,
-        command,
-        actor_workspace_id: actor.workspace_id().clone(),
-        actor_incarnation: actor.incarnation_id().clone(),
-        workspace_id: actor.workspace_id().clone(),
-        workspace_incarnation: actor.incarnation_id().clone(),
-        attachment,
-        issue_id,
-        result_cursor,
-        result_revision,
-        resulting_content,
-        resulting_state,
-        resulting_comment_count: comment_count,
-        history,
-        receipt,
-    })
-}
-
-fn require_revision(
-    current: Option<&StoredIssue>,
-    observed: IssueRevision,
-    issue_cursor: IssueCursor,
-) -> Result<&StoredIssue, LifecycleError> {
-    let current =
-        current.ok_or_else(|| LifecycleError::Corrupt("missing issue pre-state".into()))?;
-    if current.revision != observed {
-        return Err(LifecycleError::StaleIssueRevision {
-            issue_cursor: issue_cursor.get(),
-            expected: current.revision.get(),
-            observed: observed.get(),
-        });
-    }
-    Ok(current)
 }

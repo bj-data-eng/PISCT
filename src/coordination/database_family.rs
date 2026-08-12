@@ -730,7 +730,7 @@ mod tests {
     use turso::{Builder, Connection, Value};
     use uuid::Uuid;
 
-    use super::super::issue_tests::{create as create_issue, mutate as mutate_issue};
+    use super::super::issue_tests::{bulk_create, bulk_update};
     use super::super::{
         bootstrap::NormalizedBootstrapImport,
         bootstrap_tests::{canonical_projects, child_entry, project_entry, strict_packet},
@@ -875,7 +875,8 @@ mod tests {
             diagnostic["message"]
                 .as_str()
                 .expect("corrupt-ledger message")
-                .contains(&format!("coordination event {sequence} is corrupt"))
+                .contains(&format!("coordination event {sequence} is corrupt")),
+            "unexpected corrupt-ledger sequence: {diagnostic}"
         );
         assert!(
             diagnostic["message"]
@@ -1691,7 +1692,7 @@ mod tests {
                      'P01', 1, 'Project', 0, 1
                  );
                  INSERT INTO coordination_issue_metadata (workspace_id, issue_cursor)
-                 VALUES ('workspace-1', 1);
+                 VALUES ('workspace-1', 0);
                  INSERT INTO coordination_issue_current (
                      issue_id, workspace_id, entity_id, canonical_path, entity_kind,
                      title, body, priority, state, labels_json, attributes_json,
@@ -1711,7 +1712,7 @@ mod tests {
             &root,
             &database,
             1,
-            "issue current projection has no authoritative event",
+            "issue current projection differs from its latest event",
         )
         .await;
     }
@@ -1729,7 +1730,7 @@ mod tests {
                      SELECT RAISE(ABORT, 'coordination issue events are append-only');
                  END;",
                 1,
-                "issue event does not match its role ledger envelope",
+                "issue event does not match its batch role envelope",
             ),
             (
                 "activity",
@@ -1738,20 +1739,20 @@ mod tests {
                  DELETE FROM coordination_issue_activity;
                  DELETE FROM coordination_purge_guard;",
                 1,
-                "issue activity does not match its authoritative event",
+                "issue activity projection differs from its event",
             ),
             (
                 "current",
                 "UPDATE coordination_issue_current SET title = 'Projection drift';",
                 1,
-                "issue current projection does not match its latest event",
+                "issue current projection differs from its latest event",
             ),
             (
                 "search",
                 "UPDATE coordination_issue_search_projection
                  SET value_text = 'Search drift' WHERE source_kind = 'title';",
-                0,
-                "issue search projection is orphaned or inconsistent",
+                1,
+                "issue create search projection is incomplete or orphaned",
             ),
             (
                 "receipt",
@@ -1763,7 +1764,7 @@ mod tests {
                      SELECT RAISE(ABORT, 'coordination issue receipts are immutable');
                  END;",
                 1,
-                "issue receipt does not match its single authoritative event",
+                "issue receipt does not match its batch role envelope",
             ),
         ] {
             let root = TestRoot::new(&format!("p09-c02-t02-issue-{label}-corrupt"));
@@ -1773,7 +1774,16 @@ mod tests {
                 .expect("fresh exact issue catalog");
             let repository = format!("/workspace/p09-c02-t02-issue-{label}-corrupt");
             canonical_projects(&store, &repository, &["Issue corruption project"]).await;
-            mutate_issue(&store, &repository, create_issue("P01", 0)).await;
+            bulk_create::create(
+                &store,
+                &repository,
+                crate::coordination::role::issue_contract::IssueCreateRequest {
+                    expected_issue_cursor: 0,
+                    rows: vec![bulk_update::create_row(0)],
+                },
+            )
+            .await
+            .expect("final issue corruption fixture");
             drop(store);
 
             let direct = Builder::new_local(database.to_str().expect("UTF-8 fixture path"))

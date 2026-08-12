@@ -38,8 +38,8 @@ use super::{
     },
     git_adapter::{RepositoryObservation, inspect_worktree},
     git_store::{GitStoreError, ReservationRelease, release_git_reservation_in_transaction},
-    issue_mutation::{IssueCreateBatchEvent, IssueMutationEvent, IssueUpdateBatchEvent},
-    issues::{IssueId, IssueModelError, IssueOperation},
+    issue_mutation::{IssueCreateBatchEvent, IssueUpdateBatchEvent},
+    issues::{IssueId, IssueModelError},
     parent_reauthoring::{
         AcceptedParentSnapshot, FrozenParentReauthoringAuthority, ParentCompletionEntity,
         ParentCompletionEvaluator, ParentInterruptedStage, ParentReauthoringCandidateFacts,
@@ -144,10 +144,6 @@ pub(super) enum LifecycleError {
     },
     IssueReferenceBackend(String),
     UnknownIssue(IssueId),
-    IssueAttachmentMismatch {
-        issue_id: IssueId,
-        requested: HierarchyPath,
-    },
     Issue(IssueModelError),
     ParentReauthoring(super::parent_reauthoring::ParentReauthoringModelError),
     ParentIncomplete {
@@ -283,14 +279,6 @@ impl fmt::Display for LifecycleError {
             Self::UnknownIssue(issue_id) => {
                 write!(formatter, "issue '{}' does not exist", issue_id.as_str())
             }
-            Self::IssueAttachmentMismatch {
-                issue_id,
-                requested,
-            } => write!(
-                formatter,
-                "issue '{}' is not attached to scope '{requested}'",
-                issue_id.as_str()
-            ),
             Self::Issue(error) => error.fmt(formatter),
             Self::ParentReauthoring(error) => error.fmt(formatter),
             Self::ParentIncomplete { path, reason } => {
@@ -752,23 +740,11 @@ enum RoleEventPayload {
     ParentReauthoringReturned {
         returning: Box<ParentReauthoringReturn>,
     },
-    IssueCreated {
-        mutation: Box<IssueMutationEvent>,
-    },
-    IssueBatchCreated {
+    IssuesCreated {
         mutation: Box<IssueCreateBatchEvent>,
     },
-    IssueBatchUpdated {
+    IssuesUpdated {
         mutation: Box<IssueUpdateBatchEvent>,
-    },
-    IssueEdited {
-        mutation: Box<IssueMutationEvent>,
-    },
-    IssueCommented {
-        mutation: Box<IssueMutationEvent>,
-    },
-    IssueStateChanged {
-        mutation: Box<IssueMutationEvent>,
     },
     VerificationRecorded {
         run_id: String,
@@ -822,12 +798,9 @@ impl RoleEventPayload {
             Self::ParentReauthoringReturned { .. } => {
                 MutationClassification::LifecycleParentReauthoringReturned
             }
-            Self::IssueCreated { .. }
-            | Self::IssueBatchCreated { .. }
-            | Self::IssueBatchUpdated { .. }
-            | Self::IssueEdited { .. }
-            | Self::IssueCommented { .. }
-            | Self::IssueStateChanged { .. } => MutationClassification::LifecycleIssueMutation,
+            Self::IssuesCreated { .. } | Self::IssuesUpdated { .. } => {
+                MutationClassification::LifecycleIssueMutation
+            }
             Self::VerificationRecorded { .. } => {
                 MutationClassification::LifecycleVerificationRecorded
             }
@@ -846,18 +819,8 @@ impl RoleEventPayload {
 
     fn issue_command_relation(&self) -> Option<(&'static str, &HierarchyPath)> {
         match self {
-            Self::IssueBatchCreated { mutation } => {
-                Some(("issue_created", mutation.subject_path()))
-            }
-            Self::IssueBatchUpdated { mutation } => {
-                Some(("issue_updated", mutation.subject_path()))
-            }
-            Self::IssueCreated { mutation } => Some(("issue_created", mutation.command.path())),
-            Self::IssueEdited { mutation } => Some(("issue_edited", mutation.command.path())),
-            Self::IssueCommented { mutation } => Some(("issue_commented", mutation.command.path())),
-            Self::IssueStateChanged { mutation } => {
-                Some(("issue_state_changed", mutation.command.path()))
-            }
+            Self::IssuesCreated { mutation } => Some(("issue_created", mutation.subject_path())),
+            Self::IssuesUpdated { mutation } => Some(("issue_updated", mutation.subject_path())),
             _ => None,
         }
     }
@@ -4213,52 +4176,11 @@ impl CoordinationStore {
     }
 }
 
-pub(super) async fn append_issue_event_in_transaction(
-    connection: &Connection,
-    mutation: &IssueMutationEvent,
-) -> Result<u64, LifecycleError> {
-    let (command_kind, payload) = match mutation.operation() {
-        IssueOperation::Create => (
-            "issue_created",
-            RoleEventPayload::IssueCreated {
-                mutation: Box::new(mutation.clone()),
-            },
-        ),
-        IssueOperation::Edit => (
-            "issue_edited",
-            RoleEventPayload::IssueEdited {
-                mutation: Box::new(mutation.clone()),
-            },
-        ),
-        IssueOperation::Comment => (
-            "issue_commented",
-            RoleEventPayload::IssueCommented {
-                mutation: Box::new(mutation.clone()),
-            },
-        ),
-        IssueOperation::Transition => (
-            "issue_state_changed",
-            RoleEventPayload::IssueStateChanged {
-                mutation: Box::new(mutation.clone()),
-            },
-        ),
-    };
-    append_role_event_in_transaction(
-        connection,
-        &mutation.workspace_id,
-        command_kind,
-        mutation.command.path(),
-        &payload,
-        &payload,
-    )
-    .await
-}
-
 pub(super) async fn append_issue_create_batch_event_in_transaction(
     connection: &Connection,
     mutation: &IssueCreateBatchEvent,
 ) -> Result<u64, LifecycleError> {
-    let payload = RoleEventPayload::IssueBatchCreated {
+    let payload = RoleEventPayload::IssuesCreated {
         mutation: Box::new(mutation.clone()),
     };
     append_role_event_with_id_in_transaction(
@@ -4277,7 +4199,7 @@ pub(super) async fn append_issue_update_batch_event_in_transaction(
     connection: &Connection,
     mutation: &IssueUpdateBatchEvent,
 ) -> Result<u64, LifecycleError> {
-    let payload = RoleEventPayload::IssueBatchUpdated {
+    let payload = RoleEventPayload::IssuesUpdated {
         mutation: Box::new(mutation.clone()),
     };
     append_role_event_with_id_in_transaction(
@@ -5060,19 +4982,7 @@ async fn apply_role_payload(
             )
             .await?;
         }
-        RoleEventPayload::IssueCreated { mutation } => {
-            reducer::issues::apply_issue_mutation(
-                connection,
-                workspace_id,
-                mutation,
-                IssueOperation::Create,
-                event_id,
-                event_sequence,
-                workspace_sequence,
-            )
-            .await?;
-        }
-        RoleEventPayload::IssueBatchCreated { mutation } => {
+        RoleEventPayload::IssuesCreated { mutation } => {
             reducer::issues::apply_issue_create_batch(
                 connection,
                 workspace_id,
@@ -5083,47 +4993,11 @@ async fn apply_role_payload(
             )
             .await?;
         }
-        RoleEventPayload::IssueBatchUpdated { mutation } => {
+        RoleEventPayload::IssuesUpdated { mutation } => {
             reducer::issues::apply_issue_update_batch(
                 connection,
                 workspace_id,
                 mutation,
-                event_id,
-                event_sequence,
-                workspace_sequence,
-            )
-            .await?;
-        }
-        RoleEventPayload::IssueEdited { mutation } => {
-            reducer::issues::apply_issue_mutation(
-                connection,
-                workspace_id,
-                mutation,
-                IssueOperation::Edit,
-                event_id,
-                event_sequence,
-                workspace_sequence,
-            )
-            .await?;
-        }
-        RoleEventPayload::IssueCommented { mutation } => {
-            reducer::issues::apply_issue_mutation(
-                connection,
-                workspace_id,
-                mutation,
-                IssueOperation::Comment,
-                event_id,
-                event_sequence,
-                workspace_sequence,
-            )
-            .await?;
-        }
-        RoleEventPayload::IssueStateChanged { mutation } => {
-            reducer::issues::apply_issue_mutation(
-                connection,
-                workspace_id,
-                mutation,
-                IssueOperation::Transition,
                 event_id,
                 event_sequence,
                 workspace_sequence,

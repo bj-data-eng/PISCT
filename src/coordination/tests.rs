@@ -488,7 +488,7 @@ async fn projection_rebuild_reseeds_zero_issue_cursor_for_every_workspace() {
     );
     assert_eq!(
         extension_workspace_counts(&connection, Some(&first)).await,
-        [0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 2, 1],
+        [0, 0, 0, 1, 1, 1, 1, 0, 1, 0, 2, 1],
         "rebuild must restore every final v8 issue relation from authoritative event replay"
     );
     assert_eq!(
@@ -509,7 +509,7 @@ async fn workspace_purge_removes_all_extension_rows_and_receipts() {
     insert_extension_fixture(&store, &connection, repository, &workspace_id).await;
     assert_eq!(
         extension_workspace_counts(&connection, Some(&workspace_id)).await,
-        [1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 2, 1],
+        [1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 2, 1],
         "fixture must represent every final v8 extension relation"
     );
 
@@ -586,7 +586,7 @@ async fn extension_projection_maintenance_rolls_back_as_one_boundary() {
 
     assert_eq!(
         extension_workspace_counts(&connection, Some(&workspace_id)).await,
-        [1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 2, 1],
+        [1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 2, 1],
         "an interrupted purge must retain the complete extension projection"
     );
     assert_eq!(
@@ -2614,8 +2614,16 @@ async fn insert_extension_fixture(
 }
 
 async fn insert_issue_fixture(store: &CoordinationStore, repository: &str) {
-    let created =
-        super::issue_tests::mutate(store, repository, super::issue_tests::create("P01", 0)).await;
+    let created = super::issue_tests::bulk_create::create(
+        store,
+        repository,
+        super::role::issue_contract::IssueCreateRequest {
+            expected_issue_cursor: 0,
+            rows: vec![super::issue_tests::bulk_update::create_row(0)],
+        },
+    )
+    .await
+    .expect("final issue fixture");
     assert_eq!(created.issue_cursor, 1, "routed v8 issue fixture cursor");
 }
 

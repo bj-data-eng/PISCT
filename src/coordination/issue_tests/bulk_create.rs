@@ -34,7 +34,7 @@ fn row(index: usize) -> IssueCreateRowInput {
     }
 }
 
-pub(super) async fn create(
+pub(in crate::coordination) async fn create(
     store: &crate::coordination::store::CoordinationStore,
     repository: &str,
     request: IssueCreateRequest,

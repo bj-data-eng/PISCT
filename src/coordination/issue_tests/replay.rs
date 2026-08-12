@@ -3,11 +3,11 @@ use std::{fs, path::PathBuf};
 use turso::{Builder, Connection, Value};
 use uuid::Uuid;
 
-use super::{bulk_create, bulk_update, create, edit, issue_store, mutate};
+use super::{bulk_create, bulk_update, issue_store};
 use crate::coordination::{
-    issues::{IssueMutationReceipt, NormalizedIssueUpdate},
+    issues::NormalizedIssueUpdate,
     path::HierarchyPath,
-    role::{IssueMutationResult, issue_contract::IssueCreateRequest},
+    role::issue_contract::{IssueCreateRequest, IssueCreateResult},
     store::CoordinationStore,
     store::CoordinationStoreError,
     transaction_boundary::{
@@ -15,144 +15,17 @@ use crate::coordination::{
     },
 };
 
-#[tokio::test]
-async fn file_backed_post_create_mutation_survives_restart_and_exact_retry_has_no_effect() {
-    let repository = "/workspace/issue-durable-restart";
-    let database = FileBackedDatabase::new();
-    let (edited, edit_command) = {
-        let store = CoordinationStore::open_isolated(database.path())
-            .await
-            .expect("file-backed issue store");
-        crate::coordination::bootstrap_tests::canonical_project(
-            &store,
-            repository,
-            "Durable restart project",
-            0,
-        )
-        .await;
-        let created = mutate(&store, repository, create("P01", 0)).await;
-        let edit_command = edit("P01", &created.issue_id, 1, 1);
-        let edited = mutate(&store, repository, edit_command.clone()).await;
-        (edited, edit_command)
-    };
-
-    let reopened = CoordinationStore::open_isolated(database.path())
-        .await
-        .expect("reopened file-backed issue store");
-    let connection = reopened.database.connect().expect("restart readback");
-    let mut current = connection
-        .sql_query(
-            "SELECT title, body, priority, state, revision, comment_count,
-                    (SELECT issue_cursor FROM coordination_issue_metadata
-                     WHERE workspace_id = coordination_issue_current.workspace_id)
-             FROM coordination_issue_current WHERE issue_id = ?",
-            vec![Value::Text(edited.issue_id.clone())],
-        )
-        .await
-        .expect("restarted current projection query");
-    let row = current
-        .next()
-        .await
-        .expect("restarted current row")
-        .expect("durable current projection");
-    assert_eq!(row.get::<String>(0).unwrap(), "Durable issue, edited");
-    assert_eq!(
-        row.get::<String>(1).unwrap(),
-        "Persist the replacement atomically"
-    );
-    assert_eq!(row.get::<String>(2).unwrap(), "critical");
-    assert_eq!(row.get::<String>(3).unwrap(), "open");
-    assert_eq!(row.get::<i64>(4).unwrap(), 2);
-    assert_eq!(row.get::<i64>(5).unwrap(), 0);
-    assert_eq!(row.get::<i64>(6).unwrap(), 2);
-    assert!(current.next().await.unwrap().is_none());
-
-    let mut history = connection
-        .sql_query(
-            "SELECT revision, action_kind,
-                    json_extract(payload_json, '$.content.priority')
-             FROM coordination_issue_activity WHERE issue_id = ? ORDER BY revision",
-            vec![Value::Text(edited.issue_id.clone())],
-        )
-        .await
-        .expect("restarted history query");
-    let mut history_rows = Vec::new();
-    while let Some(row) = history.next().await.expect("restarted history row") {
-        history_rows.push((
-            row.get::<i64>(0).unwrap(),
-            row.get::<String>(1).unwrap(),
-            row.get::<String>(2).unwrap(),
-        ));
-    }
-    assert_eq!(
-        history_rows,
-        vec![
-            (1, "create".into(), "high".into()),
-            (2, "edit".into(), "critical".into()),
-        ]
-    );
-
-    let mut receipts = connection
-        .sql_query(
-            "SELECT receipt.result_json FROM coordination_issue_receipts receipt
-             JOIN coordination_issue_events event
-               ON event.workspace_id = receipt.workspace_id
-              AND event.issue_cursor = receipt.result_issue_cursor
-             WHERE event.issue_id = ? AND event.action_kind = 'edit'",
-            vec![Value::Text(edited.issue_id.clone())],
-        )
-        .await
-        .expect("restarted receipt query");
-    let result_json = receipts
-        .next()
-        .await
-        .expect("restarted receipt row")
-        .expect("durable edit receipt")
-        .get::<String>(0)
-        .expect("durable receipt result");
-    assert!(receipts.next().await.unwrap().is_none());
-    let durable_result: IssueMutationResult =
-        serde_json::from_str::<IssueMutationReceipt>(&result_json)
-            .expect("durable receipt shape")
-            .into();
-    assert_eq!(durable_result, edited);
-
-    drop(connection);
-    let before_retry = reopened
-        .issue_projection_bytes()
-        .await
-        .expect("projection before exact retry");
-    let retry = mutate(&reopened, repository, edit_command).await;
-    assert_eq!(retry, edited);
-    assert_eq!(
-        reopened.issue_projection_bytes().await.unwrap(),
-        before_retry
-    );
-
-    let connection = reopened.database.connect().expect("retry readback");
-    let mut counts = connection
-        .sql_query(
-            "SELECT (SELECT COUNT(*) FROM coordination_role_events
-                     WHERE command_kind LIKE 'issue_%'),
-                    (SELECT COUNT(*) FROM coordination_issue_current),
-                    (SELECT COUNT(*) FROM coordination_issue_activity),
-                    (SELECT COUNT(*) FROM coordination_issue_receipts),
-                    (SELECT issue_cursor FROM coordination_issue_metadata LIMIT 1)",
-            (),
-        )
-        .await
-        .expect("retry effect counts");
-    let row = counts.next().await.unwrap().unwrap();
-    assert_eq!(
-        (
-            row.get::<i64>(0).unwrap(),
-            row.get::<i64>(1).unwrap(),
-            row.get::<i64>(2).unwrap(),
-            row.get::<i64>(3).unwrap(),
-            row.get::<i64>(4).unwrap(),
-        ),
-        (2, 1, 2, 2, 2)
-    );
+async fn seed_final_issue(store: &CoordinationStore, repository: &str) -> IssueCreateResult {
+    bulk_create::create(
+        store,
+        repository,
+        IssueCreateRequest {
+            expected_issue_cursor: 0,
+            rows: vec![bulk_update::create_row(0)],
+        },
+    )
+    .await
+    .expect("seed final issue batch")
 }
 
 #[tokio::test]
@@ -170,7 +43,7 @@ async fn file_backed_restart_rejects_malformed_issue_role_event_as_corrupt_ledge
             0,
         )
         .await;
-        mutate(&store, repository, create("P01", 0)).await;
+        seed_final_issue(&store, repository).await;
     }
 
     let direct = Builder::new_local(database.path().to_str().expect("UTF-8 database path"))
@@ -232,6 +105,57 @@ async fn file_backed_restart_rejects_malformed_issue_role_event_as_corrupt_ledge
 }
 
 #[tokio::test]
+async fn file_backed_restart_rejects_self_consistent_legacy_single_issue_payload_without_mutation()
+{
+    let repository = "/workspace/issue-legacy-single-event-restart";
+    let database = FileBackedDatabase::new();
+    {
+        let store = CoordinationStore::open_isolated(database.path())
+            .await
+            .expect("file-backed legacy issue store");
+        crate::coordination::bootstrap_tests::canonical_project(
+            &store,
+            repository,
+            "Legacy single-event restart project",
+            0,
+        )
+        .await;
+        seed_final_issue(&store, repository).await;
+    }
+
+    let direct = Builder::new_local(database.path().to_str().expect("UTF-8 database path"))
+        .build()
+        .await
+        .expect("direct legacy database");
+    let connection = direct.connect().expect("legacy database connection");
+    install_legacy_single_issue_fixture(&connection).await;
+    let before_open = legacy_issue_ledger_bytes(&connection).await;
+    drop(connection);
+    drop(direct);
+
+    let error = CoordinationStore::open_isolated(database.path())
+        .await
+        .expect_err("exact v8 must reject a self-consistent legacy single-issue payload");
+    assert!(matches!(
+        error,
+        CoordinationStoreError::CorruptLedger { .. }
+    ));
+
+    let direct = Builder::new_local(database.path().to_str().expect("UTF-8 database path"))
+        .build()
+        .await
+        .expect("direct rejected legacy database");
+    let connection = direct
+        .connect()
+        .expect("rejected legacy database connection");
+    assert_eq!(
+        legacy_issue_ledger_bytes(&connection).await,
+        before_open,
+        "rejected exact-v8 startup must not mutate the legacy role event, issue ledger, receipt, or projections"
+    );
+}
+
+#[tokio::test]
 async fn file_backed_restart_rejects_issue_projection_mismatch_as_corrupt_ledger() {
     let repository = "/workspace/issue-corrupt-projection-restart";
     let database = FileBackedDatabase::new();
@@ -246,7 +170,7 @@ async fn file_backed_restart_rejects_issue_projection_mismatch_as_corrupt_ledger
             0,
         )
         .await;
-        mutate(&store, repository, create("P01", 0)).await;
+        seed_final_issue(&store, repository).await;
     }
 
     let direct = Builder::new_local(database.path().to_str().expect("UTF-8 database path"))
@@ -297,7 +221,7 @@ async fn file_backed_restart_rejects_global_role_sequence_gap_with_matching_issu
             )
             .await
             .expect("start project lifecycle");
-        mutate(&store, repository, create("P01", 0)).await;
+        seed_final_issue(&store, repository).await;
     }
 
     let direct = Builder::new_local(database.path().to_str().expect("UTF-8 database path"))
@@ -379,7 +303,7 @@ async fn file_backed_restart_rejects_workspace_role_sequence_regression_with_mat
             )
             .await
             .expect("start second project lifecycle");
-        mutate(&store, repository, create("P01", 0)).await;
+        seed_final_issue(&store, repository).await;
     }
 
     let direct = Builder::new_local(database.path().to_str().expect("UTF-8 database path"))
@@ -449,25 +373,6 @@ async fn file_backed_restart_rejects_workspace_role_sequence_regression_with_mat
         matches!(error, CoordinationStoreError::CorruptLedger { .. }),
         "unexpected startup failure: {error}"
     );
-}
-
-#[tokio::test]
-async fn issue_rebuild_purge_and_corrupt_replay_are_fail_closed() {
-    let repository = "/workspace/issue-replay";
-    let store = issue_store(repository).await;
-    let created = mutate(&store, repository, create("P01", 0)).await;
-    let before = store.issue_projection_bytes().await.expect("issue bytes");
-    store.rebuild_projections().await.expect("issue replay");
-    assert_eq!(store.issue_projection_bytes().await.unwrap(), before);
-
-    store.corrupt_latest_issue_event_for_test().await.unwrap();
-    let corrupt_before = store.issue_projection_bytes().await.unwrap();
-    assert!(store.rebuild_projections().await.is_err());
-    assert_eq!(
-        store.issue_projection_bytes().await.unwrap(),
-        corrupt_before
-    );
-    assert!(!created.issue_id.is_empty());
 }
 
 #[tokio::test]
@@ -789,32 +694,6 @@ async fn issue_rebuild_purge_and_corruption_are_exact() {
     }
 }
 
-#[tokio::test]
-async fn zero_cursor_first_create_succeeds_after_fresh_rebuild_purge_and_reincarnation() {
-    let repository = "/workspace/issue-zero";
-    let store = issue_store(repository).await;
-    let runtime = store
-        .workspace_for_repository(repository)
-        .await
-        .unwrap()
-        .unwrap();
-    store.rebuild_projections().await.unwrap();
-    let created = mutate(&store, repository, create("P01", 0)).await;
-    assert_eq!(created.issue_cursor, 1);
-
-    store.purge_workspace(runtime.workspace_id()).await.unwrap();
-    crate::coordination::bootstrap_tests::canonical_project(
-        &store,
-        repository,
-        "Reincarnated issue project",
-        0,
-    )
-    .await;
-    let reincarnated = mutate(&store, repository, create("P01", 0)).await;
-    assert_eq!(reincarnated.issue_cursor, 1);
-    assert_ne!(reincarnated.issue_id, created.issue_id);
-}
-
 struct FileBackedDatabase {
     root: PathBuf,
 }
@@ -838,11 +717,15 @@ impl Drop for FileBackedDatabase {
 }
 
 async fn role_event_update_trigger(connection: &Connection) -> String {
+    update_trigger(connection, "coordination_role_events_no_update").await
+}
+
+async fn update_trigger(connection: &Connection, name: &str) -> String {
     let mut rows = connection
         .sql_query(
             "SELECT sql FROM sqlite_schema
-             WHERE type = 'trigger' AND name = 'coordination_role_events_no_update'",
-            Vec::<Value>::new(),
+             WHERE type = 'trigger' AND name = ?",
+            vec![Value::Text(name.to_owned())],
         )
         .await
         .expect("read immutable event trigger");
@@ -855,4 +738,190 @@ async fn role_event_update_trigger(connection: &Connection) -> String {
         .expect("immutable event trigger SQL");
     assert!(rows.next().await.unwrap().is_none());
     trigger
+}
+
+async fn legacy_issue_ledger_bytes(connection: &Connection) -> Vec<u8> {
+    let issue_bytes = crate::coordination::issue_storage::projection_bytes(connection)
+        .await
+        .expect("legacy issue ledger bytes");
+    let mut rows = connection
+        .sql_query(
+            "SELECT sequence, event_id, command_json, payload_json, command_digest
+             FROM coordination_role_events
+             WHERE command_kind LIKE 'issue_%'
+             ORDER BY sequence",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("legacy role event bytes");
+    let mut role_events = Vec::new();
+    while let Some(row) = rows.next().await.expect("legacy role event row") {
+        role_events.push((
+            row.get::<i64>(0).unwrap(),
+            row.get::<String>(1).unwrap(),
+            row.get::<String>(2).unwrap(),
+            row.get::<String>(3).unwrap(),
+            row.get::<String>(4).unwrap(),
+        ));
+    }
+    serde_json::to_vec(&(issue_bytes, role_events)).expect("legacy ledger byte snapshot")
+}
+
+async fn install_legacy_single_issue_fixture(connection: &Connection) {
+    let mut rows = connection
+        .sql_query(
+            "SELECT role.event_id, role.workspace_id, runtime.incarnation,
+                    current.issue_id, current.entity_id, current.canonical_path,
+                    current.entity_kind, current.title, current.body, current.priority
+             FROM coordination_role_events role
+             JOIN coordination_workspace_runtime runtime
+               ON runtime.workspace_id = role.workspace_id
+             JOIN coordination_issue_current current
+               ON current.workspace_id = role.workspace_id
+             WHERE role.command_kind = 'issue_created' LIMIT 2",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("read final issue fixture");
+    let row = rows
+        .next()
+        .await
+        .expect("final issue fixture row")
+        .expect("one final issue fixture");
+    let role_event_id = row.get::<String>(0).unwrap();
+    let workspace_id = row.get::<String>(1).unwrap();
+    let incarnation = row.get::<String>(2).unwrap();
+    let issue_id = row.get::<String>(3).unwrap();
+    let entity_id = row.get::<String>(4).unwrap();
+    let path = row.get::<String>(5).unwrap();
+    let entity_kind = row.get::<String>(6).unwrap();
+    let title = row.get::<String>(7).unwrap();
+    let detail = row.get::<String>(8).unwrap();
+    let priority = row.get::<String>(9).unwrap();
+    assert!(rows.next().await.unwrap().is_none());
+
+    let content_json = format!(
+        "{{\"title\":{},\"detail\":{},\"priority\":{}}}",
+        serde_json::to_string(&title).unwrap(),
+        serde_json::to_string(&detail).unwrap(),
+        serde_json::to_string(&priority).unwrap(),
+    );
+    let command_json = format!(
+        "{{\"create\":{{\"path\":{},\"expected_cursor\":0,\"content\":{content_json}}}}}",
+        serde_json::to_string(&path).unwrap(),
+    );
+    let request_key = legacy_create_request_key(&path, &title, &detail, &priority);
+    let history_json = format!("{{\"operation\":\"created\",\"content\":{content_json}}}");
+    let receipt_json = format!(
+        "{{\"issue_id\":{},\"path\":{},\"operation\":\"create\",\"revision\":1,\"issue_cursor\":1,\"state\":\"open\",\"priority\":{}}}",
+        serde_json::to_string(&issue_id).unwrap(),
+        serde_json::to_string(&path).unwrap(),
+        serde_json::to_string(&priority).unwrap(),
+    );
+    let event_json = format!(
+        "{{\"request_key\":{},\"command\":{command_json},\"actor_workspace_id\":{},\"actor_incarnation\":{},\"workspace_id\":{},\"workspace_incarnation\":{},\"attachment\":{{\"entity_id\":{},\"canonical_path\":{},\"entity_kind\":{}}},\"issue_id\":{},\"result_cursor\":1,\"result_revision\":1,\"resulting_content\":{content_json},\"resulting_state\":\"open\",\"resulting_comment_count\":0,\"history\":{history_json},\"receipt\":{receipt_json}}}",
+        serde_json::to_string(&request_key).unwrap(),
+        serde_json::to_string(&workspace_id).unwrap(),
+        serde_json::to_string(&incarnation).unwrap(),
+        serde_json::to_string(&workspace_id).unwrap(),
+        serde_json::to_string(&incarnation).unwrap(),
+        serde_json::to_string(&entity_id).unwrap(),
+        serde_json::to_string(&path).unwrap(),
+        serde_json::to_string(&entity_kind).unwrap(),
+        serde_json::to_string(&issue_id).unwrap(),
+    );
+    let payload_json = format!("{{\"event\":\"issue_created\",\"mutation\":{event_json}}}");
+
+    let triggers = [
+        "coordination_role_events_no_update",
+        "coordination_issue_events_no_update",
+        "coordination_issue_activity_no_update",
+        "coordination_issue_receipts_no_update",
+    ];
+    let mut trigger_sql = Vec::new();
+    for trigger in triggers {
+        trigger_sql.push(update_trigger(connection, trigger).await);
+        connection
+            .sql_execute_batch(&format!("DROP TRIGGER {trigger};"))
+            .await
+            .expect("drop immutable trigger for legacy fixture");
+    }
+    connection
+        .sql_execute(
+            "UPDATE coordination_issue_events
+             SET event_id = ?, activity_id = ?, event_json = ?",
+            vec![
+                Value::Text(role_event_id.clone()),
+                Value::Text(role_event_id.clone()),
+                Value::Text(event_json),
+            ],
+        )
+        .await
+        .expect("install legacy issue event");
+    connection
+        .sql_execute(
+            "UPDATE coordination_issue_activity
+             SET activity_id = ?, event_id = ?, payload_json = ?",
+            vec![
+                Value::Text(role_event_id.clone()),
+                Value::Text(role_event_id.clone()),
+                Value::Text(history_json),
+            ],
+        )
+        .await
+        .expect("install legacy issue activity");
+    connection
+        .sql_execute(
+            "UPDATE coordination_issue_receipts
+             SET receipt_id = ?, request_key = ?, request_json = ?, result_json = ?",
+            vec![
+                Value::Text(role_event_id.clone()),
+                Value::Text(request_key),
+                Value::Text(command_json),
+                Value::Text(receipt_json),
+            ],
+        )
+        .await
+        .expect("install legacy issue receipt");
+    connection
+        .sql_execute(
+            "UPDATE coordination_role_events
+             SET command_json = ?, payload_json = ?, command_digest = ?
+             WHERE event_id = ?",
+            vec![
+                Value::Text(payload_json.clone()),
+                Value::Text(payload_json.clone()),
+                Value::Text(crate::coordination::sha256::digest_hex(
+                    payload_json.as_bytes(),
+                )),
+                Value::Text(role_event_id),
+            ],
+        )
+        .await
+        .expect("install legacy role event payload");
+    for trigger in trigger_sql {
+        connection
+            .sql_execute_batch(&trigger)
+            .await
+            .expect("restore immutable trigger after legacy fixture");
+    }
+}
+
+fn legacy_create_request_key(path: &str, title: &str, detail: &str, priority: &str) -> String {
+    fn field(material: &mut Vec<u8>, name: &str, value: &[u8]) {
+        material.extend_from_slice(&(name.len() as u64).to_be_bytes());
+        material.extend_from_slice(name.as_bytes());
+        material.extend_from_slice(&(value.len() as u64).to_be_bytes());
+        material.extend_from_slice(value);
+    }
+
+    let mut material = Vec::new();
+    field(&mut material, "contract", b"surgeist.issue.request.v1");
+    field(&mut material, "operation", b"create");
+    field(&mut material, "path", path.as_bytes());
+    field(&mut material, "cursor", &0_u64.to_be_bytes());
+    field(&mut material, "title", title.as_bytes());
+    field(&mut material, "detail", detail.as_bytes());
+    field(&mut material, "priority", priority.as_bytes());
+    crate::coordination::sha256::digest_hex(&material)
 }

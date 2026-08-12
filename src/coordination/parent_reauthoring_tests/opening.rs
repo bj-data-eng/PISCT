@@ -1,12 +1,15 @@
+use std::collections::BTreeMap;
+
 use crate::coordination::{
     domain::LifecycleStage,
+    issues::NormalizedIssueCreate,
     lifecycle::{LifecycleError, StoredActionKind},
     parent_reauthoring::ParentReauthoringOpenCommand,
     parent_reauthoring_storage,
     path::HierarchyPath,
     role::{
-        CoordinatorIssueCommandInput, CoordinatorIssueRequest, IssuePriorityInput,
-        SubmissionOutcome,
+        IssuePriorityInput, SubmissionOutcome,
+        issue_contract::{IssueCreateRequest, IssueCreateRowInput},
     },
     role_tests::{PolicyRepository, checkout_lifecycle_action, lifecycle_store},
     transaction_boundary::StoreSql as _,
@@ -169,18 +172,20 @@ async fn open_retry_is_byte_equal_and_changed_or_stale_intent_has_no_effect() {
         .await
         .unwrap()
         .unwrap();
-    let issue =
-        crate::coordination::issues::NormalizedIssueMutation::try_from(CoordinatorIssueRequest {
-            command: CoordinatorIssueCommandInput::Create {
-                path: "P02/I01/S01/C01".into(),
-                expected_issue_cursor: 0,
-                title: "Later progress".into(),
-                detail: "The original open receipt remains authoritative.".into(),
-                priority: IssuePriorityInput::Low,
-            },
-        })
-        .unwrap();
-    store.mutate_issue(&runtime, issue).await.unwrap();
+    let issue = NormalizedIssueCreate::try_from(IssueCreateRequest {
+        expected_issue_cursor: 0,
+        rows: vec![IssueCreateRowInput {
+            path: "P02/I01/S01/C01".into(),
+            title: "Later progress".into(),
+            body: "The original open receipt remains authoritative.".into(),
+            priority: IssuePriorityInput::Low,
+            labels: Vec::new(),
+            attributes: BTreeMap::new(),
+            references: Vec::new(),
+        }],
+    })
+    .unwrap();
+    store.create_issues(&runtime, issue).await.unwrap();
     assert_eq!(store.open_parent_reauthoring(open).await.unwrap(), first);
     assert_eq!(
         parent_reauthoring_storage::projection_bytes_from_database(&store.database)
