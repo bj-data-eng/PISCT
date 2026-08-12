@@ -87,6 +87,13 @@ pub(super) mod sequence_edit {
     }
 }
 
+pub(super) mod sequence_availability {
+    #[tokio::test]
+    async fn sequence_availability_read_is_deterministic_and_has_no_public_affordance_or_write() {
+        crate::coordination::mcp::tests::sequence_availability::verify_sequence_availability_read_is_deterministic_and_has_no_public_affordance_or_write().await;
+    }
+}
+
 pub(super) mod sequence_review {
     #[tokio::test]
     async fn sequence_review_accepts_only_exact_candidate() {

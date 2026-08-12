@@ -5,6 +5,11 @@ mod planning_review_administration;
 mod planning_review_orchestration;
 mod reducer;
 pub(in crate::coordination) mod sequence;
+#[expect(
+    dead_code,
+    reason = "the private readiness contract intentionally precedes its C05 selection consumer"
+)]
+pub(in crate::coordination) mod sequence_availability;
 
 #[cfg(test)]
 pub(super) use planning_review_orchestration::planning_review_retry_key;

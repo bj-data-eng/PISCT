@@ -215,7 +215,7 @@ impl RemoteName {
         Ok(Self(value))
     }
 
-    fn as_str(&self) -> &str {
+    pub(super) fn as_str(&self) -> &str {
         &self.0
     }
 }
