@@ -2409,7 +2409,8 @@ impl From<IssueActivityProjection> for IssueActivityView {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "operator", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum IssueAttributePredicate {
     Equals { key: String, value: Value },
     ContainsAny { key: String, values: Vec<Value> },
@@ -2467,6 +2468,132 @@ impl TryFrom<IssueAttributePredicateInput> for IssueAttributePredicate {
     }
 }
 
+impl IssueAttributePredicate {
+    pub(super) fn matches(&self, attributes: &IssueAttributes) -> bool {
+        match self {
+            Self::Equals { key, value } => attributes.as_map().get(key) == Some(value),
+            Self::ContainsAny { key, values } => attributes
+                .as_map()
+                .get(key)
+                .and_then(Value::as_array)
+                .is_some_and(|stored| stored.iter().any(|value| values.contains(value))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "sort", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum IssueSearchPosition {
+    Relevance {
+        match_rank: u8,
+        updated_sequence: IssueSequence,
+        issue_id: IssueId,
+    },
+    UpdatedDesc {
+        updated_sequence: IssueSequence,
+        issue_id: IssueId,
+    },
+    CreatedAsc {
+        created_sequence: IssueSequence,
+        issue_id: IssueId,
+    },
+    PriorityDesc {
+        priority: IssuePriority,
+        updated_sequence: IssueSequence,
+        issue_id: IssueId,
+    },
+}
+
+impl IssueSearchPosition {
+    pub(super) const fn relevance(
+        match_rank: u8,
+        updated_sequence: IssueSequence,
+        issue_id: IssueId,
+    ) -> Self {
+        Self::Relevance {
+            match_rank,
+            updated_sequence,
+            issue_id,
+        }
+    }
+
+    pub(super) const fn updated_desc(updated_sequence: IssueSequence, issue_id: IssueId) -> Self {
+        Self::UpdatedDesc {
+            updated_sequence,
+            issue_id,
+        }
+    }
+
+    pub(super) const fn created_asc(created_sequence: IssueSequence, issue_id: IssueId) -> Self {
+        Self::CreatedAsc {
+            created_sequence,
+            issue_id,
+        }
+    }
+
+    pub(super) const fn priority_desc(
+        priority: IssuePriority,
+        updated_sequence: IssueSequence,
+        issue_id: IssueId,
+    ) -> Self {
+        Self::PriorityDesc {
+            priority,
+            updated_sequence,
+            issue_id,
+        }
+    }
+
+    fn matches_sort(&self, sort: IssueSearchSortInput) -> bool {
+        matches!(
+            (self, sort),
+            (
+                Self::Relevance {
+                    match_rank: 0..=5,
+                    ..
+                },
+                IssueSearchSortInput::Relevance
+            ) | (Self::UpdatedDesc { .. }, IssueSearchSortInput::UpdatedDesc)
+                | (Self::CreatedAsc { .. }, IssueSearchSortInput::CreatedAsc)
+                | (
+                    Self::PriorityDesc { .. },
+                    IssueSearchSortInput::PriorityDesc
+                )
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IssueSearchAfter {
+    request_digest: String,
+    issue_cursor: IssueCursor,
+    position: IssueSearchPosition,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(super) struct CanonicalIssueSearchRequest {
+    scope: String,
+    include_descendants: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    query: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    states: Option<Vec<IssueState>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    priorities: Option<Vec<IssuePriority>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    labels_all: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    labels_any: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attributes: Option<Vec<IssueAttributePredicate>>,
+    sort: IssueSearchSortInput,
+    limit: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    issue_cursor: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    after: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct NormalizedIssueSearch {
     scope: HierarchyPath,
@@ -2480,7 +2607,7 @@ pub(super) struct NormalizedIssueSearch {
     sort: IssueSearchSortInput,
     limit: IssuePageLimit,
     issue_cursor: Option<IssueCursor>,
-    after: Option<String>,
+    after: Option<IssueSearchAfter>,
 }
 
 impl TryFrom<IssueSearchRequest> for NormalizedIssueSearch {
@@ -2529,19 +2656,8 @@ impl TryFrom<IssueSearchRequest> for NormalizedIssueSearch {
                 Some(keyed.into_values().collect())
             }
         };
-        let after = request
-            .after
-            .map(|after| {
-                if after.is_empty() || after.len() > 2_048 || after.chars().any(char::is_control) {
-                    Err(IssueModelError::InvalidSearch {
-                        reason: "after cursor is invalid",
-                    })
-                } else {
-                    Ok(after)
-                }
-            })
-            .transpose()?;
-        Ok(Self {
+        let authored_after = request.after;
+        let mut normalized = Self {
             scope: HierarchyPath::parse(&request.scope)?,
             include_descendants: request.include_descendants,
             query: request
@@ -2558,8 +2674,173 @@ impl TryFrom<IssueSearchRequest> for NormalizedIssueSearch {
             sort: request.sort,
             limit: IssuePageLimit::new(request.limit)?,
             issue_cursor: request.issue_cursor.map(IssueCursor::new).transpose()?,
+            after: None,
+        };
+        let first_json = serde_json::to_vec(&normalized.first_request())
+            .expect("normalized issue search request is serializable");
+        if first_json.len() > 1_048_576 {
+            return Err(IssueModelError::InvalidSearch {
+                reason: "normalized request exceeds one MiB",
+            });
+        }
+        if let Some(authored_after) = authored_after {
+            if authored_after.is_empty()
+                || authored_after.len() > 2_048
+                || authored_after.chars().any(char::is_control)
+            {
+                return Err(IssueModelError::InvalidSearch {
+                    reason: "after cursor is invalid",
+                });
+            }
+            let after =
+                serde_json::from_str::<IssueSearchAfter>(&authored_after).map_err(|_| {
+                    IssueModelError::InvalidSearch {
+                        reason: "after cursor is invalid",
+                    }
+                })?;
+            if serde_json::to_string(&after).ok().as_deref() != Some(authored_after.as_str())
+                || Some(after.issue_cursor) != normalized.issue_cursor
+                || after.request_digest != sha256::digest_hex(&first_json)
+                || !after.position.matches_sort(normalized.sort)
+            {
+                return Err(IssueModelError::InvalidSearch {
+                    reason: "after cursor does not bind the normalized first request",
+                });
+            }
+            normalized.after = Some(after);
+        }
+        let complete_json = serde_json::to_vec(&normalized.request_with_cursor())
+            .expect("normalized complete issue search request is serializable");
+        if complete_json.len() > 1_048_576 {
+            return Err(IssueModelError::InvalidSearch {
+                reason: "normalized request exceeds one MiB",
+            });
+        }
+        Ok(normalized)
+    }
+}
+
+impl NormalizedIssueSearch {
+    pub(super) const fn scope(&self) -> &HierarchyPath {
+        &self.scope
+    }
+
+    pub(super) const fn include_descendants(&self) -> bool {
+        self.include_descendants
+    }
+
+    pub(super) fn query(&self) -> Option<&str> {
+        self.query.as_ref().map(IssueSearchLiteral::as_str)
+    }
+
+    pub(super) const fn states(&self) -> Option<&BTreeSet<IssueState>> {
+        self.states.as_ref()
+    }
+
+    pub(super) const fn priorities(&self) -> Option<&BTreeSet<IssuePriority>> {
+        self.priorities.as_ref()
+    }
+
+    pub(super) fn labels_all(&self) -> Option<&[IssueLabel]> {
+        self.labels_all.as_ref().map(|labels| labels.0.as_slice())
+    }
+
+    pub(super) fn labels_any(&self) -> Option<&[IssueLabel]> {
+        self.labels_any.as_ref().map(|labels| labels.0.as_slice())
+    }
+
+    pub(super) fn attributes(&self) -> Option<&[IssueAttributePredicate]> {
+        self.attributes.as_deref()
+    }
+
+    pub(super) const fn sort(&self) -> IssueSearchSortInput {
+        self.sort
+    }
+
+    pub(super) const fn limit(&self) -> usize {
+        self.limit.get() as usize
+    }
+
+    pub(super) const fn issue_cursor(&self) -> Option<IssueCursor> {
+        self.issue_cursor
+    }
+
+    pub(super) fn after(&self) -> Option<&IssueSearchPosition> {
+        self.after.as_ref().map(|after| &after.position)
+    }
+
+    pub(super) fn first_request(&self) -> CanonicalIssueSearchRequest {
+        self.canonical_request(None, None)
+    }
+
+    pub(super) fn continuation_request(
+        &self,
+        cursor: IssueCursor,
+        position: IssueSearchPosition,
+    ) -> Result<CanonicalIssueSearchRequest, IssueModelError> {
+        let first_json = serde_json::to_vec(&self.first_request())
+            .expect("normalized issue search request is serializable");
+        let after = IssueSearchAfter {
+            request_digest: sha256::digest_hex(&first_json),
+            issue_cursor: cursor,
+            position,
+        };
+        let after = serde_json::to_string(&after)
+            .expect("issue search continuation position is serializable");
+        if after.len() > 2_048 {
+            return Err(IssueModelError::InvalidSearch {
+                reason: "server issue search continuation exceeds 2,048 bytes",
+            });
+        }
+        Ok(self.canonical_request(Some(cursor), Some(after)))
+    }
+
+    fn request_with_cursor(&self) -> CanonicalIssueSearchRequest {
+        self.canonical_request(
+            self.issue_cursor,
+            self.after.as_ref().map(|after| {
+                serde_json::to_string(after).expect("normalized after is serializable")
+            }),
+        )
+    }
+
+    fn canonical_request(
+        &self,
+        issue_cursor: Option<IssueCursor>,
+        after: Option<String>,
+    ) -> CanonicalIssueSearchRequest {
+        CanonicalIssueSearchRequest {
+            scope: self.scope.to_string(),
+            include_descendants: self.include_descendants,
+            query: self.query().map(str::to_owned),
+            states: self
+                .states
+                .as_ref()
+                .map(|values| values.iter().copied().collect()),
+            priorities: self
+                .priorities
+                .as_ref()
+                .map(|values| values.iter().copied().collect()),
+            labels_all: self.labels_all.as_ref().map(|labels| {
+                labels
+                    .0
+                    .iter()
+                    .map(|label| label.as_str().to_owned())
+                    .collect()
+            }),
+            labels_any: self.labels_any.as_ref().map(|labels| {
+                labels
+                    .0
+                    .iter()
+                    .map(|label| label.as_str().to_owned())
+                    .collect()
+            }),
+            attributes: self.attributes.clone(),
+            sort: self.sort,
+            limit: self.limit.get(),
+            issue_cursor: issue_cursor.map(IssueCursor::get),
             after,
-        })
+        }
     }
 }
 

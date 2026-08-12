@@ -5,9 +5,14 @@ use rmcp::{
 use serde::Serialize;
 
 use super::concise_output::{
-    AsciiJsonString, ConciseOutputBuilder, ConciseOutputError, MAX_CONCISE_RESPONSE_BYTES,
-    ResponseByteBudget,
+    AsciiJsonString, ConciseOutputBuilder, ConciseOutputError, ContinuationLine,
+    MAX_CONCISE_RESPONSE_BYTES, ResponseByteBudget,
 };
+use super::issues::{
+    IssueCommentCount, IssueCursor, IssueId, IssuePriority, IssueRevision, IssueSearchPosition,
+    IssueState, NormalizedIssueSearch,
+};
+use super::path::HierarchyPath;
 use super::renderer::GenerationPreview;
 use super::tool_registry::ToolHelpView;
 use super::{
@@ -22,6 +27,95 @@ use super::{
 
 pub(super) trait CompactRead {
     fn compact(&self) -> String;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct IssueSearchOutputRow {
+    pub(super) title: String,
+    pub(super) excerpt: String,
+    pub(super) state: IssueState,
+    pub(super) priority: IssuePriority,
+    pub(super) labels: Vec<String>,
+    pub(super) path: HierarchyPath,
+    pub(super) revision: IssueRevision,
+    pub(super) comment_count: IssueCommentCount,
+    pub(super) issue_id: IssueId,
+    pub(super) position: IssueSearchPosition,
+}
+
+pub(super) fn render_issue_search(
+    request: &NormalizedIssueSearch,
+    cursor: IssueCursor,
+    ordered_remaining: &[IssueSearchOutputRow],
+    budget: ResponseByteBudget,
+) -> Result<String, ConciseOutputError> {
+    let cursor_line = format!("--cursor {}\n", cursor.get());
+    let mut output = String::new();
+    let mut suffix = cursor_line.clone();
+    let page_len = request.limit().min(ordered_remaining.len());
+    for (index, row) in ordered_remaining.iter().take(page_len).enumerate() {
+        let rendered = format!(
+            "{} {} {} {} [{}] {} r{} c{} {}\n",
+            AsciiJsonString::new(&row.title),
+            AsciiJsonString::new(&row.excerpt),
+            row.state.as_str(),
+            row.priority.as_str(),
+            row.labels.join(","),
+            row.path,
+            row.revision.get(),
+            row.comment_count.get(),
+            row.issue_id.as_str(),
+        );
+        let has_more = index + 1 < ordered_remaining.len();
+        let next = if has_more {
+            let continuation = request
+                .continuation_request(cursor, row.position.clone())
+                .map_err(|error| ConciseOutputError::Serialization(error.to_string()))?;
+            Some(ContinuationLine::for_serializable(
+                "issue_search",
+                &continuation,
+                ResponseByteBudget::maximum(),
+            )?)
+        } else {
+            None
+        };
+        let next_suffix = format!(
+            "{cursor_line}{}",
+            next.as_ref().map_or("", ContinuationLine::as_str)
+        );
+        let retained = output
+            .len()
+            .checked_add(rendered.len())
+            .and_then(|bytes| bytes.checked_add(next_suffix.len()))
+            .ok_or(ConciseOutputError::ResponseTooLarge)?;
+        if !budget.fits(retained) {
+            if output.is_empty() {
+                return Err(ConciseOutputError::ResponseTooLarge);
+            }
+            break;
+        }
+        output.push_str(&rendered);
+        suffix = next_suffix;
+    }
+    if output.is_empty() && !ordered_remaining.is_empty() {
+        return Err(ConciseOutputError::ResponseTooLarge);
+    }
+    if !budget.fits(output.len().saturating_add(suffix.len())) {
+        return Err(ConciseOutputError::ResponseTooLarge);
+    }
+    output.push_str(&suffix);
+    Ok(output)
+}
+
+pub(super) fn render_issue_search_recovery(
+    request: &NormalizedIssueSearch,
+) -> Result<String, ConciseOutputError> {
+    ContinuationLine::for_serializable(
+        "issue_search",
+        &request.first_request(),
+        ResponseByteBudget::maximum(),
+    )
+    .map(|line| line.as_str().to_owned())
 }
 
 pub(super) fn read_response<T>(
@@ -867,5 +961,112 @@ mod tests {
             structured["result"]["next_issue_id"],
             "018f22d2-0c9a-7cc8-99b3-a0b5546a34c1"
         );
+    }
+
+    #[test]
+    fn issue_search_page_reserves_continuation_and_excludes_lookahead() {
+        use super::super::{
+            concise_output::{ContinuationLine, ResponseByteBudget},
+            issues::{
+                IssueCommentCount, IssueCursor, IssueId, IssuePriority, IssueRevision,
+                IssueSearchPosition, IssueSequence, IssueState, NormalizedIssueSearch,
+            },
+            path::HierarchyPath,
+            role::issue_contract::IssueSearchRequest,
+        };
+
+        let request = serde_json::from_value::<IssueSearchRequest>(serde_json::json!({
+            "scope": "P01",
+            "include_descendants": true,
+            "sort": "updated_desc",
+            "limit": 2
+        }))
+        .expect("search wire");
+        let request = NormalizedIssueSearch::try_from(request).expect("normalized search");
+        let cursor = IssueCursor::new(7).expect("cursor");
+        let first_id = IssueId::parse("018f22d2-0c9a-7cc8-99b3-a0b5546a34c1").expect("UUIDv7");
+        let second_id = IssueId::parse("018f22d2-0c9a-7cc8-99b3-a0b5546a34c2").expect("UUIDv7");
+        let first_position = IssueSearchPosition::updated_desc(
+            IssueSequence::new(2).expect("sequence"),
+            first_id.clone(),
+        );
+        let row = |title: String,
+                   excerpt: String,
+                   issue_id: IssueId,
+                   position: IssueSearchPosition| IssueSearchOutputRow {
+            title,
+            excerpt,
+            state: IssueState::Open,
+            priority: IssuePriority::Normal,
+            labels: vec!["search".into()],
+            path: HierarchyPath::parse("P01/I01").expect("path"),
+            revision: IssueRevision::new(1).expect("revision"),
+            comment_count: IssueCommentCount::new(0).expect("comments"),
+            issue_id,
+            position,
+        };
+        let first = row(
+            "First".into(),
+            "fits exactly".into(),
+            first_id,
+            first_position.clone(),
+        );
+        let lookahead = row(
+            "Second".into(),
+            "é".repeat(512),
+            second_id.clone(),
+            IssueSearchPosition::updated_desc(IssueSequence::new(1).expect("sequence"), second_id),
+        );
+        let first_without_continuation = render_issue_search(
+            &request,
+            cursor,
+            std::slice::from_ref(&first),
+            ResponseByteBudget::maximum(),
+        )
+        .expect("single row");
+        let cursor_line = format!("--cursor {}\n", cursor.get());
+        let first_row = first_without_continuation
+            .strip_suffix(&cursor_line)
+            .expect("cursor suffix");
+        let next_request = request
+            .continuation_request(cursor, first_position)
+            .expect("continuation request");
+        let next = ContinuationLine::for_serializable(
+            "issue_search",
+            &next_request,
+            ResponseByteBudget::maximum(),
+        )
+        .expect("continuation line");
+        let exact_budget = first_row.len() + cursor_line.len() + next.as_str().len();
+        let rendered = render_issue_search(
+            &request,
+            cursor,
+            &[first, lookahead],
+            ResponseByteBudget::new(exact_budget).expect("exact budget"),
+        )
+        .expect("lookahead is uncharged");
+        assert_eq!(
+            rendered,
+            format!("{first_row}{cursor_line}{}", next.as_str())
+        );
+        assert_eq!(rendered.matches("--cursor ").count(), 1);
+        assert_eq!(rendered.matches("--next issue_search ").count(), 1);
+        assert!(matches!(
+            render_issue_search(
+                &request,
+                cursor,
+                &[row(
+                    "First".into(),
+                    "fits exactly".into(),
+                    IssueId::parse("018f22d2-0c9a-7cc8-99b3-a0b5546a34c1").unwrap(),
+                    IssueSearchPosition::updated_desc(
+                        IssueSequence::new(2).unwrap(),
+                        IssueId::parse("018f22d2-0c9a-7cc8-99b3-a0b5546a34c1").unwrap(),
+                    ),
+                )],
+                ResponseByteBudget::new(first_row.len() + cursor_line.len() - 1).unwrap(),
+            ),
+            Err(ConciseOutputError::ResponseTooLarge)
+        ));
     }
 }

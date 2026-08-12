@@ -65,7 +65,7 @@ impl ResponseByteBudget {
         Self(MAX_CONCISE_RESPONSE_BYTES)
     }
 
-    const fn fits(self, bytes: usize) -> bool {
+    pub(super) const fn fits(self, bytes: usize) -> bool {
         bytes <= self.0
     }
 }
@@ -380,6 +380,25 @@ impl ContinuationLine {
     pub(super) fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub(super) fn for_serializable(
+        tool: &str,
+        request: &(impl Serialize + ?Sized),
+        budget: ResponseByteBudget,
+    ) -> Result<Self, ConciseOutputError> {
+        if !is_closed_ascii_token(tool) {
+            return Err(ConciseOutputError::InvalidToken("tool"));
+        }
+        let request = ascii_json(request)?;
+        let line = format!("--next {tool} {request}\n");
+        if !line.is_ascii() || line[..line.len() - 1].contains('\n') {
+            return Err(ConciseOutputError::InvalidToken("continuation"));
+        }
+        if !budget.fits(line.len()) {
+            return Err(ConciseOutputError::ResponseTooLarge);
+        }
+        Ok(Self(line))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -464,7 +483,7 @@ impl ConciseOutputBuilder {
     }
 }
 
-fn ascii_json(value: &(impl Serialize + ?Sized)) -> Result<String, ConciseOutputError> {
+pub(super) fn ascii_json(value: &(impl Serialize + ?Sized)) -> Result<String, ConciseOutputError> {
     let mut bytes = Vec::new();
     value
         .serialize(&mut serde_json::Serializer::with_formatter(

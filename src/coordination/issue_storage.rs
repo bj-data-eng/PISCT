@@ -49,6 +49,57 @@ pub(super) struct StoredFinalIssue {
     pub(super) updated_sequence: IssueSequence,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum StoredIssueSearchSourceKind {
+    Title,
+    Body,
+    Comment,
+    Label,
+    Attribute,
+}
+
+impl StoredIssueSearchSourceKind {
+    pub(super) const fn relevance_rank(self, exact_title: bool) -> u8 {
+        match (self, exact_title) {
+            (Self::Title, true) => 0,
+            (Self::Title, false) => 1,
+            (Self::Body, _) => 2,
+            (Self::Comment, _) => 3,
+            (Self::Label, _) => 4,
+            (Self::Attribute, _) => 5,
+        }
+    }
+
+    fn parse(value: &str) -> Result<Self, LifecycleError> {
+        match value {
+            "title" => Ok(Self::Title),
+            "body" => Ok(Self::Body),
+            "comment" => Ok(Self::Comment),
+            "label" => Ok(Self::Label),
+            "attribute" => Ok(Self::Attribute),
+            _ => Err(LifecycleError::Corrupt(format!(
+                "unsupported issue search source kind '{value}'"
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StoredIssueSearchSource {
+    pub(super) kind: StoredIssueSearchSourceKind,
+    pub(super) ordinal: u64,
+    pub(super) key: String,
+    pub(super) value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StoredIssueSearchCandidate {
+    pub(super) current: IssueCurrent,
+    pub(super) created_sequence: IssueSequence,
+    pub(super) updated_sequence: IssueSequence,
+    pub(super) sources: Vec<StoredIssueSearchSource>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct StoredIssueSummary {
     pub(super) issue_id: IssueId,
@@ -693,6 +744,155 @@ pub(super) async fn read_final_issue(
         ));
     }
     Ok(stored)
+}
+
+pub(super) async fn read_issue_search_candidates(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+) -> Result<Vec<StoredIssueSearchCandidate>, LifecycleError> {
+    let mut issue_rows = connection
+        .sql_query(
+            "SELECT issue_id FROM coordination_issue_current
+             WHERE workspace_id = ? ORDER BY issue_id",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await?;
+    let mut issue_ids = Vec::new();
+    while let Some(row) = issue_rows.next().await? {
+        issue_ids.push(IssueId::parse(row.get::<String>(0)?)?);
+    }
+    drop(issue_rows);
+
+    let mut candidates = Vec::with_capacity(issue_ids.len());
+    for issue_id in issue_ids {
+        let stored = read_final_issue(connection, workspace_id, &issue_id).await?;
+        let mut expected = BTreeSet::<(String, u64, String, String)>::new();
+        expected.insert((
+            "title".into(),
+            0,
+            String::new(),
+            stored.current.content().title().as_str().to_owned(),
+        ));
+        expected.insert((
+            "body".into(),
+            0,
+            String::new(),
+            stored.current.content().body().as_str().to_owned(),
+        ));
+        for (ordinal, label) in stored
+            .current
+            .content()
+            .labels()
+            .as_strings()
+            .into_iter()
+            .enumerate()
+        {
+            expected.insert((
+                "label".into(),
+                ordinal as u64,
+                String::new(),
+                label.to_owned(),
+            ));
+        }
+        let mut attribute_strings = Vec::new();
+        for (key, value) in stored.current.content().attributes().as_map() {
+            collect_attribute_strings(key, value, &mut attribute_strings);
+        }
+        for (ordinal, (key, value)) in attribute_strings.into_iter().enumerate() {
+            if !value.is_empty() {
+                expected.insert(("attribute".into(), ordinal as u64, key, value));
+            }
+        }
+
+        let mut comment_rows = connection
+            .sql_query(
+                "SELECT revision, payload_json FROM coordination_issue_activity
+                 WHERE workspace_id = ? AND issue_id = ? AND action_kind = 'comment'
+                 ORDER BY revision",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(issue_id.as_str().to_owned()),
+                ],
+            )
+            .await?;
+        while let Some(row) = comment_rows.next().await? {
+            let revision = from_i64(row.get::<i64>(0)?)?;
+            let event =
+                serde_json::from_str::<super::issues::IssuePersistedEvent>(&row.get::<String>(1)?)?;
+            let super::issues::IssuePersistedAction::Commented { body } = event.action() else {
+                return Err(LifecycleError::Corrupt(
+                    "issue comment search source has a non-comment event".into(),
+                ));
+            };
+            if event.issue_id() != &issue_id || event.revision().get() != revision {
+                return Err(LifecycleError::Corrupt(
+                    "issue comment search source has inconsistent identity".into(),
+                ));
+            }
+            expected.insert((
+                "comment".into(),
+                revision,
+                String::new(),
+                body.as_str().to_owned(),
+            ));
+        }
+        drop(comment_rows);
+
+        let mut actual = BTreeSet::<(String, u64, String, String)>::new();
+        let mut source_rows = connection
+            .sql_query(
+                "SELECT source_kind, source_ordinal, source_key, value_text
+                 FROM coordination_issue_search_projection
+                 WHERE workspace_id = ? AND issue_id = ?
+                 ORDER BY source_kind, source_ordinal, source_key",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(issue_id.as_str().to_owned()),
+                ],
+            )
+            .await?;
+        while let Some(row) = source_rows.next().await? {
+            let kind = row.get::<String>(0)?;
+            StoredIssueSearchSourceKind::parse(&kind)?;
+            actual.insert((
+                kind,
+                from_i64(row.get::<i64>(1)?)?,
+                row.get::<String>(2)?,
+                row.get::<String>(3)?,
+            ));
+        }
+        if actual != expected {
+            return Err(LifecycleError::Corrupt(
+                "issue search projection differs from complete current issue meaning".into(),
+            ));
+        }
+        let mut sources = actual
+            .into_iter()
+            .map(|(kind, ordinal, key, value)| {
+                Ok(StoredIssueSearchSource {
+                    kind: StoredIssueSearchSourceKind::parse(&kind)?,
+                    ordinal,
+                    key,
+                    value,
+                })
+            })
+            .collect::<Result<Vec<_>, LifecycleError>>()?;
+        sources.sort_by(|left, right| {
+            (left.kind, left.ordinal, &left.key, &left.value).cmp(&(
+                right.kind,
+                right.ordinal,
+                &right.key,
+                &right.value,
+            ))
+        });
+        candidates.push(StoredIssueSearchCandidate {
+            current: stored.current,
+            created_sequence: stored.created_sequence,
+            updated_sequence: stored.updated_sequence,
+            sources,
+        });
+    }
+    Ok(candidates)
 }
 
 pub(super) async fn read_issue_list_page(

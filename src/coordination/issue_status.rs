@@ -1,15 +1,95 @@
 use super::{
-    issue_storage::{self, StoredIssue, StoredIssueSummary},
+    concise_output::{ConciseOutputError, ResponseByteBudget},
+    issue_storage::{
+        self, StoredIssue, StoredIssueSearchCandidate, StoredIssueSearchSource,
+        StoredIssueSearchSourceKind, StoredIssueSummary,
+    },
     issues::{
-        IssueReadPage, IssueReadPageResult, IssueSummary, IssueTotalCount, NormalizedIssueRead,
-        NormalizedIssueReadQuery,
+        IssueReadPage, IssueReadPageResult, IssueSearchPosition, IssueSummary, IssueTotalCount,
+        NormalizedIssueRead, NormalizedIssueReadQuery, NormalizedIssueSearch,
     },
     lifecycle::{LifecycleError, WorkspaceRuntime},
+    read_output::{IssueSearchOutputRow, render_issue_search, render_issue_search_recovery},
+    role::issue_contract::IssueSearchSortInput,
     store::CoordinationStore,
     transaction_boundary::begin_deferred_read,
 };
 
+#[derive(Debug)]
+pub(super) enum IssueSearchError {
+    Lifecycle(LifecycleError),
+    Output(ConciseOutputError),
+    Stale { fresh_recovery: String },
+}
+
+impl IssueSearchError {
+    pub(super) fn fresh_recovery(&self) -> Option<&str> {
+        match self {
+            Self::Stale { fresh_recovery, .. } => Some(fresh_recovery),
+            Self::Lifecycle(_) | Self::Output(_) => None,
+        }
+    }
+}
+
+impl std::fmt::Display for IssueSearchError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Lifecycle(error) => error.fmt(formatter),
+            Self::Output(error) => error.fmt(formatter),
+            Self::Stale { .. } => formatter.write_str("issue search continuation is stale"),
+        }
+    }
+}
+
+impl std::error::Error for IssueSearchError {}
+
+impl From<LifecycleError> for IssueSearchError {
+    fn from(error: LifecycleError) -> Self {
+        Self::Lifecycle(error)
+    }
+}
+
+impl From<ConciseOutputError> for IssueSearchError {
+    fn from(error: ConciseOutputError) -> Self {
+        Self::Output(error)
+    }
+}
+
+impl From<super::issues::IssueModelError> for IssueSearchError {
+    fn from(error: super::issues::IssueModelError) -> Self {
+        Self::Lifecycle(LifecycleError::Issue(error))
+    }
+}
+
 impl CoordinationStore {
+    pub(super) async fn search_issues(
+        &self,
+        actor: &WorkspaceRuntime,
+        search: NormalizedIssueSearch,
+    ) -> Result<String, IssueSearchError> {
+        let mut connection = self.database.connect().map_err(LifecycleError::from)?;
+        let transaction = begin_deferred_read(&mut connection)
+            .await
+            .map_err(LifecycleError::Backend)?;
+        let result = search_in_transaction(&transaction, actor, &search).await;
+        match result {
+            Ok(page) => {
+                transaction
+                    .commit()
+                    .await
+                    .map_err(LifecycleError::Backend)?;
+                Ok(page)
+            }
+            Err(error) => {
+                transaction
+                    .rollback()
+                    .await
+                    .map_err(LifecycleError::Backend)?;
+                Err(error)
+            }
+        }
+    }
+
     pub(super) async fn read_issue_page(
         &self,
         actor: &WorkspaceRuntime,
@@ -29,6 +109,275 @@ impl CoordinationStore {
             }
         }
     }
+}
+
+async fn search_in_transaction(
+    connection: &turso::Connection,
+    actor: &WorkspaceRuntime,
+    search: &NormalizedIssueSearch,
+) -> Result<String, IssueSearchError> {
+    issue_storage::require_live_workspace(
+        connection,
+        actor.workspace_id(),
+        actor.incarnation_id(),
+        actor.provenance_key(),
+        actor.canonical_repository(),
+    )
+    .await?;
+    issue_storage::resolve_attachment(connection, actor.workspace_id(), search.scope()).await?;
+    let cursor = issue_storage::read_cursor(connection, actor.workspace_id()).await?;
+    if let Some(observed) = search.issue_cursor()
+        && observed != cursor
+    {
+        return Err(IssueSearchError::Stale {
+            fresh_recovery: render_issue_search_recovery(search)?,
+        });
+    }
+
+    let candidates =
+        issue_storage::read_issue_search_candidates(connection, actor.workspace_id()).await?;
+    let mut ranked = candidates
+        .into_iter()
+        .filter_map(|candidate| rank_candidate(search, candidate))
+        .collect::<Vec<_>>();
+    ranked.sort_by(|left, right| compare_ranked(search.sort(), left, right));
+    let rows = ranked
+        .into_iter()
+        .map(|ranked| ranked.output(search.sort()))
+        .collect::<Vec<_>>();
+    let remaining = if let Some(after) = search.after() {
+        let position = rows
+            .iter()
+            .position(|row| &row.position == after)
+            .ok_or(super::issues::IssueModelError::InvalidContinuation { field: "after" })?;
+        &rows[position + 1..]
+    } else {
+        rows.as_slice()
+    };
+    render_issue_search(search, cursor, remaining, ResponseByteBudget::maximum())
+        .map_err(Into::into)
+}
+
+#[derive(Debug)]
+struct RankedIssue {
+    candidate: StoredIssueSearchCandidate,
+    match_rank: u8,
+    excerpt: String,
+}
+
+impl RankedIssue {
+    fn output(self, sort: IssueSearchSortInput) -> IssueSearchOutputRow {
+        let current = self.candidate.current;
+        let issue_id = current.issue_id().clone();
+        let position = match sort {
+            IssueSearchSortInput::Relevance => IssueSearchPosition::relevance(
+                self.match_rank,
+                self.candidate.updated_sequence,
+                issue_id.clone(),
+            ),
+            IssueSearchSortInput::UpdatedDesc => {
+                IssueSearchPosition::updated_desc(self.candidate.updated_sequence, issue_id.clone())
+            }
+            IssueSearchSortInput::CreatedAsc => {
+                IssueSearchPosition::created_asc(self.candidate.created_sequence, issue_id.clone())
+            }
+            IssueSearchSortInput::PriorityDesc => IssueSearchPosition::priority_desc(
+                current.content().priority(),
+                self.candidate.updated_sequence,
+                issue_id.clone(),
+            ),
+        };
+        IssueSearchOutputRow {
+            title: current.content().title().as_str().to_owned(),
+            excerpt: self.excerpt,
+            state: current.state(),
+            priority: current.content().priority(),
+            labels: current
+                .content()
+                .labels()
+                .as_strings()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            path: current.path().clone(),
+            revision: current.revision(),
+            comment_count: current.comment_count(),
+            issue_id,
+            position,
+        }
+    }
+}
+
+fn rank_candidate(
+    search: &NormalizedIssueSearch,
+    candidate: StoredIssueSearchCandidate,
+) -> Option<RankedIssue> {
+    let current = &candidate.current;
+    let in_scope = current.path() == search.scope()
+        || (search.include_descendants() && current.path().is_descendant_of(search.scope()));
+    if !in_scope
+        || search
+            .states()
+            .is_some_and(|states| !states.contains(&current.state()))
+        || search
+            .priorities()
+            .is_some_and(|priorities| !priorities.contains(&current.content().priority()))
+        || search.labels_all().is_some_and(|required| {
+            required.iter().any(|label| {
+                !current
+                    .content()
+                    .labels()
+                    .as_strings()
+                    .contains(&label.as_str())
+            })
+        })
+        || search.labels_any().is_some_and(|required| {
+            !required.iter().any(|label| {
+                current
+                    .content()
+                    .labels()
+                    .as_strings()
+                    .contains(&label.as_str())
+            })
+        })
+        || search.attributes().is_some_and(|predicates| {
+            predicates
+                .iter()
+                .any(|predicate| !predicate.matches(current.content().attributes()))
+        })
+    {
+        return None;
+    }
+
+    let (match_rank, excerpt) = if let Some(query) = search.query() {
+        let matched = candidate
+            .sources
+            .iter()
+            .filter_map(|source| {
+                let offset = ascii_case_insensitive_find(&source.value, query)?;
+                let exact_title = source.kind == StoredIssueSearchSourceKind::Title
+                    && source.value.eq_ignore_ascii_case(query);
+                Some((
+                    source.kind.relevance_rank(exact_title),
+                    source.ordinal,
+                    &source.key,
+                    offset,
+                    source,
+                ))
+            })
+            .min_by(|left, right| {
+                (left.0, left.1, left.2, left.3).cmp(&(right.0, right.1, right.2, right.3))
+            })?;
+        (matched.0, excerpt_for_source(matched.4, matched.3))
+    } else {
+        let body = candidate
+            .sources
+            .iter()
+            .find(|source| source.kind == StoredIssueSearchSourceKind::Body)
+            .expect("validated search projection contains one body source");
+        (0, excerpt_for_source(body, 0))
+    };
+    Some(RankedIssue {
+        candidate,
+        match_rank,
+        excerpt,
+    })
+}
+
+fn compare_ranked(
+    sort: IssueSearchSortInput,
+    left: &RankedIssue,
+    right: &RankedIssue,
+) -> std::cmp::Ordering {
+    let left_id = left.candidate.current.issue_id();
+    let right_id = right.candidate.current.issue_id();
+    match sort {
+        IssueSearchSortInput::Relevance => left
+            .match_rank
+            .cmp(&right.match_rank)
+            .then_with(|| {
+                right
+                    .candidate
+                    .updated_sequence
+                    .cmp(&left.candidate.updated_sequence)
+            })
+            .then_with(|| left_id.cmp(right_id)),
+        IssueSearchSortInput::UpdatedDesc => right
+            .candidate
+            .updated_sequence
+            .cmp(&left.candidate.updated_sequence)
+            .then_with(|| left_id.cmp(right_id)),
+        IssueSearchSortInput::CreatedAsc => left
+            .candidate
+            .created_sequence
+            .cmp(&right.candidate.created_sequence)
+            .then_with(|| left_id.cmp(right_id)),
+        IssueSearchSortInput::PriorityDesc => right
+            .candidate
+            .current
+            .content()
+            .priority()
+            .cmp(&left.candidate.current.content().priority())
+            .then_with(|| {
+                right
+                    .candidate
+                    .updated_sequence
+                    .cmp(&left.candidate.updated_sequence)
+            })
+            .then_with(|| left_id.cmp(right_id)),
+    }
+}
+
+fn ascii_case_insensitive_find(value: &str, literal: &str) -> Option<usize> {
+    let mut haystack = value.to_owned();
+    let mut needle = literal.to_owned();
+    haystack.make_ascii_lowercase();
+    needle.make_ascii_lowercase();
+    haystack.find(&needle)
+}
+
+fn excerpt_for_source(source: &StoredIssueSearchSource, match_offset: usize) -> String {
+    let focus = collapse_whitespace(&source.value[..match_offset]).len();
+    clip_excerpt(&collapse_whitespace(&source.value), focus)
+}
+
+fn collapse_whitespace(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn clip_excerpt(value: &str, focus: usize) -> String {
+    const MAXIMUM: usize = 512;
+    const CONTEXT_BEFORE: usize = 192;
+    if value.len() <= MAXIMUM {
+        return value.to_owned();
+    }
+    let mut start = focus.saturating_sub(CONTEXT_BEFORE).min(value.len());
+    while !value.is_char_boundary(start) {
+        start -= 1;
+    }
+    let leading = usize::from(start > 0) * 3;
+    let mut end = (start + MAXIMUM - leading).min(value.len());
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    let trailing = end < value.len();
+    if trailing {
+        while end.saturating_sub(start) + leading + 3 > MAXIMUM {
+            end -= 1;
+            while !value.is_char_boundary(end) {
+                end -= 1;
+            }
+        }
+    }
+    let mut excerpt = String::with_capacity(MAXIMUM);
+    if start > 0 {
+        excerpt.push_str("...");
+    }
+    excerpt.push_str(&value[start..end]);
+    if trailing {
+        excerpt.push_str("...");
+    }
+    excerpt
 }
 
 async fn read_in_transaction(

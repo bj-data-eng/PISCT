@@ -4,6 +4,7 @@ pub(super) mod model;
 pub(super) mod mutation;
 pub(super) mod reader;
 pub(super) mod replay;
+pub(super) mod search;
 
 use super::{
     bootstrap_tests::{canonical_project, child_entry, project_entry, strict_packet},
