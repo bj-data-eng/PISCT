@@ -390,6 +390,9 @@ async fn classify_readable_family(database_path: &Path) -> DatabaseFamilyClassif
     {
         return DatabaseFamilyClassification::from_validation_error(error);
     }
+    if let Err(error) = super::issue_storage::validate_issue_ledger_read_only(&connection).await {
+        return DatabaseFamilyClassification::from_validation_error(error);
+    }
     DatabaseFamilyClassification::new(DatabaseFamilyState::ExactV8)
 }
 
@@ -727,6 +730,7 @@ mod tests {
     use turso::{Builder, Connection, Value};
     use uuid::Uuid;
 
+    use super::super::issue_tests::{create as create_issue, mutate as mutate_issue};
     use super::super::{
         bootstrap::NormalizedBootstrapImport,
         bootstrap_tests::{canonical_projects, child_entry, project_entry, strict_packet},
@@ -1658,6 +1662,134 @@ mod tests {
         );
 
         assert_eq!(tree_snapshot(&root.path), before);
+    }
+
+    #[tokio::test]
+    async fn exact_v8_orphan_issue_current_rejects_startup_without_mutation() {
+        let root = TestRoot::new("p09-c02-t02-orphan-issue-current");
+        let database = root.database();
+        drop(
+            CoordinationStore::open_isolated(&database)
+                .await
+                .expect("fresh exact catalog"),
+        );
+        let direct = Builder::new_local(database.to_str().expect("UTF-8 fixture path"))
+            .build()
+            .await
+            .expect("direct corruption database");
+        direct
+            .connect()
+            .expect("direct corruption connection")
+            .sql_execute_batch(
+                "INSERT INTO coordination_workspace_projection (workspace_id, title)
+                 VALUES ('workspace-1', 'Workspace');
+                 INSERT INTO coordination_entity_projection (
+                     entity_id, workspace_id, kind, parent_entity_id, owner_key,
+                     canonical_path, numeric_code, title, archived, last_sequence
+                 ) VALUES (
+                     'entity-1', 'workspace-1', 'project', NULL, 'workspace',
+                     'P01', 1, 'Project', 0, 1
+                 );
+                 INSERT INTO coordination_issue_metadata (workspace_id, issue_cursor)
+                 VALUES ('workspace-1', 1);
+                 INSERT INTO coordination_issue_current (
+                     issue_id, workspace_id, entity_id, canonical_path, entity_kind,
+                     title, body, priority, state, labels_json, attributes_json,
+                     references_json, revision, comment_count, created_sequence,
+                     updated_sequence
+                 ) VALUES (
+                     '00000000-0000-7000-8000-000000000001', 'workspace-1',
+                     'entity-1', 'P01', 'project', 'Orphan issue', 'No event',
+                     'normal', 'open', '[]', '{}', '[]', 1, 0, 1, 1
+                 );",
+            )
+            .await
+            .expect("structurally exact orphan issue fixture");
+        drop(direct);
+
+        assert_corrupt_ledger_rejection(
+            &root,
+            &database,
+            1,
+            "issue current projection has no authoritative event",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn exact_v8_issue_event_activity_current_search_and_receipt_corruption_preserves_bytes() {
+        for (label, corruption, sequence, reason) in [
+            (
+                "event",
+                "DROP TRIGGER coordination_issue_events_no_update;
+                 UPDATE coordination_issue_events SET event_json = '{}';
+                 CREATE TRIGGER coordination_issue_events_no_update
+                 BEFORE UPDATE ON coordination_issue_events
+                 BEGIN
+                     SELECT RAISE(ABORT, 'coordination issue events are append-only');
+                 END;",
+                1,
+                "issue event does not match its role ledger envelope",
+            ),
+            (
+                "activity",
+                "INSERT INTO coordination_purge_guard (workspace_id)
+                     SELECT workspace_id FROM coordination_issue_activity LIMIT 1;
+                 DELETE FROM coordination_issue_activity;
+                 DELETE FROM coordination_purge_guard;",
+                1,
+                "issue activity does not match its authoritative event",
+            ),
+            (
+                "current",
+                "UPDATE coordination_issue_current SET title = 'Projection drift';",
+                1,
+                "issue current projection does not match its latest event",
+            ),
+            (
+                "search",
+                "UPDATE coordination_issue_search_projection
+                 SET value_text = 'Search drift' WHERE source_kind = 'title';",
+                0,
+                "issue search projection is orphaned or inconsistent",
+            ),
+            (
+                "receipt",
+                "DROP TRIGGER coordination_issue_receipts_no_update;
+                 UPDATE coordination_issue_receipts SET result_json = '{}';
+                 CREATE TRIGGER coordination_issue_receipts_no_update
+                 BEFORE UPDATE ON coordination_issue_receipts
+                 BEGIN
+                     SELECT RAISE(ABORT, 'coordination issue receipts are immutable');
+                 END;",
+                1,
+                "issue receipt does not match its single authoritative event",
+            ),
+        ] {
+            let root = TestRoot::new(&format!("p09-c02-t02-issue-{label}-corrupt"));
+            let database = root.database();
+            let store = CoordinationStore::open_isolated(&database)
+                .await
+                .expect("fresh exact issue catalog");
+            let repository = format!("/workspace/p09-c02-t02-issue-{label}-corrupt");
+            canonical_projects(&store, &repository, &["Issue corruption project"]).await;
+            mutate_issue(&store, &repository, create_issue("P01", 0)).await;
+            drop(store);
+
+            let direct = Builder::new_local(database.to_str().expect("UTF-8 fixture path"))
+                .build()
+                .await
+                .expect("direct corruption database");
+            direct
+                .connect()
+                .expect("direct corruption connection")
+                .sql_execute_batch(corruption)
+                .await
+                .expect("structurally exact semantic corruption");
+            drop(direct);
+
+            assert_corrupt_ledger_rejection(&root, &database, sequence, reason).await;
+        }
     }
 
     #[tokio::test]

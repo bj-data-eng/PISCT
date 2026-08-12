@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use turso::{Connection, Error as TursoError, Value};
 
@@ -15,6 +15,7 @@ use super::{
     },
     lifecycle::LifecycleError,
     path::{EntityKind, HierarchyPath},
+    store::CoordinationStoreError,
     transaction_boundary::StoreSql as _,
 };
 
@@ -191,7 +192,8 @@ pub(super) async fn read_receipt(
 ) -> Result<Option<IssueMutationReceipt>, LifecycleError> {
     let mut rows = connection
         .sql_query(
-            "SELECT workspace_id, incarnation, event_id, issue_id, operation, result_json
+            "SELECT receipt_id, workspace_id, incarnation, operation,
+                    expected_issue_cursor, result_issue_cursor, request_json, result_json
              FROM coordination_issue_receipts
              WHERE actor_workspace_id = ? AND actor_incarnation = ? AND request_key = ?
              LIMIT 2",
@@ -205,17 +207,28 @@ pub(super) async fn read_receipt(
     let Some(row) = rows.next().await? else {
         return Ok(None);
     };
-    let workspace_id = WorkspaceId::parse(row.get::<String>(0)?)?;
-    let incarnation = WorkspaceIncarnationId::parse(row.get::<String>(1)?)?;
-    let _event_id = EventId::parse(row.get::<String>(2)?)?;
-    let issue_id = IssueId::parse(row.get::<String>(3)?)?;
-    let operation = parse_operation(&row.get::<String>(4)?)?;
-    let receipt = serde_json::from_str::<IssueMutationReceipt>(&row.get::<String>(5)?)?;
+    let _receipt_id = EventId::parse(row.get::<String>(0)?)?;
+    let workspace_id = WorkspaceId::parse(row.get::<String>(1)?)?;
+    let incarnation = WorkspaceIncarnationId::parse(row.get::<String>(2)?)?;
+    let stored_operation = row.get::<String>(3)?;
+    let expected_cursor = IssueCursor::new(from_i64(row.get::<i64>(4)?)?)?;
+    let result_cursor = IssueCursor::new(from_i64(row.get::<i64>(5)?)?)?;
+    let command_json = row.get::<String>(6)?;
+    let result_json = row.get::<String>(7)?;
+    let command = serde_json::from_str::<super::issues::IssueMutationCommand>(&command_json)?;
+    let receipt = serde_json::from_str::<IssueMutationReceipt>(&result_json)?;
     if rows.next().await?.is_some()
         || workspace_id != *actor_workspace_id
         || incarnation != *actor_incarnation
-        || receipt.issue_id() != &issue_id
-        || receipt.operation() != operation
+        || IssueRequestKey::for_command(&command) != *request_key
+        || command.expected_cursor() != expected_cursor
+        || expected_cursor.advance()? != result_cursor
+        || receipt.path() != command.path()
+        || receipt.operation() != command.operation()
+        || receipt.issue_cursor() != result_cursor
+        || stored_operation != receipt_storage_operation(command.operation())
+        || serde_json::to_string(&command)? != command_json
+        || serde_json::to_string(&receipt)? != result_json
     {
         return Err(LifecycleError::Corrupt(
             "issue receipt identity or result is inconsistent".into(),
@@ -256,6 +269,76 @@ pub(super) async fn require_live_workspace(
         return Err(LifecycleError::AuthorizationDenied(
             "issue workspace identity is stale or ambiguous".into(),
         ));
+    }
+    Ok(())
+}
+
+async fn update_legacy_search_projection(
+    connection: &Connection,
+    event: &IssueMutationEvent,
+    workspace_id: &str,
+    issue_id: &str,
+) -> Result<(), LifecycleError> {
+    match &event.history {
+        IssueHistoryOperation::Created { content } | IssueHistoryOperation::Edited { content } => {
+            connection
+                .sql_execute(
+                    "DELETE FROM coordination_issue_search_projection
+                     WHERE issue_id = ? AND workspace_id = ?
+                       AND source_kind IN ('title', 'body')",
+                    vec![
+                        Value::Text(issue_id.to_owned()),
+                        Value::Text(workspace_id.to_owned()),
+                    ],
+                )
+                .await?;
+            for (source_kind, value_text) in [
+                ("title", content.title().as_str()),
+                ("body", content.detail().as_str()),
+            ] {
+                let changed = connection
+                    .sql_execute(
+                        "INSERT INTO coordination_issue_search_projection (
+                            workspace_id, issue_id, source_kind, source_ordinal,
+                            source_key, value_text
+                         ) VALUES (?, ?, ?, 0, '', ?)",
+                        vec![
+                            Value::Text(workspace_id.to_owned()),
+                            Value::Text(issue_id.to_owned()),
+                            Value::Text(source_kind.to_owned()),
+                            Value::Text(value_text.to_owned()),
+                        ],
+                    )
+                    .await?;
+                if changed != 1 {
+                    return Err(LifecycleError::Corrupt(
+                        "issue search projection insert did not affect exactly one row".into(),
+                    ));
+                }
+            }
+        }
+        IssueHistoryOperation::Commented { body } => {
+            let changed = connection
+                .sql_execute(
+                    "INSERT INTO coordination_issue_search_projection (
+                        workspace_id, issue_id, source_kind, source_ordinal,
+                        source_key, value_text
+                     ) VALUES (?, ?, 'comment', ?, '', ?)",
+                    vec![
+                        Value::Text(workspace_id.to_owned()),
+                        Value::Text(issue_id.to_owned()),
+                        Value::Integer(to_i64(event.result_revision.get())?),
+                        Value::Text(body.as_str().to_owned()),
+                    ],
+                )
+                .await?;
+            if changed != 1 {
+                return Err(LifecycleError::Corrupt(
+                    "issue comment search insert did not affect exactly one row".into(),
+                ));
+            }
+        }
+        IssueHistoryOperation::StateChanged { .. } => {}
     }
     Ok(())
 }
@@ -374,7 +457,7 @@ pub(super) async fn read_issue(
     let mut rows = connection
         .sql_query(
             "SELECT issue.workspace_id, issue.entity_id, issue.canonical_path,
-                    issue.entity_kind, issue.title, issue.detail, issue.priority, issue.state,
+                    issue.entity_kind, issue.title, issue.body, issue.priority, issue.state,
                     issue.revision, issue.comment_count, issue.created_sequence,
                     issue.updated_sequence,
                     (SELECT COUNT(*) FROM coordination_entity_projection entity
@@ -382,7 +465,7 @@ pub(super) async fn read_issue(
                        AND entity.workspace_id = issue.workspace_id
                        AND entity.canonical_path = issue.canonical_path
                        AND entity.kind = issue.entity_kind)
-             FROM coordination_issues issue WHERE issue.issue_id = ? LIMIT 2",
+             FROM coordination_issue_current issue WHERE issue.issue_id = ? LIMIT 2",
             vec![Value::Text(issue_id.as_str().to_owned())],
         )
         .await?;
@@ -435,7 +518,7 @@ pub(super) async fn read_issue_list_page(
                        AND entity.workspace_id = issue.workspace_id
                        AND entity.canonical_path = issue.canonical_path
                        AND entity.kind = issue.entity_kind)
-             FROM coordination_issues issue
+             FROM coordination_issue_current issue
              WHERE issue.workspace_id = ?
              ORDER BY issue.issue_id",
             vec![Value::Text(selection.workspace_id.to_string())],
@@ -525,11 +608,10 @@ pub(super) async fn read_issue_history_page(
     let mut rows = connection
         .sql_query(
             "SELECT history.issue_id, history.revision, history.workspace_id,
-                    history.operation, runtime.provenance_key, history.event_sequence,
-                    history.workspace_sequence, history.payload_json,
-                    history.resulting_priority, history.resulting_state,
+                    history.action_kind, runtime.provenance_key, history.role_event_sequence,
+                    history.role_workspace_sequence, history.payload_json,
                     history.actor_incarnation
-             FROM coordination_issue_history history
+             FROM coordination_issue_activity history
              LEFT JOIN coordination_workspace_runtime runtime
                ON runtime.workspace_id = history.actor_workspace_id
               AND runtime.incarnation = history.actor_incarnation
@@ -545,20 +627,22 @@ pub(super) async fn read_issue_history_page(
     let mut after_found = after.is_none();
     let mut has_more = false;
     let mut expected_revision = 1_u64;
+    let mut resulting_priority = None;
+    let mut resulting_state = None;
     while let Some(row) = rows.next().await? {
         let issue_id = IssueId::parse(row.get::<String>(0)?)?;
         let revision = IssueRevision::new(from_i64(row.get::<i64>(1)?)?)?;
         let workspace_id = WorkspaceId::parse(row.get::<String>(2)?)?;
-        let operation_text = row.get::<String>(3)?;
+        let action_kind = row.get::<String>(3)?;
         let provenance = row.get::<Option<String>>(4)?.ok_or_else(|| {
             LifecycleError::Corrupt("issue history actor workspace is missing".into())
         })?;
-        let _actor_incarnation = WorkspaceIncarnationId::parse(row.get::<String>(10)?)?;
+        let _actor_incarnation = WorkspaceIncarnationId::parse(row.get::<String>(8)?)?;
         let operation = serde_json::from_str::<IssueHistoryOperation>(&row.get::<String>(7)?)?;
         if issue_id != issue.issue_id
             || workspace_id != issue.workspace_id
             || revision.get() != expected_revision
-            || operation_text != history_operation_text(&operation)
+            || action_kind != operation_text(history_operation(&operation))
         {
             return Err(LifecycleError::Corrupt(
                 "stored issue history row is inconsistent".into(),
@@ -567,6 +651,34 @@ pub(super) async fn read_issue_history_page(
         expected_revision = expected_revision
             .checked_add(1)
             .ok_or(IssueModelError::RevisionExhausted)?;
+        match &operation {
+            IssueHistoryOperation::Created { content }
+                if revision.get() == 1
+                    && resulting_priority.is_none()
+                    && resulting_state.is_none() =>
+            {
+                resulting_priority = Some(content.priority());
+                resulting_state = Some(IssueState::Open);
+            }
+            IssueHistoryOperation::Edited { content }
+                if resulting_priority.is_some() && resulting_state.is_some() =>
+            {
+                resulting_priority = Some(content.priority());
+            }
+            IssueHistoryOperation::Commented { .. }
+                if resulting_priority.is_some() && resulting_state.is_some() => {}
+            IssueHistoryOperation::StateChanged { from, to, .. }
+                if resulting_priority.is_some() && resulting_state == Some(*from) =>
+            {
+                from.ensure_transition(*to)?;
+                resulting_state = Some(*to);
+            }
+            _ => {
+                return Err(LifecycleError::Corrupt(
+                    "stored issue history transition is inconsistent".into(),
+                ));
+            }
+        }
         let entry = IssueHistoryEntry::new(
             issue_id,
             revision,
@@ -574,8 +686,8 @@ pub(super) async fn read_issue_history_page(
             IssueSequence::new(from_i64(row.get::<i64>(5)?)?)?,
             IssueSequence::new(from_i64(row.get::<i64>(6)?)?)?,
             operation,
-            parse_priority(&row.get::<String>(8)?)?,
-            parse_state(&row.get::<String>(9)?)?,
+            resulting_priority.expect("validated issue priority"),
+            resulting_state.expect("validated issue state"),
         );
         if after.is_some_and(|after| after == revision) {
             after_found = true;
@@ -599,6 +711,12 @@ pub(super) async fn read_issue_history_page(
     {
         return Err(LifecycleError::Corrupt(
             "issue history does not cover the current revision".into(),
+        ));
+    }
+    if resulting_priority != Some(issue.content.priority()) || resulting_state != Some(issue.state)
+    {
+        return Err(LifecycleError::Corrupt(
+            "issue history does not produce the current issue state".into(),
         ));
     }
     if !after_found {
@@ -628,11 +746,51 @@ pub(super) async fn persist_event(
 ) -> Result<(), LifecycleError> {
     let event_sequence = to_i64(event_sequence)?;
     let workspace_sequence = to_i64(workspace_sequence)?;
+    let event_identity = event_id.to_string();
+    let issue_identity = event.issue_id.as_str().to_owned();
+    let workspace_identity = event.workspace_id.to_string();
+    let path = event.attachment.canonical_path.to_string();
+    let action_kind = operation_text(event.operation()).to_owned();
+    let event_json = serde_json::to_string(event)?;
+    let history_json = serde_json::to_string(&event.history)?;
+    let command_json = serde_json::to_string(&event.command)?;
+    let receipt_json = serde_json::to_string(&event.receipt)?;
+    let changed = connection
+        .sql_execute(
+            "INSERT INTO coordination_issue_events (
+                event_id, activity_id, workspace_id, workspace_incarnation, issue_id,
+                canonical_path, revision, issue_cursor, role_event_sequence,
+                role_workspace_sequence, actor_workspace_id, actor_incarnation,
+                batch_ordinal, action_ordinal, action_kind, event_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)",
+            vec![
+                Value::Text(event_identity.clone()),
+                Value::Text(event_identity.clone()),
+                Value::Text(workspace_identity.clone()),
+                Value::Text(event.workspace_incarnation.to_string()),
+                Value::Text(issue_identity.clone()),
+                Value::Text(path.clone()),
+                Value::Integer(to_i64(event.result_revision.get())?),
+                Value::Integer(to_i64(event.result_cursor.get())?),
+                Value::Integer(event_sequence),
+                Value::Integer(workspace_sequence),
+                Value::Text(event.actor_workspace_id.to_string()),
+                Value::Text(event.actor_incarnation.to_string()),
+                Value::Text(action_kind.clone()),
+                Value::Text(event_json),
+            ],
+        )
+        .await?;
+    if changed != 1 {
+        return Err(LifecycleError::Corrupt(
+            "issue event insert did not affect exactly one row".into(),
+        ));
+    }
     let values = vec![
-        Value::Text(event.issue_id.as_str().to_owned()),
-        Value::Text(event.workspace_id.to_string()),
+        Value::Text(issue_identity.clone()),
+        Value::Text(workspace_identity.clone()),
         Value::Text(event.attachment.entity_id.to_string()),
-        Value::Text(event.attachment.canonical_path.to_string()),
+        Value::Text(path.clone()),
         Value::Text(entity_kind_text(event.attachment.entity_kind).to_owned()),
         Value::Text(event.resulting_content.title().as_str().to_owned()),
         Value::Text(event.resulting_content.detail().as_str().to_owned()),
@@ -648,11 +806,12 @@ pub(super) async fn persist_event(
             insert.push(Value::Integer(event_sequence));
             let changed = connection
                 .sql_execute(
-                    "INSERT INTO coordination_issues (
+                    "INSERT INTO coordination_issue_current (
                         issue_id, workspace_id, entity_id, canonical_path, entity_kind,
-                        title, detail, priority, state, revision, comment_count,
-                        created_sequence, updated_sequence
-                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        title, body, priority, state, labels_json, attributes_json,
+                        references_json, revision, comment_count, created_sequence,
+                        updated_sequence
+                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '{}', '[]', ?, ?, ?, ?)",
                     insert,
                 )
                 .await?;
@@ -665,8 +824,8 @@ pub(super) async fn persist_event(
         IssueOperation::Edit | IssueOperation::Comment | IssueOperation::Transition => {
             let changed = connection
                 .sql_execute(
-                    "UPDATE coordination_issues SET
-                        title = ?, detail = ?, priority = ?, state = ?, revision = ?,
+                    "UPDATE coordination_issue_current SET
+                        title = ?, body = ?, priority = ?, state = ?, revision = ?,
                         comment_count = ?, updated_sequence = ?
                      WHERE issue_id = ? AND workspace_id = ?",
                     vec![
@@ -691,24 +850,24 @@ pub(super) async fn persist_event(
     }
     let changed = connection
         .sql_execute(
-            "INSERT INTO coordination_issue_history (
-                issue_id, revision, workspace_id, operation, actor_workspace_id,
-                actor_incarnation, event_id, event_sequence, workspace_sequence,
-                payload_json, resulting_priority, resulting_state
+            "INSERT INTO coordination_issue_activity (
+                activity_id, event_id, issue_id, revision, workspace_id, canonical_path,
+                action_kind, actor_workspace_id, actor_incarnation, role_event_sequence,
+                role_workspace_sequence, payload_json
              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             vec![
-                Value::Text(event.issue_id.as_str().to_owned()),
+                Value::Text(event_identity.clone()),
+                Value::Text(event_identity.clone()),
+                Value::Text(issue_identity.clone()),
                 Value::Integer(to_i64(event.result_revision.get())?),
-                Value::Text(event.workspace_id.to_string()),
-                Value::Text(history_operation_text(&event.history).to_owned()),
+                Value::Text(workspace_identity.clone()),
+                Value::Text(path),
+                Value::Text(action_kind),
                 Value::Text(event.actor_workspace_id.to_string()),
                 Value::Text(event.actor_incarnation.to_string()),
-                Value::Text(event_id.to_string()),
                 Value::Integer(event_sequence),
                 Value::Integer(workspace_sequence),
-                Value::Text(serde_json::to_string(&event.history)?),
-                Value::Text(event.resulting_content.priority().as_str().to_owned()),
-                Value::Text(event.resulting_state.as_str().to_owned()),
+                Value::Text(history_json),
             ],
         )
         .await?;
@@ -720,19 +879,22 @@ pub(super) async fn persist_event(
     let changed = connection
         .sql_execute(
             "INSERT INTO coordination_issue_receipts (
-                actor_workspace_id, actor_incarnation, request_key, workspace_id,
-                incarnation, event_id, issue_id, operation, result_json
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                receipt_id, actor_workspace_id, actor_incarnation, request_key,
+                workspace_id, incarnation, operation, expected_issue_cursor,
+                result_issue_cursor, request_json, result_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             vec![
+                Value::Text(event_identity),
                 Value::Text(event.actor_workspace_id.to_string()),
                 Value::Text(event.actor_incarnation.to_string()),
                 Value::Text(event.request_key.as_str().to_owned()),
-                Value::Text(event.workspace_id.to_string()),
+                Value::Text(workspace_identity.clone()),
                 Value::Text(event.workspace_incarnation.to_string()),
-                Value::Text(event_id.to_string()),
-                Value::Text(event.issue_id.as_str().to_owned()),
-                Value::Text(operation_text(event.operation()).to_owned()),
-                Value::Text(serde_json::to_string(&event.receipt)?),
+                Value::Text(receipt_storage_operation(event.operation()).to_owned()),
+                Value::Integer(to_i64(event.command.expected_cursor().get())?),
+                Value::Integer(to_i64(event.result_cursor.get())?),
+                Value::Text(command_json),
+                Value::Text(receipt_json),
             ],
         )
         .await?;
@@ -741,6 +903,8 @@ pub(super) async fn persist_event(
             "issue receipt insert did not affect exactly one row".into(),
         ));
     }
+    update_legacy_search_projection(connection, event, &workspace_identity, &issue_identity)
+        .await?;
     let changed = connection
         .sql_execute(
             "UPDATE coordination_issue_metadata SET issue_cursor = ? WHERE workspace_id = ?",
@@ -803,18 +967,6 @@ fn parse_state(value: &str) -> Result<IssueState, LifecycleError> {
     }
 }
 
-fn parse_operation(value: &str) -> Result<IssueOperation, LifecycleError> {
-    match value {
-        "create" => Ok(IssueOperation::Create),
-        "edit" => Ok(IssueOperation::Edit),
-        "comment" => Ok(IssueOperation::Comment),
-        "transition" => Ok(IssueOperation::Transition),
-        _ => Err(LifecycleError::Corrupt(
-            "stored issue receipt operation is invalid".into(),
-        )),
-    }
-}
-
 const fn operation_text(operation: IssueOperation) -> &'static str {
     match operation {
         IssueOperation::Create => "create",
@@ -824,12 +976,19 @@ const fn operation_text(operation: IssueOperation) -> &'static str {
     }
 }
 
-const fn history_operation_text(operation: &IssueHistoryOperation) -> &'static str {
+const fn history_operation(operation: &IssueHistoryOperation) -> IssueOperation {
     match operation {
-        IssueHistoryOperation::Created { .. } => "created",
-        IssueHistoryOperation::Edited { .. } => "edited",
-        IssueHistoryOperation::Commented { .. } => "commented",
-        IssueHistoryOperation::StateChanged { .. } => "state_changed",
+        IssueHistoryOperation::Created { .. } => IssueOperation::Create,
+        IssueHistoryOperation::Edited { .. } => IssueOperation::Edit,
+        IssueHistoryOperation::Commented { .. } => IssueOperation::Comment,
+        IssueHistoryOperation::StateChanged { .. } => IssueOperation::Transition,
+    }
+}
+
+const fn receipt_storage_operation(operation: IssueOperation) -> &'static str {
+    match operation {
+        IssueOperation::Create => "create",
+        IssueOperation::Edit | IssueOperation::Comment | IssueOperation::Transition => "update",
     }
 }
 
@@ -853,6 +1012,505 @@ const fn entity_kind_text(kind: EntityKind) -> &'static str {
         EntityKind::Sequence => "sequence",
         EntityKind::Cycle => "cycle",
         EntityKind::Task => "task",
+    }
+}
+
+pub(super) async fn validate_issue_ledger_read_only(
+    connection: &Connection,
+) -> Result<(), CoordinationStoreError> {
+    for (reason, query) in [
+        (
+            "issue current projection has no authoritative event",
+            "SELECT current.updated_sequence
+             FROM coordination_issue_current current
+             LEFT JOIN coordination_issue_events event
+               ON event.workspace_id = current.workspace_id
+              AND event.issue_id = current.issue_id
+             WHERE event.event_id IS NULL LIMIT 1",
+        ),
+        (
+            "issue event has no current projection",
+            "SELECT event.role_event_sequence
+             FROM coordination_issue_events event
+             LEFT JOIN coordination_issue_current current
+               ON current.workspace_id = event.workspace_id
+              AND current.issue_id = event.issue_id
+             WHERE current.issue_id IS NULL LIMIT 1",
+        ),
+        (
+            "issue metadata does not cover every workspace exactly",
+            "SELECT 0
+             FROM coordination_workspace_projection workspace
+             LEFT JOIN coordination_issue_metadata metadata
+               ON metadata.workspace_id = workspace.workspace_id
+             WHERE metadata.workspace_id IS NULL
+             UNION ALL
+             SELECT 0
+             FROM coordination_issue_metadata metadata
+             LEFT JOIN coordination_workspace_projection workspace
+               ON workspace.workspace_id = metadata.workspace_id
+             WHERE workspace.workspace_id IS NULL
+             LIMIT 1",
+        ),
+        (
+            "issue cursor does not match its single-operation ledger",
+            "SELECT 0
+             FROM coordination_issue_metadata metadata
+             WHERE metadata.issue_cursor <> (
+                 SELECT COUNT(*) FROM coordination_issue_events event
+                 WHERE event.workspace_id = metadata.workspace_id
+             )
+                OR metadata.issue_cursor <> COALESCE((
+                    SELECT MAX(event.issue_cursor)
+                    FROM coordination_issue_events event
+                    WHERE event.workspace_id = metadata.workspace_id
+                ), 0)
+             LIMIT 1",
+        ),
+        (
+            "issue event does not match its role ledger envelope",
+            "SELECT event.role_event_sequence
+             FROM coordination_issue_events event
+             LEFT JOIN coordination_role_events role
+               ON role.sequence = event.role_event_sequence
+              AND role.workspace_sequence = event.role_workspace_sequence
+              AND role.event_id = event.event_id
+              AND role.workspace_id = event.workspace_id
+             WHERE role.event_id IS NULL
+                OR role.command_kind <> CASE event.action_kind
+                    WHEN 'create' THEN 'issue_created'
+                    WHEN 'edit' THEN 'issue_edited'
+                    WHEN 'comment' THEN 'issue_commented'
+                    WHEN 'transition' THEN 'issue_state_changed'
+                END
+                OR role.subject_path <> event.canonical_path
+                OR json(role.payload_json) <> json(role.command_json)
+                OR json_extract(role.payload_json, '$.mutation') IS NULL
+                OR json(event.event_json) <> json(json_extract(role.payload_json, '$.mutation'))
+             LIMIT 1",
+        ),
+        (
+            "issue event sequence or projection fields are inconsistent",
+            "SELECT event.role_event_sequence
+             FROM coordination_issue_events event
+             WHERE event.batch_ordinal <> 0 OR event.action_ordinal <> 0
+                OR event.activity_id <> event.event_id
+                OR event.revision <> (
+                    SELECT COUNT(*) FROM coordination_issue_events preceding
+                    WHERE preceding.workspace_id = event.workspace_id
+                      AND preceding.issue_id = event.issue_id
+                      AND preceding.revision <= event.revision
+                )
+                OR event.issue_cursor <> (
+                    SELECT COUNT(*) FROM coordination_issue_events preceding
+                    WHERE preceding.workspace_id = event.workspace_id
+                      AND preceding.issue_cursor <= event.issue_cursor
+                )
+                OR (event.revision = 1) <> (event.action_kind = 'create')
+                OR json_extract(event.event_json, '$.workspace_id') <> event.workspace_id
+                OR json_extract(event.event_json, '$.workspace_incarnation')
+                     <> event.workspace_incarnation
+                OR json_extract(event.event_json, '$.issue_id') <> event.issue_id
+                OR json_extract(event.event_json, '$.attachment.canonical_path')
+                     <> event.canonical_path
+                OR json_extract(event.event_json, '$.result_revision') <> event.revision
+                OR json_extract(event.event_json, '$.result_cursor') <> event.issue_cursor
+                OR json_extract(event.event_json, '$.actor_workspace_id')
+                     <> event.actor_workspace_id
+                OR json_extract(event.event_json, '$.actor_incarnation')
+                     <> event.actor_incarnation
+             LIMIT 1",
+        ),
+        (
+            "issue activity does not match its authoritative event",
+            "SELECT COALESCE(activity.role_event_sequence, event.role_event_sequence, 0)
+             FROM coordination_issue_events event
+             LEFT JOIN coordination_issue_activity activity
+               ON activity.event_id = event.event_id
+             WHERE activity.event_id IS NULL
+                OR activity.activity_id <> event.activity_id
+                OR activity.issue_id <> event.issue_id
+                OR activity.revision <> event.revision
+                OR activity.workspace_id <> event.workspace_id
+                OR activity.canonical_path <> event.canonical_path
+                OR activity.action_kind <> event.action_kind
+                OR activity.actor_workspace_id <> event.actor_workspace_id
+                OR activity.actor_incarnation <> event.actor_incarnation
+                OR activity.role_event_sequence <> event.role_event_sequence
+                OR activity.role_workspace_sequence <> event.role_workspace_sequence
+                OR json(activity.payload_json) <> json(json_extract(event.event_json, '$.history'))
+             UNION ALL
+             SELECT activity.role_event_sequence
+             FROM coordination_issue_activity activity
+             LEFT JOIN coordination_issue_events event ON event.event_id = activity.event_id
+             WHERE event.event_id IS NULL
+             LIMIT 1",
+        ),
+        (
+            "issue current projection does not match its latest event",
+            "SELECT current.updated_sequence
+             FROM coordination_issue_current current
+             JOIN coordination_issue_events latest
+               ON latest.workspace_id = current.workspace_id
+              AND latest.issue_id = current.issue_id
+              AND latest.revision = current.revision
+             WHERE current.entity_id <> json_extract(latest.event_json, '$.attachment.entity_id')
+                OR current.canonical_path <> latest.canonical_path
+                OR current.entity_kind <> json_extract(latest.event_json, '$.attachment.entity_kind')
+                OR current.title <> json_extract(latest.event_json, '$.resulting_content.title')
+                OR current.body <> json_extract(latest.event_json, '$.resulting_content.detail')
+                OR current.priority <> json_extract(latest.event_json, '$.resulting_content.priority')
+                OR current.state <> json_extract(latest.event_json, '$.resulting_state')
+                OR current.comment_count
+                     <> json_extract(latest.event_json, '$.resulting_comment_count')
+                OR current.created_sequence <> (
+                    SELECT MIN(event.role_event_sequence)
+                    FROM coordination_issue_events event
+                    WHERE event.workspace_id = current.workspace_id
+                      AND event.issue_id = current.issue_id
+                )
+                OR current.updated_sequence <> latest.role_event_sequence
+                OR current.labels_json <> '[]'
+                OR current.attributes_json <> '{}'
+                OR current.references_json <> '[]'
+             LIMIT 1",
+        ),
+        (
+            "legacy issue projection unexpectedly owns final classification rows",
+            "SELECT 0 FROM coordination_issue_labels
+             UNION ALL SELECT 0 FROM coordination_issue_attribute_values
+             UNION ALL SELECT 0 FROM coordination_issue_references
+             LIMIT 1",
+        ),
+        (
+            "issue search projection is orphaned or inconsistent",
+            "SELECT 0
+             FROM coordination_issue_search_projection search
+             LEFT JOIN coordination_issue_current current
+               ON current.workspace_id = search.workspace_id
+              AND current.issue_id = search.issue_id
+             LEFT JOIN coordination_issue_activity activity
+               ON activity.workspace_id = search.workspace_id
+              AND activity.issue_id = search.issue_id
+              AND activity.revision = search.source_ordinal
+              AND activity.action_kind = 'comment'
+             WHERE current.issue_id IS NULL OR search.source_key <> ''
+                OR (search.source_kind = 'title'
+                    AND (search.source_ordinal <> 0 OR search.value_text <> current.title))
+                OR (search.source_kind = 'body'
+                    AND (search.source_ordinal <> 0 OR search.value_text <> current.body))
+                OR (search.source_kind = 'comment'
+                    AND (activity.activity_id IS NULL
+                         OR search.value_text <> json_extract(activity.payload_json, '$.body')))
+                OR search.source_kind NOT IN ('title', 'body', 'comment')
+             LIMIT 1",
+        ),
+        (
+            "issue search projection does not exactly cover current text and comments",
+            "SELECT current.updated_sequence
+             FROM coordination_issue_current current
+             WHERE 1 <> (SELECT COUNT(*) FROM coordination_issue_search_projection search
+                          WHERE search.workspace_id = current.workspace_id
+                            AND search.issue_id = current.issue_id
+                            AND search.source_kind = 'title')
+                OR 1 <> (SELECT COUNT(*) FROM coordination_issue_search_projection search
+                          WHERE search.workspace_id = current.workspace_id
+                            AND search.issue_id = current.issue_id
+                            AND search.source_kind = 'body')
+                OR (SELECT COUNT(*) FROM coordination_issue_search_projection search
+                    WHERE search.workspace_id = current.workspace_id
+                      AND search.issue_id = current.issue_id
+                      AND search.source_kind = 'comment')
+                   <> (SELECT COUNT(*) FROM coordination_issue_activity activity
+                       WHERE activity.workspace_id = current.workspace_id
+                         AND activity.issue_id = current.issue_id
+                         AND activity.action_kind = 'comment')
+             LIMIT 1",
+        ),
+        (
+            "issue receipt does not match its single authoritative event",
+            "SELECT COALESCE(event.role_event_sequence, 0)
+             FROM coordination_issue_receipts receipt
+             LEFT JOIN coordination_issue_events event
+               ON event.workspace_id = receipt.workspace_id
+              AND event.issue_cursor = receipt.result_issue_cursor
+             WHERE event.event_id IS NULL
+                OR receipt.receipt_id <> event.event_id
+                OR receipt.actor_workspace_id <> event.actor_workspace_id
+                OR receipt.actor_incarnation <> event.actor_incarnation
+                OR receipt.incarnation <> event.workspace_incarnation
+                OR receipt.expected_issue_cursor + 1 <> receipt.result_issue_cursor
+                OR receipt.operation <> CASE event.action_kind
+                    WHEN 'create' THEN 'create' ELSE 'update' END
+                OR receipt.request_key <> json_extract(event.event_json, '$.request_key')
+                OR json(receipt.request_json) <> json(json_extract(event.event_json, '$.command'))
+                OR json(receipt.result_json) <> json(json_extract(event.event_json, '$.receipt'))
+             UNION ALL
+             SELECT event.role_event_sequence
+             FROM coordination_issue_events event
+             LEFT JOIN coordination_issue_receipts receipt
+               ON receipt.workspace_id = event.workspace_id
+              AND receipt.result_issue_cursor = event.issue_cursor
+             WHERE receipt.receipt_id IS NULL
+             LIMIT 1",
+        ),
+    ] {
+        let mut rows = connection.sql_query(query, Vec::<Value>::new()).await?;
+        if let Some(row) = rows.next().await? {
+            let sequence = row
+                .get::<i64>(0)
+                .ok()
+                .and_then(|value| u64::try_from(value).ok())
+                .unwrap_or(0);
+            return Err(issue_corrupt(sequence, reason));
+        }
+    }
+
+    validate_typed_issue_events(connection).await
+}
+
+async fn validate_typed_issue_events(
+    connection: &Connection,
+) -> Result<(), CoordinationStoreError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT role_event_sequence, role_workspace_sequence, event_id, activity_id,
+                    workspace_id, workspace_incarnation, issue_id, canonical_path,
+                    revision, issue_cursor, actor_workspace_id, actor_incarnation,
+                    action_kind, event_json
+             FROM coordination_issue_events
+             ORDER BY role_event_sequence",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    let mut expected_current = BTreeMap::<String, StoredIssue>::new();
+    let mut workspace_cursors = BTreeMap::<String, IssueCursor>::new();
+    while let Some(row) = rows.next().await? {
+        let sequence = u64::try_from(row.get::<i64>(0)?)
+            .map_err(|_| issue_corrupt(0, "issue role event sequence is negative"))?;
+        let workspace_sequence = u64::try_from(row.get::<i64>(1)?)
+            .map_err(|_| issue_corrupt(sequence, "issue workspace sequence is negative"))?;
+        let stored_event_id = EventId::parse(row.get::<String>(2)?)
+            .map_err(|error| issue_corrupt(sequence, error))?;
+        let stored_activity_id = EventId::parse(row.get::<String>(3)?)
+            .map_err(|error| issue_corrupt(sequence, error))?;
+        let stored_workspace = WorkspaceId::parse(row.get::<String>(4)?)
+            .map_err(|error| issue_corrupt(sequence, error))?;
+        let stored_incarnation = WorkspaceIncarnationId::parse(row.get::<String>(5)?)
+            .map_err(|error| issue_corrupt(sequence, error))?;
+        let stored_issue = IssueId::parse(row.get::<String>(6)?)
+            .map_err(|error| issue_corrupt(sequence, error))?;
+        let stored_path = HierarchyPath::parse(&row.get::<String>(7)?)
+            .map_err(|error| issue_corrupt(sequence, error))?;
+        let stored_revision = IssueRevision::new(
+            u64::try_from(row.get::<i64>(8)?)
+                .map_err(|_| issue_corrupt(sequence, "issue revision is negative"))?,
+        )
+        .map_err(|error| issue_corrupt(sequence, error))?;
+        let stored_cursor = IssueCursor::new(
+            u64::try_from(row.get::<i64>(9)?)
+                .map_err(|_| issue_corrupt(sequence, "issue cursor is negative"))?,
+        )
+        .map_err(|error| issue_corrupt(sequence, error))?;
+        let stored_actor = WorkspaceId::parse(row.get::<String>(10)?)
+            .map_err(|error| issue_corrupt(sequence, error))?;
+        let stored_actor_incarnation = WorkspaceIncarnationId::parse(row.get::<String>(11)?)
+            .map_err(|error| issue_corrupt(sequence, error))?;
+        let stored_action = row.get::<String>(12)?;
+        let event_json = row.get::<String>(13)?;
+        let event = serde_json::from_str::<IssueMutationEvent>(&event_json)
+            .map_err(|error| issue_corrupt(sequence, format!("invalid issue event: {error}")))?;
+        let workspace_key = stored_workspace.to_string();
+        let issue_key = stored_issue.as_str().to_owned();
+        let expected_cursor = workspace_cursors
+            .get(&workspace_key)
+            .copied()
+            .unwrap_or(IssueCursor::new(0).map_err(|error| issue_corrupt(sequence, error))?);
+        let prior = expected_current.get(&issue_key);
+        let semantic_ok = stored_event_id == stored_activity_id
+            && event.workspace_id == stored_workspace
+            && event.workspace_incarnation == stored_incarnation
+            && event.actor_workspace_id == stored_actor
+            && event.actor_incarnation == stored_actor_incarnation
+            && event.issue_id == stored_issue
+            && event.attachment.canonical_path == stored_path
+            && event.result_revision == stored_revision
+            && event.result_cursor == stored_cursor
+            && event.command.expected_cursor() == expected_cursor
+            && expected_cursor.advance().ok() == Some(stored_cursor)
+            && event.command.path() == &stored_path
+            && event.request_key == IssueRequestKey::for_command(&event.command)
+            && event.receipt.issue_id() == &stored_issue
+            && event.receipt.path() == &stored_path
+            && event.receipt.operation() == event.operation()
+            && event.receipt.revision() == stored_revision
+            && event.receipt.issue_cursor() == stored_cursor
+            && event.receipt.state() == event.resulting_state
+            && event.receipt.priority() == event.resulting_content.priority()
+            && stored_action == operation_text(event.operation())
+            && serde_json::to_string(&event).ok().as_deref() == Some(event_json.as_str());
+        if !semantic_ok {
+            return Err(issue_corrupt(
+                sequence,
+                "issue event envelope, cursor, or receipt is inconsistent",
+            ));
+        }
+        let (created_sequence, expected_comment_count) = match (&event.command, prior) {
+            (super::issues::IssueMutationCommand::Create(command), None)
+                if stored_revision.get() == 1
+                    && event.resulting_content == *command.content()
+                    && event.resulting_state == IssueState::Open
+                    && event.resulting_comment_count.get() == 0
+                    && event.history
+                        == IssueHistoryOperation::Created {
+                            content: command.content().clone(),
+                        } =>
+            {
+                (
+                    IssueSequence::new(sequence).map_err(|error| issue_corrupt(sequence, error))?,
+                    0,
+                )
+            }
+            (super::issues::IssueMutationCommand::Edit(command), Some(current))
+                if command.issue_id() == &stored_issue
+                    && command.expected_revision() == current.revision
+                    && current.revision.advance().ok() == Some(stored_revision)
+                    && command.ensure_not_noop(&current.content).is_ok()
+                    && event.resulting_content == *command.content()
+                    && event.resulting_state == current.state
+                    && event.resulting_comment_count == current.comment_count
+                    && event.history
+                        == IssueHistoryOperation::Edited {
+                            content: command.content().clone(),
+                        } =>
+            {
+                (current.created_sequence, current.comment_count.get())
+            }
+            (super::issues::IssueMutationCommand::Comment(command), Some(current))
+                if command.issue_id() == &stored_issue
+                    && command.expected_revision() == current.revision
+                    && current.revision.advance().ok() == Some(stored_revision)
+                    && event.resulting_content == current.content
+                    && event.resulting_state == current.state
+                    && current.comment_count.advance().ok()
+                        == Some(event.resulting_comment_count)
+                    && event.history
+                        == IssueHistoryOperation::Commented {
+                            body: command.body().clone(),
+                        } =>
+            {
+                (
+                    current.created_sequence,
+                    event.resulting_comment_count.get(),
+                )
+            }
+            (super::issues::IssueMutationCommand::Transition(command), Some(current))
+                if command.issue_id() == &stored_issue
+                    && command.expected_revision() == current.revision
+                    && current.revision.advance().ok() == Some(stored_revision)
+                    && command.ensure_transition_from(current.state).is_ok()
+                    && event.resulting_content == current.content
+                    && event.resulting_state == command.state()
+                    && event.resulting_comment_count == current.comment_count
+                    && event.history
+                        == IssueHistoryOperation::StateChanged {
+                            from: current.state,
+                            to: command.state(),
+                            reason: command.reason().clone(),
+                        } =>
+            {
+                (current.created_sequence, current.comment_count.get())
+            }
+            _ => {
+                return Err(issue_corrupt(
+                    sequence,
+                    "issue event does not apply to its prior semantic state",
+                ));
+            }
+        };
+        expected_current.insert(
+            issue_key,
+            StoredIssue {
+                issue_id: stored_issue,
+                workspace_id: stored_workspace,
+                attachment: event.attachment,
+                content: event.resulting_content,
+                state: event.resulting_state,
+                revision: stored_revision,
+                comment_count: IssueCommentCount::new(expected_comment_count)
+                    .map_err(|error| issue_corrupt(sequence, error))?,
+                created_sequence,
+                updated_sequence: IssueSequence::new(sequence)
+                    .map_err(|error| issue_corrupt(sequence, error))?,
+            },
+        );
+        workspace_cursors.insert(workspace_key, stored_cursor);
+        let _ = workspace_sequence;
+    }
+
+    let mut count_rows = connection
+        .sql_query(
+            "SELECT COUNT(*) FROM coordination_issue_current",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    let observed = count_rows
+        .next()
+        .await?
+        .ok_or_else(|| issue_corrupt(0, "issue current count is missing"))?
+        .get::<i64>(0)?;
+    if usize::try_from(observed).ok() != Some(expected_current.len()) {
+        return Err(issue_corrupt(
+            0,
+            "issue current projection count disagrees with its ledger",
+        ));
+    }
+    for expected in expected_current.values() {
+        let actual = read_issue(connection, &expected.issue_id)
+            .await
+            .map_err(|error| issue_corrupt(expected.updated_sequence.get(), error))?;
+        if actual.as_ref() != Some(expected) {
+            return Err(issue_corrupt(
+                expected.updated_sequence.get(),
+                "issue current projection differs from its semantic ledger result",
+            ));
+        }
+    }
+
+    let mut receipt_rows = connection
+        .sql_query(
+            "SELECT actor_workspace_id, actor_incarnation, request_key,
+                    result_issue_cursor
+             FROM coordination_issue_receipts ORDER BY result_issue_cursor",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    while let Some(row) = receipt_rows.next().await? {
+        let cursor = u64::try_from(row.get::<i64>(3)?).unwrap_or(0);
+        let actor = WorkspaceId::parse(row.get::<String>(0)?)
+            .map_err(|error| issue_corrupt(cursor, error))?;
+        let incarnation = WorkspaceIncarnationId::parse(row.get::<String>(1)?)
+            .map_err(|error| issue_corrupt(cursor, error))?;
+        let request_key = IssueRequestKey::parse(row.get::<String>(2)?)
+            .map_err(|error| issue_corrupt(cursor, error))?;
+        if read_receipt(connection, &actor, &incarnation, &request_key)
+            .await
+            .map_err(|error| issue_corrupt(cursor, error))?
+            .is_none()
+        {
+            return Err(issue_corrupt(
+                cursor,
+                "issue receipt disappeared during validation",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn issue_corrupt(sequence: u64, reason: impl std::fmt::Display) -> CoordinationStoreError {
+    CoordinationStoreError::CorruptLedger {
+        sequence,
+        reason: format!("issue ledger is corrupt: {reason}"),
     }
 }
 

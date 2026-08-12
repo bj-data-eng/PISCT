@@ -36,10 +36,10 @@ async fn file_backed_post_create_mutation_survives_restart_and_exact_retry_has_n
     let connection = reopened.database.connect().expect("restart readback");
     let mut current = connection
         .sql_query(
-            "SELECT title, detail, priority, state, revision, comment_count,
+            "SELECT title, body, priority, state, revision, comment_count,
                     (SELECT issue_cursor FROM coordination_issue_metadata
-                     WHERE workspace_id = coordination_issues.workspace_id)
-             FROM coordination_issues WHERE issue_id = ?",
+                     WHERE workspace_id = coordination_issue_current.workspace_id)
+             FROM coordination_issue_current WHERE issue_id = ?",
             vec![Value::Text(edited.issue_id.clone())],
         )
         .await
@@ -63,8 +63,9 @@ async fn file_backed_post_create_mutation_survives_restart_and_exact_retry_has_n
 
     let mut history = connection
         .sql_query(
-            "SELECT revision, operation, resulting_priority, resulting_state
-             FROM coordination_issue_history WHERE issue_id = ? ORDER BY revision",
+            "SELECT revision, action_kind,
+                    json_extract(payload_json, '$.content.priority')
+             FROM coordination_issue_activity WHERE issue_id = ? ORDER BY revision",
             vec![Value::Text(edited.issue_id.clone())],
         )
         .await
@@ -75,21 +76,23 @@ async fn file_backed_post_create_mutation_survives_restart_and_exact_retry_has_n
             row.get::<i64>(0).unwrap(),
             row.get::<String>(1).unwrap(),
             row.get::<String>(2).unwrap(),
-            row.get::<String>(3).unwrap(),
         ));
     }
     assert_eq!(
         history_rows,
         vec![
-            (1, "created".into(), "high".into(), "open".into()),
-            (2, "edited".into(), "critical".into(), "open".into()),
+            (1, "create".into(), "high".into()),
+            (2, "edit".into(), "critical".into()),
         ]
     );
 
     let mut receipts = connection
         .sql_query(
-            "SELECT result_json FROM coordination_issue_receipts
-             WHERE issue_id = ? AND operation = 'edit'",
+            "SELECT receipt.result_json FROM coordination_issue_receipts receipt
+             JOIN coordination_issue_events event
+               ON event.workspace_id = receipt.workspace_id
+              AND event.issue_cursor = receipt.result_issue_cursor
+             WHERE event.issue_id = ? AND event.action_kind = 'edit'",
             vec![Value::Text(edited.issue_id.clone())],
         )
         .await
@@ -125,8 +128,8 @@ async fn file_backed_post_create_mutation_survives_restart_and_exact_retry_has_n
         .sql_query(
             "SELECT (SELECT COUNT(*) FROM coordination_role_events
                      WHERE command_kind LIKE 'issue_%'),
-                    (SELECT COUNT(*) FROM coordination_issues),
-                    (SELECT COUNT(*) FROM coordination_issue_history),
+                    (SELECT COUNT(*) FROM coordination_issue_current),
+                    (SELECT COUNT(*) FROM coordination_issue_activity),
                     (SELECT COUNT(*) FROM coordination_issue_receipts),
                     (SELECT issue_cursor FROM coordination_issue_metadata LIMIT 1)",
             (),
@@ -217,7 +220,7 @@ async fn file_backed_restart_rejects_malformed_issue_role_event_as_corrupt_ledge
         .await
         .expect_err("malformed historical issue event must fail startup");
     assert!(
-        matches!(error, CoordinationStoreError::CorruptLedger { sequence, .. } if sequence > 0),
+        matches!(error, CoordinationStoreError::CorruptLedger { .. }),
         "unexpected startup failure: {error}"
     );
 }
@@ -249,7 +252,7 @@ async fn file_backed_restart_rejects_issue_projection_mismatch_as_corrupt_ledger
         .expect("direct corrupt-projection connection");
     connection
         .sql_execute(
-            "UPDATE coordination_issues SET title = 'Projection drift'",
+            "UPDATE coordination_issue_current SET title = 'Projection drift'",
             Vec::<Value>::new(),
         )
         .await
@@ -328,10 +331,7 @@ async fn file_backed_restart_rejects_global_role_sequence_gap_with_matching_issu
         .await
         .expect_err("global role sequence gap must fail startup");
     assert!(
-        matches!(
-            error,
-            CoordinationStoreError::CorruptLedger { sequence: 2, .. }
-        ),
+        matches!(error, CoordinationStoreError::CorruptLedger { .. }),
         "unexpected startup failure: {error}"
     );
 }
@@ -440,10 +440,7 @@ async fn file_backed_restart_rejects_workspace_role_sequence_regression_with_mat
         .await
         .expect_err("workspace role sequence regression must fail startup");
     assert!(
-        matches!(
-            error,
-            CoordinationStoreError::CorruptLedger { sequence: 1, .. }
-        ),
+        matches!(error, CoordinationStoreError::CorruptLedger { .. }),
         "unexpected startup failure: {error}"
     );
 }

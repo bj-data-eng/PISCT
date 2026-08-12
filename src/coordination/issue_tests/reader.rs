@@ -133,6 +133,47 @@ fn list_parts(
 }
 
 #[tokio::test]
+async fn fresh_v8_routed_issue_create_and_legacy_read_use_final_relations() {
+    let repository = "/workspace/issue-reader-fresh-v8";
+    let store = issue_store(repository).await;
+    let created = mutate(&store, repository, create("P01", 0)).await;
+
+    let result = read(
+        &store,
+        repository,
+        detail_request("P01", &created.issue_id, None, 128, None),
+    )
+    .await
+    .expect("fresh v8 routed issue read");
+    let IssueReadView::Detail { issue, history, .. } = result.result else {
+        panic!("expected issue detail");
+    };
+    assert_eq!(issue.summary.issue_id, created.issue_id);
+    assert_eq!(history.len(), 1);
+
+    let connection = store.database.connect().expect("fresh v8 catalog readback");
+    let mut rows = connection
+        .sql_query(
+            "SELECT
+                (SELECT COUNT(*) FROM coordination_issue_events),
+                (SELECT COUNT(*) FROM coordination_issue_current),
+                (SELECT COUNT(*) FROM coordination_issue_activity),
+                (SELECT COUNT(*) FROM coordination_issue_search_projection),
+                (SELECT COUNT(*) FROM coordination_issue_receipts)",
+            (),
+        )
+        .await
+        .expect("final issue relation counts");
+    let row = rows.next().await.unwrap().unwrap();
+    assert_eq!(
+        (0..5)
+            .map(|column| row.get::<i64>(column).unwrap())
+            .collect::<Vec<_>>(),
+        [1, 1, 1, 2, 1]
+    );
+}
+
+#[tokio::test]
 async fn issue_list_filters_exact_and_descendant_scope_without_sibling_leakage() {
     let repository = "/workspace/issue-reader-scope";
     let store = branching_store(repository).await;

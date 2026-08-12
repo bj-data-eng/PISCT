@@ -35,13 +35,13 @@ async fn issue_mutations_commit_event_current_history_receipt_and_cursor_atomica
     let mut rows = connection
         .sql_query(
             "SELECT issue.revision, issue.comment_count, issue.state, metadata.issue_cursor,
-                    (SELECT COUNT(*) FROM coordination_issue_history history
+                    (SELECT COUNT(*) FROM coordination_issue_activity history
                      WHERE history.issue_id = issue.issue_id),
                     (SELECT COUNT(*) FROM coordination_issue_receipts receipt
-                     WHERE receipt.issue_id = issue.issue_id),
+                     WHERE receipt.workspace_id = issue.workspace_id),
                     (SELECT COUNT(*) FROM coordination_role_events event
                      WHERE event.command_kind LIKE 'issue_%')
-             FROM coordination_issues issue
+             FROM coordination_issue_current issue
              JOIN coordination_issue_metadata metadata USING (workspace_id)
              WHERE issue.issue_id = ?",
             vec![Value::Text(created.issue_id)],
@@ -89,8 +89,8 @@ async fn issue_retry_is_byte_equal_and_changed_stale_intent_has_no_effect() {
     let connection = store.database.connect().unwrap();
     let mut rows = connection
         .sql_query(
-            "SELECT (SELECT COUNT(*) FROM coordination_issues),
-                    (SELECT COUNT(*) FROM coordination_issue_history),
+            "SELECT (SELECT COUNT(*) FROM coordination_issue_current),
+                    (SELECT COUNT(*) FROM coordination_issue_activity),
                     (SELECT COUNT(*) FROM coordination_issue_receipts),
                     (SELECT issue_cursor FROM coordination_issue_metadata LIMIT 1)",
             (),
@@ -209,9 +209,9 @@ async fn issue_transition_revision_cursor_and_comment_effects_are_exact() {
     let mut rows = connection
         .sql_query(
             "SELECT revision, comment_count, state,
-                    (SELECT COUNT(*) FROM coordination_issue_history
-                     WHERE issue_id = coordination_issues.issue_id)
-             FROM coordination_issues WHERE issue_id = ?",
+                    (SELECT COUNT(*) FROM coordination_issue_activity
+                     WHERE issue_id = coordination_issue_current.issue_id)
+             FROM coordination_issue_current WHERE issue_id = ?",
             vec![Value::Text(created.issue_id)],
         )
         .await
@@ -347,8 +347,8 @@ async fn issue_attachment_guards_and_signed_overflow_have_no_effect() {
     assert!(store.mutate_issue(&runtime, overflow).await.is_err());
     let mut rows = connection
         .sql_query(
-            "SELECT (SELECT COUNT(*) FROM coordination_issues),
-                    (SELECT COUNT(*) FROM coordination_issue_history),
+            "SELECT (SELECT COUNT(*) FROM coordination_issue_current),
+                    (SELECT COUNT(*) FROM coordination_issue_activity),
                     (SELECT COUNT(*) FROM coordination_issue_receipts),
                     (SELECT COUNT(*) FROM coordination_role_events
                      WHERE command_kind LIKE 'issue_%')",
