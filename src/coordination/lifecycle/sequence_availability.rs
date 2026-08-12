@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use turso::{Connection, Value};
@@ -7,7 +7,10 @@ use super::LifecycleError;
 use crate::coordination::{
     git_publication::PublicationTarget,
     path::{EntityKind, HierarchyPath},
-    sequence::{FrozenSequenceCandidate, StoredSequenceDeclaration, StoredSequenceEdge},
+    sequence::{
+        FrozenSequenceCandidate, MAX_ACTIVE_DECLARATIONS, MAX_SEQUENCE_EDGES,
+        StoredSequenceDeclaration, StoredSequenceEdge,
+    },
     store::CoordinationStore,
     transaction_boundary::StoreSql as _,
 };
@@ -52,6 +55,9 @@ struct DeclarationState {
     publication_basis_json: Option<String>,
 }
 
+type PublicationEvidenceKey = (HierarchyPath, u64);
+type PublicationEvidence = BTreeMap<PublicationEvidenceKey, PredecessorPublicationReceipt>;
+
 impl CoordinationStore {
     pub(in crate::coordination) async fn sequence_availability(
         &self,
@@ -90,7 +96,18 @@ async fn derive_sequence_availability(
         ));
     }
 
-    let states = declaration_states(connection, workspace_id, sequence_path).await?;
+    let states = declaration_states(
+        connection,
+        workspace_id,
+        sequence_path,
+        &candidate.declarations,
+    )
+    .await?;
+    let accepted_paths = candidate
+        .declarations
+        .iter()
+        .map(|declaration| HierarchyPath::parse(&declaration.path))
+        .collect::<Result<BTreeSet<_>, _>>()?;
     let mut incoming = BTreeMap::<HierarchyPath, Vec<HierarchyPath>>::new();
     for edge in &candidate.edges {
         let cycle_path = HierarchyPath::parse(&edge.cycle_path)?;
@@ -100,6 +117,35 @@ async fn derive_sequence_availability(
     for predecessors in incoming.values_mut() {
         predecessors.sort();
     }
+
+    let predecessor_paths = incoming
+        .values()
+        .flatten()
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let mut materialization_bases = BTreeMap::new();
+    let mut evidence_keys = BTreeSet::new();
+    for predecessor in predecessor_paths {
+        let state = states.get(&predecessor).ok_or_else(|| {
+            LifecycleError::Corrupt("sequence edge predecessor has no status projection".into())
+        })?;
+        let basis = valid_materialization_basis(&predecessor, state, &accepted_paths)?;
+        if state.status == "materialized"
+            && let Some(cycle_generation) = state.materialized_cycle_generation
+            && let Some(basis) = basis.as_ref()
+        {
+            evidence_keys.insert((predecessor.clone(), cycle_generation));
+            for receipt in &basis.predecessor_publications {
+                evidence_keys.insert((
+                    HierarchyPath::parse(&receipt.cycle_path)?,
+                    receipt.cycle_generation,
+                ));
+            }
+        }
+        materialization_bases.insert(predecessor, basis);
+    }
+    let publication_evidence =
+        load_publication_evidence(connection, workspace_id, &evidence_keys).await?;
 
     let mut ready = Vec::new();
     for declaration in &candidate.declarations {
@@ -133,26 +179,27 @@ async fn derive_sequence_availability(
                 available = false;
                 break;
             };
+            let Some(basis) = materialization_bases
+                .get(predecessor)
+                .and_then(Option::as_ref)
+            else {
+                available = false;
+                break;
+            };
             if predecessor_state.status != "materialized"
-                || !valid_materialization_basis(
-                    connection,
-                    workspace_id,
-                    predecessor,
-                    predecessor_state,
-                )
-                .await?
+                || !basis.predecessor_publications.iter().all(|expected| {
+                    HierarchyPath::parse(&expected.cycle_path).is_ok_and(|path| {
+                        publication_evidence.get(&(path, expected.cycle_generation))
+                            == Some(expected)
+                    })
+                })
             {
                 available = false;
                 break;
             }
-            let Some(receipt) = exact_publication_receipt(
-                connection,
-                workspace_id,
-                predecessor,
-                cycle_generation,
-                None,
-            )
-            .await?
+            let Some(receipt) = publication_evidence
+                .get(&(predecessor.clone(), cycle_generation))
+                .cloned()
             else {
                 available = false;
                 break;
@@ -280,19 +327,37 @@ async fn declaration_states(
     connection: &Connection,
     workspace_id: &crate::coordination::domain::WorkspaceId,
     sequence_path: &HierarchyPath,
+    declarations: &[StoredSequenceDeclaration],
 ) -> Result<BTreeMap<HierarchyPath, DeclarationState>, LifecycleError> {
-    let mut rows = connection
-        .sql_query(
-            "SELECT cycle_path, declaration_json, status, sequence_generation,
-                    sequence_digest, materialized_cycle_generation, publication_basis_json
-             FROM coordination_sequence_declaration_projection
-             WHERE workspace_id = ? AND sequence_path = ? ORDER BY cycle_path",
-            vec![
-                Value::Text(workspace_id.to_string()),
-                Value::Text(sequence_path.to_string()),
-            ],
-        )
-        .await?;
+    if declarations.len() > MAX_ACTIVE_DECLARATIONS {
+        return Err(LifecycleError::Corrupt(
+            "accepted sequence declaration bound exceeded".into(),
+        ));
+    }
+    if declarations.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut sql = String::from(
+        "SELECT cycle_path, declaration_json, status, sequence_generation, \
+                sequence_digest, materialized_cycle_generation, publication_basis_json \
+         FROM coordination_sequence_declaration_projection \
+         WHERE workspace_id = ? AND sequence_path = ? AND cycle_path IN (",
+    );
+    sql.push_str(&vec!["?"; declarations.len()].join(", "));
+    sql.push_str(") ORDER BY cycle_path LIMIT ?");
+    let mut parameters = Vec::with_capacity(declarations.len() + 3);
+    parameters.push(Value::Text(workspace_id.to_string()));
+    parameters.push(Value::Text(sequence_path.to_string()));
+    parameters.extend(
+        declarations
+            .iter()
+            .map(|declaration| Value::Text(declaration.path.clone())),
+    );
+    parameters.push(Value::Integer(
+        i64::try_from(declarations.len() + 1)
+            .map_err(|_| LifecycleError::Corrupt("declaration row bound overflow".into()))?,
+    ));
+    let mut rows = connection.sql_query(&sql, parameters).await?;
     let mut states = BTreeMap::new();
     while let Some(row) = rows.next().await? {
         let path = HierarchyPath::parse(&row.get::<String>(0)?)?;
@@ -310,25 +375,44 @@ async fn declaration_states(
             ));
         }
     }
+    if states.len() != declarations.len() {
+        return Err(LifecycleError::Corrupt(
+            "accepted sequence declaration status projection is incomplete or ambiguous".into(),
+        ));
+    }
     Ok(states)
 }
 
-async fn valid_materialization_basis(
-    connection: &Connection,
-    workspace_id: &crate::coordination::domain::WorkspaceId,
+fn valid_materialization_basis(
     cycle_path: &HierarchyPath,
     state: &DeclarationState,
-) -> Result<bool, LifecycleError> {
+    accepted_paths: &BTreeSet<HierarchyPath>,
+) -> Result<Option<SequenceMaterializationBasis>, LifecycleError> {
     let Some(json) = state.publication_basis_json.as_deref() else {
-        return Ok(false);
+        return Ok(None);
     };
     let basis = match serde_json::from_str::<SequenceMaterializationBasis>(json) {
         Ok(basis) => basis,
-        Err(_) => return Ok(false),
+        Err(_) => return Ok(None),
     };
     let Some(cycle_generation) = state.materialized_cycle_generation else {
-        return Ok(false);
+        return Ok(None);
     };
+    if basis.predecessor_publications.len() > MAX_SEQUENCE_EDGES {
+        return Err(LifecycleError::Corrupt(
+            "materialization publication evidence bound exceeded".into(),
+        ));
+    }
+    let mut receipt_keys = BTreeSet::new();
+    for receipt in &basis.predecessor_publications {
+        let receipt_path = match HierarchyPath::parse(&receipt.cycle_path) {
+            Ok(path) if accepted_paths.contains(&path) => path,
+            _ => return Ok(None),
+        };
+        if !receipt_keys.insert((receipt_path, receipt.cycle_generation)) {
+            return Ok(None);
+        }
+    }
     if basis.sequence_path
         != cycle_path
             .parent()
@@ -346,94 +430,120 @@ async fn valid_materialization_basis(
                 &basis.predecessor_publications,
             )?
     {
-        return Ok(false);
+        return Ok(None);
     }
-    for receipt in &basis.predecessor_publications {
-        let receipt_path = HierarchyPath::parse(&receipt.cycle_path)?;
-        let exact = exact_publication_receipt(
-            connection,
-            workspace_id,
-            &receipt_path,
-            receipt.cycle_generation,
-            Some(receipt),
-        )
-        .await?;
-        if exact.as_ref() != Some(receipt) {
-            return Ok(false);
-        }
-    }
-    Ok(cycle_generation > 0)
+    Ok((cycle_generation > 0).then_some(basis))
 }
 
-async fn exact_publication_receipt(
+async fn load_publication_evidence(
     connection: &Connection,
     workspace_id: &crate::coordination::domain::WorkspaceId,
-    cycle_path: &HierarchyPath,
-    cycle_generation: u64,
-    expected: Option<&PredecessorPublicationReceipt>,
-) -> Result<Option<PredecessorPublicationReceipt>, LifecycleError> {
-    let project_path = project_ancestor(cycle_path)?;
-    let mut rows = connection
-        .sql_query(
-            "SELECT operation.operation_id, operation.project_path,
-                    operation.snapshot_digest, operation.expected_head,
-                    operation.resulting_commit, operation.prepared_digest,
-                    operation.target_json, attestation.project_path,
-                    attestation.publication_kind, attestation.target_json,
-                    attestation.snapshot_digest, attestation.expected_head,
-                    attestation.prepared_operation_digest, revision.revision_number
-             FROM coordination_git_events event
-             JOIN coordination_git_operations operation
-               ON operation.operation_id = event.operation_id
-              AND operation.operation_kind = 'publication'
-              AND operation.state = 'recorded'
-             JOIN coordination_publication_attestations attestation
-               ON attestation.operation_id = operation.operation_id
-              AND attestation.state = 'consumed'
-             JOIN coordination_planning_snapshots snapshot
-               ON snapshot.workspace_id = operation.workspace_id
-              AND snapshot.content_digest = operation.snapshot_digest
-             JOIN coordination_snapshot_revisions selection
-               ON selection.snapshot_id = snapshot.snapshot_id
-              AND selection.entity_path = ?
-             JOIN coordination_document_revisions revision
-               ON revision.revision_id = selection.revision_id
-              AND revision.workspace_id = operation.workspace_id
-              AND revision.entity_path = selection.entity_path
-             WHERE event.event_kind = 'publication_recorded'
-               AND operation.workspace_id = ?
-             ORDER BY event.sequence, operation.operation_id",
-            vec![
-                Value::Text(cycle_path.to_string()),
-                Value::Text(workspace_id.to_string()),
-            ],
-        )
-        .await?;
+    keys: &BTreeSet<PublicationEvidenceKey>,
+) -> Result<PublicationEvidence, LifecycleError> {
+    if keys.len() > MAX_SEQUENCE_EDGES {
+        return Err(LifecycleError::Corrupt(
+            "publication evidence key bound exceeded".into(),
+        ));
+    }
+    if keys.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut sql =
+        String::from("WITH requested(cycle_path, cycle_generation, project_path) AS (VALUES ");
+    sql.push_str(&vec!["(?, ?, ?)"; keys.len()].join(", "));
+    sql.push_str(
+        ") \
+         SELECT requested.cycle_path, requested.cycle_generation, \
+                operation.operation_id, operation.project_path, \
+                operation.snapshot_digest, operation.expected_head, \
+                operation.resulting_commit, operation.prepared_digest, \
+                operation.target_json, attestation.project_path, \
+                attestation.publication_kind, attestation.target_json, \
+                attestation.snapshot_digest, attestation.expected_head, \
+                attestation.prepared_operation_digest \
+         FROM requested \
+         JOIN coordination_document_revisions AS revision \
+           ON revision.workspace_id = ? \
+          AND revision.entity_path = requested.cycle_path \
+          AND revision.revision_number = requested.cycle_generation \
+         JOIN coordination_snapshot_revisions AS selection \
+           ON selection.revision_id = revision.revision_id \
+          AND selection.entity_path = requested.cycle_path \
+         JOIN coordination_planning_snapshots AS snapshot \
+           ON snapshot.snapshot_id = selection.snapshot_id \
+          AND snapshot.workspace_id = revision.workspace_id \
+         JOIN coordination_git_operations AS operation \
+           ON operation.workspace_id = revision.workspace_id \
+          AND operation.project_path = requested.project_path \
+          AND operation.snapshot_digest = snapshot.content_digest \
+          AND operation.operation_kind = 'publication' \
+          AND operation.state = 'recorded' \
+         JOIN coordination_publication_attestations AS attestation \
+           ON attestation.operation_id = operation.operation_id \
+          AND attestation.state = 'consumed' \
+         JOIN coordination_git_events AS event \
+           ON event.operation_id = operation.operation_id \
+          AND event.event_kind = 'publication_recorded' \
+         ORDER BY requested.cycle_path, requested.cycle_generation, \
+                  event.sequence, operation.operation_id \
+         LIMIT ?",
+    );
+    let mut parameters = Vec::with_capacity(keys.len() * 3 + 2);
+    for (cycle_path, cycle_generation) in keys {
+        parameters.push(Value::Text(cycle_path.to_string()));
+        parameters.push(Value::Integer(i64::try_from(*cycle_generation).map_err(
+            |_| LifecycleError::Corrupt("publication generation exceeds storage range".into()),
+        )?));
+        parameters.push(Value::Text(project_ancestor(cycle_path)?.to_string()));
+    }
+    parameters.push(Value::Text(workspace_id.to_string()));
+    parameters.push(Value::Integer(i64::try_from(keys.len() + 1).map_err(
+        |_| LifecycleError::Corrupt("publication row bound overflow".into()),
+    )?));
+    let mut rows = connection.sql_query(&sql, parameters).await?;
+    let mut evidence = BTreeMap::new();
+    let mut corrupt_keys = BTreeSet::new();
+    let mut row_count = 0_usize;
     while let Some(row) = rows.next().await? {
-        let operation_id = row.get::<String>(0)?;
-        let operation_project = row.get::<String>(1)?;
-        let snapshot_digest = row.get::<String>(2)?;
-        let expected_head = row.get::<String>(3)?;
-        let resulting_commit = row.get::<Option<String>>(4)?;
-        let prepared_digest = row.get::<String>(5)?;
-        let target_json = row.get::<String>(6)?;
+        row_count += 1;
+        let cycle_path = HierarchyPath::parse(&row.get::<String>(0)?)?;
+        let cycle_generation = from_i64(row.get::<i64>(1)?)?;
+        let key = (cycle_path.clone(), cycle_generation);
+        if !keys.contains(&key) {
+            return Err(LifecycleError::Corrupt(
+                "publication evidence escaped requested keys".into(),
+            ));
+        }
+        let operation_id = row.get::<String>(2)?;
+        let operation_project = row.get::<String>(3)?;
+        let snapshot_digest = row.get::<String>(4)?;
+        let expected_head = row.get::<String>(5)?;
+        let resulting_commit = row.get::<Option<String>>(6)?;
+        let prepared_digest = row.get::<String>(7)?;
+        let target_json = row.get::<String>(8)?;
         let target = match serde_json::from_str::<PublicationTarget>(&target_json) {
             Ok(PublicationTarget::Push {
                 remote,
                 destination,
             }) if destination.as_str() == "refs/heads/main" => (remote, destination),
-            _ => continue,
+            Ok(_) => continue,
+            Err(_) => {
+                corrupt_keys.insert(key);
+                continue;
+            }
         };
-        if operation_project != project_path.to_string()
-            || row.get::<String>(7)? != operation_project
-            || row.get::<String>(8)? != "push"
-            || row.get::<String>(9)? != target_json
-            || row.get::<String>(10)? != snapshot_digest
-            || row.get::<String>(11)? != expected_head
-            || row.get::<String>(12)? != prepared_digest
-            || resulting_commit.as_deref() != Some(expected_head.as_str())
-            || from_i64(row.get::<i64>(13)?)? != cycle_generation
+        if operation_project != project_ancestor(&cycle_path)?.to_string()
+            || row.get::<String>(9)? != operation_project
+            || row.get::<String>(10)? != "push"
+            || row.get::<String>(11)? != target_json
+            || row.get::<String>(12)? != snapshot_digest
+            || row.get::<String>(13)? != expected_head
+            || row.get::<String>(14)? != prepared_digest
         {
+            corrupt_keys.insert(key);
+            continue;
+        }
+        if resulting_commit.as_deref() != Some(expected_head.as_str()) {
             continue;
         }
         let receipt = PredecessorPublicationReceipt {
@@ -443,11 +553,23 @@ async fn exact_publication_receipt(
             remote: target.0.as_str().to_owned(),
             remote_main_commit: expected_head,
         };
-        if expected.is_none_or(|expected| expected == &receipt) {
-            return Ok(Some(receipt));
+        if evidence.insert(key, receipt).is_some() {
+            return Err(LifecycleError::Corrupt(
+                "publication evidence is ambiguous".into(),
+            ));
         }
     }
-    Ok(None)
+    if corrupt_keys.iter().any(|key| evidence.contains_key(key)) {
+        return Err(LifecycleError::Corrupt(
+            "publication evidence is corrupt".into(),
+        ));
+    }
+    if row_count > keys.len() {
+        return Err(LifecycleError::Corrupt(
+            "publication evidence row bound exceeded".into(),
+        ));
+    }
+    Ok(evidence)
 }
 
 fn project_ancestor(path: &HierarchyPath) -> Result<HierarchyPath, LifecycleError> {
@@ -659,6 +781,63 @@ mod tests {
             [fixture.cycle("C02"), fixture.cycle("C03")]
         );
         assert_eq!(fixture.materialization_basis("C01").await, immutable_basis);
+    }
+
+    #[tokio::test]
+    async fn availability_bounds_history_to_the_accepted_graph() {
+        let fixture = AvailabilityFixture::new(&[("C02", "C01")]).await;
+        fixture.insert_removed_declaration_history(300).await;
+        fixture.insert_unrelated_publication_attempts(300).await;
+        fixture.materialize("C01", 1).await;
+        fixture.record_push("C01", 1).await;
+
+        assert_eq!(fixture.ready_paths().await, [fixture.cycle("C02")]);
+        assert_eq!(fixture.ready_paths().await, [fixture.cycle("C02")]);
+    }
+
+    #[tokio::test]
+    async fn availability_rejects_ambiguous_exact_publication_receipts() {
+        let fixture = AvailabilityFixture::new(&[("C02", "C01")]).await;
+        fixture.materialize("C01", 1).await;
+        fixture.record_push("C01", 1).await;
+        fixture.record_push("C01", 1).await;
+
+        let error = fixture
+            .store
+            .sequence_availability(&fixture.workspace_id, &fixture.sequence)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("publication evidence is ambiguous")
+        );
+    }
+
+    #[tokio::test]
+    async fn availability_rejects_corrupt_matching_publication_evidence() {
+        let fixture = AvailabilityFixture::new(&[("C02", "C01")]).await;
+        fixture.materialize("C01", 1).await;
+        fixture.record_push("C01", 1).await;
+        let corrupt_operation = fixture.record_push("C01", 1).await;
+        fixture
+            .set_attestation_field_for(
+                &corrupt_operation,
+                "prepared_operation_digest",
+                &digest('8'),
+            )
+            .await;
+
+        let error = fixture
+            .store
+            .sequence_availability(&fixture.workspace_id, &fixture.sequence)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("publication evidence is corrupt")
+        );
     }
 
     struct AvailabilityFixture {
@@ -985,11 +1164,9 @@ mod tests {
                 .unwrap();
         }
 
-        async fn record_push(&self, suffix: &str, cycle_generation: u64) {
+        async fn record_push(&self, suffix: &str, cycle_generation: u64) -> String {
             let connection = self.store.database.connect().unwrap();
             let cycle_path = self.cycle(suffix);
-            let snapshot_id = PlanningSnapshotId::generate();
-            let revision_id = DocumentRevisionId::generate();
             let mut count_rows = connection
                 .sql_query(
                     "SELECT COUNT(*) FROM coordination_git_operations WHERE workspace_id = ?",
@@ -1009,59 +1186,89 @@ mod tests {
             } else {
                 GitOperationId::generate().to_string()
             };
-            let snapshot_digest = crate::coordination::sha256::digest_hex(
-                format!("snapshot:{operation_id}").as_bytes(),
-            );
+            let mut existing_rows = connection
+                .sql_query(
+                    "SELECT snapshot.content_digest
+                     FROM coordination_document_revisions revision
+                     JOIN coordination_snapshot_revisions selection
+                       ON selection.revision_id = revision.revision_id
+                      AND selection.entity_path = revision.entity_path
+                     JOIN coordination_planning_snapshots snapshot
+                       ON snapshot.snapshot_id = selection.snapshot_id
+                      AND snapshot.workspace_id = revision.workspace_id
+                     WHERE revision.workspace_id = ? AND revision.entity_path = ?
+                       AND revision.revision_number = ?
+                     ORDER BY snapshot.snapshot_id LIMIT 2",
+                    vec![
+                        Value::Text(self.workspace_id.to_string()),
+                        Value::Text(cycle_path.clone()),
+                        Value::Integer(i64::try_from(cycle_generation).unwrap()),
+                    ],
+                )
+                .await
+                .unwrap();
+            let existing_snapshot = existing_rows.next().await.unwrap();
+            assert!(existing_rows.next().await.unwrap().is_none());
+            let snapshot_digest = if let Some(row) = existing_snapshot {
+                row.get::<String>(0).unwrap()
+            } else {
+                let snapshot_id = PlanningSnapshotId::generate();
+                let revision_id = DocumentRevisionId::generate();
+                let snapshot_digest = crate::coordination::sha256::digest_hex(
+                    format!("snapshot:{operation_id}").as_bytes(),
+                );
+                connection
+                    .sql_execute(
+                        "INSERT INTO coordination_document_revisions (
+                            revision_id, workspace_id, document_id, revision_number,
+                            revision_path, entity_path, title, content_digest, published_sequence
+                         ) VALUES (?, ?, ?, ?, ?, ?, 'Cycle', ?, 1)",
+                        vec![
+                            Value::Text(revision_id.to_string()),
+                            Value::Text(self.workspace_id.to_string()),
+                            Value::Text(DocumentId::generate().to_string()),
+                            Value::Integer(i64::try_from(cycle_generation).unwrap()),
+                            Value::Text(format!("{cycle_path}/V{cycle_generation:02}")),
+                            Value::Text(cycle_path.clone()),
+                            Value::Text(digest('4')),
+                        ],
+                    )
+                    .await
+                    .unwrap();
+                connection
+                    .sql_execute(
+                        "INSERT INTO coordination_planning_snapshots (
+                            snapshot_id, workspace_id, scope_path, content_digest, published_sequence
+                         ) VALUES (?, ?, 'P09', ?, 1)",
+                        vec![
+                            Value::Text(snapshot_id.to_string()),
+                            Value::Text(self.workspace_id.to_string()),
+                            Value::Text(snapshot_digest.clone()),
+                        ],
+                    )
+                    .await
+                    .unwrap();
+                connection
+                    .sql_execute(
+                        "INSERT INTO coordination_snapshot_revisions (
+                            snapshot_id, revision_id, entity_path
+                         ) VALUES (?, ?, ?)",
+                        vec![
+                            Value::Text(snapshot_id.to_string()),
+                            Value::Text(revision_id.to_string()),
+                            Value::Text(cycle_path.clone()),
+                        ],
+                    )
+                    .await
+                    .unwrap();
+                snapshot_digest
+            };
             let prepared_digest = crate::coordination::sha256::digest_hex(
                 format!("prepared:{operation_id}").as_bytes(),
             );
             let attestation_digest = crate::coordination::sha256::digest_hex(
                 format!("attestation:{operation_id}").as_bytes(),
             );
-            connection
-                .sql_execute(
-                    "INSERT INTO coordination_document_revisions (
-                        revision_id, workspace_id, document_id, revision_number,
-                        revision_path, entity_path, title, content_digest, published_sequence
-                     ) VALUES (?, ?, ?, ?, ?, ?, 'Cycle', ?, 1)",
-                    vec![
-                        Value::Text(revision_id.to_string()),
-                        Value::Text(self.workspace_id.to_string()),
-                        Value::Text(DocumentId::generate().to_string()),
-                        Value::Integer(i64::try_from(cycle_generation).unwrap()),
-                        Value::Text(format!("{cycle_path}/V{cycle_generation:02}")),
-                        Value::Text(cycle_path.clone()),
-                        Value::Text(digest('4')),
-                    ],
-                )
-                .await
-                .unwrap();
-            connection
-                .sql_execute(
-                    "INSERT INTO coordination_planning_snapshots (
-                        snapshot_id, workspace_id, scope_path, content_digest, published_sequence
-                     ) VALUES (?, ?, 'P09', ?, 1)",
-                    vec![
-                        Value::Text(snapshot_id.to_string()),
-                        Value::Text(self.workspace_id.to_string()),
-                        Value::Text(snapshot_digest.clone()),
-                    ],
-                )
-                .await
-                .unwrap();
-            connection
-                .sql_execute(
-                    "INSERT INTO coordination_snapshot_revisions (
-                        snapshot_id, revision_id, entity_path
-                     ) VALUES (?, ?, ?)",
-                    vec![
-                        Value::Text(snapshot_id.to_string()),
-                        Value::Text(revision_id.to_string()),
-                        Value::Text(cycle_path),
-                    ],
-                )
-                .await
-                .unwrap();
             connection
                 .sql_execute(
                     "INSERT INTO coordination_git_operations (
@@ -1111,11 +1318,100 @@ mod tests {
                      ) VALUES (?, ?, 'publication_recorded', '{}', '{}')",
                     vec![
                         Value::Integer(operation_count + 1),
-                        Value::Text(operation_id),
+                        Value::Text(operation_id.clone()),
                     ],
                 )
                 .await
                 .unwrap();
+            operation_id
+        }
+
+        async fn insert_removed_declaration_history(&self, count: usize) {
+            let connection = self.store.database.connect().unwrap();
+            for ordinal in 0..count {
+                connection
+                    .sql_execute(
+                        "INSERT INTO coordination_sequence_declaration_projection (
+                            workspace_id, sequence_path, cycle_path, declaration_json,
+                            status, sequence_generation, sequence_digest,
+                            materialized_cycle_generation, publication_basis_json,
+                            last_event_sequence
+                         ) VALUES (?, ?, ?, 'not-json', 'removed', 1, ?, NULL, NULL, 1)",
+                        vec![
+                            Value::Text(self.workspace_id.to_string()),
+                            Value::Text(self.sequence.to_string()),
+                            Value::Text(format!("{}/C{:04}", self.sequence, ordinal + 1000)),
+                            Value::Text(self.digest.clone()),
+                        ],
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+
+        async fn insert_unrelated_publication_attempts(&self, count: usize) {
+            let connection = self.store.database.connect().unwrap();
+            for ordinal in 0..count {
+                let operation_id = GitOperationId::generate().to_string();
+                let prepared_digest = crate::coordination::sha256::digest_hex(
+                    format!("unrelated-prepared:{operation_id}").as_bytes(),
+                );
+                connection
+                    .sql_execute(
+                        "INSERT INTO coordination_git_operations (
+                            operation_id, workspace_id, assignment_id, project_path,
+                            operation_kind, state, prepared_digest, expected_head,
+                            resulting_commit, worktree_root, git_directory, head_reference,
+                            snapshot_digest, project_folder, target_json, external_before, failure
+                         ) VALUES (?, ?, ?, 'P09', 'publication', 'cancelled', ?, ?, NULL,
+                                   '/repo', '/repo/.git', 'refs/heads/main', ?, NULL, ?, NULL, NULL)",
+                        vec![
+                            Value::Text(operation_id.clone()),
+                            Value::Text(self.workspace_id.to_string()),
+                            Value::Text(
+                                crate::coordination::domain::AssignmentId::generate().to_string(),
+                            ),
+                            Value::Text(prepared_digest.clone()),
+                            Value::Text("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
+                            Value::Text(digest('7')),
+                            Value::Text(self.target_json.clone()),
+                        ],
+                    )
+                    .await
+                    .unwrap();
+                connection
+                    .sql_execute(
+                        "INSERT INTO coordination_publication_attestations (
+                            attestation_digest, operation_id, project_path, publication_kind,
+                            target_json, snapshot_digest, expected_head,
+                            prepared_operation_digest, state
+                         ) VALUES (?, ?, 'P09', 'push', ?, ?, ?, ?, 'cancelled')",
+                        vec![
+                            Value::Text(crate::coordination::sha256::digest_hex(
+                                format!("unrelated-attestation:{operation_id}").as_bytes(),
+                            )),
+                            Value::Text(operation_id.clone()),
+                            Value::Text(self.target_json.clone()),
+                            Value::Text(digest('7')),
+                            Value::Text("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
+                            Value::Text(prepared_digest),
+                        ],
+                    )
+                    .await
+                    .unwrap();
+                connection
+                    .sql_execute(
+                        "INSERT INTO coordination_git_events (
+                            sequence, operation_id, event_kind, envelope_json, content_json
+                         ) VALUES (?, ?, 'publication_prepared', '{}', '{}')",
+                        vec![
+                            Value::Integer(i64::try_from(ordinal + 1).unwrap()),
+                            Value::Text(operation_id),
+                        ],
+                    )
+                    .await
+                    .unwrap();
+            }
         }
 
         async fn set_operation_field(&self, field: &str, value: &str) {
@@ -1150,6 +1446,30 @@ mod tests {
                     vec![
                         Value::Text(value.to_owned()),
                         Value::Text(self.operation_id.clone()),
+                    ],
+                )
+                .await
+                .unwrap();
+        }
+
+        async fn set_attestation_field_for(&self, operation_id: &str, field: &str, value: &str) {
+            assert!(matches!(
+                field,
+                "snapshot_digest"
+                    | "target_json"
+                    | "state"
+                    | "publication_kind"
+                    | "prepared_operation_digest"
+            ));
+            let connection = self.store.database.connect().unwrap();
+            connection
+                .sql_execute(
+                    &format!(
+                        "UPDATE coordination_publication_attestations SET {field} = ? WHERE operation_id = ?"
+                    ),
+                    vec![
+                        Value::Text(value.to_owned()),
+                        Value::Text(operation_id.to_owned()),
                     ],
                 )
                 .await

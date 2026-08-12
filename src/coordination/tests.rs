@@ -923,7 +923,7 @@ async fn schema_base_catalog_and_sequence_storage_contract_are_exact_v8() {
     assert_eq!(metadata.len(), 2, "exact v8 has two metadata rows");
     let digest = catalog_digest(&connection).await;
     assert_eq!(
-        digest, "sha256:287109fc364eeff2e42498a66eafb39180037381fe9a11b0d0cf644f66373d06",
+        digest, "sha256:7d7d413b27f11b23e0f9367636fa7ed0d4fa05977c20c2371cab9ef97b01c194",
         "compiled exact-v8 catalog digest drifted"
     );
     assert_eq!(metadata[0], ("schema_contract_digest".to_owned(), digest));
@@ -946,6 +946,31 @@ async fn schema_base_catalog_and_sequence_storage_contract_are_exact_v8() {
             "index",
             "coordination_allocation_next",
             "coordination_allocation_history",
+        ),
+        (
+            "index",
+            "coordination_document_revisions_publication_evidence",
+            "coordination_document_revisions",
+        ),
+        (
+            "index",
+            "coordination_git_events_publication_evidence",
+            "coordination_git_events",
+        ),
+        (
+            "index",
+            "coordination_git_operations_publication_evidence",
+            "coordination_git_operations",
+        ),
+        (
+            "index",
+            "coordination_sequence_declaration_projection_exact",
+            "coordination_sequence_declaration_projection",
+        ),
+        (
+            "index",
+            "coordination_snapshot_revisions_publication_evidence",
+            "coordination_snapshot_revisions",
         ),
         (
             "table",

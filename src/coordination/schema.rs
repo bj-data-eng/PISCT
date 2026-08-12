@@ -589,6 +589,10 @@ CREATE TABLE coordination_document_revisions (
     UNIQUE (workspace_id, revision_path),
     UNIQUE (workspace_id, document_id, revision_number)
 );
+CREATE INDEX coordination_document_revisions_publication_evidence
+    ON coordination_document_revisions (
+        workspace_id, entity_path, revision_number, revision_id
+    );
 CREATE TABLE coordination_revision_sections (
     revision_id TEXT NOT NULL,
     section_id TEXT NOT NULL,
@@ -639,6 +643,8 @@ CREATE TABLE coordination_snapshot_revisions (
     PRIMARY KEY (snapshot_id, revision_id),
     UNIQUE (snapshot_id, entity_path)
 );
+CREATE INDEX coordination_snapshot_revisions_publication_evidence
+    ON coordination_snapshot_revisions (revision_id, entity_path, snapshot_id);
 CREATE TRIGGER coordination_planning_snapshots_no_update
 BEFORE UPDATE ON coordination_planning_snapshots
 BEGIN
@@ -878,6 +884,11 @@ CREATE TABLE coordination_git_operations (
     external_before TEXT,
     failure TEXT
 );
+CREATE INDEX coordination_git_operations_publication_evidence
+    ON coordination_git_operations (
+        workspace_id, project_path, snapshot_digest,
+        operation_kind, state, operation_id
+    );
 CREATE TABLE coordination_git_operation_files (
     operation_id TEXT NOT NULL,
     ordinal INTEGER NOT NULL CHECK (ordinal > 0),
@@ -915,6 +926,8 @@ CREATE TABLE coordination_git_events (
     envelope_json TEXT NOT NULL,
     content_json TEXT NOT NULL
 );
+CREATE INDEX coordination_git_events_publication_evidence
+    ON coordination_git_events (operation_id, event_kind, sequence);
 CREATE TRIGGER coordination_git_events_no_update
 BEFORE UPDATE ON coordination_git_events
 BEGIN
@@ -1711,6 +1724,10 @@ CREATE TABLE coordination_sequence_declaration_projection (
 CREATE INDEX coordination_sequence_declaration_projection_sequence
     ON coordination_sequence_declaration_projection (
         workspace_id, sequence_path, status, cycle_path
+    );
+CREATE INDEX coordination_sequence_declaration_projection_exact
+    ON coordination_sequence_declaration_projection (
+        workspace_id, sequence_path, cycle_path
     );
 
 CREATE TABLE coordination_sequence_edge_projection (
