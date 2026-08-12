@@ -683,6 +683,59 @@ pub struct CoordinatorEditRequest {
     pub dependency_operations: Vec<DependencyEditInput>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct SequenceTextInput(#[schemars(length(min = 1, max = 2_048))] String);
+
+impl SequenceTextInput {
+    pub(super) fn into_string(self) -> String {
+        self.0
+    }
+}
+
+/// Authored sequence edits. The operation is normalized into the private
+/// sequence model before any graph can be constructed or mutated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SequenceEditInput {
+    DeclareCycle {
+        title: SequenceTextInput,
+        outcome: SequenceTextInput,
+        repository: SequenceTextInput,
+        #[schemars(length(min = 1, max = 128))]
+        specification_sections: Vec<SequenceTextInput>,
+        #[schemars(length(min = 1, max = 128))]
+        entry_conditions: Vec<SequenceTextInput>,
+        #[schemars(length(min = 1, max = 128))]
+        exit_evidence: Vec<SequenceTextInput>,
+        handoff: SequenceTextInput,
+    },
+    ReviseCycle {
+        path: String,
+        title: SequenceTextInput,
+        outcome: SequenceTextInput,
+        repository: SequenceTextInput,
+        #[schemars(length(min = 1, max = 128))]
+        specification_sections: Vec<SequenceTextInput>,
+        #[schemars(length(min = 1, max = 128))]
+        entry_conditions: Vec<SequenceTextInput>,
+        #[schemars(length(min = 1, max = 128))]
+        exit_evidence: Vec<SequenceTextInput>,
+        handoff: SequenceTextInput,
+    },
+    RemoveCycle {
+        path: String,
+    },
+    AddPredecessor {
+        cycle_path: String,
+        depends_on: String,
+    },
+    RemovePredecessor {
+        cycle_path: String,
+        depends_on: String,
+    },
+}
+
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DocumentEditInput {

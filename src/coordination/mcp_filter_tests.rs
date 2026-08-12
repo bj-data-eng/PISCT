@@ -106,6 +106,11 @@ pub(super) mod router_schema {
     use crate::{CoordinationService, ToolName};
 
     #[test]
+    fn sequence_operation_schema_is_closed_bounded_and_exact() {
+        crate::coordination::mcp::tests::router_schema::verify_sequence_operation_schema_is_closed_bounded_and_exact();
+    }
+
+    #[test]
     fn issue_routes_have_canonical_result_representations() {
         for (tool, read_only, structured) in [
             (ToolName::IssueCreate, false, true),

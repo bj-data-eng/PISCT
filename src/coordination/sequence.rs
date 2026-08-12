@@ -1,0 +1,1224 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
+
+use serde::Serialize;
+
+use super::{
+    path::{EntityKind, HierarchyPath},
+    role::SequenceEditInput,
+    sha256,
+};
+
+pub(super) const MAX_SEQUENCE_TEXT_BYTES: usize = 2_048;
+pub(super) const MAX_SEQUENCE_LIST_ITEMS: usize = 128;
+pub(super) const MAX_SEQUENCE_EDIT_OPERATIONS: usize = 128;
+pub(super) const MAX_ACTIVE_DECLARATIONS: usize = 256;
+pub(super) const MAX_SEQUENCE_EDGES: usize = 1_024;
+const MAX_SEQUENCE_PAYLOAD_BYTES: usize = 1_048_576;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum SequenceModelError {
+    EmptyOperations,
+    TooManyOperations {
+        maximum: usize,
+        observed: usize,
+    },
+    InvalidText {
+        field: &'static str,
+    },
+    EmptyText {
+        field: &'static str,
+    },
+    TextTooLong {
+        field: &'static str,
+        maximum: usize,
+        observed: usize,
+    },
+    EmptyList {
+        field: &'static str,
+    },
+    TooManyListItems {
+        field: &'static str,
+        maximum: usize,
+        observed: usize,
+    },
+    DuplicateListItem {
+        field: &'static str,
+        value: String,
+    },
+    InvalidSequencePath {
+        path: String,
+    },
+    InvalidCyclePath {
+        field: &'static str,
+        path: String,
+    },
+    PathOutsideSequence {
+        field: &'static str,
+        path: String,
+    },
+    EmptyCandidate,
+    TooManyDeclarations {
+        maximum: usize,
+        observed: usize,
+    },
+    DuplicateDeclaration {
+        path: String,
+    },
+    TooManyEdges {
+        maximum: usize,
+        observed: usize,
+    },
+    DuplicateEdge {
+        cycle_path: String,
+        depends_on: String,
+    },
+    MissingDeclaration {
+        path: String,
+    },
+    SelfEdge {
+        path: String,
+    },
+    Cycle,
+    IllegalEditTarget {
+        path: String,
+        status: DeclarationStatus,
+    },
+    IllegalStatusTransition {
+        path: String,
+        from: DeclarationStatus,
+        to: DeclarationStatus,
+    },
+    RequestTooLarge {
+        maximum: usize,
+        observed: usize,
+    },
+    ResponseTooLarge {
+        maximum: usize,
+        observed: usize,
+    },
+}
+
+impl fmt::Display for SequenceModelError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyOperations => formatter.write_str("sequence edit batch must not be empty"),
+            Self::TooManyOperations { maximum, observed } => write!(
+                formatter,
+                "sequence edit batch has {observed} operations; maximum is {maximum}"
+            ),
+            Self::InvalidText { field } => {
+                write!(formatter, "{field} contains invalid control text")
+            }
+            Self::EmptyText { field } => write!(formatter, "{field} must not be empty"),
+            Self::TextTooLong {
+                field,
+                maximum,
+                observed,
+            } => write!(
+                formatter,
+                "{field} is {observed} UTF-8 bytes; maximum is {maximum}"
+            ),
+            Self::EmptyList { field } => write!(formatter, "{field} must not be empty"),
+            Self::TooManyListItems {
+                field,
+                maximum,
+                observed,
+            } => write!(
+                formatter,
+                "{field} has {observed} entries; maximum is {maximum}"
+            ),
+            Self::DuplicateListItem { field, value } => {
+                write!(
+                    formatter,
+                    "{field} contains duplicate normalized entry '{value}'"
+                )
+            }
+            Self::InvalidSequencePath { path } => {
+                write!(formatter, "'{path}' is not a canonical sequence path")
+            }
+            Self::InvalidCyclePath { field, path } => {
+                write!(formatter, "{field} '{path}' is not a canonical cycle path")
+            }
+            Self::PathOutsideSequence { field, path } => {
+                write!(
+                    formatter,
+                    "{field} '{path}' does not belong to the sequence"
+                )
+            }
+            Self::EmptyCandidate => {
+                formatter.write_str("sequence candidate must contain a declaration")
+            }
+            Self::TooManyDeclarations { maximum, observed } => write!(
+                formatter,
+                "sequence candidate has {observed} declarations; maximum is {maximum}"
+            ),
+            Self::DuplicateDeclaration { path } => {
+                write!(formatter, "declaration '{path}' occurs more than once")
+            }
+            Self::TooManyEdges { maximum, observed } => write!(
+                formatter,
+                "sequence candidate has {observed} edges; maximum is {maximum}"
+            ),
+            Self::DuplicateEdge {
+                cycle_path,
+                depends_on,
+            } => write!(
+                formatter,
+                "predecessor edge '{cycle_path}' -> '{depends_on}' occurs more than once"
+            ),
+            Self::MissingDeclaration { path } => {
+                write!(
+                    formatter,
+                    "predecessor edge references missing declaration '{path}'"
+                )
+            }
+            Self::SelfEdge { path } => {
+                write!(formatter, "declaration '{path}' cannot depend on itself")
+            }
+            Self::Cycle => formatter.write_str("sequence predecessor graph contains a cycle"),
+            Self::IllegalEditTarget { path, status } => {
+                write!(
+                    formatter,
+                    "declaration '{path}' in status {status} cannot be edited"
+                )
+            }
+            Self::IllegalStatusTransition { path, from, to } => write!(
+                formatter,
+                "declaration '{path}' cannot transition from {from} to {to}"
+            ),
+            Self::RequestTooLarge { maximum, observed } => write!(
+                formatter,
+                "normalized sequence request is {observed} bytes; maximum is {maximum}"
+            ),
+            Self::ResponseTooLarge { maximum, observed } => write!(
+                formatter,
+                "sequence result candidate is {observed} bytes; maximum is {maximum}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for SequenceModelError {}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(transparent)]
+pub(super) struct SequenceText(String);
+
+impl SequenceText {
+    pub(super) fn normalize(
+        field: &'static str,
+        authored: impl Into<String>,
+    ) -> Result<Self, SequenceModelError> {
+        let normalized = authored
+            .into()
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .trim()
+            .to_owned();
+        if normalized.is_empty() {
+            return Err(SequenceModelError::EmptyText { field });
+        }
+        if normalized
+            .chars()
+            .any(|character| character.is_control() && !matches!(character, '\n' | '\t'))
+        {
+            return Err(SequenceModelError::InvalidText { field });
+        }
+        if normalized.len() > MAX_SEQUENCE_TEXT_BYTES {
+            return Err(SequenceModelError::TextTooLong {
+                field,
+                maximum: MAX_SEQUENCE_TEXT_BYTES,
+                observed: normalized.len(),
+            });
+        }
+        Ok(Self(normalized))
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+struct SequenceTextList(Vec<SequenceText>);
+
+impl SequenceTextList {
+    fn normalize(field: &'static str, authored: Vec<String>) -> Result<Self, SequenceModelError> {
+        if authored.is_empty() {
+            return Err(SequenceModelError::EmptyList { field });
+        }
+        if authored.len() > MAX_SEQUENCE_LIST_ITEMS {
+            return Err(SequenceModelError::TooManyListItems {
+                field,
+                maximum: MAX_SEQUENCE_LIST_ITEMS,
+                observed: authored.len(),
+            });
+        }
+        let mut seen = BTreeSet::new();
+        let mut normalized = Vec::with_capacity(authored.len());
+        for value in authored {
+            let value = SequenceText::normalize(field, value)?;
+            if !seen.insert(value.clone()) {
+                return Err(SequenceModelError::DuplicateListItem {
+                    field,
+                    value: value.0,
+                });
+            }
+            normalized.push(value);
+        }
+        Ok(Self(normalized))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct AuthoredCycleDeclaration {
+    pub(super) path: String,
+    pub(super) title: String,
+    pub(super) outcome: String,
+    pub(super) repository: String,
+    pub(super) specification_sections: Vec<String>,
+    pub(super) entry_conditions: Vec<String>,
+    pub(super) exit_evidence: Vec<String>,
+    pub(super) handoff: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(transparent)]
+pub(super) struct SequenceCyclePath(HierarchyPath);
+
+impl SequenceCyclePath {
+    fn parse(
+        sequence: &HierarchyPath,
+        field: &'static str,
+        authored: &str,
+    ) -> Result<Self, SequenceModelError> {
+        if sequence.kind() != EntityKind::Sequence {
+            return Err(SequenceModelError::InvalidSequencePath {
+                path: sequence.to_string(),
+            });
+        }
+        let path =
+            HierarchyPath::parse(authored).map_err(|_| SequenceModelError::InvalidCyclePath {
+                field,
+                path: authored.to_owned(),
+            })?;
+        if path.kind() != EntityKind::Cycle {
+            return Err(SequenceModelError::InvalidCyclePath {
+                field,
+                path: authored.to_owned(),
+            });
+        }
+        if path.parent().as_ref() != Some(sequence) {
+            return Err(SequenceModelError::PathOutsideSequence {
+                field,
+                path: authored.to_owned(),
+            });
+        }
+        Ok(Self(path))
+    }
+
+    fn as_path(&self) -> &HierarchyPath {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(super) struct NormalizedCycleDeclaration {
+    path: SequenceCyclePath,
+    title: SequenceText,
+    outcome: SequenceText,
+    repository: SequenceText,
+    specification_sections: SequenceTextList,
+    entry_conditions: SequenceTextList,
+    exit_evidence: SequenceTextList,
+    handoff: SequenceText,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(super) struct NormalizedDeclarationFields {
+    title: SequenceText,
+    outcome: SequenceText,
+    repository: SequenceText,
+    specification_sections: SequenceTextList,
+    entry_conditions: SequenceTextList,
+    exit_evidence: SequenceTextList,
+    handoff: SequenceText,
+}
+
+impl NormalizedDeclarationFields {
+    fn normalize(
+        title: String,
+        outcome: String,
+        repository: String,
+        specification_sections: Vec<String>,
+        entry_conditions: Vec<String>,
+        exit_evidence: Vec<String>,
+        handoff: String,
+    ) -> Result<Self, SequenceModelError> {
+        Ok(Self {
+            title: SequenceText::normalize("title", title)?,
+            outcome: SequenceText::normalize("outcome", outcome)?,
+            repository: SequenceText::normalize("repository", repository)?,
+            specification_sections: SequenceTextList::normalize(
+                "specification_sections",
+                specification_sections,
+            )?,
+            entry_conditions: SequenceTextList::normalize("entry_conditions", entry_conditions)?,
+            exit_evidence: SequenceTextList::normalize("exit_evidence", exit_evidence)?,
+            handoff: SequenceText::normalize("handoff", handoff)?,
+        })
+    }
+}
+
+impl NormalizedCycleDeclaration {
+    pub(super) fn normalize(
+        sequence: &HierarchyPath,
+        authored: AuthoredCycleDeclaration,
+    ) -> Result<Self, SequenceModelError> {
+        let fields = NormalizedDeclarationFields::normalize(
+            authored.title,
+            authored.outcome,
+            authored.repository,
+            authored.specification_sections,
+            authored.entry_conditions,
+            authored.exit_evidence,
+            authored.handoff,
+        )?;
+        Ok(Self {
+            path: SequenceCyclePath::parse(sequence, "path", &authored.path)?,
+            title: fields.title,
+            outcome: fields.outcome,
+            repository: fields.repository,
+            specification_sections: fields.specification_sections,
+            entry_conditions: fields.entry_conditions,
+            exit_evidence: fields.exit_evidence,
+            handoff: fields.handoff,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub(super) struct SequenceEdge {
+    cycle_path: SequenceCyclePath,
+    depends_on: SequenceCyclePath,
+}
+
+impl SequenceEdge {
+    pub(super) fn parse(
+        sequence: &HierarchyPath,
+        cycle_path: &str,
+        depends_on: &str,
+    ) -> Result<Self, SequenceModelError> {
+        let cycle_path = SequenceCyclePath::parse(sequence, "cycle_path", cycle_path)?;
+        let depends_on = SequenceCyclePath::parse(sequence, "depends_on", depends_on)?;
+        if cycle_path == depends_on {
+            return Err(SequenceModelError::SelfEdge {
+                path: cycle_path.0.to_string(),
+            });
+        }
+        Ok(Self {
+            cycle_path,
+            depends_on,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct AuthoredSequenceEdits(Vec<SequenceEditInput>);
+
+impl AuthoredSequenceEdits {
+    pub(super) fn new(operations: Vec<SequenceEditInput>) -> Result<Self, SequenceModelError> {
+        if operations.is_empty() {
+            return Err(SequenceModelError::EmptyOperations);
+        }
+        if operations.len() > MAX_SEQUENCE_EDIT_OPERATIONS {
+            return Err(SequenceModelError::TooManyOperations {
+                maximum: MAX_SEQUENCE_EDIT_OPERATIONS,
+                observed: operations.len(),
+            });
+        }
+        Ok(Self(operations))
+    }
+
+    pub(super) fn normalize(
+        self,
+        sequence: &HierarchyPath,
+    ) -> Result<NormalizedSequenceEdits, SequenceModelError> {
+        let operations = self
+            .0
+            .into_iter()
+            .map(|operation| NormalizedSequenceEdit::normalize(sequence, operation))
+            .collect::<Result<Vec<_>, _>>()?;
+        let observed = serde_json::to_vec(&operations)
+            .expect("normalized sequence operations serialize infallibly")
+            .len();
+        if observed > MAX_SEQUENCE_PAYLOAD_BYTES {
+            return Err(SequenceModelError::RequestTooLarge {
+                maximum: MAX_SEQUENCE_PAYLOAD_BYTES,
+                observed,
+            });
+        }
+        Ok(NormalizedSequenceEdits(operations))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+pub(super) enum NormalizedSequenceEdit {
+    DeclareCycle {
+        #[serde(flatten)]
+        declaration: NormalizedDeclarationFields,
+    },
+    ReviseCycle {
+        path: SequenceCyclePath,
+        #[serde(flatten)]
+        declaration: NormalizedDeclarationFields,
+    },
+    RemoveCycle {
+        path: SequenceCyclePath,
+    },
+    AddPredecessor {
+        #[serde(flatten)]
+        edge: SequenceEdge,
+    },
+    RemovePredecessor {
+        #[serde(flatten)]
+        edge: SequenceEdge,
+    },
+}
+
+impl NormalizedSequenceEdit {
+    fn normalize(
+        sequence: &HierarchyPath,
+        operation: SequenceEditInput,
+    ) -> Result<Self, SequenceModelError> {
+        match operation {
+            SequenceEditInput::DeclareCycle {
+                title,
+                outcome,
+                repository,
+                specification_sections,
+                entry_conditions,
+                exit_evidence,
+                handoff,
+            } => Ok(Self::DeclareCycle {
+                declaration: NormalizedDeclarationFields::normalize(
+                    title.into_string(),
+                    outcome.into_string(),
+                    repository.into_string(),
+                    specification_sections
+                        .into_iter()
+                        .map(super::role::SequenceTextInput::into_string)
+                        .collect(),
+                    entry_conditions
+                        .into_iter()
+                        .map(super::role::SequenceTextInput::into_string)
+                        .collect(),
+                    exit_evidence
+                        .into_iter()
+                        .map(super::role::SequenceTextInput::into_string)
+                        .collect(),
+                    handoff.into_string(),
+                )?,
+            }),
+            SequenceEditInput::ReviseCycle {
+                path,
+                title,
+                outcome,
+                repository,
+                specification_sections,
+                entry_conditions,
+                exit_evidence,
+                handoff,
+            } => Ok(Self::ReviseCycle {
+                path: SequenceCyclePath::parse(sequence, "path", &path)?,
+                declaration: NormalizedDeclarationFields::normalize(
+                    title.into_string(),
+                    outcome.into_string(),
+                    repository.into_string(),
+                    specification_sections
+                        .into_iter()
+                        .map(super::role::SequenceTextInput::into_string)
+                        .collect(),
+                    entry_conditions
+                        .into_iter()
+                        .map(super::role::SequenceTextInput::into_string)
+                        .collect(),
+                    exit_evidence
+                        .into_iter()
+                        .map(super::role::SequenceTextInput::into_string)
+                        .collect(),
+                    handoff.into_string(),
+                )?,
+            }),
+            SequenceEditInput::RemoveCycle { path } => Ok(Self::RemoveCycle {
+                path: SequenceCyclePath::parse(sequence, "path", &path)?,
+            }),
+            SequenceEditInput::AddPredecessor {
+                cycle_path,
+                depends_on,
+            } => Ok(Self::AddPredecessor {
+                edge: SequenceEdge::parse(sequence, &cycle_path, &depends_on)?,
+            }),
+            SequenceEditInput::RemovePredecessor {
+                cycle_path,
+                depends_on,
+            } => Ok(Self::RemovePredecessor {
+                edge: SequenceEdge::parse(sequence, &cycle_path, &depends_on)?,
+            }),
+        }
+    }
+
+    fn edit_target(&self) -> Option<&SequenceCyclePath> {
+        match self {
+            Self::DeclareCycle { .. } => None,
+            Self::ReviseCycle { path, .. } | Self::RemoveCycle { path } => Some(path),
+            Self::AddPredecessor { edge } | Self::RemovePredecessor { edge } => {
+                Some(&edge.cycle_path)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub(super) struct NormalizedSequenceEdits(Vec<NormalizedSequenceEdit>);
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(transparent)]
+pub(super) struct SequenceDigest(String);
+
+impl SequenceDigest {
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CandidateSequenceGraph {
+    sequence: HierarchyPath,
+    declarations: BTreeMap<SequenceCyclePath, NormalizedCycleDeclaration>,
+    edges: BTreeSet<SequenceEdge>,
+    digest: SequenceDigest,
+}
+
+impl CandidateSequenceGraph {
+    pub(super) fn new(
+        sequence: HierarchyPath,
+        declarations: Vec<NormalizedCycleDeclaration>,
+        edges: Vec<SequenceEdge>,
+    ) -> Result<Self, SequenceModelError> {
+        if sequence.kind() != EntityKind::Sequence {
+            return Err(SequenceModelError::InvalidSequencePath {
+                path: sequence.to_string(),
+            });
+        }
+        if declarations.is_empty() {
+            return Err(SequenceModelError::EmptyCandidate);
+        }
+        if declarations.len() > MAX_ACTIVE_DECLARATIONS {
+            return Err(SequenceModelError::TooManyDeclarations {
+                maximum: MAX_ACTIVE_DECLARATIONS,
+                observed: declarations.len(),
+            });
+        }
+        let mut by_path = BTreeMap::new();
+        for declaration in declarations {
+            if declaration.path.0.parent().as_ref() != Some(&sequence) {
+                return Err(SequenceModelError::PathOutsideSequence {
+                    field: "path",
+                    path: declaration.path.0.to_string(),
+                });
+            }
+            let path = declaration.path.clone();
+            if by_path.insert(path.clone(), declaration).is_some() {
+                return Err(SequenceModelError::DuplicateDeclaration {
+                    path: path.0.to_string(),
+                });
+            }
+        }
+        if edges.len() > MAX_SEQUENCE_EDGES {
+            return Err(SequenceModelError::TooManyEdges {
+                maximum: MAX_SEQUENCE_EDGES,
+                observed: edges.len(),
+            });
+        }
+        let mut edge_set = BTreeSet::new();
+        for edge in edges {
+            if !by_path.contains_key(&edge.cycle_path) {
+                return Err(SequenceModelError::MissingDeclaration {
+                    path: edge.cycle_path.0.to_string(),
+                });
+            }
+            if !by_path.contains_key(&edge.depends_on) {
+                return Err(SequenceModelError::MissingDeclaration {
+                    path: edge.depends_on.0.to_string(),
+                });
+            }
+            if !edge_set.insert(edge.clone()) {
+                return Err(SequenceModelError::DuplicateEdge {
+                    cycle_path: edge.cycle_path.0.to_string(),
+                    depends_on: edge.depends_on.0.to_string(),
+                });
+            }
+        }
+        ensure_acyclic(by_path.keys(), &edge_set)?;
+        let bytes = canonical_graph_bytes(&sequence, &by_path, &edge_set);
+        if bytes.len() > MAX_SEQUENCE_PAYLOAD_BYTES {
+            return Err(SequenceModelError::ResponseTooLarge {
+                maximum: MAX_SEQUENCE_PAYLOAD_BYTES,
+                observed: bytes.len(),
+            });
+        }
+        let digest = SequenceDigest(sha256::digest_hex(&bytes));
+        Ok(Self {
+            sequence,
+            declarations: by_path,
+            edges: edge_set,
+            digest,
+        })
+    }
+
+    pub(super) const fn digest(&self) -> &SequenceDigest {
+        &self.digest
+    }
+
+    pub(super) fn paths(&self) -> impl Iterator<Item = &HierarchyPath> {
+        self.declarations.keys().map(SequenceCyclePath::as_path)
+    }
+
+    pub(super) fn accept(self) -> AcceptedSequenceGraph {
+        AcceptedSequenceGraph { candidate: self }
+    }
+}
+
+fn ensure_acyclic<'a>(
+    declarations: impl Iterator<Item = &'a SequenceCyclePath>,
+    edges: &BTreeSet<SequenceEdge>,
+) -> Result<(), SequenceModelError> {
+    let mut incoming = declarations
+        .map(|path| (path.clone(), 0_usize))
+        .collect::<BTreeMap<_, _>>();
+    let mut outgoing = BTreeMap::<SequenceCyclePath, Vec<SequenceCyclePath>>::new();
+    for edge in edges {
+        *incoming
+            .get_mut(&edge.cycle_path)
+            .expect("edge paths were checked against declarations") += 1;
+        outgoing
+            .entry(edge.depends_on.clone())
+            .or_default()
+            .push(edge.cycle_path.clone());
+    }
+    let mut ready = incoming
+        .iter()
+        .filter_map(|(path, count)| (*count == 0).then_some(path.clone()))
+        .collect::<BTreeSet<_>>();
+    let mut visited = 0;
+    while let Some(path) = ready.pop_first() {
+        visited += 1;
+        if let Some(dependents) = outgoing.get(&path) {
+            for dependent in dependents {
+                let count = incoming
+                    .get_mut(dependent)
+                    .expect("dependent path was checked against declarations");
+                *count -= 1;
+                if *count == 0 {
+                    ready.insert(dependent.clone());
+                }
+            }
+        }
+    }
+    if visited == incoming.len() {
+        Ok(())
+    } else {
+        Err(SequenceModelError::Cycle)
+    }
+}
+
+fn canonical_graph_bytes(
+    sequence: &HierarchyPath,
+    declarations: &BTreeMap<SequenceCyclePath, NormalizedCycleDeclaration>,
+    edges: &BTreeSet<SequenceEdge>,
+) -> Vec<u8> {
+    #[derive(Serialize)]
+    struct CanonicalGraph<'a> {
+        framing: &'static str,
+        sequence: &'a HierarchyPath,
+        declarations: Vec<&'a NormalizedCycleDeclaration>,
+        edges: Vec<&'a SequenceEdge>,
+    }
+
+    serde_json::to_vec(&CanonicalGraph {
+        framing: "surgeist-agent:coordination:sequence-graph:v1",
+        sequence,
+        declarations: declarations.values().collect(),
+        edges: edges.iter().collect(),
+    })
+    .expect("canonical sequence graph serialization cannot fail")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct AcceptedSequenceGraph {
+    candidate: CandidateSequenceGraph,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum DeclarationStatus {
+    Declared,
+    Materialized,
+    Removed,
+}
+
+impl fmt::Display for DeclarationStatus {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Declared => "declared",
+            Self::Materialized => "materialized",
+            Self::Removed => "removed",
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SequenceStatusGraph {
+    accepted: AcceptedSequenceGraph,
+    statuses: BTreeMap<SequenceCyclePath, DeclarationStatus>,
+}
+
+impl SequenceStatusGraph {
+    pub(super) fn from_accepted(accepted: AcceptedSequenceGraph) -> Self {
+        let statuses = accepted
+            .candidate
+            .declarations
+            .keys()
+            .cloned()
+            .map(|path| (path, DeclarationStatus::Declared))
+            .collect();
+        Self { accepted, statuses }
+    }
+
+    pub(super) fn validate_edits(
+        &self,
+        edits: &NormalizedSequenceEdits,
+    ) -> Result<(), SequenceModelError> {
+        for edit in &edits.0 {
+            let Some(path) = edit.edit_target() else {
+                continue;
+            };
+            let status = self.statuses.get(path).copied().ok_or_else(|| {
+                SequenceModelError::MissingDeclaration {
+                    path: path.0.to_string(),
+                }
+            })?;
+            if status != DeclarationStatus::Declared {
+                return Err(SequenceModelError::IllegalEditTarget {
+                    path: path.0.to_string(),
+                    status,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn transition(
+        &mut self,
+        path: &str,
+        to: DeclarationStatus,
+    ) -> Result<(), SequenceModelError> {
+        let path = SequenceCyclePath::parse(&self.accepted.candidate.sequence, "path", path)?;
+        let from = self.statuses.get(&path).copied().ok_or_else(|| {
+            SequenceModelError::MissingDeclaration {
+                path: path.0.to_string(),
+            }
+        })?;
+        if from != DeclarationStatus::Declared
+            || !matches!(
+                to,
+                DeclarationStatus::Materialized | DeclarationStatus::Removed
+            )
+        {
+            return Err(SequenceModelError::IllegalStatusTransition {
+                path: path.0.to_string(),
+                from,
+                to,
+            });
+        }
+        self.statuses.insert(path, to);
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SequenceAvailability {
+    status: SequenceStatusGraph,
+    available: BTreeSet<SequenceCyclePath>,
+}
+
+impl SequenceAvailability {
+    pub(super) fn new(
+        status: SequenceStatusGraph,
+        available: Vec<String>,
+    ) -> Result<Self, SequenceModelError> {
+        let mut normalized = BTreeSet::new();
+        for path in available {
+            let path =
+                SequenceCyclePath::parse(&status.accepted.candidate.sequence, "path", &path)?;
+            let declaration_status = status.statuses.get(&path).copied().ok_or_else(|| {
+                SequenceModelError::MissingDeclaration {
+                    path: path.0.to_string(),
+                }
+            })?;
+            if declaration_status != DeclarationStatus::Declared {
+                return Err(SequenceModelError::IllegalEditTarget {
+                    path: path.0.to_string(),
+                    status: declaration_status,
+                });
+            }
+            normalized.insert(path);
+        }
+        Ok(Self {
+            status,
+            available: normalized,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::role::SequenceEditInput;
+    use super::*;
+
+    #[test]
+    fn sequence_models_close_bounds_and_unknown_fields() {
+        let input = serde_json::json!({
+            "operation": "declare_cycle",
+            "title": "Cycle",
+            "outcome": "Outcome",
+            "repository": "surgeist-agent",
+            "specification_sections": ["P09-S09.2"],
+            "entry_conditions": ["Reviewed plan"],
+            "exit_evidence": ["Focused tests pass"],
+            "handoff": "Candidate",
+            "unknown": true
+        });
+        assert!(serde_json::from_value::<SequenceEditInput>(input).is_err());
+
+        let oversized = "x".repeat(MAX_SEQUENCE_TEXT_BYTES + 1);
+        assert!(matches!(
+            SequenceText::normalize("title", oversized),
+            Err(SequenceModelError::TextTooLong { field: "title", .. })
+        ));
+
+        let duplicate_list = sequence_edit(serde_json::json!({
+            "operation": "declare_cycle",
+            "title": "Cycle",
+            "outcome": "Outcome",
+            "repository": "surgeist-agent",
+            "specification_sections": [" P09-S09.2 ", "P09-S09.2"],
+            "entry_conditions": ["Reviewed plan"],
+            "exit_evidence": ["Focused tests pass"],
+            "handoff": "Candidate"
+        }));
+        assert!(matches!(
+            AuthoredSequenceEdits::new(vec![duplicate_list])
+                .unwrap()
+                .normalize(&sequence_path()),
+            Err(SequenceModelError::DuplicateListItem {
+                field: "specification_sections",
+                ..
+            })
+        ));
+
+        let all_five = vec![
+            declaration_edit("declare_cycle", None),
+            declaration_edit("revise_cycle", Some(cycle_path(1))),
+            sequence_edit(serde_json::json!({
+                "operation": "remove_cycle",
+                "path": cycle_path(1)
+            })),
+            sequence_edit(serde_json::json!({
+                "operation": "add_predecessor",
+                "cycle_path": cycle_path(2),
+                "depends_on": cycle_path(1)
+            })),
+            sequence_edit(serde_json::json!({
+                "operation": "remove_predecessor",
+                "cycle_path": cycle_path(2),
+                "depends_on": cycle_path(1)
+            })),
+        ];
+        assert!(
+            AuthoredSequenceEdits::new(all_five)
+                .unwrap()
+                .normalize(&sequence_path())
+                .is_ok()
+        );
+
+        assert!(matches!(
+            AuthoredSequenceEdits::new(Vec::new()),
+            Err(SequenceModelError::EmptyOperations)
+        ));
+        assert!(matches!(
+            AuthoredSequenceEdits::new(
+                (0..=MAX_SEQUENCE_EDIT_OPERATIONS)
+                    .map(|_| declaration_edit("declare_cycle", None))
+                    .collect()
+            ),
+            Err(SequenceModelError::TooManyOperations { .. })
+        ));
+
+        let large = large_text_list();
+        let large_operation = |title: &str| {
+            sequence_edit(serde_json::json!({
+                "operation": "declare_cycle",
+                "title": title,
+                "outcome": "Outcome",
+                "repository": "surgeist-agent",
+                "specification_sections": large,
+                "entry_conditions": large,
+                "exit_evidence": large,
+                "handoff": "Candidate"
+            }))
+        };
+        assert!(matches!(
+            AuthoredSequenceEdits::new(vec![large_operation("One"), large_operation("Two")])
+                .unwrap()
+                .normalize(&sequence_path()),
+            Err(SequenceModelError::RequestTooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn sequence_graph_rejects_missing_self_duplicate_and_cycles() {
+        let sequence = sequence_path();
+        let first = declaration(&sequence, 1, "one");
+        let second = declaration(&sequence, 2, "two");
+        let missing = SequenceEdge::parse(&sequence, &cycle_path(2), &cycle_path(3))
+            .expect("same-sequence edge");
+        assert!(matches!(
+            CandidateSequenceGraph::new(
+                sequence.clone(),
+                vec![first.clone(), second.clone()],
+                vec![missing]
+            ),
+            Err(SequenceModelError::MissingDeclaration { .. })
+        ));
+
+        assert!(matches!(
+            SequenceEdge::parse(&sequence, &cycle_path(1), &cycle_path(1)),
+            Err(SequenceModelError::SelfEdge { .. })
+        ));
+
+        let edge =
+            SequenceEdge::parse(&sequence, &cycle_path(2), &cycle_path(1)).expect("valid edge");
+        assert!(matches!(
+            CandidateSequenceGraph::new(
+                sequence.clone(),
+                vec![first.clone(), second.clone()],
+                vec![edge.clone(), edge],
+            ),
+            Err(SequenceModelError::DuplicateEdge { .. })
+        ));
+
+        let reverse = SequenceEdge::parse(&sequence, &cycle_path(1), &cycle_path(2))
+            .expect("valid reverse edge");
+        assert!(matches!(
+            CandidateSequenceGraph::new(
+                sequence,
+                vec![first, second],
+                vec![
+                    SequenceEdge::parse(&sequence_path(), &cycle_path(2), &cycle_path(1)).unwrap(),
+                    reverse,
+                ]
+            ),
+            Err(SequenceModelError::Cycle)
+        ));
+
+        let sequence = sequence_path();
+        assert!(matches!(
+            NormalizedCycleDeclaration::normalize(
+                &sequence,
+                AuthoredCycleDeclaration {
+                    path: "P09/I01/S02/C01".into(),
+                    title: "Cycle".into(),
+                    outcome: "Outcome".into(),
+                    repository: "surgeist-agent".into(),
+                    specification_sections: vec!["P09-S09.2".into()],
+                    entry_conditions: vec!["Reviewed plan".into()],
+                    exit_evidence: vec!["Focused tests pass".into()],
+                    handoff: "Candidate".into(),
+                },
+            ),
+            Err(SequenceModelError::PathOutsideSequence { .. })
+        ));
+        let first = declaration(&sequence, 1, "one");
+        assert!(matches!(
+            CandidateSequenceGraph::new(sequence.clone(), vec![first.clone(), first], Vec::new(),),
+            Err(SequenceModelError::DuplicateDeclaration { .. })
+        ));
+        let too_many_declarations = (1..=MAX_ACTIVE_DECLARATIONS + 1)
+            .map(|index| declaration(&sequence, u32::try_from(index).unwrap(), "outcome"))
+            .collect();
+        assert!(matches!(
+            CandidateSequenceGraph::new(sequence.clone(), too_many_declarations, Vec::new()),
+            Err(SequenceModelError::TooManyDeclarations { .. })
+        ));
+        let first = declaration(&sequence, 1, "one");
+        let second = declaration(&sequence, 2, "two");
+        let edge = SequenceEdge::parse(&sequence, &cycle_path(2), &cycle_path(1)).unwrap();
+        assert!(matches!(
+            CandidateSequenceGraph::new(
+                sequence.clone(),
+                vec![first, second],
+                vec![edge; MAX_SEQUENCE_EDGES + 1],
+            ),
+            Err(SequenceModelError::TooManyEdges { .. })
+        ));
+
+        let candidate = CandidateSequenceGraph::new(
+            sequence.clone(),
+            vec![declaration(&sequence, 1, "one")],
+            Vec::new(),
+        )
+        .unwrap();
+        let mut statuses = SequenceStatusGraph::from_accepted(candidate.accept());
+        statuses
+            .transition(&cycle_path(1), DeclarationStatus::Materialized)
+            .unwrap();
+        let revise =
+            AuthoredSequenceEdits::new(vec![declaration_edit("revise_cycle", Some(cycle_path(1)))])
+                .unwrap()
+                .normalize(&sequence)
+                .unwrap();
+        assert!(matches!(
+            statuses.validate_edits(&revise),
+            Err(SequenceModelError::IllegalEditTarget {
+                status: DeclarationStatus::Materialized,
+                ..
+            })
+        ));
+        assert!(matches!(
+            statuses.transition(&cycle_path(1), DeclarationStatus::Removed),
+            Err(SequenceModelError::IllegalStatusTransition { .. })
+        ));
+        assert!(matches!(
+            SequenceAvailability::new(statuses, vec![cycle_path(1)]),
+            Err(SequenceModelError::IllegalEditTarget { .. })
+        ));
+    }
+
+    #[test]
+    fn sequence_digest_is_order_independent_but_semantic() {
+        let sequence = sequence_path();
+        let first = declaration(&sequence, 1, "one");
+        let second = declaration(&sequence, 2, "two");
+        let edge = SequenceEdge::parse(&sequence, &cycle_path(2), &cycle_path(1)).unwrap();
+        let ordered = CandidateSequenceGraph::new(
+            sequence.clone(),
+            vec![first.clone(), second.clone()],
+            vec![edge.clone()],
+        )
+        .unwrap();
+        let permuted =
+            CandidateSequenceGraph::new(sequence.clone(), vec![second, first], vec![edge]).unwrap();
+        let changed = CandidateSequenceGraph::new(
+            sequence.clone(),
+            vec![
+                declaration(&sequence, 1, "changed"),
+                declaration(&sequence, 2, "two"),
+            ],
+            vec![SequenceEdge::parse(&sequence, &cycle_path(2), &cycle_path(1)).unwrap()],
+        )
+        .unwrap();
+
+        assert_eq!(ordered.digest(), permuted.digest());
+        assert_ne!(ordered.digest(), changed.digest());
+        assert_eq!(
+            ordered.paths().map(ToString::to_string).collect::<Vec<_>>(),
+            vec![cycle_path(1), cycle_path(2)]
+        );
+
+        let large = large_text_list();
+        let heavy = |index: u32| {
+            NormalizedCycleDeclaration::normalize(
+                &sequence,
+                AuthoredCycleDeclaration {
+                    path: cycle_path(index),
+                    title: format!("Cycle {index}"),
+                    outcome: "Outcome".into(),
+                    repository: "surgeist-agent".into(),
+                    specification_sections: large.clone(),
+                    entry_conditions: large.clone(),
+                    exit_evidence: large.clone(),
+                    handoff: "Candidate".into(),
+                },
+            )
+            .unwrap()
+        };
+        assert!(matches!(
+            CandidateSequenceGraph::new(sequence.clone(), vec![heavy(1), heavy(2)], Vec::new()),
+            Err(SequenceModelError::ResponseTooLarge { .. })
+        ));
+    }
+
+    fn sequence_edit(value: serde_json::Value) -> SequenceEditInput {
+        serde_json::from_value(value).expect("valid authored sequence edit")
+    }
+
+    fn declaration_edit(operation: &str, path: Option<String>) -> SequenceEditInput {
+        let mut value = serde_json::json!({
+            "operation": operation,
+            "title": "Cycle",
+            "outcome": "Outcome",
+            "repository": "surgeist-agent",
+            "specification_sections": ["P09-S09.2"],
+            "entry_conditions": ["Reviewed plan"],
+            "exit_evidence": ["Focused tests pass"],
+            "handoff": "Candidate"
+        });
+        if let Some(path) = path {
+            value["path"] = serde_json::Value::String(path);
+        }
+        sequence_edit(value)
+    }
+
+    fn large_text_list() -> Vec<String> {
+        (0..MAX_SEQUENCE_LIST_ITEMS)
+            .map(|index| format!("{index:03}{}", "x".repeat(MAX_SEQUENCE_TEXT_BYTES - 3)))
+            .collect()
+    }
+
+    fn sequence_path() -> crate::coordination::path::HierarchyPath {
+        crate::coordination::path::HierarchyPath::parse("P09/I01/S01").unwrap()
+    }
+
+    fn cycle_path(index: u32) -> String {
+        format!("P09/I01/S01/C{index:02}")
+    }
+
+    fn declaration(
+        sequence: &crate::coordination::path::HierarchyPath,
+        index: u32,
+        outcome: &str,
+    ) -> NormalizedCycleDeclaration {
+        NormalizedCycleDeclaration::normalize(
+            sequence,
+            AuthoredCycleDeclaration {
+                path: cycle_path(index),
+                title: format!("Cycle {index}"),
+                outcome: outcome.into(),
+                repository: "surgeist-agent".into(),
+                specification_sections: vec!["P09-S09.2".into()],
+                entry_conditions: vec!["Reviewed plan".into()],
+                exit_evidence: vec!["Focused tests pass".into()],
+                handoff: "Candidate".into(),
+            },
+        )
+        .unwrap()
+    }
+}

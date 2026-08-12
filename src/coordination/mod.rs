@@ -63,6 +63,11 @@ mod role;
 mod runtime;
 mod schema;
 mod search;
+#[expect(
+    dead_code,
+    reason = "sequence graph contracts precede persistence and routed mutation in later cycle tasks"
+)]
+mod sequence;
 mod sha256;
 mod shared_runtime;
 mod store;

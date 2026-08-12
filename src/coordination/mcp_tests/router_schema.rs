@@ -78,6 +78,49 @@ fn assert_closed_schema(value: &serde_json::Value, tool: &str) {
 }
 
 #[test]
+fn sequence_operation_schema_is_closed_bounded_and_exact() {
+    verify_sequence_operation_schema_is_closed_bounded_and_exact();
+}
+
+pub(crate) fn verify_sequence_operation_schema_is_closed_bounded_and_exact() {
+    use crate::coordination::role::SequenceEditInput;
+
+    #[derive(rmcp::schemars::JsonSchema)]
+    #[schemars(deny_unknown_fields)]
+    #[expect(dead_code, reason = "schema-only fixture")]
+    struct SequenceOperationsSchema {
+        #[schemars(length(min = 1, max = 128))]
+        sequence_operations: Vec<SequenceEditInput>,
+    }
+
+    let schema = serde_json::Value::Object(
+        rmcp::handler::server::tool::schema_for_input::<SequenceOperationsSchema>()
+            .expect("sequence edit input schema")
+            .as_ref()
+            .clone(),
+    );
+    assert_eq!(
+        schema.get("additionalProperties"),
+        Some(&serde_json::json!(false))
+    );
+    assert_eq!(
+        discriminator_values(&schema, "operation"),
+        BTreeSet::from([
+            "add_predecessor",
+            "declare_cycle",
+            "remove_cycle",
+            "remove_predecessor",
+            "revise_cycle",
+        ])
+    );
+    assert!(contains_schema_key(&schema, "maxItems"));
+    assert!(contains_schema_key(&schema, "maxLength"));
+    let encoded = schema.to_string();
+    assert!(!encoded.contains("additionalProperties\":true"));
+    assert_eq!(encoded.matches("additionalProperties\":false").count(), 6);
+}
+
+#[test]
 fn issue_protocol_shapes_are_closed_tagged_and_bounded() {
     use crate::coordination::role::issue_contract::{
         IssueCreateRequest, IssueCreateResult, IssueReadRequest, IssueReadResult,
