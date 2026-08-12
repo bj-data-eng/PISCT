@@ -516,12 +516,18 @@ async fn dashboard_issue_projection_rejects_corrupt_rows_without_partial_output(
         )
         .await;
         let sql = match corruption {
-            "issue_id" => "UPDATE coordination_issues SET issue_id = 'not-a-uuid'",
-            "path" => "UPDATE coordination_issues SET canonical_path = 'P0001'",
-            "title" => "UPDATE coordination_issues SET title = '  not normalized  '",
+            "issue_id" => {
+                "PRAGMA ignore_check_constraints = ON; \
+                 UPDATE coordination_issue_current SET issue_id = 'not-a-uuid'"
+            }
+            "path" => {
+                "DROP TRIGGER coordination_issue_current_attachment_update; \
+                 UPDATE coordination_issue_current SET canonical_path = 'P0001'"
+            }
+            "title" => "UPDATE coordination_issue_current SET title = '  not normalized  '",
             "revision" => {
                 "PRAGMA ignore_check_constraints = ON; \
-                 UPDATE coordination_issues SET revision = -1"
+                 UPDATE coordination_issue_current SET revision = -1"
             }
             _ => unreachable!(),
         };
@@ -615,7 +621,8 @@ async fn dashboard_issue_projection_rejects_cross_project_attachment_beyond_reta
                  'cross-project-entity', 'workspace-0000', 'project', NULL, 'workspace',
                  'P02', 2, 'Cross-project entity', 0, 0
              );
-             UPDATE coordination_issues
+             DROP TRIGGER coordination_issue_current_attachment_update;
+             UPDATE coordination_issue_current
                 SET entity_id = 'cross-project-entity'
               WHERE issue_id = '{}';",
             issue_id(500)
@@ -680,7 +687,7 @@ async fn dashboard_issue_projection_rejects_control_character_title_at_rank_101(
         .connect()
         .expect("corruption fixture connection")
         .sql_execute(
-            "UPDATE coordination_issues SET title = ? WHERE issue_id = ?",
+            "UPDATE coordination_issue_current SET title = ? WHERE issue_id = ?",
             vec![
                 Value::Text("Corrupt\u{0007}title outside retained prefix".to_owned()),
                 Value::Text(issue_id(700)),

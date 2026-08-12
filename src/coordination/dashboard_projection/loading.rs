@@ -1184,7 +1184,7 @@ async fn load_issues(
             ON entity.workspace_id = project.workspace_id
            AND (entity.canonical_path = project.project_path
                 OR entity.canonical_path LIKE project.project_path || '/%')
-          JOIN coordination_issues issue
+          JOIN coordination_issue_current issue
             ON issue.workspace_id = entity.workspace_id
            AND issue.entity_id = entity.entity_id
          ORDER BY project.project_ordinal, issue.issue_id COLLATE BINARY"#,
@@ -1215,7 +1215,7 @@ async fn load_issues(
         r#"{}
         SELECT 1
           FROM selected_projects project
-          JOIN coordination_issues issue
+          JOIN coordination_issue_current issue
             ON issue.workspace_id = project.workspace_id
            AND (issue.canonical_path = project.project_path
                 OR issue.canonical_path LIKE project.project_path || '/%')
@@ -1246,7 +1246,7 @@ async fn load_issues(
         SELECT project.workspace_id, project.project_path, project.project_ordinal,
                COUNT(issue.issue_id) AS issue_total
           FROM selected_projects project
-          LEFT JOIN coordination_issues issue
+          LEFT JOIN coordination_issue_current issue
             ON issue.workspace_id = project.workspace_id
            AND (issue.canonical_path = project.project_path
                 OR issue.canonical_path LIKE project.project_path || '/%')
@@ -1306,7 +1306,7 @@ async fn load_issues(
                            issue.issue_id COLLATE BINARY
                    ) AS collection_row
               FROM selected_projects project
-              JOIN coordination_issues issue
+              JOIN coordination_issue_current issue
                 ON issue.workspace_id = project.workspace_id
                AND (issue.canonical_path = project.project_path
                     OR issue.canonical_path LIKE project.project_path || '/%')

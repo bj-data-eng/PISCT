@@ -413,11 +413,12 @@ pub(super) async fn insert_issue(
         .connect()
         .expect("fixture connection")
         .sql_execute(
-            "INSERT INTO coordination_issues (
+            "INSERT INTO coordination_issue_current (
                  issue_id, workspace_id, entity_id, canonical_path, entity_kind, title,
-                 detail, priority, state, revision, comment_count, created_sequence,
-                 updated_sequence
-             ) SELECT ?, ?, entity_id, canonical_path, kind, ?, ?, ?, ?, ?, ?, 1, ?
+                 body, priority, state, labels_json, attributes_json, references_json,
+                 revision, comment_count, created_sequence, updated_sequence
+             ) SELECT ?, ?, entity_id, canonical_path, kind, ?, ?, ?, ?, '[]', '{}', '[]',
+                      ?, ?, 1, ?
                FROM coordination_entity_projection
               WHERE workspace_id = ? AND canonical_path = ? AND kind = ?",
             vec![
@@ -470,7 +471,7 @@ pub(super) async fn insert_project_issue_batch(
         format!(
             "('{}', '{workspace}', '{entity_id}', '{project}', 'project', \
              'Issue {serial}', 'private detail {serial}', '{priority}', '{state}', \
-             1, 0, 1, {updated_sequence})",
+             '[]', '{{}}', '[]', 1, 0, 1, {updated_sequence})",
             issue_id(serial)
         )
     }));
@@ -479,10 +480,10 @@ pub(super) async fn insert_project_issue_batch(
         .connect()
         .expect("fixture connection")
         .sql_execute_batch(format!(
-            "INSERT INTO coordination_issues (
+            "INSERT INTO coordination_issue_current (
                  issue_id, workspace_id, entity_id, canonical_path, entity_kind, title,
-                 detail, priority, state, revision, comment_count, created_sequence,
-                 updated_sequence
+                 body, priority, state, labels_json, attributes_json, references_json,
+                 revision, comment_count, created_sequence, updated_sequence
              ) VALUES {rows};"
         ))
         .await
