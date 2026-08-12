@@ -350,8 +350,11 @@ If command 26 or 27 observes a moved non-containing remote, run the full publica
   `in_progress` and the affected task through a fresh worker/reviewer loop.
 - A fresh holistic review covers the exact cycle range. After CLEAN, repeat commands
   1-24, then 25-28; record immutable candidate/push/readback identities.
-- Prove the worktree and Process audit clean, record `target/` size, run
-  `cargo clean --offline --locked`, and prove `target/` absent without changing source.
+- After publication/readback, run the exact Process audit, `du -sk target`,
+  `find target -type f | wc -l`, `cargo clean --offline --locked`,
+  `test ! -e target`, `git status --short --branch`, then the exact Process audit again.
+  Record the pre-clean file count/size and Cargo's exact removed file/byte report;
+  any remaining target, source change, or process fails cleanup.
 - Handoff to C06: published SHA; exact action/review graph and current receipt rules;
   eligibility and affordance digests; materialization receipt and predecessor basis;
   central-loop schemas, continuations, and currentness; catalog identity/digest; exact
