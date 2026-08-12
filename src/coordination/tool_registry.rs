@@ -42,11 +42,6 @@ pub enum ToolName {
     CoordinatorReopen,
     #[cfg_attr(
         doc,
-        doc = "Creates or mutates one first-class attached issue (`coordinator_issue`)."
-    )]
-    CoordinatorIssue,
-    #[cfg_attr(
-        doc,
         doc = "Applies a validated edit to structured coordination content (`coordinator_edit`)."
     )]
     CoordinatorEdit,
@@ -102,11 +97,23 @@ pub enum ToolName {
         doc = "Searches bounded structured-document content (`document_search`)."
     )]
     DocumentSearch,
+    #[cfg_attr(doc, doc = "Creates one bounded atomic issue batch (`issue_create`).")]
+    IssueCreate,
     #[cfg_attr(
         doc,
-        doc = "Reads one cursor-pinned issue list, detail, or history page (`issue_read`)."
+        doc = "Searches current issue meaning as one concise page (`issue_search`)."
+    )]
+    IssueSearch,
+    #[cfg_attr(
+        doc,
+        doc = "Reads one complete issue and bounded activity page (`issue_read`)."
     )]
     IssueRead,
+    #[cfg_attr(
+        doc,
+        doc = "Applies one bounded atomic issue update batch (`issue_update`)."
+    )]
+    IssueUpdate,
     #[cfg_attr(
         doc,
         doc = "Reads bounded Git evidence for a coordination scope (`git_evidence`)."
@@ -146,13 +153,12 @@ impl ToolName {
     ///
     /// Each member's [`std::fmt::Display`] value is the corresponding MCP method
     /// name returned by [`crate::CoordinationService::declared_tool_names`].
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 28] = [
         Self::CoordinatorStart,
         Self::CoordinatorNext,
         Self::CoordinatorPrompt,
         Self::CoordinatorCreate,
         Self::CoordinatorReopen,
-        Self::CoordinatorIssue,
         Self::CoordinatorEdit,
         Self::CoordinatorPublish,
         Self::CoordinatorVerify,
@@ -165,7 +171,10 @@ impl ToolName {
         Self::ReviewerVerify,
         Self::DocumentRead,
         Self::DocumentSearch,
+        Self::IssueCreate,
+        Self::IssueSearch,
         Self::IssueRead,
+        Self::IssueUpdate,
         Self::GitEvidence,
         Self::CommitValidate,
         Self::DashboardOpen,
@@ -183,7 +192,6 @@ impl ToolName {
             Self::CoordinatorPrompt => "coordinator_prompt",
             Self::CoordinatorCreate => "coordinator_create",
             Self::CoordinatorReopen => "coordinator_reopen",
-            Self::CoordinatorIssue => "coordinator_issue",
             Self::CoordinatorEdit => "coordinator_edit",
             Self::CoordinatorPublish => "coordinator_publish",
             Self::CoordinatorVerify => "coordinator_verify",
@@ -196,7 +204,10 @@ impl ToolName {
             Self::ReviewerVerify => "reviewer_verify",
             Self::DocumentRead => "document_read",
             Self::DocumentSearch => "document_search",
+            Self::IssueCreate => "issue_create",
+            Self::IssueSearch => "issue_search",
             Self::IssueRead => "issue_read",
+            Self::IssueUpdate => "issue_update",
             Self::GitEvidence => "git_evidence",
             Self::CommitValidate => "commit_validate",
             Self::DashboardOpen => "dashboard_open",
@@ -373,13 +384,6 @@ const COORDINATOR_REOPEN_USAGE: ToolUsage = ToolUsage::new(
     "Exact retries return the original result. After stale_generation or a retryable project conflict, re-read scoped coordinator_status before rebuilding the request.",
     r#"{"path":"P01/I01/S01/C01","expected_generation":0,"reason":"Add one follow-up task"}"#,
 );
-const COORDINATOR_ISSUE_USAGE: ToolUsage = ToolUsage::new(
-    "Any existing canonical P/I/S/C/T attachment, including completed or archived entities.",
-    "Trusted caller metadata resolves the submitted path to one exact live workspace; the request carries the current issue cursor and, for updates, the exact issue identity and revision.",
-    "Creates, edits, comments on, or transitions one immutable-attached issue in a single receipt-backed event/current/history/cursor transaction without changing lifecycle state.",
-    "Exact retries return the original result. A changed stale request returns stale_generation; re-read the issue page and rebuild the request with the current cursor and revision.",
-    r#"{"command":{"operation":"create","path":"P01/I01","expected_issue_cursor":0,"title":"Track integration gap","detail":"The adapter contract needs resolution.","priority":"high"}}"#,
-);
 const COORDINATOR_EDIT_USAGE: ToolUsage = ToolUsage::new(
     "Existing P/I/S/C/T document path.",
     "The caller workspace is registered and expected_generation matches the document or dependency state.",
@@ -464,12 +468,33 @@ const DOCUMENT_SEARCH_USAGE: ToolUsage = ToolUsage::new(
     "Narrow the scope, query, result limit, or excerpt bound and retry.",
     r#"{"basis":{"kind":"explicit_revisions","revision_paths":["P01/I01/V01"]},"scope":"P01/I01","query":{"kind":"literal","value":"dependency"},"fields":["body"]}"#,
 );
+const ISSUE_CREATE_USAGE: ToolUsage = ToolUsage::new(
+    "One through 512 ordered rows attached to existing canonical P/I/S/C/T paths, including completed or archived entities.",
+    "Trusted request-local caller metadata authorizes every attachment and reference; expected_issue_cursor is the current workspace issue cursor.",
+    "Preflights and atomically creates the complete batch, advances the issue cursor once, and returns recognizable summaries with complete next mutation guards.",
+    "Exact normalized retries return the original byte-equivalent result. A changed stale request returns only the current mutation guard; rebuild the whole batch with that guard.",
+    r#"{"expected_issue_cursor":0,"rows":[{"path":"P01/I01","title":"Track integration gap","body":"The adapter contract needs resolution.","priority":"high","labels":[],"attributes":{},"references":[]}]}"#,
+);
+const ISSUE_SEARCH_USAGE: ToolUsage = ToolUsage::new(
+    "One existing canonical P/I/S/C/T scope, optionally including parsed descendants.",
+    "Trusted request-local caller metadata authorizes the scope; filters are closed literal predicates and later pages repeat the returned issue cursor and after value.",
+    "Returns one deterministic concise current-issue page, one cursor line, and at most one complete copyable continuation without a structured mirror.",
+    "Restart with the supplied first-page recovery after stale_generation; otherwise correct invalid filters or narrow the bounded request.",
+    r#"{"scope":"P01/I01","include_descendants":true,"sort":"updated_desc","limit":32}"#,
+);
 const ISSUE_READ_USAGE: ToolUsage = ToolUsage::new(
-    "Any existing canonical P/I/S/C/T scope; detail requires the issue's exact immutable attachment path.",
-    "Trusted caller metadata resolves the path to one exact live workspace. Limit is 1 through 128; every item or history continuation includes the pinned issue_cursor returned by its first page.",
-    "Reads a bounded canonical issue list or exact issue detail/history page without mutation.",
-    "Restart from a first page after stale_generation. Correct invalid filters, attachment paths, limits, or continuations before retrying.",
-    r#"{"path":"P01/I01","query":{"kind":"list","include_descendants":false,"limit":1}}"#,
+    "One server-owned issue identity; a continuation repeats its activity position, limit, and pinned issue cursor.",
+    "Trusted request-local caller metadata authorizes the issue's immutable attachment before content is returned; limit is 1 through 128.",
+    "Returns complete current issue content, its exact mutation guard, ascending bounded activity, and one closed structured continuation without a text mirror.",
+    "Restart with the supplied first-page request after stale_generation; retain mutation_guard for a later issue_update.",
+    r#"{"issue_id":"018f0f5e-89ab-7def-8123-456789abcdef","limit":32}"#,
+);
+const ISSUE_UPDATE_USAGE: ToolUsage = ToolUsage::new(
+    "One through 128 distinct server-owned issue identities with one through 16 ordered edit, comment, or transition actions each.",
+    "Trusted request-local caller metadata authorizes every immutable attachment; expected_issue_cursor and each expected_revision are the current mutation guards.",
+    "Preflights and atomically applies every action, advances each revision per action and the issue cursor once, and returns complete next mutation guards.",
+    "Exact normalized retries return the original byte-equivalent result. A changed stale request returns only the first current complete mutation guard.",
+    r#"{"expected_issue_cursor":1,"rows":[{"issue_id":"018f0f5e-89ab-7def-8123-456789abcdef","expected_revision":1,"actions":[{"action":"comment","body":"Captured reproduction."}]}]}"#,
 );
 const GIT_EVIDENCE_USAGE: ToolUsage = ToolUsage::new(
     "Canonical P/I/S/C/T evidence scope.",
@@ -529,7 +554,6 @@ impl ToolName {
             Self::CoordinatorPrompt => &COORDINATOR_PROMPT_USAGE,
             Self::CoordinatorCreate => &COORDINATOR_CREATE_USAGE,
             Self::CoordinatorReopen => &COORDINATOR_REOPEN_USAGE,
-            Self::CoordinatorIssue => &COORDINATOR_ISSUE_USAGE,
             Self::CoordinatorEdit => &COORDINATOR_EDIT_USAGE,
             Self::CoordinatorPublish => &COORDINATOR_PUBLISH_USAGE,
             Self::CoordinatorVerify => &COORDINATOR_VERIFY_USAGE,
@@ -542,7 +566,10 @@ impl ToolName {
             Self::ReviewerVerify => &REVIEWER_VERIFY_USAGE,
             Self::DocumentRead => &DOCUMENT_READ_USAGE,
             Self::DocumentSearch => &DOCUMENT_SEARCH_USAGE,
+            Self::IssueCreate => &ISSUE_CREATE_USAGE,
+            Self::IssueSearch => &ISSUE_SEARCH_USAGE,
             Self::IssueRead => &ISSUE_READ_USAGE,
+            Self::IssueUpdate => &ISSUE_UPDATE_USAGE,
             Self::GitEvidence => &GIT_EVIDENCE_USAGE,
             Self::CommitValidate => &COMMIT_VALIDATE_USAGE,
             Self::DashboardOpen => &DASHBOARD_OPEN_USAGE,
@@ -561,9 +588,7 @@ impl ToolName {
             Self::CoordinatorStatus => {
                 "Read bounded current coordination state for discovery or one canonical scope."
             }
-            Self::IssueRead => {
-                "Read one cursor-pinned bounded issue list or exact issue detail and history page."
-            }
+            Self::IssueRead => "Read one complete issue and its bounded immutable activity.",
             _ => descriptor_purpose.unwrap_or("No purpose registered."),
         }
     }
@@ -597,7 +622,6 @@ impl ToolName {
                 Self::CoordinatorPrompt,
                 Self::CoordinatorStatus,
             ],
-            Self::CoordinatorIssue => &[Self::IssueRead],
             Self::CoordinatorEdit => &[
                 Self::DocumentRead,
                 Self::CoordinatorPublish,
@@ -631,7 +655,10 @@ impl ToolName {
             Self::ReviewerVerify => &[Self::CoordinatorSubmit, Self::CoordinatorStatus],
             Self::DocumentRead => &[Self::DocumentSearch],
             Self::DocumentSearch => &[Self::DocumentRead],
-            Self::IssueRead => &[Self::CoordinatorIssue],
+            Self::IssueCreate => &[Self::IssueSearch, Self::IssueRead, Self::IssueUpdate],
+            Self::IssueSearch => &[Self::IssueRead, Self::IssueCreate],
+            Self::IssueRead => &[Self::IssueSearch, Self::IssueUpdate],
+            Self::IssueUpdate => &[Self::IssueSearch, Self::IssueRead],
             Self::GitEvidence => &[Self::ReviewerPrompt],
             Self::CommitValidate | Self::ToolHelp => &[],
             Self::DashboardOpen => &[Self::CoordinatorStatus],
@@ -652,6 +679,10 @@ fn append_section(output: &mut String, heading: &str, body: &str) {
 mod tests {
     use super::{ToolName, ToolNameParseError};
     use crate::CoordinationService;
+    use crate::coordination::role::issue_contract::{
+        IssueCreateRequest, IssueReadRequest as FinalIssueReadRequest, IssueSearchRequest,
+        IssueUpdateRequest,
+    };
     use crate::coordination::{commit_message::ValidateCommitMessageRequest, role::*};
     use serde::de::DeserializeOwned;
     use std::str::FromStr as _;
@@ -674,9 +705,6 @@ mod tests {
             ToolName::CoordinatorReopen => {
                 assert_example::<CoordinatorReopenRequest>(value, tool);
             }
-            ToolName::CoordinatorIssue => {
-                assert_example::<CoordinatorIssueRequest>(value, tool);
-            }
             ToolName::CoordinatorEdit => assert_example::<CoordinatorEditRequest>(value, tool),
             ToolName::CoordinatorPublish => {
                 assert_example::<CoordinatorPublishRequest>(value, tool);
@@ -696,7 +724,10 @@ mod tests {
             }
             ToolName::DocumentRead => assert_example::<DocumentReadInput>(value, tool),
             ToolName::DocumentSearch => assert_example::<DocumentSearchInput>(value, tool),
-            ToolName::IssueRead => assert_example::<IssueReadRequest>(value, tool),
+            ToolName::IssueCreate => assert_example::<IssueCreateRequest>(value, tool),
+            ToolName::IssueSearch => assert_example::<IssueSearchRequest>(value, tool),
+            ToolName::IssueRead => assert_example::<FinalIssueReadRequest>(value, tool),
+            ToolName::IssueUpdate => assert_example::<IssueUpdateRequest>(value, tool),
             ToolName::GitEvidence => assert_example::<GitEvidenceRequest>(value, tool),
             ToolName::CommitValidate => {
                 assert_example::<ValidateCommitMessageRequest>(value, tool);
@@ -727,8 +758,8 @@ mod tests {
 
     #[test]
     fn tool_help_is_semantic_not_descriptor_or_next_action() {
-        assert_eq!(ToolName::ALL.len(), 26);
-        assert_eq!(CoordinationService::declared_tool_names().len(), 26);
+        assert_eq!(ToolName::ALL.len(), 28);
+        assert_eq!(CoordinationService::declared_tool_names().len(), 28);
         for name in ToolName::ALL {
             let view = CoordinationService::describe_tool(name).expect("finalized registered tool");
             assert_eq!(view.tool().name, name.as_str());

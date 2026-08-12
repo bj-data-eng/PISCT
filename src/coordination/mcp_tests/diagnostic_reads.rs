@@ -95,9 +95,9 @@ pub(crate) async fn verify_diagnostic_schemas_and_registry_agree_on_exact_invent
     })
     .await
     .expect("coordination service");
-    assert_eq!(ToolName::ALL.len(), 26);
-    assert_eq!(service.routed_tool_names().len(), 26);
-    assert_eq!(CoordinationService::declared_tool_names().len(), 26);
+    assert_eq!(ToolName::ALL.len(), 28);
+    assert_eq!(service.routed_tool_names().len(), 28);
+    assert_eq!(CoordinationService::declared_tool_names().len(), 28);
 
     for (name, properties, has_apply_receipt) in [
         (ToolName::CommitValidate, BTreeSet::from(["message"]), false),

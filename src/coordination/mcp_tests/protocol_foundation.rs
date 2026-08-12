@@ -246,7 +246,7 @@ pub(crate) async fn verify_existing_registry_results_add_only_complete_result_ty
     }
     assert_eq!(
         responses[1]["result"]["tools"].as_array().map(Vec::len),
-        Some(26)
+        Some(28)
     );
     for response in &responses[1..] {
         assert_eq!(response["result"]["ttlMs"], 0);

@@ -134,24 +134,10 @@ pub(super) enum LifecycleError {
         expected: u64,
         observed: u64,
     },
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the atomic create service precedes its public MCP route in the later issue routing task"
-        )
-    )]
     IssueRequestTooLarge {
         maximum: usize,
         observed: usize,
     },
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the atomic create service precedes its public MCP route in the later issue routing task"
-        )
-    )]
     IssueResponseTooLarge {
         maximum: usize,
         observed: usize,
@@ -4268,13 +4254,6 @@ pub(super) async fn append_issue_event_in_transaction(
     .await
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the atomic create service precedes its public MCP route in the later issue routing task"
-    )
-)]
 pub(super) async fn append_issue_create_batch_event_in_transaction(
     connection: &Connection,
     mutation: &IssueCreateBatchEvent,
@@ -4294,13 +4273,6 @@ pub(super) async fn append_issue_create_batch_event_in_transaction(
     .await
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the atomic update service precedes its public MCP route in the later issue routing task"
-    )
-)]
 pub(super) async fn append_issue_update_batch_event_in_transaction(
     connection: &Connection,
     mutation: &IssueUpdateBatchEvent,

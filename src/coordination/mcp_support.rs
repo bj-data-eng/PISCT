@@ -1,7 +1,8 @@
 use rmcp::{
     handler::server::router::tool::ToolRouter,
-    model::{JsonObject, MetaObject},
+    model::{CallToolResult, JsonObject, MetaObject},
 };
+use serde::Serialize;
 use serde_json::{Value as JsonValue, json};
 
 pub(super) const WIDGET_URI: &str = "ui://surgeist/dashboard-launcher.html";
@@ -54,6 +55,20 @@ pub(super) fn inline_tool_router_schemas<S>(tool_router: &mut ToolRouter<S>) {
 pub(super) fn read_output_schema<T: rmcp::schemars::JsonSchema + 'static>()
 -> std::sync::Arc<JsonObject> {
     rmcp::handler::server::tool::schema_for_output::<T>()
+}
+
+pub(super) fn closed_structured_response<T: Serialize>(
+    value: &T,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    let value = serde_json::to_value(value).map_err(|error| {
+        rmcp::ErrorData::internal_error(
+            format!("failed to serialize coordination structured output: {error}"),
+            None,
+        )
+    })?;
+    let mut response = CallToolResult::structured(value);
+    response.content.clear();
+    Ok(response)
 }
 
 pub(super) fn widget_meta() -> MetaObject {

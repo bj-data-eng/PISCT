@@ -164,12 +164,12 @@ pub(crate) async fn verify_request_authority_is_not_inherited() {
 
     assert_eq!(
         responses[0]["result"]["tools"].as_array().map(Vec::len),
-        Some(26)
+        Some(28)
     );
     assert_error(&responses[1], -32602);
     assert_eq!(
         responses[2]["result"]["tools"].as_array().map(Vec::len),
-        Some(26)
+        Some(28)
     );
 
     server

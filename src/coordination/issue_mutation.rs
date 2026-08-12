@@ -318,13 +318,6 @@ impl CoordinationStore {
         Ok(result)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the atomic update service precedes its public MCP route in the later issue routing task"
-        )
-    )]
     pub(super) async fn update_issues(
         &self,
         actor: &WorkspaceRuntime,

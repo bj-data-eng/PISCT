@@ -52,6 +52,21 @@ pub(super) mod evidence_reads {
 }
 
 pub(super) mod issue_tools {
+    #[tokio::test]
+    async fn issue_registry_is_exactly_create_search_read_update() {
+        crate::coordination::mcp::tests::issue_tools::verify_issue_registry_is_exactly_create_search_read_update().await;
+    }
+
+    #[tokio::test]
+    async fn issue_mutations_preflight_before_public_write() {
+        crate::coordination::mcp::tests::issue_tools::verify_issue_mutations_preflight_before_public_write().await;
+    }
+
+    #[tokio::test]
+    async fn issue_public_pages_copy_guards_without_mirrors() {
+        crate::coordination::mcp::tests::issue_tools::verify_issue_public_pages_copy_guards_without_mirrors().await;
+    }
+
     pub(super) mod schemas {
         #[test]
         fn issue_public_schemas_are_recursive_closed_and_bounded() {
@@ -89,6 +104,30 @@ pub(super) mod diagnostic_reads {
 
 pub(super) mod router_schema {
     use crate::{CoordinationService, ToolName};
+
+    #[test]
+    fn issue_routes_have_canonical_result_representations() {
+        for (tool, read_only, structured) in [
+            (ToolName::IssueCreate, false, true),
+            (ToolName::IssueSearch, true, false),
+            (ToolName::IssueRead, true, true),
+            (ToolName::IssueUpdate, false, true),
+        ] {
+            let descriptor =
+                CoordinationService::describe_tool(tool).expect("finalized issue descriptor");
+            assert_eq!(
+                descriptor.tool().input_schema["additionalProperties"],
+                false
+            );
+            assert_eq!(descriptor.tool().output_schema.is_some(), structured);
+            let annotations = descriptor.tool().annotations.as_ref().expect("annotations");
+            assert_eq!(annotations.read_only_hint, Some(read_only));
+            assert_eq!(annotations.destructive_hint, Some(false));
+            assert_eq!(annotations.idempotent_hint, Some(true));
+            assert_eq!(annotations.open_world_hint, Some(false));
+        }
+        assert!("coordinator_issue".parse::<ToolName>().is_err());
+    }
 
     #[test]
     fn converted_requests_reject_presentation_selectors() {
@@ -165,12 +204,12 @@ pub(super) mod router_schema {
             .is_err()
         );
 
-        let issue_read = CoordinationService::describe_tool(ToolName::IssueRead)
-            .expect("unconverted issue read descriptor");
+        let issue_read =
+            CoordinationService::describe_tool(ToolName::IssueRead).expect("issue read descriptor");
         assert!(
             issue_read.tool().input_schema["properties"]
                 .get("format")
-                .is_some()
+                .is_none()
         );
         assert!(issue_read.tool().output_schema.is_some());
     }
@@ -178,7 +217,7 @@ pub(super) mod router_schema {
     #[test]
     fn modern_envelope_preserves_the_complete_registry() {
         let declared = CoordinationService::declared_tool_names();
-        assert_eq!(declared.len(), 26);
+        assert_eq!(declared.len(), 28);
         assert_eq!(
             declared,
             ToolName::ALL

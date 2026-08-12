@@ -826,6 +826,9 @@ fn assert_required_gate_error(result: Result<OperationResult, ToolError>) {
         ToolError::Authority(failure) => {
             panic!("unexpected authority error: {}", failure.failure.message)
         }
+        ToolError::Issue(failure) => {
+            panic!("unexpected issue error: {}", failure.message)
+        }
         ToolError::Protocol(error) => panic!("unexpected protocol error: {error}"),
     }
 }

@@ -49,15 +49,19 @@ use super::{
     git_publication::{PublicationTarget, RemoteName},
     git_span::AuthorizedWriteSet,
     git_store::{GitCheckoutRequest, ReservationRelease},
-    issues::{IssueModelError, NormalizedIssueMutation, NormalizedIssueRead},
+    issue_status::{IssueReadError, IssueSearchError},
+    issues::{
+        IssueId, IssueModelError, NormalizedFinalIssueRead, NormalizedIssueCreate,
+        NormalizedIssueSearch, NormalizedIssueUpdate,
+    },
     lifecycle::{
         ActionRecord, CoordinatorCreateResolutionRequest, ForeignProjectResolution,
         FrozenAssignmentContext, LifecycleError, StoredActionKind, StoredAssignmentState,
         assignment_authority_context_digest, project_of,
     },
     mcp_support::{
-        WIDGET_HTML, WIDGET_MIME_TYPE, WIDGET_URI, inline_tool_router_schemas, read_output_schema,
-        widget_meta,
+        WIDGET_HTML, WIDGET_MIME_TYPE, WIDGET_URI, closed_structured_response,
+        inline_tool_router_schemas, read_output_schema, widget_meta,
     },
     parent_reauthoring::ParentReauthoringOpenCommand,
     path::{EntityKind, HierarchyPath, RevisionPath},
@@ -69,20 +73,24 @@ use super::{
     request_workspace::{
         CallerMetadata, CallerWorkspace, CallerWorkspaceError, admit_request_context,
     },
+    role::issue_contract::{
+        IssueCreateRequest, IssueCreateResult, IssueReadRequest as FinalIssueReadRequest,
+        IssueReadResult as FinalIssueReadResult, IssueSearchRequest, IssueUpdateRequest,
+        IssueUpdateResult,
+    },
     role::{
         AdminCorrectionOperation, AdminCorrectionRequest, AdminImportRequest, AdminPurgeRequest,
         AssignmentView, CoordinatorCreateReference, CoordinatorCreateRequest,
         CoordinatorCreateResult, CoordinatorCreationContext, CoordinatorEditRequest,
-        CoordinatorGenerateRequest, CoordinatorIssueRequest, CoordinatorPromptRequest,
-        CoordinatorPromptResult, CoordinatorPublishOperation, CoordinatorPublishRequest,
-        CoordinatorReopenRequest, CoordinatorReopenResult, CoordinatorStartRequest,
-        CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult, DocumentReadInput,
-        DocumentSearchInput, DocumentSectionView, DocumentView, GenerationApplyBasis,
-        GenerationMode, GenerationResult, GitEvidenceRequest, ImportResult, IssueMutationResult,
-        IssueReadRequest, IssueReadResult, OpenDashboardRequest, OperationResult,
-        ParentReopenOperationView, PathRequest, PromptEnvelope, PromptRequest,
-        PublicationPreparationView, PublicationTargetInput, PurgePreview, StatusRequest,
-        StatusView, SubmissionOutcome, VerificationBundle, VerifyRequest,
+        CoordinatorGenerateRequest, CoordinatorPromptRequest, CoordinatorPromptResult,
+        CoordinatorPublishOperation, CoordinatorPublishRequest, CoordinatorReopenRequest,
+        CoordinatorReopenResult, CoordinatorStartRequest, CoordinatorSubmitRequest, DashboardInfo,
+        DashboardOpenResult, DocumentReadInput, DocumentSearchInput, DocumentSectionView,
+        DocumentView, GenerationApplyBasis, GenerationMode, GenerationResult, GitEvidenceRequest,
+        ImportResult, OpenDashboardRequest, OperationResult, ParentReopenOperationView,
+        PathRequest, PromptEnvelope, PromptRequest, PublicationPreparationView,
+        PublicationTargetInput, PurgePreview, StatusRequest, StatusView, SubmissionOutcome,
+        VerificationBundle, VerifyRequest,
     },
     store::{CoordinationStore, CoordinationStoreError},
     tool_registry::{ToolHelpRequest, ToolHelpView, ToolName},
@@ -309,10 +317,30 @@ pub(super) struct AuthorityToolFailure {
     target_workspace: Option<WorkspaceProvenanceKey>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct IssueToolFailure {
+    pub code: &'static str,
+    pub message: String,
+    pub retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mutation_guard: Option<IssueFailureGuard>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct IssueFailureGuard {
+    pub expected_issue_cursor: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<u64>,
+}
+
 #[derive(Debug)]
 pub(super) enum ToolError {
     Domain(ToolFailure),
     Authority(Box<AuthorityToolFailure>),
+    Issue(Box<IssueToolFailure>),
     Protocol(ErrorData),
 }
 
@@ -341,6 +369,14 @@ impl ToolError {
                         None,
                     )
                 }),
+            Self::Issue(failure) => serde_json::to_value(failure)
+                .map(closed_structured_error)
+                .map_err(|error| {
+                    ErrorData::internal_error(
+                        format!("failed to serialize an issue tool failure: {error}"),
+                        None,
+                    )
+                }),
             Self::Protocol(error) => Err(error),
         }
     }
@@ -349,6 +385,14 @@ impl ToolError {
         match self {
             Self::Domain(failure) => failure,
             Self::Authority(failure) => failure.failure,
+            Self::Issue(failure) => ToolFailure {
+                code: failure.code,
+                message: failure.message,
+                retryable: failure.retryable,
+                path: None,
+                expected_generation: None,
+                observed_generation: None,
+            },
             Self::Protocol(error) => ToolFailure {
                 code: "protocol_error",
                 message: error.message.into_owned(),
@@ -359,6 +403,12 @@ impl ToolError {
             },
         }
     }
+}
+
+fn closed_structured_error(value: serde_json::Value) -> CallToolResult {
+    let mut response = CallToolResult::structured_error(value);
+    response.content.clear();
+    response
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1413,8 +1463,8 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Create, edit, comment on, or transition one immutable-attached issue on any existing P/I/S/C/T entity, with exact receipt retry and issue cursor/revision guards.",
-        output_schema = read_output_schema::<IssueMutationResult>(),
+        description = "Create one bounded ordered issue batch atomically after request-local authority, complete request, and complete structured receipt preflight.",
+        output_schema = read_output_schema::<IssueCreateResult>(),
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1422,25 +1472,113 @@ impl CoordinationService {
             open_world_hint = false
         )
     )]
-    async fn coordinator_issue(
+    async fn issue_create(
         &self,
-        Parameters(request): Parameters<CoordinatorIssueRequest>,
+        Parameters(request): Parameters<IssueCreateRequest>,
         metadata: CallerMetadata,
-    ) -> Result<Json<IssueMutationResult>, ToolError> {
-        let mutation = NormalizedIssueMutation::try_from(request).map_err(invalid)?;
-        let path = mutation.command().path().clone();
+    ) -> Result<CallToolResult, ToolError> {
         let caller = CallerWorkspace::resolve(&metadata)
             .await
-            .map_err(|error| create_caller_workspace_error(error, Some(&path)))?;
-        let actor_workspace = caller.provenance_key().clone();
-        let runtime = self.resolve_workspace_runtime(&caller, &path).await?;
-        let target_workspace = runtime.provenance_key().clone();
-        self.store
-            .mutate_issue(&runtime, mutation)
+            .map_err(issue_caller_workspace_error)?;
+        let create = NormalizedIssueCreate::try_from(request).map_err(issue_invalid)?;
+        let runtime = self
+            .resolve_issue_create_authority(&caller, &create)
+            .await?;
+        let result = self
+            .store
+            .create_issues(&runtime, create)
             .await
-            .map(IssueMutationResult::from)
-            .map(Json)
-            .map_err(|error| issue_error(error, &path, actor_workspace, target_workspace))
+            .map_err(issue_mutation_error)?;
+        closed_structured_response(&result).map_err(ToolError::Protocol)
+    }
+
+    #[tool(
+        description = "Search complete current issue meaning under one authorized P/I/S/C/T scope as one deterministic concise page with a copyable continuation.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn issue_search(
+        &self,
+        Parameters(request): Parameters<IssueSearchRequest>,
+        metadata: CallerMetadata,
+    ) -> Result<CallToolResult, ToolError> {
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(issue_caller_workspace_error)?;
+        let search = NormalizedIssueSearch::try_from(request).map_err(issue_invalid)?;
+        let runtime = self
+            .resolve_issue_path_authority(&caller, search.scope())
+            .await?;
+        let output = self
+            .store
+            .search_issues(&runtime, search)
+            .await
+            .map_err(issue_search_error)?;
+        Ok(CallToolResult::success(vec![ContentBlock::text(output)]))
+    }
+
+    #[tool(
+        description = "Read one authorized issue's complete current content, exact mutation guard, and ascending bounded immutable activity as one closed structured result.",
+        output_schema = read_output_schema::<FinalIssueReadResult>(),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn issue_read(
+        &self,
+        Parameters(request): Parameters<FinalIssueReadRequest>,
+        metadata: CallerMetadata,
+    ) -> Result<CallToolResult, ToolError> {
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(issue_caller_workspace_error)?;
+        let read = NormalizedFinalIssueRead::try_from(request).map_err(issue_invalid)?;
+        let runtime = self
+            .resolve_issue_identity_authority(&caller, read.issue_id())
+            .await?;
+        let result = self
+            .store
+            .read_complete_issue(&runtime, read)
+            .await
+            .map_err(issue_read_error)?;
+        closed_structured_response(&result).map_err(ToolError::Protocol)
+    }
+
+    #[tool(
+        description = "Apply one bounded ordered issue update batch atomically after request-local authority, complete request, and complete structured receipt preflight.",
+        output_schema = read_output_schema::<IssueUpdateResult>(),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn issue_update(
+        &self,
+        Parameters(request): Parameters<IssueUpdateRequest>,
+        metadata: CallerMetadata,
+    ) -> Result<CallToolResult, ToolError> {
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(issue_caller_workspace_error)?;
+        let update = NormalizedIssueUpdate::try_from(request).map_err(issue_invalid)?;
+        let runtime = self
+            .resolve_issue_update_authority(&caller, &update)
+            .await?;
+        let result = self
+            .store
+            .update_issues(&runtime, update)
+            .await
+            .map_err(issue_mutation_error)?;
+        closed_structured_response(&result).map_err(ToolError::Protocol)
     }
 
     #[tool(
@@ -1779,39 +1917,6 @@ impl CoordinationService {
             .search(runtime.workspace_key(), request)
             .await?;
         concise_response(&view).map_err(ToolError::Protocol)
-    }
-
-    #[tool(
-        description = "Read one cursor-pinned bounded issue list or exact issue detail/history page; compact summary is default and format json returns structured content only.",
-        output_schema = read_output_schema::<IssueReadResult>(),
-        annotations(
-            read_only_hint = true,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        )
-    )]
-    async fn issue_read(
-        &self,
-        Parameters(request): Parameters<IssueReadRequest>,
-        metadata: CallerMetadata,
-    ) -> Result<CallToolResult, ToolError> {
-        let format = request.format;
-        let path = HierarchyPath::parse(&request.path).map_err(invalid)?;
-        let read = NormalizedIssueRead::try_from(request).map_err(invalid)?;
-        let caller = CallerWorkspace::resolve(&metadata)
-            .await
-            .map_err(|error| create_caller_workspace_error(error, Some(&path)))?;
-        let actor_workspace = caller.provenance_key().clone();
-        let runtime = self.resolve_workspace_runtime(&caller, &path).await?;
-        let target_workspace = runtime.provenance_key().clone();
-        let result = self
-            .store
-            .read_issue_page(&runtime, read)
-            .await
-            .map(IssueReadResult::from)
-            .map_err(|error| issue_error(error, &path, actor_workspace, target_workspace))?;
-        read_response(format, &result).map_err(ToolError::Protocol)
     }
 
     #[tool(
@@ -2292,6 +2397,99 @@ impl CoordinationService {
                 None,
                 (Some(caller.provenance_key().clone()), None),
             ));
+        }
+        Ok(runtime)
+    }
+
+    async fn resolve_issue_path_authority(
+        &self,
+        caller: &CallerWorkspace,
+        path: &HierarchyPath,
+    ) -> Result<super::lifecycle::WorkspaceRuntime, ToolError> {
+        self.resolve_workspace_runtime(caller, path)
+            .await
+            .map_err(issue_authority_error)
+    }
+
+    async fn resolve_issue_create_authority(
+        &self,
+        caller: &CallerWorkspace,
+        create: &NormalizedIssueCreate,
+    ) -> Result<super::lifecycle::WorkspaceRuntime, ToolError> {
+        let mut selected = None;
+        for row in create.rows() {
+            let runtime = self
+                .resolve_issue_path_authority(caller, row.path())
+                .await?;
+            require_same_issue_runtime(selected.as_ref(), &runtime)?;
+            selected.get_or_insert(runtime);
+        }
+        selected.ok_or_else(|| issue_invalid("issue create batch is empty"))
+    }
+
+    async fn resolve_issue_update_authority(
+        &self,
+        caller: &CallerWorkspace,
+        update: &NormalizedIssueUpdate,
+    ) -> Result<super::lifecycle::WorkspaceRuntime, ToolError> {
+        let mut selected = None;
+        for row in update.rows() {
+            let runtime = self
+                .resolve_issue_identity_authority(caller, row.issue_id())
+                .await?;
+            require_same_issue_runtime(selected.as_ref(), &runtime)?;
+            selected.get_or_insert(runtime);
+        }
+        selected.ok_or_else(|| issue_invalid("issue update batch is empty"))
+    }
+
+    async fn resolve_issue_identity_authority(
+        &self,
+        caller: &CallerWorkspace,
+        issue_id: &IssueId,
+    ) -> Result<super::lifecycle::WorkspaceRuntime, ToolError> {
+        let connection = self
+            .store
+            .database
+            .connect()
+            .map_err(|error| issue_lifecycle_error(LifecycleError::Backend(error)))?;
+        let mut rows = connection
+            .sql_query(
+                "SELECT workspace_id, canonical_path
+                 FROM coordination_issue_current
+                 WHERE issue_id = ? LIMIT 2",
+                vec![Value::Text(issue_id.as_str().to_owned())],
+            )
+            .await
+            .map_err(|error| issue_lifecycle_error(LifecycleError::Backend(error)))?;
+        let Some(row) = rows
+            .next()
+            .await
+            .map_err(|error| issue_lifecycle_error(LifecycleError::Backend(error)))?
+        else {
+            return Err(issue_not_found());
+        };
+        let workspace_id = WorkspaceId::parse(
+            row.get::<String>(0)
+                .map_err(|error| issue_lifecycle_error(LifecycleError::Backend(error)))?,
+        )
+        .map_err(|error| issue_lifecycle_error(LifecycleError::Model(error)))?;
+        let path = HierarchyPath::parse(
+            &row.get::<String>(1)
+                .map_err(|error| issue_lifecycle_error(LifecycleError::Backend(error)))?,
+        )
+        .map_err(|error| issue_lifecycle_error(LifecycleError::Issue(error.into())))?;
+        if rows
+            .next()
+            .await
+            .map_err(|error| issue_lifecycle_error(LifecycleError::Backend(error)))?
+            .is_some()
+        {
+            return Err(issue_corrupt("issue identity is not unique"));
+        }
+        let runtime = self.resolve_issue_path_authority(caller, &path).await?;
+        if runtime.workspace_id() != &workspace_id {
+            return Err(issue_authorization_denied());
         }
         Ok(runtime)
     }
@@ -3620,157 +3818,172 @@ fn create_lifecycle_error(
     }
 }
 
-fn issue_error(
-    error: LifecycleError,
-    path: &HierarchyPath,
-    actor_workspace: WorkspaceProvenanceKey,
-    target_workspace: WorkspaceProvenanceKey,
+fn issue_failure(
+    code: &'static str,
+    message: impl ToString,
+    retryable: bool,
+    mutation_guard: Option<IssueFailureGuard>,
+    recovery: Option<serde_json::Value>,
 ) -> ToolError {
-    let workspaces = || {
-        (
-            Some(actor_workspace.clone()),
-            Some(target_workspace.clone()),
-        )
-    };
+    ToolError::Issue(Box::new(IssueToolFailure {
+        code,
+        message: message.to_string(),
+        retryable,
+        mutation_guard,
+        recovery,
+    }))
+}
+
+fn issue_invalid(error: impl ToString) -> ToolError {
+    issue_failure("invalid_input", error, false, None, None)
+}
+
+fn issue_caller_workspace_error(error: CallerWorkspaceError) -> ToolError {
+    let class = error.failure_class();
+    issue_failure(class.code(), error, class.retryable(), None, None)
+}
+
+fn issue_not_found() -> ToolError {
+    issue_failure(
+        "not_found",
+        "issue does not exist in the authorized workspace",
+        false,
+        None,
+        None,
+    )
+}
+
+fn issue_authorization_denied() -> ToolError {
+    issue_failure(
+        "authorization_denied",
+        "issue operation is not authorized for the request workspace",
+        false,
+        None,
+        None,
+    )
+}
+
+fn issue_corrupt(error: impl ToString) -> ToolError {
+    issue_failure("corrupt_ledger", error, false, None, None)
+}
+
+fn issue_authority_error(error: ToolError) -> ToolError {
+    let failure = error.into_failure();
+    match failure.code {
+        "backend_error" | "corrupt_ledger" | "stale_workspace" => {
+            issue_failure(failure.code, failure.message, failure.retryable, None, None)
+        }
+        _ => issue_authorization_denied(),
+    }
+}
+
+fn require_same_issue_runtime(
+    selected: Option<&super::lifecycle::WorkspaceRuntime>,
+    candidate: &super::lifecycle::WorkspaceRuntime,
+) -> Result<(), ToolError> {
+    if selected.is_some_and(|selected| {
+        selected.workspace_id() != candidate.workspace_id()
+            || selected.incarnation_id() != candidate.incarnation_id()
+    }) {
+        return Err(issue_authorization_denied());
+    }
+    Ok(())
+}
+
+fn issue_mutation_error(error: LifecycleError) -> ToolError {
+    issue_lifecycle_error(error)
+}
+
+fn issue_read_error(error: IssueReadError) -> ToolError {
     match error {
-        LifecycleError::StaleIssueCursor { expected, observed } => create_failure(
+        IssueReadError::Lifecycle(error) => issue_lifecycle_error(error),
+        IssueReadError::NotFound => issue_not_found(),
+        IssueReadError::Stale { recovery } => match serde_json::to_value(recovery) {
+            Ok(recovery) => issue_failure(
+                "stale_generation",
+                "issue activity continuation is stale",
+                true,
+                None,
+                Some(recovery),
+            ),
+            Err(error) => issue_corrupt(error),
+        },
+    }
+}
+
+fn issue_search_error(error: IssueSearchError) -> ToolError {
+    match error {
+        IssueSearchError::Lifecycle(error) => issue_lifecycle_error(error),
+        error @ IssueSearchError::Output(
+            super::concise_output::ConciseOutputError::ResponseTooLarge,
+        ) => issue_failure("response_too_large", error, false, None, None),
+        IssueSearchError::Output(error) => issue_corrupt(error),
+        IssueSearchError::NoMatches => issue_not_found(),
+        IssueSearchError::Stale { fresh_recovery } => issue_failure(
             "stale_generation",
-            format!("issue cursor is stale: expected {expected}, observed {observed}"),
+            "issue search continuation is stale",
             true,
-            Some(path),
-            Some(expected),
-            Some(observed),
-            workspaces(),
+            None,
+            Some(serde_json::Value::String(fresh_recovery)),
+        ),
+    }
+}
+
+fn issue_lifecycle_error(error: LifecycleError) -> ToolError {
+    match error {
+        LifecycleError::StaleIssueCursor { expected, .. } => issue_failure(
+            "stale_generation",
+            "issue cursor is stale",
+            true,
+            Some(IssueFailureGuard {
+                expected_issue_cursor: expected,
+                expected_revision: None,
+            }),
+            None,
         ),
         LifecycleError::StaleIssueRevision {
-            issue_cursor: _,
+            issue_cursor,
             expected,
-            observed,
-        } => create_failure(
+            ..
+        } => issue_failure(
             "stale_generation",
-            format!("issue revision is stale: expected {expected}, observed {observed}"),
+            "issue revision is stale",
             true,
-            Some(path),
-            Some(expected),
-            Some(observed),
-            workspaces(),
+            Some(IssueFailureGuard {
+                expected_issue_cursor: issue_cursor,
+                expected_revision: Some(expected),
+            }),
+            None,
         ),
-        error @ LifecycleError::UnknownIssue(_) => create_failure(
-            "authorization_denied",
-            error,
-            false,
-            Some(path),
-            None,
-            None,
-            workspaces(),
-        ),
-        error @ LifecycleError::IssueAttachmentMismatch { .. } => create_failure(
-            "coordination_rejected",
-            error,
-            false,
-            Some(path),
-            None,
-            None,
-            workspaces(),
-        ),
-        LifecycleError::Issue(IssueModelError::CursorExhausted) => create_failure(
-            "cursor_exhausted",
-            IssueModelError::CursorExhausted,
-            false,
-            Some(path),
-            Some(i64::MAX as u64),
-            Some(i64::MAX as u64),
-            workspaces(),
-        ),
-        error @ LifecycleError::IssueRequestTooLarge { .. } => create_failure(
-            "request_too_large",
-            error,
-            false,
-            Some(path),
-            None,
-            None,
-            workspaces(),
-        ),
-        error @ LifecycleError::IssueResponseTooLarge { .. } => create_failure(
-            "response_too_large",
-            error,
-            false,
-            Some(path),
-            None,
-            None,
-            workspaces(),
-        ),
-        error @ LifecycleError::IssueReferenceBackend(_) => create_failure(
-            "backend_error",
-            error,
-            true,
-            Some(path),
-            None,
-            None,
-            workspaces(),
-        ),
+        error @ LifecycleError::IssueRequestTooLarge { .. } => {
+            issue_failure("request_too_large", error, false, None, None)
+        }
+        error @ LifecycleError::IssueResponseTooLarge { .. } => {
+            issue_failure("response_too_large", error, false, None, None)
+        }
+        LifecycleError::UnknownIssue(_) => issue_not_found(),
+        LifecycleError::AuthorizationDenied(_) | LifecycleError::IssueAttachmentMismatch { .. } => {
+            issue_authorization_denied()
+        }
         error @ LifecycleError::Issue(
-            IssueModelError::InvalidContinuation { .. }
-            | IssueModelError::ContinuationRequiresCursor { .. }
-            | IssueModelError::EmptyFilter { .. }
-            | IssueModelError::DuplicateFilter { .. }
-            | IssueModelError::InvalidPageLimit,
-        ) => create_failure(
-            "invalid_input",
-            error,
-            false,
-            Some(path),
-            None,
-            None,
-            workspaces(),
-        ),
-        LifecycleError::Store(error) => create_store_error(
-            error,
-            Some(path),
-            Some(actor_workspace.clone()),
-            Some(target_workspace.clone()),
-        ),
-        error @ (LifecycleError::Backend(_)
+            IssueModelError::InvalidTransition { .. } | IssueModelError::NoOpEdit,
+        ) => issue_failure("coordination_rejected", error, false, None, None),
+        error @ LifecycleError::Issue(IssueModelError::CursorExhausted) => {
+            issue_failure("cursor_exhausted", error, false, None, None)
+        }
+        error @ (LifecycleError::IssueReferenceBackend(_)
+        | LifecycleError::Backend(_)
         | LifecycleError::Git(_)
-        | LifecycleError::Prompt(_)) => create_failure(
-            "backend_error",
-            error,
-            true,
-            Some(path),
-            None,
-            None,
-            workspaces(),
-        ),
+        | LifecycleError::Prompt(_)) => issue_failure("backend_error", error, true, None, None),
+        LifecycleError::Store(error) => {
+            issue_authority_error(create_store_error(error, None, None, None))
+        }
         error @ (LifecycleError::Corrupt(_)
         | LifecycleError::Serialize(_)
         | LifecycleError::Model(_)
-        | LifecycleError::ReplayConflict) => create_failure(
-            "corrupt_ledger",
-            error,
-            false,
-            Some(path),
-            None,
-            None,
-            workspaces(),
-        ),
-        error @ LifecycleError::AuthorizationDenied(_) => create_failure(
-            "authorization_denied",
-            error,
-            false,
-            Some(path),
-            None,
-            None,
-            workspaces(),
-        ),
-        error => create_failure(
-            "coordination_rejected",
-            error,
-            false,
-            Some(path),
-            None,
-            None,
-            workspaces(),
-        ),
+        | LifecycleError::ReplayConflict) => issue_corrupt(error),
+        error @ LifecycleError::Issue(_) => issue_invalid(error),
+        error => issue_failure("coordination_rejected", error, false, None, None),
     }
 }
 

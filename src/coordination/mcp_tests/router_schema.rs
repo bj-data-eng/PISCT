@@ -79,98 +79,46 @@ fn assert_closed_schema(value: &serde_json::Value, tool: &str) {
 
 #[test]
 fn issue_protocol_shapes_are_closed_tagged_and_bounded() {
-    use crate::coordination::role::{
-        CoordinatorIssueRequest, IssueMutationResult, IssueReadRequest, IssueReadResult,
+    use crate::coordination::role::issue_contract::{
+        IssueCreateRequest, IssueCreateResult, IssueReadRequest, IssueReadResult,
+        IssueSearchRequest, IssueUpdateRequest, IssueUpdateResult,
     };
 
-    let mutation_input = serde_json::Value::Object(
-        rmcp::handler::server::tool::schema_for_input::<CoordinatorIssueRequest>()
-            .expect("issue mutation input schema")
-            .as_ref()
-            .clone(),
-    );
-    let read_input = serde_json::Value::Object(
-        rmcp::handler::server::tool::schema_for_input::<IssueReadRequest>()
-            .expect("issue read input schema")
-            .as_ref()
-            .clone(),
-    );
-    let mutation_output = serde_json::Value::Object(
-        rmcp::handler::server::tool::schema_for_output::<IssueMutationResult>()
-            .as_ref()
-            .clone(),
-    );
-    let read_output = serde_json::Value::Object(
-        rmcp::handler::server::tool::schema_for_output::<IssueReadResult>()
-            .as_ref()
-            .clone(),
-    );
+    fn input_schema<T: schemars::JsonSchema + 'static>() -> serde_json::Value {
+        serde_json::Value::Object(
+            rmcp::handler::server::tool::schema_for_input::<T>()
+                .expect("issue input schema")
+                .as_ref()
+                .clone(),
+        )
+    }
 
-    for schema in [&mutation_input, &read_input, &mutation_output, &read_output] {
+    fn output_schema<T: schemars::JsonSchema + 'static>() -> serde_json::Value {
+        serde_json::Value::Object(
+            rmcp::handler::server::tool::schema_for_output::<T>()
+                .as_ref()
+                .clone(),
+        )
+    }
+
+    let schemas = [
+        input_schema::<IssueCreateRequest>(),
+        input_schema::<IssueSearchRequest>(),
+        input_schema::<IssueReadRequest>(),
+        input_schema::<IssueUpdateRequest>(),
+        output_schema::<IssueCreateResult>(),
+        output_schema::<IssueReadResult>(),
+        output_schema::<IssueUpdateResult>(),
+    ];
+    for schema in &schemas {
         assert_eq!(
             schema.get("additionalProperties"),
             Some(&serde_json::json!(false))
         );
-        assert_all_object_schemas_closed(schema);
     }
-    assert_eq!(
-        discriminator_values(&mutation_input, "operation"),
-        BTreeSet::from(["comment", "create", "edit", "transition"])
-    );
-    assert_eq!(
-        discriminator_values(&read_input, "kind"),
-        BTreeSet::from(["detail", "list"])
-    );
-    assert!(contains_string_enum(
-        &mutation_output,
-        &BTreeSet::from(["commented", "created", "edited", "transitioned"])
-    ));
-    assert_eq!(
-        discriminator_values(&read_output, "kind"),
-        BTreeSet::from(["detail", "list"])
-    );
-    assert_eq!(
-        object_schema_with_property(&mutation_input, "title").unwrap()["properties"]["title"]["maxLength"],
-        serde_json::json!(512)
-    );
-    assert_eq!(
-        object_schema_with_property(&mutation_input, "reason").unwrap()["properties"]["reason"]["maxLength"],
-        serde_json::json!(2_048)
-    );
-    let list = object_schema_with_property(&read_input, "include_descendants").unwrap();
-    assert_eq!(list["properties"]["limit"]["minimum"], serde_json::json!(1));
-    assert_eq!(
-        list["properties"]["limit"]["maximum"],
-        serde_json::json!(128)
-    );
-
-    let create = object_schema_with_property(&mutation_input, "expected_issue_cursor").unwrap();
-    assert!(!object_property_names(create).contains("issue_id"));
-    assert!(!object_property_names(create).contains("revision"));
-    assert!(!object_property_names(create).contains("workspace"));
-}
-
-fn assert_all_object_schemas_closed(value: &serde_json::Value) {
-    match value {
-        serde_json::Value::Object(object) => {
-            if object.get("type").and_then(serde_json::Value::as_str) == Some("object") {
-                assert_eq!(
-                    object.get("additionalProperties"),
-                    Some(&serde_json::Value::Bool(false)),
-                    "every issue protocol object must deny unknown fields: {value}"
-                );
-            }
-            for nested in object.values() {
-                assert_all_object_schemas_closed(nested);
-            }
-        }
-        serde_json::Value::Array(values) => {
-            for nested in values {
-                assert_all_object_schemas_closed(nested);
-            }
-        }
-        _ => {}
-    }
+    assert_eq!(schemas[0]["properties"]["rows"]["maxItems"], 512);
+    assert_eq!(schemas[3]["properties"]["rows"]["maxItems"], 128);
+    assert_eq!(schemas[2]["properties"]["limit"]["maximum"], 128);
 }
 
 fn object_schema_with_property<'a>(
@@ -222,7 +170,7 @@ fn contains_string_enum(value: &serde_json::Value, expected: &BTreeSet<&str>) ->
 }
 
 #[tokio::test]
-async fn compiled_registry_adds_only_coordinator_reopen_as_tool_26() {
+async fn compiled_registry_exposes_twenty_eight_tools() {
     use crate::coordination::role::{
         ActionStatusView, AssignmentView, PlanningStatusView, PromptEnvelope, ScopedStatusView,
         VerificationBundle,
@@ -284,13 +232,13 @@ async fn compiled_registry_adds_only_coordinator_reopen_as_tool_26() {
             "scope",
         ])
     );
-    assert_eq!(ToolName::ALL.len(), 26);
+    assert_eq!(ToolName::ALL.len(), 28);
     assert_eq!(
         "coordinator_reopen".parse::<ToolName>(),
         Ok(ToolName::CoordinatorReopen)
     );
     let service = provenance_bound_test_service().await;
-    assert_eq!(service.routed_tool_names().len(), 26);
+    assert_eq!(service.routed_tool_names().len(), 28);
     assert!(
         service
             .routed_tool_names()
@@ -428,7 +376,6 @@ async fn router_inventory_exposes_the_exact_canonical_issue_tools_without_aliase
         "commit_validate",
         "coordinator_create",
         "coordinator_reopen",
-        "coordinator_issue",
         "coordinator_edit",
         "coordinator_generate",
         "coordinator_next",
@@ -442,7 +389,10 @@ async fn router_inventory_exposes_the_exact_canonical_issue_tools_without_aliase
         "document_read",
         "document_search",
         "git_evidence",
+        "issue_create",
         "issue_read",
+        "issue_search",
+        "issue_update",
         "reviewer_prompt",
         "reviewer_verify",
         "tool_help",
@@ -1292,6 +1242,7 @@ async fn router_schemas_are_inlined_closed_and_truthfully_annotated() {
             "coordinator_prompt"
                 | "coordinator_status"
                 | "issue_read"
+                | "issue_search"
                 | "worker_prompt"
                 | "worker_verify"
                 | "reviewer_prompt"
@@ -1355,35 +1306,22 @@ async fn router_schemas_are_inlined_closed_and_truthfully_annotated() {
 #[tokio::test]
 async fn issue_tools_have_closed_inline_schemas_annotations_and_help() {
     let service = provenance_bound_test_service().await;
-    let mutation = service
-        .tool_router
-        .map
-        .get("coordinator_issue")
-        .expect("coordinator_issue route");
-    let read = service
-        .tool_router
-        .map
-        .get("issue_read")
-        .expect("issue_read route");
-
-    for (name, route, read_only) in [
-        ("coordinator_issue", mutation, false),
-        ("issue_read", read, true),
+    for (name, read_only, structured) in [
+        ("issue_create", false, true),
+        ("issue_search", true, false),
+        ("issue_read", true, true),
+        ("issue_update", false, true),
     ] {
+        let route = service.tool_router.map.get(name).expect("issue route");
         let input = serde_json::Value::Object(route.attr.input_schema.as_ref().clone());
-        let output = serde_json::Value::Object(
-            route
-                .attr
-                .output_schema
-                .as_ref()
-                .expect("issue route output schema")
-                .as_ref()
-                .clone(),
-        );
         assert_closed_schema(&input, name);
-        assert_closed_schema(&output, name);
-        assert_all_object_schemas_closed(&input);
-        assert_all_object_schemas_closed(&output);
+        assert_eq!(input["additionalProperties"], false);
+        assert_eq!(route.attr.output_schema.is_some(), structured);
+        if let Some(output) = route.attr.output_schema.as_ref() {
+            let output = serde_json::Value::Object(output.as_ref().clone());
+            assert_closed_schema(&output, name);
+            assert_eq!(output["additionalProperties"], false);
+        }
         let annotations = route.attr.annotations.as_ref().expect("annotations");
         assert_eq!(annotations.read_only_hint, Some(read_only));
         assert_eq!(annotations.destructive_hint, Some(false));
@@ -1391,23 +1329,14 @@ async fn issue_tools_have_closed_inline_schemas_annotations_and_help() {
         assert_eq!(annotations.open_world_hint, Some(false));
     }
 
-    let mutation_input = serde_json::Value::Object(mutation.attr.input_schema.as_ref().clone());
-    assert_eq!(
-        discriminator_values(&mutation_input, "operation"),
-        BTreeSet::from(["comment", "create", "edit", "transition"])
-    );
-    let read_input = serde_json::Value::Object(read.attr.input_schema.as_ref().clone());
-    assert_eq!(
-        discriminator_values(&read_input, "kind"),
-        BTreeSet::from(["detail", "list"])
-    );
-
     for (tool, required_help) in [
+        (ToolName::IssueCreate, "complete next mutation guards"),
+        (ToolName::IssueSearch, "copyable continuation"),
+        (ToolName::IssueRead, "mutation_guard"),
         (
-            ToolName::CoordinatorIssue,
-            "Exact retries return the original result",
+            ToolName::IssueUpdate,
+            "first current complete mutation guard",
         ),
-        (ToolName::IssueRead, "issue_cursor"),
     ] {
         let help = service
             .tool_help(Parameters(ToolHelpRequest { tool }))

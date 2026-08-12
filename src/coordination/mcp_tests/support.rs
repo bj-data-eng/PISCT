@@ -51,6 +51,7 @@ pub(super) fn tool_failure_json(error: ToolError) -> serde_json::Value {
         ToolError::Authority(failure) => {
             serde_json::to_value(failure).expect("authority failure JSON")
         }
+        ToolError::Issue(failure) => serde_json::to_value(failure).expect("issue failure JSON"),
         ToolError::Protocol(error) => panic!("unexpected protocol failure: {error:?}"),
     }
 }
