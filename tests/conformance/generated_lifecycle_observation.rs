@@ -2412,14 +2412,36 @@ fn validate_git_evidence_set(
         let commit = object(commit, ReceiptMismatch::Closure)?;
         if !exact_keys(
             commit,
-            &["changed_paths", "commit_id", "parents", "tree_id"],
+            &["changes", "commit_id", "parents", "subject", "tree_id"],
             &[],
         ) || !nonempty_string(commit.get("commit_id"))
             || !nonempty_string(commit.get("tree_id"))
+            || !nonempty_string(commit.get("subject"))
             || !string_array(commit.get("parents"))
-            || !string_array(commit.get("changed_paths"))
         {
             return Err(ReceiptMismatch::Closure);
+        }
+        let changes = commit
+            .get("changes")
+            .and_then(Value::as_array)
+            .ok_or(ReceiptMismatch::Closure)?;
+        let mut changed_paths = Vec::with_capacity(changes.len());
+        for change in changes {
+            let change = object(change, ReceiptMismatch::Closure)?;
+            if !exact_keys(change, &["kind", "path"], &[])
+                || !matches!(
+                    change.get("kind").and_then(Value::as_str),
+                    Some("A" | "M" | "D" | "T")
+                )
+                || !nonempty_string(change.get("path"))
+            {
+                return Err(ReceiptMismatch::Closure);
+            }
+            let path = change["path"].as_str().ok_or(ReceiptMismatch::Closure)?;
+            if changed_paths.contains(&path) {
+                return Err(ReceiptMismatch::Closure);
+            }
+            changed_paths.push(path);
         }
         let id = commit["commit_id"]
             .as_str()
