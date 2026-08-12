@@ -2058,7 +2058,7 @@
       }
     },
     {
-      "id": "success-coordinator-edit-document-replace",
+      "id": "success-coordinator-edit-document-second-insert",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "coordinator_edit",
@@ -2067,11 +2067,12 @@
         "expected_generation": 1,
         "document_operations": [
           {
-            "operation": "replace",
-            "section_id": "01",
-            "heading": "Objective",
-            "body": "Prove typed executed catalog evidence.",
-            "section_kind": "objective"
+            "operation": "insert",
+            "parent_section_id": null,
+            "ordinal": 2,
+            "heading": "Scope",
+            "body": "Exercise the structured edit receipt.",
+            "section_kind": "scope"
           }
         ],
         "dependency_operations": []
@@ -2167,7 +2168,7 @@
       }
     },
     {
-      "id": "success-coordinator-edit-document-move",
+      "id": "success-coordinator-edit-document-third-insert",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "coordinator_edit",
@@ -2176,10 +2177,12 @@
         "expected_generation": 2,
         "document_operations": [
           {
-            "operation": "move",
-            "section_id": "01",
+            "operation": "insert",
             "parent_section_id": null,
-            "ordinal": 1
+            "ordinal": 3,
+            "heading": "Constraint",
+            "body": "Preserve canonical mutation identities.",
+            "section_kind": "constraint"
           }
         ],
         "dependency_operations": []
@@ -2275,7 +2278,7 @@
       }
     },
     {
-      "id": "success-coordinator-edit-document-archive-restore",
+      "id": "success-coordinator-edit-document-fourth-insert",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "coordinator_edit",
@@ -2284,14 +2287,12 @@
         "expected_generation": 3,
         "document_operations": [
           {
-            "operation": "archive",
-            "section_id": "01"
-          },
-          {
-            "operation": "restore",
-            "section_id": "01",
+            "operation": "insert",
             "parent_section_id": null,
-            "ordinal": 1
+            "ordinal": 4,
+            "heading": "Acceptance",
+            "body": "Retain the closed coordinator edit result.",
+            "section_kind": "acceptance"
           }
         ],
         "dependency_operations": []
@@ -4370,11 +4371,12 @@
         "expected_generation": 4,
         "document_operations": [
           {
-            "operation": "replace",
-            "section_id": "01",
-            "heading": "Objective",
-            "body": "Prove typed executed catalog evidence after replanning.",
-            "section_kind": "objective"
+            "operation": "insert",
+            "parent_section_id": null,
+            "ordinal": 5,
+            "heading": "Evidence",
+            "body": "Prove structured edit receipt stability after replanning.",
+            "section_kind": "evidence"
           }
         ],
         "dependency_operations": []

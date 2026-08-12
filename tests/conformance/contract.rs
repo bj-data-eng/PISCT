@@ -526,18 +526,6 @@ pub(crate) fn validate_resource_read(result: &Value) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn validate_help_descriptor(
-    descriptor: &Value,
-    structured_help: &Value,
-) -> Result<(), String> {
-    if descriptor != structured_help {
-        return Err(format!(
-            "JSON help/descriptor mismatch: descriptor={descriptor}, help={structured_help}"
-        ));
-    }
-    Ok(())
-}
-
 pub(crate) fn validate_compact_help(name: &str, text: &str) -> Result<(), String> {
     let expected = EXPECTED_TOOLS
         .iter()

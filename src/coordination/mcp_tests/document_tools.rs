@@ -244,6 +244,121 @@ fn parse_frame(text: &str) -> (usize, usize, usize, &str, Option<&str>) {
 pub(crate) mod read {
     use super::*;
 
+    pub(crate) async fn verify_mutation_requires_canonical_section_identity() {
+        let (repository, service, _, _) =
+            submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+        let path = "P02/I01/S01/C01/T01";
+        let caller = caller_workspace(&repository.canonical_path()).await;
+        let boundary = CoordinationCommandBoundary::new(service.store.clone());
+        let before = boundary
+            .read_document(
+                caller.workspace_key(),
+                crate::coordination::role::DocumentReadRequest {
+                    path: path.into(),
+                    offset: None,
+                    limit: None,
+                    body_limit_bytes: None,
+                    format: None,
+                },
+            )
+            .await
+            .expect("canonical document state");
+        let objective = before
+            .sections
+            .iter()
+            .find(|section| section.kind == SectionKindInput::Objective)
+            .expect("canonical objective section");
+        let canonical_section_id = objective.section_id.clone();
+        let heading = objective.heading.clone();
+        let generation = before.generation.expect("draft generation");
+        let numeric_locator = copied_draft_selector(&repository, &service, path, "Complete")
+            .await
+            .locator;
+        assert_eq!(numeric_locator, "01", "fixture display locator");
+        let event_count = service.store.event_count().await.expect("event count");
+
+        for locator in [numeric_locator, format!("@{canonical_section_id}")] {
+            let failure = boundary
+                .edit(
+                    caller.workspace_key(),
+                    CoordinatorEditRequest {
+                        path: path.into(),
+                        expected_generation: generation,
+                        document_operations: vec![DocumentEditInput::Replace {
+                            section_id: locator,
+                            heading: heading.clone(),
+                            body: "Read locators cannot mutate documents.".into(),
+                            section_kind: SectionKindInput::Objective,
+                        }],
+                        dependency_operations: Vec::new(),
+                    },
+                )
+                .await
+                .expect_err("read-only section locator must be rejected")
+                .into_failure();
+            assert_eq!(failure.code, "invalid_input");
+            assert!(!failure.retryable);
+            assert_eq!(
+                boundary
+                    .read_document(
+                        caller.workspace_key(),
+                        crate::coordination::role::DocumentReadRequest {
+                            path: path.into(),
+                            offset: None,
+                            limit: None,
+                            body_limit_bytes: None,
+                            format: None,
+                        },
+                    )
+                    .await
+                    .expect("document after rejected locator"),
+                before,
+                "rejected read locator changed document state"
+            );
+            assert_eq!(
+                service.store.event_count().await.expect("event count"),
+                event_count,
+                "rejected read locator wrote an event"
+            );
+        }
+
+        boundary
+            .edit(
+                caller.workspace_key(),
+                CoordinatorEditRequest {
+                    path: path.into(),
+                    expected_generation: generation,
+                    document_operations: vec![DocumentEditInput::Replace {
+                        section_id: canonical_section_id.clone(),
+                        heading,
+                        body: "Canonical section identity mutates documents.".into(),
+                        section_kind: SectionKindInput::Objective,
+                    }],
+                    dependency_operations: Vec::new(),
+                },
+            )
+            .await
+            .expect("canonical section identity succeeds");
+        let after = boundary
+            .read_document(
+                caller.workspace_key(),
+                crate::coordination::role::DocumentReadRequest {
+                    path: path.into(),
+                    offset: None,
+                    limit: None,
+                    body_limit_bytes: None,
+                    format: None,
+                },
+            )
+            .await
+            .expect("canonical mutation readback");
+        assert_eq!(after.generation, Some(generation + 1));
+        assert!(after.sections.iter().any(|section| {
+            section.section_id == canonical_section_id
+                && section.body == "Canonical section identity mutates documents."
+        }));
+    }
+
     pub(crate) async fn verify_copied_selector_returns_exact_counted_body_with_delimiter_text() {
         let (repository, service, _, _) =
             submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;

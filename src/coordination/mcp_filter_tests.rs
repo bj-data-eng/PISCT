@@ -243,6 +243,11 @@ pub(super) mod document_tools {
         async fn invalid_and_missing_reads_fail_closed_without_writes() {
             crate::coordination::mcp::tests::document_tools::read::verify_invalid_and_missing_reads_fail_closed_without_writes().await;
         }
+
+        #[tokio::test]
+        async fn mutation_read_locators_reject_without_writes_while_canonical_id_succeeds() {
+            crate::coordination::mcp::tests::document_tools::read::verify_mutation_requires_canonical_section_identity().await;
+        }
     }
 
     pub(super) mod search {

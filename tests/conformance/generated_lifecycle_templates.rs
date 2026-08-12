@@ -912,6 +912,20 @@ fn assignment_prompt(id: &str, client: &str, tool: &str, assignment: &str) -> Va
     )
 }
 
+fn assignment_prompt_with_section_capture(
+    id: &str,
+    client: &str,
+    tool: &str,
+    assignment: &str,
+) -> Value {
+    let mut step = assignment_prompt(id, client, tool, assignment);
+    step["captures"] = json!([{
+        "id": format!("{id}-section"),
+        "pointer": "/structuredContent/prompt/relevant_sections/0/section_id"
+    }]);
+    step
+}
+
 fn creation_prompt(id: &str, client: &str, assignment: &str) -> Value {
     let mut step = assignment_prompt(id, client, "coordinator_prompt", assignment);
     step["captures"] = json!([
@@ -959,26 +973,36 @@ fn edit_objective(id: &str, client: &str, path: &str) -> Value {
 }
 
 fn read_objective_for_replacement(id: &str, client: &str, path: &str) -> Value {
-    call(
+    let mut step = call(
         id,
         client,
-        "coordinator_status",
+        "coordinator_prompt",
         json!({"path": path, "format": "json"}),
         json!({"kind": "none"}),
-    )
+    );
+    step["captures"] = json!([
+        {"id": format!("{id}-generation"), "pointer": "/structuredContent/prompt/return_contract/exact_generation"}
+    ]);
+    step
 }
 
-fn replace_objective(id: &str, client: &str, path: &str, _read: &str) -> Value {
+fn replace_objective(
+    id: &str,
+    client: &str,
+    path: &str,
+    read: &str,
+    section_source: &str,
+) -> Value {
     call(
         id,
         client,
         "coordinator_edit",
         json!({
             "path": path,
-            "expected_generation": 1,
+            "expected_generation": captured(&format!("{read}-generation")),
             "document_operations": [{
                 "operation": "replace",
-                "section_id": "01",
+                "section_id": captured(&format!("{section_source}-section")),
                 "heading": "Objective",
                 "body": "Generated lifecycle correction revision.",
                 "section_kind": "objective"
@@ -1233,7 +1257,7 @@ fn authored_correction() -> AuthoredTemplate {
         ),
         reserve_step("corrected-review-reserve", "primary"),
         readback("corrected-review-reserve-readback", "primary", "P01"),
-        assignment_prompt(
+        assignment_prompt_with_section_capture(
             "corrected-review-prompt",
             "primary",
             "reviewer_prompt",
@@ -1294,6 +1318,7 @@ fn authored_correction() -> AuthoredTemplate {
             "primary",
             "P01",
             "correction-author-retry-read-project",
+            "corrected-review-prompt",
         ),
         publish_revision("correction-author-retry-publish-project", "primary", "P01"),
         publish_snapshot(

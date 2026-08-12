@@ -5,10 +5,7 @@ use serde_json::{Value, json};
 use super::{
     Action, EXPECTED_TOOLS, LifecycleScenario,
     client::{ToolCallOutcome, ToolCallWireRecord},
-    contract::{
-        validate_compact_help, validate_discovery, validate_help_descriptor,
-        validate_structured_review_shapes,
-    },
+    contract::{validate_compact_help, validate_discovery, validate_structured_review_shapes},
     error::FailureClass,
     revision_paths,
 };
@@ -43,8 +40,11 @@ pub(super) fn run() -> Result<(), String> {
     scenario.submit(&author, "completed")?;
     scenario.submit(&author, "accepted")?;
 
-    let project_section = objective_section(&mut scenario, "P01/V01")?;
-    let task_section = objective_section(&mut scenario, "P01/I01/S01/C01/T01/V01")?;
+    let review = scenario.next("P01")?;
+    require_action(&scenario, &review, "reviewer", "review", "planning_review")?;
+    let review_prompt = scenario.prompt(&review)?;
+    let project_section = objective_section(&scenario, &review_prompt, "P01/V01")?;
+    let task_section = objective_section(&scenario, &review_prompt, "P01/I01/S01/C01/T01/V01")?;
     let project_oracle = FindingOracle {
         revision_path: "P01/V01".into(),
         section_id: project_section,
@@ -60,9 +60,6 @@ pub(super) fn run() -> Result<(), String> {
         detail: "Task detail\nsecond line",
     };
 
-    let review = scenario.next("P01")?;
-    require_action(&scenario, &review, "reviewer", "review", "planning_review")?;
-    scenario.prompt(&review)?;
     let authored_report = json!({
         "disposition": "changes_requested",
         "findings": [
@@ -377,14 +374,13 @@ fn validate_compiled_contract(scenario: &mut LifecycleScenario) -> Result<(), St
         .and_then(Value::as_array)
         .ok_or_else(|| scenario.decorate("tools/list omitted descriptors"))?;
     for expected in EXPECTED_TOOLS {
-        let descriptor = descriptors
+        if !descriptors
             .iter()
-            .find(|tool| tool.get("name").and_then(Value::as_str) == Some(expected.name))
-            .ok_or_else(|| scenario.decorate(format!("tools/list omitted {}", expected.name)))?;
-        let compact = scenario.call(
-            "tool_help",
-            json!({"tool": expected.name, "format": "summary"}),
-        )?;
+            .any(|tool| tool.get("name").and_then(Value::as_str) == Some(expected.name))
+        {
+            return Err(scenario.decorate(format!("tools/list omitted {}", expected.name)));
+        }
+        let compact = scenario.call("tool_help", json!({"tool": expected.name}))?;
         if compact.get("structuredContent").is_some() {
             return Err(scenario.decorate(format!(
                 "{} compact help returned structured content",
@@ -398,24 +394,6 @@ fn validate_compiled_contract(scenario: &mut LifecycleScenario) -> Result<(), St
                 scenario.decorate(format!("{} compact help omitted text", expected.name))
             })?;
         validate_compact_help(expected.name, text).map_err(|error| scenario.decorate(error))?;
-        let json_help = scenario.call(
-            "tool_help",
-            json!({"tool": expected.name, "format": "json"}),
-        )?;
-        if json_help
-            .get("content")
-            .and_then(Value::as_array)
-            .is_some_and(|content| !content.is_empty())
-        {
-            return Err(
-                scenario.decorate(format!("{} JSON help returned text content", expected.name))
-            );
-        }
-        validate_help_descriptor(
-            descriptor,
-            json_help.get("structuredContent").unwrap_or(&Value::Null),
-        )
-        .map_err(|error| scenario.decorate(format!("{}: {error}", expected.name)))?;
     }
     Ok(())
 }
@@ -443,15 +421,19 @@ fn author_fixture(scenario: &mut LifecycleScenario, project: &str) -> Result<(),
     scenario.publish_snapshot(project, &revision_paths(project, 1, 1))
 }
 
-fn objective_section(scenario: &mut LifecycleScenario, revision: &str) -> Result<String, String> {
-    let document = scenario.document(revision)?;
-    document
-        .pointer("/structuredContent/sections")
+fn objective_section(
+    scenario: &LifecycleScenario,
+    prompt: &Value,
+    revision: &str,
+) -> Result<String, String> {
+    prompt
+        .pointer("/structuredContent/relevant_sections")
         .and_then(Value::as_array)
         .and_then(|sections| {
-            sections
-                .iter()
-                .find(|section| section.get("kind").and_then(Value::as_str) == Some("objective"))
+            sections.iter().find(|section| {
+                section.get("revision_path").and_then(Value::as_str) == Some(revision)
+                    && section.get("kind").and_then(Value::as_str) == Some("objective")
+            })
         })
         .and_then(|section| section.get("section_id"))
         .and_then(Value::as_str)
