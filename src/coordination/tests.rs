@@ -17,7 +17,7 @@ use super::{
     },
     path::{EntityKind, HierarchyPath, PathError, RevisionPath},
     planning_store::load_revision_by_path,
-    schema::{CORE_SCHEMA, TABLES},
+    schema::{CORE_SCHEMA, CanonicalSchemaContract, TABLES},
     store::{CoordinationStore, CoordinationStoreError},
     transaction_boundary::{InterruptionPoint, MutationClassification, with_interruption},
 };
@@ -1085,6 +1085,25 @@ async fn schema_base_catalog_and_storage_contract_survives_c02_cutover() {
             ("finding_id".to_owned(), "TEXT".to_owned(), 1, 0),
             ("ordinal".to_owned(), "INTEGER".to_owned(), 1, 1),
         ]
+    );
+}
+
+#[tokio::test]
+async fn guidance_schema_contract_evidence_is_compiled() {
+    let contract = CanonicalSchemaContract::compiled()
+        .await
+        .expect("compiled schema contract");
+    let metadata = contract
+        .metadata()
+        .into_iter()
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(
+        metadata.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["schema_contract_digest", "schema_identity"]
+    );
+    println!(
+        "SURGEIST_GUIDANCE_SCHEMA_CONTRACT={}",
+        serde_json::to_string(&metadata).expect("schema contract evidence JSON")
     );
 }
 
