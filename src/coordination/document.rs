@@ -43,6 +43,8 @@ pub(super) enum DocumentError {
     UnknownReadLocator(String),
     DuplicateRevisionSelection(RevisionPath),
     EmptyRevisionSelection,
+    InvalidSequenceCandidate(String),
+    SequenceCandidateRequiresSemanticEdit,
 }
 
 impl fmt::Display for DocumentError {
@@ -88,6 +90,12 @@ impl fmt::Display for DocumentError {
             Self::EmptyRevisionSelection => {
                 formatter.write_str("planning snapshot selection must not be empty")
             }
+            Self::InvalidSequenceCandidate(reason) => {
+                write!(formatter, "sequence candidate is invalid: {reason}")
+            }
+            Self::SequenceCandidateRequiresSemanticEdit => formatter.write_str(
+                "a rejected sequence candidate requires a semantic graph edit and new digest",
+            ),
         }
     }
 }
@@ -1182,6 +1190,8 @@ impl RevisionSnapshot {
 pub(super) struct RevisionPublishedEvent {
     pub(super) workspace_id: WorkspaceId,
     pub(super) revision: RevisionSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) sequence_candidate: Option<super::sequence::FrozenSequenceCandidate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

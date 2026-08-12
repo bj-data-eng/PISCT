@@ -172,6 +172,33 @@ async fn validate_common(
             "authored planning-review finding bindings disagree with the frozen candidate".into(),
         ));
     }
+    let expected_sequence_candidates = crate::coordination::sequence_storage::snapshot_candidates(
+        connection,
+        workspace_id,
+        &candidate.id,
+    )
+    .await?
+    .into_iter()
+    .map(|(revision_id, candidate, status)| {
+        if status != "candidate" {
+            return Err(LifecycleError::StaleContext);
+        }
+        Ok(
+            super::super::planning_review_orchestration::SequenceReviewBinding {
+                sequence_path: candidate.sequence_path,
+                generation: candidate.generation,
+                revision_id,
+                revision_path: candidate.revision_path,
+                sequence_digest: candidate.sequence_digest,
+            },
+        )
+    })
+    .collect::<Result<Vec<_>, _>>()?;
+    if bindings.sequence_candidates != expected_sequence_candidates {
+        return Err(LifecycleError::Corrupt(
+            "planning-review sequence bindings disagree with the frozen candidate".into(),
+        ));
+    }
     let receipt = NormalizedPlanningReviewReceipt::try_from(result.review_report.clone())
         .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
     let expected_disposition = report.disposition();
@@ -364,6 +391,14 @@ pub(in crate::coordination::lifecycle) async fn apply_returned_with_review(
         event_sequence,
     )
     .await?;
+    crate::coordination::sequence_storage::transition_snapshot_candidates(
+        connection,
+        workspace_id,
+        &decision.candidate_snapshot.id,
+        false,
+        event_sequence,
+    )
+    .await?;
     let preserved_finding_ids = validated
         .receipt
         .finding_ids()
@@ -474,6 +509,14 @@ pub(in crate::coordination::lifecycle) async fn apply_accepted_with_review(
         workspace_id,
         &decision.bindings,
         &validated,
+        event_sequence,
+    )
+    .await?;
+    crate::coordination::sequence_storage::transition_snapshot_candidates(
+        connection,
+        workspace_id,
+        &decision.candidate_snapshot.id,
+        true,
         event_sequence,
     )
     .await?;

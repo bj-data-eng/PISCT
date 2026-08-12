@@ -23,8 +23,9 @@ use super::{
         WorkspaceId, WorkspaceIncarnationId, WorkspaceProvenanceKey,
     },
     path::{EntityKind, HierarchyPath, RevisionPath},
-    renderer::validate_bootstrap_candidate,
+    renderer::{render_sequence_candidate_markdown, validate_bootstrap_candidate},
     search::ValidatedProjectSnapshotRead,
+    sequence::FrozenSequenceCandidate,
     store::{
         AllocationDisposition, AllocationHistoryRecord, CoordinationStoreError,
         insert_allocation_history,
@@ -312,6 +313,49 @@ async fn prepare_revision(
     let revision_path = RevisionPath::parse(&format!("{}/V{revision_number:02}", command.path()))
         .map_err(super::domain::ModelError::from)?;
     let revision_id = DocumentRevisionId::generate();
+    let sequence_candidate = if command.path().kind() == EntityKind::Sequence {
+        let graph = super::sequence_storage::validated_graph_for_candidate(
+            connection,
+            command.workspace_id(),
+            command.path(),
+            command.expected_document_generation(),
+        )
+        .await
+        .map_err(sequence_candidate_error)?;
+        if let Some(graph) = graph {
+            super::sequence_storage::require_new_candidate_semantics(
+                connection,
+                command.workspace_id(),
+                command.path(),
+                &graph.sequence_digest,
+            )
+            .await
+            .map_err(sequence_candidate_error)?;
+            let markdown = render_sequence_candidate_markdown(
+                command.path(),
+                command.expected_document_generation(),
+                &revision_path,
+                &graph.sequence_digest,
+                &graph.declarations,
+                &graph.edges,
+            );
+            Some(
+                FrozenSequenceCandidate::new(
+                    command.path().clone(),
+                    command.expected_document_generation(),
+                    revision_path.clone(),
+                    graph.declarations,
+                    graph.edges,
+                    markdown,
+                )
+                .map_err(|error| DocumentError::InvalidSequenceCandidate(error.to_string()))?,
+            )
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     Ok(PlanningEventPayload::RevisionPublished(
         RevisionPublishedEvent {
             workspace_id: command.workspace_id().clone(),
@@ -324,8 +368,21 @@ async fn prepare_revision(
                 content_digest: draft.content_digest()?,
                 sections: draft.sections().to_vec(),
             },
+            sequence_candidate,
         },
     ))
+}
+
+fn sequence_candidate_error(error: super::lifecycle::LifecycleError) -> CoordinationStoreError {
+    match error {
+        super::lifecycle::LifecycleError::InvalidPlanningReview(_) => {
+            DocumentError::SequenceCandidateRequiresSemanticEdit.into()
+        }
+        super::lifecycle::LifecycleError::Sequence(error) => {
+            DocumentError::InvalidSequenceCandidate(error.to_string()).into()
+        }
+        other => CoordinationStoreError::CorruptPlanningData(other.to_string()),
+    }
 }
 
 async fn require_reauthoring_document_authority(
@@ -1171,6 +1228,20 @@ async fn apply_revision(
         event_sequence,
     )
     .await?;
+    if let Some(candidate) = &event.sequence_candidate {
+        super::sequence_storage::insert_frozen_candidate(
+            connection,
+            &event.workspace_id,
+            &event.revision.revision_id,
+            candidate,
+            event_sequence,
+        )
+        .await
+        .map_err(|error| CoordinationStoreError::CorruptLedger {
+            sequence: event_sequence,
+            reason: error.to_string(),
+        })?;
+    }
     Ok(())
 }
 

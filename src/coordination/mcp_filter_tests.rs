@@ -87,6 +87,13 @@ pub(super) mod sequence_edit {
     }
 }
 
+pub(super) mod sequence_review {
+    #[tokio::test]
+    async fn sequence_review_accepts_only_exact_candidate() {
+        crate::coordination::mcp::tests::sequence_review::verify_sequence_review_accepts_only_exact_candidate().await;
+    }
+}
+
 pub(super) mod diagnostic_reads {
     #[tokio::test]
     async fn commit_validation_returns_one_line_safe_text_result() {

@@ -15,6 +15,7 @@ pub(crate) mod protocol_admission;
 pub(crate) mod protocol_foundation;
 pub(crate) mod router_schema;
 pub(crate) mod sequence_edit;
+pub(crate) mod sequence_review;
 mod status_readback;
 mod support;
 mod verification_git;

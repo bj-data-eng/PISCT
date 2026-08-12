@@ -180,6 +180,20 @@ impl CompactRead for PromptEnvelope {
                 one_line(&section.body)
             );
         }
+        if !self.sequence_candidates.is_empty() {
+            output.push_str("\nFrozen sequence candidates\n");
+            for candidate in &self.sequence_candidates {
+                let _ = write!(
+                    output,
+                    "- {} generation={} revision={} digest={}\n{}\n",
+                    candidate.sequence_path,
+                    candidate.generation,
+                    candidate.revision_path,
+                    candidate.sequence_digest,
+                    candidate.markdown,
+                );
+            }
+        }
         output.push_str("\nRepository basis\n");
         let _ = write!(
             output,
@@ -270,7 +284,7 @@ impl CompactRead for GitEvidenceReadView {
 
 impl CompactRead for AssignmentView {
     fn compact(&self) -> String {
-        format!(
+        let mut output = format!(
             "{} generation={} role={:?} action={:?} stage={:?} state={:?}\ncontext={}\nbase={}\npolicy={} {}\n",
             self.path,
             self.generation,
@@ -282,7 +296,18 @@ impl CompactRead for AssignmentView {
             self.repository.base_commit,
             self.check_policy_blob,
             self.check_policy_digest
-        )
+        );
+        for candidate in &self.sequence_candidates {
+            let _ = writeln!(
+                output,
+                "sequence={} generation={} revision={} digest={}",
+                candidate.sequence_path,
+                candidate.generation,
+                candidate.revision_path,
+                candidate.sequence_digest,
+            );
+        }
+        output
     }
 }
 
@@ -345,6 +370,16 @@ impl CompactRead for DocumentView {
                 section.heading,
                 section.section_id,
                 one_line(&section.body)
+            );
+        }
+        if let Some(candidate) = &self.sequence_candidate {
+            let _ = write!(
+                output,
+                "Sequence candidate generation={} revision={} digest={}\n{}\n",
+                candidate.generation,
+                candidate.revision_path,
+                candidate.sequence_digest,
+                candidate.markdown,
             );
         }
         if let Some(planning) = &self.planning {

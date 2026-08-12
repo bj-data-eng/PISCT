@@ -4,11 +4,14 @@ use serde::Serialize;
 use turso::{Connection, Value};
 
 use super::{
-    domain::{EventId, WorkspaceId},
+    domain::{DocumentRevisionId, EventId, PlanningSnapshotId, WorkspaceId},
     lifecycle::{LifecycleError, sequence::SequenceEditedEvent},
     path::HierarchyPath,
     role::SequenceEditResult,
-    sequence::{StoredSequenceDeclaration, StoredSequenceEdge, validate_stored_graph},
+    sequence::{
+        FrozenSequenceCandidate, StoredSequenceDeclaration, StoredSequenceEdge,
+        validate_stored_graph,
+    },
     store::CoordinationStoreError,
     transaction_boundary::StoreSql as _,
 };
@@ -41,6 +44,7 @@ struct ReducedSequenceState {
 }
 
 pub(super) struct ValidatedSequenceGraph {
+    pub(super) sequence_digest: String,
     pub(super) declarations: Vec<StoredSequenceDeclaration>,
     pub(super) edges: Vec<StoredSequenceEdge>,
 }
@@ -170,6 +174,7 @@ pub(super) async fn validate_sequence_ledger_read_only(
     if expected != actual {
         return Err(corrupt(0, "sequence authority and projection differ"));
     }
+    validate_candidate_projection(connection).await?;
     validate_receipts(connection).await
 }
 
@@ -179,8 +184,7 @@ pub(super) async fn validated_current_graph(
     sequence_path: &HierarchyPath,
     expected_generation: u64,
 ) -> Result<ValidatedSequenceGraph, LifecycleError> {
-    let events =
-        read_sequence_events(connection, workspace_id, sequence_path, expected_generation).await?;
+    let events = read_sequence_events(connection, workspace_id, sequence_path).await?;
     let state = reduce_events(&events)?;
     let expected = projection_bytes_from_state(&state)?;
     let actual = projection_bytes_for_sequence(connection, workspace_id, sequence_path).await?;
@@ -198,19 +202,327 @@ pub(super) async fn validated_current_graph(
             ));
         }
         return Ok(ValidatedSequenceGraph {
+            sequence_digest: String::new(),
             declarations: Vec::new(),
             edges: Vec::new(),
         });
     };
-    if graph.generation != expected_generation {
+    if graph.generation > expected_generation {
         return Err(LifecycleError::Corrupt(
-            "sequence authority and document generation differ".into(),
+            "sequence authority is newer than the document generation".into(),
         ));
     }
     Ok(ValidatedSequenceGraph {
+        sequence_digest: graph.sequence_digest.clone(),
         declarations: graph.declarations.clone(),
         edges: graph.edges.clone(),
     })
+}
+
+pub(super) async fn validated_graph_for_candidate(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    sequence_path: &HierarchyPath,
+    document_generation: u64,
+) -> Result<Option<ValidatedSequenceGraph>, LifecycleError> {
+    let events = read_sequence_events(connection, workspace_id, sequence_path).await?;
+    let state = reduce_events(&events)?;
+    let expected = projection_bytes_from_state(&state)?;
+    let actual = projection_bytes_for_sequence(connection, workspace_id, sequence_path).await?;
+    if expected != actual {
+        return Err(LifecycleError::Corrupt(
+            "sequence authority and projection differ".into(),
+        ));
+    }
+    let graph_key = format!("{}\u{0}{}", workspace_id, sequence_path);
+    let Some(graph) = state.graphs.get(&graph_key) else {
+        return Ok(None);
+    };
+    if graph.generation > document_generation {
+        return Err(LifecycleError::Corrupt(
+            "sequence graph generation is newer than its document".into(),
+        ));
+    }
+    Ok(Some(ValidatedSequenceGraph {
+        sequence_digest: graph.sequence_digest.clone(),
+        declarations: graph.declarations.clone(),
+        edges: graph.edges.clone(),
+    }))
+}
+
+pub(super) async fn require_new_candidate_semantics(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    sequence_path: &HierarchyPath,
+    sequence_digest: &str,
+) -> Result<(), LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT 1 FROM coordination_sequence_candidate_projection
+             WHERE workspace_id = ? AND sequence_path = ?
+               AND sequence_digest = ? AND review_status = 'rejected'
+             LIMIT 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(sequence_path.to_string()),
+                Value::Text(sequence_digest.to_owned()),
+            ],
+        )
+        .await?;
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::InvalidPlanningReview(
+            "a rejected sequence candidate requires a semantic graph edit and new digest".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) async fn insert_frozen_candidate(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    revision_id: &DocumentRevisionId,
+    candidate: &FrozenSequenceCandidate,
+    event_sequence: u64,
+) -> Result<(), LifecycleError> {
+    let expected = crate::coordination::renderer::render_sequence_candidate_markdown(
+        &candidate.sequence_path,
+        candidate.generation,
+        &candidate.revision_path,
+        &candidate.sequence_digest,
+        &candidate.declarations,
+        &candidate.edges,
+    );
+    candidate.validate(&expected)?;
+    let candidate_json = serde_json::to_string(candidate)?;
+    let inserted = connection
+        .sql_execute(
+            "INSERT INTO coordination_sequence_candidate_projection (
+                workspace_id, sequence_path, generation, revision_id,
+                sequence_digest, candidate_json, review_status, last_event_sequence
+             ) VALUES (?, ?, ?, ?, ?, ?, 'candidate', ?)
+             ON CONFLICT (workspace_id, sequence_path, generation, sequence_digest)
+             DO NOTHING",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(candidate.sequence_path.to_string()),
+                Value::Integer(to_i64(candidate.generation)?),
+                Value::Text(revision_id.to_string()),
+                Value::Text(candidate.sequence_digest.clone()),
+                Value::Text(candidate_json.clone()),
+                Value::Integer(to_i64(event_sequence)?),
+            ],
+        )
+        .await?;
+    if inserted == 0 {
+        let mut rows = connection
+            .sql_query(
+                "SELECT revision_id, candidate_json, review_status
+                 FROM coordination_sequence_candidate_projection
+                 WHERE workspace_id = ? AND sequence_path = ?
+                   AND generation = ? AND sequence_digest = ? LIMIT 1",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(candidate.sequence_path.to_string()),
+                    Value::Integer(to_i64(candidate.generation)?),
+                    Value::Text(candidate.sequence_digest.clone()),
+                ],
+            )
+            .await?;
+        let row = rows.next().await?.ok_or_else(|| {
+            LifecycleError::Corrupt("sequence candidate conflict lost its row".into())
+        })?;
+        if row.get::<String>(0)? != revision_id.to_string()
+            || row.get::<String>(1)? != candidate_json
+            || row.get::<String>(2)? != "candidate"
+        {
+            return Err(LifecycleError::Corrupt(
+                "immutable sequence candidate identity was reused".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn snapshot_candidates(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    snapshot_id: &PlanningSnapshotId,
+) -> Result<Vec<(DocumentRevisionId, FrozenSequenceCandidate, String)>, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT candidate.revision_id, candidate.candidate_json, candidate.review_status
+             FROM coordination_sequence_candidate_projection candidate
+             JOIN coordination_snapshot_revisions selection
+               ON selection.revision_id = candidate.revision_id
+             WHERE candidate.workspace_id = ? AND selection.snapshot_id = ?
+             ORDER BY candidate.sequence_path, candidate.generation, candidate.sequence_digest",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(snapshot_id.to_string()),
+            ],
+        )
+        .await?;
+    let mut candidates = Vec::new();
+    while let Some(row) = rows.next().await? {
+        candidates.push((
+            DocumentRevisionId::parse(row.get::<String>(0)?)?,
+            serde_json::from_str(&row.get::<String>(1)?)?,
+            row.get::<String>(2)?,
+        ));
+    }
+    Ok(candidates)
+}
+
+pub(super) async fn snapshot_candidate_views(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    snapshot_id: &PlanningSnapshotId,
+) -> Result<Vec<crate::coordination::role::SequenceReviewCandidateView>, LifecycleError> {
+    snapshot_candidates(connection, workspace_id, snapshot_id)
+        .await
+        .map(|candidates| {
+            candidates
+                .into_iter()
+                .map(
+                    |(_, candidate, _)| crate::coordination::role::SequenceReviewCandidateView {
+                        sequence_path: candidate.sequence_path.to_string(),
+                        generation: candidate.generation,
+                        revision_path: candidate.revision_path.to_string(),
+                        sequence_digest: candidate.sequence_digest,
+                        markdown: candidate.markdown,
+                    },
+                )
+                .collect()
+        })
+}
+
+pub(super) async fn revision_candidate_view(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    revision_path: &crate::coordination::path::RevisionPath,
+) -> Result<Option<crate::coordination::role::SequenceReviewCandidateView>, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT candidate.candidate_json
+             FROM coordination_sequence_candidate_projection candidate
+             JOIN coordination_document_revisions revision
+               ON revision.workspace_id = candidate.workspace_id
+              AND revision.revision_id = candidate.revision_id
+             WHERE candidate.workspace_id = ? AND revision.revision_path = ? LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(revision_path.to_string()),
+            ],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    let candidate = serde_json::from_str::<FrozenSequenceCandidate>(&row.get::<String>(0)?)?;
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "revision has ambiguous sequence candidates".into(),
+        ));
+    }
+    Ok(Some(
+        crate::coordination::role::SequenceReviewCandidateView {
+            sequence_path: candidate.sequence_path.to_string(),
+            generation: candidate.generation,
+            revision_path: candidate.revision_path.to_string(),
+            sequence_digest: candidate.sequence_digest,
+            markdown: candidate.markdown,
+        },
+    ))
+}
+
+pub(super) async fn require_snapshot_candidates_current(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    snapshot_id: &PlanningSnapshotId,
+) -> Result<(), LifecycleError> {
+    for (_, candidate, status) in snapshot_candidates(connection, workspace_id, snapshot_id).await?
+    {
+        if status != "candidate" {
+            return Err(LifecycleError::StaleContext);
+        }
+        let mut rows = connection
+            .sql_query(
+                "SELECT document.generation, graph.sequence_digest
+                 FROM coordination_document_projection document
+                 JOIN coordination_entity_projection entity
+                   ON entity.workspace_id = document.workspace_id
+                  AND entity.entity_id = document.entity_id
+                 JOIN coordination_sequence_projection graph
+                   ON graph.workspace_id = entity.workspace_id
+                  AND graph.sequence_path = entity.canonical_path
+                 WHERE document.workspace_id = ? AND entity.canonical_path = ?
+                   AND entity.archived = 0 LIMIT 2",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(candidate.sequence_path.to_string()),
+                ],
+            )
+            .await?;
+        let row = rows.next().await?.ok_or(LifecycleError::StaleContext)?;
+        if rows.next().await?.is_some()
+            || from_i64(row.get::<i64>(0)?)? != candidate.generation
+            || row.get::<String>(1)? != candidate.sequence_digest
+        {
+            return Err(LifecycleError::StaleContext);
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn transition_snapshot_candidates(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    snapshot_id: &PlanningSnapshotId,
+    accepted: bool,
+    event_sequence: u64,
+) -> Result<(), LifecycleError> {
+    let candidates = snapshot_candidates(connection, workspace_id, snapshot_id).await?;
+    for (revision_id, candidate, status) in candidates {
+        if status != "candidate" {
+            return Err(LifecycleError::StaleContext);
+        }
+        if accepted {
+            connection
+                .sql_execute(
+                    "UPDATE coordination_sequence_candidate_projection
+                     SET review_status = 'superseded', last_event_sequence = ?
+                     WHERE workspace_id = ? AND sequence_path = ?
+                       AND review_status = 'accepted' AND revision_id <> ?",
+                    vec![
+                        Value::Integer(to_i64(event_sequence)?),
+                        Value::Text(workspace_id.to_string()),
+                        Value::Text(candidate.sequence_path.to_string()),
+                        Value::Text(revision_id.to_string()),
+                    ],
+                )
+                .await?;
+        }
+        let next = if accepted { "accepted" } else { "rejected" };
+        let affected = connection
+            .sql_execute(
+                "UPDATE coordination_sequence_candidate_projection
+                 SET review_status = ?, last_event_sequence = ?
+                 WHERE workspace_id = ? AND revision_id = ?
+                   AND sequence_digest = ? AND review_status = 'candidate'",
+                vec![
+                    Value::Text(next.to_owned()),
+                    Value::Integer(to_i64(event_sequence)?),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(revision_id.to_string()),
+                    Value::Text(candidate.sequence_digest),
+                ],
+            )
+            .await?;
+        if affected != 1 {
+            return Err(LifecycleError::StaleContext);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -369,11 +681,18 @@ async fn read_events(
                 Value::Integer(to_i64(through)?),
             ],
         ),
+        (Some(workspace), None) => (
+            "SELECT sequence, event_id, workspace_sequence, workspace_id, kind,
+                    sequence_path, generation, sequence_digest, fact_json
+             FROM coordination_sequence_events
+             WHERE workspace_id = ? ORDER BY sequence",
+            vec![Value::Text(workspace.to_string())],
+        ),
         (None, None) => (
             "SELECT sequence, event_id, workspace_sequence, workspace_id, kind,
                     sequence_path, generation, sequence_digest, fact_json
              FROM coordination_sequence_events ORDER BY sequence",
-            Vec::new(),
+            Vec::<Value>::new(),
         ),
         _ => {
             return Err(LifecycleError::Corrupt(
@@ -403,22 +722,16 @@ async fn read_sequence_events(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     sequence_path: &HierarchyPath,
-    expected_generation: u64,
 ) -> Result<Vec<StoredSequenceEvent>, LifecycleError> {
-    let probe_limit = expected_generation
-        .checked_add(1)
-        .ok_or_else(|| LifecycleError::Corrupt("sequence generation overflow".into()))?;
     let mut rows = connection
         .sql_query(
             "SELECT sequence, event_id, workspace_sequence, workspace_id, kind,
                     sequence_path, generation, sequence_digest, fact_json
              FROM coordination_sequence_events
-             WHERE workspace_id = ? AND sequence_path = ?
-             ORDER BY sequence LIMIT ?",
+             WHERE workspace_id = ? AND sequence_path = ? ORDER BY sequence",
             vec![
                 Value::Text(workspace_id.to_string()),
                 Value::Text(sequence_path.to_string()),
-                Value::Integer(to_i64(probe_limit)?),
             ],
         )
         .await?;
@@ -435,11 +748,6 @@ async fn read_sequence_events(
             sequence_digest: row.get::<String>(7)?,
             fact_json: row.get::<String>(8)?,
         });
-    }
-    if u64::try_from(events.len()).ok() != Some(expected_generation) {
-        return Err(LifecycleError::Corrupt(
-            "sequence authority and document generation differ".into(),
-        ));
     }
     Ok(events)
 }
@@ -491,10 +799,11 @@ fn reduce_events(events: &[StoredSequenceEvent]) -> Result<ReducedSequenceState,
         }
         let graph_key = format!("{}\u{0}{}", stored.workspace_id, stored.sequence_path);
         let previous = state.graphs.get(&graph_key);
-        let expected_generation = previous.map_or(1, |graph| graph.generation + 1);
-        if stored.generation != expected_generation {
+        if previous.is_some_and(|graph| stored.generation <= graph.generation)
+            || previous.is_none() && stored.generation == 0
+        {
             return Err(LifecycleError::Corrupt(
-                "sequence edit generation is missing, duplicated, or out of order".into(),
+                "sequence edit generation is duplicated or out of order".into(),
             ));
         }
 
@@ -609,7 +918,6 @@ async fn rewrite_workspace_projection(
 ) -> Result<(), LifecycleError> {
     let workspace = workspace_id.to_string();
     for table in [
-        "coordination_sequence_candidate_projection",
         "coordination_sequence_edge_projection",
         "coordination_sequence_declaration_projection",
         "coordination_sequence_projection",
@@ -983,34 +1291,77 @@ async fn projection_bytes_scoped(
             "last_event_sequence": row.get::<i64>(5)?,
         }));
     }
-    let mut candidates = Vec::new();
-    let (sql, values) = projection_query(
-        "SELECT workspace_id, sequence_path, generation, revision_id,
-                sequence_digest, candidate_json, review_status, last_event_sequence
-         FROM coordination_sequence_candidate_projection",
-        "workspace_id, sequence_path, generation, sequence_digest",
-        scope,
-    );
-    let mut rows = connection.sql_query(&sql, values).await?;
-    while let Some(row) = rows.next().await? {
-        candidates.push(serde_json::json!({
-            "workspace_id": row.get::<String>(0)?,
-            "sequence_path": row.get::<String>(1)?,
-            "generation": row.get::<i64>(2)?,
-            "revision_id": row.get::<String>(3)?,
-            "sequence_digest": row.get::<String>(4)?,
-            "candidate_json": row.get::<String>(5)?,
-            "review_status": row.get::<String>(6)?,
-            "last_event_sequence": row.get::<i64>(7)?,
-        }));
-    }
     serde_json::to_vec(&serde_json::json!({
         "graphs": graphs,
         "declarations": declarations,
         "edges": edges,
-        "candidates": candidates,
+        "candidates": [],
     }))
     .map_err(LifecycleError::Serialize)
+}
+
+async fn validate_candidate_projection(
+    connection: &Connection,
+) -> Result<(), CoordinationStoreError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT candidate.workspace_id, candidate.sequence_path, candidate.generation,
+                    candidate.revision_id, candidate.sequence_digest,
+                    candidate.candidate_json, candidate.review_status,
+                    revision.revision_path, revision.entity_path
+             FROM coordination_sequence_candidate_projection candidate
+             LEFT JOIN coordination_document_revisions revision
+               ON revision.workspace_id = candidate.workspace_id
+              AND revision.revision_id = candidate.revision_id
+             ORDER BY candidate.workspace_id, candidate.sequence_path,
+                      candidate.generation, candidate.sequence_digest",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    let mut accepted = BTreeSet::new();
+    while let Some(row) = rows.next().await? {
+        let sequence_path = row.get::<String>(1)?;
+        let generation = from_i64(row.get::<i64>(2)?).map_err(as_corrupt)?;
+        let revision_path = row
+            .get::<Option<String>>(7)?
+            .ok_or_else(|| corrupt(0, "sequence candidate has no immutable document revision"))?;
+        let entity_path = row
+            .get::<Option<String>>(8)?
+            .ok_or_else(|| corrupt(0, "sequence candidate revision has no entity path"))?;
+        let candidate = serde_json::from_str::<FrozenSequenceCandidate>(&row.get::<String>(5)?)
+            .map_err(|error| corrupt(0, format!("invalid sequence candidate: {error}")))?;
+        let expected = crate::coordination::renderer::render_sequence_candidate_markdown(
+            &candidate.sequence_path,
+            candidate.generation,
+            &candidate.revision_path,
+            &candidate.sequence_digest,
+            &candidate.declarations,
+            &candidate.edges,
+        );
+        candidate
+            .validate(&expected)
+            .map_err(|error| corrupt(0, error.to_string()))?;
+        if candidate.sequence_path.to_string() != sequence_path
+            || candidate.generation != generation
+            || candidate.revision_path.to_string() != revision_path
+            || candidate.sequence_digest != row.get::<String>(4)?
+            || entity_path != sequence_path
+        {
+            return Err(corrupt(
+                0,
+                "sequence candidate identity diverges from its frozen revision",
+            ));
+        }
+        if row.get::<String>(6)? == "accepted"
+            && !accepted.insert((row.get::<String>(0)?, sequence_path))
+        {
+            return Err(corrupt(
+                0,
+                "sequence has more than one current accepted candidate",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn projection_query(

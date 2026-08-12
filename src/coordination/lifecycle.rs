@@ -8591,6 +8591,16 @@ async fn assignment_view(
         .as_ref()
         .ok_or_else(|| LifecycleError::Corrupt("assignment ID is missing".into()))?;
     let context = read_frozen_context(connection, assignment_id).await?;
+    let snapshot_id = action
+        .planning_snapshot_id
+        .as_ref()
+        .ok_or_else(|| LifecycleError::Corrupt("assignment has no planning snapshot ID".into()))?;
+    let sequence_candidates = super::sequence_storage::snapshot_candidate_views(
+        connection,
+        &action.workspace_id,
+        snapshot_id,
+    )
+    .await?;
     Ok(AssignmentView {
         path: action.target_path.to_string(),
         generation: action.generation,
@@ -8600,6 +8610,7 @@ async fn assignment_view(
         state: action.state.into(),
         context_digest: context.context_digest.as_str().to_owned(),
         planning_snapshot_digest: context.snapshot_digest.as_str().to_owned(),
+        sequence_candidates,
         check_policy_blob: context.policy_blob_id,
         check_policy_digest: context.policy_digest.as_str().to_owned(),
         repository: context.repository_basis,

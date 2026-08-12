@@ -3569,6 +3569,7 @@ pub(super) fn document_view(
                 archived: section.archived(),
             })
             .collect(),
+        sequence_candidate: None,
         planning: None,
     })
 }

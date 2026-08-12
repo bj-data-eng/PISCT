@@ -1526,6 +1526,7 @@ impl CoordinationCommandBoundary {
             .map_err(|_| invalid("limit is too large"))?;
         let body_limit = usize::try_from(request.body_limit_bytes.unwrap_or(4096))
             .map_err(|_| invalid("body limit is too large"))?;
+        let selected_revision = revision_path.clone();
         let read = match revision_path {
             Some(revision) => {
                 self.store
@@ -1540,6 +1541,16 @@ impl CoordinationCommandBoundary {
         }
         .map_err(tool_error)?;
         let mut view = document_view(&read)?;
+        if let Some(revision_path) = selected_revision.as_ref() {
+            let connection = self.store.database.connect().map_err(tool_error)?;
+            view.sequence_candidate = super::sequence_storage::revision_candidate_view(
+                &connection,
+                &workspace_id,
+                revision_path,
+            )
+            .await
+            .map_err(tool_error)?;
+        }
         view.planning = Some(
             self.store
                 .planning_readback(&workspace_id, &document_path)

@@ -1313,4 +1313,74 @@ mod tests {
         assert!(PlanningReviewEvidenceId::parse(evidence.to_string()).is_ok());
         assert!(PlanningReviewEvidenceId::parse(SECTION_1.to_uppercase()).is_err());
     }
+
+    #[test]
+    fn sequence_revision_freezes_graph_digest_and_rendering() {
+        use crate::coordination::{
+            path::{HierarchyPath, RevisionPath},
+            renderer::render_sequence_candidate_markdown,
+            sequence::{FrozenSequenceCandidate, StoredSequenceDeclaration, StoredSequenceEdge},
+        };
+
+        let sequence = HierarchyPath::parse("P09/I01/S01").unwrap();
+        let revision = RevisionPath::parse("P09/I01/S01/V02").unwrap();
+        let declarations = vec![
+            StoredSequenceDeclaration {
+                path: "P09/I01/S01/C02".into(),
+                title: "Second".into(),
+                outcome: "Second outcome".into(),
+                repository: "surgeist-agent".into(),
+                specification_sections: vec!["P09-S09.2".into()],
+                entry_conditions: vec!["First published".into()],
+                exit_evidence: vec!["Second verified".into()],
+                handoff: "Complete".into(),
+            },
+            StoredSequenceDeclaration {
+                path: "P09/I01/S01/C01".into(),
+                title: "First".into(),
+                outcome: "First outcome".into(),
+                repository: "surgeist-agent".into(),
+                specification_sections: vec!["P09-S09.2".into()],
+                entry_conditions: vec!["Reviewed plan".into()],
+                exit_evidence: vec!["First verified".into()],
+                handoff: "Second".into(),
+            },
+        ];
+        let edges = vec![StoredSequenceEdge {
+            cycle_path: "P09/I01/S01/C02".into(),
+            depends_on: "P09/I01/S01/C01".into(),
+        }];
+        let digest = crate::coordination::sequence::validate_stored_graph(
+            &sequence,
+            declarations.clone(),
+            edges.clone(),
+        )
+        .unwrap();
+        let markdown = render_sequence_candidate_markdown(
+            &sequence,
+            4,
+            &revision,
+            digest.as_str(),
+            &declarations,
+            &edges,
+        );
+        let frozen = FrozenSequenceCandidate::new(
+            sequence,
+            4,
+            revision,
+            declarations,
+            edges,
+            markdown.clone(),
+        )
+        .unwrap();
+
+        assert_eq!(frozen.markdown, markdown);
+        assert!(
+            frozen.markdown.find("`P09/I01/S01/C01`").unwrap()
+                < frozen.markdown.find("`P09/I01/S01/C02`").unwrap()
+        );
+        assert_eq!(frozen.markdown.matches("depends on").count(), 1);
+        assert!(frozen.markdown.contains(&frozen.sequence_digest));
+        assert!(frozen.validate(&frozen.markdown).is_ok());
+    }
 }

@@ -18,7 +18,7 @@ use super::{
     path::{EntityKind, HierarchyPath},
     role::{
         CheckDispositionInput, GitEvidenceSetView, PromptCheck, PromptEnvelope, PromptSection,
-        RepositoryBasisView, ReturnContract, SectionKindInput,
+        RepositoryBasisView, ReturnContract, SectionKindInput, SequenceReviewCandidateView,
     },
     store::CoordinationStore,
 };
@@ -31,6 +31,7 @@ pub(super) enum PromptError {
     MissingSnapshot,
     MissingDependencyRevision(String),
     InvalidSectionGraph,
+    SequenceCandidate(String),
     Git(super::git_store::GitStoreError),
 }
 
@@ -52,6 +53,7 @@ impl fmt::Display for PromptError {
             Self::InvalidSectionGraph => {
                 formatter.write_str("selected prompt section graph is invalid")
             }
+            Self::SequenceCandidate(reason) => write!(formatter, "{reason}"),
             Self::Git(error) => error.fmt(formatter),
         }
     }
@@ -92,6 +94,7 @@ struct ContextInputs<'a> {
     policy_blob: &'a str,
     policy_digest: &'a str,
     sections: &'a [PromptSection],
+    sequence_candidates: &'a [SequenceReviewCandidateView],
     dependencies: &'a [String],
     git_evidence: &'a Option<GitEvidenceSetView>,
     checks: &'a [PromptCheck],
@@ -109,11 +112,13 @@ struct PlanningContextInputs<'a> {
     frame: &'static str,
     revisions: &'a [SelectedPlanningRevision],
     sections: &'a [PromptSection],
+    sequence_candidates: &'a [SequenceReviewCandidateView],
     dependencies: &'a [String],
 }
 
 struct PlanningContextSelection {
     sections: Vec<PromptSection>,
+    sequence_candidates: Vec<SequenceReviewCandidateView>,
     dependencies: Vec<String>,
     digest: ContextDigest,
 }
@@ -142,6 +147,7 @@ pub(super) async fn compile_prompt(
     let connection = store.database.connect()?;
     let planning =
         planning_context_selection(&connection, workspace_id, action, snapshot_id.as_str()).await?;
+    let sequence_candidates = planning.sequence_candidates;
     let sections = planning.sections;
     let dependencies = planning.dependencies;
     let objective = sections
@@ -216,6 +222,7 @@ pub(super) async fn compile_prompt(
         policy_blob: policy.blob_id().as_str(),
         policy_digest: policy.digest().as_str(),
         sections: &sections,
+        sequence_candidates: &sequence_candidates,
         dependencies: &dependencies,
         git_evidence: &git_evidence,
         checks: &checks,
@@ -245,6 +252,7 @@ pub(super) async fn compile_prompt(
             constraints,
             acceptance,
             relevant_sections: sections,
+            sequence_candidates,
             dependencies,
             repository_basis,
             git_evidence,
@@ -291,18 +299,27 @@ async fn planning_context_selection(
         && action.stage == LifecycleStage::AuthoredPlanning
         && !snapshot_has_revisions(connection, workspace_id, snapshot_id).await?
     {
-        return finish_planning_context(Vec::new(), Vec::new(), Vec::new());
+        return finish_planning_context(Vec::new(), Vec::new(), Vec::new(), Vec::new());
     }
     let sections = relevant_sections(connection, workspace_id, action, snapshot_id).await?;
     let dependencies =
         direct_dependency_revisions(connection, workspace_id, action, snapshot_id).await?;
     let revisions =
         selected_planning_revisions(connection, workspace_id, action, snapshot_id).await?;
-    finish_planning_context(sections, dependencies, revisions)
+    let snapshot_id = crate::coordination::domain::PlanningSnapshotId::parse(snapshot_id)?;
+    let sequence_candidates = crate::coordination::sequence_storage::snapshot_candidate_views(
+        connection,
+        workspace_id,
+        &snapshot_id,
+    )
+    .await
+    .map_err(|error| PromptError::SequenceCandidate(error.to_string()))?;
+    finish_planning_context(sections, sequence_candidates, dependencies, revisions)
 }
 
 fn finish_planning_context(
     sections: Vec<PromptSection>,
+    sequence_candidates: Vec<SequenceReviewCandidateView>,
     dependencies: Vec<String>,
     revisions: Vec<SelectedPlanningRevision>,
 ) -> Result<PlanningContextSelection, PromptError> {
@@ -310,11 +327,13 @@ fn finish_planning_context(
         frame: "surgeist-agent:coordination:planning-context:v1",
         revisions: &revisions,
         sections: &sections,
+        sequence_candidates: &sequence_candidates,
         dependencies: &dependencies,
     };
     let digest = ContextDigest::parse(sha256::digest_hex(&serde_json::to_vec(&inputs)?))?;
     Ok(PlanningContextSelection {
         sections,
+        sequence_candidates,
         dependencies,
         digest,
     })

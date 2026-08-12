@@ -6,7 +6,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    path::{EntityKind, HierarchyPath},
+    path::{EntityKind, HierarchyPath, RevisionPath},
     role::SequenceEditInput,
     sha256,
 };
@@ -51,6 +51,9 @@ pub(super) enum SequenceModelError {
         value: String,
     },
     InvalidSequencePath {
+        path: String,
+    },
+    InvalidFrozenCandidate {
         path: String,
     },
     InvalidCyclePath {
@@ -149,6 +152,12 @@ impl fmt::Display for SequenceModelError {
             }
             Self::InvalidSequencePath { path } => {
                 write!(formatter, "'{path}' is not a canonical sequence path")
+            }
+            Self::InvalidFrozenCandidate { path } => {
+                write!(
+                    formatter,
+                    "frozen sequence candidate '{path}' is inconsistent"
+                )
             }
             Self::InvalidCyclePath { field, path } => {
                 write!(formatter, "{field} '{path}' is not a canonical cycle path")
@@ -637,6 +646,54 @@ pub(super) struct StoredSequenceDeclaration {
 pub(super) struct StoredSequenceEdge {
     pub(super) cycle_path: String,
     pub(super) depends_on: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FrozenSequenceCandidate {
+    pub(super) sequence_path: HierarchyPath,
+    pub(super) generation: u64,
+    pub(super) revision_path: RevisionPath,
+    pub(super) sequence_digest: String,
+    pub(super) declarations: Vec<StoredSequenceDeclaration>,
+    pub(super) edges: Vec<StoredSequenceEdge>,
+    pub(super) markdown: String,
+}
+
+impl FrozenSequenceCandidate {
+    pub(super) fn new(
+        sequence_path: HierarchyPath,
+        generation: u64,
+        revision_path: RevisionPath,
+        declarations: Vec<StoredSequenceDeclaration>,
+        edges: Vec<StoredSequenceEdge>,
+        markdown: String,
+    ) -> Result<Self, SequenceModelError> {
+        let digest = validate_stored_graph(&sequence_path, declarations.clone(), edges.clone())?;
+        Ok(Self {
+            sequence_path,
+            generation,
+            revision_path,
+            sequence_digest: digest.as_str().to_owned(),
+            declarations,
+            edges,
+            markdown,
+        })
+    }
+
+    pub(super) fn validate(&self, expected_markdown: &str) -> Result<(), SequenceModelError> {
+        let digest = validate_stored_graph(
+            &self.sequence_path,
+            self.declarations.clone(),
+            self.edges.clone(),
+        )?;
+        if digest.as_str() != self.sequence_digest || self.markdown != expected_markdown {
+            return Err(SequenceModelError::InvalidFrozenCandidate {
+                path: self.sequence_path.to_string(),
+            });
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

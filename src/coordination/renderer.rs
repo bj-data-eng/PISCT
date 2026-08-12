@@ -19,10 +19,83 @@ use super::{
     path::{EntityKind, HierarchyPath},
     role::{GenerationApplyBasis, GenerationDriftFact, GenerationDriftKind},
     search::ValidatedProjectSnapshotRead,
+    sequence::{StoredSequenceDeclaration, StoredSequenceEdge},
     store::{CoordinationStore, CoordinationStoreError},
 };
 
 const CANDIDATE_DIGEST_FRAME: &[u8] = b"surgeist-agent:coordination:generated-project-candidate:v1";
+
+pub(super) fn render_sequence_candidate_markdown(
+    sequence_path: &HierarchyPath,
+    generation: u64,
+    revision_path: &super::path::RevisionPath,
+    sequence_digest: &str,
+    declarations: &[StoredSequenceDeclaration],
+    edges: &[StoredSequenceEdge],
+) -> String {
+    let mut declarations = declarations.to_vec();
+    declarations.sort_by(|left, right| left.path.cmp(&right.path));
+    let mut edges = edges.to_vec();
+    edges.sort();
+
+    let mut output = format!(
+        "# Reviewed sequence {sequence_path}\n\n\
+         - Generation: {generation}\n\
+         - Document revision: `{revision_path}`\n\
+         - Graph digest: `{sequence_digest}`\n\n\
+         ## Cycle declarations\n"
+    );
+    for declaration in declarations {
+        output.push_str(&format!(
+            "\n### `{}` — {}\n\n\
+             - Outcome: {}\n\
+             - Repository: {}\n\
+             - Handoff: {}\n\n",
+            declaration.path,
+            json_text(&declaration.title),
+            json_text(&declaration.outcome),
+            json_text(&declaration.repository),
+            json_text(&declaration.handoff),
+        ));
+        append_numbered_values(
+            &mut output,
+            "Specification sections",
+            &declaration.specification_sections,
+        );
+        append_numbered_values(
+            &mut output,
+            "Entry conditions",
+            &declaration.entry_conditions,
+        );
+        append_numbered_values(&mut output, "Exit evidence", &declaration.exit_evidence);
+    }
+    output.push_str("\n## Explicit predecessor edges\n");
+    if edges.is_empty() {
+        output.push_str("\nNone.\n");
+    } else {
+        for (index, edge) in edges.iter().enumerate() {
+            output.push_str(&format!(
+                "\n{}. `{}` depends on `{}`\n",
+                index + 1,
+                edge.cycle_path,
+                edge.depends_on,
+            ));
+        }
+    }
+    output
+}
+
+fn append_numbered_values(output: &mut String, heading: &str, values: &[String]) {
+    output.push_str(&format!("#### {heading}\n\n"));
+    for (index, value) in values.iter().enumerate() {
+        output.push_str(&format!("{}. {}\n", index + 1, json_text(value)));
+    }
+    output.push('\n');
+}
+
+fn json_text(value: &str) -> String {
+    serde_json::to_string(value).expect("sequence text is always JSON serializable")
+}
 
 #[derive(Debug)]
 pub(super) enum RenderError {
@@ -268,7 +341,10 @@ impl CoordinationStore {
     ) -> Result<GeneratedProjectCandidate, RenderError> {
         let snapshot = self.resolve_project_snapshot(workspace_id, project).await?;
         let retired = self.retired_allocations(workspace_id, project).await?;
-        render_project_snapshot(&snapshot, retired)
+        let sequence_candidates = self
+            .sequence_candidate_markdown(workspace_id, &snapshot)
+            .await?;
+        render_project_snapshot(&snapshot, retired, &sequence_candidates)
     }
 
     #[cfg(test)]
@@ -281,7 +357,10 @@ impl CoordinationStore {
             .resolve_latest_project_snapshot(workspace_id, project)
             .await?;
         let retired = self.retired_allocations(workspace_id, project).await?;
-        render_project_snapshot(&snapshot, retired)
+        let sequence_candidates = self
+            .sequence_candidate_markdown(workspace_id, &snapshot)
+            .await?;
+        render_project_snapshot(&snapshot, retired, &sequence_candidates)
     }
 
     async fn retired_allocations(
@@ -328,11 +407,64 @@ impl CoordinationStore {
         retired.sort();
         Ok(retired)
     }
+
+    async fn sequence_candidate_markdown(
+        &self,
+        workspace_id: &WorkspaceId,
+        snapshot: &ValidatedProjectSnapshotRead,
+    ) -> Result<BTreeMap<String, String>, CoordinationStoreError> {
+        let connection = self.database.connect()?;
+        let mut markdown = BTreeMap::new();
+        for revision in snapshot.revisions() {
+            let mut rows = connection
+                .sql_query(
+                    "SELECT candidate_json
+                     FROM coordination_sequence_candidate_projection
+                     WHERE workspace_id = ? AND revision_id = ? LIMIT 2",
+                    vec![
+                        Value::Text(workspace_id.to_string()),
+                        Value::Text(revision.revision_id.to_string()),
+                    ],
+                )
+                .await?;
+            if let Some(row) = rows.next().await? {
+                let candidate = serde_json::from_str::<super::sequence::FrozenSequenceCandidate>(
+                    &row.get::<String>(0)?,
+                )?;
+                if rows.next().await?.is_some() {
+                    return Err(CoordinationStoreError::CorruptPlanningData(
+                        "revision has ambiguous sequence candidates".into(),
+                    ));
+                }
+                let expected = render_sequence_candidate_markdown(
+                    &candidate.sequence_path,
+                    candidate.generation,
+                    &candidate.revision_path,
+                    &candidate.sequence_digest,
+                    &candidate.declarations,
+                    &candidate.edges,
+                );
+                candidate.validate(&expected).map_err(|error| {
+                    CoordinationStoreError::CorruptPlanningData(error.to_string())
+                })?;
+                if candidate.sequence_path != revision.entity_path
+                    || candidate.revision_path != revision.revision_path
+                {
+                    return Err(CoordinationStoreError::CorruptPlanningData(
+                        "sequence candidate disagrees with its selected revision".into(),
+                    ));
+                }
+                markdown.insert(revision.revision_id.to_string(), candidate.markdown);
+            }
+        }
+        Ok(markdown)
+    }
 }
 
 fn render_project_snapshot(
     snapshot: &ValidatedProjectSnapshotRead,
     retired_allocations: Vec<RetiredAllocation>,
+    sequence_candidates: &BTreeMap<String, String>,
 ) -> Result<GeneratedProjectCandidate, RenderError> {
     let project_revision = snapshot
         .revisions()
@@ -348,11 +480,13 @@ fn render_project_snapshot(
 
     let mut documents = Vec::with_capacity(snapshot.revisions().len());
     for revision in snapshot.revisions() {
-        documents.push(render_document(
-            snapshot.scope(),
-            &project_folder,
-            revision,
-        )?);
+        let mut rendered = render_document(snapshot.scope(), &project_folder, revision)?;
+        if let Some(markdown) = sequence_candidates.get(&revision.revision_id.to_string()) {
+            rendered.bytes = markdown.as_bytes().to_vec();
+            rendered.manifest.generated_digest = digest(&rendered.bytes);
+            rendered.manifest.sections.clear();
+        }
+        documents.push(rendered);
     }
     documents.sort_by(|left, right| {
         left.manifest
@@ -397,8 +531,12 @@ pub(super) fn validate_bootstrap_candidate(
     packet: &BootstrapPacket,
     snapshot: &ValidatedProjectSnapshotRead,
 ) -> Result<(), BootstrapError> {
-    let candidate = render_project_snapshot(snapshot, packet.retired_allocations().to_vec())
-        .map_err(|error| BootstrapError::GeneratedTreeMismatch(error.to_string()))?;
+    let candidate = render_project_snapshot(
+        snapshot,
+        packet.retired_allocations().to_vec(),
+        &BTreeMap::new(),
+    )
+    .map_err(|error| BootstrapError::GeneratedTreeMismatch(error.to_string()))?;
     let expected_folder = format!("plans/{}", packet.project_folder_name());
     if candidate.project_folder() != expected_folder {
         return Err(BootstrapError::GeneratedTreeMismatch(format!(

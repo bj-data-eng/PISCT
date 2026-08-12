@@ -45,7 +45,19 @@ pub(in crate::coordination::lifecycle) struct PlanningReviewBindings {
     pub(in crate::coordination::lifecycle) context_digest: ContextDigest,
     pub(in crate::coordination::lifecycle) snapshot_id: PlanningSnapshotId,
     pub(in crate::coordination::lifecycle) snapshot_digest: ContentDigest,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::coordination::lifecycle) sequence_candidates: Vec<SequenceReviewBinding>,
     pub(in crate::coordination::lifecycle) findings: Vec<PlanningReviewFindingBinding>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::coordination::lifecycle) struct SequenceReviewBinding {
+    pub(in crate::coordination::lifecycle) sequence_path: HierarchyPath,
+    pub(in crate::coordination::lifecycle) generation: u64,
+    pub(in crate::coordination::lifecycle) revision_id: DocumentRevisionId,
+    pub(in crate::coordination::lifecycle) revision_path: super::super::path::RevisionPath,
+    pub(in crate::coordination::lifecycle) sequence_digest: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -430,6 +442,14 @@ impl CoordinationStore {
             {
                 return Err(LifecycleError::StaleContext);
             }
+            if outcome == SubmissionOutcome::Accepted {
+                crate::coordination::sequence_storage::require_snapshot_candidates_current(
+                    &transaction,
+                    workspace_id,
+                    &candidate_snapshot.id,
+                )
+                .await?;
+            }
             let parent_reauthoring = if planning_state.candidate_origin
                 == Some(PlanningCandidateOrigin::ParentReauthoring)
             {
@@ -452,6 +472,26 @@ impl CoordinationStore {
                 report.findings(),
             )
             .await?;
+            let sequence_candidates = crate::coordination::sequence_storage::snapshot_candidates(
+                &transaction,
+                workspace_id,
+                &candidate_snapshot.id,
+            )
+            .await?
+            .into_iter()
+            .map(|(revision_id, candidate, status)| {
+                if status != "candidate" {
+                    return Err(LifecycleError::StaleContext);
+                }
+                Ok(SequenceReviewBinding {
+                    sequence_path: candidate.sequence_path,
+                    generation: candidate.generation,
+                    revision_id,
+                    revision_path: candidate.revision_path,
+                    sequence_digest: candidate.sequence_digest,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
             let bindings = PlanningReviewBindings {
                 assignment_id,
                 assignment_path: path.clone(),
@@ -459,6 +499,7 @@ impl CoordinationStore {
                 context_digest: context_digest.clone(),
                 snapshot_id: candidate_snapshot.id.clone(),
                 snapshot_digest: candidate_snapshot.digest.clone(),
+                sequence_candidates,
                 findings: finding_bindings,
             };
 

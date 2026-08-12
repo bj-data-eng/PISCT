@@ -21,12 +21,243 @@ use crate::coordination::{
         FindingSeverityInput, PlanningReviewDispositionInput, PlanningReviewFindingInput,
         PlanningReviewReportInput, SubmissionOutcome,
     },
-    role_tests::{checkout_lifecycle_action_with_git, lifecycle_store_isolated},
+    role_tests::{checkout_lifecycle_action_with_git, lifecycle_store, lifecycle_store_isolated},
     transaction_boundary::{
         InterruptionPoint, MutationClassification, StoreSql as _, with_interruption,
     },
 };
 use turso::Value;
+
+#[tokio::test]
+async fn rejected_superseded_removed_declarations_stay_immutable() {
+    use crate::coordination::{
+        renderer::render_sequence_candidate_markdown,
+        sequence::{FrozenSequenceCandidate, StoredSequenceDeclaration},
+    };
+
+    let sequence = crate::coordination::path::HierarchyPath::parse("P02/I01/S01").unwrap();
+    let old_revision = RevisionPath::parse("P02/I01/S01/V01").unwrap();
+    let new_revision = RevisionPath::parse("P02/I01/S01/V02").unwrap();
+    let declaration = |path: &str, title: &str| StoredSequenceDeclaration {
+        path: path.into(),
+        title: title.into(),
+        outcome: format!("{title} outcome"),
+        repository: "surgeist-agent".into(),
+        specification_sections: vec!["P09-S09.2".into()],
+        entry_conditions: vec!["Reviewed plan".into()],
+        exit_evidence: vec!["Verified result".into()],
+        handoff: "Next".into(),
+    };
+    let retained = declaration("P02/I01/S01/C01", "Retained");
+    let removed = declaration("P02/I01/S01/C02", "Removed");
+    let old_declarations = vec![retained.clone(), removed];
+    let old_digest = crate::coordination::sequence::validate_stored_graph(
+        &sequence,
+        old_declarations.clone(),
+        Vec::new(),
+    )
+    .unwrap();
+    let old_markdown = render_sequence_candidate_markdown(
+        &sequence,
+        1,
+        &old_revision,
+        old_digest.as_str(),
+        &old_declarations,
+        &[],
+    );
+    let prior = FrozenSequenceCandidate::new(
+        sequence.clone(),
+        1,
+        old_revision,
+        old_declarations,
+        Vec::new(),
+        old_markdown,
+    )
+    .unwrap();
+
+    let next_declarations = vec![retained];
+    let next_digest = crate::coordination::sequence::validate_stored_graph(
+        &sequence,
+        next_declarations.clone(),
+        Vec::new(),
+    )
+    .unwrap();
+    let next_markdown = render_sequence_candidate_markdown(
+        &sequence,
+        2,
+        &new_revision,
+        next_digest.as_str(),
+        &next_declarations,
+        &[],
+    );
+    let next = FrozenSequenceCandidate::new(
+        sequence.clone(),
+        2,
+        new_revision,
+        next_declarations,
+        Vec::new(),
+        next_markdown,
+    )
+    .unwrap();
+
+    assert!(prior.markdown.contains("P02/I01/S01/C02"));
+    assert!(!next.markdown.contains("P02/I01/S01/C02"));
+    assert_ne!(prior.sequence_digest, next.sequence_digest);
+    assert_eq!(
+        serde_json::from_str::<FrozenSequenceCandidate>(&serde_json::to_string(&prior).unwrap())
+            .unwrap(),
+        prior
+    );
+
+    let rejected_revision = RevisionPath::parse("P02/I01/S01/V03").unwrap();
+    let rejected_declarations = vec![declaration("P02/I01/S01/C01", "Rejected")];
+    let rejected_digest = crate::coordination::sequence::validate_stored_graph(
+        &sequence,
+        rejected_declarations.clone(),
+        Vec::new(),
+    )
+    .unwrap();
+    let rejected_markdown = render_sequence_candidate_markdown(
+        &sequence,
+        3,
+        &rejected_revision,
+        rejected_digest.as_str(),
+        &rejected_declarations,
+        &[],
+    );
+    let rejected = FrozenSequenceCandidate::new(
+        sequence,
+        3,
+        rejected_revision,
+        rejected_declarations,
+        Vec::new(),
+        rejected_markdown,
+    )
+    .unwrap();
+
+    let (store, workspace, _, _) = lifecycle_store().await;
+    let connection = store.database.connect().unwrap();
+    let prior_id = crate::coordination::domain::DocumentRevisionId::generate();
+    let next_id = crate::coordination::domain::DocumentRevisionId::generate();
+    let rejected_id = crate::coordination::domain::DocumentRevisionId::generate();
+    crate::coordination::sequence_storage::insert_frozen_candidate(
+        &connection,
+        &workspace,
+        &prior_id,
+        &prior,
+        100,
+    )
+    .await
+    .unwrap();
+    crate::coordination::sequence_storage::insert_frozen_candidate(
+        &connection,
+        &workspace,
+        &next_id,
+        &next,
+        101,
+    )
+    .await
+    .unwrap();
+    crate::coordination::sequence_storage::insert_frozen_candidate(
+        &connection,
+        &workspace,
+        &rejected_id,
+        &rejected,
+        102,
+    )
+    .await
+    .unwrap();
+    let prior_snapshot = PlanningSnapshotId::generate();
+    let next_snapshot = PlanningSnapshotId::generate();
+    let rejected_snapshot = PlanningSnapshotId::generate();
+    for (index, (snapshot, revision)) in [
+        (&prior_snapshot, &prior_id),
+        (&next_snapshot, &next_id),
+        (&rejected_snapshot, &rejected_id),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        connection
+            .sql_execute(
+                "INSERT INTO coordination_planning_snapshots (
+                    snapshot_id, workspace_id, scope_path, content_digest, published_sequence
+                 ) VALUES (?, ?, 'P02', ?, ?)",
+                vec![
+                    Value::Text(snapshot.to_string()),
+                    Value::Text(workspace.to_string()),
+                    Value::Text(format!("sha256:{:064x}", index + 1)),
+                    Value::Integer(i64::try_from(index + 100).unwrap()),
+                ],
+            )
+            .await
+            .unwrap();
+        connection
+            .sql_execute(
+                "INSERT INTO coordination_snapshot_revisions (
+                    snapshot_id, revision_id, entity_path
+                 ) VALUES (?, ?, 'P02/I01/S01')",
+                vec![
+                    Value::Text(snapshot.to_string()),
+                    Value::Text(revision.to_string()),
+                ],
+            )
+            .await
+            .unwrap();
+    }
+    crate::coordination::sequence_storage::transition_snapshot_candidates(
+        &connection,
+        &workspace,
+        &prior_snapshot,
+        true,
+        103,
+    )
+    .await
+    .unwrap();
+    crate::coordination::sequence_storage::transition_snapshot_candidates(
+        &connection,
+        &workspace,
+        &next_snapshot,
+        true,
+        104,
+    )
+    .await
+    .unwrap();
+    crate::coordination::sequence_storage::transition_snapshot_candidates(
+        &connection,
+        &workspace,
+        &rejected_snapshot,
+        false,
+        105,
+    )
+    .await
+    .unwrap();
+
+    let mut rows = connection
+        .sql_query(
+            "SELECT generation, candidate_json, review_status
+             FROM coordination_sequence_candidate_projection
+             WHERE workspace_id = ? AND sequence_path = 'P02/I01/S01'
+             ORDER BY generation",
+            vec![Value::Text(workspace.to_string())],
+        )
+        .await
+        .unwrap();
+    for (expected, immutable, status) in [
+        (1, &prior, "superseded"),
+        (2, &next, "accepted"),
+        (3, &rejected, "rejected"),
+    ] {
+        let row = rows.next().await.unwrap().unwrap();
+        assert_eq!(row.get::<i64>(0).unwrap(), expected);
+        assert_eq!(
+            row.get::<String>(1).unwrap(),
+            serde_json::to_string(immutable).unwrap()
+        );
+        assert_eq!(row.get::<String>(2).unwrap(), status);
+    }
+    assert!(rows.next().await.unwrap().is_none());
+}
 
 #[derive(Debug, PartialEq, Eq)]
 struct GenericReviewDecisionState {

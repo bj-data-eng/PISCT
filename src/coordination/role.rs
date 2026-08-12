@@ -1415,9 +1415,21 @@ pub struct AssignmentView {
     pub state: AssignmentStateInput,
     pub context_digest: String,
     pub planning_snapshot_digest: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sequence_candidates: Vec<SequenceReviewCandidateView>,
     pub check_policy_blob: String,
     pub check_policy_digest: String,
     pub repository: RepositoryBasisView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SequenceReviewCandidateView {
+    pub sequence_path: String,
+    pub generation: u64,
+    pub revision_path: String,
+    pub sequence_digest: String,
+    pub markdown: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1567,6 +1579,8 @@ pub struct PromptEnvelope {
     pub constraints: Vec<String>,
     pub acceptance: Vec<String>,
     pub relevant_sections: Vec<PromptSection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sequence_candidates: Vec<SequenceReviewCandidateView>,
     pub dependencies: Vec<String>,
     pub repository_basis: RepositoryBasisView,
     pub git_evidence: Option<GitEvidenceSetView>,
@@ -1710,6 +1724,8 @@ pub struct DocumentView {
     pub generation: Option<u64>,
     pub total_sections: u32,
     pub sections: Vec<DocumentSectionView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sequence_candidate: Option<SequenceReviewCandidateView>,
     pub planning: Option<PlanningReadbackView>,
 }
 
