@@ -162,6 +162,87 @@ fn issue_values_normalize_exact_bounds_and_closed_unions() {
 }
 
 #[test]
+fn issue_reference_urls_require_entire_value_lowercase() {
+    let normalize = |references| {
+        let request = serde_json::from_value::<IssueCreateRequest>(json!({
+            "expected_issue_cursor": 0,
+            "rows": [{
+                "path": "P09",
+                "title": "URL evidence",
+                "body": "body",
+                "priority": "normal",
+                "labels": [],
+                "attributes": {},
+                "references": references
+            }]
+        }))
+        .expect("closed URL reference wire shape");
+        NormalizedIssueCreate::try_from(request)
+    };
+
+    let canonical = normalize(vec![
+        json!({"kind": "url", "value": "https://example.invalid/b"}),
+        json!({"kind": "url", "value": "https://example.invalid/a"}),
+        json!({"kind": "url", "value": "https://example.invalid/b"}),
+    ])
+    .expect("lowercase URL references");
+    assert_eq!(canonical.rows()[0].content().references().len(), 2);
+    let reordered = normalize(vec![
+        json!({"kind": "url", "value": "https://example.invalid/a"}),
+        json!({"kind": "url", "value": "https://example.invalid/b"}),
+    ])
+    .expect("reordered lowercase URL references");
+    assert_eq!(canonical, reordered);
+
+    let exact_maximum = format!("https://{}", "a".repeat(2_040));
+    normalize(vec![json!({"kind": "url", "value": exact_maximum})])
+        .expect("2,048-byte lowercase URL");
+
+    for invalid in [
+        "https://Example.invalid".to_owned(),
+        "https://example.invalid/Path".to_owned(),
+        "http://example.invalid".to_owned(),
+        "https://example.invalid/has space".to_owned(),
+        "https://example.invalid/control\u{7f}".to_owned(),
+        format!("https://{}", "a".repeat(2_041)),
+    ] {
+        assert!(matches!(
+            normalize(vec![json!({"kind": "url", "value": invalid})]),
+            Err(IssueModelError::InvalidReference { .. })
+        ));
+    }
+}
+
+#[test]
+fn issue_contains_any_enforces_exact_semantic_value_limit() {
+    let normalize = |values: Vec<serde_json::Value>| {
+        let request = serde_json::from_value::<IssueSearchRequest>(json!({
+            "scope": "P09",
+            "include_descendants": true,
+            "attributes": [{
+                "operator": "contains_any",
+                "key": "ordinal",
+                "values": values
+            }],
+            "sort": "updated_desc",
+            "limit": 1
+        }))
+        .expect("closed contains_any wire shape");
+        NormalizedIssueSearch::try_from(request)
+    };
+
+    normalize((0..128).map(serde_json::Value::from).collect()).expect("128 unique scalar values");
+    assert!(matches!(
+        normalize((0..129).map(serde_json::Value::from).collect()),
+        Err(IssueModelError::CollectionTooLarge {
+            field: "attribute contains_any values",
+            maximum: 128,
+            observed: 129,
+        })
+    ));
+}
+
+#[test]
 fn issue_update_actions_enforce_transition_and_noop_rules() {
     let issue_id = "018f0f5e-89ab-7def-8123-456789abcdef";
     let request = serde_json::from_value::<IssueUpdateRequest>(json!({

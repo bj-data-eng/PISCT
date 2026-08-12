@@ -1526,6 +1526,7 @@ impl TryFrom<IssueReferenceInput> for IssueReference {
                     || value
                         .chars()
                         .any(|character| character.is_control() || character.is_whitespace())
+                    || !value.chars().flat_map(char::to_lowercase).eq(value.chars())
                 {
                     return Err(IssueModelError::InvalidReference {
                         reason: "URL must be a control-free lowercase https:// value within 2,048 bytes",
@@ -2177,6 +2178,13 @@ impl TryFrom<IssueAttributePredicateInput> for IssueAttributePredicate {
         if contains && values.is_empty() {
             return Err(IssueModelError::InvalidSearch {
                 reason: "contains_any values are empty",
+            });
+        }
+        if contains && values.len() > 128 {
+            return Err(IssueModelError::CollectionTooLarge {
+                field: "attribute contains_any values",
+                maximum: 128,
+                observed: values.len(),
             });
         }
         if values
