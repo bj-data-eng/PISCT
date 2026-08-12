@@ -5,91 +5,36 @@
 - Owning repository: `surgeist-agent`
 - Status: `draft`
 - Cycle base: `c5a52b2e08c23e8ca44777955aecf2437349a4d5`
-- Reviewed specification: `plans/specs/p09-agent-usable-coordination-tools.md`
-- Specification revision: `9fdffbf7046c4fe4bf05e7ed17e72d4d49527aa8`; normalized SHA-256
-  `d84683b85cf8b676acc8a3d757beaa73606af89324198bd53c56731207fcfb7d`.
-- Specification sections: P09-S01 goals 4 and 5; P09-S04, including P09-S04.3;
-  P09-S06 excluding the direct-reopen transition assigned to C06; the P09-S07
-  ASCII JSON-string grammar used by concise rows and continuations; P09-S09.1;
-  the materialization and eligibility portions of P09-S09.2 and P09-S09.3;
-  applicable P09-S10.2 through P09-S10.4; P09-S12 clauses 1, 2, 7, 9, 11, and 12.
-- Reviewed sequence: `plans/sequences/p09-agent-usable-coordination-tools.md`
-- Sequence revision: `ff302f566d9f9cf2441b51d16504553773e84c57`; normalized SHA-256
-  `7ad695363890cdf0b2c5342cefee1687a92b58ae9b5ce4ea1d337273b237fbf4`.
+- Reviewed specification: `plans/specs/p09-agent-usable-coordination-tools.md` at `9fdffbf7046c4fe4bf05e7ed17e72d4d49527aa8`, normalized SHA-256 `d84683b85cf8b676acc8a3d757beaa73606af89324198bd53c56731207fcfb7d`.
+- Specification sections: P09-S01 goals 4/5; P09-S04/P09-S04.3; P09-S06 except C06's direct reopen; P09-S07 concise grammar; P09-S09.1 and materialization/eligibility in P09-S09.2/S09.3; applicable P09-S10.2-S10.4; P09-S12 clauses 1, 2, 7, 9, 11, 12.
+- Reviewed sequence: `plans/sequences/p09-agent-usable-coordination-tools.md` at `ff302f566d9f9cf2441b51d16504553773e84c57`, normalized SHA-256 `7ad695363890cdf0b2c5342cefee1687a92b58ae9b5ce4ea1d337273b237fbf4`.
 - Sequence entry: P09-C05, Multilevel review graph and selectable central-loop work.
-- Bounded outcome: replace the project-wide review bottleneck with explicit task,
-  cycle, initiative, and project review prerequisites; expose complete eligible-task
-  and ready-cycle inventories; and require exact affordances for checkout and
-  sequence-backed cycle materialization. Materialization creates only one JIT cycle
-  authoring generation. Central-loop status, prompts, verification, and submission
-  receipts become closed, bounded, current, and economical for agents.
+- Bounded outcome: explicit T/C/I/P review prerequisites; complete eligible-task and ready-cycle inventories; exact checkout and sequence-backed cycle materialization; and closed, bounded, current, economical status, prompt, verification, and submission contracts. Materialization creates only one JIT cycle authoring generation.
 
 ## Boundary
 ### Current evidence and authority
 
-- Local and authority `main` equal the cycle base. Published C03 owns concise
-  document/evidence framing and continuation grammar; published C04 owns reviewed
-  sequence generations, explicit predecessor edges, and publication-derived readiness.
-- The current lifecycle still funnels composed work through a project-wide review
-  boundary. Task completion can participate in dependency progression without one
-  explicit accepted task-review prerequisite graph, and central-loop selection cannot
-  enumerate every independently eligible task and ready declared cycle in one scope.
-- `coordinator_next` prefers an existing assignment rather than returning a complete
-  inspectable work inventory. `coordinator_create` uses one allocation shape and can
-  allocate a cycle without consuming C04's exact declaration, sequence digest,
-  predecessor-publication basis, and availability digest.
-- The current greenfield catalog is exactly `surgeist-agent:coordination:v8`, with
-  compiled digest `sha256:f54a5fd463dddee4036a11bc3f4d3fac8c95a5fc4ccb4972ae377307a1982d35`.
-  C05 may replace that exact v8 catalog and digest but adds no migration, compatibility
-  reader, alias, reset, or second authority.
-- Owning seams are `role.rs`, `lifecycle.rs`, `review_status.rs`, `planning_review.rs`,
-  `command_boundary.rs`, `read_output.rs`, `mcp.rs`, `schema.rs`, `store/`,
-  `transaction_boundary.rs`, Git evidence/publication owners, the dashboard projection,
-  conformance fixtures, and bundled guidance. Root owns no C05 artifact.
+- Authority `main` equals the cycle base. Local `main` contains only C05 planning commits `3f92e5d`, `079a7ed`, and later reviewed plan/status-only revisions atop it; all are allowed non-task cycle commits. Published C03 owns concise framing/continuations and C04 owns reviewed sequence generations, edges, and publication-derived readiness.
+- The lifecycle still funnels composed work through one project review. Completion can advance dependencies without an explicit accepted-review graph; selection cannot enumerate all independent tasks and ready cycles; create can allocate C without consuming C04's exact declaration and availability basis.
+- The exact catalog is `surgeist-agent:coordination:v8`, digest `sha256:f54a5fd463dddee4036a11bc3f4d3fac8c95a5fc4ccb4972ae377307a1982d35`. C05 may replace its exact catalog/digest, never migrate, alias, reset, or add authority.
+- Owning seams are role/lifecycle/review/status/command/read/MCP/schema/store/transaction/Git owners, dashboard projection, conformance, and bundled guidance. Root owns no C05 artifact.
 
 ### Included constraints and decisions
 
-- The action graph is task implementation -> task review; all accepted task reviews in
-  a cycle -> cycle review; all accepted cycle reviews in an initiative -> initiative
-  review; all accepted initiative reviews in a project -> project review; accepted
-  project review -> generation -> publication. Sequences organize cycles and never
-  receive a redundant boundary-review action.
-- Completion is not acceptance. Every review freezes its path, exact prerequisite
-  review receipts, and Git evidence basis. Independent branches remain selectable;
-  a changes-requested decision invalidates only changed descendants and their ancestor
-  review chain, retaining unaffected accepted siblings.
-- `coordinator_status` is a closed concern-tagged read. `coordinator_next` separates
-  no-write inspection from exact checkout and returns complete bounded eligible-task
-  and available-cycle affordances. A checkout revalidates the selected affordance and
-  cursor before reserving or resuming exactly one action.
-- `coordinator_create` becomes an allocate/materialize union. Ordinary allocation may
-  create P, I, S, or T only through retained legal parent-child rules. A C below an S
-  can arise only by consuming an exact current C04 availability affordance. The one
-  transaction creates only `C/g` authoring state and advances the allocation cursor
-  once; it creates no body, task, action, assignment, command, or generated file.
-- Prompt rows use the P09-S07 concise grammar; verification remains structured because
-  its four states carry control data; submission returns one closed receipt. Every
-  request/result and indivisible row is fully preflighted before mutation.
-- Exact retry returns the original byte-equivalent receipt. Changed retries, stale
-  cursors/digests/bases, incomplete inventories, malformed ledgers, interruption, and
-  over-budget values fail through the closed P09-S06.5 partition without partial rows
-  or writes.
-- Run one Cargo/check process at a time, poll the same process to terminal exit, never
-  duplicate a timed-out command, and end every worker, review, final, publication, and
-  cleanup transition with a zero Process audit.
-- Surgeist-owned Rust contains no `unsafe` code or allowance. There is no approval
-  escape hatch for unsafe blocks, functions, traits, impls, extern declarations,
-  unsafe attributes, mutable statics, or lint allowances that permit unsafe.
+- Action graph: implementation -> T review; all accepted T reviews -> C review; all accepted C reviews -> I review; all accepted I reviews -> P review; accepted P review -> generation -> publication. S organizes C dependencies and has no boundary review.
+- Completion is not acceptance. Reviews freeze path, prerequisite receipts, and Git basis. Independent branches remain selectable; changes requested invalidates only changed descendants and their C/I/P ancestor chain, retaining accepted siblings.
+- Status is concern-tagged. Next separates no-write complete inspection from checkout, which revalidates one selected affordance/cursor before reserving or resuming it.
+- Create is allocate/materialize. Legal ordinary P/I/S/T allocation remains; S->C requires one exact C04 affordance and creates only `C/g` authoring plus one cursor advance, never body, T, action, assignment, command, or file.
+- Prompts use P09-S07 concise grammar; four-state verification stays structured; submit returns one closed receipt. Preflight every complete request/result/row before mutation.
+- Exact retry is byte-equal. Changed/stale/incomplete/corrupt/interrupted/oversized operations use P09-S06.5 without partial rows or writes.
+- Run one Cargo/check process at a time to terminal exit, never duplicate it, and end every worker/review/final/publication/cleanup transition with a zero Process audit.
+- All Surgeist-owned Rust `unsafe` constructs and allowances are absolutely prohibited.
 
 ### Non-goals
 
-- No C06 direct reopen command or complete reusable-generation reconciliation; C05
-  supplies only the review-graph and receipt foundations that C06 will consume.
-- No C07 final code pruning, repository-wide dashboard redesign, root integration, or
-  product artifact generation.
-- No sequence-authoring redesign, new tool name, dependency/feature/MSRV change,
-  compatibility migration, reset, cloud authority, Git implementation replacement,
-  dashboard write authority, or unsafe code.
+- No C06 direct reopen/reconciliation; C05 supplies only its review/receipt foundation.
+- No C07 final pruning/dashboard redesign, root integration, or product artifact generation.
+- No sequence redesign, new tool, dependency/feature/MSRV, migration/reset/cloud authority, Git replacement, dashboard write authority, or unsafe code.
 
 ### Process audit
 
@@ -385,19 +330,26 @@ publication, use the exact Process audit and do not launch a duplicate.
 23. `git diff --name-status c5a52b2e08c23e8ca44777955aecf2437349a4d5..HEAD`
 24. the exact Process audit
 
+After holistic CLEAN and the repeated list, publish with these exact commands:
+
+25. `sh -c 'upstream=$(git rev-parse --abbrev-ref --symbolic-full-name "main@{upstream}") || exit; case "$upstream" in */main) ;; *) exit 1;; esac; remote=${upstream%/main}; url=$(git remote get-url "$remote") || exit; printf "upstream=%s\nremote=%s\nurl=%s\n" "$upstream" "$remote" "$url"'`
+26. `sh -c 'upstream=$(git rev-parse --abbrev-ref --symbolic-full-name "main@{upstream}") || exit; remote=${upstream%/main}; url=$(git remote get-url "$remote") || exit; git fetch --no-tags "$remote" main || exit; tracking=$(git rev-parse "$upstream") || exit; observed=$(git ls-remote --exit-code "$url" refs/heads/main | sed -n "1s/[[:space:]].*//p") || exit; test "$tracking" = "$observed" && git merge-base --is-ancestor "$observed" HEAD'`
+27. `sh -c 'upstream=$(git rev-parse --abbrev-ref --symbolic-full-name "main@{upstream}") || exit; remote=${upstream%/main}; url=$(git remote get-url "$remote") || exit; expected=$(git ls-remote --exit-code "$url" refs/heads/main | sed -n "1s/[[:space:]].*//p") || exit; candidate=$(git rev-parse HEAD) || exit; test -z "$(git status --porcelain)" || exit 2; if git merge-base --is-ancestor "$candidate" "$expected"; then exit 0; fi; git merge-base --is-ancestor "$expected" "$candidate" || exit 3; git push --porcelain --force-with-lease=refs/heads/main:"$expected" "$remote" "$candidate":refs/heads/main'`
+28. `sh -c 'candidate=$(git rev-parse HEAD) || exit; upstream=$(git rev-parse --abbrev-ref --symbolic-full-name "main@{upstream}") || exit; remote=${upstream%/main}; url=$(git remote get-url "$remote") || exit; attempt=1; while test "$attempt" -le 3; do git fetch --no-tags "$remote" main || exit; tracking=$(git rev-parse "$upstream") || exit; observed=$(git ls-remote --exit-code "$url" refs/heads/main | sed -n "1s/[[:space:]].*//p") || exit; if test "$tracking" = "$observed"; then if test "$(git rev-parse main)" != "$observed"; then git merge-base --is-ancestor "$candidate" "$observed" && git merge --ff-only "$upstream" || exit 3; fi; test "$(git rev-parse main)" = "$observed" && git merge-base --is-ancestor "$candidate" "$observed" && exit 0; fi; attempt=$((attempt + 1)); done; exit 4'`
+
+If command 26 or 27 observes a moved non-containing remote, run the full publication-gate reconciliation, remap and re-review every affected range/plan, and repeat final/holistic gates; allow at most three complete race attempts. A rewind, sidegrade, conflict, patch mismatch, or fourth race is a blocker, never a blind push retry.
+
 ## Completion and handoff
 
 - Every task range is implementation-reviewed clean; the status-only completion commit
   changes only this plan from `in_progress` to `complete` without changing its normalized
   semantic digest.
-- Reconcile commands 20 through 23 against the recorded ordered T01-T08 task spans,
-  fix ranges, and completion commit. Any uncommitted path, unexpected commit/parent,
-  missing task span, overlap, out-of-scope path, or diff failure returns this plan to
+- Reconcile commands 20-23 against allowed non-task planning commits `3f92e5d`,
+  `079a7ed`, later plan revision/status commits, every ordered T01-T08 task/fix span,
+  and completion commit. Any unknown/missing/overlapping/out-of-scope state returns
   `in_progress` and the affected task through a fresh worker/reviewer loop.
-- A fresh holistic review covers the exact cycle-base-through-completion range and every
-  relevant C05 surface. After a clean verdict, rerun the exact completion list, publish
-  local `main` to authority `main` with compare-and-swap, and prove local, tracking, and
-  remote identities equal the reviewed completion SHA.
+- A fresh holistic review covers the exact cycle range. After CLEAN, repeat commands
+  1-24, then 25-28; record immutable candidate/push/readback identities.
 - Prove the worktree and Process audit clean, record `target/` size, run
   `cargo clean --offline --locked`, and prove `target/` absent without changing source.
 - Handoff to C06: published SHA; exact action/review graph and current receipt rules;
