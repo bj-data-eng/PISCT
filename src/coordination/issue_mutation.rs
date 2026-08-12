@@ -6,15 +6,16 @@ use super::{
     },
     issue_storage::{self, StoredIssue},
     issues::{
-        IssueCommentCount, IssueContent, IssueCursor, IssueHistoryOperation, IssueId,
+        IssueCommentCount, IssueContent, IssueCurrent, IssueCursor, IssueHistoryOperation, IssueId,
         IssueMutationCommand, IssueMutationReceipt, IssueOperation, IssueProvisionalMutation,
         IssueReference, IssueRequestKey, IssueRevision, IssueState, NormalizedIssueCreate,
-        NormalizedIssueMutation,
+        NormalizedIssueMutation, NormalizedIssueUpdate,
     },
     lifecycle::{LifecycleError, WorkspaceRuntime},
     path::{EntityKind, HierarchyPath},
     role::issue_contract::{
         IssueCreateItemView, IssueCreateOperationInput, IssueCreateResult, IssueMutationItemView,
+        IssueUpdateOperationInput, IssueUpdateResult,
     },
     store::CoordinationStore,
     transaction_boundary::{MutationClassification, MutationProcedure},
@@ -129,11 +130,55 @@ pub(super) struct IssueCreateBatchEvent {
     pub(super) rows: Vec<IssueCreateRowEvent>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct IssueUpdateActionIdentity {
+    pub(super) event_id: EventId,
+    pub(super) activity_id: EventId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct IssueUpdateRowEvent {
+    pub(super) batch_ordinal: u16,
+    pub(super) attachment: IssueAttachment,
+    pub(super) mutation: IssueProvisionalMutation,
+    pub(super) action_identities: Vec<IssueUpdateActionIdentity>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct IssueUpdateBatchEvent {
+    pub(super) role_event_id: EventId,
+    pub(super) receipt_id: EventId,
+    pub(super) request_key: IssueRequestKey,
+    pub(super) request_json: String,
+    pub(super) result_json: String,
+    pub(super) actor_workspace_id: WorkspaceId,
+    pub(super) actor_incarnation: WorkspaceIncarnationId,
+    pub(super) workspace_id: WorkspaceId,
+    pub(super) workspace_incarnation: WorkspaceIncarnationId,
+    pub(super) expected_cursor: IssueCursor,
+    pub(super) result_cursor: IssueCursor,
+    pub(super) rows: Vec<IssueUpdateRowEvent>,
+}
+
 impl IssueCreateBatchEvent {
     pub(super) fn subject_path(&self) -> &HierarchyPath {
         self.rows
             .first()
             .expect("normalized issue create batches are nonempty")
+            .mutation
+            .current()
+            .path()
+    }
+}
+
+impl IssueUpdateBatchEvent {
+    pub(super) fn subject_path(&self) -> &HierarchyPath {
+        self.rows
+            .first()
+            .expect("normalized issue update batches are nonempty")
             .mutation
             .current()
             .path()
@@ -273,6 +318,146 @@ impl CoordinationStore {
         Ok(result)
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the atomic update service precedes its public MCP route in the later issue routing task"
+        )
+    )]
+    pub(super) async fn update_issues(
+        &self,
+        actor: &WorkspaceRuntime,
+        update: NormalizedIssueUpdate,
+    ) -> Result<IssueUpdateResult, LifecycleError> {
+        let request_json = update.canonical_json();
+        if request_json.len() > ISSUE_PAYLOAD_LIMIT {
+            return Err(LifecycleError::IssueRequestTooLarge {
+                maximum: ISSUE_PAYLOAD_LIMIT,
+                observed: request_json.len(),
+            });
+        }
+        let request_key = IssueRequestKey::for_update_request(&request_json);
+        let _writer = self.writer.lock().await;
+        let mut connection = self.database.connect()?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::MutateIssue,
+            MutationClassification::LifecycleIssueMutation,
+        )
+        .await?;
+
+        if let Some(result) = issue_storage::read_update_receipt(
+            &transaction,
+            actor.workspace_id(),
+            actor.incarnation_id(),
+            &request_key,
+        )
+        .await?
+        {
+            transaction.commit().await?;
+            return Ok(result);
+        }
+
+        issue_storage::require_live_workspace(
+            &transaction,
+            actor.workspace_id(),
+            actor.incarnation_id(),
+            actor.provenance_key(),
+            actor.canonical_repository(),
+        )
+        .await?;
+        let cursor = issue_storage::read_cursor(&transaction, actor.workspace_id()).await?;
+        if update.expected_cursor() != cursor {
+            return Err(LifecycleError::StaleIssueCursor {
+                expected: cursor.get(),
+                observed: update.expected_cursor().get(),
+            });
+        }
+        let result_cursor = cursor.advance()?;
+
+        let mut provisional_rows = Vec::with_capacity(update.rows().len());
+        for (batch_ordinal, row) in update.rows().iter().enumerate() {
+            let stored =
+                issue_storage::read_final_issue(&transaction, actor.workspace_id(), row.issue_id())
+                    .await?;
+            if stored.current.revision() != row.expected_revision() {
+                return Err(LifecycleError::StaleIssueRevision {
+                    issue_cursor: cursor.get(),
+                    expected: stored.current.revision().get(),
+                    observed: row.expected_revision().get(),
+                });
+            }
+            let mut current: IssueCurrent = stored.current;
+            let mut events = Vec::with_capacity(row.actions().len());
+            for action in row.actions() {
+                if let Some(references) = action.replacement_references() {
+                    validate_references(
+                        &transaction,
+                        actor.workspace_id(),
+                        actor.canonical_repository(),
+                        references.iter(),
+                    )
+                    .await?;
+                }
+                events.push(current.apply_action(action)?);
+            }
+            provisional_rows.push((
+                u16::try_from(batch_ordinal).expect("update row maximum fits u16"),
+                stored.attachment,
+                IssueProvisionalMutation::from_parts(current, events),
+            ));
+        }
+
+        let role_event_id = EventId::generate();
+        let receipt_id = EventId::generate();
+        let rows = provisional_rows
+            .into_iter()
+            .map(
+                |(batch_ordinal, attachment, mutation)| IssueUpdateRowEvent {
+                    batch_ordinal,
+                    action_identities: mutation
+                        .events()
+                        .iter()
+                        .map(|_| IssueUpdateActionIdentity {
+                            event_id: EventId::generate(),
+                            activity_id: EventId::generate(),
+                        })
+                        .collect(),
+                    attachment,
+                    mutation,
+                },
+            )
+            .collect::<Vec<_>>();
+        let result = update_result(result_cursor, rows.iter().map(|row| row.mutation.current()));
+        let result_json = serde_json::to_string(&result)?;
+        if result_json.len() > ISSUE_PAYLOAD_LIMIT {
+            return Err(LifecycleError::IssueResponseTooLarge {
+                maximum: ISSUE_PAYLOAD_LIMIT,
+                observed: result_json.len(),
+            });
+        }
+
+        let event = IssueUpdateBatchEvent {
+            role_event_id,
+            receipt_id,
+            request_key,
+            request_json,
+            result_json,
+            actor_workspace_id: actor.workspace_id().clone(),
+            actor_incarnation: actor.incarnation_id().clone(),
+            workspace_id: actor.workspace_id().clone(),
+            workspace_incarnation: actor.incarnation_id().clone(),
+            expected_cursor: cursor,
+            result_cursor,
+            rows,
+        };
+        super::lifecycle::append_issue_update_batch_event_in_transaction(&transaction, &event)
+            .await?;
+        transaction.commit().await?;
+        Ok(result)
+    }
+
     pub(super) async fn mutate_issue(
         &self,
         actor: &WorkspaceRuntime,
@@ -382,6 +567,17 @@ fn create_result(
     }
 }
 
+fn update_result<'a>(
+    result_cursor: IssueCursor,
+    rows: impl Iterator<Item = &'a IssueCurrent>,
+) -> IssueUpdateResult {
+    IssueUpdateResult {
+        operation: IssueUpdateOperationInput::Updated,
+        issue_cursor: result_cursor.get(),
+        items: rows.map(IssueMutationItemView::from).collect(),
+    }
+}
+
 async fn validate_references<'a>(
     connection: &turso::Connection,
     workspace_id: &WorkspaceId,
@@ -456,7 +652,11 @@ fn build_event(
                 },
             ),
             IssueMutationCommand::Edit(command) => {
-                let current = require_revision(current, command.expected_revision())?;
+                let current = require_revision(
+                    current,
+                    command.expected_revision(),
+                    command.expected_cursor(),
+                )?;
                 command.ensure_not_noop(&current.content)?;
                 (
                     current.issue_id.clone(),
@@ -470,7 +670,11 @@ fn build_event(
                 )
             }
             IssueMutationCommand::Comment(command) => {
-                let current = require_revision(current, command.expected_revision())?;
+                let current = require_revision(
+                    current,
+                    command.expected_revision(),
+                    command.expected_cursor(),
+                )?;
                 (
                     current.issue_id.clone(),
                     current.revision.advance()?,
@@ -483,7 +687,11 @@ fn build_event(
                 )
             }
             IssueMutationCommand::Transition(command) => {
-                let current = require_revision(current, command.expected_revision())?;
+                let current = require_revision(
+                    current,
+                    command.expected_revision(),
+                    command.expected_cursor(),
+                )?;
                 command.ensure_transition_from(current.state)?;
                 (
                     current.issue_id.clone(),
@@ -530,11 +738,13 @@ fn build_event(
 fn require_revision(
     current: Option<&StoredIssue>,
     observed: IssueRevision,
+    issue_cursor: IssueCursor,
 ) -> Result<&StoredIssue, LifecycleError> {
     let current =
         current.ok_or_else(|| LifecycleError::Corrupt("missing issue pre-state".into()))?;
     if current.revision != observed {
         return Err(LifecycleError::StaleIssueRevision {
+            issue_cursor: issue_cursor.get(),
             expected: current.revision.get(),
             observed: observed.get(),
         });

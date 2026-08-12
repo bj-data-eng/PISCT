@@ -1982,6 +1982,7 @@ impl CoordinationStore {
         let validation_connection = self.database.connect()?;
         super::lifecycle::validate_parent_reauthoring_rebuild_read_only(&validation_connection)
             .await?;
+        super::issue_storage::validate_issue_ledger_read_only(&validation_connection).await?;
         let mut connection = self.database.connect()?;
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,

@@ -732,6 +732,14 @@ impl IssueRequestKey {
         Self(sha256::digest_hex(&material.0))
     }
 
+    pub(super) fn for_update_request(canonical_request_json: &str) -> Self {
+        let mut material = RequestKeyMaterial::new();
+        material.field("contract", b"surgeist.issue.update.v2");
+        material.field("operation", b"update");
+        material.field("request", canonical_request_json.as_bytes());
+        Self(sha256::digest_hex(&material.0))
+    }
+
     pub(super) fn parse(authored: impl Into<String>) -> Result<Self, IssueModelError> {
         let authored = authored.into();
         let Some(hex) = authored.strip_prefix("sha256:") else {
@@ -1836,6 +1844,15 @@ impl TryFrom<IssueUpdateActionInput> for NormalizedIssueUpdateAction {
     }
 }
 
+impl NormalizedIssueUpdateAction {
+    pub(super) fn replacement_references(&self) -> Option<&IssueReferences> {
+        match self {
+            Self::Edit(patch) => patch.references.as_ref(),
+            Self::Comment(_) | Self::Transition { .. } => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct NormalizedIssueUpdateRow {
     issue_id: IssueId,
@@ -1886,67 +1903,7 @@ impl NormalizedIssueUpdateRow {
         }
         let mut events = Vec::with_capacity(self.actions.len());
         for action in &self.actions {
-            match action {
-                NormalizedIssueUpdateAction::Edit(patch) => {
-                    let before = current.content.clone();
-                    if let Some(value) = &patch.title {
-                        current.content.title = value.clone();
-                    }
-                    if let Some(value) = &patch.body {
-                        current.content.body = value.clone();
-                    }
-                    if let Some(value) = patch.priority {
-                        current.content.priority = value;
-                    }
-                    if let Some(value) = &patch.labels {
-                        current.content.labels = value.clone();
-                    }
-                    if let Some(value) = &patch.attributes {
-                        current.content.attributes = value.clone();
-                    }
-                    if let Some(value) = &patch.references {
-                        current.content.references = value.clone();
-                    }
-                    if current.content == before {
-                        return Err(IssueModelError::NoOpEdit);
-                    }
-                    current.revision = current.revision.advance()?;
-                    events.push(IssuePersistedEvent {
-                        issue_id: current.issue_id.clone(),
-                        path: current.path.clone(),
-                        revision: current.revision,
-                        action: IssuePersistedAction::Edited {
-                            patch: patch.clone(),
-                        },
-                    });
-                }
-                NormalizedIssueUpdateAction::Comment(body) => {
-                    current.revision = current.revision.advance()?;
-                    current.comment_count = current.comment_count.advance()?;
-                    events.push(IssuePersistedEvent {
-                        issue_id: current.issue_id.clone(),
-                        path: current.path.clone(),
-                        revision: current.revision,
-                        action: IssuePersistedAction::Commented { body: body.clone() },
-                    });
-                }
-                NormalizedIssueUpdateAction::Transition { state, reason } => {
-                    let from = current.state;
-                    from.ensure_transition(*state)?;
-                    current.state = *state;
-                    current.revision = current.revision.advance()?;
-                    events.push(IssuePersistedEvent {
-                        issue_id: current.issue_id.clone(),
-                        path: current.path.clone(),
-                        revision: current.revision,
-                        action: IssuePersistedAction::Transitioned {
-                            from,
-                            to: *state,
-                            reason: reason.clone(),
-                        },
-                    });
-                }
-            }
+            events.push(current.apply_action(action)?);
         }
         Ok(IssueProvisionalMutation { current, events })
     }
@@ -1995,6 +1952,84 @@ impl NormalizedIssueUpdate {
     pub(super) fn rows(&self) -> &[NormalizedIssueUpdateRow] {
         &self.rows
     }
+
+    pub(super) fn canonical_json(&self) -> String {
+        #[derive(Serialize)]
+        struct CanonicalRequest<'a> {
+            expected_issue_cursor: u64,
+            rows: Vec<CanonicalRow<'a>>,
+        }
+
+        #[derive(Serialize)]
+        struct CanonicalRow<'a> {
+            issue_id: &'a str,
+            expected_revision: u64,
+            actions: Vec<CanonicalAction<'a>>,
+        }
+
+        #[derive(Serialize)]
+        #[serde(tag = "action", rename_all = "snake_case")]
+        enum CanonicalAction<'a> {
+            Edit {
+                #[serde(skip_serializing_if = "Option::is_none")]
+                title: Option<&'a str>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                body: Option<&'a str>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                priority: Option<IssuePriority>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                labels: Option<Vec<&'a str>>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                attributes: Option<&'a BTreeMap<String, Value>>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                references: Option<Vec<IssueReferenceInput>>,
+            },
+            Comment {
+                body: &'a str,
+            },
+            Transition {
+                state: IssueState,
+                reason: &'a str,
+            },
+        }
+
+        let rows = self
+            .rows
+            .iter()
+            .map(|row| CanonicalRow {
+                issue_id: row.issue_id.as_str(),
+                expected_revision: row.expected_revision.get(),
+                actions: row
+                    .actions
+                    .iter()
+                    .map(|action| match action {
+                        NormalizedIssueUpdateAction::Edit(patch) => CanonicalAction::Edit {
+                            title: patch.title.as_ref().map(IssueTitle::as_str),
+                            body: patch.body.as_ref().map(IssueBody::as_str),
+                            priority: patch.priority,
+                            labels: patch.labels.as_ref().map(IssueLabels::as_strings),
+                            attributes: patch.attributes.as_ref().map(IssueAttributes::as_map),
+                            references: patch.references.as_ref().map(IssueReferences::to_inputs),
+                        },
+                        NormalizedIssueUpdateAction::Comment(body) => CanonicalAction::Comment {
+                            body: body.as_str(),
+                        },
+                        NormalizedIssueUpdateAction::Transition { state, reason } => {
+                            CanonicalAction::Transition {
+                                state: *state,
+                                reason: reason.as_str(),
+                            }
+                        }
+                    })
+                    .collect(),
+            })
+            .collect();
+        serde_json::to_string(&CanonicalRequest {
+            expected_issue_cursor: self.expected_cursor.get(),
+            rows,
+        })
+        .expect("normalized issue update request is serializable")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2006,6 +2041,20 @@ pub(super) struct IssueCurrent {
     state: IssueState,
     revision: IssueRevision,
     comment_count: IssueCommentCount,
+}
+
+pub(super) struct IssueCurrentStorage {
+    pub(super) issue_id: IssueId,
+    pub(super) path: HierarchyPath,
+    pub(super) title: String,
+    pub(super) body: String,
+    pub(super) priority: IssuePriority,
+    pub(super) state: IssueState,
+    pub(super) labels_json: String,
+    pub(super) attributes_json: String,
+    pub(super) references_json: String,
+    pub(super) revision: IssueRevision,
+    pub(super) comment_count: IssueCommentCount,
 }
 
 impl IssueCurrent {
@@ -2026,6 +2075,132 @@ impl IssueCurrent {
     }
     pub(super) const fn comment_count(&self) -> IssueCommentCount {
         self.comment_count
+    }
+
+    pub(super) fn apply_action(
+        &mut self,
+        action: &NormalizedIssueUpdateAction,
+    ) -> Result<IssuePersistedEvent, IssueModelError> {
+        let persisted = match action {
+            NormalizedIssueUpdateAction::Edit(patch) => {
+                let before = self.content.clone();
+                if let Some(value) = &patch.title {
+                    self.content.title = value.clone();
+                }
+                if let Some(value) = &patch.body {
+                    self.content.body = value.clone();
+                }
+                if let Some(value) = patch.priority {
+                    self.content.priority = value;
+                }
+                if let Some(value) = &patch.labels {
+                    self.content.labels = value.clone();
+                }
+                if let Some(value) = &patch.attributes {
+                    self.content.attributes = value.clone();
+                }
+                if let Some(value) = &patch.references {
+                    self.content.references = value.clone();
+                }
+                if self.content == before {
+                    return Err(IssueModelError::NoOpEdit);
+                }
+                IssuePersistedAction::Edited {
+                    patch: patch.clone(),
+                }
+            }
+            NormalizedIssueUpdateAction::Comment(body) => {
+                self.comment_count = self.comment_count.advance()?;
+                IssuePersistedAction::Commented { body: body.clone() }
+            }
+            NormalizedIssueUpdateAction::Transition { state, reason } => {
+                let from = self.state;
+                from.ensure_transition(*state)?;
+                self.state = *state;
+                IssuePersistedAction::Transitioned {
+                    from,
+                    to: *state,
+                    reason: reason.clone(),
+                }
+            }
+        };
+        self.revision = self.revision.advance()?;
+        Ok(IssuePersistedEvent {
+            issue_id: self.issue_id.clone(),
+            path: self.path.clone(),
+            revision: self.revision,
+            action: persisted,
+        })
+    }
+
+    pub(super) fn from_storage(record: IssueCurrentStorage) -> Result<Self, IssueModelError> {
+        let normalized_title = IssueTitle::normalize(record.title.clone())?;
+        let normalized_body = IssueBody::normalize(record.body.clone())?;
+        if normalized_title.as_str() != record.title || normalized_body.as_str() != record.body {
+            return Err(IssueModelError::InvalidAttribute {
+                reason: "stored issue text is not canonical",
+            });
+        }
+        let label_values =
+            serde_json::from_str::<Vec<String>>(&record.labels_json).map_err(|_| {
+                IssueModelError::InvalidAttribute {
+                    reason: "stored issue labels are not canonical JSON",
+                }
+            })?;
+        let labels = IssueLabels::normalize(
+            label_values
+                .into_iter()
+                .map(|value| {
+                    IssueLabelInput::parse(value).map_err(|_| IssueModelError::InvalidLabel)
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        )?;
+        if serde_json::to_string(&labels.as_strings()).ok().as_deref()
+            != Some(record.labels_json.as_str())
+        {
+            return Err(IssueModelError::InvalidAttribute {
+                reason: "stored issue labels are not normalized",
+            });
+        }
+        let attribute_values = serde_json::from_str::<BTreeMap<String, Value>>(
+            &record.attributes_json,
+        )
+        .map_err(|_| IssueModelError::InvalidAttribute {
+            reason: "stored issue attributes are not canonical JSON",
+        })?;
+        let attributes = IssueAttributes::normalize(attribute_values)?;
+        if attributes.canonical_json() != record.attributes_json {
+            return Err(IssueModelError::InvalidAttribute {
+                reason: "stored issue attributes are not normalized",
+            });
+        }
+        let reference_values = serde_json::from_str::<Vec<IssueReferenceInput>>(
+            &record.references_json,
+        )
+        .map_err(|_| IssueModelError::InvalidReference {
+            reason: "stored issue references are not canonical JSON",
+        })?;
+        let references = IssueReferences::normalize(reference_values)?;
+        if references.canonical_json() != record.references_json {
+            return Err(IssueModelError::InvalidReference {
+                reason: "stored issue references are not normalized",
+            });
+        }
+        Ok(Self {
+            issue_id: record.issue_id,
+            path: record.path,
+            content: FinalIssueContent {
+                title: normalized_title,
+                body: normalized_body,
+                priority: record.priority,
+                labels,
+                attributes,
+                references,
+            },
+            state: record.state,
+            revision: record.revision,
+            comment_count: record.comment_count,
+        })
     }
 
     #[cfg(test)]
@@ -2104,6 +2279,10 @@ pub(super) struct IssueProvisionalMutation {
 }
 
 impl IssueProvisionalMutation {
+    pub(super) fn from_parts(current: IssueCurrent, events: Vec<IssuePersistedEvent>) -> Self {
+        Self { current, events }
+    }
+
     pub(super) const fn current(&self) -> &IssueCurrent {
         &self.current
     }

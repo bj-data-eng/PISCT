@@ -9,16 +9,20 @@ use super::{
     },
     issue_mutation::{
         IssueAttachment, IssueCreateBatchEvent, IssueCreateRowEvent, IssueMutationEvent,
+        IssueUpdateBatchEvent, IssueUpdateRowEvent,
     },
     issues::{
-        FinalIssueContent, IssueCommentCount, IssueContent, IssueCursor, IssueDetail,
-        IssueHistoryEntry, IssueHistoryOperation, IssueId, IssueModelError, IssueMutationReceipt,
-        IssueOperation, IssuePriority, IssueRequestKey, IssueRevision, IssueSequence, IssueState,
-        IssueTitle, NormalizedIssueCreate,
+        FinalIssueContent, IssueCommentCount, IssueContent, IssueCurrent, IssueCurrentStorage,
+        IssueCursor, IssueDetail, IssueHistoryEntry, IssueHistoryOperation, IssueId,
+        IssueModelError, IssueMutationReceipt, IssueOperation, IssuePriority, IssueRequestKey,
+        IssueRevision, IssueSequence, IssueState, IssueTitle, NormalizedIssueCreate,
+        NormalizedIssueUpdate,
     },
     lifecycle::LifecycleError,
     path::{EntityKind, HierarchyPath},
-    role::issue_contract::{IssueCreateRequest, IssueCreateResult},
+    role::issue_contract::{
+        IssueCreateRequest, IssueCreateResult, IssueUpdateRequest, IssueUpdateResult,
+    },
     store::CoordinationStoreError,
     transaction_boundary::StoreSql as _,
 };
@@ -32,6 +36,15 @@ pub(super) struct StoredIssue {
     pub(super) state: IssueState,
     pub(super) revision: IssueRevision,
     pub(super) comment_count: IssueCommentCount,
+    pub(super) created_sequence: IssueSequence,
+    pub(super) updated_sequence: IssueSequence,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StoredFinalIssue {
+    pub(super) workspace_id: WorkspaceId,
+    pub(super) attachment: IssueAttachment,
+    pub(super) current: IssueCurrent,
     pub(super) created_sequence: IssueSequence,
     pub(super) updated_sequence: IssueSequence,
 }
@@ -290,6 +303,60 @@ pub(super) async fn read_create_receipt(
     {
         return Err(LifecycleError::Corrupt(
             "issue create receipt identity or result is inconsistent".into(),
+        ));
+    }
+    Ok(Some(result))
+}
+
+pub(super) async fn read_update_receipt(
+    connection: &Connection,
+    actor_workspace_id: &WorkspaceId,
+    actor_incarnation: &WorkspaceIncarnationId,
+    request_key: &IssueRequestKey,
+) -> Result<Option<IssueUpdateResult>, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT receipt_id, workspace_id, incarnation, operation,
+                    expected_issue_cursor, result_issue_cursor, request_json, result_json
+             FROM coordination_issue_receipts
+             WHERE actor_workspace_id = ? AND actor_incarnation = ? AND request_key = ?
+             LIMIT 2",
+            vec![
+                Value::Text(actor_workspace_id.to_string()),
+                Value::Text(actor_incarnation.to_string()),
+                Value::Text(request_key.as_str().to_owned()),
+            ],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    let _receipt_id = EventId::parse(row.get::<String>(0)?)?;
+    let workspace_id = WorkspaceId::parse(row.get::<String>(1)?)?;
+    let incarnation = WorkspaceIncarnationId::parse(row.get::<String>(2)?)?;
+    let operation = row.get::<String>(3)?;
+    let expected_cursor = IssueCursor::new(from_i64(row.get::<i64>(4)?)?)?;
+    let result_cursor = IssueCursor::new(from_i64(row.get::<i64>(5)?)?)?;
+    let request_json = row.get::<String>(6)?;
+    let result_json = row.get::<String>(7)?;
+    let normalized = NormalizedIssueUpdate::try_from(serde_json::from_str::<IssueUpdateRequest>(
+        &request_json,
+    )?)?;
+    let result = serde_json::from_str::<IssueUpdateResult>(&result_json)?;
+    if rows.next().await?.is_some()
+        || workspace_id != *actor_workspace_id
+        || incarnation != *actor_incarnation
+        || operation != "update"
+        || normalized.expected_cursor() != expected_cursor
+        || normalized.canonical_json() != request_json
+        || IssueRequestKey::for_update_request(&request_json) != *request_key
+        || expected_cursor.advance()? != result_cursor
+        || result.issue_cursor != result_cursor.get()
+        || result.items.len() != normalized.rows().len()
+        || serde_json::to_string(&result)? != result_json
+    {
+        return Err(LifecycleError::Corrupt(
+            "issue update receipt identity or result is inconsistent".into(),
         ));
     }
     Ok(Some(result))
@@ -559,6 +626,73 @@ pub(super) async fn read_issue(
         ));
     }
     Ok(Some(stored))
+}
+
+pub(super) async fn read_final_issue(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    issue_id: &IssueId,
+) -> Result<StoredFinalIssue, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT issue.workspace_id, issue.entity_id, issue.canonical_path,
+                    issue.entity_kind, issue.title, issue.body, issue.priority, issue.state,
+                    issue.labels_json, issue.attributes_json, issue.references_json,
+                    issue.revision, issue.comment_count, issue.created_sequence,
+                    issue.updated_sequence,
+                    (SELECT COUNT(*) FROM coordination_entity_projection entity
+                     WHERE entity.entity_id = issue.entity_id
+                       AND entity.workspace_id = issue.workspace_id
+                       AND entity.canonical_path = issue.canonical_path
+                       AND entity.kind = issue.entity_kind)
+             FROM coordination_issue_current issue
+             WHERE issue.issue_id = ? AND issue.workspace_id = ? LIMIT 2",
+            vec![
+                Value::Text(issue_id.as_str().to_owned()),
+                Value::Text(workspace_id.to_string()),
+            ],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Err(LifecycleError::UnknownIssue(issue_id.clone()));
+    };
+    let stored_workspace = WorkspaceId::parse(row.get::<String>(0)?)?;
+    let attachment = IssueAttachment {
+        entity_id: EntityId::parse(row.get::<String>(1)?)?,
+        canonical_path: HierarchyPath::parse(&row.get::<String>(2)?)?,
+        entity_kind: parse_entity_kind(&row.get::<String>(3)?)?,
+    };
+    let current = IssueCurrent::from_storage(IssueCurrentStorage {
+        issue_id: issue_id.clone(),
+        path: attachment.canonical_path.clone(),
+        title: row.get::<String>(4)?,
+        body: row.get::<String>(5)?,
+        priority: parse_priority(&row.get::<String>(6)?)?,
+        state: parse_state(&row.get::<String>(7)?)?,
+        labels_json: row.get::<String>(8)?,
+        attributes_json: row.get::<String>(9)?,
+        references_json: row.get::<String>(10)?,
+        revision: IssueRevision::new(from_i64(row.get::<i64>(11)?)?)?,
+        comment_count: IssueCommentCount::new(from_i64(row.get::<i64>(12)?)?)?,
+    })?;
+    let stored = StoredFinalIssue {
+        workspace_id: stored_workspace,
+        attachment,
+        current,
+        created_sequence: IssueSequence::new(from_i64(row.get::<i64>(13)?)?)?,
+        updated_sequence: IssueSequence::new(from_i64(row.get::<i64>(14)?)?)?,
+    };
+    if rows.next().await?.is_some()
+        || stored.workspace_id != *workspace_id
+        || stored.attachment.canonical_path.kind() != stored.attachment.entity_kind
+        || row.get::<i64>(15)? != 1
+        || stored.updated_sequence < stored.created_sequence
+    {
+        return Err(LifecycleError::Corrupt(
+            "stored final issue identity or attachment is inconsistent".into(),
+        ));
+    }
+    Ok(stored)
 }
 
 pub(super) async fn read_issue_list_page(
@@ -1034,6 +1168,201 @@ pub(super) async fn persist_create_batch(
     .await
 }
 
+pub(super) async fn persist_update_batch(
+    connection: &Connection,
+    batch: &IssueUpdateBatchEvent,
+    role_event_sequence: u64,
+    role_workspace_sequence: u64,
+) -> Result<(), LifecycleError> {
+    let role_event_sequence = to_i64(role_event_sequence)?;
+    let role_workspace_sequence = to_i64(role_workspace_sequence)?;
+    for row in &batch.rows {
+        persist_update_row(
+            connection,
+            batch,
+            row,
+            role_event_sequence,
+            role_workspace_sequence,
+        )
+        .await?;
+    }
+    execute_exactly_one(
+        connection,
+        "INSERT INTO coordination_issue_receipts (
+            receipt_id, actor_workspace_id, actor_incarnation, request_key,
+            workspace_id, incarnation, operation, expected_issue_cursor,
+            result_issue_cursor, request_json, result_json
+         ) VALUES (?, ?, ?, ?, ?, ?, 'update', ?, ?, ?, ?)",
+        vec![
+            Value::Text(batch.receipt_id.to_string()),
+            Value::Text(batch.actor_workspace_id.to_string()),
+            Value::Text(batch.actor_incarnation.to_string()),
+            Value::Text(batch.request_key.as_str().to_owned()),
+            Value::Text(batch.workspace_id.to_string()),
+            Value::Text(batch.workspace_incarnation.to_string()),
+            Value::Integer(to_i64(batch.expected_cursor.get())?),
+            Value::Integer(to_i64(batch.result_cursor.get())?),
+            Value::Text(batch.request_json.clone()),
+            Value::Text(batch.result_json.clone()),
+        ],
+        "issue update receipt insert",
+    )
+    .await?;
+    execute_exactly_one(
+        connection,
+        "UPDATE coordination_issue_metadata SET issue_cursor = ?
+         WHERE workspace_id = ? AND issue_cursor = ?",
+        vec![
+            Value::Integer(to_i64(batch.result_cursor.get())?),
+            Value::Text(batch.workspace_id.to_string()),
+            Value::Integer(to_i64(batch.expected_cursor.get())?),
+        ],
+        "issue update cursor update",
+    )
+    .await
+}
+
+async fn persist_update_row(
+    connection: &Connection,
+    batch: &IssueUpdateBatchEvent,
+    row: &IssueUpdateRowEvent,
+    role_event_sequence: i64,
+    role_workspace_sequence: i64,
+) -> Result<(), LifecycleError> {
+    let current = row.mutation.current();
+    let issue_id = current.issue_id().as_str().to_owned();
+    let workspace_id = batch.workspace_id.to_string();
+    let path = current.path().to_string();
+    let row_json = serde_json::to_string(row)?;
+    for (action_ordinal, (persisted, identity)) in row
+        .mutation
+        .events()
+        .iter()
+        .zip(&row.action_identities)
+        .enumerate()
+    {
+        let action_kind = persisted_action_kind(persisted.action());
+        execute_exactly_one(
+            connection,
+            "INSERT INTO coordination_issue_events (
+                event_id, activity_id, workspace_id, workspace_incarnation, issue_id,
+                canonical_path, revision, issue_cursor, role_event_sequence,
+                role_workspace_sequence, actor_workspace_id, actor_incarnation,
+                batch_ordinal, action_ordinal, action_kind, event_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            vec![
+                Value::Text(identity.event_id.to_string()),
+                Value::Text(identity.activity_id.to_string()),
+                Value::Text(workspace_id.clone()),
+                Value::Text(batch.workspace_incarnation.to_string()),
+                Value::Text(issue_id.clone()),
+                Value::Text(path.clone()),
+                Value::Integer(to_i64(persisted.revision().get())?),
+                Value::Integer(to_i64(batch.result_cursor.get())?),
+                Value::Integer(role_event_sequence),
+                Value::Integer(role_workspace_sequence),
+                Value::Text(batch.actor_workspace_id.to_string()),
+                Value::Text(batch.actor_incarnation.to_string()),
+                Value::Integer(i64::from(row.batch_ordinal)),
+                Value::Integer(to_i64(action_ordinal as u64)?),
+                Value::Text(action_kind.to_owned()),
+                Value::Text(row_json.clone()),
+            ],
+            "issue update event insert",
+        )
+        .await?;
+        execute_exactly_one(
+            connection,
+            "INSERT INTO coordination_issue_activity (
+                activity_id, event_id, issue_id, revision, workspace_id, canonical_path,
+                action_kind, actor_workspace_id, actor_incarnation, role_event_sequence,
+                role_workspace_sequence, payload_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            vec![
+                Value::Text(identity.activity_id.to_string()),
+                Value::Text(identity.event_id.to_string()),
+                Value::Text(issue_id.clone()),
+                Value::Integer(to_i64(persisted.revision().get())?),
+                Value::Text(workspace_id.clone()),
+                Value::Text(path.clone()),
+                Value::Text(action_kind.to_owned()),
+                Value::Text(batch.actor_workspace_id.to_string()),
+                Value::Text(batch.actor_incarnation.to_string()),
+                Value::Integer(role_event_sequence),
+                Value::Integer(role_workspace_sequence),
+                Value::Text(serde_json::to_string(persisted)?),
+            ],
+            "issue update activity insert",
+        )
+        .await?;
+        if let super::issues::IssuePersistedAction::Commented { body } = persisted.action() {
+            insert_search_value(
+                connection,
+                &workspace_id,
+                &issue_id,
+                "comment",
+                persisted.revision().get(),
+                "",
+                body.as_str(),
+            )
+            .await?;
+        }
+    }
+
+    let content = current.content();
+    execute_exactly_one(
+        connection,
+        "UPDATE coordination_issue_current SET
+            title = ?, body = ?, priority = ?, state = ?, labels_json = ?,
+            attributes_json = ?, references_json = ?, revision = ?, comment_count = ?,
+            updated_sequence = ?
+         WHERE issue_id = ? AND workspace_id = ?",
+        vec![
+            Value::Text(content.title().as_str().to_owned()),
+            Value::Text(content.body().as_str().to_owned()),
+            Value::Text(content.priority().as_str().to_owned()),
+            Value::Text(current.state().as_str().to_owned()),
+            Value::Text(serde_json::to_string(&content.labels().as_strings())?),
+            Value::Text(content.attributes().canonical_json()),
+            Value::Text(content.references().canonical_json()),
+            Value::Integer(to_i64(current.revision().get())?),
+            Value::Integer(to_i64(current.comment_count().get())?),
+            Value::Integer(role_event_sequence),
+            Value::Text(issue_id.clone()),
+            Value::Text(workspace_id.clone()),
+        ],
+        "issue update current projection",
+    )
+    .await?;
+    for table in [
+        "coordination_issue_labels",
+        "coordination_issue_attribute_values",
+        "coordination_issue_references",
+    ] {
+        connection
+            .sql_execute(
+                format!("DELETE FROM {table} WHERE workspace_id = ? AND issue_id = ?"),
+                vec![
+                    Value::Text(workspace_id.clone()),
+                    Value::Text(issue_id.clone()),
+                ],
+            )
+            .await?;
+    }
+    connection
+        .sql_execute(
+            "DELETE FROM coordination_issue_search_projection
+             WHERE workspace_id = ? AND issue_id = ? AND source_kind <> 'comment'",
+            vec![
+                Value::Text(workspace_id.clone()),
+                Value::Text(issue_id.clone()),
+            ],
+        )
+        .await?;
+    persist_create_classification(connection, &workspace_id, &issue_id, content).await?;
+    persist_create_search(connection, &workspace_id, &issue_id, content).await
+}
+
 async fn persist_create_row(
     connection: &Connection,
     batch: &IssueCreateBatchEvent,
@@ -1421,6 +1750,15 @@ const fn history_operation(operation: &IssueHistoryOperation) -> IssueOperation 
     }
 }
 
+const fn persisted_action_kind(action: &super::issues::IssuePersistedAction) -> &'static str {
+    match action {
+        super::issues::IssuePersistedAction::Created { .. } => "create",
+        super::issues::IssuePersistedAction::Edited { .. } => "edit",
+        super::issues::IssuePersistedAction::Commented { .. } => "comment",
+        super::issues::IssuePersistedAction::Transitioned { .. } => "transition",
+    }
+}
+
 const fn receipt_storage_operation(operation: IssueOperation) -> &'static str {
     match operation {
         IssueOperation::Create => "create",
@@ -1740,7 +2078,7 @@ async fn validate_final_issue_create_ledger_read_only(
              LIMIT 1",
         ),
         (
-            "issue create event does not match its batch role envelope",
+            "issue event does not match its batch role envelope",
             "SELECT event.role_event_sequence
              FROM coordination_issue_events event
              LEFT JOIN coordination_role_events role
@@ -1748,37 +2086,90 @@ async fn validate_final_issue_create_ledger_read_only(
               AND role.workspace_sequence = event.role_workspace_sequence
               AND role.workspace_id = event.workspace_id
              WHERE role.event_id IS NULL
-                OR role.command_kind <> 'issue_created'
+                OR role.command_kind <> CASE json_extract(role.payload_json, '$.event')
+                    WHEN 'issue_batch_created' THEN 'issue_created'
+                    WHEN 'issue_batch_updated' THEN 'issue_updated'
+                    ELSE ''
+                END
                 OR json(role.command_json) <> json(role.payload_json)
                 OR role.event_id <> json_extract(role.payload_json, '$.mutation.role_event_id')
                 OR role.subject_path <>
                    json_extract(role.payload_json, '$.mutation.rows[0].mutation.current.path')
-                OR event.action_kind <> 'create'
-                OR event.action_ordinal <> 0
-                OR event.revision <> 1
+                OR event.workspace_incarnation <>
+                   json_extract(role.payload_json, '$.mutation.workspace_incarnation')
+                OR event.actor_workspace_id <>
+                   json_extract(role.payload_json, '$.mutation.actor_workspace_id')
+                OR event.actor_incarnation <>
+                   json_extract(role.payload_json, '$.mutation.actor_incarnation')
+                OR event.issue_cursor <>
+                   json_extract(role.payload_json, '$.mutation.result_cursor')
                 OR event.issue_cursor < 1
-                OR event.event_id = event.activity_id
-                OR event.event_id <> json_extract(
-                    role.payload_json,
-                    '$.mutation.rows[' || event.batch_ordinal || '].event_id'
-                )
                 OR json(event.event_json) <> json(json_extract(
                     role.payload_json,
                     '$.mutation.rows[' || event.batch_ordinal || ']'
                 ))
+                OR event.issue_id <> json_extract(
+                    event.event_json,
+                    '$.mutation.events[' || event.action_ordinal || '].issue_id'
+                )
+                OR event.canonical_path <> json_extract(
+                    event.event_json,
+                    '$.mutation.events[' || event.action_ordinal || '].path'
+                )
+                OR event.revision <> json_extract(
+                    event.event_json,
+                    '$.mutation.events[' || event.action_ordinal || '].revision'
+                )
+                OR event.action_kind <> CASE json_extract(
+                    event.event_json,
+                    '$.mutation.events[' || event.action_ordinal || '].action.action'
+                )
+                    WHEN 'created' THEN 'create'
+                    WHEN 'edited' THEN 'edit'
+                    WHEN 'commented' THEN 'comment'
+                    WHEN 'transitioned' THEN 'transition'
+                    ELSE ''
+                END
+                OR event.event_id <> CASE json_extract(role.payload_json, '$.event')
+                    WHEN 'issue_batch_created' THEN json_extract(
+                        role.payload_json,
+                        '$.mutation.rows[' || event.batch_ordinal || '].event_id'
+                    )
+                    WHEN 'issue_batch_updated' THEN json_extract(
+                        role.payload_json,
+                        '$.mutation.rows[' || event.batch_ordinal ||
+                        '].action_identities[' || event.action_ordinal || '].event_id'
+                    )
+                END
+                OR event.activity_id <> CASE json_extract(role.payload_json, '$.event')
+                    WHEN 'issue_batch_created' THEN json_extract(
+                        role.payload_json,
+                        '$.mutation.rows[' || event.batch_ordinal || '].activity_id'
+                    )
+                    WHEN 'issue_batch_updated' THEN json_extract(
+                        role.payload_json,
+                        '$.mutation.rows[' || event.batch_ordinal ||
+                        '].action_identities[' || event.action_ordinal || '].activity_id'
+                    )
+                END
              LIMIT 1",
         ),
         (
-            "issue create batch ordinals are not contiguous and complete",
+            "issue batch ordinals are not contiguous and complete",
             "SELECT role_event_sequence FROM coordination_issue_events
              GROUP BY role_event_sequence
              HAVING MIN(batch_ordinal) <> 0
-                 OR MAX(batch_ordinal) + 1 <> COUNT(*)
-                 OR COUNT(DISTINCT batch_ordinal) <> COUNT(*)
+                 OR MAX(batch_ordinal) + 1 <> COUNT(DISTINCT batch_ordinal)
+             UNION ALL
+             SELECT role_event_sequence FROM coordination_issue_events
+             GROUP BY role_event_sequence, batch_ordinal
+             HAVING MIN(action_ordinal) <> 0
+                 OR MAX(action_ordinal) + 1 <> COUNT(*)
+                 OR COUNT(DISTINCT action_ordinal) <> COUNT(*)
              LIMIT 1",
         ),
         (
-            "issue current projection differs from its create event",
+            "issue current projection differs from its latest event",
             "SELECT current.updated_sequence
              FROM coordination_issue_current current
              LEFT JOIN coordination_issue_events event
@@ -1799,9 +2190,15 @@ async fn validate_final_issue_create_ledger_read_only(
                 OR current.priority <> json_extract(
                     event.event_json, '$.mutation.current.content.priority'
                 )
-                OR current.state <> 'open'
-                OR current.revision <> 1
-                OR current.comment_count <> 0
+                OR current.state <> json_extract(
+                    event.event_json, '$.mutation.current.state'
+                )
+                OR current.revision <> json_extract(
+                    event.event_json, '$.mutation.current.revision'
+                )
+                OR current.comment_count <> json_extract(
+                    event.event_json, '$.mutation.current.comment_count'
+                )
                 OR current.labels_json <> json_extract(
                     event.event_json, '$.mutation.current.content.labels'
                 )
@@ -1811,7 +2208,12 @@ async fn validate_final_issue_create_ledger_read_only(
                 OR current.references_json <> json_extract(
                     event.event_json, '$.mutation.current.content.references'
                 )
-                OR current.created_sequence <> event.role_event_sequence
+                OR current.created_sequence <> (
+                    SELECT MIN(created.role_event_sequence)
+                    FROM coordination_issue_events created
+                    WHERE created.workspace_id = current.workspace_id
+                      AND created.issue_id = current.issue_id
+                )
                 OR current.updated_sequence <> event.role_event_sequence
              UNION ALL
              SELECT event.role_event_sequence
@@ -1823,7 +2225,7 @@ async fn validate_final_issue_create_ledger_read_only(
              LIMIT 1",
         ),
         (
-            "issue activity projection differs from its create event",
+            "issue activity projection differs from its event",
             "SELECT event.role_event_sequence
              FROM coordination_issue_events event
              LEFT JOIN coordination_issue_activity activity
@@ -1831,16 +2233,17 @@ async fn validate_final_issue_create_ledger_read_only(
              WHERE activity.activity_id IS NULL
                 OR activity.activity_id <> event.activity_id
                 OR activity.issue_id <> event.issue_id
-                OR activity.revision <> 1
+                OR activity.revision <> event.revision
                 OR activity.workspace_id <> event.workspace_id
                 OR activity.canonical_path <> event.canonical_path
-                OR activity.action_kind <> 'create'
+                OR activity.action_kind <> event.action_kind
                 OR activity.actor_workspace_id <> event.actor_workspace_id
                 OR activity.actor_incarnation <> event.actor_incarnation
                 OR activity.role_event_sequence <> event.role_event_sequence
                 OR activity.role_workspace_sequence <> event.role_workspace_sequence
                 OR json(activity.payload_json) <> json(json_extract(
-                    event.event_json, '$.mutation.events[0]'
+                    event.event_json,
+                    '$.mutation.events[' || event.action_ordinal || ']'
                 ))
              UNION ALL
              SELECT activity.role_event_sequence
@@ -1913,12 +2316,14 @@ async fn validate_final_issue_create_ledger_read_only(
              LIMIT 1",
         ),
         (
-            "issue create receipt does not match its batch role envelope",
+            "issue receipt does not match its batch role envelope",
             "SELECT COALESCE(role.sequence, 0)
              FROM coordination_issue_receipts receipt
              LEFT JOIN coordination_role_events role
                ON role.workspace_id = receipt.workspace_id
-              AND json_extract(role.payload_json, '$.event') = 'issue_batch_created'
+              AND json_extract(role.payload_json, '$.event') IN (
+                    'issue_batch_created', 'issue_batch_updated'
+              )
               AND json_extract(role.payload_json, '$.mutation.result_cursor')
                     = receipt.result_issue_cursor
              WHERE role.event_id IS NULL
@@ -1932,7 +2337,10 @@ async fn validate_final_issue_create_ledger_read_only(
                    json_extract(role.payload_json, '$.mutation.actor_incarnation')
                 OR receipt.incarnation <>
                    json_extract(role.payload_json, '$.mutation.workspace_incarnation')
-                OR receipt.operation <> 'create'
+                OR receipt.operation <> CASE json_extract(role.payload_json, '$.event')
+                    WHEN 'issue_batch_created' THEN 'create'
+                    WHEN 'issue_batch_updated' THEN 'update'
+                END
                 OR receipt.expected_issue_cursor + 1 <> receipt.result_issue_cursor
                 OR receipt.request_json <>
                    json_extract(role.payload_json, '$.mutation.request_json')
@@ -1944,8 +2352,10 @@ async fn validate_final_issue_create_ledger_read_only(
                ON receipt.workspace_id = role.workspace_id
               AND receipt.result_issue_cursor =
                   json_extract(role.payload_json, '$.mutation.result_cursor')
-             WHERE role.command_kind = 'issue_created'
-               AND json_extract(role.payload_json, '$.event') = 'issue_batch_created'
+             WHERE role.command_kind IN ('issue_created', 'issue_updated')
+               AND json_extract(role.payload_json, '$.event') IN (
+                    'issue_batch_created', 'issue_batch_updated'
+               )
                AND receipt.receipt_id IS NULL
              LIMIT 1",
         ),
@@ -1960,6 +2370,8 @@ async fn validate_final_issue_create_ledger_read_only(
             return Err(issue_corrupt(sequence, reason));
         }
     }
+
+    validate_final_search_projection(connection).await?;
 
     let mut batches = connection
         .sql_query(
@@ -2001,6 +2413,211 @@ async fn validate_final_issue_create_ledger_read_only(
             return Err(issue_corrupt(
                 sequence,
                 "issue create batch typed envelope is inconsistent",
+            ));
+        }
+    }
+    let mut batches = connection
+        .sql_query(
+            "SELECT sequence, event_id, workspace_id, subject_path, command_json, payload_json
+             FROM coordination_role_events
+             WHERE command_kind = 'issue_updated'
+               AND json_extract(payload_json, '$.event') = 'issue_batch_updated'
+             ORDER BY sequence",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    while let Some(row) = batches.next().await? {
+        let sequence = u64::try_from(row.get::<i64>(0)?)
+            .map_err(|_| issue_corrupt(0, "issue update role sequence is negative"))?;
+        let role_event_id = EventId::parse(row.get::<String>(1)?)
+            .map_err(|error| issue_corrupt(sequence, error))?;
+        let workspace_id = WorkspaceId::parse(row.get::<String>(2)?)
+            .map_err(|error| issue_corrupt(sequence, error))?;
+        let subject = HierarchyPath::parse(&row.get::<String>(3)?)
+            .map_err(|error| issue_corrupt(sequence, error))?;
+        let command_json = row.get::<String>(4)?;
+        let payload_json = row.get::<String>(5)?;
+        let payload = serde_json::from_str::<serde_json::Value>(&payload_json)?;
+        let batch = serde_json::from_value::<IssueUpdateBatchEvent>(payload["mutation"].clone())?;
+        if command_json != payload_json
+            || batch.role_event_id != role_event_id
+            || batch.workspace_id != workspace_id
+            || batch.subject_path() != &subject
+            || read_update_receipt(
+                connection,
+                &batch.actor_workspace_id,
+                &batch.actor_incarnation,
+                &batch.request_key,
+            )
+            .await
+            .map_err(|error| issue_corrupt(sequence, error))?
+            .is_none()
+        {
+            return Err(issue_corrupt(
+                sequence,
+                "issue update batch typed envelope is inconsistent",
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn validate_final_search_projection(
+    connection: &Connection,
+) -> Result<(), CoordinationStoreError> {
+    let mut current_rows = connection
+        .sql_query(
+            "SELECT workspace_id, issue_id, updated_sequence
+             FROM coordination_issue_current ORDER BY workspace_id, issue_id",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    while let Some(row) = current_rows.next().await? {
+        let sequence = u64::try_from(row.get::<i64>(2)?).unwrap_or(0);
+        let workspace_id = WorkspaceId::parse(row.get::<String>(0)?)
+            .map_err(|error| issue_corrupt(sequence, error))?;
+        let issue_id = IssueId::parse(row.get::<String>(1)?)
+            .map_err(|error| issue_corrupt(sequence, error))?;
+        let stored = read_final_issue(connection, &workspace_id, &issue_id)
+            .await
+            .map_err(|error| issue_corrupt(sequence, error))?;
+        let content = stored.current.content();
+        let mut expected_attributes = BTreeSet::<(String, i64, String, String)>::new();
+        for (key, value) in content.attributes().as_map() {
+            match value {
+                serde_json::Value::Array(values)
+                    if values.iter().all(|value| scalar_attribute(value).is_some()) =>
+                {
+                    for (ordinal, value) in values.iter().enumerate() {
+                        let (kind, json) = scalar_attribute(value)
+                            .expect("validated scalar array contains scalar values");
+                        expected_attributes.insert((
+                            key.clone(),
+                            i64::try_from(ordinal).expect("attribute node maximum fits i64"),
+                            kind.into(),
+                            json,
+                        ));
+                    }
+                }
+                serde_json::Value::Array(_) => {}
+                value => {
+                    if let Some((kind, json)) = scalar_attribute(value) {
+                        expected_attributes.insert((key.clone(), -1, kind.into(), json));
+                    }
+                }
+            }
+        }
+        let mut actual_attributes = BTreeSet::new();
+        let mut attribute_rows = connection
+            .sql_query(
+                "SELECT attribute_key, value_ordinal, value_kind, value_json
+                 FROM coordination_issue_attribute_values
+                 WHERE workspace_id = ? AND issue_id = ?",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(issue_id.as_str().to_owned()),
+                ],
+            )
+            .await?;
+        while let Some(attribute) = attribute_rows.next().await? {
+            actual_attributes.insert((
+                attribute.get::<String>(0)?,
+                attribute.get::<i64>(1)?,
+                attribute.get::<String>(2)?,
+                attribute.get::<String>(3)?,
+            ));
+        }
+        if actual_attributes != expected_attributes {
+            return Err(issue_corrupt(
+                sequence,
+                "issue attribute projection differs from current attributes",
+            ));
+        }
+        let mut expected = BTreeSet::<(String, u64, String, String)>::new();
+        expected.insert((
+            "title".into(),
+            0,
+            String::new(),
+            content.title().as_str().to_owned(),
+        ));
+        expected.insert((
+            "body".into(),
+            0,
+            String::new(),
+            content.body().as_str().to_owned(),
+        ));
+        for (ordinal, label) in content.labels().as_strings().into_iter().enumerate() {
+            expected.insert((
+                "label".into(),
+                ordinal as u64,
+                String::new(),
+                label.to_owned(),
+            ));
+        }
+        let mut strings = Vec::new();
+        for (key, value) in content.attributes().as_map() {
+            collect_attribute_strings(key, value, &mut strings);
+        }
+        for (ordinal, (key, value)) in strings.into_iter().enumerate() {
+            if !value.is_empty() {
+                expected.insert(("attribute".into(), ordinal as u64, key, value));
+            }
+        }
+        let mut activities = connection
+            .sql_query(
+                "SELECT revision, payload_json FROM coordination_issue_activity
+                 WHERE workspace_id = ? AND issue_id = ? AND action_kind = 'comment'
+                 ORDER BY revision",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(issue_id.as_str().to_owned()),
+                ],
+            )
+            .await?;
+        while let Some(activity) = activities.next().await? {
+            let revision = from_i64(activity.get::<i64>(0)?)
+                .map_err(|error| issue_corrupt(sequence, error))?;
+            let event = serde_json::from_str::<super::issues::IssuePersistedEvent>(
+                &activity.get::<String>(1)?,
+            )
+            .map_err(|error| issue_corrupt(sequence, error))?;
+            let super::issues::IssuePersistedAction::Commented { body } = event.action() else {
+                return Err(issue_corrupt(
+                    sequence,
+                    "issue comment activity has a non-comment payload",
+                ));
+            };
+            expected.insert((
+                "comment".into(),
+                revision,
+                String::new(),
+                body.as_str().to_owned(),
+            ));
+        }
+        let mut actual = BTreeSet::new();
+        let mut search_rows = connection
+            .sql_query(
+                "SELECT source_kind, source_ordinal, source_key, value_text
+                 FROM coordination_issue_search_projection
+                 WHERE workspace_id = ? AND issue_id = ?",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(issue_id.as_str().to_owned()),
+                ],
+            )
+            .await?;
+        while let Some(search) = search_rows.next().await? {
+            actual.insert((
+                search.get::<String>(0)?,
+                from_i64(search.get::<i64>(1)?).map_err(|error| issue_corrupt(sequence, error))?,
+                search.get::<String>(2)?,
+                search.get::<String>(3)?,
+            ));
+        }
+        if actual != expected {
+            return Err(issue_corrupt(
+                sequence,
+                "issue search projection differs from current content and immutable activity",
             ));
         }
     }

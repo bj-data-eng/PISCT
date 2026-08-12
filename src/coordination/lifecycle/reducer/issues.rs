@@ -5,14 +5,17 @@ use turso::Connection;
 use super::super::LifecycleError;
 use crate::coordination::{
     domain::{EventId, WorkspaceId},
-    issue_mutation::{IssueCreateBatchEvent, IssueMutationEvent},
+    issue_mutation::{IssueCreateBatchEvent, IssueMutationEvent, IssueUpdateBatchEvent},
     issue_storage::{self, StoredIssue},
     issues::{
         IssueCommentCount, IssueHistoryOperation, IssueMutationCommand, IssueOperation,
         IssuePersistedAction, IssueRequestKey, IssueRevision, IssueSequence, IssueState,
-        NormalizedIssueCreate,
+        NormalizedIssueCreate, NormalizedIssueUpdate,
     },
-    role::issue_contract::{IssueCreateRequest, IssueCreateResult, IssueMutationItemView},
+    role::issue_contract::{
+        IssueCreateRequest, IssueCreateResult, IssueMutationItemView, IssueUpdateRequest,
+        IssueUpdateResult,
+    },
 };
 
 pub(in crate::coordination::lifecycle) async fn apply_issue_create_batch(
@@ -118,6 +121,94 @@ pub(in crate::coordination::lifecycle) async fn apply_issue_create_batch(
         return corrupt("issue create batch identities are not distinct");
     }
     issue_storage::persist_create_batch(connection, batch, event_sequence, workspace_sequence).await
+}
+
+pub(in crate::coordination::lifecycle) async fn apply_issue_update_batch(
+    connection: &Connection,
+    envelope_workspace_id: &WorkspaceId,
+    batch: &IssueUpdateBatchEvent,
+    role_event_id: &EventId,
+    event_sequence: u64,
+    workspace_sequence: u64,
+) -> Result<(), LifecycleError> {
+    IssueSequence::new(event_sequence)?;
+    IssueSequence::new(workspace_sequence)?;
+    if batch.role_event_id != *role_event_id
+        || batch.workspace_id != *envelope_workspace_id
+        || batch.actor_workspace_id != batch.workspace_id
+        || batch.actor_incarnation != batch.workspace_incarnation
+        || batch.rows.is_empty()
+        || batch.rows.len() > 128
+    {
+        return corrupt("issue update batch envelope is inconsistent");
+    }
+    issue_storage::require_workspace_incarnation(
+        connection,
+        &batch.workspace_id,
+        &batch.workspace_incarnation,
+    )
+    .await?;
+    if issue_storage::read_update_receipt(
+        connection,
+        &batch.actor_workspace_id,
+        &batch.actor_incarnation,
+        &batch.request_key,
+    )
+    .await?
+    .is_some()
+    {
+        return corrupt("issue update batch receipt already exists");
+    }
+    let cursor = issue_storage::read_cursor(connection, &batch.workspace_id).await?;
+    if cursor != batch.expected_cursor || cursor.advance()? != batch.result_cursor {
+        return corrupt("issue update batch cursor continuity is invalid");
+    }
+    let request = NormalizedIssueUpdate::try_from(serde_json::from_str::<IssueUpdateRequest>(
+        &batch.request_json,
+    )?)?;
+    let result = serde_json::from_str::<IssueUpdateResult>(&batch.result_json)?;
+    if request.canonical_json() != batch.request_json
+        || request.expected_cursor() != batch.expected_cursor
+        || request.rows().len() != batch.rows.len()
+        || IssueRequestKey::for_update_request(&batch.request_json) != batch.request_key
+        || result.issue_cursor != batch.result_cursor.get()
+        || result.items.len() != batch.rows.len()
+        || serde_json::to_string(&result)? != batch.result_json
+    {
+        return corrupt("issue update batch request or receipt is inconsistent");
+    }
+
+    let mut identities = BTreeSet::new();
+    for (index, ((normalized, row), item)) in request
+        .rows()
+        .iter()
+        .zip(&batch.rows)
+        .zip(&result.items)
+        .enumerate()
+    {
+        let stored =
+            issue_storage::read_final_issue(connection, &batch.workspace_id, normalized.issue_id())
+                .await?;
+        let expected = normalized.apply_to(stored.current)?;
+        let semantic_ok = usize::from(row.batch_ordinal) == index
+            && row.attachment == stored.attachment
+            && row.mutation == expected
+            && row.action_identities.len() == row.mutation.events().len()
+            && item == &IssueMutationItemView::from(row.mutation.current())
+            && row.action_identities.iter().all(|identity| {
+                identities.insert(identity.event_id.to_string())
+                    && identities.insert(identity.activity_id.to_string())
+            });
+        if !semantic_ok {
+            return corrupt("issue update row is inconsistent with its normalized request");
+        }
+    }
+    if !identities.insert(batch.role_event_id.to_string())
+        || !identities.insert(batch.receipt_id.to_string())
+    {
+        return corrupt("issue update batch identities are not distinct");
+    }
+    issue_storage::persist_update_batch(connection, batch, event_sequence, workspace_sequence).await
 }
 
 pub(in crate::coordination::lifecycle) async fn apply_issue_mutation(

@@ -3642,7 +3642,11 @@ fn issue_error(
             Some(observed),
             workspaces(),
         ),
-        LifecycleError::StaleIssueRevision { expected, observed } => create_failure(
+        LifecycleError::StaleIssueRevision {
+            issue_cursor: _,
+            expected,
+            observed,
+        } => create_failure(
             "stale_generation",
             format!("issue revision is stale: expected {expected}, observed {observed}"),
             true,

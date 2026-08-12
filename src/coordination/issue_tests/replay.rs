@@ -3,10 +3,16 @@ use std::{fs, path::PathBuf};
 use turso::{Builder, Connection, Value};
 use uuid::Uuid;
 
-use super::{create, edit, issue_store, mutate};
+use super::{bulk_create, bulk_update, create, edit, issue_store, mutate};
 use crate::coordination::{
-    issues::IssueMutationReceipt, path::HierarchyPath, role::IssueMutationResult,
-    store::CoordinationStore, store::CoordinationStoreError, transaction_boundary::StoreSql as _,
+    issues::{IssueMutationReceipt, NormalizedIssueUpdate},
+    path::HierarchyPath,
+    role::{IssueMutationResult, issue_contract::IssueCreateRequest},
+    store::CoordinationStore,
+    store::CoordinationStoreError,
+    transaction_boundary::{
+        InterruptionPoint, MutationClassification, StoreSql as _, with_interruption,
+    },
 };
 
 #[tokio::test]
@@ -462,6 +468,325 @@ async fn issue_rebuild_purge_and_corrupt_replay_are_fail_closed() {
         corrupt_before
     );
     assert!(!created.issue_id.is_empty());
+}
+
+#[tokio::test]
+async fn issue_update_retry_and_guards_survive_restart() {
+    let repository = "/workspace/issue-update-durable-restart";
+    let database = FileBackedDatabase::new();
+    let (issue_id, request, committed) = {
+        let store = CoordinationStore::open_isolated(database.path())
+            .await
+            .expect("file-backed update store");
+        crate::coordination::bootstrap_tests::canonical_project(
+            &store,
+            repository,
+            "Durable update project",
+            0,
+        )
+        .await;
+        let created = bulk_create::create(
+            &store,
+            repository,
+            IssueCreateRequest {
+                expected_issue_cursor: 0,
+                rows: vec![bulk_update::create_row(0)],
+            },
+        )
+        .await
+        .expect("seed update issue");
+        let issue_id = created.items[0].summary.issue_id.clone();
+        let request = bulk_update::update_request(serde_json::json!({
+            "expected_issue_cursor": 1,
+            "rows": [{
+                "issue_id": issue_id,
+                "expected_revision": 1,
+                "actions": [
+                    {"action": "comment", "body": "durable update comment"},
+                    {"action": "transition", "state": "resolved", "reason": "restart proof"}
+                ]
+            }]
+        }));
+        let before = store.issue_projection_bytes().await.unwrap();
+        let runtime = store
+            .workspace_for_repository(repository)
+            .await
+            .unwrap()
+            .unwrap();
+        with_interruption(
+            MutationClassification::LifecycleIssueMutation,
+            InterruptionPoint::BeforeCommit,
+            store.update_issues(
+                &runtime,
+                NormalizedIssueUpdate::try_from(request.clone()).unwrap(),
+            ),
+        )
+        .await
+        .expect_err("before-commit update rollback");
+        assert_eq!(store.issue_projection_bytes().await.unwrap(), before);
+        with_interruption(
+            MutationClassification::LifecycleIssueMutation,
+            InterruptionPoint::AfterCommitBeforeAcknowledge,
+            store.update_issues(
+                &runtime,
+                NormalizedIssueUpdate::try_from(request.clone()).unwrap(),
+            ),
+        )
+        .await
+        .expect_err("lost update acknowledgement");
+        let committed = store.issue_projection_bytes().await.unwrap();
+        (issue_id, request, committed)
+    };
+
+    let reopened = CoordinationStore::open_isolated(database.path())
+        .await
+        .expect("reopened update store");
+    assert_eq!(reopened.issue_projection_bytes().await.unwrap(), committed);
+    let recovered = bulk_update::update(&reopened, repository, request.clone())
+        .await
+        .expect("receipt-first recovery after restart");
+    let recovered_bytes = serde_json::to_vec(&recovered).unwrap();
+    assert_eq!(
+        (recovered.issue_cursor, recovered.items[0].revision),
+        (2, 3)
+    );
+
+    bulk_create::create(
+        &reopened,
+        repository,
+        IssueCreateRequest {
+            expected_issue_cursor: 2,
+            rows: vec![bulk_update::create_row(1)],
+        },
+    )
+    .await
+    .expect("later issue progress");
+    let progressed = reopened.issue_projection_bytes().await.unwrap();
+    let retry = bulk_update::update(&reopened, repository, request.clone())
+        .await
+        .expect("receipt retry after progress");
+    assert_eq!(serde_json::to_vec(&retry).unwrap(), recovered_bytes);
+    assert_eq!(reopened.issue_projection_bytes().await.unwrap(), progressed);
+
+    let changed_stale_cursor = bulk_update::update_request(serde_json::json!({
+        "expected_issue_cursor": 1,
+        "rows": [{
+            "issue_id": issue_id,
+            "expected_revision": 1,
+            "actions": [{"action": "comment", "body": "changed stale request"}]
+        }]
+    }));
+    assert!(matches!(
+        bulk_update::update(&reopened, repository, changed_stale_cursor).await,
+        Err(
+            crate::coordination::lifecycle::LifecycleError::StaleIssueCursor {
+                expected: 3,
+                observed: 1
+            }
+        )
+    ));
+    assert_eq!(reopened.issue_projection_bytes().await.unwrap(), progressed);
+
+    let changed_stale_revision = bulk_update::update_request(serde_json::json!({
+        "expected_issue_cursor": 3,
+        "rows": [{
+            "issue_id": issue_id,
+            "expected_revision": 1,
+            "actions": [{"action": "comment", "body": "changed stale revision"}]
+        }]
+    }));
+    assert!(matches!(
+        bulk_update::update(&reopened, repository, changed_stale_revision).await,
+        Err(
+            crate::coordination::lifecycle::LifecycleError::StaleIssueRevision {
+                issue_cursor: 3,
+                expected: 3,
+                observed: 1
+            }
+        )
+    ));
+    assert_eq!(reopened.issue_projection_bytes().await.unwrap(), progressed);
+}
+
+#[tokio::test]
+async fn issue_rebuild_purge_and_corruption_are_exact() {
+    let repository = "/workspace/issue-update-replay";
+    let store = issue_store(repository).await;
+    let created = bulk_create::create(
+        &store,
+        repository,
+        IssueCreateRequest {
+            expected_issue_cursor: 0,
+            rows: vec![bulk_update::create_row(0)],
+        },
+    )
+    .await
+    .expect("seed replay issue");
+    let request = bulk_update::update_request(serde_json::json!({
+        "expected_issue_cursor": 1,
+        "rows": [{
+            "issue_id": created.items[0].summary.issue_id,
+            "expected_revision": 1,
+            "actions": [
+                {"action": "edit", "title": "Rebuilt update"},
+                {"action": "comment", "body": "replayed comment"}
+            ]
+        }]
+    }));
+    bulk_update::update(&store, repository, request.clone())
+        .await
+        .expect("seed replay update");
+    let exact = store.issue_projection_bytes().await.unwrap();
+    store
+        .rebuild_projections()
+        .await
+        .expect("full issue rebuild");
+    assert_eq!(store.issue_projection_bytes().await.unwrap(), exact);
+
+    let old_runtime = store
+        .workspace_for_repository(repository)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .purge_workspace(old_runtime.workspace_id())
+        .await
+        .unwrap();
+    crate::coordination::bootstrap_tests::canonical_project(
+        &store,
+        repository,
+        "Reincarnated update project",
+        0,
+    )
+    .await;
+    assert_ne!(
+        store
+            .workspace_for_repository(repository)
+            .await
+            .unwrap()
+            .unwrap()
+            .workspace_id(),
+        old_runtime.workspace_id()
+    );
+    assert!(
+        bulk_update::update(&store, repository, request)
+            .await
+            .is_err()
+    );
+    let reincarnated = bulk_create::create(
+        &store,
+        repository,
+        IssueCreateRequest {
+            expected_issue_cursor: 0,
+            rows: vec![bulk_update::create_row(2)],
+        },
+    )
+    .await
+    .expect("fresh reincarnated cursor");
+    assert_eq!(reincarnated.issue_cursor, 1);
+
+    for (label, corruption) in [
+        (
+            "event",
+            "DROP TRIGGER coordination_issue_events_no_update;
+             UPDATE coordination_issue_events SET event_json = '{}' WHERE action_kind = 'comment';
+             CREATE TRIGGER coordination_issue_events_no_update
+             BEFORE UPDATE ON coordination_issue_events BEGIN
+                 SELECT RAISE(ABORT, 'coordination issue events are append-only');
+             END;",
+        ),
+        (
+            "projection",
+            "UPDATE coordination_issue_current SET title = 'projection drift';",
+        ),
+        (
+            "receipt",
+            "DROP TRIGGER coordination_issue_receipts_no_update;
+             UPDATE coordination_issue_receipts SET result_json = '{}' WHERE operation = 'update';
+             CREATE TRIGGER coordination_issue_receipts_no_update
+             BEFORE UPDATE ON coordination_issue_receipts BEGIN
+                 SELECT RAISE(ABORT, 'coordination issue receipts are immutable');
+             END;",
+        ),
+        (
+            "search",
+            "UPDATE coordination_issue_search_projection
+             SET value_text = 'search drift' WHERE source_kind = 'title';",
+        ),
+    ] {
+        let database = FileBackedDatabase::new();
+        let corrupt_repository = format!("/workspace/issue-update-corrupt-{label}");
+        {
+            let corrupt_store = CoordinationStore::open_isolated(database.path())
+                .await
+                .expect("corruption store");
+            crate::coordination::bootstrap_tests::canonical_project(
+                &corrupt_store,
+                &corrupt_repository,
+                "Corrupt update project",
+                0,
+            )
+            .await;
+            let created = bulk_create::create(
+                &corrupt_store,
+                &corrupt_repository,
+                IssueCreateRequest {
+                    expected_issue_cursor: 0,
+                    rows: vec![bulk_update::create_row(0)],
+                },
+            )
+            .await
+            .unwrap();
+            bulk_update::update(
+                &corrupt_store,
+                &corrupt_repository,
+                bulk_update::update_request(serde_json::json!({
+                    "expected_issue_cursor": 1,
+                    "rows": [{
+                        "issue_id": created.items[0].summary.issue_id,
+                        "expected_revision": 1,
+                        "actions": [
+                            {"action": "edit", "title": "Durable updated title"},
+                            {"action": "comment", "body": "durable updated comment"}
+                        ]
+                    }]
+                })),
+            )
+            .await
+            .unwrap();
+        }
+        let direct = Builder::new_local(database.path().to_str().unwrap())
+            .build()
+            .await
+            .unwrap();
+        let connection = direct.connect().unwrap();
+        connection.sql_execute_batch(corruption).await.unwrap();
+        let before_open = crate::coordination::issue_storage::projection_bytes(&connection)
+            .await
+            .unwrap();
+        drop(connection);
+        drop(direct);
+
+        let error = CoordinationStore::open_isolated(database.path())
+            .await
+            .expect_err("corrupt update state must fail startup");
+        assert!(matches!(
+            error,
+            CoordinationStoreError::CorruptLedger { .. }
+        ));
+        let direct = Builder::new_local(database.path().to_str().unwrap())
+            .build()
+            .await
+            .unwrap();
+        let connection = direct.connect().unwrap();
+        assert_eq!(
+            crate::coordination::issue_storage::projection_bytes(&connection)
+                .await
+                .unwrap(),
+            before_open,
+            "failed startup mutated corrupt {label} state"
+        );
+    }
 }
 
 #[tokio::test]

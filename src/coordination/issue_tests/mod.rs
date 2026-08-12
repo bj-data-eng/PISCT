@@ -1,4 +1,5 @@
 pub(super) mod bulk_create;
+pub(super) mod bulk_update;
 pub(super) mod model;
 pub(super) mod mutation;
 pub(super) mod reader;

@@ -38,7 +38,7 @@ use super::{
     },
     git_adapter::{RepositoryObservation, inspect_worktree},
     git_store::{GitStoreError, ReservationRelease, release_git_reservation_in_transaction},
-    issue_mutation::{IssueCreateBatchEvent, IssueMutationEvent},
+    issue_mutation::{IssueCreateBatchEvent, IssueMutationEvent, IssueUpdateBatchEvent},
     issues::{IssueId, IssueModelError, IssueOperation},
     parent_reauthoring::{
         AcceptedParentSnapshot, FrozenParentReauthoringAuthority, ParentCompletionEntity,
@@ -130,6 +130,7 @@ pub(super) enum LifecycleError {
         observed: u64,
     },
     StaleIssueRevision {
+        issue_cursor: u64,
         expected: u64,
         observed: u64,
     },
@@ -274,9 +275,13 @@ impl fmt::Display for LifecycleError {
                 formatter,
                 "issue cursor is stale: expected {expected}, observed {observed}"
             ),
-            Self::StaleIssueRevision { expected, observed } => write!(
+            Self::StaleIssueRevision {
+                issue_cursor,
+                expected,
+                observed,
+            } => write!(
                 formatter,
-                "issue revision is stale: expected {expected}, observed {observed}"
+                "issue revision is stale at cursor {issue_cursor}: expected {expected}, observed {observed}"
             ),
             Self::IssueRequestTooLarge { maximum, observed } => write!(
                 formatter,
@@ -767,6 +772,9 @@ enum RoleEventPayload {
     IssueBatchCreated {
         mutation: Box<IssueCreateBatchEvent>,
     },
+    IssueBatchUpdated {
+        mutation: Box<IssueUpdateBatchEvent>,
+    },
     IssueEdited {
         mutation: Box<IssueMutationEvent>,
     },
@@ -830,6 +838,7 @@ impl RoleEventPayload {
             }
             Self::IssueCreated { .. }
             | Self::IssueBatchCreated { .. }
+            | Self::IssueBatchUpdated { .. }
             | Self::IssueEdited { .. }
             | Self::IssueCommented { .. }
             | Self::IssueStateChanged { .. } => MutationClassification::LifecycleIssueMutation,
@@ -853,6 +862,9 @@ impl RoleEventPayload {
         match self {
             Self::IssueBatchCreated { mutation } => {
                 Some(("issue_created", mutation.subject_path()))
+            }
+            Self::IssueBatchUpdated { mutation } => {
+                Some(("issue_updated", mutation.subject_path()))
             }
             Self::IssueCreated { mutation } => Some(("issue_created", mutation.command.path())),
             Self::IssueEdited { mutation } => Some(("issue_edited", mutation.command.path())),
@@ -4282,6 +4294,32 @@ pub(super) async fn append_issue_create_batch_event_in_transaction(
     .await
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the atomic update service precedes its public MCP route in the later issue routing task"
+    )
+)]
+pub(super) async fn append_issue_update_batch_event_in_transaction(
+    connection: &Connection,
+    mutation: &IssueUpdateBatchEvent,
+) -> Result<u64, LifecycleError> {
+    let payload = RoleEventPayload::IssueBatchUpdated {
+        mutation: Box::new(mutation.clone()),
+    };
+    append_role_event_with_id_in_transaction(
+        connection,
+        &mutation.workspace_id,
+        "issue_updated",
+        mutation.subject_path(),
+        &payload,
+        &payload,
+        &mutation.role_event_id,
+    )
+    .await
+}
+
 async fn begin_role_event_mutation<'connection>(
     connection: &'connection mut Connection,
     classification: MutationClassification,
@@ -5064,6 +5102,17 @@ async fn apply_role_payload(
         }
         RoleEventPayload::IssueBatchCreated { mutation } => {
             reducer::issues::apply_issue_create_batch(
+                connection,
+                workspace_id,
+                mutation,
+                event_id,
+                event_sequence,
+                workspace_sequence,
+            )
+            .await?;
+        }
+        RoleEventPayload::IssueBatchUpdated { mutation } => {
+            reducer::issues::apply_issue_update_batch(
                 connection,
                 workspace_id,
                 mutation,
