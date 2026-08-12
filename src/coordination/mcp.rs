@@ -3678,6 +3678,33 @@ fn issue_error(
             Some(i64::MAX as u64),
             workspaces(),
         ),
+        error @ LifecycleError::IssueRequestTooLarge { .. } => create_failure(
+            "request_too_large",
+            error,
+            false,
+            Some(path),
+            None,
+            None,
+            workspaces(),
+        ),
+        error @ LifecycleError::IssueResponseTooLarge { .. } => create_failure(
+            "response_too_large",
+            error,
+            false,
+            Some(path),
+            None,
+            None,
+            workspaces(),
+        ),
+        error @ LifecycleError::IssueReferenceBackend(_) => create_failure(
+            "backend_error",
+            error,
+            true,
+            Some(path),
+            None,
+            None,
+            workspaces(),
+        ),
         error @ LifecycleError::Issue(
             IssueModelError::InvalidContinuation { .. }
             | IssueModelError::ContinuationRequiresCursor { .. }

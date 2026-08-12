@@ -724,6 +724,14 @@ impl IssueRequestKey {
         Self(sha256::digest_hex(&material.0))
     }
 
+    pub(super) fn for_create_request(canonical_request_json: &str) -> Self {
+        let mut material = RequestKeyMaterial::new();
+        material.field("contract", b"surgeist.issue.create.v2");
+        material.field("operation", b"create");
+        material.field("request", canonical_request_json.as_bytes());
+        Self(sha256::digest_hex(&material.0))
+    }
+
     pub(super) fn parse(authored: impl Into<String>) -> Result<Self, IssueModelError> {
         let authored = authored.into();
         let Some(hex) = authored.strip_prefix("sha256:") else {
@@ -1355,7 +1363,7 @@ impl IssueLabels {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(transparent)]
 pub(super) struct IssueAttributes(BTreeMap<String, Value>);
 
@@ -1387,6 +1395,10 @@ impl IssueAttributes {
 
     fn to_map(&self) -> BTreeMap<String, Value> {
         self.0.clone()
+    }
+
+    pub(super) const fn as_map(&self) -> &BTreeMap<String, Value> {
+        &self.0
     }
 }
 
@@ -1591,12 +1603,20 @@ impl IssueReferences {
         self.0.len()
     }
 
+    pub(super) fn iter(&self) -> impl Iterator<Item = &IssueReference> {
+        self.0.iter()
+    }
+
+    pub(super) fn canonical_json(&self) -> String {
+        serde_json::to_string(&self.0).expect("normalized issue references are serializable")
+    }
+
     fn to_inputs(&self) -> Vec<IssueReferenceInput> {
         self.0.iter().map(Into::into).collect()
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct FinalIssueContent {
     title: IssueTitle,
@@ -1714,9 +1734,46 @@ impl NormalizedIssueCreate {
     pub(super) fn rows(&self) -> &[NormalizedIssueCreateRow] {
         &self.rows
     }
+
+    pub(super) fn canonical_json(&self) -> String {
+        #[derive(Serialize)]
+        struct CanonicalRequest<'a> {
+            expected_issue_cursor: u64,
+            rows: Vec<CanonicalRow<'a>>,
+        }
+
+        #[derive(Serialize)]
+        struct CanonicalRow<'a> {
+            path: String,
+            title: &'a str,
+            body: &'a str,
+            priority: IssuePriority,
+            labels: Vec<&'a str>,
+            attributes: &'a BTreeMap<String, Value>,
+            references: Vec<IssueReferenceInput>,
+        }
+
+        let request = CanonicalRequest {
+            expected_issue_cursor: self.expected_cursor.get(),
+            rows: self
+                .rows
+                .iter()
+                .map(|row| CanonicalRow {
+                    path: row.path.to_string(),
+                    title: row.content.title.as_str(),
+                    body: row.content.body.as_str(),
+                    priority: row.content.priority,
+                    labels: row.content.labels.as_strings(),
+                    attributes: row.content.attributes.as_map(),
+                    references: row.content.references.to_inputs(),
+                })
+                .collect(),
+        };
+        serde_json::to_string(&request).expect("normalized issue create request is serializable")
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct IssueEditPatch {
     title: Option<IssueTitle>,
@@ -1940,7 +1997,7 @@ impl NormalizedIssueUpdate {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct IssueCurrent {
     issue_id: IssueId,
@@ -2039,7 +2096,8 @@ impl From<&IssueCurrent> for IssueMutationItemView {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct IssueProvisionalMutation {
     current: IssueCurrent,
     events: Vec<IssuePersistedEvent>,
@@ -2054,7 +2112,7 @@ impl IssueProvisionalMutation {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum IssuePersistedAction {
     Created {
@@ -2074,7 +2132,7 @@ pub(super) enum IssuePersistedAction {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct IssuePersistedEvent {
     issue_id: IssueId,
@@ -2094,6 +2152,22 @@ impl IssuePersistedEvent {
                 state: current.state,
             },
         }
+    }
+
+    pub(super) const fn issue_id(&self) -> &IssueId {
+        &self.issue_id
+    }
+
+    pub(super) const fn path(&self) -> &HierarchyPath {
+        &self.path
+    }
+
+    pub(super) const fn revision(&self) -> IssueRevision {
+        self.revision
+    }
+
+    pub(super) const fn action(&self) -> &IssuePersistedAction {
+        &self.action
     }
 }
 

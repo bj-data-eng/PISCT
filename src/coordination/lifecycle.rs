@@ -38,7 +38,7 @@ use super::{
     },
     git_adapter::{RepositoryObservation, inspect_worktree},
     git_store::{GitStoreError, ReservationRelease, release_git_reservation_in_transaction},
-    issue_mutation::IssueMutationEvent,
+    issue_mutation::{IssueCreateBatchEvent, IssueMutationEvent},
     issues::{IssueId, IssueModelError, IssueOperation},
     parent_reauthoring::{
         AcceptedParentSnapshot, FrozenParentReauthoringAuthority, ParentCompletionEntity,
@@ -133,6 +133,29 @@ pub(super) enum LifecycleError {
         expected: u64,
         observed: u64,
     },
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the atomic create service precedes its public MCP route in the later issue routing task"
+        )
+    )]
+    IssueRequestTooLarge {
+        maximum: usize,
+        observed: usize,
+    },
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the atomic create service precedes its public MCP route in the later issue routing task"
+        )
+    )]
+    IssueResponseTooLarge {
+        maximum: usize,
+        observed: usize,
+    },
+    IssueReferenceBackend(String),
     UnknownIssue(IssueId),
     IssueAttachmentMismatch {
         issue_id: IssueId,
@@ -255,6 +278,17 @@ impl fmt::Display for LifecycleError {
                 formatter,
                 "issue revision is stale: expected {expected}, observed {observed}"
             ),
+            Self::IssueRequestTooLarge { maximum, observed } => write!(
+                formatter,
+                "normalized issue request is {observed} bytes; the maximum is {maximum}"
+            ),
+            Self::IssueResponseTooLarge { maximum, observed } => write!(
+                formatter,
+                "complete issue response is {observed} bytes; the maximum is {maximum}"
+            ),
+            Self::IssueReferenceBackend(reason) => {
+                write!(formatter, "issue reference validation failed: {reason}")
+            }
             Self::UnknownIssue(issue_id) => {
                 write!(formatter, "issue '{}' does not exist", issue_id.as_str())
             }
@@ -730,6 +764,9 @@ enum RoleEventPayload {
     IssueCreated {
         mutation: Box<IssueMutationEvent>,
     },
+    IssueBatchCreated {
+        mutation: Box<IssueCreateBatchEvent>,
+    },
     IssueEdited {
         mutation: Box<IssueMutationEvent>,
     },
@@ -792,6 +829,7 @@ impl RoleEventPayload {
                 MutationClassification::LifecycleParentReauthoringReturned
             }
             Self::IssueCreated { .. }
+            | Self::IssueBatchCreated { .. }
             | Self::IssueEdited { .. }
             | Self::IssueCommented { .. }
             | Self::IssueStateChanged { .. } => MutationClassification::LifecycleIssueMutation,
@@ -813,6 +851,9 @@ impl RoleEventPayload {
 
     fn issue_command_relation(&self) -> Option<(&'static str, &HierarchyPath)> {
         match self {
+            Self::IssueBatchCreated { mutation } => {
+                Some(("issue_created", mutation.subject_path()))
+            }
             Self::IssueCreated { mutation } => Some(("issue_created", mutation.command.path())),
             Self::IssueEdited { mutation } => Some(("issue_edited", mutation.command.path())),
             Self::IssueCommented { mutation } => Some(("issue_commented", mutation.command.path())),
@@ -4215,6 +4256,32 @@ pub(super) async fn append_issue_event_in_transaction(
     .await
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the atomic create service precedes its public MCP route in the later issue routing task"
+    )
+)]
+pub(super) async fn append_issue_create_batch_event_in_transaction(
+    connection: &Connection,
+    mutation: &IssueCreateBatchEvent,
+) -> Result<u64, LifecycleError> {
+    let payload = RoleEventPayload::IssueBatchCreated {
+        mutation: Box::new(mutation.clone()),
+    };
+    append_role_event_with_id_in_transaction(
+        connection,
+        &mutation.workspace_id,
+        "issue_created",
+        mutation.subject_path(),
+        &payload,
+        &payload,
+        &mutation.role_event_id,
+    )
+    .await
+}
+
 async fn begin_role_event_mutation<'connection>(
     connection: &'connection mut Connection,
     classification: MutationClassification,
@@ -4581,6 +4648,28 @@ async fn append_role_event_in_transaction<C: Serialize>(
     command: &C,
     payload: &RoleEventPayload,
 ) -> Result<u64, LifecycleError> {
+    let event_id = EventId::generate();
+    append_role_event_with_id_in_transaction(
+        connection,
+        workspace_id,
+        command_kind,
+        subject,
+        command,
+        payload,
+        &event_id,
+    )
+    .await
+}
+
+async fn append_role_event_with_id_in_transaction<C: Serialize>(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    command_kind: &str,
+    subject: &HierarchyPath,
+    command: &C,
+    payload: &RoleEventPayload,
+    event_id: &EventId,
+) -> Result<u64, LifecycleError> {
     let command_json = serde_json::to_string(command)?;
     let command_digest = sha256::digest_hex(command_json.as_bytes());
     let mut prior = connection
@@ -4610,7 +4699,6 @@ async fn append_role_event_in_transaction<C: Serialize>(
         Vec::new(),
     )
     .await?;
-    let event_id = EventId::generate();
     connection
         .sql_execute(
             "INSERT INTO coordination_role_events (
@@ -4634,7 +4722,7 @@ async fn append_role_event_in_transaction<C: Serialize>(
         connection,
         workspace_id,
         payload,
-        &event_id,
+        event_id,
         event_sequence,
         workspace_sequence,
     )
@@ -4968,6 +5056,17 @@ async fn apply_role_payload(
                 workspace_id,
                 mutation,
                 IssueOperation::Create,
+                event_id,
+                event_sequence,
+                workspace_sequence,
+            )
+            .await?;
+        }
+        RoleEventPayload::IssueBatchCreated { mutation } => {
+            reducer::issues::apply_issue_create_batch(
+                connection,
+                workspace_id,
+                mutation,
                 event_id,
                 event_sequence,
                 workspace_sequence,

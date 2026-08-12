@@ -157,6 +157,49 @@ pub(super) async fn inspect_worktree(
         .map_err(GitAdapterError::Join)?
 }
 
+pub(super) async fn issue_file_exists(
+    worktree_root: &CanonicalRepositoryRoot,
+    path: &RepositoryRelativePath,
+) -> Result<bool, GitAdapterError> {
+    let root = PathBuf::from(worktree_root.as_str());
+    let relative = PathBuf::from(path.as_str());
+    tokio::task::spawn_blocking(move || {
+        let candidate = root.join(relative);
+        let Ok(candidate) = candidate.canonicalize() else {
+            return Ok(false);
+        };
+        Ok(candidate.starts_with(&root) && candidate.is_file())
+    })
+    .await
+    .map_err(GitAdapterError::Join)?
+}
+
+pub(super) async fn issue_commit_exists(
+    worktree_root: &CanonicalRepositoryRoot,
+    object_id: &GitObjectId,
+) -> Result<bool, GitAdapterError> {
+    let root = PathBuf::from(worktree_root.as_str());
+    let object_id = object_id.clone();
+    tokio::task::spawn_blocking(move || {
+        let repository = gix::open_opts(
+            root,
+            gix::open::Options::isolated()
+                .strict_config(true)
+                .bail_if_untrusted(true),
+        )
+        .map_err(|error| GitAdapterError::Open(error.to_string()))?;
+        let Ok(object) = repository.rev_parse_single(object_id.as_str()) else {
+            return Ok(false);
+        };
+        let Ok(object) = object.object() else {
+            return Ok(false);
+        };
+        Ok(object.try_into_commit().is_ok())
+    })
+    .await
+    .map_err(GitAdapterError::Join)?
+}
+
 pub(super) fn inspect_worktree_blocking(
     path: &Path,
 ) -> Result<RepositoryObservation, GitAdapterError> {
