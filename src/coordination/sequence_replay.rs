@@ -6,7 +6,7 @@ use super::{
     bootstrap_tests::{child_entry, project_entry, strict_packet},
     domain::{CanonicalRepositoryRoot, WorkspaceId},
     path::HierarchyPath,
-    role::SequenceEditInput,
+    role::{SequenceEditInput, SequenceEditResult},
     sequence::{AuthoredSequenceEdits, NormalizedSequenceEdits},
     store::{CoordinationStore, CoordinationStoreError},
     transaction_boundary::StoreSql as _,
@@ -19,7 +19,16 @@ async fn sequence_ledger_replays_exact_projection() {
         .await
         .unwrap();
     let (workspace, sequence) = import_sequence(&store, "P09", "replay").await;
-    author_graph(&store, &workspace, &sequence).await;
+    let live_results = author_graph_results(&store, &workspace, &sequence).await;
+    let receipt_results_before = sequence_receipt_results(&store).await;
+    assert_eq!(live_results.len(), receipt_results_before.len());
+    for (live, stored) in live_results.iter().zip(&receipt_results_before) {
+        assert_eq!(
+            serde_json::to_vec(live).unwrap(),
+            stored.as_bytes(),
+            "live sequence result and persisted canonical receipt bytes differ"
+        );
+    }
     let before = sequence_projection_bytes(&store).await;
     let authority_before = table_count(&store, "coordination_sequence_events", &workspace).await;
     let receipts_before = table_count(&store, "coordination_sequence_receipts", &workspace).await;
@@ -28,11 +37,19 @@ async fn sequence_ledger_replays_exact_projection() {
     let restarted = CoordinationStore::open_isolated(&family.database)
         .await
         .expect("exact sequence ledger reopens");
+    assert_eq!(
+        sequence_receipt_results(&restarted).await,
+        receipt_results_before
+    );
     assert_eq!(sequence_projection_bytes(&restarted).await, before);
     restarted
         .rebuild_projections()
         .await
         .expect("exact sequence ledger rebuilds");
+    assert_eq!(
+        sequence_receipt_results(&restarted).await,
+        receipt_results_before
+    );
     assert_eq!(sequence_projection_bytes(&restarted).await, before);
     assert_eq!(
         table_count(&restarted, "coordination_sequence_events", &workspace).await,
@@ -184,8 +201,16 @@ async fn author_graph(
     workspace: &WorkspaceId,
     sequence: &HierarchyPath,
 ) {
+    let _ = author_graph_results(store, workspace, sequence).await;
+}
+
+async fn author_graph_results(
+    store: &CoordinationStore,
+    workspace: &WorkspaceId,
+    sequence: &HierarchyPath,
+) -> Vec<SequenceEditResult> {
     let cursor = store.workspace_cursor(workspace).await.unwrap();
-    store
+    let first = store
         .edit_sequence(
             workspace,
             sequence,
@@ -209,7 +234,7 @@ async fn author_graph(
         )
         .await
         .unwrap();
-    store
+    let second = store
         .edit_sequence(
             workspace,
             sequence,
@@ -235,6 +260,7 @@ async fn author_graph(
         )
         .await
         .unwrap();
+    vec![first, second]
 }
 
 fn edits(sequence: &HierarchyPath, operations: Vec<SequenceEditInput>) -> NormalizedSequenceEdits {
@@ -266,6 +292,23 @@ async fn sequence_projection_bytes(store: &CoordinationStore) -> Vec<u8> {
     super::sequence_storage::projection_snapshot_bytes(&connection)
         .await
         .unwrap()
+}
+
+async fn sequence_receipt_results(store: &CoordinationStore) -> Vec<String> {
+    let connection = store.database.connect().unwrap();
+    let mut rows = connection
+        .sql_query(
+            "SELECT result_json FROM coordination_sequence_receipts
+             ORDER BY workspace_id, workspace_sequence",
+            Vec::<Value>::new(),
+        )
+        .await
+        .unwrap();
+    let mut results = Vec::new();
+    while let Some(row) = rows.next().await.unwrap() {
+        results.push(row.get::<String>(0).unwrap());
+    }
+    results
 }
 
 async fn table_count(store: &CoordinationStore, table: &str, workspace: &WorkspaceId) -> u64 {

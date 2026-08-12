@@ -770,8 +770,11 @@ mod tests {
             CanonicalRepositoryRoot, CommandId, EntityId, NormalizedCommand, Title,
             WorkspaceAllocationCursor, WorkspaceDisplayLabel, WorkspaceProvenanceKey,
         },
+        path::HierarchyPath,
+        role::SequenceEditInput,
         runtime::{CoordinationRuntimeConfig, DEFAULT_DASHBOARD_ADDRESS},
         schema::{CANONICAL_SCHEMA_IDENTITY, SchemaObject},
+        sequence::AuthoredSequenceEdits,
         shared_runtime,
         store::{CoordinationStore, CoordinationStoreError},
     };
@@ -1466,6 +1469,178 @@ mod tests {
             .expect("restore exact immutable-receipt trigger");
     }
 
+    async fn create_sequence_receipt_ledger(path: &Path) -> CoordinationStore {
+        let store = CoordinationStore::open_isolated(path)
+            .await
+            .expect("file-backed exact-v8 store");
+        let sequence = HierarchyPath::parse("P01/I01/S01").expect("sequence path");
+        let workspace = store
+            .import_test_packet(
+                strict_packet(
+                    "P01",
+                    vec![
+                        project_entry("P01"),
+                        child_entry("P01/I01", "Receipt integrity initiative"),
+                        child_entry("P01/I01/S01", "Receipt integrity sequence"),
+                    ],
+                    Vec::new(),
+                ),
+                CanonicalRepositoryRoot::normalize("/workspace/sequence-receipt")
+                    .expect("canonical import repository"),
+            )
+            .await
+            .expect("imported sequence hierarchy");
+        let cursor = store
+            .workspace_cursor(&workspace)
+            .await
+            .expect("workspace allocation cursor");
+        let edits = AuthoredSequenceEdits::new(vec![
+            serde_json::from_value::<SequenceEditInput>(json!({
+                "operation": "declare_cycle",
+                "title": "Receipt integrity cycle",
+                "outcome": "Canonical receipt",
+                "repository": "surgeist-agent",
+                "specification_sections": ["P09-S09.2"],
+                "entry_conditions": ["Reviewed plan"],
+                "exit_evidence": ["Focused tests"],
+                "handoff": "Candidate"
+            }))
+            .expect("sequence declaration"),
+        ])
+        .expect("authored sequence edit")
+        .normalize(&sequence)
+        .expect("normalized sequence edit");
+        store
+            .edit_sequence(
+                &workspace,
+                &sequence,
+                0,
+                Some(cursor),
+                edits,
+                None,
+                Vec::new(),
+                Vec::new(),
+            )
+            .await
+            .expect("persisted sequence edit");
+        store
+    }
+
+    async fn sequence_receipt_event_sequence(store: &CoordinationStore) -> u64 {
+        let connection = store.database.connect().expect("receipt read connection");
+        let mut rows = connection
+            .sql_query(
+                "SELECT sequence FROM coordination_sequence_events LIMIT 1",
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("sequence event query");
+        u64::try_from(
+            rows.next()
+                .await
+                .expect("sequence event row")
+                .expect("sequence event")
+                .get::<i64>(0)
+                .expect("sequence event number"),
+        )
+        .expect("nonnegative sequence event number")
+    }
+
+    async fn sequence_receipt_result_json(store: &CoordinationStore) -> String {
+        let connection = store.database.connect().expect("receipt read connection");
+        let mut rows = connection
+            .sql_query(
+                "SELECT result_json FROM coordination_sequence_receipts LIMIT 1",
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("sequence receipt query");
+        rows.next()
+            .await
+            .expect("sequence receipt row")
+            .expect("sequence receipt")
+            .get::<String>(0)
+            .expect("sequence receipt result JSON")
+    }
+
+    async fn replace_sequence_receipt_result_preserving_schema(
+        store: &CoordinationStore,
+        result_json: String,
+    ) {
+        let connection = store
+            .database
+            .connect()
+            .expect("receipt corruption connection");
+        let mut rows = connection
+            .sql_query(
+                "SELECT sql FROM sqlite_schema
+                 WHERE type = 'trigger'
+                   AND name = 'coordination_sequence_receipts_no_update'
+                 LIMIT 1",
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("receipt trigger query");
+        let trigger_sql = rows
+            .next()
+            .await
+            .expect("receipt trigger row")
+            .expect("receipt update trigger")
+            .get::<String>(0)
+            .expect("receipt trigger SQL");
+        connection
+            .sql_execute_batch("DROP TRIGGER coordination_sequence_receipts_no_update;")
+            .await
+            .expect("drop immutable sequence-receipt trigger");
+        connection
+            .sql_execute(
+                "UPDATE coordination_sequence_receipts SET result_json = ?",
+                vec![Value::Text(result_json)],
+            )
+            .await
+            .expect("replace sequence-receipt result");
+        connection
+            .sql_execute_batch(&trigger_sql)
+            .await
+            .expect("restore exact immutable sequence-receipt trigger");
+    }
+
+    async fn remove_sequence_receipt(store: &CoordinationStore) {
+        let connection = store
+            .database
+            .connect()
+            .expect("receipt corruption connection");
+        connection
+            .sql_execute_batch(
+                "INSERT INTO coordination_purge_guard (workspace_id)
+                 SELECT workspace_id FROM coordination_sequence_receipts LIMIT 1;
+                 DELETE FROM coordination_sequence_receipts;
+                 DELETE FROM coordination_purge_guard;",
+            )
+            .await
+            .expect("remove sequence receipt through purge guard");
+    }
+
+    async fn add_extra_sequence_receipt(store: &CoordinationStore) {
+        let connection = store
+            .database
+            .connect()
+            .expect("receipt corruption connection");
+        connection
+            .sql_execute(
+                "INSERT INTO coordination_sequence_receipts (
+                    workspace_id, event_id, workspace_sequence, sequence_path,
+                    generation, command_digest, result_json
+                 )
+                 SELECT workspace_id, ?, workspace_sequence + 1000, sequence_path,
+                        generation, command_digest, result_json
+                 FROM coordination_sequence_receipts LIMIT 1",
+                vec![Value::Text(Uuid::now_v7().to_string())],
+            )
+            .await
+            .expect("insert unmatched sequence receipt");
+    }
+
     async fn replace_payload_preserving_schema(
         store: &CoordinationStore,
         sequence: u64,
@@ -2098,6 +2273,78 @@ mod tests {
             "import receipt does not preserve its exact request and result",
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn sequence_receipt_changed_result_rejects_exact_v8_startup_without_mutation() {
+        let root = TestRoot::new("p09-c04-t03-corrupt-sequence-result");
+        let database = root.database();
+        let store = create_sequence_receipt_ledger(&database).await;
+        let event_sequence = sequence_receipt_event_sequence(&store).await;
+        let mut result =
+            serde_json::from_str::<JsonValue>(&sequence_receipt_result_json(&store).await)
+                .expect("sequence receipt result JSON");
+        result["operation"] = json!("changed");
+        replace_sequence_receipt_result_preserving_schema(
+            &store,
+            serde_json::to_string(&result).expect("changed sequence receipt result"),
+        )
+        .await;
+        drop(store);
+
+        assert_corrupt_ledger_rejection(
+            &root,
+            &database,
+            event_sequence,
+            "sequence receipt result differs from its immutable event",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn sequence_receipt_noncanonical_result_bytes_reject_exact_v8_startup_without_mutation() {
+        let root = TestRoot::new("p09-c04-t03-noncanonical-sequence-result");
+        let database = root.database();
+        let store = create_sequence_receipt_ledger(&database).await;
+        let event_sequence = sequence_receipt_event_sequence(&store).await;
+        let result_json = sequence_receipt_result_json(&store).await;
+        replace_sequence_receipt_result_preserving_schema(&store, format!(" {result_json}")).await;
+        drop(store);
+
+        assert_corrupt_ledger_rejection(
+            &root,
+            &database,
+            event_sequence,
+            "sequence receipt result differs from its immutable event",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn sequence_receipt_missing_or_extra_rejects_exact_v8_startup_without_mutation() {
+        for corruption in ["missing", "extra"] {
+            let root = TestRoot::new(&format!("p09-c04-t03-{corruption}-sequence-receipt"));
+            let database = root.database();
+            let store = create_sequence_receipt_ledger(&database).await;
+            let event_sequence = sequence_receipt_event_sequence(&store).await;
+            let (sequence, reason) = match corruption {
+                "missing" => {
+                    remove_sequence_receipt(&store).await;
+                    (
+                        event_sequence,
+                        "sequence fact, role envelope, and receipt differ",
+                    )
+                }
+                "extra" => {
+                    add_extra_sequence_receipt(&store).await;
+                    (0, "sequence receipt has no authority fact")
+                }
+                _ => unreachable!(),
+            };
+            drop(store);
+
+            assert_corrupt_ledger_rejection(&root, &database, sequence, reason).await;
+        }
     }
 
     #[tokio::test]

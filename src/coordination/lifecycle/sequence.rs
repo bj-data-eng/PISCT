@@ -173,20 +173,24 @@ async fn edit_sequence_in_transaction(
         .checked_add(1)
         .ok_or_else(|| LifecycleError::Corrupt("sequence generation overflow".into()))?;
     let final_cursor = advance_cursor(cursor, edits.declaration_count())?;
-    let result = SequenceEditResult {
-        operation: "sequence_edited".into(),
-        path: path.to_string(),
+    let event = SequenceEditedEvent {
+        sequence_path: path.clone(),
         generation,
-        workspace_cursor: final_cursor.get(),
-        allocated_paths: allocated_paths.iter().map(ToString::to_string).collect(),
+        workspace_cursor: final_cursor,
+        allocated_paths,
+        tombstoned_paths: application.tombstoned_paths,
+        declarations: application.declarations,
+        edges: application.edges,
         sequence_digest: application.digest.as_str().to_owned(),
+        document_was_edited: document_command.is_some(),
     };
-    let result_bytes = serde_json::to_vec(&result)?;
-    if result_bytes.len() > 1_048_576 {
+    let (result, result_json) =
+        crate::coordination::sequence_storage::canonical_sequence_edit_result(&event)?;
+    if result_json.len() > 1_048_576 {
         return Err(
             crate::coordination::sequence::SequenceModelError::ResponseTooLarge {
                 maximum: 1_048_576,
-                observed: result_bytes.len(),
+                observed: result_json.len(),
             }
             .into(),
         );
@@ -198,7 +202,7 @@ async fn edit_sequence_in_transaction(
 
     let event_id = EventId::generate();
     let mut allocation_cursor = cursor;
-    for allocated_path in &allocated_paths {
+    for allocated_path in &event.allocated_paths {
         allocation_cursor = allocation_cursor.checked_next()?;
         insert_allocation_history(
             connection,
@@ -236,17 +240,6 @@ async fn edit_sequence_in_transaction(
             ));
         }
     }
-    let event = SequenceEditedEvent {
-        sequence_path: path.clone(),
-        generation,
-        workspace_cursor: final_cursor,
-        allocated_paths,
-        tombstoned_paths: application.tombstoned_paths,
-        declarations: application.declarations,
-        edges: application.edges,
-        sequence_digest: application.digest.as_str().to_owned(),
-        document_was_edited: document_command.is_some(),
-    };
     let payload = RoleEventPayload::SequenceEdited {
         edit: Box::new(event),
     };

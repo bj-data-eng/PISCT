@@ -58,16 +58,9 @@ struct StoredSequenceEvent {
     fact_json: String,
 }
 
-pub(super) async fn apply_sequence_edit(
-    connection: &Connection,
-    workspace_id: &WorkspaceId,
-    event_id: &EventId,
-    event_sequence: u64,
-    workspace_sequence: u64,
+pub(super) fn canonical_sequence_edit_result(
     edit: &SequenceEditedEvent,
-) -> Result<(), LifecycleError> {
-    let fact_json = serde_json::to_string(edit)?;
-    let command_digest = role_command_digest(connection, event_id).await?;
+) -> Result<(SequenceEditResult, String), LifecycleError> {
     let result = SequenceEditResult {
         operation: "sequence_edited".to_owned(),
         path: edit.sequence_path.to_string(),
@@ -81,6 +74,20 @@ pub(super) async fn apply_sequence_edit(
         sequence_digest: edit.sequence_digest.clone(),
     };
     let result_json = serde_json::to_string(&result)?;
+    Ok((result, result_json))
+}
+
+pub(super) async fn apply_sequence_edit(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    event_id: &EventId,
+    event_sequence: u64,
+    workspace_sequence: u64,
+    edit: &SequenceEditedEvent,
+) -> Result<(), LifecycleError> {
+    let fact_json = serde_json::to_string(edit)?;
+    let command_digest = role_command_digest(connection, event_id).await?;
+    let (_, result_json) = canonical_sequence_edit_result(edit)?;
 
     let inserted = connection
         .sql_execute(
@@ -790,6 +797,35 @@ async fn validate_receipts(connection: &Connection) -> Result<(), CoordinationSt
             sequence,
             "sequence fact, role envelope, and receipt differ",
         ));
+    }
+    let mut results = connection
+        .sql_query(
+            "SELECT event.sequence, event.fact_json, receipt.result_json
+             FROM coordination_sequence_events event
+             JOIN coordination_sequence_receipts receipt
+               ON receipt.workspace_id = event.workspace_id
+              AND receipt.event_id = event.event_id
+              AND receipt.workspace_sequence = event.workspace_sequence
+             ORDER BY event.sequence",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    while let Some(row) = results.next().await? {
+        let sequence = u64::try_from(row.get::<i64>(0)?).unwrap_or(0);
+        let edit = serde_json::from_str::<SequenceEditedEvent>(&row.get::<String>(1)?)
+            .map_err(|error| corrupt(sequence, format!("invalid sequence event fact: {error}")))?;
+        let (_, expected_result_json) = canonical_sequence_edit_result(&edit).map_err(|error| {
+            corrupt(
+                sequence,
+                format!("invalid sequence receipt result: {error}"),
+            )
+        })?;
+        if row.get::<String>(2)? != expected_result_json {
+            return Err(corrupt(
+                sequence,
+                "sequence receipt result differs from its immutable event",
+            ));
+        }
     }
     let mut extra = connection
         .sql_query(
