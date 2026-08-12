@@ -13,9 +13,10 @@ use super::{
 };
 use crate::coordination::{
     domain::{GitObjectId, RepositoryRelativePath},
-    git_span::AssignmentGitBasis,
+    git_span::{AssignmentGitBasis, GitPathChangeKind},
     process::{ProcessOutcome, ProcessOutput, ProcessRequest, TimeoutCleanup, execute},
     renderer::GeneratedProjectCandidate,
+    role::{GenerationDriftFact, GenerationDriftKind},
 };
 
 use super::GeneratedMutationCleanupDisposition;
@@ -249,8 +250,17 @@ pub(super) async fn apply_and_commit(
             "{command_diagnostic} without advancing HEAD"
         )));
     }
-    if let Err(reason) = exact_generated_candidate_at_head(operation, basis, &observation).await {
-        return Ok(swap.preserve_ambiguity(Some(observation.head_commit().clone()), reason));
+    match exact_generated_candidate_at_head(operation, basis, &observation).await {
+        Ok(()) => {}
+        Err(ExactGeneratedCandidateError::StaleGenerationBasis) => {
+            return Ok(swap.preserve_ambiguity(
+                Some(observation.head_commit().clone()),
+                "persisted ordered drift facts changed during generated commit".to_owned(),
+            ));
+        }
+        Err(ExactGeneratedCandidateError::Ambiguous(reason)) => {
+            return Ok(swap.preserve_ambiguity(Some(observation.head_commit().clone()), reason));
+        }
     }
     let commit = observation.head_commit().clone();
     tokio::task::spawn_blocking(move || swap.finish())
@@ -333,7 +343,15 @@ pub(super) fn validate_current_drift_basis(
             unexpected.path().to_owned(),
         ));
     }
-    if preview.digest() != operation.metadata.prior_drift_digest {
+    let Some(persisted_drift) = operation.metadata.drift.as_ref() else {
+        return Err(GitOperationError::StaleGenerationBasis);
+    };
+    let observed_basis = candidate.generation_preview_from_drift(&preview);
+    if observed_basis.basis().snapshot_digest != operation.snapshot_digest.as_str()
+        || observed_basis.basis().candidate_digest != operation.metadata.candidate_digest.as_str()
+        || observed_basis.basis().drift_digest != operation.metadata.prior_drift_digest.as_str()
+        || observed_basis.drift() != persisted_drift
+    {
         return Err(GitOperationError::StaleGenerationBasis);
     }
     Ok(())
@@ -405,11 +423,27 @@ impl PreparedTreeSwap {
     }
 }
 
+pub(super) enum ExactGeneratedCandidateError {
+    StaleGenerationBasis,
+    Ambiguous(String),
+}
+
+impl From<String> for ExactGeneratedCandidateError {
+    fn from(reason: String) -> Self {
+        Self::Ambiguous(reason)
+    }
+}
+
 pub(super) async fn exact_generated_candidate_at_head(
     operation: &StoredGeneratedOperation,
     basis: &AssignmentGitBasis,
     observation: &super::super::git_adapter::RepositoryObservation,
-) -> Result<(), String> {
+) -> Result<(), ExactGeneratedCandidateError> {
+    let persisted_drift = operation
+        .metadata
+        .drift
+        .as_ref()
+        .ok_or(ExactGeneratedCandidateError::StaleGenerationBasis)?;
     validate_operation_identity(operation, basis, observation)
         .map_err(|error| error.to_string())?;
 
@@ -427,7 +461,8 @@ pub(super) async fn exact_generated_candidate_at_head(
             "observed tree '{}' does not match persisted candidate tree '{}'",
             observation.head_tree().as_str(),
             candidate_tree.as_str()
-        ));
+        )
+        .into());
     }
 
     let worktree_root = operation.worktree_root.clone();
@@ -464,21 +499,48 @@ pub(super) async fn exact_generated_candidate_at_head(
     if &stable.final_observation != observation {
         return Err(
             "repository ref, HEAD, tree, status, or worktree changed during generated span derivation"
-                .to_owned(),
+                .to_owned()
+                .into(),
         );
     }
     let [derived_commit] = stable.span.commits() else {
         return Err(format!(
             "generated recovery requires exactly one commit, observed {}",
             stable.span.commits().len()
-        ));
+        )
+        .into());
     };
     if stable.span.head() != observation.head_commit()
         || derived_commit.object_id() != observation.head_commit()
         || derived_commit.parents() != [operation.expected_head.clone()]
         || derived_commit.tree_id() != &candidate_tree
     {
-        return Err("derived generated span does not match the exact candidate commit".to_owned());
+        return Err(
+            "derived generated span does not match the exact candidate commit"
+                .to_owned()
+                .into(),
+        );
+    }
+    let recovered_drift = derived_commit
+        .changes()
+        .iter()
+        .map(|change| {
+            let kind = match change.kind() {
+                GitPathChangeKind::Added => GenerationDriftKind::Added,
+                GitPathChangeKind::Modified => GenerationDriftKind::Modified,
+                GitPathChangeKind::Deleted => GenerationDriftKind::Deleted,
+                GitPathChangeKind::TypeChanged => {
+                    return Err(ExactGeneratedCandidateError::StaleGenerationBasis);
+                }
+            };
+            Ok(GenerationDriftFact {
+                kind,
+                path: change.path().as_str().to_owned(),
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if &recovered_drift != persisted_drift {
+        return Err(ExactGeneratedCandidateError::StaleGenerationBasis);
     }
 
     Ok(())

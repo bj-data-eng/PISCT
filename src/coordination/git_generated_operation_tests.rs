@@ -308,6 +308,116 @@ async fn legacy_generated_retry_without_persisted_drift_fails_closed_without_mut
 }
 
 #[tokio::test]
+async fn generated_reconciliation_and_commit_recovery_require_exact_persisted_drift_without_mutation()
+ {
+    for recover_committed_head in [false, true] {
+        for remove_drift in [false, true] {
+            let repository = generated_repository();
+            let (store, workspace_id) = registered_store(&repository).await;
+            let assignment = store
+                .checkout_git_assignment(checkout_request_with_paths(
+                    &workspace_id,
+                    repository.canonical_path(),
+                    "T05",
+                    &["plans/P02-generated"],
+                    ActionKind::Generate,
+                ))
+                .await
+                .expect("generated checkout");
+            let prepared = store
+                .prepare_generated_operation(
+                    assignment.assignment_id(),
+                    &generated_candidate("exact persisted drift recovery\n"),
+                )
+                .await
+                .expect("prepared operation");
+            if recover_committed_head {
+                assert!(matches!(
+                    store
+                        .advance_generated_operation(
+                            prepared.id(),
+                            GeneratedOperationStop::AfterGitCommitBeforeJournal,
+                        )
+                        .await,
+                    Err(GitOperationError::InterruptedAfterGitCommit)
+                ));
+            }
+
+            let connection = store.database.connect().expect("metadata connection");
+            let mut rows = connection
+                .sql_query(
+                    "SELECT target_json FROM coordination_git_operations WHERE operation_id = ?",
+                    vec![turso::Value::Text(prepared.id().to_string())],
+                )
+                .await
+                .expect("prepared metadata query");
+            let target_json = rows
+                .next()
+                .await
+                .expect("prepared metadata row read")
+                .expect("prepared metadata row")
+                .get::<String>(0)
+                .expect("prepared metadata");
+            let mut metadata =
+                serde_json::from_str::<serde_json::Value>(&target_json).expect("metadata JSON");
+            let metadata = metadata.as_object_mut().expect("metadata object");
+            if remove_drift {
+                assert!(
+                    metadata.remove("drift").is_some(),
+                    "fixture must remove persisted ordered drift facts"
+                );
+            } else {
+                let drift = metadata
+                    .get_mut("drift")
+                    .and_then(serde_json::Value::as_array_mut)
+                    .expect("persisted ordered drift facts");
+                assert!(drift.len() > 1, "fixture requires reorderable drift facts");
+                drift.reverse();
+            }
+            connection
+                .sql_execute(
+                    "UPDATE coordination_git_operations SET target_json = ? WHERE operation_id = ?",
+                    vec![
+                        turso::Value::Text(
+                            serde_json::to_string(&metadata).expect("altered metadata JSON"),
+                        ),
+                        turso::Value::Text(prepared.id().to_string()),
+                    ],
+                )
+                .await
+                .expect("alter prepared metadata");
+
+            let head_before = repository.head();
+            let durable_before = generated_reconciliation_footprint(
+                &store,
+                prepared.id(),
+                assignment.assignment_id(),
+            )
+            .await;
+            assert!(matches!(
+                store.reconcile_generated_operation(prepared.id()).await,
+                Err(GitOperationError::StaleGenerationBasis)
+            ));
+            assert_eq!(
+                repository.head(),
+                head_before,
+                "rejected reconciliation changed HEAD"
+            );
+            assert_eq!(
+                generated_reconciliation_footprint(
+                    &store,
+                    prepared.id(),
+                    assignment.assignment_id(),
+                )
+                .await,
+                durable_before,
+                "rejected reconciliation changed journal, event, attribution, or result state"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn generated_apply_revalidates_exact_drift_before_swapping() {
     let repository = generated_repository();
     let (store, workspace_id) = registered_store(&repository).await;
@@ -975,6 +1085,42 @@ async fn generated_operation_state(
     (
         row.get::<String>(0).expect("generated operation state"),
         row.get::<i64>(1).expect("generated journal event count"),
+    )
+}
+
+async fn generated_reconciliation_footprint(
+    store: &super::store::CoordinationStore,
+    operation_id: &super::domain::GitOperationId,
+    assignment_id: &super::domain::AssignmentId,
+) -> (String, Option<String>, i64, i64) {
+    let connection = store.database.connect().expect("footprint connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT operation.state, operation.resulting_commit,
+                    (SELECT COUNT(*) FROM coordination_git_events event
+                     WHERE event.operation_id = operation.operation_id),
+                    (SELECT COUNT(*) FROM coordination_git_spans span
+                     WHERE span.assignment_id = ?)
+             FROM coordination_git_operations operation
+             WHERE operation.operation_id = ?",
+            vec![
+                turso::Value::Text(assignment_id.to_string()),
+                turso::Value::Text(operation_id.to_string()),
+            ],
+        )
+        .await
+        .expect("reconciliation footprint query");
+    let row = rows
+        .next()
+        .await
+        .expect("reconciliation footprint row read")
+        .expect("reconciliation footprint row");
+    (
+        row.get::<String>(0).expect("generated operation state"),
+        row.get::<Option<String>>(1)
+            .expect("generated resulting commit"),
+        row.get::<i64>(2).expect("generated journal event count"),
+        row.get::<i64>(3).expect("generated attribution count"),
     )
 }
 

@@ -37,9 +37,9 @@ use super::{
 mod generated_commit;
 
 use generated_commit::{
-    GeneratedCommitDisposition, GeneratedCommitExecution, GeneratedHeadDecision,
-    align_generated_path_in_index, apply_and_commit, exact_generated_candidate_at_head,
-    generated_swap_paths, validate_current_drift_basis,
+    ExactGeneratedCandidateError, GeneratedCommitDisposition, GeneratedCommitExecution,
+    GeneratedHeadDecision, align_generated_path_in_index, apply_and_commit,
+    exact_generated_candidate_at_head, generated_swap_paths, validate_current_drift_basis,
 };
 
 const GIT_LOCAL_MUTATION_DEADLINE: Duration = Duration::from_secs(120);
@@ -795,16 +795,22 @@ impl CoordinationStore {
                             .to_owned(),
                     ));
                 }
-                if let Err(reason) =
-                    exact_generated_candidate_at_head(&operation, &basis.basis, &observation).await
+                match exact_generated_candidate_at_head(&operation, &basis.basis, &observation)
+                    .await
                 {
-                    return Err(GitOperationError::ambiguous_generated_commit(
-                        operation.expected_head.clone(),
-                        Some(observation.head_commit().clone()),
-                        candidate_path,
-                        backup_path,
-                        reason,
-                    ));
+                    Ok(()) => {}
+                    Err(ExactGeneratedCandidateError::StaleGenerationBasis) => {
+                        return Err(GitOperationError::StaleGenerationBasis);
+                    }
+                    Err(ExactGeneratedCandidateError::Ambiguous(reason)) => {
+                        return Err(GitOperationError::ambiguous_generated_commit(
+                            operation.expected_head.clone(),
+                            Some(observation.head_commit().clone()),
+                            candidate_path,
+                            backup_path,
+                            reason,
+                        ));
+                    }
                 }
                 observation.head_commit().clone()
             }
