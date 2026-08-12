@@ -168,8 +168,9 @@ the exact Process audit.
     cursor before any row is returned;
   - defaults appear only on omitted whole first-page inputs; unknown, null, partial,
     duplicate, malformed, stale, and oversized inputs use the closed error partition;
-  - concise output uses the shared ASCII JSON-string grammar with guards at the line
-    head; structured output is semantically equivalent; no indivisible row is split;
+  - workspace, scope, and review records are concise-only in the shared ASCII
+    JSON-string grammar; recovery alone has its closed structured result; no duplicate
+    structured status mirror exists and no indivisible row is split;
   - reads are transactionally pinned and perform no writes.
 - Exact commands:
   1. `cargo test --offline --locked --lib coordination::status_tests -- --nocapture`
@@ -244,14 +245,15 @@ the exact Process audit.
 - Intended behavior/outcome: make the central loop self-describing after selection and
   return closed structured control outcomes without duplicative prose.
 - RED evidence: add `prompt_is_concise_and_points_to_exact_guarded_calls`,
-  `verification_returns_only_the_four_closed_states`, and
+  `verification_returns_passed_failed_incomplete_or_unsafe_cleanup`, and
   `submission_receipt_is_complete_retryable_and_scope_exact`; prove current prompt,
   verify, and submit shapes cannot encode the reviewed control contract.
 - Acceptance criteria:
   - prompts lead with exact path/generation/context digest and concise relevant evidence,
     then name permitted next operations without dictating an implementation plan;
-  - verification returns exactly valid/invalid/unavailable/backend failure with bounded
-    structured evidence and no simultaneous redundant textual mirror;
+  - verification returns exactly `passed|failed|incomplete|unsafe_cleanup` with bounded
+    structured evidence and no redundant text; incomplete or unsafe cleanup never
+    becomes an ordinary failed check or exposes submission;
   - submit accepts only blocked, returned assignment, completed, accepted+clean report,
     or changes requested+report with all inapplicable fields forbidden;
   - boundary findings bind exact current T/g targets; planning findings retain frozen
