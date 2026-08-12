@@ -411,7 +411,7 @@ async fn workspace_bootstrap_initializes_issue_cursor_zero_atomically() {
     let connection = store.database.connect().expect("bootstrap readback");
     assert_eq!(
         extension_workspace_counts(&connection, None).await,
-        [0, 0, 0, 0, 0, 0, 0],
+        [0; 12],
         "a failed bootstrap must publish no issue metadata or other extension row"
     );
     assert_eq!(
@@ -427,6 +427,11 @@ async fn workspace_bootstrap_initializes_issue_cursor_zero_atomically() {
 
     let workspace_id =
         canonical_project(&store, "/workspace/issue-cursor", "Cursor project", 0).await;
+    assert_eq!(
+        extension_workspace_counts(&connection, Some(&workspace_id)).await,
+        [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+        "workspace bootstrap must seed only the final v8 issue cursor relation"
+    );
     assert_eq!(
         optional_i64(
             &connection,
@@ -444,17 +449,12 @@ async fn projection_rebuild_reseeds_zero_issue_cursor_for_every_workspace() {
     let store = CoordinationStore::open_memory_isolated()
         .await
         .expect("store");
-    let first = canonical_project(&store, "/workspace/rebuild-first", "First", 0).await;
-    let second = canonical_project(&store, "/workspace/rebuild-second", "Second", 0).await;
+    let first_repository = "/workspace/rebuild-first";
+    let second_repository = "/workspace/rebuild-second";
+    let first = canonical_project(&store, first_repository, "First", 0).await;
+    let second = canonical_project(&store, second_repository, "Second", 0).await;
     let connection = store.database.connect().expect("rebuild fixture");
-    insert_issue_fixture(&connection, &first, 7).await;
-    connection
-        .sql_execute(
-            "UPDATE coordination_issue_metadata SET issue_cursor = 9 WHERE workspace_id = ?",
-            vec![Value::Text(second.to_string())],
-        )
-        .await
-        .expect("second issue cursor fixture");
+    insert_issue_fixture(&store, first_repository).await;
 
     store
         .rebuild_projections()
@@ -479,17 +479,22 @@ async fn projection_rebuild_reseeds_zero_issue_cursor_for_every_workspace() {
     }
     assert_eq!(
         cursors,
-        [(first.to_string(), 0), (second.to_string(), 0)]
+        [(first.to_string(), 1), (second.to_string(), 0)]
             .into_iter()
             .collect::<std::collections::BTreeMap<_, _>>()
             .into_iter()
             .collect::<Vec<_>>(),
-        "rebuild must derive one zero cursor from every replayed workspace"
+        "rebuild must seed every workspace and replay authoritative issue cursors"
     );
     assert_eq!(
         extension_workspace_counts(&connection, Some(&first)).await,
-        [0, 0, 0, 1, 0, 0, 0],
-        "rebuild must clear projection-only extension state before later event replay"
+        [0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 2, 1],
+        "rebuild must restore every final v8 issue relation from authoritative event replay"
+    );
+    assert_eq!(
+        extension_workspace_counts(&connection, Some(&second)).await,
+        [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+        "rebuild must retain only a zero cursor for a workspace without issue events"
     );
 }
 
@@ -498,13 +503,14 @@ async fn workspace_purge_removes_all_extension_rows_and_receipts() {
     let store = CoordinationStore::open_memory_isolated()
         .await
         .expect("store");
-    let workspace_id = canonical_project(&store, "/workspace/purge-v7", "Purge v7", 0).await;
+    let repository = "/workspace/purge-v8";
+    let workspace_id = canonical_project(&store, repository, "Purge v8", 0).await;
     let connection = store.database.connect().expect("purge fixture");
-    insert_extension_fixture(&connection, &workspace_id, 3).await;
+    insert_extension_fixture(&store, &connection, repository, &workspace_id).await;
     assert_eq!(
         extension_workspace_counts(&connection, Some(&workspace_id)).await,
-        [1, 1, 1, 1, 1, 1, 1],
-        "fixture must populate every v7 extension relation"
+        [1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 2, 1],
+        "fixture must represent every final v8 extension relation"
     );
 
     store
@@ -514,7 +520,7 @@ async fn workspace_purge_removes_all_extension_rows_and_receipts() {
 
     assert_eq!(
         extension_workspace_counts(&connection, Some(&workspace_id)).await,
-        [0, 0, 0, 0, 0, 0, 0],
+        [0; 12],
         "purge must remove every reauthoring and issue row"
     );
 }
@@ -524,10 +530,10 @@ async fn purged_workspace_reincarnation_starts_issue_cursor_at_zero() {
     let store = CoordinationStore::open_memory_isolated()
         .await
         .expect("store");
-    let repository = "/workspace/reincarnated-v7";
+    let repository = "/workspace/reincarnated-v8";
     let old_workspace = canonical_project(&store, repository, "Old project", 0).await;
     let connection = store.database.connect().expect("reincarnation fixture");
-    insert_extension_fixture(&connection, &old_workspace, 12).await;
+    insert_extension_fixture(&store, &connection, repository, &old_workspace).await;
 
     store
         .purge_workspace(&old_workspace)
@@ -541,12 +547,12 @@ async fn purged_workspace_reincarnation_starts_issue_cursor_at_zero() {
     );
     assert_eq!(
         extension_workspace_counts(&connection, Some(&old_workspace)).await,
-        [0, 0, 0, 0, 0, 0, 0],
+        [0; 12],
         "the new incarnation must not resolve old sessions, issues, history, or receipts"
     );
     assert_eq!(
         extension_workspace_counts(&connection, Some(&new_workspace)).await,
-        [0, 0, 0, 1, 0, 0, 0],
+        [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
         "the new incarnation must start with only its zero issue cursor"
     );
     assert_eq!(
@@ -565,9 +571,10 @@ async fn extension_projection_maintenance_rolls_back_as_one_boundary() {
     let store = CoordinationStore::open_memory_isolated()
         .await
         .expect("store");
-    let workspace_id = canonical_project(&store, "/workspace/rollback-v7", "Rollback", 0).await;
+    let repository = "/workspace/rollback-v8";
+    let workspace_id = canonical_project(&store, repository, "Rollback", 0).await;
     let connection = store.database.connect().expect("rollback fixture");
-    insert_extension_fixture(&connection, &workspace_id, 4).await;
+    insert_extension_fixture(&store, &connection, repository, &workspace_id).await;
 
     with_interruption(
         MutationClassification::LifecyclePurgeWorkspace,
@@ -579,7 +586,7 @@ async fn extension_projection_maintenance_rolls_back_as_one_boundary() {
 
     assert_eq!(
         extension_workspace_counts(&connection, Some(&workspace_id)).await,
-        [1, 1, 1, 1, 1, 1, 1],
+        [1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 2, 1],
         "an interrupted purge must retain the complete extension projection"
     );
     assert_eq!(
@@ -599,7 +606,7 @@ async fn extension_projection_maintenance_rolls_back_as_one_boundary() {
         .expect("purge retry");
     assert_eq!(
         extension_workspace_counts(&connection, Some(&workspace_id)).await,
-        [0, 0, 0, 0, 0, 0, 0]
+        [0; 12]
     );
 }
 
@@ -2459,9 +2466,10 @@ async fn optional_i64(
 }
 
 async fn insert_extension_fixture(
+    store: &CoordinationStore,
     connection: &turso::Connection,
+    repository: &str,
     workspace_id: &WorkspaceId,
-    issue_cursor: i64,
 ) {
     let workspace = workspace_id.to_string();
     let incarnation = format!("incarnation-{workspace}");
@@ -2521,90 +2529,33 @@ async fn insert_extension_fixture(
         )
         .await
         .expect("reauthoring receipt fixture");
-    insert_issue_fixture(connection, workspace_id, issue_cursor).await;
+    insert_issue_fixture(store, repository).await;
 }
 
-async fn insert_issue_fixture(
-    connection: &turso::Connection,
-    workspace_id: &WorkspaceId,
-    issue_cursor: i64,
-) {
-    let workspace = workspace_id.to_string();
-    let incarnation = format!("incarnation-{workspace}");
-    let parent_entity = entity_identity(connection, workspace_id, "P01").await;
-    connection
-        .sql_execute(
-            "UPDATE coordination_issue_metadata SET issue_cursor = ? WHERE workspace_id = ?",
-            vec![Value::Integer(issue_cursor), Value::Text(workspace.clone())],
-        )
-        .await
-        .expect("issue metadata fixture");
-    connection
-        .sql_execute(
-            "INSERT INTO coordination_issues (
-                issue_id, workspace_id, entity_id, canonical_path, entity_kind,
-                title, detail, priority, state, revision, comment_count,
-                created_sequence, updated_sequence
-             ) VALUES (?, ?, ?, 'P01', 'project', 'Issue', 'Detail', 'normal',
-                       'open', 1, 0, 1, 1)",
-            vec![
-                Value::Text(format!("issue-{workspace}")),
-                Value::Text(workspace.clone()),
-                Value::Text(parent_entity),
-            ],
-        )
-        .await
-        .expect("current issue fixture");
-    connection
-        .sql_execute(
-            "INSERT INTO coordination_issue_history (
-                issue_id, revision, workspace_id, operation, actor_workspace_id,
-                actor_incarnation, event_id, event_sequence, workspace_sequence,
-                payload_json, resulting_priority, resulting_state
-             ) VALUES (?, 1, ?, 'created', ?, ?, ?, 1, 1, '{}', 'normal', 'open')",
-            vec![
-                Value::Text(format!("issue-{workspace}")),
-                Value::Text(workspace.clone()),
-                Value::Text(workspace.clone()),
-                Value::Text(incarnation.clone()),
-                Value::Text(format!("issue-history-event-{workspace}")),
-            ],
-        )
-        .await
-        .expect("issue history fixture");
-    connection
-        .sql_execute(
-            "INSERT INTO coordination_issue_receipts (
-                actor_workspace_id, actor_incarnation, request_key, workspace_id,
-                incarnation, event_id, issue_id, operation, result_json
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, 'create', '{}')",
-            vec![
-                Value::Text(workspace.clone()),
-                Value::Text(incarnation.clone()),
-                Value::Text(format!("issue-request-{workspace}")),
-                Value::Text(workspace.clone()),
-                Value::Text(incarnation),
-                Value::Text(format!("issue-receipt-event-{workspace}")),
-                Value::Text(format!("issue-{workspace}")),
-            ],
-        )
-        .await
-        .expect("issue receipt fixture");
+async fn insert_issue_fixture(store: &CoordinationStore, repository: &str) {
+    let created =
+        super::issue_tests::mutate(store, repository, super::issue_tests::create("P01", 0)).await;
+    assert_eq!(created.issue_cursor, 1, "routed v8 issue fixture cursor");
 }
 
 async fn extension_workspace_counts(
     connection: &turso::Connection,
     workspace_id: Option<&WorkspaceId>,
-) -> [i64; 7] {
+) -> [i64; 12] {
     let workspace = workspace_id.map(ToString::to_string);
-    let mut counts = [0; 7];
+    let mut counts = [0; 12];
     for (index, table) in [
         "coordination_parent_reauthoring_projection",
         "coordination_parent_reauthoring_entities",
         "coordination_parent_reauthoring_receipts",
         "coordination_issue_metadata",
-        "coordination_issues",
-        "coordination_issue_history",
+        "coordination_issue_events",
+        "coordination_issue_current",
+        "coordination_issue_activity",
+        "coordination_issue_labels",
+        "coordination_issue_attribute_values",
+        "coordination_issue_references",
+        "coordination_issue_search_projection",
         "coordination_issue_receipts",
     ]
     .into_iter()
