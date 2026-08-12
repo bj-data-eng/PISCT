@@ -198,6 +198,8 @@ async fn replace_objective_body(
                     section_kind: objective.kind,
                 }],
                 dependency_operations: Vec::new(),
+                sequence_operations: Vec::new(),
+                expected_workspace_cursor: None,
             },
         )
         .await
@@ -291,6 +293,8 @@ pub(crate) mod read {
                             section_kind: SectionKindInput::Objective,
                         }],
                         dependency_operations: Vec::new(),
+                        sequence_operations: Vec::new(),
+                        expected_workspace_cursor: None,
                     },
                 )
                 .await
@@ -335,6 +339,8 @@ pub(crate) mod read {
                         section_kind: SectionKindInput::Objective,
                     }],
                     dependency_operations: Vec::new(),
+                    sequence_operations: Vec::new(),
+                    expected_workspace_cursor: None,
                 },
             )
             .await

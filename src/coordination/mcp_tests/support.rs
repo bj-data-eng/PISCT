@@ -379,6 +379,8 @@ pub(super) async fn prepare_revised_document_snapshot(
                     section_kind: SectionKindInput::Objective,
                 }],
                 dependency_operations: Vec::new(),
+                sequence_operations: Vec::new(),
+                expected_workspace_cursor: None,
             },
         )
         .await

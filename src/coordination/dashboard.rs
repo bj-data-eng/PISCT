@@ -1277,6 +1277,8 @@ mod tests {
                 section_kind: SectionKindInput::Purpose,
             }],
             dependency_operations: Vec::new(),
+            sequence_operations: Vec::new(),
+            expected_workspace_cursor: None,
         };
 
         let display_label_edit = boundary.edit("alpha", edit.clone()).await;
@@ -1307,6 +1309,9 @@ mod tests {
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         );
         let live_edit = provenance_edit.expect("full provenance selector edit");
+        let live_edit = live_edit
+            .into_operation_result()
+            .expect("document-only edit returned a sequence receipt");
         assert_eq!(live_edit.path, "P02");
         assert_eq!(live_edit.operation, "coordinator_edit");
         assert_eq!(live_edit.detail, "typed edit applied");
@@ -1327,6 +1332,8 @@ mod tests {
                 section_kind: SectionKindInput::Purpose,
             }],
             dependency_operations: Vec::new(),
+            sequence_operations: Vec::new(),
+            expected_workspace_cursor: None,
         };
         boundary
             .edit(provenance_key.as_str(), edit.clone())

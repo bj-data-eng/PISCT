@@ -149,3 +149,132 @@ async fn trigger_body_begin_remains_executable_ddl() {
         .await
         .expect("standalone trigger body is valid executable DDL");
 }
+
+#[tokio::test]
+async fn sequence_edit_interruption_rolls_back_event_allocation_cursor_and_generation() {
+    verify_sequence_edit_interruption_rolls_back_event_allocation_cursor_and_generation().await;
+}
+
+pub(crate) async fn verify_sequence_edit_interruption_rolls_back_event_allocation_cursor_and_generation()
+ {
+    use crate::coordination::{
+        bootstrap_tests::{child_entry, project_entry, strict_packet},
+        domain::CanonicalRepositoryRoot,
+        path::HierarchyPath,
+        role::SequenceEditInput,
+        sequence::AuthoredSequenceEdits,
+        store::CoordinationStore,
+    };
+
+    let store = CoordinationStore::open_memory_isolated().await.unwrap();
+    let workspace_id = store
+        .import_test_packet(
+            strict_packet(
+                "P09",
+                vec![
+                    project_entry("P09"),
+                    child_entry("P09/I01", "Initiative"),
+                    child_entry("P09/I01/S01", "Sequence"),
+                ],
+                vec![
+                    ("P01", "archived"),
+                    ("P02", "archived"),
+                    ("P03", "archived"),
+                    ("P04", "archived"),
+                    ("P05", "archived"),
+                    ("P06", "archived"),
+                    ("P07", "archived"),
+                    ("P08", "archived"),
+                ],
+            ),
+            CanonicalRepositoryRoot::normalize("/test/repositories/sequence-transaction").unwrap(),
+        )
+        .await
+        .unwrap();
+    let sequence = HierarchyPath::parse("P09/I01/S01").unwrap();
+    let cursor = store.workspace_cursor(&workspace_id).await.unwrap();
+    let before = sequence_transaction_census(&store, &workspace_id, &sequence).await;
+    let operation = serde_json::from_value::<SequenceEditInput>(serde_json::json!({
+        "operation": "declare_cycle",
+        "title": "Atomic",
+        "outcome": "Outcome",
+        "repository": "surgeist-agent",
+        "specification_sections": ["P09-S09.2"],
+        "entry_conditions": ["Reviewed plan"],
+        "exit_evidence": ["Focused tests"],
+        "handoff": "Candidate"
+    }))
+    .unwrap();
+    let edits = AuthoredSequenceEdits::new(vec![operation])
+        .unwrap()
+        .normalize(&sequence)
+        .unwrap();
+
+    let interrupted = super::with_interruption(
+        super::MutationClassification::LifecycleSequenceEdited,
+        super::InterruptionPoint::BeforeCommit,
+        store.edit_sequence(
+            &workspace_id,
+            &sequence,
+            0,
+            Some(cursor),
+            edits,
+            None,
+            Vec::new(),
+            Vec::new(),
+        ),
+    )
+    .await;
+    assert!(interrupted.is_err());
+    assert_eq!(
+        sequence_transaction_census(&store, &workspace_id, &sequence).await,
+        before
+    );
+}
+
+async fn sequence_transaction_census(
+    store: &crate::coordination::store::CoordinationStore,
+    workspace_id: &crate::coordination::domain::WorkspaceId,
+    path: &crate::coordination::path::HierarchyPath,
+) -> (u64, u64, u64, u64) {
+    let connection = store.database.connect().unwrap();
+    let role_events = scalar_with_values(
+        &connection,
+        "SELECT COUNT(*) FROM coordination_role_events WHERE workspace_id = ?",
+        vec![turso::Value::Text(workspace_id.to_string())],
+    )
+    .await;
+    let allocations = scalar_with_values(
+        &connection,
+        "SELECT COUNT(*) FROM coordination_allocation_history WHERE workspace_id = ?",
+        vec![turso::Value::Text(workspace_id.to_string())],
+    )
+    .await;
+    let cursor = scalar_with_values(
+        &connection,
+        "SELECT cursor FROM coordination_workspace_cursor WHERE workspace_id = ?",
+        vec![turso::Value::Text(workspace_id.to_string())],
+    )
+    .await;
+    let generation = scalar_with_values(
+        &connection,
+        "SELECT document.generation FROM coordination_document_projection document
+         JOIN coordination_entity_projection entity ON entity.entity_id = document.entity_id
+         WHERE document.workspace_id = ? AND entity.canonical_path = ?",
+        vec![
+            turso::Value::Text(workspace_id.to_string()),
+            turso::Value::Text(path.to_string()),
+        ],
+    )
+    .await;
+    (role_events, allocations, cursor, generation)
+}
+
+async fn scalar_with_values(
+    connection: &turso::Connection,
+    sql: &str,
+    values: Vec<turso::Value>,
+) -> u64 {
+    let mut rows = connection.sql_query(sql, values).await.unwrap();
+    u64::try_from(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap()).unwrap()
+}

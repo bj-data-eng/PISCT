@@ -82,15 +82,15 @@ use super::{
         AdminCorrectionOperation, AdminCorrectionRequest, AdminImportRequest, AdminPurgeRequest,
         AssignmentView, CoordinatorCreateReference, CoordinatorCreateRequest,
         CoordinatorCreateResult, CoordinatorCreationContext, CoordinatorEditRequest,
-        CoordinatorGenerateRequest, CoordinatorPromptRequest, CoordinatorPromptResult,
-        CoordinatorPublishOperation, CoordinatorPublishRequest, CoordinatorReopenRequest,
-        CoordinatorReopenResult, CoordinatorStartRequest, CoordinatorSubmitRequest, DashboardInfo,
-        DashboardOpenResult, DocumentReadInput, DocumentSearchInput, DocumentSectionView,
-        DocumentView, GenerationApplyBasis, GenerationMode, GenerationResult, GitEvidenceRequest,
-        ImportResult, OpenDashboardRequest, OperationResult, ParentReopenOperationView,
-        PathRequest, PromptEnvelope, PromptRequest, PublicationPreparationView,
-        PublicationTargetInput, PurgePreview, StatusRequest, StatusView, SubmissionOutcome,
-        VerificationBundle, VerifyRequest,
+        CoordinatorEditResult, CoordinatorGenerateRequest, CoordinatorPromptRequest,
+        CoordinatorPromptResult, CoordinatorPublishOperation, CoordinatorPublishRequest,
+        CoordinatorReopenRequest, CoordinatorReopenResult, CoordinatorStartRequest,
+        CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult, DocumentReadInput,
+        DocumentSearchInput, DocumentSectionView, DocumentView, GenerationApplyBasis,
+        GenerationMode, GenerationResult, GitEvidenceRequest, ImportResult, OpenDashboardRequest,
+        OperationResult, ParentReopenOperationView, PathRequest, PromptEnvelope, PromptRequest,
+        PublicationPreparationView, PublicationTargetInput, PurgePreview, StatusRequest,
+        StatusView, SubmissionOutcome, VerificationBundle, VerifyRequest,
     },
     store::{CoordinationStore, CoordinationStoreError},
     tool_registry::{ToolHelpRequest, ToolHelpView, ToolName},
@@ -1582,7 +1582,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Apply one generation-checked batch of typed document section edits and recorded dependency operations to an existing entity.",
+        description = "Apply one generation-checked atomic batch of typed document section and dependency operations, plus ordered declaration operations for a sequence.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1594,7 +1594,7 @@ impl CoordinationService {
         &self,
         Parameters(request): Parameters<CoordinatorEditRequest>,
         metadata: CallerMetadata,
-    ) -> Result<Json<OperationResult>, ToolError> {
+    ) -> Result<Json<CoordinatorEditResult>, ToolError> {
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
@@ -4473,6 +4473,47 @@ pub(super) fn dependency_edit_error(error: LifecycleError, path: &HierarchyPath)
             None,
             (None, None),
         ),
+    }
+}
+
+pub(super) fn sequence_edit_error(error: LifecycleError, path: &HierarchyPath) -> ToolError {
+    match error {
+        LifecycleError::Sequence(error) => create_failure(
+            match error {
+                super::sequence::SequenceModelError::RequestTooLarge { .. } => "request_too_large",
+                super::sequence::SequenceModelError::ResponseTooLarge { .. } => {
+                    "response_too_large"
+                }
+                _ => "invalid_input",
+            },
+            error,
+            false,
+            Some(path),
+            None,
+            None,
+            (None, None),
+        ),
+        LifecycleError::StaleGeneration { expected, observed } => create_failure(
+            "stale_generation",
+            format!("sequence generation is stale: requested {observed}, current {expected}"),
+            true,
+            Some(path),
+            Some(observed),
+            Some(expected),
+            (None, None),
+        ),
+        LifecycleError::StaleSequenceCursor { expected, observed } => create_failure(
+            "stale_generation",
+            format!(
+                "sequence allocation cursor is stale: requested {expected}, current {observed}"
+            ),
+            true,
+            Some(path),
+            Some(expected),
+            Some(observed),
+            (None, None),
+        ),
+        error => dependency_edit_error(error, path),
     }
 }
 

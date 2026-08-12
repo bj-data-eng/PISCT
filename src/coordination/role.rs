@@ -672,7 +672,7 @@ pub mod issue_contract {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CoordinatorEditRequest {
     pub path: String,
@@ -681,6 +681,12 @@ pub struct CoordinatorEditRequest {
     pub document_operations: Vec<DocumentEditInput>,
     #[serde(default)]
     pub dependency_operations: Vec<DependencyEditInput>,
+    #[serde(default)]
+    #[schemars(length(min = 1, max = 128))]
+    pub sequence_operations: Vec<SequenceEditInput>,
+    #[serde(default, deserialize_with = "deserialize_optional_public_cursor")]
+    #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+    pub expected_workspace_cursor: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -736,7 +742,7 @@ pub enum SequenceEditInput {
     },
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DocumentEditInput {
     Insert {
@@ -783,7 +789,7 @@ pub enum SectionKindInput {
     Narrative,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DependencyEditInput {
     Add { depends_on: String },
@@ -1292,6 +1298,94 @@ pub struct OperationResult {
     pub review_report: Option<PlanningReviewReceiptView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub publication_preparation: Option<PublicationPreparationView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SequenceEditResult {
+    pub operation: String,
+    pub path: String,
+    #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+    pub generation: u64,
+    #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+    pub workspace_cursor: u64,
+    #[schemars(length(max = 128))]
+    pub allocated_paths: Vec<String>,
+    pub sequence_digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CoordinatorEditResult {
+    pub operation: String,
+    pub path: String,
+    #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+    pub workspace_cursor: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+    pub generation: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 128))]
+    pub allocated_paths: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sequence_digest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_digest: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_report: Option<PlanningReviewReceiptView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publication_preparation: Option<PublicationPreparationView>,
+}
+
+impl From<SequenceEditResult> for CoordinatorEditResult {
+    fn from(result: SequenceEditResult) -> Self {
+        Self {
+            operation: result.operation,
+            path: result.path,
+            workspace_cursor: result.workspace_cursor,
+            generation: Some(result.generation),
+            allocated_paths: Some(result.allocated_paths),
+            sequence_digest: Some(result.sequence_digest),
+            context_digest: None,
+            detail: None,
+            review_report: None,
+            publication_preparation: None,
+        }
+    }
+}
+
+impl From<OperationResult> for CoordinatorEditResult {
+    fn from(result: OperationResult) -> Self {
+        Self {
+            operation: result.operation,
+            path: result.path,
+            workspace_cursor: result.workspace_cursor,
+            generation: None,
+            allocated_paths: None,
+            sequence_digest: None,
+            context_digest: Some(result.context_digest),
+            detail: Some(result.detail),
+            review_report: result.review_report,
+            publication_preparation: result.publication_preparation,
+        }
+    }
+}
+
+#[cfg(test)]
+impl CoordinatorEditResult {
+    pub fn into_operation_result(self) -> Option<OperationResult> {
+        Some(OperationResult {
+            path: self.path,
+            operation: self.operation,
+            workspace_cursor: self.workspace_cursor,
+            context_digest: self.context_digest?,
+            detail: self.detail?,
+            review_report: self.review_report,
+            publication_preparation: self.publication_preparation,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1996,6 +2090,13 @@ where
         ));
     }
     Ok(value)
+}
+
+fn deserialize_optional_public_cursor<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_public_cursor(deserializer).map(Some)
 }
 
 fn deserialize_public_positive<'de, D>(deserializer: D) -> Result<u64, D::Error>

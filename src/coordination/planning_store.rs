@@ -1125,6 +1125,40 @@ async fn apply_document_edit(
     .await
 }
 
+pub(super) async fn advance_sequence_document_generation(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    path: &HierarchyPath,
+    expected_generation: u64,
+    generation: u64,
+    event_sequence: u64,
+) -> Result<(), CoordinationStoreError> {
+    let affected = connection
+        .sql_execute(
+            "UPDATE coordination_document_projection
+             SET generation = ?, last_sequence = ?
+             WHERE workspace_id = ? AND entity_id = (
+                 SELECT entity_id FROM coordination_entity_projection
+                 WHERE workspace_id = ? AND canonical_path = ? AND archived = 0
+             ) AND generation = ?",
+            vec![
+                Value::Integer(to_i64(generation)?),
+                Value::Integer(to_i64(event_sequence)?),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(path.to_string()),
+                Value::Integer(to_i64(expected_generation)?),
+            ],
+        )
+        .await?;
+    if affected != 1 {
+        return Err(CoordinationStoreError::CorruptPlanningData(format!(
+            "sequence document '{path}' did not advance from generation {expected_generation}"
+        )));
+    }
+    Ok(())
+}
+
 async fn apply_revision(
     connection: &Connection,
     event: &RevisionPublishedEvent,

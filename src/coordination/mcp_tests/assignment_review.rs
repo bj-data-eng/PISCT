@@ -1514,6 +1514,8 @@ async fn authored_planning_accepts_the_snapshot_published_by_its_own_checkout() 
                     section_kind: SectionKindInput::Objective,
                 }],
                 dependency_operations: Vec::new(),
+                sequence_operations: Vec::new(),
+                expected_workspace_cursor: None,
             },
         )
         .await
@@ -2984,6 +2986,8 @@ async fn create_task_revision(
                     section_kind: SectionKindInput::Objective,
                 }],
                 dependency_operations: Vec::new(),
+                sequence_operations: Vec::new(),
+                expected_workspace_cursor: None,
             },
         )
         .await

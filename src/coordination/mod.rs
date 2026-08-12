@@ -118,3 +118,6 @@ mod renderer_tests;
 mod role_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "transaction_boundary_filter_tests.rs"]
+mod transaction_boundary_tests;

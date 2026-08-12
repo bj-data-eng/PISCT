@@ -502,6 +502,8 @@ async fn publication_service() -> (CoordinationService, CallerWorkspace) {
                     section_kind: SectionKindInput::Purpose,
                 }],
                 dependency_operations: Vec::new(),
+                sequence_operations: Vec::new(),
+                expected_workspace_cursor: None,
             },
         )
         .await

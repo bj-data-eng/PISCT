@@ -25,18 +25,19 @@ use super::{
     },
     path::{EntityKind, HierarchyPath, RevisionPath},
     role::{
-        CoordinatorEditRequest, DependencyEditInput, DocumentBodyContinuationInput,
-        DocumentEditInput, DocumentReadContinuationInput, DocumentReadInput, DocumentReadItemInput,
-        DocumentReadRequest, DocumentReadSelectionInput, DocumentReadView,
-        DocumentSearchArchivedInput, DocumentSearchBasisInput, DocumentSearchInput,
-        DocumentSearchQueryInput, DocumentSearchView, DocumentSourceInput, DocumentView,
-        GitEvidenceContinuationInput, GitEvidenceReadView, GitEvidenceRequest, OperationResult,
-        ReadFormat, SectionKindInput, StatusRequest, StatusView,
+        CoordinatorEditRequest, CoordinatorEditResult, DependencyEditInput,
+        DocumentBodyContinuationInput, DocumentEditInput, DocumentReadContinuationInput,
+        DocumentReadInput, DocumentReadItemInput, DocumentReadRequest, DocumentReadSelectionInput,
+        DocumentReadView, DocumentSearchArchivedInput, DocumentSearchBasisInput,
+        DocumentSearchInput, DocumentSearchQueryInput, DocumentSearchView, DocumentSourceInput,
+        DocumentView, GitEvidenceContinuationInput, GitEvidenceReadView, GitEvidenceRequest,
+        OperationResult, ReadFormat, SectionKindInput, StatusRequest, StatusView,
     },
     search::{
         ClosedDocumentSearchBasis, ClosedDocumentSearchRequest, DocumentSearchRequest,
         MAX_SEARCH_QUERY_BYTES, MAX_SEARCH_RESULTS,
     },
+    sequence::AuthoredSequenceEdits,
     store::{CoordinationStore, CoordinationStoreError},
 };
 
@@ -1344,7 +1345,7 @@ impl CoordinationCommandBoundary {
         &self,
         workspace_key: &str,
         request: CoordinatorEditRequest,
-    ) -> Result<OperationResult, ToolError> {
+    ) -> Result<CoordinatorEditResult, ToolError> {
         let path = parse_path(&request.path)?;
         let workspace_id = self.resolve_workspace(workspace_key, &path).await?;
         self.edit_resolved(&workspace_id, path, request).await
@@ -1354,7 +1355,7 @@ impl CoordinationCommandBoundary {
         &self,
         workspace_id: &WorkspaceId,
         request: CoordinatorEditRequest,
-    ) -> Result<OperationResult, ToolError> {
+    ) -> Result<CoordinatorEditResult, ToolError> {
         let path = parse_path(&request.path)?;
         self.require_project_registered(workspace_id, &path).await?;
         self.edit_resolved(workspace_id, path, request).await
@@ -1365,15 +1366,37 @@ impl CoordinationCommandBoundary {
         workspace_id: &WorkspaceId,
         path: HierarchyPath,
         request: CoordinatorEditRequest,
-    ) -> Result<OperationResult, ToolError> {
+    ) -> Result<CoordinatorEditResult, ToolError> {
+        let request_bytes = serde_json::to_vec(&request).map_err(tool_error)?;
+        if !request.sequence_operations.is_empty() && request_bytes.len() > 1_048_576 {
+            return Err(super::mcp::sequence_edit_error(
+                super::lifecycle::LifecycleError::Sequence(
+                    super::sequence::SequenceModelError::RequestTooLarge {
+                        maximum: 1_048_576,
+                        observed: request_bytes.len(),
+                    },
+                ),
+                &path,
+            ));
+        }
         let CoordinatorEditRequest {
             path: _,
             expected_generation,
             document_operations,
             dependency_operations,
+            sequence_operations,
+            expected_workspace_cursor,
         } = request;
-        if document_operations.is_empty() && dependency_operations.is_empty() {
+        if document_operations.is_empty()
+            && dependency_operations.is_empty()
+            && sequence_operations.is_empty()
+        {
             return Err(invalid("edit batch is empty"));
+        }
+        if sequence_operations.is_empty() && expected_workspace_cursor.is_some() {
+            return Err(invalid(
+                "expected_workspace_cursor is forbidden without sequence operations",
+            ));
         }
         let document_decisions = document_operations
             .into_iter()
@@ -1408,6 +1431,26 @@ impl CoordinationCommandBoundary {
             ))
         };
         let (additions, removals) = dependency_paths(dependency_decisions)?;
+        if !sequence_operations.is_empty() {
+            let sequence_edits = AuthoredSequenceEdits::new(sequence_operations)
+                .and_then(|edits| edits.normalize(&path))
+                .map_err(invalid)?;
+            let result = self
+                .store
+                .edit_sequence(
+                    workspace_id,
+                    &path,
+                    expected_generation,
+                    expected_workspace_cursor,
+                    sequence_edits,
+                    document_command.as_ref(),
+                    additions,
+                    removals,
+                )
+                .await
+                .map_err(|error| super::mcp::sequence_edit_error(error, &path))?;
+            return Ok(result.into());
+        }
         match (
             document_command.as_ref(),
             additions.is_empty() && removals.is_empty(),
@@ -1458,7 +1501,8 @@ impl CoordinationCommandBoundary {
             detail: "typed edit applied".into(),
             review_report: None,
             publication_preparation: None,
-        })
+        }
+        .into())
     }
 
     pub(super) async fn read_document(

@@ -14,6 +14,7 @@ mod planning_review_support;
 pub(crate) mod protocol_admission;
 pub(crate) mod protocol_foundation;
 pub(crate) mod router_schema;
+pub(crate) mod sequence_edit;
 mod status_readback;
 mod support;
 mod verification_git;

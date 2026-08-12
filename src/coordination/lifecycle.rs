@@ -4,6 +4,7 @@ mod parent_reauthoring_mutation;
 mod planning_review_administration;
 mod planning_review_orchestration;
 mod reducer;
+mod sequence;
 
 #[cfg(test)]
 pub(super) use planning_review_orchestration::planning_review_retry_key;
@@ -110,6 +111,11 @@ pub(super) enum LifecycleError {
     ReplanningUnavailable(LifecycleStage),
     PlanningCandidateActive(HierarchyPath),
     InvalidDependencyEdit(String),
+    Sequence(super::sequence::SequenceModelError),
+    StaleSequenceCursor {
+        expected: u64,
+        observed: u64,
+    },
     InvalidPlanningReview(String),
     InvalidReviewPage(String),
     StaleReviewCursor {
@@ -220,6 +226,11 @@ impl fmt::Display for LifecycleError {
             Self::InvalidDependencyEdit(reason) => {
                 write!(formatter, "dependency edit is invalid: {reason}")
             }
+            Self::Sequence(error) => error.fmt(formatter),
+            Self::StaleSequenceCursor { expected, observed } => write!(
+                formatter,
+                "sequence allocation cursor is stale: expected {expected}, observed {observed}"
+            ),
             Self::InvalidPlanningReview(reason) => {
                 write!(formatter, "planning review is invalid: {reason}")
             }
@@ -368,6 +379,12 @@ impl From<super::path::PathError> for LifecycleError {
 impl From<IssueModelError> for LifecycleError {
     fn from(error: IssueModelError) -> Self {
         Self::Issue(error)
+    }
+}
+
+impl From<super::sequence::SequenceModelError> for LifecycleError {
+    fn from(error: super::sequence::SequenceModelError) -> Self {
+        Self::Sequence(error)
     }
 }
 
@@ -719,6 +736,9 @@ enum RoleEventPayload {
     DependenciesEdited {
         action: ActionRecord,
     },
+    SequenceEdited {
+        edit: Box<sequence::SequenceEditedEvent>,
+    },
     AcceptedReopened {
         accepted_action_id: String,
         invalidated_action_ids: Vec<String>,
@@ -790,6 +810,7 @@ impl RoleEventPayload {
             Self::ReturnedRetried { .. } => MutationClassification::LifecycleReturnedRetried,
             Self::LifecycleTransitioned { .. } => MutationClassification::LifecycleTransitioned,
             Self::DependenciesEdited { .. } => MutationClassification::LifecycleDependenciesEdited,
+            Self::SequenceEdited { .. } => MutationClassification::LifecycleSequenceEdited,
             Self::AcceptedReopened { .. } => MutationClassification::LifecycleAcceptedReopened,
             Self::FindingResolved { .. } => MutationClassification::LifecycleFindingResolved,
             Self::ParentReauthoringOpened { .. } => {
@@ -4922,6 +4943,9 @@ async fn apply_role_payload(
                 event_sequence,
             )
             .await?;
+        }
+        RoleEventPayload::SequenceEdited { edit } => {
+            sequence::apply_sequence_edited(connection, workspace_id, edit, event_sequence).await?;
         }
         RoleEventPayload::AcceptedReopened {
             accepted_action_id,

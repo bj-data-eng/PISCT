@@ -791,7 +791,9 @@ async fn edit_schema_removes_the_create_entity_alias() {
             "dependency_operations",
             "document_operations",
             "expected_generation",
+            "expected_workspace_cursor",
             "path",
+            "sequence_operations",
         ])
     );
     assert!(edit.pointer("/properties/create").is_none());
@@ -1325,7 +1327,9 @@ async fn router_schemas_are_inlined_closed_and_truthfully_annotated() {
             "dependency_operations",
             "document_operations",
             "expected_generation",
+            "expected_workspace_cursor",
             "path",
+            "sequence_operations",
         ])
     );
 

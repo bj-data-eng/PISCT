@@ -3,7 +3,7 @@ use std::{
     fmt,
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{
     path::{EntityKind, HierarchyPath},
@@ -21,6 +21,8 @@ const MAX_SEQUENCE_PAYLOAD_BYTES: usize = 1_048_576;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum SequenceModelError {
     EmptyOperations,
+    MissingExpectedWorkspaceCursor,
+    UnexpectedExpectedWorkspaceCursor,
     TooManyOperations {
         maximum: usize,
         observed: usize,
@@ -75,6 +77,10 @@ pub(super) enum SequenceModelError {
         cycle_path: String,
         depends_on: String,
     },
+    MissingEdge {
+        cycle_path: String,
+        depends_on: String,
+    },
     MissingDeclaration {
         path: String,
     },
@@ -105,6 +111,11 @@ impl fmt::Display for SequenceModelError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EmptyOperations => formatter.write_str("sequence edit batch must not be empty"),
+            Self::MissingExpectedWorkspaceCursor => {
+                formatter.write_str("expected_workspace_cursor is required when declaring a cycle")
+            }
+            Self::UnexpectedExpectedWorkspaceCursor => formatter
+                .write_str("expected_workspace_cursor is forbidden without a cycle declaration"),
             Self::TooManyOperations { maximum, observed } => write!(
                 formatter,
                 "sequence edit batch has {observed} operations; maximum is {maximum}"
@@ -168,6 +179,13 @@ impl fmt::Display for SequenceModelError {
             } => write!(
                 formatter,
                 "predecessor edge '{cycle_path}' -> '{depends_on}' occurs more than once"
+            ),
+            Self::MissingEdge {
+                cycle_path,
+                depends_on,
+            } => write!(
+                formatter,
+                "predecessor edge '{cycle_path}' -> '{depends_on}' does not exist"
             ),
             Self::MissingDeclaration { path } => {
                 write!(
@@ -587,6 +605,239 @@ impl NormalizedSequenceEdit {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub(super) struct NormalizedSequenceEdits(Vec<NormalizedSequenceEdit>);
+
+impl NormalizedSequenceEdits {
+    pub(super) fn declaration_count(&self) -> usize {
+        self.0
+            .iter()
+            .filter(|operation| matches!(operation, NormalizedSequenceEdit::DeclareCycle { .. }))
+            .count()
+    }
+
+    pub(super) fn operations(&self) -> &[NormalizedSequenceEdit] {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredSequenceDeclaration {
+    pub(super) path: String,
+    pub(super) title: String,
+    pub(super) outcome: String,
+    pub(super) repository: String,
+    pub(super) specification_sections: Vec<String>,
+    pub(super) entry_conditions: Vec<String>,
+    pub(super) exit_evidence: Vec<String>,
+    pub(super) handoff: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredSequenceEdge {
+    pub(super) cycle_path: String,
+    pub(super) depends_on: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SequenceEditApplication {
+    pub(super) declarations: Vec<StoredSequenceDeclaration>,
+    pub(super) edges: Vec<StoredSequenceEdge>,
+    pub(super) tombstoned_paths: Vec<HierarchyPath>,
+    pub(super) digest: SequenceDigest,
+}
+
+pub(super) fn apply_authoring_edits(
+    sequence: &HierarchyPath,
+    current_declarations: Vec<StoredSequenceDeclaration>,
+    current_edges: Vec<StoredSequenceEdge>,
+    edits: &NormalizedSequenceEdits,
+    allocated_paths: &[HierarchyPath],
+) -> Result<SequenceEditApplication, SequenceModelError> {
+    if allocated_paths.len() != edits.declaration_count() {
+        return Err(SequenceModelError::InvalidSequencePath {
+            path: sequence.to_string(),
+        });
+    }
+    let mut declarations = current_declarations
+        .into_iter()
+        .map(|stored| {
+            let declaration = NormalizedCycleDeclaration::normalize(
+                sequence,
+                AuthoredCycleDeclaration {
+                    path: stored.path,
+                    title: stored.title,
+                    outcome: stored.outcome,
+                    repository: stored.repository,
+                    specification_sections: stored.specification_sections,
+                    entry_conditions: stored.entry_conditions,
+                    exit_evidence: stored.exit_evidence,
+                    handoff: stored.handoff,
+                },
+            )?;
+            Ok((declaration.path.clone(), declaration))
+        })
+        .collect::<Result<BTreeMap<_, _>, SequenceModelError>>()?;
+    let mut edges = current_edges
+        .into_iter()
+        .map(|edge| SequenceEdge::parse(sequence, &edge.cycle_path, &edge.depends_on))
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    if !declarations.is_empty() {
+        CandidateSequenceGraph::new(
+            sequence.clone(),
+            declarations.values().cloned().collect(),
+            edges.iter().cloned().collect(),
+        )?;
+    } else if !edges.is_empty() {
+        return Err(SequenceModelError::MissingDeclaration {
+            path: sequence.to_string(),
+        });
+    }
+
+    let mut allocations = allocated_paths.iter();
+    let mut tombstoned_paths = Vec::new();
+    for edit in edits.operations() {
+        match edit {
+            NormalizedSequenceEdit::DeclareCycle { declaration } => {
+                let path = allocations
+                    .next()
+                    .expect("allocated path count matches declaration count");
+                let normalized_path =
+                    SequenceCyclePath::parse(sequence, "path", &path.to_string())?;
+                let cycle = NormalizedCycleDeclaration {
+                    path: normalized_path.clone(),
+                    title: declaration.title.clone(),
+                    outcome: declaration.outcome.clone(),
+                    repository: declaration.repository.clone(),
+                    specification_sections: declaration.specification_sections.clone(),
+                    entry_conditions: declaration.entry_conditions.clone(),
+                    exit_evidence: declaration.exit_evidence.clone(),
+                    handoff: declaration.handoff.clone(),
+                };
+                if declarations.insert(normalized_path, cycle).is_some() {
+                    return Err(SequenceModelError::DuplicateDeclaration {
+                        path: path.to_string(),
+                    });
+                }
+            }
+            NormalizedSequenceEdit::ReviseCycle { path, declaration } => {
+                let Some(current) = declarations.get_mut(path) else {
+                    return Err(SequenceModelError::MissingDeclaration {
+                        path: path.0.to_string(),
+                    });
+                };
+                *current = NormalizedCycleDeclaration {
+                    path: path.clone(),
+                    title: declaration.title.clone(),
+                    outcome: declaration.outcome.clone(),
+                    repository: declaration.repository.clone(),
+                    specification_sections: declaration.specification_sections.clone(),
+                    entry_conditions: declaration.entry_conditions.clone(),
+                    exit_evidence: declaration.exit_evidence.clone(),
+                    handoff: declaration.handoff.clone(),
+                };
+            }
+            NormalizedSequenceEdit::RemoveCycle { path } => {
+                if declarations.remove(path).is_none() {
+                    return Err(SequenceModelError::MissingDeclaration {
+                        path: path.0.to_string(),
+                    });
+                }
+                edges.retain(|edge| edge.cycle_path != *path && edge.depends_on != *path);
+                tombstoned_paths.push(path.0.clone());
+            }
+            NormalizedSequenceEdit::AddPredecessor { edge } => {
+                for path in [&edge.cycle_path, &edge.depends_on] {
+                    if !declarations.contains_key(path) {
+                        return Err(SequenceModelError::MissingDeclaration {
+                            path: path.0.to_string(),
+                        });
+                    }
+                }
+                if !edges.insert(edge.clone()) {
+                    return Err(SequenceModelError::DuplicateEdge {
+                        cycle_path: edge.cycle_path.0.to_string(),
+                        depends_on: edge.depends_on.0.to_string(),
+                    });
+                }
+            }
+            NormalizedSequenceEdit::RemovePredecessor { edge } => {
+                if !declarations.contains_key(&edge.cycle_path) {
+                    return Err(SequenceModelError::MissingDeclaration {
+                        path: edge.cycle_path.0.to_string(),
+                    });
+                }
+                if !edges.remove(edge) {
+                    return Err(SequenceModelError::MissingEdge {
+                        cycle_path: edge.cycle_path.0.to_string(),
+                        depends_on: edge.depends_on.0.to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    let candidate = CandidateSequenceGraph::new(
+        sequence.clone(),
+        declarations.into_values().collect(),
+        edges.into_iter().collect(),
+    )?;
+    let declarations = candidate
+        .declarations
+        .values()
+        .map(StoredSequenceDeclaration::from)
+        .collect();
+    let edges = candidate
+        .edges
+        .iter()
+        .map(StoredSequenceEdge::from)
+        .collect();
+    Ok(SequenceEditApplication {
+        declarations,
+        edges,
+        tombstoned_paths,
+        digest: candidate.digest,
+    })
+}
+
+impl From<&NormalizedCycleDeclaration> for StoredSequenceDeclaration {
+    fn from(value: &NormalizedCycleDeclaration) -> Self {
+        Self {
+            path: value.path.0.to_string(),
+            title: value.title.0.clone(),
+            outcome: value.outcome.0.clone(),
+            repository: value.repository.0.clone(),
+            specification_sections: value
+                .specification_sections
+                .0
+                .iter()
+                .map(|value| value.0.clone())
+                .collect(),
+            entry_conditions: value
+                .entry_conditions
+                .0
+                .iter()
+                .map(|value| value.0.clone())
+                .collect(),
+            exit_evidence: value
+                .exit_evidence
+                .0
+                .iter()
+                .map(|value| value.0.clone())
+                .collect(),
+            handoff: value.handoff.0.clone(),
+        }
+    }
+}
+
+impl From<&SequenceEdge> for StoredSequenceEdge {
+    fn from(value: &SequenceEdge) -> Self {
+        Self {
+            cycle_path: value.cycle_path.0.to_string(),
+            depends_on: value.depends_on.0.to_string(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]

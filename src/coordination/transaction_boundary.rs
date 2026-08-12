@@ -71,6 +71,7 @@ pub(super) enum MutationClassification {
     LifecycleReturnedRetried,
     LifecycleTransitioned,
     LifecycleDependenciesEdited,
+    LifecycleSequenceEdited,
     LifecycleAcceptedReopened,
     LifecycleIssueMutation,
     LifecycleParentReauthoringOpened,
@@ -137,6 +138,7 @@ impl MutationClassification {
             | Self::LifecycleReturnedRetried
             | Self::LifecycleTransitioned
             | Self::LifecycleDependenciesEdited
+            | Self::LifecycleSequenceEdited
             | Self::LifecycleFindingResolved
             | Self::LifecycleVerificationRecorded => Procedure::AppendRoleEvent,
             #[cfg(test)]
@@ -588,4 +590,4 @@ impl<'a> SqlLexer<'a> {
 
 #[cfg(test)]
 #[path = "transaction_boundary_tests.rs"]
-mod tests;
+pub(crate) mod tests;

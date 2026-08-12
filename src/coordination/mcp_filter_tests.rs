@@ -75,6 +75,13 @@ pub(super) mod issue_tools {
     }
 }
 
+pub(super) mod sequence_edit {
+    #[tokio::test]
+    async fn sequence_edit_route_returns_exact_receipt_and_closed_stale_error() {
+        crate::coordination::mcp::tests::sequence_edit::verify_sequence_edit_route_returns_exact_receipt_and_closed_stale_error().await;
+    }
+}
+
 pub(super) mod diagnostic_reads {
     #[tokio::test]
     async fn commit_validation_returns_one_line_safe_text_result() {
