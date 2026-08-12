@@ -1,0 +1,424 @@
+use std::{fs, path::PathBuf};
+
+use turso::Value;
+
+use super::{
+    bootstrap_tests::{child_entry, project_entry, strict_packet},
+    domain::{CanonicalRepositoryRoot, WorkspaceId},
+    path::HierarchyPath,
+    role::SequenceEditInput,
+    sequence::{AuthoredSequenceEdits, NormalizedSequenceEdits},
+    store::{CoordinationStore, CoordinationStoreError},
+    transaction_boundary::StoreSql as _,
+};
+
+#[tokio::test]
+async fn sequence_ledger_replays_exact_projection() {
+    let family = TestDatabaseFamily::new("replay");
+    let store = CoordinationStore::open_isolated(&family.database)
+        .await
+        .unwrap();
+    let (workspace, sequence) = import_sequence(&store, "P09", "replay").await;
+    author_graph(&store, &workspace, &sequence).await;
+    let before = sequence_projection_bytes(&store).await;
+    let authority_before = table_count(&store, "coordination_sequence_events", &workspace).await;
+    let receipts_before = table_count(&store, "coordination_sequence_receipts", &workspace).await;
+    drop(store);
+
+    let restarted = CoordinationStore::open_isolated(&family.database)
+        .await
+        .expect("exact sequence ledger reopens");
+    assert_eq!(sequence_projection_bytes(&restarted).await, before);
+    restarted
+        .rebuild_projections()
+        .await
+        .expect("exact sequence ledger rebuilds");
+    assert_eq!(sequence_projection_bytes(&restarted).await, before);
+    assert_eq!(
+        table_count(&restarted, "coordination_sequence_events", &workspace).await,
+        authority_before
+    );
+    assert_eq!(
+        table_count(&restarted, "coordination_sequence_receipts", &workspace).await,
+        receipts_before
+    );
+}
+
+#[tokio::test]
+async fn sequence_rebuild_rejects_corrupt_graph_or_status() {
+    for (label, corruption) in [
+        (
+            "graph",
+            "UPDATE coordination_sequence_projection
+             SET declarations_json = '[]'",
+        ),
+        (
+            "status",
+            "UPDATE coordination_sequence_declaration_projection
+             SET status = 'removed' WHERE status = 'declared'",
+        ),
+    ] {
+        let store = CoordinationStore::open_memory_isolated().await.unwrap();
+        let (workspace, sequence) = import_sequence(&store, "P09", label).await;
+        author_graph(&store, &workspace, &sequence).await;
+        let connection = store.database.connect().unwrap();
+        connection.sql_execute_batch(corruption).await.unwrap();
+        let error = store
+            .rebuild_projections()
+            .await
+            .expect_err("divergent sequence projection must fail closed");
+        assert!(
+            matches!(
+                error,
+                CoordinationStoreError::CorruptLedger { ref reason, .. }
+                    if reason.contains("sequence authority and projection differ")
+            ),
+            "unexpected {label} corruption error: {error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn sequence_authority_missing_extra_divergent_and_impossible_order_fail_closed() {
+    for corruption in ["missing", "extra", "divergent", "impossible_order"] {
+        let store = CoordinationStore::open_memory_isolated().await.unwrap();
+        let (workspace, sequence) = import_sequence(&store, "P09", corruption).await;
+        author_graph(&store, &workspace, &sequence).await;
+        let projection_before = sequence_projection_bytes(&store).await;
+        corrupt_authority(&store, &workspace, corruption).await;
+
+        let error = store
+            .rebuild_projections()
+            .await
+            .expect_err("malformed sequence authority must fail closed");
+        assert!(
+            matches!(error, CoordinationStoreError::CorruptLedger { .. }),
+            "unexpected {corruption} error: {error}"
+        );
+        assert_eq!(
+            sequence_projection_bytes(&store).await,
+            projection_before,
+            "{corruption} authority was repaired into the projection"
+        );
+    }
+}
+
+#[tokio::test]
+async fn sequence_purge_removes_authority_projection_and_receipts() {
+    let store = CoordinationStore::open_memory_isolated().await.unwrap();
+    let (first, first_sequence) = import_sequence(&store, "P09", "purge-first").await;
+    let (second, second_sequence) = import_sequence(&store, "P10", "purge-second").await;
+    author_graph(&store, &first, &first_sequence).await;
+    author_graph(&store, &second, &second_sequence).await;
+
+    store
+        .purge_workspace(&first)
+        .await
+        .expect("workspace purge");
+
+    for table in [
+        "coordination_sequence_events",
+        "coordination_sequence_receipts",
+        "coordination_sequence_projection",
+        "coordination_sequence_declaration_projection",
+        "coordination_sequence_edge_projection",
+        "coordination_sequence_candidate_projection",
+    ] {
+        assert_eq!(table_count(&store, table, &first).await, 0, "{table}");
+    }
+    for table in [
+        "coordination_sequence_events",
+        "coordination_sequence_receipts",
+        "coordination_sequence_projection",
+        "coordination_sequence_declaration_projection",
+        "coordination_sequence_edge_projection",
+    ] {
+        assert!(
+            table_count(&store, table, &second).await > 0,
+            "other workspace lost {table}"
+        );
+    }
+}
+
+async fn import_sequence(
+    store: &CoordinationStore,
+    project: &str,
+    label: &str,
+) -> (WorkspaceId, HierarchyPath) {
+    let sequence = format!("{project}/I01/S01");
+    let workspace = store
+        .import_test_packet(
+            strict_packet(
+                project,
+                vec![
+                    project_entry(project),
+                    child_entry(&format!("{project}/I01"), "Initiative"),
+                    child_entry(&sequence, "Sequence"),
+                ],
+                retired_projects(project),
+            ),
+            CanonicalRepositoryRoot::normalize(format!("/test/sequence-storage/{label}")).unwrap(),
+        )
+        .await
+        .unwrap();
+    (workspace, HierarchyPath::parse(&sequence).unwrap())
+}
+
+fn retired_projects(project: &str) -> Vec<(&'static str, &'static str)> {
+    let number = project
+        .strip_prefix('P')
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap();
+    const PROJECTS: [&str; 9] = [
+        "P01", "P02", "P03", "P04", "P05", "P06", "P07", "P08", "P09",
+    ];
+    PROJECTS
+        .into_iter()
+        .take(usize::try_from(number.saturating_sub(1)).unwrap())
+        .map(|prior| (prior, "archived"))
+        .collect()
+}
+
+async fn author_graph(
+    store: &CoordinationStore,
+    workspace: &WorkspaceId,
+    sequence: &HierarchyPath,
+) {
+    let cursor = store.workspace_cursor(workspace).await.unwrap();
+    store
+        .edit_sequence(
+            workspace,
+            sequence,
+            0,
+            Some(cursor),
+            edits(
+                sequence,
+                vec![
+                    declaration("First"),
+                    declaration("Second"),
+                    operation(serde_json::json!({
+                        "operation": "add_predecessor",
+                        "cycle_path": format!("{sequence}/C02"),
+                        "depends_on": format!("{sequence}/C01")
+                    })),
+                ],
+            ),
+            None,
+            Vec::new(),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    store
+        .edit_sequence(
+            workspace,
+            sequence,
+            1,
+            None,
+            edits(
+                sequence,
+                vec![operation(serde_json::json!({
+                    "operation": "revise_cycle",
+                    "path": format!("{sequence}/C02"),
+                    "title": "Second revised",
+                    "outcome": "Outcome",
+                    "repository": "surgeist-agent",
+                    "specification_sections": ["P09-S09.2"],
+                    "entry_conditions": ["Reviewed plan"],
+                    "exit_evidence": ["Focused tests"],
+                    "handoff": "Candidate"
+                }))],
+            ),
+            None,
+            Vec::new(),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+}
+
+fn edits(sequence: &HierarchyPath, operations: Vec<SequenceEditInput>) -> NormalizedSequenceEdits {
+    AuthoredSequenceEdits::new(operations)
+        .unwrap()
+        .normalize(sequence)
+        .unwrap()
+}
+
+fn declaration(title: &str) -> SequenceEditInput {
+    operation(serde_json::json!({
+        "operation": "declare_cycle",
+        "title": title,
+        "outcome": "Outcome",
+        "repository": "surgeist-agent",
+        "specification_sections": ["P09-S09.2"],
+        "entry_conditions": ["Reviewed plan"],
+        "exit_evidence": ["Focused tests"],
+        "handoff": "Candidate"
+    }))
+}
+
+fn operation(value: serde_json::Value) -> SequenceEditInput {
+    serde_json::from_value(value).unwrap()
+}
+
+async fn sequence_projection_bytes(store: &CoordinationStore) -> Vec<u8> {
+    let connection = store.database.connect().unwrap();
+    super::sequence_storage::projection_snapshot_bytes(&connection)
+        .await
+        .unwrap()
+}
+
+async fn table_count(store: &CoordinationStore, table: &str, workspace: &WorkspaceId) -> u64 {
+    let connection = store.database.connect().unwrap();
+    let mut rows = connection
+        .sql_query(
+            &format!("SELECT COUNT(*) FROM {table} WHERE workspace_id = ?"),
+            vec![Value::Text(workspace.to_string())],
+        )
+        .await
+        .unwrap();
+    u64::try_from(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap()).unwrap()
+}
+
+async fn corrupt_authority(store: &CoordinationStore, workspace: &WorkspaceId, kind: &str) {
+    let connection = store.database.connect().unwrap();
+    match kind {
+        "missing" => {
+            connection
+                .sql_execute(
+                    "INSERT INTO coordination_purge_guard (workspace_id) VALUES (?)",
+                    vec![Value::Text(workspace.to_string())],
+                )
+                .await
+                .unwrap();
+            connection
+                .sql_execute(
+                    "DELETE FROM coordination_sequence_events
+                     WHERE workspace_id = ? AND sequence = (
+                         SELECT MAX(sequence) FROM coordination_sequence_events
+                         WHERE workspace_id = ?
+                     )",
+                    vec![
+                        Value::Text(workspace.to_string()),
+                        Value::Text(workspace.to_string()),
+                    ],
+                )
+                .await
+                .unwrap();
+            connection
+                .sql_execute(
+                    "DELETE FROM coordination_purge_guard WHERE workspace_id = ?",
+                    vec![Value::Text(workspace.to_string())],
+                )
+                .await
+                .unwrap();
+        }
+        "extra" => {
+            connection
+                .sql_execute(
+                    "INSERT INTO coordination_sequence_events (
+                        sequence, event_id, workspace_sequence, workspace_id, kind,
+                        sequence_path, generation, sequence_digest, fact_json
+                     )
+                     SELECT sequence + 1, ?, workspace_sequence + 1, workspace_id,
+                            kind, sequence_path, generation + 1, sequence_digest, fact_json
+                     FROM coordination_sequence_events
+                     WHERE workspace_id = ? ORDER BY sequence DESC LIMIT 1",
+                    vec![
+                        Value::Text(uuid::Uuid::now_v7().to_string()),
+                        Value::Text(workspace.to_string()),
+                    ],
+                )
+                .await
+                .unwrap();
+        }
+        "divergent" => {
+            replace_latest_authority_column(
+                &connection,
+                workspace,
+                "fact_json",
+                Value::Text("{}".into()),
+            )
+            .await;
+        }
+        "impossible_order" => {
+            replace_latest_authority_column(
+                &connection,
+                workspace,
+                "generation",
+                Value::Integer(9),
+            )
+            .await;
+        }
+        _ => unreachable!(),
+    }
+}
+
+async fn replace_latest_authority_column(
+    connection: &turso::Connection,
+    workspace: &WorkspaceId,
+    column: &str,
+    value: Value,
+) {
+    let mut rows = connection
+        .sql_query(
+            "SELECT sql FROM sqlite_schema
+             WHERE type = 'trigger' AND name = 'coordination_sequence_events_no_update'",
+            Vec::<Value>::new(),
+        )
+        .await
+        .unwrap();
+    let trigger = rows
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get::<String>(0)
+        .unwrap();
+    connection
+        .sql_execute_batch("DROP TRIGGER coordination_sequence_events_no_update;")
+        .await
+        .unwrap();
+    connection
+        .sql_execute(
+            &format!(
+                "UPDATE coordination_sequence_events SET {column} = ?
+                 WHERE workspace_id = ? AND sequence = (
+                     SELECT MAX(sequence) FROM coordination_sequence_events
+                     WHERE workspace_id = ?
+                 )"
+            ),
+            vec![
+                value,
+                Value::Text(workspace.to_string()),
+                Value::Text(workspace.to_string()),
+            ],
+        )
+        .await
+        .unwrap();
+    connection.sql_execute_batch(&trigger).await.unwrap();
+}
+
+struct TestDatabaseFamily {
+    database: PathBuf,
+}
+
+impl TestDatabaseFamily {
+    fn new(label: &str) -> Self {
+        let database = std::env::temp_dir().join(format!(
+            "surgeist-agent-sequence-{label}-{}.db",
+            uuid::Uuid::now_v7()
+        ));
+        Self { database }
+    }
+}
+
+impl Drop for TestDatabaseFamily {
+    fn drop(&mut self) {
+        for suffix in ["", "-wal", "-shm"] {
+            let mut path = self.database.as_os_str().to_os_string();
+            path.push(suffix);
+            let _ = fs::remove_file(PathBuf::from(path));
+        }
+    }
+}

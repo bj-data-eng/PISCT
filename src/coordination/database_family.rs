@@ -393,6 +393,11 @@ async fn classify_readable_family(database_path: &Path) -> DatabaseFamilyClassif
     if let Err(error) = super::issue_storage::validate_issue_ledger_read_only(&connection).await {
         return DatabaseFamilyClassification::from_validation_error(error);
     }
+    if let Err(error) =
+        super::sequence_storage::validate_sequence_ledger_read_only(&connection).await
+    {
+        return DatabaseFamilyClassification::from_validation_error(error);
+    }
     DatabaseFamilyClassification::new(DatabaseFamilyState::ExactV8)
 }
 
@@ -518,20 +523,37 @@ async fn replay_invariants_hold(connection: &Connection) -> Result<bool, TursoEr
           AND event.workspace_id = cursor.workspace_id
           AND event.incarnation = cursor.incarnation
           AND event.allocation_cursor = cursor.cursor
+         LEFT JOIN coordination_sequence_events sequence_event
+           ON sequence_event.event_id = cursor.last_event_id
+          AND sequence_event.workspace_id = cursor.workspace_id
+          AND json_extract(sequence_event.fact_json, '$.workspace_cursor') = cursor.cursor
          WHERE runtime.workspace_id IS NULL
-            OR event.event_id IS NULL
+            OR (event.event_id IS NULL AND sequence_event.event_id IS NULL)
             OR cursor.cursor <> (
-                SELECT MAX(allocation_cursor)
-                FROM coordination_events candidate
-                WHERE candidate.workspace_id = cursor.workspace_id
-                  AND candidate.incarnation = cursor.incarnation
+                SELECT MAX(candidate_cursor)
+                FROM (
+                    SELECT allocation_cursor AS candidate_cursor
+                    FROM coordination_events candidate
+                    WHERE candidate.workspace_id = cursor.workspace_id
+                      AND candidate.incarnation = cursor.incarnation
+                    UNION ALL
+                    SELECT json_extract(sequence.fact_json, '$.workspace_cursor')
+                    FROM coordination_sequence_events sequence
+                    WHERE sequence.workspace_id = cursor.workspace_id
+                )
             )
          LIMIT 1",
         "SELECT 1
          FROM coordination_events event
          WHERE event.allocation_cursor IS NOT NULL
            AND event.allocation_cursor <> (
-               SELECT COUNT(*)
+               SELECT COUNT(*) + COALESCE((
+                   SELECT SUM(json_array_length(sequence.fact_json, '$.allocated_paths'))
+                   FROM coordination_sequence_events sequence
+                   WHERE sequence.workspace_id = event.workspace_id
+                     AND json_extract(sequence.fact_json, '$.workspace_cursor')
+                         <= event.allocation_cursor
+               ), 0)
                FROM coordination_events preceding
                WHERE preceding.workspace_id = event.workspace_id
                  AND preceding.incarnation = event.incarnation
@@ -553,7 +575,17 @@ async fn replay_invariants_hold(connection: &Connection) -> Result<bool, TursoEr
           AND entity.owner_key = history.owner_key
           AND entity.kind = history.kind
           AND entity.numeric_code = history.numeric_code
-         WHERE event.event_id IS NULL OR entity.entity_id IS NULL
+         LEFT JOIN coordination_sequence_events sequence_event
+           ON sequence_event.event_id = history.event_id
+          AND sequence_event.workspace_id = history.workspace_id
+          AND sequence_event.kind = 'edited'
+          AND EXISTS (
+              SELECT 1 FROM json_each(sequence_event.fact_json, '$.allocated_paths') allocated
+              WHERE allocated.value = history.canonical_path
+         )
+         WHERE (event.event_id IS NULL AND sequence_event.event_id IS NULL)
+            OR (event.event_id IS NOT NULL AND entity.entity_id IS NULL)
+            OR (sequence_event.event_id IS NOT NULL AND entity.entity_id IS NOT NULL)
          LIMIT 1",
         "SELECT 1
          FROM coordination_create_receipts receipt
@@ -1498,7 +1530,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn absent_database_initializes_exact_c02_catalog() {
+    async fn absent_database_initializes_updated_exact_v8_catalog() {
         let root = TestRoot::new("p09-c02-t02-absent-catalog");
         let database = root.database();
 
@@ -1526,6 +1558,12 @@ mod tests {
             "coordination_issue_activity",
             "coordination_issue_search_projection",
             "coordination_issue_receipts",
+            "coordination_sequence_events",
+            "coordination_sequence_projection",
+            "coordination_sequence_declaration_projection",
+            "coordination_sequence_edge_projection",
+            "coordination_sequence_candidate_projection",
+            "coordination_sequence_receipts",
         ] {
             assert!(
                 object_names.contains(required),
@@ -1535,8 +1573,10 @@ mod tests {
         assert!(
             object_names.contains("coordination_issue_events_no_update")
                 && object_names.contains("coordination_issue_activity_no_update")
-                && object_names.contains("coordination_issue_receipts_no_update"),
-            "authoritative issue rows must be immutable"
+                && object_names.contains("coordination_issue_receipts_no_update")
+                && object_names.contains("coordination_sequence_events_no_update")
+                && object_names.contains("coordination_sequence_receipts_no_update"),
+            "authoritative issue and sequence rows must be immutable"
         );
         assert!(issue_cursors(&database).await.is_empty());
     }

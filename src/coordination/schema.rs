@@ -228,6 +228,12 @@ pub(super) const TABLES: &[&str] = &[
     "coordination_role_events",
     "coordination_role_projection_metadata",
     "coordination_schema_metadata",
+    "coordination_sequence_candidate_projection",
+    "coordination_sequence_declaration_projection",
+    "coordination_sequence_edge_projection",
+    "coordination_sequence_events",
+    "coordination_sequence_projection",
+    "coordination_sequence_receipts",
     "coordination_snapshot_revisions",
     "coordination_verification_definitions",
     "coordination_verification_evidence",
@@ -1562,6 +1568,188 @@ WHEN NOT EXISTS (
 BEGIN
     SELECT RAISE(ABORT, 'coordination issue receipts are immutable');
 END;
+
+CREATE TABLE coordination_sequence_events (
+    sequence INTEGER PRIMARY KEY CHECK (
+        sequence BETWEEN 1 AND 9223372036854775807
+    ),
+    event_id TEXT NOT NULL UNIQUE,
+    workspace_sequence INTEGER NOT NULL CHECK (
+        workspace_sequence BETWEEN 1 AND 9223372036854775807
+    ),
+    workspace_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (
+        kind IN ('edited', 'candidate_recorded', 'status_changed')
+    ),
+    sequence_path TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK (
+        generation BETWEEN 1 AND 9223372036854775807
+    ),
+    sequence_digest TEXT NOT NULL CHECK (
+        length(sequence_digest) = 71
+        AND substr(sequence_digest, 1, 7) = 'sha256:'
+        AND substr(sequence_digest, 8) NOT GLOB '*[^0-9a-f]*'
+    ),
+    fact_json TEXT NOT NULL CHECK (
+        length(CAST(fact_json AS BLOB)) BETWEEN 2 AND 1048576
+    ),
+    UNIQUE (workspace_id, workspace_sequence),
+    UNIQUE (workspace_id, event_id)
+);
+CREATE INDEX coordination_sequence_events_workspace_path
+    ON coordination_sequence_events (workspace_id, sequence_path, sequence);
+CREATE TRIGGER coordination_sequence_events_no_update
+BEFORE UPDATE ON coordination_sequence_events
+BEGIN
+    SELECT RAISE(ABORT, 'coordination sequence events are append-only');
+END;
+CREATE TRIGGER coordination_sequence_events_no_delete
+BEFORE DELETE ON coordination_sequence_events
+WHEN NOT EXISTS (
+    SELECT 1 FROM coordination_purge_guard
+    WHERE workspace_id = OLD.workspace_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'coordination sequence events are append-only');
+END;
+
+CREATE TABLE coordination_sequence_receipts (
+    workspace_id TEXT NOT NULL,
+    event_id TEXT NOT NULL UNIQUE,
+    workspace_sequence INTEGER NOT NULL CHECK (
+        workspace_sequence BETWEEN 1 AND 9223372036854775807
+    ),
+    sequence_path TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK (
+        generation BETWEEN 1 AND 9223372036854775807
+    ),
+    command_digest TEXT NOT NULL CHECK (
+        length(command_digest) = 71
+        AND substr(command_digest, 1, 7) = 'sha256:'
+        AND substr(command_digest, 8) NOT GLOB '*[^0-9a-f]*'
+    ),
+    result_json TEXT NOT NULL CHECK (
+        length(CAST(result_json AS BLOB)) BETWEEN 2 AND 1048576
+    ),
+    PRIMARY KEY (workspace_id, workspace_sequence)
+);
+CREATE INDEX coordination_sequence_receipts_workspace_path
+    ON coordination_sequence_receipts (workspace_id, sequence_path, generation);
+CREATE TRIGGER coordination_sequence_receipts_no_update
+BEFORE UPDATE ON coordination_sequence_receipts
+BEGIN
+    SELECT RAISE(ABORT, 'coordination sequence receipts are immutable');
+END;
+CREATE TRIGGER coordination_sequence_receipts_no_delete
+BEFORE DELETE ON coordination_sequence_receipts
+WHEN NOT EXISTS (
+    SELECT 1 FROM coordination_purge_guard
+    WHERE workspace_id = OLD.workspace_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'coordination sequence receipts are immutable');
+END;
+
+CREATE TABLE coordination_sequence_projection (
+    workspace_id TEXT NOT NULL,
+    sequence_path TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK (
+        generation BETWEEN 1 AND 9223372036854775807
+    ),
+    sequence_digest TEXT NOT NULL CHECK (
+        length(sequence_digest) = 71
+        AND substr(sequence_digest, 1, 7) = 'sha256:'
+        AND substr(sequence_digest, 8) NOT GLOB '*[^0-9a-f]*'
+    ),
+    declarations_json TEXT NOT NULL CHECK (
+        length(CAST(declarations_json AS BLOB)) BETWEEN 2 AND 1048576
+    ),
+    edges_json TEXT NOT NULL CHECK (
+        length(CAST(edges_json AS BLOB)) BETWEEN 2 AND 1048576
+    ),
+    last_event_sequence INTEGER NOT NULL CHECK (
+        last_event_sequence BETWEEN 1 AND 9223372036854775807
+    ),
+    PRIMARY KEY (workspace_id, sequence_path)
+);
+
+CREATE TABLE coordination_sequence_declaration_projection (
+    workspace_id TEXT NOT NULL,
+    sequence_path TEXT NOT NULL,
+    cycle_path TEXT NOT NULL,
+    declaration_json TEXT NOT NULL CHECK (
+        length(CAST(declaration_json AS BLOB)) BETWEEN 2 AND 1048576
+    ),
+    status TEXT NOT NULL CHECK (
+        status IN ('declared', 'materialized', 'removed')
+    ),
+    sequence_generation INTEGER NOT NULL CHECK (
+        sequence_generation BETWEEN 1 AND 9223372036854775807
+    ),
+    sequence_digest TEXT NOT NULL CHECK (
+        length(sequence_digest) = 71
+        AND substr(sequence_digest, 1, 7) = 'sha256:'
+        AND substr(sequence_digest, 8) NOT GLOB '*[^0-9a-f]*'
+    ),
+    materialized_cycle_generation INTEGER CHECK (
+        materialized_cycle_generation BETWEEN 1 AND 9223372036854775807
+    ),
+    publication_basis_json TEXT,
+    last_event_sequence INTEGER NOT NULL CHECK (
+        last_event_sequence BETWEEN 1 AND 9223372036854775807
+    ),
+    CHECK (
+        (status = 'materialized' AND materialized_cycle_generation IS NOT NULL
+         AND publication_basis_json IS NOT NULL)
+        OR
+        (status <> 'materialized' AND materialized_cycle_generation IS NULL
+         AND publication_basis_json IS NULL)
+    ),
+    PRIMARY KEY (workspace_id, cycle_path),
+    UNIQUE (workspace_id, sequence_path, cycle_path)
+);
+CREATE INDEX coordination_sequence_declaration_projection_sequence
+    ON coordination_sequence_declaration_projection (
+        workspace_id, sequence_path, status, cycle_path
+    );
+
+CREATE TABLE coordination_sequence_edge_projection (
+    workspace_id TEXT NOT NULL,
+    sequence_path TEXT NOT NULL,
+    cycle_path TEXT NOT NULL,
+    depends_on TEXT NOT NULL,
+    sequence_generation INTEGER NOT NULL CHECK (
+        sequence_generation BETWEEN 1 AND 9223372036854775807
+    ),
+    last_event_sequence INTEGER NOT NULL CHECK (
+        last_event_sequence BETWEEN 1 AND 9223372036854775807
+    ),
+    PRIMARY KEY (workspace_id, sequence_path, cycle_path, depends_on)
+);
+
+CREATE TABLE coordination_sequence_candidate_projection (
+    workspace_id TEXT NOT NULL,
+    sequence_path TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK (
+        generation BETWEEN 1 AND 9223372036854775807
+    ),
+    revision_id TEXT NOT NULL,
+    sequence_digest TEXT NOT NULL CHECK (
+        length(sequence_digest) = 71
+        AND substr(sequence_digest, 1, 7) = 'sha256:'
+        AND substr(sequence_digest, 8) NOT GLOB '*[^0-9a-f]*'
+    ),
+    candidate_json TEXT NOT NULL CHECK (
+        length(CAST(candidate_json AS BLOB)) BETWEEN 2 AND 1048576
+    ),
+    review_status TEXT NOT NULL CHECK (
+        review_status IN ('candidate', 'accepted', 'rejected', 'superseded')
+    ),
+    last_event_sequence INTEGER NOT NULL CHECK (
+        last_event_sequence BETWEEN 1 AND 9223372036854775807
+    ),
+    PRIMARY KEY (workspace_id, sequence_path, generation, sequence_digest)
+);
 ";
 
 const CURRENT_SCHEMA: [&str; 3] = [

@@ -1983,6 +1983,7 @@ impl CoordinationStore {
         super::lifecycle::validate_parent_reauthoring_rebuild_read_only(&validation_connection)
             .await?;
         super::issue_storage::validate_issue_ledger_read_only(&validation_connection).await?;
+        super::sequence_storage::validate_sequence_ledger_read_only(&validation_connection).await?;
         let mut connection = self.database.connect()?;
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
@@ -1993,6 +1994,7 @@ impl CoordinationStore {
         super::transaction_boundary::enter_projection_rebuild_guard(&transaction).await?;
         super::parent_reauthoring_storage::clear_for_rebuild(&transaction).await?;
         super::issue_storage::clear_for_rebuild(&transaction).await?;
+        super::sequence_storage::clear_for_rebuild(&transaction).await?;
         transaction
             .sql_execute_batch(
                 "DELETE FROM coordination_planning_review_report_findings;

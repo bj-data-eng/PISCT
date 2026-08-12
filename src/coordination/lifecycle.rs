@@ -4,7 +4,7 @@ mod parent_reauthoring_mutation;
 mod planning_review_administration;
 mod planning_review_orchestration;
 mod reducer;
-mod sequence;
+pub(in crate::coordination) mod sequence;
 
 #[cfg(test)]
 pub(super) use planning_review_orchestration::planning_review_retry_key;
@@ -846,6 +846,13 @@ impl RoleEventPayload {
         }
     }
 
+    fn sequence_edit_relation(&self) -> Option<&sequence::SequenceEditedEvent> {
+        match self {
+            Self::SequenceEdited { edit } => Some(edit),
+            _ => None,
+        }
+    }
+
     fn parent_reauthoring_command(
         &self,
     ) -> Option<(&ParentReauthoringOpenCommand, &HierarchyPath)> {
@@ -1491,6 +1498,32 @@ async fn decode_role_events(
             {
                 return Err(LifecycleError::Corrupt(format!(
                     "issue role command and payload differ at sequence {sequence}"
+                )));
+            }
+        } else if let Some(edit) = payload.sequence_edit_relation() {
+            let command = serde_json::from_str::<serde_json::Value>(&command_json)?;
+            let expected_path = edit.sequence_path.to_string();
+            let expected_prior_generation = edit.generation.checked_sub(1).ok_or_else(|| {
+                LifecycleError::Corrupt(format!(
+                    "sequence edit generation is zero at sequence {sequence}"
+                ))
+            })?;
+            if command_kind != "sequence_edited"
+                || subject_path != expected_path
+                || command.get("path").and_then(serde_json::Value::as_str)
+                    != Some(expected_path.as_str())
+                || command
+                    .get("expected_generation")
+                    .and_then(serde_json::Value::as_u64)
+                    != Some(expected_prior_generation)
+                || command.get("operations").is_none()
+                || command
+                    .get("document_command")
+                    .is_some_and(|value| !value.is_null())
+                    != edit.document_was_edited
+            {
+                return Err(LifecycleError::Corrupt(format!(
+                    "sequence role command and payload differ at sequence {sequence}"
                 )));
             }
         } else if let Some((command, expected_subject)) = payload.parent_reauthoring_command() {
@@ -4080,6 +4113,7 @@ impl CoordinationStore {
             .await?;
         super::parent_reauthoring_storage::purge_workspace(&transaction, workspace_id).await?;
         super::issue_storage::purge_workspace(&transaction, workspace_id).await?;
+        super::sequence_storage::purge_workspace(&transaction, workspace_id).await?;
         for statement in [
             "DELETE FROM coordination_create_receipts
              WHERE actor_workspace_id = ? OR target_workspace_id = ?",
@@ -4945,7 +4979,15 @@ async fn apply_role_payload(
             .await?;
         }
         RoleEventPayload::SequenceEdited { edit } => {
-            sequence::apply_sequence_edited(connection, workspace_id, edit, event_sequence).await?;
+            sequence::apply_sequence_edited(
+                connection,
+                workspace_id,
+                edit,
+                event_id,
+                event_sequence,
+                workspace_sequence,
+            )
+            .await?;
         }
         RoleEventPayload::AcceptedReopened {
             accepted_action_id,

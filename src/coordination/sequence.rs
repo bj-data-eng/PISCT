@@ -800,6 +800,36 @@ pub(super) fn apply_authoring_edits(
     })
 }
 
+pub(super) fn validate_stored_graph(
+    sequence: &HierarchyPath,
+    declarations: Vec<StoredSequenceDeclaration>,
+    edges: Vec<StoredSequenceEdge>,
+) -> Result<SequenceDigest, SequenceModelError> {
+    let declarations = declarations
+        .into_iter()
+        .map(|stored| {
+            NormalizedCycleDeclaration::normalize(
+                sequence,
+                AuthoredCycleDeclaration {
+                    path: stored.path,
+                    title: stored.title,
+                    outcome: stored.outcome,
+                    repository: stored.repository,
+                    specification_sections: stored.specification_sections,
+                    entry_conditions: stored.entry_conditions,
+                    exit_evidence: stored.exit_evidence,
+                    handoff: stored.handoff,
+                },
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let edges = edges
+        .into_iter()
+        .map(|edge| SequenceEdge::parse(sequence, &edge.cycle_path, &edge.depends_on))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(CandidateSequenceGraph::new(sequence.clone(), declarations, edges)?.digest)
+}
+
 impl From<&NormalizedCycleDeclaration> for StoredSequenceDeclaration {
     fn from(value: &NormalizedCycleDeclaration) -> Self {
         Self {

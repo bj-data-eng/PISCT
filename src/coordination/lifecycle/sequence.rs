@@ -22,16 +22,16 @@ use crate::coordination::{
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct SequenceEditedEvent {
-    sequence_path: HierarchyPath,
-    generation: u64,
-    workspace_cursor: WorkspaceAllocationCursor,
-    allocated_paths: Vec<HierarchyPath>,
-    tombstoned_paths: Vec<HierarchyPath>,
-    declarations: Vec<StoredSequenceDeclaration>,
-    edges: Vec<StoredSequenceEdge>,
-    sequence_digest: String,
-    document_was_edited: bool,
+pub(in crate::coordination) struct SequenceEditedEvent {
+    pub(in crate::coordination) sequence_path: HierarchyPath,
+    pub(in crate::coordination) generation: u64,
+    pub(in crate::coordination) workspace_cursor: WorkspaceAllocationCursor,
+    pub(in crate::coordination) allocated_paths: Vec<HierarchyPath>,
+    pub(in crate::coordination) tombstoned_paths: Vec<HierarchyPath>,
+    pub(in crate::coordination) declarations: Vec<StoredSequenceDeclaration>,
+    pub(in crate::coordination) edges: Vec<StoredSequenceEdge>,
+    pub(in crate::coordination) sequence_digest: String,
+    pub(in crate::coordination) document_was_edited: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -272,7 +272,9 @@ pub(super) async fn apply_sequence_edited(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     event: &SequenceEditedEvent,
+    event_id: &EventId,
     event_sequence: u64,
+    workspace_sequence: u64,
 ) -> Result<(), LifecycleError> {
     let (generation, _) =
         sequence_document_state(connection, workspace_id, &event.sequence_path).await?;
@@ -301,6 +303,15 @@ pub(super) async fn apply_sequence_edited(
         )
         .await?;
     }
+    crate::coordination::sequence_storage::apply_sequence_edit(
+        connection,
+        workspace_id,
+        event_id,
+        event_sequence,
+        workspace_sequence,
+        event,
+    )
+    .await?;
     Ok(())
 }
 
@@ -311,9 +322,9 @@ async fn current_sequence_state(
 ) -> Result<CurrentSequenceState, LifecycleError> {
     let mut rows = connection
         .sql_query(
-            "SELECT payload_json FROM coordination_role_events
-             WHERE workspace_id = ? AND command_kind = 'sequence_edited' AND subject_path = ?
-             ORDER BY sequence DESC LIMIT 1",
+            "SELECT declarations_json, edges_json
+             FROM coordination_sequence_projection
+             WHERE workspace_id = ? AND sequence_path = ? LIMIT 2",
             vec![
                 Value::Text(workspace_id.to_string()),
                 Value::Text(path.to_string()),
@@ -326,20 +337,16 @@ async fn current_sequence_state(
             edges: Vec::new(),
         });
     };
-    let payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(0)?)?;
-    let RoleEventPayload::SequenceEdited { edit } = payload else {
+    let declarations = serde_json::from_str(&row.get::<String>(0)?)?;
+    let edges = serde_json::from_str(&row.get::<String>(1)?)?;
+    if rows.next().await?.is_some() {
         return Err(LifecycleError::Corrupt(
-            "sequence ledger row contains another role event".into(),
-        ));
-    };
-    if edit.sequence_path != *path {
-        return Err(LifecycleError::Corrupt(
-            "sequence event subject and payload paths diverge".into(),
+            "sequence projection identity is ambiguous".into(),
         ));
     }
     Ok(CurrentSequenceState {
-        declarations: edit.declarations,
-        edges: edit.edges,
+        declarations,
+        edges,
     })
 }
 

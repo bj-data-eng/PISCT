@@ -68,6 +68,9 @@ mod search;
     reason = "sequence graph contracts precede persistence and routed mutation in later cycle tasks"
 )]
 mod sequence;
+#[cfg(test)]
+mod sequence_replay;
+mod sequence_storage;
 mod sha256;
 mod shared_runtime;
 mod store;

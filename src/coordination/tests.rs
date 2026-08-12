@@ -910,21 +910,21 @@ async fn replay_rejects_each_valid_command_and_payload_mismatch_before_mutation(
 }
 
 #[tokio::test]
-async fn schema_base_catalog_and_storage_contract_survives_c02_cutover() {
+async fn schema_base_catalog_and_sequence_storage_contract_are_exact_v8() {
     let store = CoordinationStore::open_memory_isolated()
         .await
-        .expect("C02 store");
+        .expect("exact-v8 store");
     let connection = store.database.connect().expect("catalog connection");
     let metadata = text_pairs(
         &connection,
         "SELECT key, value FROM coordination_schema_metadata ORDER BY key",
     )
     .await;
-    assert_eq!(metadata.len(), 2, "C02 has exactly two metadata rows");
+    assert_eq!(metadata.len(), 2, "exact v8 has two metadata rows");
     let digest = catalog_digest(&connection).await;
     assert_eq!(
-        digest, "sha256:ed078d1889d67e28ec8de15b3f900fc03333f01aff7014c19ea45b998426c95f",
-        "compiled C02 catalog digest drifted"
+        digest, "sha256:287109fc364eeff2e42498a66eafb39180037381fe9a11b0d0cf644f66373d06",
+        "compiled exact-v8 catalog digest drifted"
     );
     assert_eq!(metadata[0], ("schema_contract_digest".to_owned(), digest));
     assert_eq!(
@@ -966,6 +966,21 @@ async fn schema_base_catalog_and_storage_contract_survives_c02_cutover() {
             "table",
             "coordination_planning_review_report_findings",
             "coordination_planning_review_report_findings",
+        ),
+        (
+            "table",
+            "coordination_sequence_events",
+            "coordination_sequence_events",
+        ),
+        (
+            "table",
+            "coordination_sequence_projection",
+            "coordination_sequence_projection",
+        ),
+        (
+            "table",
+            "coordination_sequence_receipts",
+            "coordination_sequence_receipts",
         ),
         (
             "table",
@@ -1021,6 +1036,16 @@ async fn schema_base_catalog_and_storage_contract_survives_c02_cutover() {
             "trigger",
             "coordination_planning_review_report_findings_no_update",
             "coordination_planning_review_report_findings",
+        ),
+        (
+            "trigger",
+            "coordination_sequence_events_no_update",
+            "coordination_sequence_events",
+        ),
+        (
+            "trigger",
+            "coordination_sequence_receipts_no_update",
+            "coordination_sequence_receipts",
         ),
     ] {
         assert!(
