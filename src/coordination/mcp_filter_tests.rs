@@ -51,6 +51,15 @@ pub(super) mod evidence_reads {
     }
 }
 
+pub(super) mod issue_tools {
+    pub(super) mod schemas {
+        #[test]
+        fn issue_public_schemas_are_recursive_closed_and_bounded() {
+            crate::coordination::mcp::tests::issue_tools::schemas::verify_issue_public_schemas_are_recursive_closed_and_bounded();
+        }
+    }
+}
+
 pub(super) mod diagnostic_reads {
     #[tokio::test]
     async fn commit_validation_returns_one_line_safe_text_result() {

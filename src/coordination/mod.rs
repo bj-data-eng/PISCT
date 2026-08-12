@@ -65,6 +65,17 @@ mod transaction_boundary;
 mod verification;
 
 pub use mcp::{CoordinationService, CoordinationServiceOpenError};
+pub use role::issue_contract::{
+    IssueActivityEventView, IssueActivityView, IssueAttributePredicateInput,
+    IssueAttributeScalarInput, IssueCreateItemView, IssueCreateOperationInput, IssueCreateRequest,
+    IssueCreateResult, IssueCreateRowInput, IssueLabelInput, IssueLabelView,
+    IssueMutationGuardView, IssueMutationItemView, IssueReadNextView,
+    IssueReadRequest as FinalIssueReadRequest, IssueReadResult as FinalIssueReadResult,
+    IssueReferenceInput, IssueSearchRequest, IssueSearchSortInput, IssueUpdateActionInput,
+    IssueUpdateOperationInput, IssueUpdateRequest, IssueUpdateResult, IssueUpdateRowInput,
+    IssueView,
+};
+pub use role::{IssuePriorityInput, IssueStateInput};
 pub use runtime::{
     CoordinationRuntime, CoordinationRuntimeConfig, CoordinationRuntimeOpenError,
     DEFAULT_DASHBOARD_ADDRESS, default_database_path,

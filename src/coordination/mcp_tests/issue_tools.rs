@@ -6,6 +6,135 @@ use crate::coordination::role::{
     IssueReadRequest, IssueStateInput,
 };
 
+pub(crate) mod schemas {
+    use serde_json::Value;
+
+    use crate::coordination::role::issue_contract::{
+        IssueCreateRequest, IssueCreateResult, IssueReadRequest, IssueReadResult,
+        IssueSearchRequest, IssueUpdateRequest, IssueUpdateResult,
+    };
+
+    fn assert_recursive_objects_are_closed(schema: &Value) {
+        match schema {
+            Value::Object(object) => {
+                if object.get("type") == Some(&Value::String("object".into()))
+                    && !object.contains_key("additionalProperties")
+                {
+                    panic!("open object schema: {schema}");
+                }
+                for value in object.values() {
+                    assert_recursive_objects_are_closed(value);
+                }
+            }
+            Value::Array(values) => {
+                for value in values {
+                    assert_recursive_objects_are_closed(value);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn contains_public_property(schema: &Value, expected: &str) -> bool {
+        match schema {
+            Value::Object(object) => {
+                object
+                    .get("properties")
+                    .and_then(Value::as_object)
+                    .is_some_and(|properties| properties.contains_key(expected))
+                    || object
+                        .values()
+                        .any(|value| contains_public_property(value, expected))
+            }
+            Value::Array(values) => values
+                .iter()
+                .any(|value| contains_public_property(value, expected)),
+            _ => false,
+        }
+    }
+
+    fn input<T: schemars::JsonSchema + 'static>() -> Value {
+        inline(Value::Object(
+            rmcp::handler::server::tool::schema_for_input::<T>()
+                .expect("input schema")
+                .as_ref()
+                .clone(),
+        ))
+    }
+
+    fn output<T: schemars::JsonSchema + 'static>() -> Value {
+        inline(Value::Object(
+            rmcp::handler::server::tool::schema_for_output::<T>()
+                .as_ref()
+                .clone(),
+        ))
+    }
+
+    fn inline(root: Value) -> Value {
+        fn expand(value: &Value, root: &Value) -> Value {
+            match value {
+                Value::Object(object) => {
+                    if let Some(reference) = object.get("$ref").and_then(Value::as_str) {
+                        return expand(
+                            root.pointer(reference.strip_prefix('#').expect("local reference"))
+                                .expect("schema reference target"),
+                            root,
+                        );
+                    }
+                    Value::Object(
+                        object
+                            .iter()
+                            .filter(|(key, _)| key.as_str() != "$defs")
+                            .map(|(key, value)| (key.clone(), expand(value, root)))
+                            .collect(),
+                    )
+                }
+                Value::Array(values) => {
+                    Value::Array(values.iter().map(|value| expand(value, root)).collect())
+                }
+                scalar => scalar.clone(),
+            }
+        }
+        expand(&root, &root)
+    }
+
+    #[test]
+    fn issue_public_schemas_are_recursive_closed_and_bounded() {
+        verify_issue_public_schemas_are_recursive_closed_and_bounded();
+    }
+
+    pub(crate) fn verify_issue_public_schemas_are_recursive_closed_and_bounded() {
+        let schemas = [
+            input::<IssueCreateRequest>(),
+            input::<IssueSearchRequest>(),
+            input::<IssueReadRequest>(),
+            input::<IssueUpdateRequest>(),
+            output::<IssueCreateResult>(),
+            output::<IssueReadResult>(),
+            output::<IssueUpdateResult>(),
+        ];
+        for schema in &schemas {
+            assert!(schema.get("$defs").is_none(), "schema definitions leaked");
+            assert!(schema.to_string().len() < 1_048_576);
+            assert_recursive_objects_are_closed(schema);
+        }
+
+        let create = &schemas[0];
+        assert_eq!(create["properties"]["rows"]["minItems"], 1);
+        assert_eq!(create["properties"]["rows"]["maxItems"], 512);
+        let update = &schemas[3];
+        assert_eq!(update["properties"]["rows"]["minItems"], 1);
+        assert_eq!(update["properties"]["rows"]["maxItems"], 128);
+        assert!(create.to_string().contains("labels"));
+        assert!(create.to_string().contains("attributes"));
+        assert!(create.to_string().contains("references"));
+        for schema in &schemas {
+            assert!(!contains_public_property(schema, "format"));
+            assert!(!contains_public_property(schema, "caller_issue_id"));
+        }
+    }
+}
+
 async fn issue_service_fixture() -> (SubmitRepository, CoordinationService, WorkspaceId) {
     let repository = SubmitRepository::new();
     repository.write_policy(include_bytes!("../../../.surgeist/checks.json"));

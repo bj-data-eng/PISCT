@@ -408,6 +408,506 @@ pub struct IssueHistoryEntryView {
     pub resulting_state: IssueStateInput,
 }
 
+/// Final P09 issue wire contracts. The legacy issue request types remain outside
+/// this module until the routed mutation and read services cut over in later C02
+/// tasks.
+pub mod issue_contract {
+    use std::collections::BTreeMap;
+
+    use schemars::JsonSchema;
+    use serde::{Deserialize, Serialize};
+    use serde_json::Value;
+
+    use super::{
+        IssuePriorityInput, IssueStateInput, deserialize_issue_limit, deserialize_public_cursor,
+        deserialize_public_positive,
+    };
+
+    const UUID_V7_PATTERN: &str =
+        r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$";
+
+    fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+        T: Deserialize<'de>,
+    {
+        T::deserialize(deserializer).map(Some)
+    }
+
+    fn deserialize_present_cursor<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserialize_public_cursor(deserializer).map(Some)
+    }
+
+    fn deserialize_present_positive<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserialize_public_positive(deserializer).map(Some)
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
+    #[serde(transparent)]
+    pub struct IssueLabelInput(
+        #[schemars(regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"))] pub(crate) String,
+    );
+
+    impl IssueLabelInput {
+        pub fn parse(value: impl Into<String>) -> Result<Self, &'static str> {
+            let value = value.into();
+            if label_grammar(&value, false) {
+                Ok(Self(value))
+            } else {
+                Err("issue label must match [A-Za-z0-9][A-Za-z0-9._-]* and fit 64 bytes")
+            }
+        }
+
+        pub fn as_str(&self) -> &str {
+            &self.0
+        }
+    }
+
+    impl<'de> Deserialize<'de> for IssueLabelInput {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            Self::parse(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
+    #[serde(transparent)]
+    pub struct IssueLabelView(
+        #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9._-]{0,63}$"))] pub(crate) String,
+    );
+
+    impl IssueLabelView {
+        pub fn as_str(&self) -> &str {
+            &self.0
+        }
+    }
+
+    impl<'de> Deserialize<'de> for IssueLabelView {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            let value = String::deserialize(deserializer)?;
+            if label_grammar(&value, true) {
+                Ok(Self(value))
+            } else {
+                Err(serde::de::Error::custom(
+                    "normalized issue label must match [a-z0-9][a-z0-9._-]* and fit 64 bytes",
+                ))
+            }
+        }
+    }
+
+    fn label_grammar(value: &str, lowercase_only: bool) -> bool {
+        let mut bytes = value.bytes();
+        let valid_letter =
+            |byte: u8| byte.is_ascii_lowercase() || (!lowercase_only && byte.is_ascii_uppercase());
+        bytes
+            .next()
+            .is_some_and(|byte| valid_letter(byte) || byte.is_ascii_digit())
+            && value.len() <= 64
+            && bytes.all(|byte| {
+                valid_letter(byte) || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
+            })
+    }
+
+    #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub struct IssueCreateRequest {
+        #[serde(deserialize_with = "deserialize_public_cursor")]
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        pub expected_issue_cursor: u64,
+        #[schemars(length(min = 1, max = 512))]
+        pub rows: Vec<IssueCreateRowInput>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub struct IssueCreateRowInput {
+        pub path: String,
+        #[schemars(length(min = 1, max = 512))]
+        pub title: String,
+        #[schemars(length(min = 1, max = 16_384))]
+        pub body: String,
+        pub priority: IssuePriorityInput,
+        #[schemars(length(max = 16))]
+        pub labels: Vec<IssueLabelInput>,
+        pub attributes: BTreeMap<String, Value>,
+        #[schemars(length(max = 32))]
+        pub references: Vec<IssueReferenceInput>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+    #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+    pub enum IssueReferenceInput {
+        File {
+            path: String,
+            #[serde(default, deserialize_with = "deserialize_present_positive")]
+            #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+            line_start: Option<u64>,
+            #[serde(default, deserialize_with = "deserialize_present_positive")]
+            #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+            line_end: Option<u64>,
+        },
+        Commit {
+            #[schemars(regex(pattern = r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$"))]
+            object_id: String,
+        },
+        Issue {
+            #[schemars(regex(pattern = UUID_V7_PATTERN))]
+            issue_id: String,
+        },
+        Hierarchy {
+            #[schemars(regex(
+                pattern = r"^P(?:0[1-9]|[1-9][0-9]*)(?:/I(?:0[1-9]|[1-9][0-9]*)(?:/S(?:0[1-9]|[1-9][0-9]*)(?:/C(?:0[1-9]|[1-9][0-9]*)(?:/T(?:0[1-9]|[1-9][0-9]*))?)?)?)?$"
+            ))]
+            path: String,
+        },
+        Url {
+            #[schemars(length(min = 9, max = 2_048))]
+            #[schemars(regex(pattern = r"^https://\S+$"))]
+            value: String,
+        },
+    }
+
+    #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub struct IssueUpdateRequest {
+        #[serde(deserialize_with = "deserialize_public_cursor")]
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        pub expected_issue_cursor: u64,
+        #[schemars(length(min = 1, max = 128))]
+        pub rows: Vec<IssueUpdateRowInput>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub struct IssueUpdateRowInput {
+        #[schemars(regex(pattern = UUID_V7_PATTERN))]
+        pub issue_id: String,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub expected_revision: u64,
+        #[schemars(length(min = 1, max = 16))]
+        pub actions: Vec<IssueUpdateActionInput>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+    #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+    pub enum IssueUpdateActionInput {
+        Edit {
+            #[serde(default, deserialize_with = "deserialize_present")]
+            #[schemars(length(min = 1, max = 512))]
+            title: Option<String>,
+            #[serde(default, deserialize_with = "deserialize_present")]
+            #[schemars(length(min = 1, max = 16_384))]
+            body: Option<String>,
+            #[serde(default, deserialize_with = "deserialize_present")]
+            priority: Option<IssuePriorityInput>,
+            #[serde(default, deserialize_with = "deserialize_present")]
+            #[schemars(length(max = 16))]
+            labels: Option<Vec<IssueLabelInput>>,
+            #[serde(default, deserialize_with = "deserialize_present")]
+            attributes: Option<BTreeMap<String, Value>>,
+            #[serde(default, deserialize_with = "deserialize_present")]
+            #[schemars(length(max = 32))]
+            references: Option<Vec<IssueReferenceInput>>,
+        },
+        Comment {
+            #[schemars(length(min = 1, max = 16_384))]
+            body: String,
+        },
+        Transition {
+            state: IssueStateInput,
+            #[schemars(length(min = 1, max = 2_048))]
+            reason: String,
+        },
+    }
+
+    #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub struct IssueSearchRequest {
+        pub scope: String,
+        pub include_descendants: bool,
+        #[serde(default, deserialize_with = "deserialize_present")]
+        #[schemars(length(min = 1, max = 2_048))]
+        pub query: Option<String>,
+        #[serde(default, deserialize_with = "deserialize_present")]
+        #[schemars(length(min = 1, max = 5))]
+        pub states: Option<Vec<IssueStateInput>>,
+        #[serde(default, deserialize_with = "deserialize_present")]
+        #[schemars(length(min = 1, max = 4))]
+        pub priorities: Option<Vec<IssuePriorityInput>>,
+        #[serde(default, deserialize_with = "deserialize_present")]
+        #[schemars(length(min = 1, max = 16))]
+        pub labels_all: Option<Vec<IssueLabelInput>>,
+        #[serde(default, deserialize_with = "deserialize_present")]
+        #[schemars(length(min = 1, max = 16))]
+        pub labels_any: Option<Vec<IssueLabelInput>>,
+        #[serde(default, deserialize_with = "deserialize_present")]
+        #[schemars(length(min = 1, max = 32))]
+        pub attributes: Option<Vec<IssueAttributePredicateInput>>,
+        pub sort: IssueSearchSortInput,
+        #[serde(deserialize_with = "deserialize_issue_limit")]
+        #[schemars(range(min = 1, max = 128))]
+        pub limit: u16,
+        #[serde(default, deserialize_with = "deserialize_present_cursor")]
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        pub issue_cursor: Option<u64>,
+        #[serde(default, deserialize_with = "deserialize_present")]
+        #[schemars(length(min = 1, max = 2_048))]
+        pub after: Option<String>,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub enum IssueSearchSortInput {
+        Relevance,
+        UpdatedDesc,
+        CreatedAsc,
+        PriorityDesc,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+    #[serde(tag = "operator", rename_all = "snake_case", deny_unknown_fields)]
+    pub enum IssueAttributePredicateInput {
+        Equals {
+            #[schemars(length(min = 1, max = 128))]
+            key: String,
+            value: IssueAttributeScalarInput,
+        },
+        ContainsAny {
+            #[schemars(length(min = 1, max = 128))]
+            key: String,
+            #[schemars(length(min = 1, max = 128))]
+            values: Vec<IssueAttributeScalarInput>,
+        },
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+    #[serde(untagged)]
+    pub enum IssueAttributeScalarInput {
+        Null(()),
+        Boolean(bool),
+        Number(serde_json::Number),
+        String(String),
+    }
+
+    impl From<IssueAttributeScalarInput> for Value {
+        fn from(value: IssueAttributeScalarInput) -> Self {
+            match value {
+                IssueAttributeScalarInput::Null(()) => Self::Null,
+                IssueAttributeScalarInput::Boolean(value) => Self::Bool(value),
+                IssueAttributeScalarInput::Number(value) => Self::Number(value),
+                IssueAttributeScalarInput::String(value) => Self::String(value),
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub struct IssueReadRequest {
+        #[schemars(regex(pattern = UUID_V7_PATTERN))]
+        pub issue_id: String,
+        #[serde(default, deserialize_with = "deserialize_present_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub activity_after: Option<u64>,
+        #[serde(deserialize_with = "deserialize_issue_limit")]
+        #[schemars(range(min = 1, max = 128))]
+        pub limit: u16,
+        #[serde(default, deserialize_with = "deserialize_present_cursor")]
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        pub issue_cursor: Option<u64>,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub enum IssueCreateOperationInput {
+        Created,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub enum IssueUpdateOperationInput {
+        Updated,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub struct IssueMutationItemView {
+        #[schemars(length(min = 1, max = 512))]
+        pub title: String,
+        #[schemars(length(max = 512))]
+        pub excerpt: String,
+        pub state: IssueStateInput,
+        pub priority: IssuePriorityInput,
+        #[schemars(length(max = 16))]
+        pub labels: Vec<IssueLabelView>,
+        pub path: String,
+        #[schemars(regex(pattern = UUID_V7_PATTERN))]
+        pub issue_id: String,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub revision: u64,
+        #[serde(deserialize_with = "deserialize_public_cursor")]
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        pub comment_count: u64,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub expected_revision: u64,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub struct IssueCreateItemView {
+        #[serde(deserialize_with = "deserialize_public_cursor")]
+        #[schemars(range(min = 0, max = 511))]
+        pub input_index: u64,
+        #[serde(flatten)]
+        pub summary: IssueMutationItemView,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub struct IssueCreateResult {
+        pub operation: IssueCreateOperationInput,
+        #[serde(deserialize_with = "deserialize_public_cursor")]
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        pub issue_cursor: u64,
+        #[schemars(length(min = 1, max = 512))]
+        pub items: Vec<IssueCreateItemView>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub struct IssueUpdateResult {
+        pub operation: IssueUpdateOperationInput,
+        #[serde(deserialize_with = "deserialize_public_cursor")]
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        pub issue_cursor: u64,
+        #[schemars(length(min = 1, max = 128))]
+        pub items: Vec<IssueMutationItemView>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub struct IssueView {
+        #[schemars(regex(pattern = UUID_V7_PATTERN))]
+        pub issue_id: String,
+        pub path: String,
+        #[schemars(length(min = 1, max = 512))]
+        pub title: String,
+        #[schemars(length(min = 1, max = 16_384))]
+        pub body: String,
+        pub priority: IssuePriorityInput,
+        pub state: IssueStateInput,
+        #[schemars(length(max = 16))]
+        pub labels: Vec<IssueLabelView>,
+        pub attributes: BTreeMap<String, Value>,
+        #[schemars(length(max = 32))]
+        pub references: Vec<IssueReferenceInput>,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub revision: u64,
+        #[serde(deserialize_with = "deserialize_public_cursor")]
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        pub comment_count: u64,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub struct IssueMutationGuardView {
+        #[serde(deserialize_with = "deserialize_public_cursor")]
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        pub expected_issue_cursor: u64,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub expected_revision: u64,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+    #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+    pub enum IssueActivityEventView {
+        Created {
+            #[schemars(length(min = 1, max = 512))]
+            title: String,
+            #[schemars(length(min = 1, max = 16_384))]
+            body: String,
+            priority: IssuePriorityInput,
+            #[schemars(length(max = 16))]
+            labels: Vec<IssueLabelView>,
+            attributes: BTreeMap<String, Value>,
+            #[schemars(length(max = 32))]
+            references: Vec<IssueReferenceInput>,
+        },
+        Edited {
+            #[schemars(length(min = 1, max = 512))]
+            title: Option<String>,
+            #[schemars(length(min = 1, max = 16_384))]
+            body: Option<String>,
+            priority: Option<IssuePriorityInput>,
+            #[schemars(length(max = 16))]
+            labels: Option<Vec<IssueLabelView>>,
+            attributes: Option<BTreeMap<String, Value>>,
+            #[schemars(length(max = 32))]
+            references: Option<Vec<IssueReferenceInput>>,
+        },
+        Commented {
+            #[schemars(length(min = 1, max = 16_384))]
+            body: String,
+        },
+        Transitioned {
+            from: IssueStateInput,
+            to: IssueStateInput,
+            #[schemars(length(min = 1, max = 2_048))]
+            reason: String,
+        },
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub struct IssueActivityView {
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub revision: u64,
+        pub event: IssueActivityEventView,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub struct IssueReadNextView {
+        #[schemars(regex(pattern = UUID_V7_PATTERN))]
+        pub issue_id: String,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub activity_after: u64,
+        #[serde(deserialize_with = "deserialize_issue_limit")]
+        #[schemars(range(min = 1, max = 128))]
+        pub limit: u16,
+        #[serde(deserialize_with = "deserialize_public_cursor")]
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        pub issue_cursor: u64,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub struct IssueReadResult {
+        pub issue: IssueView,
+        pub mutation_guard: IssueMutationGuardView,
+        #[schemars(length(max = 128))]
+        pub activity: Vec<IssueActivityView>,
+        pub next: Option<IssueReadNextView>,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum IssueHistoryEventView {

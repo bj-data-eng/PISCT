@@ -13,6 +13,14 @@ mod coordination;
 
 pub use coordination::{
     CoordinationRuntime, CoordinationRuntimeConfig, CoordinationRuntimeOpenError,
-    CoordinationService, CoordinationServiceOpenError, DEFAULT_DASHBOARD_ADDRESS, ToolHelpView,
-    ToolName, ToolNameParseError, default_database_path,
+    CoordinationService, CoordinationServiceOpenError, DEFAULT_DASHBOARD_ADDRESS,
+    FinalIssueReadRequest as IssueReadRequest, FinalIssueReadResult as IssueReadResult,
+    IssueActivityEventView, IssueActivityView, IssueAttributePredicateInput,
+    IssueAttributeScalarInput, IssueCreateItemView, IssueCreateOperationInput, IssueCreateRequest,
+    IssueCreateResult, IssueCreateRowInput, IssueLabelInput, IssueLabelView,
+    IssueMutationGuardView, IssueMutationItemView, IssuePriorityInput, IssueReadNextView,
+    IssueReferenceInput, IssueSearchRequest, IssueSearchSortInput, IssueStateInput,
+    IssueUpdateActionInput, IssueUpdateOperationInput, IssueUpdateRequest, IssueUpdateResult,
+    IssueUpdateRowInput, IssueView, ToolHelpView, ToolName, ToolNameParseError,
+    default_database_path,
 };

@@ -1,3 +1,4 @@
+pub(super) mod model;
 pub(super) mod mutation;
 pub(super) mod reader;
 pub(super) mod replay;

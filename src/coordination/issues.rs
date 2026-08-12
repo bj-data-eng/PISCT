@@ -1,10 +1,14 @@
-use std::{collections::BTreeSet, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use serde::{Deserialize, Deserializer, Serialize, de};
+use serde_json::Value;
 use uuid::Uuid;
 
 use super::{
-    domain::WorkspaceProvenanceKey,
+    domain::{GitObjectId, RepositoryRelativePath, WorkspaceProvenanceKey},
     path::{HierarchyPath, PathError},
     role::{
         CoordinatorIssueCommandInput, CoordinatorIssueRequest, IssueDetailView,
@@ -60,6 +64,23 @@ pub(super) enum IssueModelError {
         field: &'static str,
     },
     InvalidRequestKey,
+    CollectionTooLarge {
+        field: &'static str,
+        maximum: usize,
+        observed: usize,
+    },
+    InvalidLabel,
+    InvalidAttribute {
+        reason: &'static str,
+    },
+    InvalidReference {
+        reason: &'static str,
+    },
+    EmptyEdit,
+    DuplicateIssue,
+    InvalidSearch {
+        reason: &'static str,
+    },
     Path(PathError),
 }
 
@@ -128,6 +149,30 @@ impl fmt::Display for IssueModelError {
             }
             Self::InvalidRequestKey => {
                 formatter.write_str("issue request key must be a canonical sha256 digest")
+            }
+            Self::CollectionTooLarge {
+                field,
+                maximum,
+                observed,
+            } => write!(
+                formatter,
+                "{field} exceeds its {maximum}-item limit (observed {observed} items)"
+            ),
+            Self::InvalidLabel => formatter.write_str(
+                "issue label must match [a-z0-9][a-z0-9._-]* after ASCII lowercasing and fit 64 bytes",
+            ),
+            Self::InvalidAttribute { reason } => {
+                write!(formatter, "issue attributes are invalid: {reason}")
+            }
+            Self::InvalidReference { reason } => {
+                write!(formatter, "issue reference is invalid: {reason}")
+            }
+            Self::EmptyEdit => formatter.write_str("issue edit must replace at least one field"),
+            Self::DuplicateIssue => {
+                formatter.write_str("issue update rows must contain distinct issue identities")
+            }
+            Self::InvalidSearch { reason } => {
+                write!(formatter, "issue search is invalid: {reason}")
             }
             Self::Path(error) => error.fmt(formatter),
         }
@@ -1233,6 +1278,1094 @@ impl From<IssueReadPageResult> for IssueReadResult {
             result,
         }
     }
+}
+
+// P09 final issue contracts are introduced alongside the legacy persistence
+// model. Later C02 tasks cut storage and routing over to these phase-specific
+// types; keeping the boundary additive here prevents a half-routed protocol.
+use super::role::issue_contract::{
+    IssueActivityEventView, IssueActivityView, IssueAttributePredicateInput, IssueCreateRequest,
+    IssueCreateRowInput, IssueLabelInput, IssueLabelView, IssueMutationItemView,
+    IssueReadRequest as FinalIssueReadRequest, IssueReferenceInput, IssueSearchRequest,
+    IssueSearchSortInput, IssueUpdateActionInput, IssueUpdateRequest, IssueUpdateRowInput,
+    IssueView,
+};
+
+normalized_text_type!(IssueBody, "issue body", 16_384, false, true);
+normalized_text_type!(IssueSearchLiteral, "issue search query", 2_048, true, false);
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(super) struct IssueLabel(String);
+
+impl IssueLabel {
+    fn normalize(authored: String) -> Result<Self, IssueModelError> {
+        let normalized = authored.to_ascii_lowercase();
+        let mut bytes = normalized.bytes();
+        let valid_first = bytes
+            .next()
+            .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit());
+        if !valid_first
+            || normalized.len() > 64
+            || !bytes.all(|byte| {
+                byte.is_ascii_lowercase()
+                    || byte.is_ascii_digit()
+                    || matches!(byte, b'.' | b'_' | b'-')
+            })
+        {
+            return Err(IssueModelError::InvalidLabel);
+        }
+        Ok(Self(normalized))
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(transparent)]
+pub(super) struct IssueLabels(Vec<IssueLabel>);
+
+impl IssueLabels {
+    fn normalize(authored: Vec<IssueLabelInput>) -> Result<Self, IssueModelError> {
+        if authored.len() > 16 {
+            return Err(IssueModelError::CollectionTooLarge {
+                field: "issue labels",
+                maximum: 16,
+                observed: authored.len(),
+            });
+        }
+        let normalized = authored
+            .into_iter()
+            .map(|label| IssueLabel::normalize(label.0))
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        Ok(Self(normalized.into_iter().collect()))
+    }
+
+    pub(super) fn as_strings(&self) -> Vec<&str> {
+        self.0.iter().map(IssueLabel::as_str).collect()
+    }
+
+    pub(super) fn to_views(&self) -> Vec<IssueLabelView> {
+        self.0
+            .iter()
+            .map(|label| IssueLabelView(label.as_str().to_owned()))
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(transparent)]
+pub(super) struct IssueAttributes(BTreeMap<String, Value>);
+
+impl IssueAttributes {
+    fn normalize(authored: BTreeMap<String, Value>) -> Result<Self, IssueModelError> {
+        let mut nodes = 1_usize;
+        let normalized = authored
+            .into_iter()
+            .map(|(key, value)| {
+                validate_attribute_key(&key)?;
+                Ok((key, normalize_attribute_value(value, 2, &mut nodes)?))
+            })
+            .collect::<Result<BTreeMap<_, _>, IssueModelError>>()?;
+        let this = Self(normalized);
+        let observed = this.canonical_json().len();
+        if observed > 16_384 {
+            return Err(IssueModelError::ContentTooLong {
+                field: "issue attributes",
+                maximum: 16_384,
+                observed,
+            });
+        }
+        Ok(this)
+    }
+
+    pub(super) fn canonical_json(&self) -> String {
+        serde_json::to_string(&self.0).expect("normalized JSON object is serializable")
+    }
+
+    fn to_map(&self) -> BTreeMap<String, Value> {
+        self.0.clone()
+    }
+}
+
+fn validate_attribute_key(key: &str) -> Result<(), IssueModelError> {
+    if key.is_empty() {
+        return Err(IssueModelError::InvalidAttribute {
+            reason: "key is empty",
+        });
+    }
+    if key.len() > 128 {
+        return Err(IssueModelError::InvalidAttribute {
+            reason: "key exceeds 128 UTF-8 bytes",
+        });
+    }
+    if key.chars().any(char::is_control) {
+        return Err(IssueModelError::InvalidAttribute {
+            reason: "key contains a control character",
+        });
+    }
+    Ok(())
+}
+
+fn normalize_attribute_value(
+    value: Value,
+    depth: usize,
+    nodes: &mut usize,
+) -> Result<Value, IssueModelError> {
+    if depth > 8 {
+        return Err(IssueModelError::InvalidAttribute {
+            reason: "depth exceeds eight",
+        });
+    }
+    *nodes = nodes
+        .checked_add(1)
+        .ok_or(IssueModelError::InvalidAttribute {
+            reason: "node count overflowed",
+        })?;
+    if *nodes > 256 {
+        return Err(IssueModelError::InvalidAttribute {
+            reason: "node count exceeds 256",
+        });
+    }
+    match value {
+        Value::Array(values) => Ok(Value::Array(
+            values
+                .into_iter()
+                .map(|value| normalize_attribute_value(value, depth + 1, nodes))
+                .collect::<Result<_, _>>()?,
+        )),
+        Value::Object(values) => Ok(Value::Object(
+            values
+                .into_iter()
+                .map(|(key, value)| {
+                    validate_attribute_key(&key)?;
+                    Ok((key, normalize_attribute_value(value, depth + 1, nodes)?))
+                })
+                .collect::<Result<_, IssueModelError>>()?,
+        )),
+        scalar => Ok(scalar),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum IssueReference {
+    File {
+        path: String,
+        line_start: Option<u64>,
+        line_end: Option<u64>,
+    },
+    Commit {
+        object_id: String,
+    },
+    Issue {
+        issue_id: IssueId,
+    },
+    Hierarchy {
+        path: String,
+    },
+    Url {
+        value: String,
+    },
+}
+
+impl TryFrom<IssueReferenceInput> for IssueReference {
+    type Error = IssueModelError;
+
+    fn try_from(input: IssueReferenceInput) -> Result<Self, Self::Error> {
+        Ok(match input {
+            IssueReferenceInput::File {
+                path,
+                line_start,
+                line_end,
+            } => {
+                let path = RepositoryRelativePath::normalize(path).map_err(|_| {
+                    IssueModelError::InvalidReference {
+                        reason: "file path is not canonical repository-relative UTF-8",
+                    }
+                })?;
+                if line_end.is_some() && line_start.is_none() {
+                    return Err(IssueModelError::InvalidReference {
+                        reason: "file line_end requires line_start",
+                    });
+                }
+                if line_start.is_some_and(|value| value == 0 || value > MAX_SIGNED_STORAGE_VALUE)
+                    || line_end.is_some_and(|value| value == 0 || value > MAX_SIGNED_STORAGE_VALUE)
+                    || matches!((line_start, line_end), (Some(start), Some(end)) if start > end)
+                {
+                    return Err(IssueModelError::InvalidReference {
+                        reason: "file line range must be positive, ordered, and i64-safe",
+                    });
+                }
+                Self::File {
+                    path: path.as_str().to_owned(),
+                    line_start,
+                    line_end,
+                }
+            }
+            IssueReferenceInput::Commit { object_id } => Self::Commit {
+                object_id: GitObjectId::parse(object_id)
+                    .map_err(|_| IssueModelError::InvalidReference {
+                        reason: "commit object_id is not canonical lowercase hexadecimal",
+                    })?
+                    .as_str()
+                    .to_owned(),
+            },
+            IssueReferenceInput::Issue { issue_id } => Self::Issue {
+                issue_id: IssueId::parse(issue_id)?,
+            },
+            IssueReferenceInput::Hierarchy { path } => Self::Hierarchy {
+                path: HierarchyPath::parse(&path)?.to_string(),
+            },
+            IssueReferenceInput::Url { value } => {
+                if value.len() > 2_048
+                    || !value.starts_with("https://")
+                    || value.len() == "https://".len()
+                    || value
+                        .chars()
+                        .any(|character| character.is_control() || character.is_whitespace())
+                {
+                    return Err(IssueModelError::InvalidReference {
+                        reason: "URL must be a control-free lowercase https:// value within 2,048 bytes",
+                    });
+                }
+                Self::Url { value }
+            }
+        })
+    }
+}
+
+impl From<&IssueReference> for IssueReferenceInput {
+    fn from(reference: &IssueReference) -> Self {
+        match reference {
+            IssueReference::File {
+                path,
+                line_start,
+                line_end,
+            } => Self::File {
+                path: path.clone(),
+                line_start: *line_start,
+                line_end: *line_end,
+            },
+            IssueReference::Commit { object_id } => Self::Commit {
+                object_id: object_id.clone(),
+            },
+            IssueReference::Issue { issue_id } => Self::Issue {
+                issue_id: issue_id.as_str().to_owned(),
+            },
+            IssueReference::Hierarchy { path } => Self::Hierarchy { path: path.clone() },
+            IssueReference::Url { value } => Self::Url {
+                value: value.clone(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(transparent)]
+pub(super) struct IssueReferences(Vec<IssueReference>);
+
+impl IssueReferences {
+    fn normalize(authored: Vec<IssueReferenceInput>) -> Result<Self, IssueModelError> {
+        if authored.len() > 32 {
+            return Err(IssueModelError::CollectionTooLarge {
+                field: "issue references",
+                maximum: 32,
+                observed: authored.len(),
+            });
+        }
+        Ok(Self(
+            authored
+                .into_iter()
+                .map(IssueReference::try_from)
+                .collect::<Result<BTreeSet<_>, _>>()?
+                .into_iter()
+                .collect(),
+        ))
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn to_inputs(&self) -> Vec<IssueReferenceInput> {
+        self.0.iter().map(Into::into).collect()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FinalIssueContent {
+    title: IssueTitle,
+    body: IssueBody,
+    priority: IssuePriority,
+    labels: IssueLabels,
+    attributes: IssueAttributes,
+    references: IssueReferences,
+}
+
+impl FinalIssueContent {
+    fn normalize(row: IssueCreateRowInput) -> Result<(HierarchyPath, Self), IssueModelError> {
+        Ok((
+            HierarchyPath::parse(&row.path)?,
+            Self {
+                title: IssueTitle::normalize(row.title)?,
+                body: IssueBody::normalize(row.body)?,
+                priority: row.priority.into(),
+                labels: IssueLabels::normalize(row.labels)?,
+                attributes: IssueAttributes::normalize(row.attributes)?,
+                references: IssueReferences::normalize(row.references)?,
+            },
+        ))
+    }
+
+    pub(super) const fn title(&self) -> &IssueTitle {
+        &self.title
+    }
+    pub(super) const fn body(&self) -> &IssueBody {
+        &self.body
+    }
+    pub(super) const fn priority(&self) -> IssuePriority {
+        self.priority
+    }
+    pub(super) const fn labels(&self) -> &IssueLabels {
+        &self.labels
+    }
+    pub(super) const fn attributes(&self) -> &IssueAttributes {
+        &self.attributes
+    }
+    pub(super) const fn references(&self) -> &IssueReferences {
+        &self.references
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct NormalizedIssueCreateRow {
+    path: HierarchyPath,
+    content: FinalIssueContent,
+}
+
+impl NormalizedIssueCreateRow {
+    pub(super) const fn path(&self) -> &HierarchyPath {
+        &self.path
+    }
+    pub(super) const fn content(&self) -> &FinalIssueContent {
+        &self.content
+    }
+
+    pub(super) fn provision(
+        &self,
+        issue_id: IssueId,
+    ) -> Result<IssueProvisionalMutation, IssueModelError> {
+        let current = IssueCurrent {
+            issue_id,
+            path: self.path.clone(),
+            content: self.content.clone(),
+            state: IssueState::Open,
+            revision: IssueRevision::new(1)?,
+            comment_count: IssueCommentCount::new(0)?,
+        };
+        let event = IssuePersistedEvent::created(&current);
+        Ok(IssueProvisionalMutation {
+            current,
+            events: vec![event],
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct NormalizedIssueCreate {
+    expected_cursor: IssueCursor,
+    rows: Vec<NormalizedIssueCreateRow>,
+}
+
+impl TryFrom<IssueCreateRequest> for NormalizedIssueCreate {
+    type Error = IssueModelError;
+
+    fn try_from(request: IssueCreateRequest) -> Result<Self, Self::Error> {
+        if !(1..=512).contains(&request.rows.len()) {
+            return Err(IssueModelError::CollectionTooLarge {
+                field: "issue create rows",
+                maximum: 512,
+                observed: request.rows.len(),
+            });
+        }
+        Ok(Self {
+            expected_cursor: IssueCursor::new(request.expected_issue_cursor)?,
+            rows: request
+                .rows
+                .into_iter()
+                .map(|row| {
+                    let (path, content) = FinalIssueContent::normalize(row)?;
+                    Ok(NormalizedIssueCreateRow { path, content })
+                })
+                .collect::<Result<_, IssueModelError>>()?,
+        })
+    }
+}
+
+impl NormalizedIssueCreate {
+    pub(super) const fn expected_cursor(&self) -> IssueCursor {
+        self.expected_cursor
+    }
+    pub(super) fn rows(&self) -> &[NormalizedIssueCreateRow] {
+        &self.rows
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct IssueEditPatch {
+    title: Option<IssueTitle>,
+    body: Option<IssueBody>,
+    priority: Option<IssuePriority>,
+    labels: Option<IssueLabels>,
+    attributes: Option<IssueAttributes>,
+    references: Option<IssueReferences>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum NormalizedIssueUpdateAction {
+    Edit(IssueEditPatch),
+    Comment(IssueCommentBody),
+    Transition {
+        state: IssueState,
+        reason: IssueTransitionReason,
+    },
+}
+
+impl TryFrom<IssueUpdateActionInput> for NormalizedIssueUpdateAction {
+    type Error = IssueModelError;
+
+    fn try_from(action: IssueUpdateActionInput) -> Result<Self, Self::Error> {
+        Ok(match action {
+            IssueUpdateActionInput::Edit {
+                title,
+                body,
+                priority,
+                labels,
+                attributes,
+                references,
+            } => {
+                if title.is_none()
+                    && body.is_none()
+                    && priority.is_none()
+                    && labels.is_none()
+                    && attributes.is_none()
+                    && references.is_none()
+                {
+                    return Err(IssueModelError::EmptyEdit);
+                }
+                Self::Edit(IssueEditPatch {
+                    title: title.map(IssueTitle::normalize).transpose()?,
+                    body: body.map(IssueBody::normalize).transpose()?,
+                    priority: priority.map(Into::into),
+                    labels: labels.map(IssueLabels::normalize).transpose()?,
+                    attributes: attributes.map(IssueAttributes::normalize).transpose()?,
+                    references: references.map(IssueReferences::normalize).transpose()?,
+                })
+            }
+            IssueUpdateActionInput::Comment { body } => {
+                Self::Comment(IssueCommentBody::normalize(body)?)
+            }
+            IssueUpdateActionInput::Transition { state, reason } => Self::Transition {
+                state: state.into(),
+                reason: IssueTransitionReason::normalize(reason)?,
+            },
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct NormalizedIssueUpdateRow {
+    issue_id: IssueId,
+    expected_revision: IssueRevision,
+    actions: Vec<NormalizedIssueUpdateAction>,
+}
+
+impl TryFrom<IssueUpdateRowInput> for NormalizedIssueUpdateRow {
+    type Error = IssueModelError;
+
+    fn try_from(row: IssueUpdateRowInput) -> Result<Self, Self::Error> {
+        if !(1..=16).contains(&row.actions.len()) {
+            return Err(IssueModelError::CollectionTooLarge {
+                field: "issue update actions",
+                maximum: 16,
+                observed: row.actions.len(),
+            });
+        }
+        Ok(Self {
+            issue_id: IssueId::parse(row.issue_id)?,
+            expected_revision: IssueRevision::new(row.expected_revision)?,
+            actions: row
+                .actions
+                .into_iter()
+                .map(TryInto::try_into)
+                .collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+impl NormalizedIssueUpdateRow {
+    pub(super) const fn issue_id(&self) -> &IssueId {
+        &self.issue_id
+    }
+    pub(super) const fn expected_revision(&self) -> IssueRevision {
+        self.expected_revision
+    }
+    pub(super) fn actions(&self) -> &[NormalizedIssueUpdateAction] {
+        &self.actions
+    }
+
+    pub(super) fn apply_to(
+        &self,
+        mut current: IssueCurrent,
+    ) -> Result<IssueProvisionalMutation, IssueModelError> {
+        if current.issue_id != self.issue_id || current.revision != self.expected_revision {
+            return Err(IssueModelError::InvalidRevision);
+        }
+        let mut events = Vec::with_capacity(self.actions.len());
+        for action in &self.actions {
+            match action {
+                NormalizedIssueUpdateAction::Edit(patch) => {
+                    let before = current.content.clone();
+                    if let Some(value) = &patch.title {
+                        current.content.title = value.clone();
+                    }
+                    if let Some(value) = &patch.body {
+                        current.content.body = value.clone();
+                    }
+                    if let Some(value) = patch.priority {
+                        current.content.priority = value;
+                    }
+                    if let Some(value) = &patch.labels {
+                        current.content.labels = value.clone();
+                    }
+                    if let Some(value) = &patch.attributes {
+                        current.content.attributes = value.clone();
+                    }
+                    if let Some(value) = &patch.references {
+                        current.content.references = value.clone();
+                    }
+                    if current.content == before {
+                        return Err(IssueModelError::NoOpEdit);
+                    }
+                    current.revision = current.revision.advance()?;
+                    events.push(IssuePersistedEvent {
+                        issue_id: current.issue_id.clone(),
+                        path: current.path.clone(),
+                        revision: current.revision,
+                        action: IssuePersistedAction::Edited {
+                            patch: patch.clone(),
+                        },
+                    });
+                }
+                NormalizedIssueUpdateAction::Comment(body) => {
+                    current.revision = current.revision.advance()?;
+                    current.comment_count = current.comment_count.advance()?;
+                    events.push(IssuePersistedEvent {
+                        issue_id: current.issue_id.clone(),
+                        path: current.path.clone(),
+                        revision: current.revision,
+                        action: IssuePersistedAction::Commented { body: body.clone() },
+                    });
+                }
+                NormalizedIssueUpdateAction::Transition { state, reason } => {
+                    let from = current.state;
+                    from.ensure_transition(*state)?;
+                    current.state = *state;
+                    current.revision = current.revision.advance()?;
+                    events.push(IssuePersistedEvent {
+                        issue_id: current.issue_id.clone(),
+                        path: current.path.clone(),
+                        revision: current.revision,
+                        action: IssuePersistedAction::Transitioned {
+                            from,
+                            to: *state,
+                            reason: reason.clone(),
+                        },
+                    });
+                }
+            }
+        }
+        Ok(IssueProvisionalMutation { current, events })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct NormalizedIssueUpdate {
+    expected_cursor: IssueCursor,
+    rows: Vec<NormalizedIssueUpdateRow>,
+}
+
+impl TryFrom<IssueUpdateRequest> for NormalizedIssueUpdate {
+    type Error = IssueModelError;
+
+    fn try_from(request: IssueUpdateRequest) -> Result<Self, Self::Error> {
+        if !(1..=128).contains(&request.rows.len()) {
+            return Err(IssueModelError::CollectionTooLarge {
+                field: "issue update rows",
+                maximum: 128,
+                observed: request.rows.len(),
+            });
+        }
+        let rows = request
+            .rows
+            .into_iter()
+            .map(TryInto::try_into)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut identities = BTreeSet::new();
+        if rows
+            .iter()
+            .any(|row: &NormalizedIssueUpdateRow| !identities.insert(row.issue_id.clone()))
+        {
+            return Err(IssueModelError::DuplicateIssue);
+        }
+        Ok(Self {
+            expected_cursor: IssueCursor::new(request.expected_issue_cursor)?,
+            rows,
+        })
+    }
+}
+
+impl NormalizedIssueUpdate {
+    pub(super) const fn expected_cursor(&self) -> IssueCursor {
+        self.expected_cursor
+    }
+    pub(super) fn rows(&self) -> &[NormalizedIssueUpdateRow] {
+        &self.rows
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct IssueCurrent {
+    issue_id: IssueId,
+    path: HierarchyPath,
+    content: FinalIssueContent,
+    state: IssueState,
+    revision: IssueRevision,
+    comment_count: IssueCommentCount,
+}
+
+impl IssueCurrent {
+    pub(super) const fn issue_id(&self) -> &IssueId {
+        &self.issue_id
+    }
+    pub(super) const fn path(&self) -> &HierarchyPath {
+        &self.path
+    }
+    pub(super) const fn content(&self) -> &FinalIssueContent {
+        &self.content
+    }
+    pub(super) const fn state(&self) -> IssueState {
+        self.state
+    }
+    pub(super) const fn revision(&self) -> IssueRevision {
+        self.revision
+    }
+    pub(super) const fn comment_count(&self) -> IssueCommentCount {
+        self.comment_count
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(
+        issue_id: &str,
+        path: &str,
+        title: &str,
+        body: &str,
+        state: IssueStateInput,
+    ) -> Result<Self, IssueModelError> {
+        Ok(Self {
+            issue_id: IssueId::parse(issue_id)?,
+            path: HierarchyPath::parse(path)?,
+            content: FinalIssueContent {
+                title: IssueTitle::normalize(title.to_owned())?,
+                body: IssueBody::normalize(body.to_owned())?,
+                priority: IssuePriority::Normal,
+                labels: IssueLabels::default(),
+                attributes: IssueAttributes::default(),
+                references: IssueReferences::default(),
+            },
+            state: state.into(),
+            revision: IssueRevision::new(2)?,
+            comment_count: IssueCommentCount::new(0)?,
+        })
+    }
+}
+
+impl From<&IssueCurrent> for IssueView {
+    fn from(current: &IssueCurrent) -> Self {
+        Self {
+            issue_id: current.issue_id.as_str().to_owned(),
+            path: current.path.to_string(),
+            title: current.content.title.as_str().to_owned(),
+            body: current.content.body.as_str().to_owned(),
+            priority: current.content.priority.into(),
+            state: current.state.into(),
+            labels: current.content.labels.to_views(),
+            attributes: current.content.attributes.to_map(),
+            references: current.content.references.to_inputs(),
+            revision: current.revision.get(),
+            comment_count: current.comment_count.get(),
+        }
+    }
+}
+
+impl From<&IssueCurrent> for IssueMutationItemView {
+    fn from(current: &IssueCurrent) -> Self {
+        let body = current.content.body.as_str();
+        let excerpt = if body.len() <= 512 {
+            body.replace(['\n', '\t'], " ")
+        } else {
+            let end = body.floor_char_boundary(509);
+            format!("{}...", body[..end].replace(['\n', '\t'], " "))
+        };
+        Self {
+            title: current.content.title.as_str().to_owned(),
+            excerpt,
+            state: current.state.into(),
+            priority: current.content.priority.into(),
+            labels: current.content.labels.to_views(),
+            path: current.path.to_string(),
+            issue_id: current.issue_id.as_str().to_owned(),
+            revision: current.revision.get(),
+            comment_count: current.comment_count.get(),
+            expected_revision: current.revision.get(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct IssueProvisionalMutation {
+    current: IssueCurrent,
+    events: Vec<IssuePersistedEvent>,
+}
+
+impl IssueProvisionalMutation {
+    pub(super) const fn current(&self) -> &IssueCurrent {
+        &self.current
+    }
+    pub(super) fn events(&self) -> &[IssuePersistedEvent] {
+        &self.events
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum IssuePersistedAction {
+    Created {
+        content: FinalIssueContent,
+        state: IssueState,
+    },
+    Edited {
+        patch: IssueEditPatch,
+    },
+    Commented {
+        body: IssueCommentBody,
+    },
+    Transitioned {
+        from: IssueState,
+        to: IssueState,
+        reason: IssueTransitionReason,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct IssuePersistedEvent {
+    issue_id: IssueId,
+    path: HierarchyPath,
+    revision: IssueRevision,
+    action: IssuePersistedAction,
+}
+
+impl IssuePersistedEvent {
+    fn created(current: &IssueCurrent) -> Self {
+        Self {
+            issue_id: current.issue_id.clone(),
+            path: current.path.clone(),
+            revision: current.revision,
+            action: IssuePersistedAction::Created {
+                content: current.content.clone(),
+                state: current.state,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct IssueActivityProjection {
+    issue_id: IssueId,
+    path: HierarchyPath,
+    revision: IssueRevision,
+    action: IssuePersistedAction,
+}
+
+impl From<IssuePersistedEvent> for IssueActivityProjection {
+    fn from(event: IssuePersistedEvent) -> Self {
+        Self {
+            issue_id: event.issue_id,
+            path: event.path,
+            revision: event.revision,
+            action: event.action,
+        }
+    }
+}
+
+impl From<IssueActivityProjection> for IssueActivityView {
+    fn from(activity: IssueActivityProjection) -> Self {
+        let event = match activity.action {
+            IssuePersistedAction::Created { content, state: _ } => {
+                IssueActivityEventView::Created {
+                    title: content.title.as_str().to_owned(),
+                    body: content.body.as_str().to_owned(),
+                    priority: content.priority.into(),
+                    labels: content.labels.to_views(),
+                    attributes: content.attributes.to_map(),
+                    references: content.references.to_inputs(),
+                }
+            }
+            IssuePersistedAction::Edited { patch } => IssueActivityEventView::Edited {
+                title: patch.title.map(|value| value.as_str().to_owned()),
+                body: patch.body.map(|value| value.as_str().to_owned()),
+                priority: patch.priority.map(Into::into),
+                labels: patch.labels.map(|value| value.to_views()),
+                attributes: patch.attributes.map(|value| value.to_map()),
+                references: patch.references.map(|value| value.to_inputs()),
+            },
+            IssuePersistedAction::Commented { body } => IssueActivityEventView::Commented {
+                body: body.as_str().to_owned(),
+            },
+            IssuePersistedAction::Transitioned { from, to, reason } => {
+                IssueActivityEventView::Transitioned {
+                    from: from.into(),
+                    to: to.into(),
+                    reason: reason.as_str().to_owned(),
+                }
+            }
+        };
+        Self {
+            revision: activity.revision.get(),
+            event,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum IssueAttributePredicate {
+    Equals { key: String, value: Value },
+    ContainsAny { key: String, values: Vec<Value> },
+}
+
+impl TryFrom<IssueAttributePredicateInput> for IssueAttributePredicate {
+    type Error = IssueModelError;
+
+    fn try_from(input: IssueAttributePredicateInput) -> Result<Self, Self::Error> {
+        let (key, mut values, contains) = match input {
+            IssueAttributePredicateInput::Equals { key, value } => {
+                (key, vec![Value::from(value)], false)
+            }
+            IssueAttributePredicateInput::ContainsAny { key, values } => {
+                (key, values.into_iter().map(Value::from).collect(), true)
+            }
+        };
+        validate_attribute_key(&key)?;
+        if contains && values.is_empty() {
+            return Err(IssueModelError::InvalidSearch {
+                reason: "contains_any values are empty",
+            });
+        }
+        if values
+            .iter()
+            .any(|value| matches!(value, Value::Array(_) | Value::Object(_)))
+        {
+            return Err(IssueModelError::InvalidSearch {
+                reason: "attribute predicates require scalar values",
+            });
+        }
+        if contains {
+            values.sort_by_key(|value| serde_json::to_string(value).expect("scalar JSON"));
+            let original_len = values.len();
+            values.dedup();
+            if values.len() != original_len {
+                return Err(IssueModelError::DuplicateFilter {
+                    field: "attribute contains_any values",
+                });
+            }
+            Ok(Self::ContainsAny { key, values })
+        } else {
+            Ok(Self::Equals {
+                key,
+                value: values.into_iter().next().expect("equals value"),
+            })
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct NormalizedIssueSearch {
+    scope: HierarchyPath,
+    include_descendants: bool,
+    query: Option<IssueSearchLiteral>,
+    states: Option<BTreeSet<IssueState>>,
+    priorities: Option<BTreeSet<IssuePriority>>,
+    labels_all: Option<IssueLabels>,
+    labels_any: Option<IssueLabels>,
+    attributes: Option<Vec<IssueAttributePredicate>>,
+    sort: IssueSearchSortInput,
+    limit: IssuePageLimit,
+    issue_cursor: Option<IssueCursor>,
+    after: Option<String>,
+}
+
+impl TryFrom<IssueSearchRequest> for NormalizedIssueSearch {
+    type Error = IssueModelError;
+
+    fn try_from(request: IssueSearchRequest) -> Result<Self, Self::Error> {
+        if request.issue_cursor.is_some() != request.after.is_some() {
+            return Err(IssueModelError::ContinuationRequiresCursor { field: "after" });
+        }
+        if matches!(request.sort, IssueSearchSortInput::Relevance) && request.query.is_none() {
+            return Err(IssueModelError::InvalidSearch {
+                reason: "relevance sort requires query",
+            });
+        }
+        let labels_all = normalize_search_labels(request.labels_all, "labels_all")?;
+        let labels_any = normalize_search_labels(request.labels_any, "labels_any")?;
+        let attributes = match request.attributes {
+            None => None,
+            Some(values) if values.is_empty() => {
+                return Err(IssueModelError::EmptyFilter {
+                    field: "attributes",
+                });
+            }
+            Some(values) if values.len() > 32 => {
+                return Err(IssueModelError::CollectionTooLarge {
+                    field: "attribute predicates",
+                    maximum: 32,
+                    observed: values.len(),
+                });
+            }
+            Some(values) => {
+                let original_len = values.len();
+                let normalized = values
+                    .into_iter()
+                    .map(TryInto::try_into)
+                    .collect::<Result<Vec<_>, _>>()?;
+                let keyed = normalized
+                    .into_iter()
+                    .map(|predicate| (attribute_predicate_key(&predicate), predicate))
+                    .collect::<BTreeMap<_, _>>();
+                if keyed.len() != original_len {
+                    return Err(IssueModelError::DuplicateFilter {
+                        field: "attribute predicates",
+                    });
+                }
+                Some(keyed.into_values().collect())
+            }
+        };
+        let after = request
+            .after
+            .map(|after| {
+                if after.is_empty() || after.len() > 2_048 || after.chars().any(char::is_control) {
+                    Err(IssueModelError::InvalidSearch {
+                        reason: "after cursor is invalid",
+                    })
+                } else {
+                    Ok(after)
+                }
+            })
+            .transpose()?;
+        Ok(Self {
+            scope: HierarchyPath::parse(&request.scope)?,
+            include_descendants: request.include_descendants,
+            query: request
+                .query
+                .map(IssueSearchLiteral::normalize)
+                .transpose()?,
+            states: normalize_filter(request.states, "states")?
+                .map(|values| values.into_iter().map(Into::into).collect()),
+            priorities: normalize_filter(request.priorities, "priorities")?
+                .map(|values| values.into_iter().map(Into::into).collect()),
+            labels_all,
+            labels_any,
+            attributes,
+            sort: request.sort,
+            limit: IssuePageLimit::new(request.limit)?,
+            issue_cursor: request.issue_cursor.map(IssueCursor::new).transpose()?,
+            after,
+        })
+    }
+}
+
+fn attribute_predicate_key(predicate: &IssueAttributePredicate) -> String {
+    match predicate {
+        IssueAttributePredicate::Equals { key, value } => format!(
+            "equals\0{key}\0{}",
+            serde_json::to_string(value).expect("scalar JSON")
+        ),
+        IssueAttributePredicate::ContainsAny { key, values } => format!(
+            "contains_any\0{key}\0{}",
+            serde_json::to_string(values).expect("scalar JSON array")
+        ),
+    }
+}
+
+fn normalize_search_labels(
+    authored: Option<Vec<IssueLabelInput>>,
+    field: &'static str,
+) -> Result<Option<IssueLabels>, IssueModelError> {
+    let Some(authored) = authored else {
+        return Ok(None);
+    };
+    if authored.is_empty() {
+        return Err(IssueModelError::EmptyFilter { field });
+    }
+    let original_len = authored.len();
+    let normalized = IssueLabels::normalize(authored)?;
+    if normalized.0.len() != original_len {
+        return Err(IssueModelError::DuplicateFilter { field });
+    }
+    Ok(Some(normalized))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct NormalizedFinalIssueRead {
+    issue_id: IssueId,
+    activity_after: Option<IssueRevision>,
+    limit: IssuePageLimit,
+    issue_cursor: Option<IssueCursor>,
+}
+
+impl TryFrom<FinalIssueReadRequest> for NormalizedFinalIssueRead {
+    type Error = IssueModelError;
+
+    fn try_from(request: FinalIssueReadRequest) -> Result<Self, Self::Error> {
+        if request.activity_after.is_some() != request.issue_cursor.is_some() {
+            return Err(IssueModelError::ContinuationRequiresCursor {
+                field: "activity_after",
+            });
+        }
+        Ok(Self {
+            issue_id: IssueId::parse(request.issue_id)?,
+            activity_after: request.activity_after.map(IssueRevision::new).transpose()?,
+            limit: IssuePageLimit::new(request.limit)?,
+            issue_cursor: request.issue_cursor.map(IssueCursor::new).transpose()?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct IssueSearchProjection {
+    current: IssueCurrent,
+    created_sequence: IssueSequence,
+    updated_sequence: IssueSequence,
+    searchable_comments: Vec<IssueCommentBody>,
 }
 
 #[cfg(test)]
