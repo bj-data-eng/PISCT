@@ -385,9 +385,9 @@ const COORDINATOR_REOPEN_USAGE: ToolUsage = ToolUsage::new(
     r#"{"path":"P01/I01/S01/C01","expected_generation":0,"reason":"Add one follow-up task"}"#,
 );
 const COORDINATOR_EDIT_USAGE: ToolUsage = ToolUsage::new(
-    "Existing P/I/S/C/T document path.",
-    "The caller workspace is registered and expected_generation matches the document or dependency state.",
-    "Atomically applies typed document-section and dependency edits only.",
+    "Existing P/I/S/C/T document path; sequence operations apply only to S paths, and dependency operations remain task-only.",
+    "The caller workspace is registered, expected_generation matches the document or dependency state, and dependency operations are absent when sequence operations are present.",
+    "Atomically applies document and sequence authoring; legacy task dependency edits remain supported but cannot be combined with sequence operations.",
     "Read the current document or status, rebuild the complete atomic batch with the fresh generation, and retry.",
     r#"{"path":"P01/I01","expected_generation":1,"document_operations":[{"operation":"replace","section_id":"018f0000-0000-7000-8000-000000000001","heading":"Objective","body":"Updated objective.","section_kind":"objective"}],"dependency_operations":[]}"#,
 );

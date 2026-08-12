@@ -1582,7 +1582,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Apply one generation-checked atomic batch of typed document section and dependency operations, plus ordered declaration operations for a sequence.",
+        description = "Apply one generation-checked atomic batch: document and sequence operations for sequence authoring, or document and legacy task-only dependency operations; dependency operations remain task-only and are inapplicable with sequence operations.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -4487,6 +4487,15 @@ pub(super) fn sequence_edit_error(error: LifecycleError, path: &HierarchyPath) -
                 _ => "invalid_input",
             },
             error,
+            false,
+            Some(path),
+            None,
+            None,
+            (None, None),
+        ),
+        LifecycleError::InvalidDependencyEdit(reason) => create_failure(
+            "invalid_input",
+            reason,
             false,
             Some(path),
             None,

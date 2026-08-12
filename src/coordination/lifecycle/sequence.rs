@@ -1,10 +1,7 @@
 use serde::{Deserialize, Serialize};
 use turso::{Connection, Value};
 
-use super::{
-    LifecycleError, RoleEventPayload, append_role_event_with_id_in_transaction,
-    edit_action_dependencies_in_transaction,
-};
+use super::{LifecycleError, RoleEventPayload, append_role_event_with_id_in_transaction};
 use crate::coordination::{
     domain::{EntityId, EventId, NormalizedCommand, WorkspaceAllocationCursor, WorkspaceId},
     path::{EntityKind, HierarchyPath},
@@ -45,8 +42,6 @@ struct SequenceEditCommand<'a> {
     expected_workspace_cursor: Option<WorkspaceAllocationCursor>,
     operations: &'a NormalizedSequenceEdits,
     document_command: Option<&'a NormalizedCommand>,
-    dependency_additions: &'a [HierarchyPath],
-    dependency_removals: &'a [HierarchyPath],
 }
 
 struct CurrentSequenceState {
@@ -70,6 +65,12 @@ impl CoordinationStore {
         dependency_additions: Vec<HierarchyPath>,
         dependency_removals: Vec<HierarchyPath>,
     ) -> Result<SequenceEditResult, LifecycleError> {
+        if !dependency_additions.is_empty() || !dependency_removals.is_empty() {
+            return Err(LifecycleError::InvalidDependencyEdit(
+                "dependency operations are inapplicable when sequence operations are present"
+                    .into(),
+            ));
+        }
         if path.kind() != EntityKind::Sequence {
             return Err(
                 crate::coordination::sequence::SequenceModelError::InvalidSequencePath {
@@ -108,8 +109,6 @@ impl CoordinationStore {
             expected_workspace_cursor,
             &edits,
             document_command,
-            dependency_additions,
-            dependency_removals,
         )
         .await;
         match attempt {
@@ -125,10 +124,6 @@ impl CoordinationStore {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "preflight receives the complete closed edit command"
-)]
 async fn edit_sequence_in_transaction(
     connection: &Connection,
     workspace_id: &WorkspaceId,
@@ -137,8 +132,6 @@ async fn edit_sequence_in_transaction(
     expected_workspace_cursor: Option<WorkspaceAllocationCursor>,
     edits: &NormalizedSequenceEdits,
     document_command: Option<&NormalizedCommand>,
-    dependency_additions: Vec<HierarchyPath>,
-    dependency_removals: Vec<HierarchyPath>,
 ) -> Result<SequenceEditResult, LifecycleError> {
     let (document_generation, sequence_entity_id) =
         sequence_document_state(connection, workspace_id, path).await?;
@@ -200,17 +193,6 @@ async fn edit_sequence_in_transaction(
 
     if let Some(command) = document_command {
         execute_in_transaction(connection, command).await?;
-    }
-    if !dependency_additions.is_empty() || !dependency_removals.is_empty() {
-        edit_action_dependencies_in_transaction(
-            connection,
-            workspace_id,
-            path,
-            expected_generation,
-            dependency_additions.clone(),
-            dependency_removals.clone(),
-        )
-        .await?;
     }
 
     let event_id = EventId::generate();
@@ -278,8 +260,6 @@ async fn edit_sequence_in_transaction(
             expected_workspace_cursor,
             operations: edits,
             document_command,
-            dependency_additions: &dependency_additions,
-            dependency_removals: &dependency_removals,
         },
         &payload,
         &event_id,
@@ -474,7 +454,11 @@ mod tests {
 
     use crate::coordination::{
         bootstrap_tests::{child_entry, project_entry, strict_packet},
-        domain::CanonicalRepositoryRoot,
+        document::{
+            DocumentEditBatch, DocumentEditOperation, NormalizedEditDocument, SectionContent,
+            SectionKind,
+        },
+        domain::{Body, CanonicalRepositoryRoot, CommandId, NormalizedCommand, SectionId, Title},
         lifecycle::LifecycleError,
         path::HierarchyPath,
         role::SequenceEditInput,
@@ -632,6 +616,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dependency_and_sequence_edit_batch_is_rejected_without_writes() {
+        let (store, workspace_id, sequence) = sequence_fixture().await;
+        let cursor = store.workspace_cursor(&workspace_id).await.unwrap();
+        let document_command = sequence_document_edit(&store, &workspace_id, &sequence).await;
+        let before = mutation_census(&store, &workspace_id, &sequence).await;
+
+        let error = store
+            .edit_sequence(
+                &workspace_id,
+                &sequence,
+                0,
+                Some(cursor),
+                authored_edits(vec![declaration("Must not be declared")]),
+                Some(&document_command),
+                vec![HierarchyPath::parse("P09/I01/S01/C01/T01").unwrap()],
+                Vec::new(),
+            )
+            .await
+            .expect_err("dependency operations are inapplicable to sequence authoring");
+
+        assert!(matches!(
+            error,
+            LifecycleError::InvalidDependencyEdit(reason)
+                if reason == "dependency operations are inapplicable when sequence operations are present"
+        ));
+        assert_eq!(
+            mutation_census(&store, &workspace_id, &sequence).await,
+            before
+        );
+    }
+
+    #[tokio::test]
     async fn sequence_declarations_never_create_cycle_work() {
         let (store, workspace_id, sequence) = sequence_fixture().await;
         let cursor = store.workspace_cursor(&workspace_id).await.unwrap();
@@ -758,32 +774,79 @@ mod tests {
         serde_json::from_value(value).unwrap()
     }
 
+    async fn sequence_document_edit(
+        store: &CoordinationStore,
+        workspace_id: &crate::coordination::domain::WorkspaceId,
+        sequence: &HierarchyPath,
+    ) -> NormalizedCommand {
+        let connection = store.database.connect().unwrap();
+        let mut rows = connection
+            .sql_query(
+                "SELECT section.section_id, section.heading
+                 FROM coordination_document_sections section
+                 JOIN coordination_document_projection document
+                   ON document.document_id = section.document_id
+                 JOIN coordination_entity_projection entity ON entity.entity_id = document.entity_id
+                 WHERE section.workspace_id = ? AND entity.canonical_path = ?
+                 ORDER BY section.ordinal LIMIT 1",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(sequence.to_string()),
+                ],
+            )
+            .await
+            .unwrap();
+        let row = rows.next().await.unwrap().unwrap();
+        let section_id = SectionId::parse(row.get::<String>(0).unwrap()).unwrap();
+        let heading = Title::normalize(row.get::<String>(1).unwrap()).unwrap();
+        let batch = DocumentEditBatch::new(
+            0,
+            vec![DocumentEditOperation::Replace {
+                section_id,
+                content: SectionContent::new(
+                    heading,
+                    Body::normalize("This document edit must not commit").unwrap(),
+                    SectionKind::Objective,
+                ),
+            }],
+        )
+        .unwrap();
+        NormalizedCommand::EditDocument(NormalizedEditDocument::new(
+            CommandId::generate(),
+            workspace_id.clone(),
+            store.core_workspace_cursor(workspace_id).await.unwrap(),
+            sequence.clone(),
+            batch,
+        ))
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct MutationCensus {
+        document_generation: u64,
+        document_last_sequence: u64,
+        document_body: String,
+        role_events: u64,
+        role_projection_last_sequence: u64,
+        action_dependencies: u64,
+        allocation_rows: u64,
+        allocation_tombstones: u64,
+        workspace_cursor: u64,
+        sequence_events: u64,
+        sequence_declarations: u64,
+        sequence_edges: u64,
+        sequence_tombstones: u64,
+    }
+
     async fn mutation_census(
         store: &CoordinationStore,
         workspace_id: &crate::coordination::domain::WorkspaceId,
         sequence: &HierarchyPath,
-    ) -> (u64, u64, u64, u64) {
+    ) -> MutationCensus {
         let connection = store.database.connect().unwrap();
-        (
-            scalar(
-                &connection,
-                "SELECT COUNT(*) FROM coordination_role_events WHERE workspace_id = ?",
-                workspace_id,
-            )
-            .await,
-            scalar(
-                &connection,
-                "SELECT COUNT(*) FROM coordination_allocation_history WHERE workspace_id = ?",
-                workspace_id,
-            )
-            .await,
-            scalar(
-                &connection,
-                "SELECT cursor FROM coordination_workspace_cursor WHERE workspace_id = ?",
-                workspace_id,
-            )
-            .await,
-            scalar_with_path(
+        let (sequence_declarations, sequence_edges, sequence_tombstones) =
+            latest_sequence_counts(&connection, workspace_id, sequence).await;
+        MutationCensus {
+            document_generation: scalar_with_path(
                 &connection,
                 "SELECT document.generation FROM coordination_document_projection document
                  JOIN coordination_entity_projection entity ON entity.entity_id = document.entity_id
@@ -792,6 +855,117 @@ mod tests {
                 sequence,
             )
             .await,
+            document_last_sequence: scalar_with_path(
+                &connection,
+                "SELECT document.last_sequence FROM coordination_document_projection document
+                 JOIN coordination_entity_projection entity ON entity.entity_id = document.entity_id
+                 WHERE document.workspace_id = ? AND entity.canonical_path = ?",
+                workspace_id,
+                sequence,
+            )
+            .await,
+            document_body: string_with_path(
+                &connection,
+                "SELECT section.body FROM coordination_document_sections section
+                 JOIN coordination_document_projection document
+                   ON document.document_id = section.document_id
+                 JOIN coordination_entity_projection entity ON entity.entity_id = document.entity_id
+                 WHERE section.workspace_id = ? AND entity.canonical_path = ?
+                 ORDER BY section.ordinal LIMIT 1",
+                workspace_id,
+                sequence,
+            )
+            .await,
+            role_events: scalar(
+                &connection,
+                "SELECT COUNT(*) FROM coordination_role_events WHERE workspace_id = ?",
+                workspace_id,
+            )
+            .await,
+            role_projection_last_sequence: scalar(
+                &connection,
+                "SELECT COALESCE((SELECT last_event_sequence
+                                  FROM coordination_role_projection_metadata
+                                  WHERE workspace_id = ?), 0)",
+                workspace_id,
+            )
+            .await,
+            action_dependencies: scalar(
+                &connection,
+                "SELECT COUNT(*) FROM coordination_action_dependencies dependency
+                 JOIN coordination_action_projection action ON action.action_id = dependency.action_id
+                 WHERE action.workspace_id = ?",
+                workspace_id,
+            )
+            .await,
+            allocation_rows: scalar(
+                &connection,
+                "SELECT COUNT(*) FROM coordination_allocation_history WHERE workspace_id = ?",
+                workspace_id,
+            )
+            .await,
+            allocation_tombstones: scalar(
+                &connection,
+                "SELECT COUNT(*) FROM coordination_allocation_history
+                 WHERE workspace_id = ? AND disposition <> 'active'",
+                workspace_id,
+            )
+            .await,
+            workspace_cursor: scalar(
+                &connection,
+                "SELECT cursor FROM coordination_workspace_cursor WHERE workspace_id = ?",
+                workspace_id,
+            )
+            .await,
+            sequence_events: scalar_with_path(
+                &connection,
+                "SELECT COUNT(*) FROM coordination_role_events
+                 WHERE workspace_id = ? AND subject_path = ? AND command_kind = 'sequence_edited'",
+                workspace_id,
+                sequence,
+            )
+            .await,
+            sequence_declarations,
+            sequence_edges,
+            sequence_tombstones,
+        }
+    }
+
+    async fn latest_sequence_counts(
+        connection: &turso::Connection,
+        workspace_id: &crate::coordination::domain::WorkspaceId,
+        sequence: &HierarchyPath,
+    ) -> (u64, u64, u64) {
+        let mut rows = connection
+            .sql_query(
+                "SELECT payload_json FROM coordination_role_events
+                 WHERE workspace_id = ? AND subject_path = ? AND command_kind = 'sequence_edited'
+                 ORDER BY sequence DESC LIMIT 1",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(sequence.to_string()),
+                ],
+            )
+            .await
+            .unwrap();
+        let Some(row) = rows.next().await.unwrap() else {
+            return (0, 0, 0);
+        };
+        let payload =
+            serde_json::from_str::<serde_json::Value>(&row.get::<String>(0).unwrap()).unwrap();
+        let count = |field: &str| {
+            u64::try_from(
+                payload["edit"][field]
+                    .as_array()
+                    .expect("sequence event list")
+                    .len(),
+            )
+            .unwrap()
+        };
+        (
+            count("declarations"),
+            count("edges"),
+            count("tombstoned_paths"),
         )
     }
 
@@ -824,5 +998,29 @@ mod tests {
             .await
             .unwrap();
         u64::try_from(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap()).unwrap()
+    }
+
+    async fn string_with_path(
+        connection: &turso::Connection,
+        sql: &str,
+        workspace_id: &crate::coordination::domain::WorkspaceId,
+        path: &HierarchyPath,
+    ) -> String {
+        let mut rows = connection
+            .sql_query(
+                sql,
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(path.to_string()),
+                ],
+            )
+            .await
+            .unwrap();
+        rows.next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap()
     }
 }

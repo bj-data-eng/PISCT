@@ -77,6 +77,11 @@ pub(super) mod issue_tools {
 
 pub(super) mod sequence_edit {
     #[tokio::test]
+    async fn dependency_and_sequence_edit_batch_is_rejected_without_writes() {
+        crate::coordination::mcp::tests::sequence_edit::verify_dependency_and_sequence_edit_batch_is_rejected_without_writes().await;
+    }
+
+    #[tokio::test]
     async fn sequence_edit_route_returns_exact_receipt_and_closed_stale_error() {
         crate::coordination::mcp::tests::sequence_edit::verify_sequence_edit_route_returns_exact_receipt_and_closed_stale_error().await;
     }
@@ -111,6 +116,25 @@ pub(super) mod diagnostic_reads {
 
 pub(super) mod router_schema {
     use crate::{CoordinationService, ToolName};
+
+    #[test]
+    fn coordinator_edit_help_separates_sequence_authoring_from_legacy_dependencies() {
+        let help = CoordinationService::describe_tool(ToolName::CoordinatorEdit)
+            .expect("coordinator edit descriptor");
+        let description = help
+            .tool()
+            .description
+            .as_deref()
+            .expect("coordinator edit description");
+        assert!(description.contains("document and sequence operations"));
+        assert!(description.contains("dependency operations remain task-only"));
+        assert!(description.contains("inapplicable with sequence operations"));
+
+        let compact = help.compact();
+        assert!(compact.contains("document and sequence authoring"));
+        assert!(compact.contains("legacy task dependency edits"));
+        assert!(compact.contains("cannot be combined with sequence operations"));
+    }
 
     #[test]
     fn sequence_operation_schema_is_closed_bounded_and_exact() {

@@ -1367,6 +1367,11 @@ impl CoordinationCommandBoundary {
         path: HierarchyPath,
         request: CoordinatorEditRequest,
     ) -> Result<CoordinatorEditResult, ToolError> {
+        if !request.sequence_operations.is_empty() && !request.dependency_operations.is_empty() {
+            return Err(invalid(
+                "dependency operations are inapplicable when sequence operations are present",
+            ));
+        }
         let request_bytes = serde_json::to_vec(&request).map_err(tool_error)?;
         if !request.sequence_operations.is_empty() && request_bytes.len() > 1_048_576 {
             return Err(super::mcp::sequence_edit_error(
