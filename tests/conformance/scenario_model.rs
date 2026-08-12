@@ -476,6 +476,20 @@ pub(crate) enum StateEffect {
 pub(crate) struct Capture {
     id: String,
     pointer: String,
+    #[serde(default)]
+    extract: Option<CaptureExtract>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub(crate) enum CaptureExtract {
+    #[serde(rename = "generation_snapshot_digest")]
+    SnapshotDigest,
+    #[serde(rename = "generation_candidate_digest")]
+    CandidateDigest,
+    #[serde(rename = "generation_drift_digest")]
+    DriftDigest,
+    #[serde(rename = "generation_drift")]
+    Drift,
 }
 
 impl Capture {
@@ -485,6 +499,10 @@ impl Capture {
 
     pub(crate) fn pointer(&self) -> &str {
         &self.pointer
+    }
+
+    pub(crate) const fn extract(&self) -> Option<CaptureExtract> {
+        self.extract
     }
 }
 

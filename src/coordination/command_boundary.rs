@@ -13,6 +13,7 @@ use super::{
         ClosedDocumentReadSelection, ClosedDocumentReadSource, DocumentEditBatch,
         DocumentEditOperation, NormalizedEditDocument, NormalizedPublishRevision,
         ResolvedDocumentRead, ResolvedDocumentReadRow, SectionContent, SectionPlacement,
+        SectionRead,
     },
     domain::{
         Body, CanonicalRepositoryRoot, CommandId, ContentDigest, ContextDigest, NormalizedCommand,
@@ -216,6 +217,50 @@ impl DocumentMutationDecision {
             }),
         }
     }
+
+    fn resolve_copyable_locators(&mut self, sections: &[SectionRead]) -> Result<(), ToolError> {
+        match self {
+            Self::Insert {
+                parent_section_id, ..
+            }
+            | Self::Move {
+                parent_section_id, ..
+            } => {
+                if let Some(parent) = parent_section_id {
+                    *parent = resolve_section_reference(parent, sections)?;
+                }
+            }
+            Self::Replace { .. } | Self::Archive { .. } | Self::Restore { .. } => {}
+        }
+        match self {
+            Self::Replace { section_id, .. }
+            | Self::Move { section_id, .. }
+            | Self::Archive { section_id }
+            | Self::Restore { section_id } => {
+                *section_id = resolve_section_reference(section_id, sections)?;
+            }
+            Self::Insert { .. } => {}
+        }
+        Ok(())
+    }
+}
+
+fn resolve_section_reference(
+    reference: &str,
+    sections: &[SectionRead],
+) -> Result<String, ToolError> {
+    if SectionId::parse(reference).is_ok() {
+        return Ok(reference.to_owned());
+    }
+    let locator = LocatorToken::parse(reference).map_err(invalid)?;
+    if let Some(section_id) = locator.as_str().strip_prefix('@') {
+        return Ok(section_id.to_owned());
+    }
+    sections
+        .iter()
+        .find(|section| section.display_number().map(String::as_str) == Some(locator.as_str()))
+        .map(|section| section.section_id().to_string())
+        .ok_or_else(|| invalid("document section locator does not exist"))
 }
 
 #[derive(Debug)]
@@ -1375,7 +1420,7 @@ impl CoordinationCommandBoundary {
         if document_operations.is_empty() && dependency_operations.is_empty() {
             return Err(invalid("edit batch is empty"));
         }
-        let document_decisions = document_operations
+        let mut document_decisions = document_operations
             .into_iter()
             .map(DocumentMutationDecision::select)
             .collect::<Vec<_>>();
@@ -1386,6 +1431,20 @@ impl CoordinationCommandBoundary {
         let document_command = if document_decisions.is_empty() {
             None
         } else {
+            let document = self
+                .store
+                .read_document(
+                    workspace_id,
+                    &path,
+                    0,
+                    super::document::MAX_READ_SECTIONS,
+                    1,
+                )
+                .await
+                .map_err(tool_error)?;
+            for decision in &mut document_decisions {
+                decision.resolve_copyable_locators(document.sections())?;
+            }
             let operations = document_decisions
                 .into_iter()
                 .map(DocumentMutationDecision::into_operation)

@@ -1,5 +1,11 @@
 # Coordination Dashboard And Widget
 
+The dashboard does not redefine C03 concise reads. `document_search` and
+`document_read` use copyable guarded selectors and exact UTF-8 frames through
+MCP; `git_evidence` selects one aggregation, and preview, validation, and semantic
+help have no structured mirror. Dashboard, status, prompt, verification, issue,
+and generation-apply presentation remains explicitly transitional until C07.
+
 `CoordinationRuntime` binds the dashboard only to a loopback address.
 `SURGEIST_DASHBOARD_ADDR` defaults to `127.0.0.1:0`, selecting an ephemeral
 port. A non-loopback address is rejected before binding.

@@ -288,9 +288,16 @@ required by the prompt and uses a fresh context. A role result is evidence for
 
 ## Documents, Verification, And Git
 
-Use `document_read` for one bounded draft or immutable revision and
-`document_search` for headings and bodies under the smallest canonical scope.
-Section IDs are stable review anchors; displayed ISO 2145 numbers are derived.
+Use `document_search` with a closed basis/query/filter under the smallest
+canonical scope, then copy its source token and numeric or archived locator
+directly into `document_read`. Copy a complete `--next` JSON request unchanged.
+Read exact byte-counted UTF-8 body frames; concatenate chunk ranges rather than
+scanning for apparent delimiters. Mutable draft guards stale after basis change,
+while immutable revision sources remain stable. `git_evidence` selects one
+`direct|recursive` aggregation. Generation preview, `commit_validate`, and
+semantic `tool_help` have one concise text result and no structured mirror.
+`tools/list` is schema authority. Status, prompts, verification, issue/dashboard
+reads, and generation apply remain explicitly transitional until C07.
 
 Create one initiative, sequence, cycle, or task with `coordinator_create`, the
 existing parent path, a normalized title, and the exact cursor and frozen

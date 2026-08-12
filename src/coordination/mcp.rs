@@ -1815,7 +1815,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Read bounded current Git evidence for one canonical P/I/S/C/T path as one concise result.",
+        description = "Read one selected direct or recursive captured Git aggregation as one concise result.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

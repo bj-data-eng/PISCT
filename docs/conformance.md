@@ -1,5 +1,16 @@
 # MCP Conformance Harness
 
+The executable `concise-document-evidence-transport` scenario speaks raw MCP
+stdio. It copies search locators and complete `--next` JSON, reconstructs exact
+byte-counted UTF-8 bodies including delimiter-looking text, and proves mutable
+guards stale while immutable revisions remain stable. It covers empty,
+not-found, invalid, too-broad, and too-large partitions; direct/follower Node
+clients additionally check line-safe text, closed schemas, annotations, the exact
+26-tool inventory, concise validation, and semantic help without a structured mirror.
+Generation preview remains side-effect-free concise text and apply stays
+an exact-basis structured mutation. Unconverted presentation surfaces remain
+explicitly transitional until C07.
+
 The conformance harness starts the production `surgeist-agent-mcp serve`
 binary, speaks JSON-RPC over stdio, supplies real caller metadata, and observes
 coordination state only through public MCP responses. It creates isolated local

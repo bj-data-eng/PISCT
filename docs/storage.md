@@ -1,5 +1,13 @@
 # Coordination Storage
 
+C03 adds no relation or migration. Copyable document source tokens bind existing
+draft generation/basis facts or immutable revision paths; continuations bind the
+same read snapshot and cursor. Dependency display and eligibility consume one
+validated stored graph, and selected Git evidence pages only captured immutable
+commits. Concise preview, commit validation, and semantic help add no authoritative
+write or structured mirror. Unconverted presentation remains explicitly
+transitional until C07.
+
 The coordination plane uses the local `turso` Rust crate. The runtime opens
 `coordination.db`; `SURGEIST_COORDINATION_DB` is the explicit path override. No cloud
 URL, token, replica, synchronization, or upload path is configured.

@@ -20,7 +20,7 @@
   "interface": {
     "displayName": "Surgeist Agent",
     "shortDescription": "Coordinate server-owned canonical paths",
-    "longDescription": "Use the exact local v7 coordination plane through stateless MCP 2026-07-28 and RMCP 3.1.2 with fresh request metadata and the compiled 26-tool contract: coordinator_reopen opens eligible completed parents for scoped reauthoring, coordinator_issue mutates first-class issues, and issue_read provides cursor-pinned readback alongside frozen role prompts, structured planning-review reports, report-free administrative recovery, and strict manifest v2 import.",
+    "longDescription": "Use the exact local v7 coordination plane through stateless MCP 2026-07-28 and RMCP 3.1.2 with fresh request metadata and the compiled 26-tool contract: copy document_search source/locator rows and complete --next JSON into document_read for exact UTF-8 body frames; select one Git aggregation; consume concise preview, validation, and semantic help without structured mirrors. coordinator_reopen opens eligible completed parents for scoped reauthoring, coordinator_issue mutates first-class issues, and issue_read provides cursor-pinned readback. Status, prompts, verification, issue/dashboard reads, and generation apply remain transitional structured surfaces.",
     "developerName": "bj-data-eng",
     "category": "Developer Tools",
     "capabilities": [

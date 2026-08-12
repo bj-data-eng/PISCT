@@ -249,6 +249,12 @@ test("two stdio clients share one coordination service and recover after leader 
   ]);
   assert.deepEqual(leaderTools.map((tool) => tool.name), expectedTools);
   assert.deepEqual(followerTools, leaderTools);
+  for (const tool of leaderTools) {
+    assert.equal(tool.inputSchema.additionalProperties, false, `${tool.name} input is open`);
+    assert.deepEqual(Object.keys(tool.annotations).sort(), [
+      "destructiveHint", "idempotentHint", "openWorldHint", "readOnlyHint"
+    ]);
+  }
   assert.equal(leaderResources.length, 1);
   assert.deepEqual(followerResources, leaderResources);
   const resourceUri = leaderResources[0].uri;
@@ -271,6 +277,62 @@ test("two stdio clients share one coordination service and recover after leader 
   assert.equal(started.structuredContent.path, "P01");
   assert.equal(read.structuredContent.scope.scope, "P01");
   assert.equal(read.structuredContent.scope.lifecycle_stage, "authored_planning");
+
+  await leader.tool("coordinator_edit", {
+    path: "P01",
+    expected_generation: 0,
+    document_operations: [{
+      operation: "insert",
+      parent_section_id: null,
+      ordinal: 1,
+      heading: "Needle \"shared\" é",
+      body: "line one\n@@ apparent frame\\tail\n",
+      section_kind: "objective"
+    }],
+    dependency_operations: []
+  });
+  await leader.tool("coordinator_publish", {
+    command: { operation: "document_revision", path: "P01", expected_generation: 1 }
+  });
+  const search = await follower.tool("document_search", {
+    basis: { kind: "drafts", scope: "P01" },
+    scope: "P01",
+    query: { kind: "literal", value: "needle" },
+    fields: ["heading", "body"],
+    section_kinds: null,
+    archived: "exclude",
+    limit: 1
+  });
+  assert.equal(search.structuredContent, undefined);
+  const [sourceToken, locator] = search.content[0].text.split(" ", 2);
+  const [, draftGuard] = sourceToken.split("draft:");
+  const [draftPath, guard] = draftGuard.split("/G");
+  const [generation, basisDigest] = guard.split("@");
+  const section = await follower.tool("document_read", {
+    selection: {
+      kind: "sections",
+      items: [{
+        source: {
+          kind: "draft",
+          path: draftPath,
+          generation: Number(generation),
+          basis_digest: basisDigest
+        },
+        locator
+      }]
+    },
+    limit: 1
+  });
+  assert.equal(section.structuredContent, undefined);
+  assert.match(section.content[0].text, /line one\n@@ apparent frame\\tail\n/u);
+  const validation = await follower.tool("commit_validate", {
+    message: "test(runtime): validate concise result"
+  });
+  assert.equal(validation.content[0].text, "valid\n");
+  assert.equal(validation.structuredContent, undefined);
+  const help = await follower.tool("tool_help", { tool: "document_read" });
+  assert.match(help.content[0].text, /\nPurpose\n/u);
+  assert.equal(help.structuredContent, undefined);
 
   const [leaderDashboard, followerDashboard] = await Promise.all([
     leader.tool("dashboard_open", { format: "json" }),

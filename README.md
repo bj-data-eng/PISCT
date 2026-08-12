@@ -78,9 +78,15 @@ remains ineligible until that task review is accepted.
 The exact no-alias 26-tool inventory is stated once in the
 [MCP reference](docs/mcp-reference.md) and checked against the compiled router.
 Requests and results are typed Rust models with generated, fully inlined MCP
-schemas. Read operations default to compact text and accept `"format": "json"`
-for complete structured output. `tool_help` reads the finalized router
-descriptor for any operation; the development binary exposes the same contract
+schemas. The C03 reads `document_search`, `document_read`, `git_evidence`,
+generation preview, `commit_validate`, and `tool_help` have one concise text
+result and reject presentation selectors. Search emits copyable source/locator
+rows and one complete `--next` JSON request; read emits exact byte-counted UTF-8
+body frames. `tools/list` remains the descriptor/schema authority, while
+`tool_help` provides semantic purpose, example, precondition, effect, recovery,
+and related tools without a structured mirror or prescriptive next action.
+Unconverted status, prompts, verification, issue/dashboard reads, and generation
+apply remain explicitly transitional structured surfaces until C07. The development binary exposes the same contract
 through an operation name followed by `--help`. Role prompts and submissions retain their exact
 generation and context digest.
 

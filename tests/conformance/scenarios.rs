@@ -7,8 +7,7 @@ use std::{
 
 use super::contract::{
     EXPECTED_PROTOCOL_VERSION, validate_compact_help, validate_complete_result,
-    validate_help_descriptor, validate_issue_shapes, validate_resource_read,
-    validate_server_discovery,
+    validate_issue_shapes, validate_resource_read, validate_server_discovery,
 };
 use super::error::HarnessError;
 use super::metrics::ScenarioMetrics;
@@ -44,7 +43,10 @@ cargo test --offline --locked --test mcp_conformance comprehensive \
 const STRESS_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=legacy-stress-seventeen-processes \
 cargo test --offline --locked --test mcp_conformance stress -- --ignored --exact --nocapture";
 
-const IMPERATIVE_OVERLAYS: [ImperativeScenario; 9] = [
+const CONCISE_DOCUMENT_EVIDENCE_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=concise-document-evidence-transport cargo test --offline \
+--locked --test mcp_conformance fast -- --exact --nocapture";
+
+const IMPERATIVE_OVERLAYS: [ImperativeScenario; 10] = [
     ImperativeScenario {
         id: super::generated_lifecycle_runner::GENERATED_SCENARIO_ID,
         minimum_tier: super::scenario_model::Tier::Comprehensive,
@@ -71,6 +73,10 @@ const IMPERATIVE_OVERLAYS: [ImperativeScenario; 9] = [
     },
     ImperativeScenario {
         id: "stateless-protocol-transport",
+        minimum_tier: super::scenario_model::Tier::Fast,
+    },
+    ImperativeScenario {
+        id: "concise-document-evidence-transport",
         minimum_tier: super::scenario_model::Tier::Fast,
     },
     ImperativeScenario {
@@ -177,6 +183,7 @@ fn run_imperative_overlay(_authority: &ValidatedDispatch, id: &str) {
             protocol_parser_rejects_non_json_and_non_rpc_stdout();
         }
         "stateless-protocol-transport" => run_stateless_protocol_transport(),
+        "concise-document-evidence-transport" => run_concise_document_evidence_transport(),
         super::structured_planning_review_transport::SCENARIO_ID => {
             super::structured_planning_review_transport::run()
                 .unwrap_or_else(|error| panic!("{error}"));
@@ -409,22 +416,18 @@ fn run_stateless_protocol_transport() {
             "method": "tools/call",
             "params": {
                 "name": "tool_help",
-                "arguments": {"tool": "coordinator_start", "format": "json"},
+                "arguments": {"tool": "coordinator_start"},
                 "_meta": raw_meta(None)
             }
         }),
     );
     validate_complete_result(&help["result"], "raw tool_help").expect("raw help resultType");
-    let descriptor = tools["result"]["tools"]
-        .as_array()
-        .and_then(|tools| {
-            tools
-                .iter()
-                .find(|tool| tool.get("name").and_then(Value::as_str) == Some("coordinator_start"))
-        })
-        .expect("coordinator_start descriptor");
-    validate_help_descriptor(descriptor, &help["result"]["structuredContent"])
-        .expect("raw help descriptor parity");
+    let help_text = help["result"]
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .expect("raw semantic help text");
+    validate_compact_help("coordinator_start", help_text).expect("raw semantic help");
+    assert!(help["result"].get("structuredContent").is_none());
 
     let missing_workspace = raw_request(
         &client,
@@ -541,6 +544,339 @@ fn run_stateless_protocol_transport() {
         .expect("stateless protocol fixture cleanup");
     assert!(!root.exists(), "stateless protocol fixture remained");
     assert_eq!(metrics.snapshot().process_live, 0);
+}
+
+fn run_concise_document_evidence_transport() {
+    let mut scenario = LifecycleScenario::new(
+        "concise-document-evidence-transport",
+        CONCISE_DOCUMENT_EVIDENCE_COMMAND,
+    )
+    .expect("concise document/evidence scenario");
+    scenario
+        .start("P01", "Concise transport")
+        .expect("author checkout");
+    let first_body = "needle \"quoted\" é\n@@ P99/V99 0..4/4 \"apparent\"\ntrailing\\path\n";
+    scenario
+        .call(
+            "coordinator_edit",
+            json!({
+                "path": "P01",
+                "expected_generation": 0,
+                "document_operations": [
+                    {
+                        "operation": "insert",
+                        "parent_section_id": null,
+                        "ordinal": 1,
+                        "heading": "Needle \"primary\" é",
+                        "body": first_body,
+                        "section_kind": "objective"
+                    },
+                    {
+                        "operation": "insert",
+                        "parent_section_id": null,
+                        "ordinal": 2,
+                        "heading": "Needle secondary",
+                        "body": "second needle body",
+                        "section_kind": "acceptance"
+                    }
+                ],
+                "dependency_operations": []
+            }),
+        )
+        .expect("line-safe document fixture");
+    scenario
+        .publish_revision("P01", 1)
+        .expect("immutable document fixture");
+
+    let search_request = json!({
+        "basis": {"kind": "drafts", "scope": "P01"},
+        "scope": "P01",
+        "query": {"kind": "literal", "value": "needle"},
+        "fields": ["heading", "body"],
+        "section_kinds": null,
+        "archived": "exclude",
+        "limit": 1
+    });
+    let first_search = scenario
+        .call("document_search", search_request)
+        .expect("first concise search page");
+    assert_single_text_result(&scenario, &first_search, "document_search");
+    let first_search_text =
+        response_text(&scenario, &first_search, "document_search").expect("search text");
+    scenario_assert!(scenario, first_search_text.is_ascii());
+    scenario_assert!(scenario, first_search_text.contains("\\u00E9"));
+    scenario_assert!(
+        scenario,
+        first_search_text.contains("--next document_search ")
+    );
+    let search_next = continuation_request(first_search_text, "document_search")
+        .expect("copyable search continuation");
+    let second_search = scenario
+        .call("document_search", search_next)
+        .expect("copied search continuation");
+    assert_single_text_result(&scenario, &second_search, "document_search continuation");
+
+    let first_row = first_search_text.lines().next().expect("first search row");
+    let mut columns = first_row.splitn(3, ' ');
+    let source_token = columns.next().expect("search source");
+    let locator = columns.next().expect("search locator");
+    let draft_source = draft_source_from_token(source_token).expect("copyable draft source");
+    let read_request = json!({
+        "selection": {
+            "kind": "sections",
+            "items": [{"source": draft_source, "locator": locator}]
+        },
+        "limit": 1
+    });
+    let draft_read = scenario
+        .call("document_read", read_request.clone())
+        .expect("copied draft selector");
+    assert_single_text_result(&scenario, &draft_read, "document_read");
+    let draft_text = response_text(&scenario, &draft_read, "document_read").expect("draft text");
+    let reconstructed = counted_body(draft_text).expect("counted draft frame");
+    scenario_assert_eq!(scenario, reconstructed, first_body);
+
+    let revision_request = json!({
+        "selection": {
+            "kind": "sections",
+            "items": [{
+                "source": {"kind": "revision", "revision_path": "P01/V01"},
+                "locator": locator
+            }]
+        },
+        "limit": 1
+    });
+    let immutable_before = scenario
+        .call("document_read", revision_request.clone())
+        .expect("immutable selector before mutation");
+    scenario
+        .call(
+            "coordinator_edit",
+            json!({
+                "path": "P01",
+                "expected_generation": 1,
+                "document_operations": [{
+                    "operation": "insert",
+                    "parent_section_id": null,
+                    "ordinal": 3,
+                    "heading": "Changed basis",
+                    "body": "basis mutation",
+                    "section_kind": "constraint"
+                }],
+                "dependency_operations": []
+            }),
+        )
+        .expect("mutate draft basis");
+    let stale = scenario
+        .call_rejected("document_read", read_request)
+        .expect("mutable draft source stales");
+    require_tool_failure(&scenario, &stale, "stale_generation", true)
+        .expect("closed stale failure");
+    let immutable_after = scenario
+        .call("document_read", revision_request)
+        .expect("immutable selector after mutation");
+    scenario_assert_eq!(scenario, immutable_after, immutable_before);
+
+    let empty = scenario
+        .call(
+            "document_search",
+            json!({
+                "basis": {"kind": "drafts", "scope": "P01"},
+                "scope": "P01",
+                "query": {"kind": "literal", "value": "absent-literal"},
+                "fields": ["title", "heading", "body"],
+                "section_kinds": null,
+                "archived": "exclude",
+                "limit": 32
+            }),
+        )
+        .expect("empty search is useful success");
+    scenario_assert_eq!(
+        scenario,
+        response_text(&scenario, &empty, "empty document_search").expect("empty text"),
+        ""
+    );
+
+    for (label, arguments, code) in [
+        (
+            "duplicate selector",
+            json!({
+                "selection": {
+                    "kind": "sections",
+                    "items": [
+                        {"source": {"kind": "revision", "revision_path": "P01/V01"}, "locator": locator},
+                        {"source": {"kind": "revision", "revision_path": "P01/V01"}, "locator": locator}
+                    ]
+                },
+                "limit": 2
+            }),
+            "invalid_input",
+        ),
+        (
+            "missing locator",
+            json!({
+                "selection": {
+                    "kind": "sections",
+                    "items": [{
+                        "source": {"kind": "revision", "revision_path": "P01/V01"},
+                        "locator": "9999"
+                    }]
+                },
+                "limit": 1
+            }),
+            "not_found",
+        ),
+        (
+            "too-large query",
+            json!({
+                "basis": {"kind": "drafts", "scope": "P01"},
+                "scope": "P01",
+                "query": {"kind": "literal", "value": "x".repeat(257)},
+                "fields": ["body"],
+                "section_kinds": null,
+                "archived": "exclude",
+                "limit": 1
+            }),
+            "invalid_input",
+        ),
+        (
+            "too-broad explicit basis",
+            json!({
+                "basis": {
+                    "kind": "explicit_revisions",
+                    "revision_paths": (1..=129).map(|index| format!("P01/V{index:02}")).collect::<Vec<_>>()
+                },
+                "scope": "P01",
+                "query": {"kind": "literal", "value": "needle"},
+                "fields": ["body"],
+                "section_kinds": null,
+                "archived": "exclude",
+                "limit": 1
+            }),
+            "invalid_input",
+        ),
+    ] {
+        let tool = if label.contains("query") || label.contains("basis") {
+            "document_search"
+        } else {
+            "document_read"
+        };
+        let error = scenario
+            .call_rejected(tool, arguments)
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+        require_tool_failure(&scenario, &error, code, false)
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+    }
+
+    let validation = scenario
+        .call(
+            "commit_validate",
+            json!({"message": "test(conformance): prove concise transport"}),
+        )
+        .expect("concise validation");
+    assert_single_text_result(&scenario, &validation, "commit_validate");
+    scenario_assert_eq!(
+        scenario,
+        response_text(&scenario, &validation, "commit_validate").expect("validation text"),
+        "valid\n"
+    );
+    let git = scenario
+        .call(
+            "git_evidence",
+            json!({"path": "P01", "aggregation": "direct"}),
+        )
+        .expect("selected direct Git evidence");
+    assert_single_text_result(&scenario, &git, "git_evidence");
+    let help = scenario
+        .call("tool_help", json!({"tool": "document_read"}))
+        .expect("semantic help");
+    assert_single_text_result(&scenario, &help, "tool_help");
+    let help_text = response_text(&scenario, &help, "tool_help").expect("help text");
+    scenario_assert!(scenario, help_text.contains("\nPurpose\n"));
+    scenario_assert!(scenario, !help_text.contains("inputSchema"));
+    scenario_assert!(scenario, !help_text.contains("next action"));
+
+    scenario.finish().expect("concise transport cleanup");
+}
+
+fn assert_single_text_result(scenario: &LifecycleScenario, result: &Value, label: &str) {
+    scenario_assert!(scenario, result.get("structuredContent").is_none());
+    scenario_assert_eq!(
+        scenario,
+        result.pointer("/content/0/type"),
+        Some(&json!("text"))
+    );
+    scenario_assert_eq!(scenario, result.get("isError"), Some(&json!(false)));
+    let _ = label;
+}
+
+fn response_text<'a>(
+    scenario: &LifecycleScenario,
+    result: &'a Value,
+    label: &str,
+) -> Result<&'a str, String> {
+    result
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate(format!("{label} omitted concise text: {result}")))
+}
+
+fn continuation_request(text: &str, tool: &str) -> Result<Value, String> {
+    let prefix = format!("--next {tool} ");
+    let line = text
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .ok_or_else(|| format!("missing {tool} continuation"))?;
+    serde_json::from_str(line).map_err(|error| format!("invalid {tool} continuation: {error}"))
+}
+
+fn draft_source_from_token(token: &str) -> Result<Value, String> {
+    let draft = token
+        .strip_prefix("draft:")
+        .ok_or_else(|| format!("not a draft source token: {token}"))?;
+    let (path, guard) = draft
+        .rsplit_once("/G")
+        .ok_or_else(|| format!("draft source omitted generation: {token}"))?;
+    let (generation, basis_digest) = guard
+        .split_once('@')
+        .ok_or_else(|| format!("draft source omitted basis digest: {token}"))?;
+    Ok(json!({
+        "kind": "draft",
+        "path": path,
+        "generation": generation.parse::<u64>().map_err(|error| error.to_string())?,
+        "basis_digest": basis_digest
+    }))
+}
+
+fn counted_body(text: &str) -> Result<&str, String> {
+    let header_end = text
+        .find('\n')
+        .ok_or_else(|| "body frame omitted header LF".to_owned())?;
+    let range = text[..header_end]
+        .split_whitespace()
+        .nth(3)
+        .ok_or_else(|| "body frame omitted byte range".to_owned())?;
+    let (range, total) = range
+        .split_once('/')
+        .ok_or_else(|| "body frame omitted total".to_owned())?;
+    let (start, end) = range
+        .split_once("..")
+        .ok_or_else(|| "body frame omitted half-open range".to_owned())?;
+    let start = start.parse::<usize>().map_err(|error| error.to_string())?;
+    let end = end.parse::<usize>().map_err(|error| error.to_string())?;
+    let total = total.parse::<usize>().map_err(|error| error.to_string())?;
+    if start != 0 || end != total {
+        return Err(format!(
+            "expected one complete body frame, got {start}..{end}/{total}"
+        ));
+    }
+    let body_start = header_end + 1;
+    let body_end = body_start + total;
+    if text.as_bytes().get(body_end) != Some(&b'\n') || body_end + 1 != text.len() {
+        return Err("body frame length does not locate its exact framing LF".to_owned());
+    }
+    text.get(body_start..body_end)
+        .ok_or_else(|| "body frame split UTF-8".to_owned())
 }
 
 fn run_legacy_fast_production_boundary() {
@@ -1228,16 +1564,8 @@ fn run_fast_contract_baseline() {
     );
     let mut help_drift = Vec::new();
     for expected in EXPECTED_TOOLS {
-        let descriptor = discovered_tools
-            .iter()
-            .find(|tool| tool.get("name").and_then(Value::as_str) == Some(expected.name))
-            .expect("expected discovered descriptor");
         let compact_help = client
-            .call_tool(
-                "tool_help",
-                json!({"tool": expected.name, "format": "summary"}),
-                None,
-            )
+            .call_tool("tool_help", json!({"tool": expected.name}), None)
             .expect("compact tool_help");
         validate_complete_result(&compact_help, "compact tool_help")
             .expect("compact tool_help resultType");
@@ -1253,29 +1581,6 @@ fn run_fast_contract_baseline() {
         }
         if let Err(error) = validate_compact_help(expected.name, compact_text) {
             help_drift.push(error);
-        }
-        let json_help = client
-            .call_tool(
-                "tool_help",
-                json!({"tool": expected.name, "format": "json"}),
-                None,
-            )
-            .expect("tool_help");
-        validate_complete_result(&json_help, "structured tool_help")
-            .expect("structured tool_help resultType");
-        if json_help
-            .get("content")
-            .and_then(Value::as_array)
-            .is_some_and(|content| !content.is_empty())
-        {
-            help_drift.push(format!(
-                "{} JSON help unexpectedly returned text content",
-                expected.name
-            ));
-        }
-        let structured_help = json_help.get("structuredContent").unwrap_or(&Value::Null);
-        if let Err(error) = validate_help_descriptor(descriptor, structured_help) {
-            help_drift.push(format!("{}: {error}", expected.name));
         }
     }
     assert!(
@@ -1303,19 +1608,17 @@ fn run_fast_contract_baseline() {
     let validation = client
         .call_tool(
             "commit_validate",
-            json!({
-                "message": "test(conformance): prove raw MCP boundary",
-                "format": "json"
-            }),
+            json!({"message": "test(conformance): prove raw MCP boundary"}),
             None,
         )
         .expect("commit_validate");
     assert_eq!(
         validation
-            .pointer("/structuredContent/valid")
-            .and_then(Value::as_bool),
-        Some(true)
+            .pointer("/content/0/text")
+            .and_then(Value::as_str),
+        Some("valid\n")
     );
+    assert!(validation.get("structuredContent").is_none());
 
     let metadata = fixture.caller_metadata();
     let first_create = client
@@ -1908,21 +2211,31 @@ fn run_fast_normal_hierarchy_and_workspace_isolation() {
             }),
         )
         .expect("peer P01/V01");
-    let (primary_revision_compact, primary_revision) = read_pair(
-        &mut scenario,
-        "document_read",
-        json!({"path": "P01/V01"}),
-        false,
+    let revision_arguments = json!({
+        "selection": {
+            "kind": "sections",
+            "items": [{
+                "source": {"kind": "revision", "revision_path": "P01/V01"},
+                "locator": "01"
+            }]
+        },
+        "limit": 1
+    });
+    let primary_revision_response = scenario
+        .call("document_read", revision_arguments.clone())
+        .expect("primary revision read");
+    let peer_revision_response = scenario
+        .call_from(&second_repository, "document_read", revision_arguments)
+        .expect("peer revision read");
+    let primary_revision_compact = response_text(
+        &scenario,
+        &primary_revision_response,
+        "primary revision read",
     )
-    .expect("primary revision pair");
-    let (peer_revision_compact, peer_revision) = read_pair_from(
-        &mut scenario,
-        &second_repository,
-        "document_read",
-        json!({"path": "P01/V01"}),
-        false,
-    )
-    .expect("peer revision pair");
+    .expect("primary revision text");
+    let peer_revision_compact =
+        response_text(&scenario, &peer_revision_response, "peer revision read")
+            .expect("peer revision text");
     scenario_assert!(
         scenario,
         primary_revision_compact.contains("Primary workspace revision.")
@@ -1930,20 +2243,6 @@ fn run_fast_normal_hierarchy_and_workspace_isolation() {
     scenario_assert!(
         scenario,
         peer_revision_compact.contains("Peer workspace revision.")
-    );
-    scenario_assert_eq!(
-        scenario,
-        primary_revision
-            .pointer("/sections/0/body")
-            .and_then(Value::as_str),
-        Some("Primary workspace revision.")
-    );
-    scenario_assert_eq!(
-        scenario,
-        peer_revision
-            .pointer("/sections/0/body")
-            .and_then(Value::as_str),
-        Some("Peer workspace revision.")
     );
 
     let (primary_dashboard_compact, primary_dashboard) = read_pair(
@@ -2246,15 +2545,24 @@ fn run_fast_strict_import_and_exclusivity() {
     let imported_revision = scenario
         .call(
             "document_read",
-            json!({"path": "P01/V01", "format": "json"}),
+            json!({
+                "selection": {
+                    "kind": "sections",
+                    "items": [{
+                        "source": {"kind": "revision", "revision_path": "P01/V01"},
+                        "locator": "01"
+                    }]
+                },
+                "limit": 1
+            }),
         )
         .expect("imported immutable revision");
-    scenario_assert_eq!(
+    scenario_assert!(
         scenario,
         imported_revision
-            .pointer("/structuredContent/sections/0/body")
-            .and_then(Value::as_str),
-        Some("Prove strict manifest v2 import through MCP.")
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .is_some_and(|text| text.contains("Prove strict manifest v2 import through MCP."))
     );
     scenario
         .call("coordinator_start", json!({"path": "P01"}))
@@ -3121,14 +3429,10 @@ fn run_checked_out_local_binding_case(case: CheckedOutLocalBindingCase) -> Vec<S
     let owner_documents_before = owners
         .iter()
         .map(|(repository, _)| {
-            scenario.call_from(
-                repository,
-                "document_read",
-                json!({"path": "P01", "format": "json"}),
-            )
+            scenario.call_from(repository, "coordinator_status", json!({"format": "json"}))
         })
         .collect::<Result<Vec<_>, _>>()
-        .expect("owner documents before rejected calls");
+        .expect("owner state before rejected calls");
 
     let prompt_error = scenario.call_error(
         "coordinator_prompt",
@@ -3150,14 +3454,10 @@ fn run_checked_out_local_binding_case(case: CheckedOutLocalBindingCase) -> Vec<S
     let owner_documents_after = owners
         .iter()
         .map(|(repository, _)| {
-            scenario.call_from(
-                repository,
-                "document_read",
-                json!({"path": "P01", "format": "json"}),
-            )
+            scenario.call_from(repository, "coordinator_status", json!({"format": "json"}))
         })
         .collect::<Result<Vec<_>, _>>()
-        .expect("owner documents after rejected calls");
+        .expect("owner state after rejected calls");
 
     let (expected_code, expected_retryable) = case.expected_failure();
     let expected_target = match case {
@@ -3219,10 +3519,6 @@ fn run_fast_unbound_same_workspace_edit_and_revision_remain_local() {
     scenario
         .create_project("P01", "Unbound Same Workspace")
         .expect("unbound same-workspace P01");
-    let document_before = scenario
-        .document("P01")
-        .expect("unbound same-workspace document before authoring");
-    assert_empty_document(&document_before, 0).expect("empty unbound same-workspace document");
     scenario
         .call("coordinator_start", json!({"path": "P01"}))
         .expect("unbound same-workspace project start");
@@ -3277,29 +3573,24 @@ fn run_fast_unbound_same_workspace_edit_and_revision_remain_local() {
             .and_then(Value::as_u64),
         Some(1)
     );
-    let current = scenario
-        .document("P01")
-        .expect("unbound same-workspace current document");
     let revision = scenario
         .call(
             "document_read",
-            json!({"path": "P01/V01", "format": "json"}),
+            json!({
+                "selection": {"kind": "sections", "items": [{
+                    "source": {"kind": "revision", "revision_path": "P01/V01"},
+                    "locator": "01"
+                }]},
+                "limit": 1
+            }),
         )
         .expect("unbound same-workspace revision");
-    assert_document_objective(
-        &current,
-        Some(1),
-        None,
-        "Remain in the unbound caller workspace.",
-    )
-    .expect("unbound same-workspace current document state");
-    assert_document_objective(
-        &revision,
-        None,
-        Some("P01/V01"),
-        "Remain in the unbound caller workspace.",
-    )
-    .expect("unbound same-workspace revision state");
+    scenario_assert!(
+        scenario,
+        response_text(&scenario, &revision, "unbound revision")
+            .expect("unbound revision text")
+            .contains("Remain in the unbound caller workspace.")
+    );
     scenario
         .finish()
         .expect("unbound same-workspace authoring cleanup");
@@ -3376,12 +3667,8 @@ fn run_fast_same_path_cross_workspace_ambiguity_is_rejected() {
     for (repository, _) in &external_targets {
         target_documents_before.push(
             scenario
-                .call_from(
-                    repository,
-                    "document_read",
-                    json!({"path": "P01", "format": "json"}),
-                )
-                .expect("same-path target document before rejected authoring"),
+                .call_from(repository, "coordinator_status", json!({"format": "json"}))
+                .expect("same-path target state before rejected authoring"),
         );
     }
     let ambiguous = scenario
@@ -3457,23 +3744,31 @@ fn run_fast_same_path_cross_workspace_ambiguity_is_rejected() {
     scenario
         .call_rejected(
             "document_read",
-            json!({"path": "P01/V01", "format": "json"}),
+            json!({
+                "selection": {"kind":"sections","items":[{
+                    "source":{"kind":"revision","revision_path":"P01/V01"},
+                    "locator":"01"
+                }]},
+                "limit":1
+            }),
         )
         .expect("ambiguous actor revision remains absent");
     for ((repository, _), before) in external_targets.iter().zip(&target_documents_before) {
         let after = scenario
-            .call_from(
-                repository,
-                "document_read",
-                json!({"path": "P01", "format": "json"}),
-            )
-            .expect("ambiguous target document after rejected authoring");
+            .call_from(repository, "coordinator_status", json!({"format": "json"}))
+            .expect("ambiguous target state after rejected authoring");
         scenario_assert_eq!(scenario, &after, before);
         scenario
             .call_from_rejected(
                 repository,
                 "document_read",
-                json!({"path": "P01/V01", "format": "json"}),
+                json!({
+                    "selection": {"kind":"sections","items":[{
+                        "source":{"kind":"revision","revision_path":"P01/V01"},
+                        "locator":"01"
+                    }]},
+                    "limit":1
+                }),
             )
             .expect("ambiguous target revision remains absent");
     }
@@ -3634,7 +3929,18 @@ fn run_fast_execution_binding_replay_and_rebootstrap_staleness() {
         .restart()
         .expect("legitimate execution staleness remains replayable");
     let reopened_stale = scenario
-        .call_rejected("document_read", json!({"path": "P01", "format": "json"}))
+        .call_rejected(
+            "document_search",
+            json!({
+                "basis":{"kind":"drafts","scope":"P01"},
+                "scope":"P01",
+                "query":{"kind":"literal","value":""},
+                "fields":["title"],
+                "section_kinds":null,
+                "archived":"exclude",
+                "limit":1
+            }),
+        )
         .expect("reopened stale binding still blocks local fallback");
     assert_execution_binding_failure(
         reopened_stale
@@ -3799,10 +4105,6 @@ fn run_fast_authorized_cross_workspace_actor_target() {
         .structured_tool_failure()
         .expect("structured unstarted actor P01 failure")
         .clone();
-    let actor_document_before = scenario
-        .document("P01")
-        .expect("actor document before cross-workspace authoring");
-    assert_empty_document(&actor_document_before, 0).expect("empty actor document");
     let target_repository = scenario
         .add_repository("cross-workspace-target")
         .expect("target repository fixture");
@@ -4218,43 +4520,28 @@ fn run_fast_authorized_cross_workspace_actor_target() {
             .and_then(Value::as_u64),
         Some(3)
     );
-    let target_document = scenario
-        .call_from(
-            &target_repository,
-            "document_read",
-            json!({"path": "P01", "format": "json"}),
-        )
-        .expect("bound target current document");
+    let revision_request = json!({
+        "selection": {"kind":"sections","items":[{
+            "source":{"kind":"revision","revision_path":"P01/V01"},
+            "locator":"01"
+        }]},
+        "limit":1
+    });
     let target_revision = scenario
         .call_from(
             &target_repository,
             "document_read",
-            json!({"path": "P01/V01", "format": "json"}),
+            revision_request.clone(),
         )
         .expect("bound target revision");
-    assert_document_objective(
-        &target_document,
-        Some(1),
-        None,
-        "Author only the bound target workspace.",
-    )
-    .expect("bound target current document state");
-    assert_document_objective(
-        &target_revision,
-        None,
-        Some("P01/V01"),
-        "Author only the bound target workspace.",
-    )
-    .expect("bound target revision state");
-    let actor_document_after = scenario
-        .document("P01")
-        .expect("executor resolves the foreign current document");
-    scenario_assert_eq!(scenario, actor_document_after, target_document);
+    scenario_assert!(
+        scenario,
+        response_text(&scenario, &target_revision, "target revision")
+            .expect("target revision text")
+            .contains("Author only the bound target workspace.")
+    );
     let actor_revision_after = scenario
-        .call(
-            "document_read",
-            json!({"path": "P01/V01", "format": "json"}),
-        )
+        .call("document_read", revision_request)
         .expect("executor resolves the foreign revision");
     scenario_assert_eq!(scenario, actor_revision_after, target_revision);
 
@@ -4325,21 +4612,6 @@ fn run_fast_authorized_cross_workspace_actor_target() {
         Some("coordination_rejected")
     );
     scenario_assert_eq!(scenario, actor_state_after, target_status);
-    assert_document_objective(
-        &target_document,
-        Some(1),
-        None,
-        "Author only the bound target workspace.",
-    )
-    .expect("bound target current document state");
-    assert_document_objective(
-        &target_revision,
-        None,
-        Some("P01/V01"),
-        "Author only the bound target workspace.",
-    )
-    .expect("bound target revision state");
-    scenario_assert_eq!(scenario, actor_document_after, target_document);
     scenario_assert_eq!(scenario, actor_revision_after, target_revision);
     scenario.finish().expect("cross-workspace scenario cleanup");
 }
@@ -6635,53 +6907,6 @@ fn parentless_create_arguments(title: &str, cursor: u64) -> Value {
     })
 }
 
-fn assert_empty_document(response: &Value, expected_generation: u64) -> Result<(), String> {
-    let document = response
-        .get("structuredContent")
-        .ok_or_else(|| format!("document response has no structured result: {response}"))?;
-    if document.get("generation").and_then(Value::as_u64) != Some(expected_generation)
-        || document
-            .get("sections")
-            .and_then(Value::as_array)
-            .is_none_or(|sections| !sections.is_empty())
-    {
-        return Err(format!(
-            "document is not empty at generation {expected_generation}: {response}"
-        ));
-    }
-    Ok(())
-}
-
-fn assert_document_objective(
-    response: &Value,
-    expected_generation: Option<u64>,
-    expected_revision: Option<&str>,
-    expected_body: &str,
-) -> Result<(), String> {
-    let document = response
-        .get("structuredContent")
-        .ok_or_else(|| format!("document response has no structured result: {response}"))?;
-    let objective = document
-        .get("sections")
-        .and_then(Value::as_array)
-        .and_then(|sections| {
-            sections
-                .iter()
-                .find(|section| section.get("kind").and_then(Value::as_str) == Some("objective"))
-        });
-    if document.get("generation").and_then(Value::as_u64) != expected_generation
-        || document.get("revision_path").and_then(Value::as_str) != expected_revision
-        || objective.and_then(|section| section.get("body").and_then(Value::as_str))
-            != Some(expected_body)
-    {
-        return Err(format!(
-            "document objective drift: expected generation={expected_generation:?} \
-             revision={expected_revision:?} body={expected_body:?}, observed={response}"
-        ));
-    }
-    Ok(())
-}
-
 fn assert_ambiguous_target_failure(
     failure: &Value,
     expected_path: &str,
@@ -6851,17 +7076,59 @@ fn assert_normal_rejection_without_state_change(
     expected_retryable: bool,
 ) -> Result<(), String> {
     let before_status = scenario.status("P01")?;
-    let before_document = scenario.document("P01")?;
+    let before_document = concise_document_snapshot(scenario, "P01")?;
     let error = scenario.call_rejected(tool, arguments)?;
     require_tool_failure(scenario, &error, expected_code, expected_retryable)?;
     let after_status = scenario.status("P01")?;
-    let after_document = scenario.document("P01")?;
+    let after_document = concise_document_snapshot(scenario, "P01")?;
     if after_status != before_status || after_document != before_document {
         return Err(scenario.decorate(format!(
             "{tool} {expected_code} rejection changed public state"
         )));
     }
     Ok(())
+}
+
+fn concise_document_snapshot(
+    scenario: &mut LifecycleScenario,
+    path: &str,
+) -> Result<Value, String> {
+    let search = scenario.call(
+        "document_search",
+        json!({
+            "basis": {"kind": "drafts", "scope": path},
+            "scope": path,
+            "query": {"kind": "literal", "value": "Objective"},
+            "fields": ["heading"],
+            "section_kinds": null,
+            "archived": "include",
+            "limit": 1
+        }),
+    )?;
+    let text = response_text(scenario, &search, "document snapshot search")?;
+    let Some(row) = text.lines().find(|line| !line.starts_with("--next ")) else {
+        return Ok(search);
+    };
+    let mut columns = row.splitn(3, ' ');
+    let source = draft_source_from_token(
+        columns
+            .next()
+            .ok_or_else(|| scenario.decorate("document snapshot omitted source"))?,
+    )
+    .map_err(|error| scenario.decorate(error))?;
+    let locator = columns
+        .next()
+        .ok_or_else(|| scenario.decorate("document snapshot omitted locator"))?;
+    scenario.call(
+        "document_read",
+        json!({
+            "selection": {
+                "kind": "sections",
+                "items": [{"source": source, "locator": locator}]
+            },
+            "limit": 1
+        }),
+    )
 }
 
 fn assert_input_schema_rejection_without_state_change(
@@ -6871,7 +7138,7 @@ fn assert_input_schema_rejection_without_state_change(
     arguments: Value,
 ) -> Result<(), String> {
     let before_status = scenario.status("P01")?;
-    let before_document = scenario.document("P01")?;
+    let before_document = concise_document_snapshot(scenario, "P01")?;
     let error = scenario.call_error(tool, arguments)?;
     let response = error.response.as_ref();
     let diagnostic = response
@@ -6893,7 +7160,7 @@ fn assert_input_schema_rejection_without_state_change(
         )));
     }
     let after_status = scenario.status("P01")?;
-    let after_document = scenario.document("P01")?;
+    let after_document = concise_document_snapshot(scenario, "P01")?;
     if after_status != before_status || after_document != before_document {
         return Err(scenario.decorate(format!(
             "{tool} input-schema rejection changed public state"
@@ -6913,14 +7180,14 @@ fn assert_import_rejection_without_state_change(
         .pointer("/structuredContent/workspace/registered")
         .and_then(Value::as_bool)
         .is_some_and(|registered| registered)
-        .then(|| scenario.document("P01"))
+        .then(|| concise_document_snapshot(scenario, "P01"))
         .transpose()?;
     let error = scenario.call_rejected("admin_import", arguments)?;
     require_tool_failure(scenario, &error, expected_code, expected_retryable)?;
     let after_status = scenario.call("coordinator_status", json!({"format": "json"}))?;
     let after_document = before_document
         .as_ref()
-        .map(|_| scenario.document("P01"))
+        .map(|_| concise_document_snapshot(scenario, "P01"))
         .transpose()?;
     if after_status != before_status || after_document != before_document {
         return Err(scenario.decorate(format!(
@@ -6970,11 +7237,11 @@ fn assert_rejected_without_cursor_change(
         .unwrap_or(scope)
         .to_owned();
     let before_status = scenario.status(scope)?;
-    let before_document = scenario.document(&document_path)?;
+    let before_document = concise_document_snapshot(scenario, &document_path)?;
     let before = status_cursor(scenario, &before_status)?;
     scenario.call_rejected(tool, arguments)?;
     let after_status = scenario.status(scope)?;
-    let after_document = scenario.document(&document_path)?;
+    let after_document = concise_document_snapshot(scenario, &document_path)?;
     let after = status_cursor(scenario, &after_status)?;
     if after != before {
         return Err(scenario.decorate(format!(

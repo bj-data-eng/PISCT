@@ -959,31 +959,26 @@ fn edit_objective(id: &str, client: &str, path: &str) -> Value {
 }
 
 fn read_objective_for_replacement(id: &str, client: &str, path: &str) -> Value {
-    let mut step = call(
+    call(
         id,
         client,
-        "document_read",
+        "coordinator_status",
         json!({"path": path, "format": "json"}),
         json!({"kind": "none"}),
-    );
-    step["captures"] = json!([
-        {"id": format!("{id}-section"), "pointer": "/structuredContent/sections/0/section_id"},
-        {"id": format!("{id}-generation"), "pointer": "/structuredContent/generation"}
-    ]);
-    step
+    )
 }
 
-fn replace_objective(id: &str, client: &str, path: &str, read: &str) -> Value {
+fn replace_objective(id: &str, client: &str, path: &str, _read: &str) -> Value {
     call(
         id,
         client,
         "coordinator_edit",
         json!({
             "path": path,
-            "expected_generation": captured(&format!("{read}-generation")),
+            "expected_generation": 1,
             "document_operations": [{
                 "operation": "replace",
-                "section_id": captured(&format!("{read}-section")),
+                "section_id": "01",
                 "heading": "Objective",
                 "body": "Generated lifecycle correction revision.",
                 "section_kind": "objective"
@@ -1827,11 +1822,37 @@ fn authored_publication() -> AuthoredTemplate {
             "publication-generation",
         ),
     ]);
+    let mut preview = call(
+        "publication-generate-preview",
+        "primary",
+        "coordinator_generate",
+        json!({"path": "P01", "mode": "preview"}),
+        effect("P01"),
+    );
+    preview["captures"] = json!([
+        {"id":"publication-preview-snapshot","pointer":"/content/0/text","extract":"generation_snapshot_digest"},
+        {"id":"publication-preview-candidate","pointer":"/content/0/text","extract":"generation_candidate_digest"},
+        {"id":"publication-preview-drift-digest","pointer":"/content/0/text","extract":"generation_drift_digest"},
+        {"id":"publication-preview-drift","pointer":"/content/0/text","extract":"generation_drift"}
+    ]);
+    preview["assertions"] = json!([
+        {"kind":"pointer_absent","pointer":"/structuredContent"},
+        {"kind":"string_contains","pointer":"/content/0/text","value":"--basis "}
+    ]);
     let mut generation = call(
         "publication-generate",
         "primary",
         "coordinator_generate",
-        json!({"path": "P01", "mode": "apply"}),
+        json!({
+            "path":"P01",
+            "mode":"apply",
+            "basis":{
+                "snapshot_digest":captured("publication-preview-snapshot"),
+                "candidate_digest":captured("publication-preview-candidate"),
+                "drift_digest":captured("publication-preview-drift-digest"),
+                "drift":captured("publication-preview-drift")
+            }
+        }),
         effect("P01"),
     );
     generation["captures"] = json!([{
@@ -1839,6 +1860,7 @@ fn authored_publication() -> AuthoredTemplate {
         "pointer": "/structuredContent/snapshot_digest"
     }]);
     steps.extend([
+        preview,
         generation,
         readback("publication-generate-readback", "primary", "P01"),
         assignment_read(
@@ -2333,7 +2355,7 @@ const PUBLICATION_CAPABILITIES: [CapabilityCell; 10] = [
         path: "P01",
         call_id: "publication-attest-call",
         readback_id: "publication-attest-readback",
-        prefix_len: 105,
+        prefix_len: 106,
     },
     CapabilityCell {
         action: LifecycleAction::Publish,
@@ -2347,7 +2369,7 @@ const PUBLICATION_CAPABILITIES: [CapabilityCell; 10] = [
         path: "P01",
         call_id: "publish-call",
         readback_id: "publish-readback",
-        prefix_len: 109,
+        prefix_len: 110,
     },
     CapabilityCell {
         action: LifecycleAction::FreshStart,
@@ -2361,7 +2383,7 @@ const PUBLICATION_CAPABILITIES: [CapabilityCell; 10] = [
         path: "P01",
         call_id: "published-project-call",
         readback_id: "published-project-readback",
-        prefix_len: 111,
+        prefix_len: 112,
     },
     CapabilityCell {
         action: LifecycleAction::Invalidate,
@@ -2375,7 +2397,7 @@ const PUBLICATION_CAPABILITIES: [CapabilityCell; 10] = [
         path: "P01/I01",
         call_id: "published-initiative-call",
         readback_id: "published-initiative-readback",
-        prefix_len: 113,
+        prefix_len: 114,
     },
     CapabilityCell {
         action: LifecycleAction::Invalidate,
@@ -2389,7 +2411,7 @@ const PUBLICATION_CAPABILITIES: [CapabilityCell; 10] = [
         path: "P01/I01/S01",
         call_id: "published-sequence-call",
         readback_id: "published-sequence-readback",
-        prefix_len: 115,
+        prefix_len: 116,
     },
 ];
 

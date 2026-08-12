@@ -266,6 +266,8 @@ required_anchors = {
         "The other 24 tools",
         "Standalone Boundary",
         "requires no root `surgeist` pointer promotion",
+        "one complete `--next` JSON request",
+        "explicitly transitional structured surfaces until C07",
     ],
     "docs/mcp-reference.md": [
         "Structured Planning-Review Decisions",
@@ -290,6 +292,8 @@ required_anchors = {
         "UnsupportedProtocolVersion",
         "Every other tool independently requires",
         "Shared Runtime Cleanup",
+        "copyable source/locator rows",
+        "tools/list` alone owns finalized closed schemas",
     ],
     "docs/storage.md": [
         schema_identity,
@@ -304,6 +308,7 @@ required_anchors = {
         "26-tool no-alias surface",
         "MCP `2026-07-28`",
         "never exposes a second writer",
+        "C03 adds no relation or migration",
     ],
     "docs/dashboard.md": [
         "bounded current-summary read model",
@@ -321,6 +326,7 @@ required_anchors = {
         "exact compiled 26-tool",
         "MCP `2026-07-28` discovery",
         "resultType: \"complete\"",
+        "dashboard does not redefine C03 concise reads",
     ],
     "skills/coordination/SKILL.md": [
         schema_identity,
@@ -343,6 +349,7 @@ required_anchors = {
         "Every other tool carries exactly one current trusted",
         "worker's one current trusted worktree map",
         "reviewer's one current",
+        "Copy a complete `--next` JSON request unchanged",
     ],
     "docs/conformance.md": [
         "exact 26-tool inventory",
@@ -358,6 +365,8 @@ required_anchors = {
         "MCP `2026-07-28`",
         "stateless-protocol-transport",
         "complete `resultType`",
+        "concise-document-evidence-transport",
+        "semantic help without a structured mirror",
     ],
 }
 for path, anchors in required_anchors.items():
@@ -399,6 +408,8 @@ for anchor in [
     "issue_read provides cursor-pinned readback",
     "stateless MCP 2026-07-28 and RMCP 3.1.2",
     "fresh request metadata",
+    "copy document_search source/locator rows",
+    "remain transitional structured surfaces",
 ]:
     if anchor not in long_description:
         raise SystemExit(f"plugin authority description missing: {anchor}")
@@ -442,15 +453,16 @@ cargo test --offline --locked --lib \
     coordination::mcp_tests::protocol_admission::cancellation_uses_distinct_notification_metadata \
     -- --exact --nocapture
 cargo test --offline --locked --test coordination_runtime_contract -- --nocapture
-SURGEIST_CONFORMANCE_SCENARIO=stateless-protocol-transport \
+SURGEIST_CONFORMANCE_SCENARIO=concise-document-evidence-transport \
     cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 
 root_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- --help)
-reopen_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_reopen --help)
-issue_mutation_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_issue --help)
-issue_read_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- issue_read --help)
-submit_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_submit --help)
-status_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_status --help)
+search_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- document_search --help)
+read_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- document_read --help)
+git_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- git_evidence --help)
+generate_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_generate --help)
+validation_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- commit_validate --help)
+semantic_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- tool_help --help)
 database_path=$(cargo run --offline --locked --bin surgeist-agent-mcp -- print-path)
 
 export root_help
@@ -501,17 +513,15 @@ require_contains() {
         *) echo "CLI help missing required text: $2" >&2; exit 1 ;;
     esac
 }
-require_contains "$reopen_help" 'project, initiative, sequence, or cycle'
-require_contains "$reopen_help" 'Exact retries return the original result'
-require_contains "$reopen_help" 'stale_generation'
-require_contains "$issue_mutation_help" 'including completed or archived entities'
-require_contains "$issue_mutation_help" 'Exact retries return the original result'
-require_contains "$issue_mutation_help" 'stale_generation'
-require_contains "$issue_read_help" 'cursor-pinned bounded issue list'
-require_contains "$issue_read_help" "detail requires the issue's exact immutable attachment path"
-require_contains "$issue_read_help" 'next_history_revision'
-require_contains "$submit_help" 'review_report'
-require_contains "$status_help" 'review_page'
+require_contains "$search_help" 'copyable source and locator tokens'
+require_contains "$search_help" 'complete continuation request'
+require_contains "$read_help" 'exact raw UTF-8 body frames'
+require_contains "$read_help" 'mutable guards stale'
+require_contains "$git_help" 'exactly one direct or recursive aggregation'
+require_contains "$generate_help" 'Preview emits deterministic Git-like drift rows'
+require_contains "$validation_help" 'one concise line-safe result'
+require_contains "$semantic_help" 'semantic help'
+require_contains "$semantic_help" 'tools/list remains schema authority'
 case "$database_path" in
     /*) ;;
     *) echo "print-path did not return an absolute path" >&2; exit 1 ;;

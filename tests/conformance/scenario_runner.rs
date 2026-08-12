@@ -30,9 +30,9 @@ use super::{
     },
     scenario_loader::{discover_scenario_files, load_scenario_file},
     scenario_model::{
-        Assertion, Capture, Client, DatabaseFixture, ExpectedResult, FileChange, ParallelCall,
-        Repository, StateEffect, Step, Tier, ValidatedScenario, WorkspaceMetadataMode,
-        WorktreeSelector,
+        Assertion, Capture, CaptureExtract, Client, DatabaseFixture, ExpectedResult, FileChange,
+        ParallelCall, Repository, StateEffect, Step, Tier, ValidatedScenario,
+        WorkspaceMetadataMode, WorktreeSelector,
     },
     scenario_normalization::normalize_public_value,
     scenario_observation::{LifecycleObservationAdapter, OracleMismatch},
@@ -41,6 +41,52 @@ use super::{
 };
 
 const PROCESS_SETTLE_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn extract_capture_value(extract: Option<CaptureExtract>, value: Value) -> Result<Value, String> {
+    let Some(extract) = extract else {
+        return Ok(value);
+    };
+    let text = value
+        .as_str()
+        .ok_or_else(|| "capture extraction requires a string value".to_owned())?;
+    if matches!(extract, CaptureExtract::Drift) {
+        let drift = text
+            .lines()
+            .take_while(|line| !line.starts_with("--basis "))
+            .map(|line| {
+                let (kind, path) = line
+                    .split_once(' ')
+                    .ok_or_else(|| "generation drift row omitted its path".to_owned())?;
+                let path = serde_json::from_str::<String>(path)
+                    .map_err(|error| format!("generation drift path is invalid: {error}"))?;
+                let kind = match kind {
+                    "A" => "added",
+                    "M" => "modified",
+                    "D" => "deleted",
+                    "?" => "unexpected",
+                    _ => return Err("generation drift row has an invalid change kind".to_owned()),
+                };
+                Ok(json!({"kind": kind, "path": path}))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        return Ok(Value::Array(drift));
+    }
+    let basis = text
+        .lines()
+        .find_map(|line| line.strip_prefix("--basis "))
+        .ok_or_else(|| "generation preview omitted its exact --basis row".to_owned())?;
+    let components = basis.split_whitespace().collect::<Vec<_>>();
+    if components.len() != 3 {
+        return Err("generation preview basis must contain exactly three digests".to_owned());
+    }
+    let index = match extract {
+        CaptureExtract::SnapshotDigest => 0,
+        CaptureExtract::CandidateDigest => 1,
+        CaptureExtract::DriftDigest => 2,
+        CaptureExtract::Drift => unreachable!("drift extraction returned above"),
+    };
+    Ok(Value::String(components[index].to_owned()))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExpectedObservation {
@@ -950,6 +996,19 @@ impl<'a> ScenarioRuntime<'a> {
                         },
                     )
                 })?;
+            let value = extract_capture_value(capture.extract(), value).map_err(|detail| {
+                self.call_failure(
+                    index,
+                    &call,
+                    request.clone(),
+                    CallFailureEvidence {
+                        observed: Some(&observed),
+                        oracle_state: state.as_ref().map(StateObservation::diagnostic_value),
+                        error: result.as_ref().err(),
+                        detail,
+                    },
+                )
+            })?;
             if defer_publication {
                 publications.push((capture.id().to_owned(), value));
             } else {

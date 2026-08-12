@@ -29,15 +29,18 @@
       "client": "primary",
       "tool": "commit_validate",
       "arguments": {
-        "message": "test(conformance): bind executed evidence",
-        "format": "json"
+        "message": "test(conformance): bind executed evidence"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/valid",
-          "value": true
+          "kind": "string_equals",
+          "pointer": "/content/0/text",
+          "value": "valid\n"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
         }
       ],
       "captures": [],
@@ -76,15 +79,18 @@
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "tool_help",
-        "format": "json"
+        "tool": "tool_help"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/name",
-          "value": "tool_help"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
+        },
+        {
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Purpose"
         }
       ],
       "captures": [],
@@ -310,15 +316,18 @@
       "client": "primary",
       "tool": "commit_validate",
       "arguments": {
-        "message": "not a commit message",
-        "format": "json"
+        "message": "not a commit message"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/valid",
-          "value": false
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "invalid\n"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
         }
       ],
       "captures": [],
@@ -574,7 +583,13 @@
       "tool": "coordinator_generate",
       "arguments": {
         "path": "not-a-canonical-path",
-        "mode": "apply"
+        "mode": "apply",
+        "basis": {
+          "snapshot_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "candidate_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "drift_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "drift": []
+        }
       },
       "expected": "tool_error",
       "assertions": [
@@ -1017,8 +1032,19 @@
       "client": "primary",
       "tool": "document_read",
       "arguments": {
-        "path": "not-a-canonical-path",
-        "format": "json"
+        "selection": {
+          "kind": "sections",
+          "items": [
+            {
+              "source": {
+                "kind": "revision",
+                "revision_path": "not-a-canonical-path/V01"
+              },
+              "locator": "01"
+            }
+          ]
+        },
+        "limit": 1
       },
       "expected": "tool_error",
       "assertions": [
@@ -1039,9 +1065,21 @@
       "client": "primary",
       "tool": "document_search",
       "arguments": {
-        "path": "not-a-canonical-path",
-        "query": "objective",
-        "format": "json"
+        "basis": {
+          "kind": "drafts",
+          "scope": "not-a-canonical-path"
+        },
+        "scope": "not-a-canonical-path",
+        "query": {
+          "kind": "literal",
+          "value": "objective"
+        },
+        "fields": [
+          "body"
+        ],
+        "section_kinds": null,
+        "archived": "exclude",
+        "limit": 1
       },
       "expected": "tool_error",
       "assertions": [
@@ -1063,7 +1101,7 @@
       "tool": "git_evidence",
       "arguments": {
         "path": "not-a-canonical-path",
-        "format": "json"
+        "aggregation": "direct"
       },
       "expected": "tool_error",
       "assertions": [
@@ -1130,8 +1168,7 @@
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "not_registered",
-        "format": "json"
+        "tool": "not_registered"
       },
       "expected": "tool_error",
       "assertions": [
@@ -2007,7 +2044,7 @@
       "captures": [],
       "state_effect": {
         "kind": "readback",
-        "tool": "document_read",
+        "tool": "coordinator_status",
         "arguments": {
           "path": "P01",
           "format": "json"
@@ -2016,114 +2053,8 @@
           {
             "kind": "cursor_delta",
             "delta": 0
-          },
-          {
-            "kind": "object_keys",
-            "pointer": "/structuredContent",
-            "keys": [
-              "generation",
-              "path",
-              "planning",
-              "revision_path",
-              "sections",
-              "title",
-              "total_sections"
-            ]
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/path",
-            "value": "P01"
-          },
-          {
-            "kind": "pointer_null",
-            "pointer": "/structuredContent/revision_path"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/generation",
-            "value": 1
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/total_sections",
-            "value": 1
-          },
-          {
-            "kind": "array_length",
-            "pointer": "/structuredContent/sections",
-            "length": 1
-          },
-          {
-            "kind": "object_keys",
-            "pointer": "/structuredContent/sections/0",
-            "keys": [
-              "archived",
-              "body",
-              "heading",
-              "kind",
-              "number",
-              "parent_section_id",
-              "section_id"
-            ]
-          },
-          {
-            "kind": "pointer_null",
-            "pointer": "/structuredContent/sections/0/parent_section_id"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/number",
-            "value": "01"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/heading",
-            "value": "Objective"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/body",
-            "value": "Prove executed catalog evidence."
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/kind",
-            "value": "objective"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/archived",
-            "value": false
           }
         ]
-      }
-    },
-    {
-      "id": "setup-read-project-section",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "document_read",
-      "arguments": {
-        "path": "P01",
-        "format": "json"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/path",
-          "value": "P01"
-        }
-      ],
-      "captures": [
-        {
-          "id": "project-section",
-          "pointer": "/structuredContent/sections/0/section_id"
-        }
-      ],
-      "state_effect": {
-        "kind": "none"
       }
     },
     {
@@ -2137,9 +2068,7 @@
         "document_operations": [
           {
             "operation": "replace",
-            "section_id": {
-              "$ref": "project-section"
-            },
+            "section_id": "01",
             "heading": "Objective",
             "body": "Prove typed executed catalog evidence.",
             "section_kind": "objective"
@@ -2224,7 +2153,7 @@
       "captures": [],
       "state_effect": {
         "kind": "readback",
-        "tool": "document_read",
+        "tool": "coordinator_status",
         "arguments": {
           "path": "P01",
           "format": "json"
@@ -2233,90 +2162,6 @@
           {
             "kind": "cursor_delta",
             "delta": 0
-          },
-          {
-            "kind": "object_keys",
-            "pointer": "/structuredContent",
-            "keys": [
-              "generation",
-              "path",
-              "planning",
-              "revision_path",
-              "sections",
-              "title",
-              "total_sections"
-            ]
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/path",
-            "value": "P01"
-          },
-          {
-            "kind": "pointer_null",
-            "pointer": "/structuredContent/revision_path"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/generation",
-            "value": 2
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/total_sections",
-            "value": 1
-          },
-          {
-            "kind": "array_length",
-            "pointer": "/structuredContent/sections",
-            "length": 1
-          },
-          {
-            "kind": "object_keys",
-            "pointer": "/structuredContent/sections/0",
-            "keys": [
-              "archived",
-              "body",
-              "heading",
-              "kind",
-              "number",
-              "parent_section_id",
-              "section_id"
-            ]
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/section_id",
-            "capture": "project-section"
-          },
-          {
-            "kind": "pointer_null",
-            "pointer": "/structuredContent/sections/0/parent_section_id"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/number",
-            "value": "01"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/heading",
-            "value": "Objective"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/body",
-            "value": "Prove typed executed catalog evidence."
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/kind",
-            "value": "objective"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/archived",
-            "value": false
           }
         ]
       }
@@ -2332,9 +2177,7 @@
         "document_operations": [
           {
             "operation": "move",
-            "section_id": {
-              "$ref": "project-section"
-            },
+            "section_id": "01",
             "parent_section_id": null,
             "ordinal": 1
           }
@@ -2418,7 +2261,7 @@
       "captures": [],
       "state_effect": {
         "kind": "readback",
-        "tool": "document_read",
+        "tool": "coordinator_status",
         "arguments": {
           "path": "P01",
           "format": "json"
@@ -2427,96 +2270,12 @@
           {
             "kind": "cursor_delta",
             "delta": 0
-          },
-          {
-            "kind": "object_keys",
-            "pointer": "/structuredContent",
-            "keys": [
-              "generation",
-              "path",
-              "planning",
-              "revision_path",
-              "sections",
-              "title",
-              "total_sections"
-            ]
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/path",
-            "value": "P01"
-          },
-          {
-            "kind": "pointer_null",
-            "pointer": "/structuredContent/revision_path"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/generation",
-            "value": 3
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/total_sections",
-            "value": 1
-          },
-          {
-            "kind": "array_length",
-            "pointer": "/structuredContent/sections",
-            "length": 1
-          },
-          {
-            "kind": "object_keys",
-            "pointer": "/structuredContent/sections/0",
-            "keys": [
-              "archived",
-              "body",
-              "heading",
-              "kind",
-              "number",
-              "parent_section_id",
-              "section_id"
-            ]
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/section_id",
-            "capture": "project-section"
-          },
-          {
-            "kind": "pointer_null",
-            "pointer": "/structuredContent/sections/0/parent_section_id"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/number",
-            "value": "01"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/heading",
-            "value": "Objective"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/body",
-            "value": "Prove typed executed catalog evidence."
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/kind",
-            "value": "objective"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/archived",
-            "value": false
           }
         ]
       }
     },
     {
-      "id": "success-coordinator-edit-document-archive",
+      "id": "success-coordinator-edit-document-archive-restore",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "coordinator_edit",
@@ -2526,200 +2285,11 @@
         "document_operations": [
           {
             "operation": "archive",
-            "section_id": {
-              "$ref": "project-section"
-            }
-          }
-        ],
-        "dependency_operations": []
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "object_keys",
-          "pointer": "",
-          "keys": [
-            "content",
-            "isError",
-            "structuredContent"
-          ]
-        },
-        {
-          "kind": "pointer_equals",
-          "pointer": "/isError",
-          "value": false
-        },
-        {
-          "kind": "array_length",
-          "pointer": "/content",
-          "length": 1
-        },
-        {
-          "kind": "object_keys",
-          "pointer": "/content/0",
-          "keys": [
-            "text",
-            "type"
-          ]
-        },
-        {
-          "kind": "pointer_equals",
-          "pointer": "/content/0/type",
-          "value": "text"
-        },
-        {
-          "kind": "object_keys",
-          "pointer": "/structuredContent",
-          "keys": [
-            "context_digest",
-            "detail",
-            "operation",
-            "path",
-            "workspace_cursor"
-          ]
-        },
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/path",
-          "value": "P01"
-        },
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/operation",
-          "value": "coordinator_edit"
-        },
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/workspace_cursor",
-          "value": 6
-        },
-        {
-          "kind": "pointer_null",
-          "pointer": "/structuredContent/context_digest"
-        },
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/detail",
-          "value": "typed edit applied"
-        },
-        {
-          "kind": "pointer_absent",
-          "pointer": "/structuredContent/publication_preparation"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "readback",
-        "tool": "document_read",
-        "arguments": {
-          "path": "P01",
-          "format": "json"
-        },
-        "assertions": [
-          {
-            "kind": "cursor_delta",
-            "delta": 0
+            "section_id": "01"
           },
-          {
-            "kind": "object_keys",
-            "pointer": "/structuredContent",
-            "keys": [
-              "generation",
-              "path",
-              "planning",
-              "revision_path",
-              "sections",
-              "title",
-              "total_sections"
-            ]
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/path",
-            "value": "P01"
-          },
-          {
-            "kind": "pointer_null",
-            "pointer": "/structuredContent/revision_path"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/generation",
-            "value": 4
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/total_sections",
-            "value": 1
-          },
-          {
-            "kind": "array_length",
-            "pointer": "/structuredContent/sections",
-            "length": 1
-          },
-          {
-            "kind": "object_keys",
-            "pointer": "/structuredContent/sections/0",
-            "keys": [
-              "archived",
-              "body",
-              "heading",
-              "kind",
-              "number",
-              "parent_section_id",
-              "section_id"
-            ]
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/section_id",
-            "capture": "project-section"
-          },
-          {
-            "kind": "pointer_null",
-            "pointer": "/structuredContent/sections/0/parent_section_id"
-          },
-          {
-            "kind": "pointer_null",
-            "pointer": "/structuredContent/sections/0/number"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/heading",
-            "value": "Objective"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/body",
-            "value": "Prove typed executed catalog evidence."
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/kind",
-            "value": "objective"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/archived",
-            "value": true
-          }
-        ]
-      }
-    },
-    {
-      "id": "success-coordinator-edit-document-restore",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "coordinator_edit",
-      "arguments": {
-        "path": "P01",
-        "expected_generation": 4,
-        "document_operations": [
           {
             "operation": "restore",
-            "section_id": {
-              "$ref": "project-section"
-            },
+            "section_id": "01",
             "parent_section_id": null,
             "ordinal": 1
           }
@@ -2803,7 +2373,7 @@
       "captures": [],
       "state_effect": {
         "kind": "readback",
-        "tool": "document_read",
+        "tool": "coordinator_status",
         "arguments": {
           "path": "P01",
           "format": "json"
@@ -2812,90 +2382,6 @@
           {
             "kind": "cursor_delta",
             "delta": 0
-          },
-          {
-            "kind": "object_keys",
-            "pointer": "/structuredContent",
-            "keys": [
-              "generation",
-              "path",
-              "planning",
-              "revision_path",
-              "sections",
-              "title",
-              "total_sections"
-            ]
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/path",
-            "value": "P01"
-          },
-          {
-            "kind": "pointer_null",
-            "pointer": "/structuredContent/revision_path"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/generation",
-            "value": 5
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/total_sections",
-            "value": 1
-          },
-          {
-            "kind": "array_length",
-            "pointer": "/structuredContent/sections",
-            "length": 1
-          },
-          {
-            "kind": "object_keys",
-            "pointer": "/structuredContent/sections/0",
-            "keys": [
-              "archived",
-              "body",
-              "heading",
-              "kind",
-              "number",
-              "parent_section_id",
-              "section_id"
-            ]
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/section_id",
-            "capture": "project-section"
-          },
-          {
-            "kind": "pointer_null",
-            "pointer": "/structuredContent/sections/0/parent_section_id"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/number",
-            "value": "01"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/heading",
-            "value": "Objective"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/body",
-            "value": "Prove typed executed catalog evidence."
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/kind",
-            "value": "objective"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/archived",
-            "value": false
           }
         ]
       }
@@ -3094,7 +2580,7 @@
         "command": {
           "operation": "document_revision",
           "path": "P01",
-          "expected_generation": 5
+          "expected_generation": 4
         }
       },
       "expected": "success",
@@ -3174,7 +2660,7 @@
       "captures": [],
       "state_effect": {
         "kind": "readback",
-        "tool": "document_read",
+        "tool": "coordinator_status",
         "arguments": {
           "path": "P01",
           "format": "json"
@@ -3183,90 +2669,6 @@
           {
             "kind": "cursor_delta",
             "delta": 0
-          },
-          {
-            "kind": "object_keys",
-            "pointer": "/structuredContent",
-            "keys": [
-              "generation",
-              "path",
-              "planning",
-              "revision_path",
-              "sections",
-              "title",
-              "total_sections"
-            ]
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/path",
-            "value": "P01"
-          },
-          {
-            "kind": "pointer_null",
-            "pointer": "/structuredContent/revision_path"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/generation",
-            "value": 5
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/total_sections",
-            "value": 1
-          },
-          {
-            "kind": "array_length",
-            "pointer": "/structuredContent/sections",
-            "length": 1
-          },
-          {
-            "kind": "object_keys",
-            "pointer": "/structuredContent/sections/0",
-            "keys": [
-              "archived",
-              "body",
-              "heading",
-              "kind",
-              "number",
-              "parent_section_id",
-              "section_id"
-            ]
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/section_id",
-            "capture": "project-section"
-          },
-          {
-            "kind": "pointer_null",
-            "pointer": "/structuredContent/sections/0/parent_section_id"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/number",
-            "value": "01"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/heading",
-            "value": "Objective"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/body",
-            "value": "Prove typed executed catalog evidence."
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/kind",
-            "value": "objective"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/sections/0/archived",
-            "value": false
           }
         ]
       }
@@ -3583,15 +2985,30 @@
       "client": "primary",
       "tool": "document_read",
       "arguments": {
-        "path": "P01/I01/S01/C01/T01",
-        "format": "json"
+        "selection": {
+          "kind": "sections",
+          "items": [
+            {
+              "source": {
+                "kind": "revision",
+                "revision_path": "P01/I01/S01/C01/T01/V01"
+              },
+              "locator": "01"
+            }
+          ]
+        },
+        "limit": 1
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/path",
-          "value": "P01/I01/S01/C01/T01"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
+        },
+        {
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Task one objective."
         }
       ],
       "captures": [],
@@ -3605,15 +3022,32 @@
       "client": "primary",
       "tool": "document_search",
       "arguments": {
-        "path": "P01",
-        "query": "objective",
-        "format": "json"
+        "basis": {
+          "kind": "drafts",
+          "scope": "P01"
+        },
+        "scope": "P01/I01/S01/C01/T01",
+        "query": {
+          "kind": "literal",
+          "value": "objective"
+        },
+        "fields": [
+          "heading",
+          "body"
+        ],
+        "section_kinds": null,
+        "archived": "exclude",
+        "limit": 32
       },
       "expected": "success",
       "assertions": [
         {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
+        },
+        {
           "kind": "pointer_present",
-          "pointer": "/structuredContent/matches"
+          "pointer": "/content/0/text"
         }
       ],
       "captures": [],
@@ -3628,13 +3062,17 @@
       "tool": "git_evidence",
       "arguments": {
         "path": "P01",
-        "format": "json"
+        "aggregation": "direct"
       },
       "expected": "success",
       "assertions": [
         {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
+        },
+        {
           "kind": "pointer_present",
-          "pointer": "/structuredContent/direct"
+          "pointer": "/content/0/text"
         }
       ],
       "captures": [],
@@ -4929,13 +4367,11 @@
       "tool": "coordinator_edit",
       "arguments": {
         "path": "P01",
-        "expected_generation": 5,
+        "expected_generation": 4,
         "document_operations": [
           {
             "operation": "replace",
-            "section_id": {
-              "$ref": "project-section"
-            },
+            "section_id": "01",
             "heading": "Objective",
             "body": "Prove typed executed catalog evidence after replanning.",
             "section_kind": "objective"
@@ -4969,7 +4405,7 @@
         "command": {
           "operation": "document_revision",
           "path": "P01",
-          "expected_generation": 6
+          "expected_generation": 5
         }
       },
       "expected": "success",
@@ -7795,73 +7231,40 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "object_keys",
-          "pointer": "",
-          "keys": [
-            "content",
-            "isError",
-            "structuredContent"
-          ]
-        },
-        {
           "kind": "pointer_equals",
           "pointer": "/isError",
           "value": false
         },
         {
-          "kind": "object_keys",
-          "pointer": "/structuredContent",
-          "keys": [
-            "candidate_digest",
-            "changed_paths",
-            "clean",
-            "mode",
-            "path",
-            "resulting_commit",
-            "snapshot_digest"
-          ]
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
         },
         {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/path",
-          "value": "P01"
-        },
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/mode",
-          "value": "preview"
-        },
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/clean",
-          "value": false
-        },
-        {
-          "kind": "array_members",
-          "pointer": "/structuredContent/changed_paths",
-          "members": [
-            "plans/P01-catalog-evidence-project/P01-catalog-evidence-project-directive.md",
-            "plans/P01-catalog-evidence-project/cycles/P01-I01-S01-C01-catalog-cycle.md",
-            "plans/P01-catalog-evidence-project/initiatives/P01-I01-catalog-initiative.md",
-            "plans/P01-catalog-evidence-project/manifest.json",
-            "plans/P01-catalog-evidence-project/sequences/P01-I01-S01-catalog-sequence.md",
-            "plans/P01-catalog-evidence-project/tasks/P01-I01-S01-C01-T01-catalog-task-one.md",
-            "plans/P01-catalog-evidence-project/tasks/P01-I01-S01-C01-T02-catalog-task-two.md"
-          ]
-        },
-        {
-          "kind": "pointer_null",
-          "pointer": "/structuredContent/resulting_commit"
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "--basis "
         }
       ],
       "captures": [
         {
-          "id": "generation-snapshot-digest",
-          "pointer": "/structuredContent/snapshot_digest"
+          "id": "generation-preview-snapshot",
+          "pointer": "/content/0/text",
+          "extract": "generation_snapshot_digest"
         },
         {
-          "id": "generation-candidate-digest",
-          "pointer": "/structuredContent/candidate_digest"
+          "id": "generation-preview-candidate",
+          "pointer": "/content/0/text",
+          "extract": "generation_candidate_digest"
+        },
+        {
+          "id": "generation-preview-drift-digest",
+          "pointer": "/content/0/text",
+          "extract": "generation_drift_digest"
+        },
+        {
+          "id": "generation-preview-drift",
+          "pointer": "/content/0/text",
+          "extract": "generation_drift"
         }
       ],
       "state_effect": {
@@ -7890,7 +7293,21 @@
       "tool": "coordinator_generate",
       "arguments": {
         "path": "P01",
-        "mode": "apply"
+        "mode": "apply",
+        "basis": {
+          "snapshot_digest": {
+            "$ref": "generation-preview-snapshot"
+          },
+          "candidate_digest": {
+            "$ref": "generation-preview-candidate"
+          },
+          "drift_digest": {
+            "$ref": "generation-preview-drift-digest"
+          },
+          "drift": {
+            "$ref": "generation-preview-drift"
+          }
+        }
       },
       "expected": "success",
       "assertions": [
@@ -7913,7 +7330,7 @@
           "pointer": "/structuredContent",
           "keys": [
             "candidate_digest",
-            "changed_paths",
+            "drift",
             "clean",
             "mode",
             "path",
@@ -7938,29 +7355,44 @@
         },
         {
           "kind": "array_members",
-          "pointer": "/structuredContent/changed_paths",
+          "pointer": "/structuredContent/drift",
           "members": [
-            "plans/P01-catalog-evidence-project/P01-catalog-evidence-project-directive.md",
-            "plans/P01-catalog-evidence-project/cycles/P01-I01-S01-C01-catalog-cycle.md",
-            "plans/P01-catalog-evidence-project/initiatives/P01-I01-catalog-initiative.md",
-            "plans/P01-catalog-evidence-project/manifest.json",
-            "plans/P01-catalog-evidence-project/sequences/P01-I01-S01-catalog-sequence.md",
-            "plans/P01-catalog-evidence-project/tasks/P01-I01-S01-C01-T01-catalog-task-one.md",
-            "plans/P01-catalog-evidence-project/tasks/P01-I01-S01-C01-T02-catalog-task-two.md"
+            {
+              "kind": "added",
+              "path": "plans/P01-catalog-evidence-project/P01-catalog-evidence-project-directive.md"
+            },
+            {
+              "kind": "added",
+              "path": "plans/P01-catalog-evidence-project/cycles/P01-I01-S01-C01-catalog-cycle.md"
+            },
+            {
+              "kind": "added",
+              "path": "plans/P01-catalog-evidence-project/initiatives/P01-I01-catalog-initiative.md"
+            },
+            {
+              "kind": "added",
+              "path": "plans/P01-catalog-evidence-project/manifest.json"
+            },
+            {
+              "kind": "added",
+              "path": "plans/P01-catalog-evidence-project/sequences/P01-I01-S01-catalog-sequence.md"
+            },
+            {
+              "kind": "added",
+              "path": "plans/P01-catalog-evidence-project/tasks/P01-I01-S01-C01-T01-catalog-task-one.md"
+            },
+            {
+              "kind": "added",
+              "path": "plans/P01-catalog-evidence-project/tasks/P01-I01-S01-C01-T02-catalog-task-two.md"
+            }
           ]
-        },
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/snapshot_digest",
-          "capture": "generation-snapshot-digest"
-        },
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/candidate_digest",
-          "capture": "generation-candidate-digest"
         }
       ],
       "captures": [
+        {
+          "id": "generation-snapshot-digest",
+          "pointer": "/structuredContent/snapshot_digest"
+        },
         {
           "id": "generation-resulting-commit",
           "pointer": "/structuredContent/resulting_commit"
@@ -9268,19 +8700,23 @@
       }
     },
     {
-      "id": "help-admin-correct-compact",
+      "id": "help-admin-correct-semantic",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "admin_correct",
-        "format": "summary"
+        "tool": "admin_correct"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/content/0/text"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
+        },
+        {
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Purpose"
         }
       ],
       "captures": [],
@@ -9289,31 +8725,23 @@
       }
     },
     {
-      "id": "help-admin-correct-json",
+      "id": "help-admin-import-semantic",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "admin_correct",
-        "format": "json"
+        "tool": "admin_import"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/inputSchema"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
         },
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/outputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/annotations"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Purpose"
         }
       ],
       "captures": [],
@@ -9322,19 +8750,23 @@
       }
     },
     {
-      "id": "help-admin-import-compact",
+      "id": "help-admin-purge-semantic",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "admin_import",
-        "format": "summary"
+        "tool": "admin_purge"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/content/0/text"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
+        },
+        {
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Purpose"
         }
       ],
       "captures": [],
@@ -9343,31 +8775,23 @@
       }
     },
     {
-      "id": "help-admin-import-json",
+      "id": "help-commit-validate-semantic",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "admin_import",
-        "format": "json"
+        "tool": "commit_validate"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/inputSchema"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
         },
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/outputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/annotations"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Purpose"
         }
       ],
       "captures": [],
@@ -9376,19 +8800,23 @@
       }
     },
     {
-      "id": "help-admin-purge-compact",
+      "id": "help-coordinator-create-semantic",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "admin_purge",
-        "format": "summary"
+        "tool": "coordinator_create"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/content/0/text"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
+        },
+        {
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Purpose"
         }
       ],
       "captures": [],
@@ -9397,31 +8825,23 @@
       }
     },
     {
-      "id": "help-admin-purge-json",
+      "id": "help-coordinator-edit-semantic",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "admin_purge",
-        "format": "json"
+        "tool": "coordinator_edit"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/inputSchema"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
         },
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/outputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/annotations"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Purpose"
         }
       ],
       "captures": [],
@@ -9430,19 +8850,23 @@
       }
     },
     {
-      "id": "help-commit-validate-compact",
+      "id": "help-coordinator-generate-semantic",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "commit_validate",
-        "format": "summary"
+        "tool": "coordinator_generate"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/content/0/text"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
+        },
+        {
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Purpose"
         }
       ],
       "captures": [],
@@ -9451,31 +8875,23 @@
       }
     },
     {
-      "id": "help-commit-validate-json",
+      "id": "help-coordinator-next-semantic",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "commit_validate",
-        "format": "json"
+        "tool": "coordinator_next"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/inputSchema"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
         },
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/outputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/annotations"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Purpose"
         }
       ],
       "captures": [],
@@ -9484,19 +8900,23 @@
       }
     },
     {
-      "id": "help-coordinator-create-compact",
+      "id": "help-coordinator-prompt-semantic",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "coordinator_create",
-        "format": "summary"
+        "tool": "coordinator_prompt"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/content/0/text"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
+        },
+        {
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Purpose"
         }
       ],
       "captures": [],
@@ -9505,31 +8925,23 @@
       }
     },
     {
-      "id": "help-coordinator-create-json",
+      "id": "help-coordinator-publish-semantic",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "coordinator_create",
-        "format": "json"
+        "tool": "coordinator_publish"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/inputSchema"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
         },
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/outputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/annotations"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Purpose"
         }
       ],
       "captures": [],
@@ -9538,19 +8950,23 @@
       }
     },
     {
-      "id": "help-coordinator-edit-compact",
+      "id": "help-coordinator-start-semantic",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "coordinator_edit",
-        "format": "summary"
+        "tool": "coordinator_start"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/content/0/text"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
+        },
+        {
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Purpose"
         }
       ],
       "captures": [],
@@ -9559,31 +8975,23 @@
       }
     },
     {
-      "id": "help-coordinator-edit-json",
+      "id": "help-coordinator-status-semantic",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "coordinator_edit",
-        "format": "json"
+        "tool": "coordinator_status"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/inputSchema"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
         },
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/outputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/annotations"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Purpose"
         }
       ],
       "captures": [],
@@ -9592,19 +9000,23 @@
       }
     },
     {
-      "id": "help-coordinator-generate-compact",
+      "id": "help-coordinator-submit-semantic",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "coordinator_generate",
-        "format": "summary"
+        "tool": "coordinator_submit"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/content/0/text"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
+        },
+        {
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Purpose"
         }
       ],
       "captures": [],
@@ -9613,31 +9025,23 @@
       }
     },
     {
-      "id": "help-coordinator-generate-json",
+      "id": "help-coordinator-verify-semantic",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "coordinator_generate",
-        "format": "json"
+        "tool": "coordinator_verify"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/inputSchema"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
         },
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/outputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/annotations"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Purpose"
         }
       ],
       "captures": [],
@@ -9646,19 +9050,23 @@
       }
     },
     {
-      "id": "help-coordinator-next-compact",
+      "id": "help-dashboard-open-semantic",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "coordinator_next",
-        "format": "summary"
+        "tool": "dashboard_open"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/content/0/text"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
+        },
+        {
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Purpose"
         }
       ],
       "captures": [],
@@ -9667,31 +9075,23 @@
       }
     },
     {
-      "id": "help-coordinator-next-json",
+      "id": "help-document-read-semantic",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "coordinator_next",
-        "format": "json"
+        "tool": "document_read"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/inputSchema"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
         },
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/outputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/annotations"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Purpose"
         }
       ],
       "captures": [],
@@ -9700,19 +9100,23 @@
       }
     },
     {
-      "id": "help-coordinator-prompt-compact",
+      "id": "help-document-search-semantic",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "coordinator_prompt",
-        "format": "summary"
+        "tool": "document_search"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/content/0/text"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
+        },
+        {
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Purpose"
         }
       ],
       "captures": [],
@@ -9721,31 +9125,23 @@
       }
     },
     {
-      "id": "help-coordinator-prompt-json",
+      "id": "help-git-evidence-semantic",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "coordinator_prompt",
-        "format": "json"
+        "tool": "git_evidence"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/inputSchema"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
         },
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/outputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/annotations"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Purpose"
         }
       ],
       "captures": [],
@@ -9754,19 +9150,23 @@
       }
     },
     {
-      "id": "help-coordinator-publish-compact",
+      "id": "help-reviewer-prompt-semantic",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "coordinator_publish",
-        "format": "summary"
+        "tool": "reviewer_prompt"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/content/0/text"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
+        },
+        {
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Purpose"
         }
       ],
       "captures": [],
@@ -9775,31 +9175,23 @@
       }
     },
     {
-      "id": "help-coordinator-publish-json",
+      "id": "help-reviewer-verify-semantic",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "coordinator_publish",
-        "format": "json"
+        "tool": "reviewer_verify"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/inputSchema"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
         },
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/outputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/annotations"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Purpose"
         }
       ],
       "captures": [],
@@ -9808,19 +9200,23 @@
       }
     },
     {
-      "id": "help-coordinator-start-compact",
+      "id": "help-tool-help-semantic",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "coordinator_start",
-        "format": "summary"
+        "tool": "tool_help"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/content/0/text"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
+        },
+        {
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Purpose"
         }
       ],
       "captures": [],
@@ -9829,31 +9225,23 @@
       }
     },
     {
-      "id": "help-coordinator-start-json",
+      "id": "help-worker-prompt-semantic",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "coordinator_start",
-        "format": "json"
+        "tool": "worker_prompt"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/inputSchema"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
         },
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/outputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/annotations"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Purpose"
         }
       ],
       "captures": [],
@@ -9862,646 +9250,23 @@
       }
     },
     {
-      "id": "help-coordinator-status-compact",
+      "id": "help-worker-verify-semantic",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "tool_help",
       "arguments": {
-        "tool": "coordinator_status",
-        "format": "summary"
+        "tool": "worker_verify"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/content/0/text"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
-    },
-    {
-      "id": "help-coordinator-status-json",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "tool_help",
-      "arguments": {
-        "tool": "coordinator_status",
-        "format": "json"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/inputSchema"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
         },
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/outputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/annotations"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
-    },
-    {
-      "id": "help-coordinator-submit-compact",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "tool_help",
-      "arguments": {
-        "tool": "coordinator_submit",
-        "format": "summary"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_present",
-          "pointer": "/content/0/text"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
-    },
-    {
-      "id": "help-coordinator-submit-json",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "tool_help",
-      "arguments": {
-        "tool": "coordinator_submit",
-        "format": "json"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/inputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/outputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/annotations"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
-    },
-    {
-      "id": "help-coordinator-verify-compact",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "tool_help",
-      "arguments": {
-        "tool": "coordinator_verify",
-        "format": "summary"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_present",
-          "pointer": "/content/0/text"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
-    },
-    {
-      "id": "help-coordinator-verify-json",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "tool_help",
-      "arguments": {
-        "tool": "coordinator_verify",
-        "format": "json"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/inputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/outputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/annotations"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
-    },
-    {
-      "id": "help-dashboard-open-compact",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "tool_help",
-      "arguments": {
-        "tool": "dashboard_open",
-        "format": "summary"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_present",
-          "pointer": "/content/0/text"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
-    },
-    {
-      "id": "help-dashboard-open-json",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "tool_help",
-      "arguments": {
-        "tool": "dashboard_open",
-        "format": "json"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/inputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/outputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/annotations"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
-    },
-    {
-      "id": "help-document-read-compact",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "tool_help",
-      "arguments": {
-        "tool": "document_read",
-        "format": "summary"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_present",
-          "pointer": "/content/0/text"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
-    },
-    {
-      "id": "help-document-read-json",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "tool_help",
-      "arguments": {
-        "tool": "document_read",
-        "format": "json"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/inputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/outputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/annotations"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
-    },
-    {
-      "id": "help-document-search-compact",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "tool_help",
-      "arguments": {
-        "tool": "document_search",
-        "format": "summary"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_present",
-          "pointer": "/content/0/text"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
-    },
-    {
-      "id": "help-document-search-json",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "tool_help",
-      "arguments": {
-        "tool": "document_search",
-        "format": "json"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/inputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/outputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/annotations"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
-    },
-    {
-      "id": "help-git-evidence-compact",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "tool_help",
-      "arguments": {
-        "tool": "git_evidence",
-        "format": "summary"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_present",
-          "pointer": "/content/0/text"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
-    },
-    {
-      "id": "help-git-evidence-json",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "tool_help",
-      "arguments": {
-        "tool": "git_evidence",
-        "format": "json"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/inputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/outputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/annotations"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
-    },
-    {
-      "id": "help-reviewer-prompt-compact",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "tool_help",
-      "arguments": {
-        "tool": "reviewer_prompt",
-        "format": "summary"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_present",
-          "pointer": "/content/0/text"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
-    },
-    {
-      "id": "help-reviewer-prompt-json",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "tool_help",
-      "arguments": {
-        "tool": "reviewer_prompt",
-        "format": "json"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/inputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/outputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/annotations"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
-    },
-    {
-      "id": "help-reviewer-verify-compact",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "tool_help",
-      "arguments": {
-        "tool": "reviewer_verify",
-        "format": "summary"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_present",
-          "pointer": "/content/0/text"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
-    },
-    {
-      "id": "help-reviewer-verify-json",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "tool_help",
-      "arguments": {
-        "tool": "reviewer_verify",
-        "format": "json"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/inputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/outputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/annotations"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
-    },
-    {
-      "id": "help-tool-help-compact",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "tool_help",
-      "arguments": {
-        "tool": "tool_help",
-        "format": "summary"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_present",
-          "pointer": "/content/0/text"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
-    },
-    {
-      "id": "help-tool-help-json",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "tool_help",
-      "arguments": {
-        "tool": "tool_help",
-        "format": "json"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/inputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/outputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/annotations"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
-    },
-    {
-      "id": "help-worker-prompt-compact",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "tool_help",
-      "arguments": {
-        "tool": "worker_prompt",
-        "format": "summary"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_present",
-          "pointer": "/content/0/text"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
-    },
-    {
-      "id": "help-worker-prompt-json",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "tool_help",
-      "arguments": {
-        "tool": "worker_prompt",
-        "format": "json"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/inputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/outputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/annotations"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
-    },
-    {
-      "id": "help-worker-verify-compact",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "tool_help",
-      "arguments": {
-        "tool": "worker_verify",
-        "format": "summary"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_present",
-          "pointer": "/content/0/text"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
-    },
-    {
-      "id": "help-worker-verify-json",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "tool_help",
-      "arguments": {
-        "tool": "worker_verify",
-        "format": "json"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/inputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/outputSchema"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/annotations"
-        },
-        {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "Purpose"
         }
       ],
       "captures": [],

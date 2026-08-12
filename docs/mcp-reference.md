@@ -97,10 +97,10 @@ resource/list results also carry `ttlMs: 0` and `cacheScope: "private"`.
 | `worker_verify` | Run bounded worker verification without writing coordination state. |
 | `reviewer_prompt` | Read the frozen reviewer prompt. |
 | `reviewer_verify` | Run bounded reviewer verification without writing coordination state. |
-| `document_read` | Read one draft or immutable revision with bounded sections. |
-| `document_search` | Search bounded headings and bodies under a canonical scope. |
+| `document_read` | Read copied guarded selectors as outlines or exact UTF-8 body frames. |
+| `document_search` | Search one closed basis and return copyable guarded locator pages. |
 | `issue_read` | Read one cursor-pinned bounded issue list or exact detail and immutable history page. |
-| `git_evidence` | Read bounded direct and recursive Git evidence for one canonical scope. |
+| `git_evidence` | Read one selected direct or recursive captured Git aggregation. |
 | `commit_validate` | Validate a Surgeist commit message without reading Git or Turso. |
 | `dashboard_open` | Return the service-owned loopback dashboard URL. |
 | `tool_help` | Describe one operation from the exact finalized MCP router. |
@@ -115,10 +115,20 @@ sole human-maintained inventory and is checked against the compiled
 ## Operation Help
 
 Call `tool_help` with one exact operation name before inspecting implementation
-or storage for usage. Compact output states parameters, accepted path kinds,
-preconditions, effects, next action, recovery, one minimal JSON example, and
-router behavior annotations. `"format": "json"` returns the exact finalized
-descriptor exposed by `tools/list`.
+or storage for usage. Its one semantic text result states purpose, a schema-valid
+minimal example, precondition, effect, recovery, and related tools. It omits
+schemas, descriptor mirrors, presentation selectors, and a prescriptive next
+action; `tools/list` alone owns finalized closed schemas and annotations.
+
+`document_search` accepts a closed basis/query/filter request and emits line-safe
+copyable source/locator rows plus at most one complete `--next document_search`
+JSON request. `document_read` consumes those selectors and emits minimal outlines
+or exact byte-counted UTF-8 body frames; mutable guards stale while immutable
+revision selectors remain stable. `git_evidence` requires exactly one
+`direct|recursive` aggregation. Generation preview, `commit_validate`, and
+`tool_help` return concise text only; generation apply stays structured. Status,
+prompts, verification, issue/dashboard reads, and apply remain explicitly
+transitional until C07.
 
 For development of this crate, pass one operation name followed by `--help` to
 `surgeist-agent-mcp`. The binary renders the same compact contract without

@@ -81,18 +81,18 @@ fn every_mcp_operation_has_pure_cli_help() {
         );
         let help = String::from_utf8(output.stdout).expect("UTF-8 operation help");
         assert!(help.starts_with(tool), "{tool}");
-        assert!(help.contains("\nParameters\n"), "{tool}");
-        assert!(help.contains("\nAccepted path kinds\n"), "{tool}");
-        assert!(help.contains("\nPreconditions\n"), "{tool}");
-        assert!(help.contains("\nEffects\n"), "{tool}");
-        assert!(help.contains("\nNext action\n"), "{tool}");
+        assert!(help.contains("\nPurpose\n"), "{tool}");
+        assert!(help.contains("\nPrecondition\n"), "{tool}");
+        assert!(help.contains("\nEffect\n"), "{tool}");
         assert!(help.contains("\nRecovery\n"), "{tool}");
         assert!(help.contains("\nExample\n"), "{tool}");
-        assert!(help.contains("\nBehavior hints\n"), "{tool}");
+        assert!(help.contains("\nRelated tools\n"), "{tool}");
+        assert!(!help.contains("\nNext action\n"), "{tool}");
+        assert!(!help.contains("inputSchema"), "{tool}");
 
         let example = help
             .split_once("\nExample\n")
-            .and_then(|(_, suffix)| suffix.split_once("\nBehavior hints\n"))
+            .and_then(|(_, suffix)| suffix.split_once("\nPrecondition\n"))
             .map(|(example, _)| example.trim())
             .expect("help contains one bounded example section");
         serde_json::from_str::<serde_json::Value>(example)

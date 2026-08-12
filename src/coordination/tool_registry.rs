@@ -418,7 +418,7 @@ const COORDINATOR_STATUS_USAGE: ToolUsage = ToolUsage::new(
 const COORDINATOR_GENERATE_USAGE: ToolUsage = ToolUsage::new(
     "Project action path only: Pxx.",
     "The current coordinator generation action owns the caller worktree and an exact accepted planning snapshot.",
-    "Preview reports deterministic drift; apply journals and commits the exact generated planning candidate.",
+    "Preview emits deterministic Git-like drift rows and one exact --basis line without mutation; apply requires that complete basis and returns one structured receipt.",
     "Read coordinator_status to reconcile an interrupted prepared or committed generation operation before retrying.",
     r#"{"path":"P01","mode":"preview"}"#,
 );
@@ -451,16 +451,16 @@ const REVIEWER_VERIFY_USAGE: ToolUsage = ToolUsage::new(
     r#"{"path":"P01/I01/S01/C01/T01","generation":1,"context_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}"#,
 );
 const DOCUMENT_READ_USAGE: ToolUsage = ToolUsage::new(
-    "Draft document P/I/S/C/T path or immutable P/I/S/C/T/Vxx revision path.",
-    "The caller repository resolves to the owning registered workspace and the document or revision exists.",
-    "Returns one bounded concise document page.",
-    "Correct the path or page bounds and retry; use document_search when the section location is unknown.",
+    "One copied guarded outline source or 1..=128 copied source/locator section selectors.",
+    "The caller repository resolves to the owning workspace; mutable guards remain current and immutable revision sources exist.",
+    "Returns exact raw UTF-8 body frames or outline rows, with paging only between complete frames and one complete continuation request.",
+    "After mutable guards stale, repeat document_search; immutable revisions remain stable. Narrow selection or limits after bounded failures.",
     r#"{"selection":{"kind":"outline","source":{"kind":"revision","revision_path":"P01/I01/V01"}}}"#,
 );
 const DOCUMENT_SEARCH_USAGE: ToolUsage = ToolUsage::new(
     "Canonical P/I/S/C/T search scope.",
     "The caller repository resolves to the owning registered workspace and the scope exists.",
-    "Searches bounded headings and bodies, optionally including immutable revisions.",
+    "Returns ordered line-safe matches with copyable source and locator tokens plus at most one complete continuation request.",
     "Narrow the scope, query, result limit, or excerpt bound and retry.",
     r#"{"basis":{"kind":"explicit_revisions","revision_paths":["P01/I01/V01"]},"scope":"P01/I01","query":{"kind":"literal","value":"dependency"},"fields":["body"]}"#,
 );
@@ -474,14 +474,14 @@ const ISSUE_READ_USAGE: ToolUsage = ToolUsage::new(
 const GIT_EVIDENCE_USAGE: ToolUsage = ToolUsage::new(
     "Canonical P/I/S/C/T evidence scope.",
     "The caller repository resolves to the owning registered workspace and the scope belongs to one registered project.",
-    "Returns bounded current direct and recursive commit sets with their repository bases and producer spans.",
+    "Returns exactly one direct or recursive aggregation of captured commits, subjects, change kinds, paths, repository bases, and producer spans.",
     "Narrow the scope when a bounded-evidence limit is reached; correct workspace or path mismatches before retrying.",
     r#"{"path":"P01/I01/S01/C01","aggregation":"direct"}"#,
 );
 const COMMIT_VALIDATE_USAGE: ToolUsage = ToolUsage::new(
     "No hierarchy path.",
     "A complete proposed commit message is available; no workspace, Git, or Turso context is required.",
-    "Validates the message statelessly against the Surgeist commit convention.",
+    "Returns valid or bounded invalid diagnostic rows as one concise line-safe result without echo or structured mirror.",
     "Correct the reported stable violations and retry with the complete message.",
     r#"{"message":"fix(coordination): correct lifecycle"}"#,
 );
@@ -495,7 +495,7 @@ const DASHBOARD_OPEN_USAGE: ToolUsage = ToolUsage::new(
 const TOOL_HELP_USAGE: ToolUsage = ToolUsage::new(
     "No hierarchy path; tool is one exact registered MCP operation name.",
     "The operation is present in the finalized router; no workspace metadata or Turso state is required.",
-    "Returns this compact usage contract from the exact finalized router without opening storage.",
+    "Returns semantic help only: purpose, minimal example, precondition, effect, recovery, and related tools; tools/list remains schema authority.",
     "Use tools/list to obtain the exact registered name, then retry; never inspect source or storage for the contract.",
     r#"{"tool":"coordinator_next"}"#,
 );

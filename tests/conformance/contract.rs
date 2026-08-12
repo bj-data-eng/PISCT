@@ -52,7 +52,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         false,
         false,
         0x6a1c_bd3d_4e34_fa3a,
-        0x95d0_2eba_972c_5d32,
+        0x8e32_bbd8_f86f_933b,
     ),
     expected_tool(
         "admin_import",
@@ -61,7 +61,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         true,
         false,
         0xe142_37e3_240b_0dfc,
-        0x523e_e2ca_a90e_c257,
+        0x27cb_cfd4_e319_9d76,
     ),
     expected_tool(
         "admin_purge",
@@ -70,7 +70,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         false,
         false,
         0x5ccc_1539_7bbe_d7ad,
-        0xbf89_fc56_03b2_6f77,
+        0xe3c1_48b8_8179_3122,
     ),
     expected_tool(
         "commit_validate",
@@ -78,8 +78,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         false,
         true,
         false,
-        0xb353_da5f_0dc3_fbe1,
-        0x0bb5_b7c8_7e54_aa18,
+        0x7e51_0f46_66b8_7e11,
+        0x86ee_d321_c5bc_8555,
     ),
     expected_tool(
         "coordinator_create",
@@ -88,7 +88,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         true,
         false,
         0x3cab_87e8_ef1c_50cf,
-        0x2a03_2b01_51b9_2d27,
+        0x083e_501b_8b25_d451,
     ),
     expected_tool(
         "coordinator_issue",
@@ -97,7 +97,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         true,
         false,
         0x421e_070d_04a7_a8d2,
-        0x691b_2c97_62b0_daab,
+        0x1a55_2e71_bb19_76e1,
     ),
     expected_tool(
         "coordinator_edit",
@@ -106,7 +106,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         false,
         false,
         0xe696_a1a0_1539_90d5,
-        0x54f7_c666_644d_6cea,
+        0xffa0_00f5_4e43_e4cd,
     ),
     expected_tool(
         "coordinator_generate",
@@ -114,8 +114,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         true,
         false,
         false,
-        0x4b33_2b5e_1610_5ffc,
-        0xcddb_bde0_5286_a1d2,
+        0x3192_0610_d14e_0344,
+        0x50ea_4b74_8f26_bd60,
     ),
     expected_tool(
         "coordinator_next",
@@ -124,7 +124,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         true,
         false,
         0xba2b_19d7_2963_f07d,
-        0xfd28_c153_eade_7cd6,
+        0xab73_673d_ac51_6ed9,
     ),
     expected_tool(
         "coordinator_prompt",
@@ -132,8 +132,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         false,
         true,
         false,
-        0xe8ba_f8ff_c697_ef3e,
-        0xa9f0_0369_2d39_07a6,
+        0xa9f4_4043_d661_2c6d,
+        0xea82_08b2_1564_1635,
     ),
     expected_tool(
         "coordinator_publish",
@@ -142,7 +142,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         false,
         true,
         0x3986_150c_dcff_5739,
-        0xa798_98a5_fe04_da4f,
+        0x513c_29d5_d78c_09ad,
     ),
     expected_tool(
         "coordinator_reopen",
@@ -151,7 +151,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         true,
         false,
         0x034b_d0de_56ac_7808,
-        0x822c_8ade_95a9_30d2,
+        0x9550_bfad_0bb3_8c62,
     ),
     expected_tool(
         "coordinator_start",
@@ -160,7 +160,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         true,
         false,
         0xf99e_f9d5_c9e3_e459,
-        0x482a_f8c6_fd94_62ce,
+        0xc767_ca29_d593_a8a1,
     ),
     expected_tool(
         "coordinator_status",
@@ -168,8 +168,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         false,
         true,
         false,
-        0xe7e7_33d3_321c_8c61,
-        0x75e8_aef9_1091_dda3,
+        0x80be_ad7c_42e2_26bb,
+        0x883c_d373_d44f_debb,
     ),
     expected_tool(
         "coordinator_submit",
@@ -178,7 +178,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         false,
         false,
         0xb0b3_c4e4_eeb1_6fae,
-        0xc5b8_ac64_5fac_f459,
+        0x3222_7146_b9de_5bc1,
     ),
     expected_tool(
         "coordinator_verify",
@@ -187,7 +187,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         true,
         false,
         0xd651_1565_c9e9_9acf,
-        0xa44d_1cb9_0d4e_2143,
+        0x8a99_ac48_220f_1b59,
     ),
     expected_tool(
         "dashboard_open",
@@ -196,7 +196,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         true,
         false,
         0x0b78_1ca3_9f7d_f077,
-        0xc767_767f_ad4a_07b2,
+        0xd3c2_4c7c_2ae5_880d,
     ),
     expected_tool(
         "document_read",
@@ -204,8 +204,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         false,
         true,
         false,
-        0xd76e_82f7_c7ac_8a62,
-        0xcf62_152c_e934_6788,
+        0x784f_6258_df87_488c,
+        0x00b7_7fec_e491_6c4b,
     ),
     expected_tool(
         "document_search",
@@ -213,8 +213,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         false,
         true,
         false,
-        0x93f6_f9dc_a61c_4d0f,
-        0x7831_f5b0_b102_2e29,
+        0x27f1_70e7_5f25_b259,
+        0x05dc_7fe9_8a81_72cb,
     ),
     expected_tool(
         "git_evidence",
@@ -222,8 +222,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         false,
         true,
         false,
-        0xc957_a795_a918_85fd,
-        0x585b_714a_4bf1_cc0b,
+        0x808e_2efd_65be_c10a,
+        0x2965_d89f_9395_6f25,
     ),
     expected_tool(
         "issue_read",
@@ -232,7 +232,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         true,
         false,
         0xe238_d434_9301_af66,
-        0x06e0_9239_5c46_66fe,
+        0xb0fb_080c_dc79_2f10,
     ),
     expected_tool(
         "reviewer_prompt",
@@ -240,8 +240,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         false,
         true,
         false,
-        0x9da7_631f_0988_ad5f,
-        0x8cc0_e69b_1167_d3ea,
+        0xac9b_0d01_dde8_7cda,
+        0x981f_4405_aa92_3971,
     ),
     expected_tool(
         "reviewer_verify",
@@ -250,7 +250,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         true,
         false,
         0xd191_c386_d35f_656c,
-        0xe024_4715_4fc1_f1be,
+        0x9382_d64d_2758_3f2a,
     ),
     expected_tool(
         "tool_help",
@@ -258,8 +258,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         false,
         true,
         false,
-        0xbf70_55cd_ce21_db81,
-        0x58b8_9872_1e20_401c,
+        0x74f7_6fd7_c6de_3444,
+        0x1991_856f_9fb3_5fa8,
     ),
     expected_tool(
         "worker_prompt",
@@ -267,8 +267,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         false,
         true,
         false,
-        0x8f9a_e654_5074_b721,
-        0xc1e8_643d_d7e5_f5ad,
+        0x5c04_6984_a95d_0960,
+        0x247c_815a_846b_7f4a,
     ),
     expected_tool(
         "worker_verify",
@@ -277,7 +277,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 26] = [
         true,
         false,
         0x3062_55fc_b911_b178,
-        0xccdb_05e7_9c67_4786,
+        0x97d0_1e4e_4260_a2c0,
     ),
 ];
 
@@ -370,9 +370,24 @@ pub(crate) fn validate_discovery(
             .find(|expected| expected.name == name)
             .ok_or_else(|| format!("unexpected tool {name} escaped inventory validation"))?;
         let input = require_object(tool, "inputSchema", name)?;
-        let output = require_object(tool, "outputSchema", name)?;
         validate_inlined_closed_schema(input, name, "inputSchema")?;
-        validate_inlined_closed_schema(output, name, "outputSchema")?;
+        match tool.get("outputSchema") {
+            Some(output) => {
+                let output = output
+                    .as_object()
+                    .ok_or_else(|| format!("{name} has malformed outputSchema"))?;
+                validate_inlined_closed_schema(output, name, "outputSchema")?;
+            }
+            None if matches!(
+                name,
+                "commit_validate"
+                    | "document_read"
+                    | "document_search"
+                    | "git_evidence"
+                    | "tool_help"
+            ) => {}
+            None => return Err(format!("{name} omitted outputSchema")),
+        }
         if tool
             .get("description")
             .and_then(Value::as_str)

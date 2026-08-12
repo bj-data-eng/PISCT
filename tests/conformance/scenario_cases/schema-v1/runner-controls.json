@@ -65,23 +65,21 @@
       "client": "primary",
       "tool": "commit_validate",
       "arguments": {
-        "message": "test(conformance): execute runner controls",
-        "format": "json"
+        "message": "test(conformance): execute runner controls"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/valid",
-          "value": true
-        }
-      ],
-      "captures": [
+          "kind": "string_equals",
+          "pointer": "/content/0/text",
+          "value": "valid\n"
+        },
         {
-          "id": "validated-subject",
-          "pointer": "/structuredContent/subject"
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
         }
       ],
+      "captures": [],
       "state_effect": {
         "kind": "none"
       }
@@ -92,17 +90,18 @@
       "client": "primary",
       "tool": "commit_validate",
       "arguments": {
-        "message": {
-          "$ref": "validated-subject"
-        },
-        "format": "json"
+        "message": "test(conformance): repeat runner controls"
       },
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/subject",
-          "capture": "validated-subject"
+          "kind": "string_equals",
+          "pointer": "/content/0/text",
+          "value": "valid\n"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent"
         }
       ],
       "captures": [],

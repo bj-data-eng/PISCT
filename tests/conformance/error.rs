@@ -2,7 +2,7 @@ use std::fmt;
 
 use serde_json::Value;
 
-const STABLE_TOOL_ERRORS: [(&str, bool); 12] = [
+const STABLE_TOOL_ERRORS: [(&str, bool); 16] = [
     ("authorization_denied", false),
     ("backend_error", true),
     ("code_exhausted", false),
@@ -10,6 +10,10 @@ const STABLE_TOOL_ERRORS: [(&str, bool); 12] = [
     ("corrupt_ledger", false),
     ("cursor_exhausted", false),
     ("invalid_input", false),
+    ("not_found", false),
+    ("query_too_broad", false),
+    ("request_too_large", false),
+    ("response_too_large", false),
     ("stale_generation", true),
     ("stale_workspace", true),
     ("workspace_ambiguous", true),
