@@ -2,27 +2,29 @@
 set -eu
 
 if [ "$#" -ne 1 ]; then
-    echo "usage: checks/guidance-validation BASE_FULL_SHA" >&2
+    echo "usage: checks/guidance-validation BASE_FULL_SHA|--schema-claim-fixture" >&2
     exit 2
 fi
 
 base_sha=$1
-case "$base_sha" in
-    *[!0-9a-f]* | "" )
-        echo "base must be a full lowercase Git SHA" >&2
-        exit 2
-        ;;
-esac
-test "${#base_sha}" -eq 40
-test "$(git cat-file -t "$base_sha")" = commit
-git merge-base --is-ancestor "$base_sha" HEAD
+if [ "$base_sha" != "--schema-claim-fixture" ]; then
+    case "$base_sha" in
+        *[!0-9a-f]* | "" )
+            echo "base must be a full lowercase Git SHA" >&2
+            exit 2
+            ;;
+    esac
+    test "${#base_sha}" -eq 40
+    test "$(git cat-file -t "$base_sha")" = commit
+    git merge-base --is-ancestor "$base_sha" HEAD
 
-schema_contract_evidence=$(
-    cargo test --offline --locked --lib \
-        coordination::tests::guidance_schema_contract_evidence_is_compiled \
-        -- --exact --nocapture
-)
-export schema_contract_evidence
+    schema_contract_evidence=$(
+        cargo test --offline --locked --lib \
+            coordination::tests::guidance_schema_contract_evidence_is_compiled \
+            -- --exact --nocapture
+    )
+    export schema_contract_evidence
+fi
 
 python3 - "$base_sha" <<'PY'
 import json
@@ -32,6 +34,56 @@ import re
 import subprocess
 import sys
 import tomllib
+
+
+def compiled_schema_contract():
+    evidence_lines = re.findall(
+        r"^SURGEIST_GUIDANCE_SCHEMA_CONTRACT=(\{.*\})$",
+        os.environ["schema_contract_evidence"],
+        re.MULTILINE,
+    )
+    if len(evidence_lines) != 1:
+        raise SystemExit("compiled schema contract evidence was not emitted exactly once")
+    contract = json.loads(evidence_lines[0])
+    if set(contract) != {"schema_contract_digest", "schema_identity"}:
+        raise SystemExit(f"compiled schema contract evidence is malformed: {contract}")
+    identity = contract["schema_identity"]
+    digest = contract["schema_contract_digest"]
+    if not re.fullmatch(r"surgeist-agent:coordination:v[0-9]+", identity):
+        raise SystemExit(f"compiled schema identity is malformed: {identity}")
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise SystemExit(f"compiled schema digest is malformed: {digest}")
+    return identity, digest
+
+
+def validate_schema_claims(claims, schema_identity, schema_digest):
+    schema_identity_pattern = re.compile(r"surgeist-agent:coordination:v[0-9]+")
+    schema_digest_pattern = re.compile(r"sha256:[0-9a-f]{64}")
+    schema_claim_paths = [
+        path for path in sorted(claims) if schema_identity_pattern.search(claims[path])
+    ]
+    for path in schema_claim_paths:
+        identities = schema_identity_pattern.findall(claims[path])
+        digests = schema_digest_pattern.findall(claims[path])
+        if (
+            any(identity != schema_identity for identity in identities)
+            or not digests
+            or any(digest != schema_digest for digest in digests)
+        ):
+            raise SystemExit(
+                f"schema contract claim mismatch in {path}: "
+                f"compiled identity/digest are {schema_identity}/{schema_digest}, "
+                f"documented identity/digest are {identities}/{digests}"
+            )
+
+
+schema_identity, schema_digest = compiled_schema_contract()
+if sys.argv[1] == "--schema-claim-fixture":
+    validate_schema_claims(
+        json.loads(os.environ["schema_claim_fixture"]), schema_identity, schema_digest
+    )
+    print("PASS compiled schema contract claims")
+    raise SystemExit(0)
 
 root = pathlib.Path.cwd().resolve()
 base = sys.argv[1]
@@ -197,41 +249,7 @@ if (
 ):
     raise SystemExit("MCP registration command drifted from the compiled stdio server")
 
-evidence_lines = re.findall(
-    r"^SURGEIST_GUIDANCE_SCHEMA_CONTRACT=(\{.*\})$",
-    os.environ["schema_contract_evidence"],
-    re.MULTILINE,
-)
-if len(evidence_lines) != 1:
-    raise SystemExit("compiled schema contract evidence was not emitted exactly once")
-schema_contract = json.loads(evidence_lines[0])
-if set(schema_contract) != {"schema_contract_digest", "schema_identity"}:
-    raise SystemExit(f"compiled schema contract evidence is malformed: {schema_contract}")
-schema_identity = schema_contract["schema_identity"]
-schema_digest = schema_contract["schema_contract_digest"]
-if not re.fullmatch(r"surgeist-agent:coordination:v[0-9]+", schema_identity):
-    raise SystemExit(f"compiled schema identity is malformed: {schema_identity}")
-if not re.fullmatch(r"sha256:[0-9a-f]{64}", schema_digest):
-    raise SystemExit(f"compiled schema digest is malformed: {schema_digest}")
-
-schema_identity_pattern = re.compile(r"surgeist-agent:coordination:v[0-9]+")
-schema_digest_pattern = re.compile(r"sha256:[0-9a-f]{64}")
-schema_claim_paths = [
-    path for path in sorted(decoded) if schema_identity_pattern.search(decoded[path])
-]
-for path in schema_claim_paths:
-    identities = schema_identity_pattern.findall(decoded[path])
-    digests = schema_digest_pattern.findall(decoded[path])
-    if (
-        any(identity != schema_identity for identity in identities)
-        or not digests
-        or any(digest != schema_digest for digest in digests)
-    ):
-        raise SystemExit(
-            f"schema contract claim mismatch in {path}: "
-            f"compiled identity/digest are {schema_identity}/{schema_digest}, "
-            f"documented identity/digest are {identities}/{digests}"
-        )
+validate_schema_claims(decoded, schema_identity, schema_digest)
 print("PASS compiled schema contract claims")
 
 expected_tools = [

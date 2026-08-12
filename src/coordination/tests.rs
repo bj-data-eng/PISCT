@@ -1107,6 +1107,69 @@ async fn guidance_schema_contract_evidence_is_compiled() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn guidance_schema_claim_mismatches_are_rejected() {
+    let metadata = CanonicalSchemaContract::compiled()
+        .await
+        .expect("compiled schema contract")
+        .metadata()
+        .into_iter()
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let schema_identity = &metadata["schema_identity"];
+    let schema_digest = &metadata["schema_contract_digest"];
+    let stale_identity = if schema_identity == "surgeist-agent:coordination:v0" {
+        "surgeist-agent:coordination:v1"
+    } else {
+        "surgeist-agent:coordination:v0"
+    };
+    let zero_digest = format!("sha256:{}", "0".repeat(64));
+    let one_digest = format!("sha256:{}", "1".repeat(64));
+    let stale_digest = if schema_digest == &zero_digest {
+        &one_digest
+    } else {
+        &zero_digest
+    };
+    let compiled_evidence = format!(
+        "SURGEIST_GUIDANCE_SCHEMA_CONTRACT={}",
+        serde_json::to_string(&metadata).expect("schema contract evidence JSON")
+    );
+
+    for (documented_identity, documented_digest) in [
+        (stale_identity, schema_digest.as_str()),
+        (schema_identity.as_str(), stale_digest.as_str()),
+    ] {
+        let fixture = serde_json::json!({
+            "fixture.md": format!(
+                "The schema contract is {documented_identity} with digest {documented_digest}.\n"
+            )
+        });
+        let output = std::process::Command::new(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/guidance-validation"),
+        )
+        .arg("--schema-claim-fixture")
+        .env("schema_contract_evidence", &compiled_evidence)
+        .env(
+            "schema_claim_fixture",
+            serde_json::to_string(&fixture).expect("schema claim fixture JSON"),
+        )
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("guidance schema claim validator");
+
+        assert!(!output.status.success(), "stale schema claim was accepted");
+        let error = String::from_utf8(output.stderr).expect("validator stderr is UTF-8");
+        assert_eq!(
+            error.trim(),
+            format!(
+                "schema contract claim mismatch in fixture.md: compiled identity/digest are \
+                 {schema_identity}/{schema_digest}, documented identity/digest are \
+                 ['{documented_identity}']/['{documented_digest}']"
+            )
+        );
+    }
+}
+
 #[tokio::test]
 async fn schema_exact_c02_catalog_contains_bounded_issue_storage() {
     let store = CoordinationStore::open_memory_isolated()
