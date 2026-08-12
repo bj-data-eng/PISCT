@@ -1065,7 +1065,7 @@ fn help_and_inline_closed_schemas_are_final() {
         .expect("coordinator prompt descriptor");
     let prompt_tool = prompt_help.tool();
     assert!(prompt_help.compact().contains("byte-stable"));
-    assert!(prompt_help.compact().contains("live creation_context"));
+    assert!(prompt_help.compact().contains("live creation context"));
     assert!(
         prompt_tool
             .description
