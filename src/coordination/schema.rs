@@ -7,10 +7,8 @@ use turso::{Builder, Connection, Error as TursoError, Value};
 
 use super::sha256;
 
-pub(super) const CANONICAL_SCHEMA_IDENTITY: &str = "surgeist-agent:coordination:v7";
-pub(super) const IMMEDIATE_PREDECESSOR_SCHEMA_IDENTITY: &str = "surgeist-agent:coordination:v6";
-pub(super) const LEGACY_PREDECESSOR_SCHEMA_IDENTITY: &str = "surgeist-agent:coordination:v5";
-pub(super) const PROJECTION_SCHEMA_IDENTITY: &str = LEGACY_PREDECESSOR_SCHEMA_IDENTITY;
+pub(super) const CANONICAL_SCHEMA_IDENTITY: &str = "surgeist-agent:coordination:v8";
+pub(super) const PROJECTION_SCHEMA_IDENTITY: &str = "surgeist-agent:coordination:projection:v1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(super) struct SchemaObject {
@@ -83,7 +81,7 @@ pub(super) struct CanonicalSchemaContract(SchemaContract);
 
 impl CanonicalSchemaContract {
     pub(super) async fn compiled() -> Result<Self, SchemaContractError> {
-        SchemaContract::compiled(&SCHEMA_V7).await.map(Self)
+        SchemaContract::compiled(&CURRENT_SCHEMA).await.map(Self)
     }
 
     pub(super) fn objects(&self) -> &[SchemaObject] {
@@ -99,65 +97,12 @@ impl CanonicalSchemaContract {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ImmediatePredecessorSchemaContract(SchemaContract);
-
-impl ImmediatePredecessorSchemaContract {
-    pub(super) async fn compiled() -> Result<Self, SchemaContractError> {
-        SchemaContract::compiled(&SCHEMA_V6).await.map(Self)
-    }
-
-    pub(super) fn objects(&self) -> &[SchemaObject] {
-        self.0.objects()
-    }
-
-    #[cfg(test)]
-    pub(super) fn digest(&self) -> &str {
-        self.0.digest()
-    }
-
-    pub(super) fn metadata(&self) -> Vec<(String, String)> {
-        self.0.metadata(IMMEDIATE_PREDECESSOR_SCHEMA_IDENTITY)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct LegacyPredecessorSchemaContract(SchemaContract);
-
-impl LegacyPredecessorSchemaContract {
-    pub(super) async fn compiled() -> Result<Self, SchemaContractError> {
-        SchemaContract::compiled(&[SCHEMA_V5]).await.map(Self)
-    }
-
-    pub(super) fn objects(&self) -> &[SchemaObject] {
-        self.0.objects()
-    }
-
-    pub(super) fn metadata(&self) -> Vec<(String, String)> {
-        self.0.metadata(LEGACY_PREDECESSOR_SCHEMA_IDENTITY)
-    }
-}
-
 pub(super) async fn install_current_schema(
     connection: &Connection,
 ) -> Result<(), SchemaContractError> {
-    for ddl in SCHEMA_V7 {
+    for ddl in CURRENT_SCHEMA {
         connection.sql_execute_batch(ddl).await?;
     }
-    Ok(())
-}
-
-pub(super) async fn install_v6_migration_additions(
-    connection: &Connection,
-) -> Result<(), SchemaContractError> {
-    connection.sql_execute_batch(SCHEMA_V6_ADDITIONS).await?;
-    Ok(())
-}
-
-pub(super) async fn install_v7_migration_additions(
-    connection: &Connection,
-) -> Result<(), SchemaContractError> {
-    connection.sql_execute_batch(SCHEMA_V7_ADDITIONS).await?;
     Ok(())
 }
 
@@ -256,10 +201,15 @@ pub(super) const TABLES: &[&str] = &[
     "coordination_git_spans",
     "coordination_git_worktrees",
     "coordination_import_receipts",
-    "coordination_issue_history",
+    "coordination_issue_activity",
+    "coordination_issue_attribute_values",
+    "coordination_issue_current",
+    "coordination_issue_events",
+    "coordination_issue_labels",
     "coordination_issue_metadata",
     "coordination_issue_receipts",
-    "coordination_issues",
+    "coordination_issue_references",
+    "coordination_issue_search_projection",
     "coordination_lifecycle_decisions",
     "coordination_parent_reauthoring_entities",
     "coordination_parent_reauthoring_projection",
@@ -288,7 +238,7 @@ pub(super) const TABLES: &[&str] = &[
     "coordination_workspace_runtime",
 ];
 
-pub(super) const SCHEMA_V5: &str = r"
+pub(super) const CORE_SCHEMA: &str = r"
 CREATE TABLE coordination_schema_metadata (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -576,7 +526,9 @@ CREATE TABLE coordination_projection_metadata (
     workspace_id TEXT PRIMARY KEY,
     last_workspace_sequence INTEGER NOT NULL CHECK (last_workspace_sequence >= 0),
     last_event_sequence INTEGER NOT NULL CHECK (last_event_sequence >= 0),
-    schema_identity TEXT NOT NULL CHECK (schema_identity = 'surgeist-agent:coordination:v5')
+    schema_identity TEXT NOT NULL CHECK (
+        schema_identity = 'surgeist-agent:coordination:projection:v1'
+    )
 );
 
 CREATE TABLE coordination_document_sections (
@@ -989,6 +941,19 @@ CREATE TABLE coordination_project_planning_projection (
         interrupted_stage IS NULL
         OR interrupted_stage IN ('authored_planning', 'implementation')
     ),
+    candidate_origin TEXT CHECK (
+        candidate_origin IS NULL
+        OR candidate_origin IN ('initial', 'active_replan', 'parent_reauthoring')
+    ),
+    resume_stage TEXT CHECK (
+        resume_stage IS NULL
+        OR resume_stage IN (
+            'directive', 'authored_planning', 'planning_review', 'implementation',
+            'task_review', 'holistic_cycle_review', 'initiative_sprawl_review',
+            'semver_classification', 'generated_planning_snapshot',
+            'authorized_publication', 'complete'
+        )
+    ),
     last_sequence INTEGER NOT NULL,
     PRIMARY KEY (workspace_id, project_path),
     CHECK (
@@ -1069,7 +1034,7 @@ BEGIN
 END;
 ";
 
-const SCHEMA_V6_ADDITIONS: &str = r"
+const REVIEW_ASSOCIATION_SCHEMA: &str = r"
 CREATE TABLE coordination_planning_review_report_findings (
     workspace_id TEXT NOT NULL,
     evidence_id TEXT NOT NULL,
@@ -1113,23 +1078,7 @@ BEGIN
 END;
 ";
 
-const SCHEMA_V7_ADDITIONS: &str = r"
-ALTER TABLE coordination_project_planning_projection
-ADD COLUMN candidate_origin TEXT CHECK (
-    candidate_origin IS NULL
-    OR candidate_origin IN ('initial', 'active_replan', 'parent_reauthoring')
-);
-ALTER TABLE coordination_project_planning_projection
-ADD COLUMN resume_stage TEXT CHECK (
-    resume_stage IS NULL
-    OR resume_stage IN (
-        'directive', 'authored_planning', 'planning_review', 'implementation',
-        'task_review', 'holistic_cycle_review', 'initiative_sprawl_review',
-        'semver_classification', 'generated_planning_snapshot',
-        'authorized_publication', 'complete'
-    )
-);
-
+const CURRENT_EXTENSION_SCHEMA: &str = r"
 CREATE TABLE coordination_parent_reauthoring_projection (
     workspace_id TEXT NOT NULL,
     project_entity_id TEXT NOT NULL,
@@ -1237,9 +1186,101 @@ CREATE TABLE coordination_issue_metadata (
         issue_cursor BETWEEN 0 AND 9223372036854775807
     )
 );
+CREATE TRIGGER coordination_issue_metadata_workspace_insert
+BEFORE INSERT ON coordination_issue_metadata
+WHEN NOT EXISTS (
+    SELECT 1 FROM coordination_workspace_projection workspace
+    WHERE workspace.workspace_id = NEW.workspace_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'coordination issue cursor workspace is invalid');
+END;
 
-CREATE TABLE coordination_issues (
-    issue_id TEXT PRIMARY KEY,
+CREATE TABLE coordination_issue_events (
+    event_id TEXT PRIMARY KEY CHECK (
+        length(event_id) = 36
+        AND substr(event_id, 15, 1) = '7'
+        AND substr(event_id, 20, 1) IN ('8', '9', 'a', 'b')
+        AND replace(event_id, '-', '') NOT GLOB '*[^0-9a-f]*'
+    ),
+    activity_id TEXT NOT NULL UNIQUE CHECK (
+        length(activity_id) = 36
+        AND substr(activity_id, 15, 1) = '7'
+        AND substr(activity_id, 20, 1) IN ('8', '9', 'a', 'b')
+        AND replace(activity_id, '-', '') NOT GLOB '*[^0-9a-f]*'
+    ),
+    workspace_id TEXT NOT NULL,
+    workspace_incarnation TEXT NOT NULL,
+    issue_id TEXT NOT NULL CHECK (
+        length(issue_id) = 36
+        AND substr(issue_id, 15, 1) = '7'
+        AND substr(issue_id, 20, 1) IN ('8', '9', 'a', 'b')
+        AND replace(issue_id, '-', '') NOT GLOB '*[^0-9a-f]*'
+    ),
+    canonical_path TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (
+        revision BETWEEN 1 AND 9223372036854775807
+    ),
+    issue_cursor INTEGER NOT NULL CHECK (
+        issue_cursor BETWEEN 1 AND 9223372036854775807
+    ),
+    role_event_sequence INTEGER NOT NULL CHECK (
+        role_event_sequence BETWEEN 1 AND 9223372036854775807
+    ),
+    role_workspace_sequence INTEGER NOT NULL CHECK (
+        role_workspace_sequence BETWEEN 1 AND 9223372036854775807
+    ),
+    actor_workspace_id TEXT NOT NULL,
+    actor_incarnation TEXT NOT NULL,
+    batch_ordinal INTEGER NOT NULL CHECK (batch_ordinal BETWEEN 0 AND 511),
+    action_ordinal INTEGER NOT NULL CHECK (action_ordinal BETWEEN 0 AND 15),
+    action_kind TEXT NOT NULL CHECK (
+        action_kind IN ('create', 'edit', 'comment', 'transition')
+    ),
+    event_json TEXT NOT NULL CHECK (
+        length(CAST(event_json AS BLOB)) BETWEEN 2 AND 1048576
+    ),
+    UNIQUE (workspace_id, issue_id, revision),
+    UNIQUE (workspace_id, role_workspace_sequence, batch_ordinal, action_ordinal)
+);
+CREATE INDEX coordination_issue_events_workspace_sequence
+    ON coordination_issue_events (
+        workspace_id, role_workspace_sequence, batch_ordinal, action_ordinal
+    );
+CREATE INDEX coordination_issue_events_issue_revision
+    ON coordination_issue_events (workspace_id, issue_id, revision);
+CREATE TRIGGER coordination_issue_events_attachment_insert
+BEFORE INSERT ON coordination_issue_events
+WHEN NOT EXISTS (
+    SELECT 1 FROM coordination_entity_projection entity
+    WHERE entity.workspace_id = NEW.workspace_id
+      AND entity.canonical_path = NEW.canonical_path
+)
+BEGIN
+    SELECT RAISE(ABORT, 'coordination issue event attachment is invalid');
+END;
+CREATE TRIGGER coordination_issue_events_no_update
+BEFORE UPDATE ON coordination_issue_events
+BEGIN
+    SELECT RAISE(ABORT, 'coordination issue events are append-only');
+END;
+CREATE TRIGGER coordination_issue_events_no_delete
+BEFORE DELETE ON coordination_issue_events
+WHEN NOT EXISTS (
+    SELECT 1 FROM coordination_purge_guard
+    WHERE workspace_id = OLD.workspace_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'coordination issue events are append-only');
+END;
+
+CREATE TABLE coordination_issue_current (
+    issue_id TEXT PRIMARY KEY CHECK (
+        length(issue_id) = 36
+        AND substr(issue_id, 15, 1) = '7'
+        AND substr(issue_id, 20, 1) IN ('8', '9', 'a', 'b')
+        AND replace(issue_id, '-', '') NOT GLOB '*[^0-9a-f]*'
+    ),
     workspace_id TEXT NOT NULL,
     entity_id TEXT NOT NULL,
     canonical_path TEXT NOT NULL,
@@ -1249,14 +1290,23 @@ CREATE TABLE coordination_issues (
     title TEXT NOT NULL CHECK (
         length(CAST(title AS BLOB)) BETWEEN 1 AND 512
     ),
-    detail TEXT NOT NULL CHECK (
-        length(CAST(detail AS BLOB)) BETWEEN 1 AND 16384
+    body TEXT NOT NULL CHECK (
+        length(CAST(body AS BLOB)) BETWEEN 1 AND 16384
     ),
     priority TEXT NOT NULL CHECK (
         priority IN ('low', 'normal', 'high', 'critical')
     ),
     state TEXT NOT NULL CHECK (
         state IN ('open', 'in_progress', 'blocked', 'resolved', 'closed')
+    ),
+    labels_json TEXT NOT NULL CHECK (
+        length(CAST(labels_json AS BLOB)) BETWEEN 2 AND 2048
+    ),
+    attributes_json TEXT NOT NULL CHECK (
+        length(CAST(attributes_json AS BLOB)) BETWEEN 2 AND 16384
+    ),
+    references_json TEXT NOT NULL CHECK (
+        length(CAST(references_json AS BLOB)) BETWEEN 2 AND 131072
     ),
     revision INTEGER NOT NULL CHECK (
         revision BETWEEN 1 AND 9223372036854775807
@@ -1272,77 +1322,232 @@ CREATE TABLE coordination_issues (
     ),
     UNIQUE (workspace_id, issue_id)
 );
-CREATE INDEX coordination_issues_scope
-    ON coordination_issues (workspace_id, entity_kind, canonical_path, issue_id);
-CREATE INDEX coordination_issues_state_priority
-    ON coordination_issues (workspace_id, state, priority, issue_id);
-CREATE INDEX coordination_issues_canonical_order
-    ON coordination_issues (workspace_id, issue_id);
+CREATE INDEX coordination_issue_current_scope
+    ON coordination_issue_current (workspace_id, entity_kind, canonical_path, issue_id);
+CREATE INDEX coordination_issue_current_updated
+    ON coordination_issue_current (workspace_id, updated_sequence DESC, issue_id);
+CREATE INDEX coordination_issue_current_created
+    ON coordination_issue_current (workspace_id, created_sequence, issue_id);
+CREATE INDEX coordination_issue_current_priority
+    ON coordination_issue_current (workspace_id, priority, updated_sequence DESC, issue_id);
+CREATE TRIGGER coordination_issue_current_attachment_insert
+BEFORE INSERT ON coordination_issue_current
+WHEN NOT EXISTS (
+    SELECT 1 FROM coordination_entity_projection entity
+    WHERE entity.workspace_id = NEW.workspace_id
+      AND entity.entity_id = NEW.entity_id
+      AND entity.canonical_path = NEW.canonical_path
+      AND entity.kind = NEW.entity_kind
+)
+BEGIN
+    SELECT RAISE(ABORT, 'coordination issue attachment is invalid');
+END;
+CREATE TRIGGER coordination_issue_current_attachment_update
+BEFORE UPDATE OF workspace_id, entity_id, canonical_path, entity_kind
+ON coordination_issue_current
+BEGIN
+    SELECT RAISE(ABORT, 'coordination issue attachment is immutable');
+END;
 
-CREATE TABLE coordination_issue_history (
+CREATE TABLE coordination_issue_activity (
+    activity_id TEXT PRIMARY KEY CHECK (
+        length(activity_id) = 36
+        AND substr(activity_id, 15, 1) = '7'
+        AND substr(activity_id, 20, 1) IN ('8', '9', 'a', 'b')
+        AND replace(activity_id, '-', '') NOT GLOB '*[^0-9a-f]*'
+    ),
+    event_id TEXT NOT NULL UNIQUE,
     issue_id TEXT NOT NULL,
     revision INTEGER NOT NULL CHECK (
         revision BETWEEN 1 AND 9223372036854775807
     ),
     workspace_id TEXT NOT NULL,
-    operation TEXT NOT NULL CHECK (
-        operation IN ('created', 'edited', 'commented', 'state_changed')
+    canonical_path TEXT NOT NULL,
+    action_kind TEXT NOT NULL CHECK (
+        action_kind IN ('create', 'edit', 'comment', 'transition')
     ),
     actor_workspace_id TEXT NOT NULL,
     actor_incarnation TEXT NOT NULL,
-    event_id TEXT NOT NULL UNIQUE,
-    event_sequence INTEGER NOT NULL CHECK (
-        event_sequence BETWEEN 1 AND 9223372036854775807
+    role_event_sequence INTEGER NOT NULL CHECK (
+        role_event_sequence BETWEEN 1 AND 9223372036854775807
     ),
-    workspace_sequence INTEGER NOT NULL CHECK (
-        workspace_sequence BETWEEN 1 AND 9223372036854775807
+    role_workspace_sequence INTEGER NOT NULL CHECK (
+        role_workspace_sequence BETWEEN 1 AND 9223372036854775807
     ),
     payload_json TEXT NOT NULL CHECK (
-        length(CAST(payload_json AS BLOB)) BETWEEN 2 AND 65536
+        length(CAST(payload_json AS BLOB)) BETWEEN 2 AND 1048576
     ),
-    resulting_priority TEXT NOT NULL CHECK (
-        resulting_priority IN ('low', 'normal', 'high', 'critical')
-    ),
-    resulting_state TEXT NOT NULL CHECK (
-        resulting_state IN ('open', 'in_progress', 'blocked', 'resolved', 'closed')
-    ),
-    PRIMARY KEY (issue_id, revision)
+    UNIQUE (workspace_id, issue_id, revision)
 );
-CREATE INDEX coordination_issue_history_revisions
-    ON coordination_issue_history (workspace_id, issue_id, revision);
-CREATE TRIGGER coordination_issue_history_no_update
-BEFORE UPDATE ON coordination_issue_history
+CREATE INDEX coordination_issue_activity_revisions
+    ON coordination_issue_activity (workspace_id, issue_id, revision);
+CREATE TRIGGER coordination_issue_activity_valid_event
+BEFORE INSERT ON coordination_issue_activity
+WHEN NOT EXISTS (
+    SELECT 1 FROM coordination_issue_events event
+    WHERE event.event_id = NEW.event_id
+      AND event.activity_id = NEW.activity_id
+      AND event.workspace_id = NEW.workspace_id
+      AND event.issue_id = NEW.issue_id
+      AND event.revision = NEW.revision
+)
 BEGIN
-    SELECT RAISE(ABORT, 'coordination issue history is immutable');
+    SELECT RAISE(ABORT, 'coordination issue activity event is invalid');
 END;
-CREATE TRIGGER coordination_issue_history_no_delete
-BEFORE DELETE ON coordination_issue_history
+CREATE TRIGGER coordination_issue_activity_no_update
+BEFORE UPDATE ON coordination_issue_activity
+BEGIN
+    SELECT RAISE(ABORT, 'coordination issue activity is immutable');
+END;
+CREATE TRIGGER coordination_issue_activity_no_delete
+BEFORE DELETE ON coordination_issue_activity
 WHEN NOT EXISTS (
     SELECT 1 FROM coordination_purge_guard
     WHERE workspace_id = OLD.workspace_id
 )
 BEGIN
-    SELECT RAISE(ABORT, 'coordination issue history is immutable');
+    SELECT RAISE(ABORT, 'coordination issue activity is immutable');
+END;
+
+CREATE TABLE coordination_issue_labels (
+    workspace_id TEXT NOT NULL,
+    issue_id TEXT NOT NULL,
+    label TEXT NOT NULL CHECK (
+        length(CAST(label AS BLOB)) BETWEEN 1 AND 64
+        AND label NOT GLOB '*[^a-z0-9._-]*'
+        AND substr(label, 1, 1) GLOB '[a-z0-9]'
+    ),
+    PRIMARY KEY (issue_id, label)
+);
+CREATE INDEX coordination_issue_labels_search
+    ON coordination_issue_labels (workspace_id, label, issue_id);
+CREATE TRIGGER coordination_issue_labels_current_insert
+BEFORE INSERT ON coordination_issue_labels
+WHEN NOT EXISTS (
+    SELECT 1 FROM coordination_issue_current issue
+    WHERE issue.issue_id = NEW.issue_id
+      AND issue.workspace_id = NEW.workspace_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'coordination issue label owner is invalid');
+END;
+
+CREATE TABLE coordination_issue_attribute_values (
+    workspace_id TEXT NOT NULL,
+    issue_id TEXT NOT NULL,
+    attribute_key TEXT NOT NULL CHECK (
+        length(CAST(attribute_key AS BLOB)) BETWEEN 1 AND 128
+    ),
+    value_ordinal INTEGER NOT NULL CHECK (value_ordinal BETWEEN -1 AND 255),
+    value_kind TEXT NOT NULL CHECK (
+        value_kind IN ('null', 'boolean', 'number', 'string')
+    ),
+    value_json TEXT NOT NULL CHECK (
+        length(CAST(value_json AS BLOB)) BETWEEN 1 AND 16384
+    ),
+    PRIMARY KEY (issue_id, attribute_key, value_ordinal)
+);
+CREATE INDEX coordination_issue_attribute_values_search
+    ON coordination_issue_attribute_values (
+        workspace_id, attribute_key, value_kind, value_json, issue_id
+    );
+CREATE TRIGGER coordination_issue_attribute_values_current_insert
+BEFORE INSERT ON coordination_issue_attribute_values
+WHEN NOT EXISTS (
+    SELECT 1 FROM coordination_issue_current issue
+    WHERE issue.issue_id = NEW.issue_id
+      AND issue.workspace_id = NEW.workspace_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'coordination issue attribute owner is invalid');
+END;
+
+CREATE TABLE coordination_issue_references (
+    workspace_id TEXT NOT NULL,
+    issue_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL CHECK (ordinal BETWEEN 0 AND 31),
+    reference_kind TEXT NOT NULL CHECK (
+        reference_kind IN ('file', 'commit', 'issue', 'hierarchy', 'url')
+    ),
+    reference_json TEXT NOT NULL CHECK (
+        length(CAST(reference_json AS BLOB)) BETWEEN 2 AND 131072
+    ),
+    PRIMARY KEY (issue_id, ordinal)
+);
+CREATE INDEX coordination_issue_references_workspace_issue
+    ON coordination_issue_references (workspace_id, issue_id, ordinal);
+CREATE TRIGGER coordination_issue_references_current_insert
+BEFORE INSERT ON coordination_issue_references
+WHEN NOT EXISTS (
+    SELECT 1 FROM coordination_issue_current issue
+    WHERE issue.issue_id = NEW.issue_id
+      AND issue.workspace_id = NEW.workspace_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'coordination issue reference owner is invalid');
+END;
+
+CREATE TABLE coordination_issue_search_projection (
+    workspace_id TEXT NOT NULL,
+    issue_id TEXT NOT NULL,
+    source_kind TEXT NOT NULL CHECK (
+        source_kind IN ('title', 'body', 'comment', 'label', 'attribute')
+    ),
+    source_ordinal INTEGER NOT NULL CHECK (
+        source_ordinal BETWEEN 0 AND 9223372036854775807
+    ),
+    source_key TEXT NOT NULL,
+    value_text TEXT NOT NULL CHECK (
+        length(CAST(value_text AS BLOB)) BETWEEN 1 AND 16384
+    ),
+    PRIMARY KEY (issue_id, source_kind, source_ordinal, source_key)
+);
+CREATE INDEX coordination_issue_search_projection_workspace
+    ON coordination_issue_search_projection (
+        workspace_id, source_kind, issue_id, source_ordinal, source_key
+    );
+CREATE TRIGGER coordination_issue_search_projection_current_insert
+BEFORE INSERT ON coordination_issue_search_projection
+WHEN NOT EXISTS (
+    SELECT 1 FROM coordination_issue_current issue
+    WHERE issue.issue_id = NEW.issue_id
+      AND issue.workspace_id = NEW.workspace_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'coordination issue search owner is invalid');
 END;
 
 CREATE TABLE coordination_issue_receipts (
+    receipt_id TEXT NOT NULL UNIQUE CHECK (
+        length(receipt_id) = 36
+        AND substr(receipt_id, 15, 1) = '7'
+        AND substr(receipt_id, 20, 1) IN ('8', '9', 'a', 'b')
+        AND replace(receipt_id, '-', '') NOT GLOB '*[^0-9a-f]*'
+    ),
     actor_workspace_id TEXT NOT NULL,
     actor_incarnation TEXT NOT NULL,
     request_key TEXT NOT NULL,
     workspace_id TEXT NOT NULL,
     incarnation TEXT NOT NULL,
-    event_id TEXT NOT NULL UNIQUE,
-    issue_id TEXT NOT NULL,
     operation TEXT NOT NULL CHECK (
-        operation IN ('create', 'edit', 'comment', 'transition')
+        operation IN ('create', 'update')
+    ),
+    expected_issue_cursor INTEGER NOT NULL CHECK (
+        expected_issue_cursor BETWEEN 0 AND 9223372036854775807
+    ),
+    result_issue_cursor INTEGER NOT NULL CHECK (
+        result_issue_cursor BETWEEN 1 AND 9223372036854775807
+    ),
+    request_json TEXT NOT NULL CHECK (
+        length(CAST(request_json AS BLOB)) BETWEEN 2 AND 1048576
     ),
     result_json TEXT NOT NULL CHECK (
-        length(CAST(result_json AS BLOB)) BETWEEN 2 AND 16384
+        length(CAST(result_json AS BLOB)) BETWEEN 2 AND 1048576
     ),
     PRIMARY KEY (actor_workspace_id, actor_incarnation, request_key)
 );
-CREATE INDEX coordination_issue_receipts_issue
-    ON coordination_issue_receipts (workspace_id, issue_id, event_id);
+CREATE INDEX coordination_issue_receipts_workspace_cursor
+    ON coordination_issue_receipts (workspace_id, result_issue_cursor, receipt_id);
 CREATE TRIGGER coordination_issue_receipts_no_update
 BEFORE UPDATE ON coordination_issue_receipts
 BEGIN
@@ -1359,5 +1564,8 @@ BEGIN
 END;
 ";
 
-const SCHEMA_V6: [&str; 2] = [SCHEMA_V5, SCHEMA_V6_ADDITIONS];
-const SCHEMA_V7: [&str; 3] = [SCHEMA_V5, SCHEMA_V6_ADDITIONS, SCHEMA_V7_ADDITIONS];
+const CURRENT_SCHEMA: [&str; 3] = [
+    CORE_SCHEMA,
+    REVIEW_ASSOCIATION_SCHEMA,
+    CURRENT_EXTENSION_SCHEMA,
+];

@@ -67,6 +67,7 @@ pub(super) struct IssueListSelection<'a> {
     pub(super) limit: usize,
 }
 
+#[cfg(test)]
 pub(super) async fn projection_bytes(connection: &Connection) -> Result<Vec<u8>, LifecycleError> {
     let metadata = collect_rows(
         connection,
@@ -75,42 +76,89 @@ pub(super) async fn projection_bytes(connection: &Connection) -> Result<Vec<u8>,
         2,
     )
     .await?;
+    let events = collect_rows(
+        connection,
+        "SELECT event_id, activity_id, workspace_id, workspace_incarnation, issue_id,
+                canonical_path, revision, issue_cursor, role_event_sequence,
+                role_workspace_sequence, actor_workspace_id, actor_incarnation,
+                batch_ordinal, action_ordinal, action_kind, event_json
+         FROM coordination_issue_events ORDER BY role_event_sequence, batch_ordinal, action_ordinal",
+        16,
+    )
+    .await?;
     let current = collect_rows(
         connection,
         "SELECT issue_id, workspace_id, entity_id, canonical_path, entity_kind, title,
-                detail, priority, state, revision, comment_count, created_sequence,
-                updated_sequence
-         FROM coordination_issues ORDER BY issue_id",
-        13,
+                body, priority, state, labels_json, attributes_json, references_json,
+                revision, comment_count, created_sequence, updated_sequence
+         FROM coordination_issue_current ORDER BY issue_id",
+        16,
     )
     .await?;
-    let history = collect_rows(
+    let activity = collect_rows(
         connection,
-        "SELECT issue_id, revision, workspace_id, operation, actor_workspace_id,
-                actor_incarnation, event_id, event_sequence, workspace_sequence,
-                payload_json, resulting_priority, resulting_state
-         FROM coordination_issue_history ORDER BY issue_id, revision",
+        "SELECT activity_id, event_id, issue_id, revision, workspace_id, canonical_path,
+                action_kind, actor_workspace_id, actor_incarnation, role_event_sequence,
+                role_workspace_sequence, payload_json
+         FROM coordination_issue_activity ORDER BY issue_id, revision",
         12,
+    )
+    .await?;
+    let labels = collect_rows(
+        connection,
+        "SELECT workspace_id, issue_id, label
+         FROM coordination_issue_labels ORDER BY issue_id, label",
+        3,
+    )
+    .await?;
+    let attributes = collect_rows(
+        connection,
+        "SELECT workspace_id, issue_id, attribute_key, value_ordinal, value_kind, value_json
+         FROM coordination_issue_attribute_values
+         ORDER BY issue_id, attribute_key, value_ordinal",
+        6,
+    )
+    .await?;
+    let references = collect_rows(
+        connection,
+        "SELECT workspace_id, issue_id, ordinal, reference_kind, reference_json
+         FROM coordination_issue_references ORDER BY issue_id, ordinal",
+        5,
+    )
+    .await?;
+    let search = collect_rows(
+        connection,
+        "SELECT workspace_id, issue_id, source_kind, source_ordinal, source_key, value_text
+         FROM coordination_issue_search_projection
+         ORDER BY issue_id, source_kind, source_ordinal, source_key",
+        6,
     )
     .await?;
     let receipts = collect_rows(
         connection,
-        "SELECT actor_workspace_id, actor_incarnation, request_key, workspace_id,
-                incarnation, event_id, issue_id, operation, result_json
+        "SELECT receipt_id, actor_workspace_id, actor_incarnation, request_key,
+                workspace_id, incarnation, operation, expected_issue_cursor,
+                result_issue_cursor, request_json, result_json
          FROM coordination_issue_receipts
          ORDER BY actor_workspace_id, actor_incarnation, request_key",
-        9,
+        11,
     )
     .await?;
     serde_json::to_vec(&serde_json::json!({
         "metadata": metadata,
+        "events": events,
         "current": current,
-        "history": history,
+        "activity": activity,
+        "labels": labels,
+        "attributes": attributes,
+        "references": references,
+        "search": search,
         "receipts": receipts,
     }))
     .map_err(LifecycleError::Serialize)
 }
 
+#[cfg(test)]
 async fn collect_rows(
     connection: &Connection,
     sql: &str,
@@ -848,9 +896,14 @@ pub(super) async fn initialize_workspace(
 pub(super) async fn clear_for_rebuild(connection: &Connection) -> Result<(), TursoError> {
     connection
         .sql_execute_batch(
-            "DELETE FROM coordination_issue_history;
+            "DELETE FROM coordination_issue_activity;
+             DELETE FROM coordination_issue_events;
              DELETE FROM coordination_issue_receipts;
-             DELETE FROM coordination_issues;
+             DELETE FROM coordination_issue_search_projection;
+             DELETE FROM coordination_issue_references;
+             DELETE FROM coordination_issue_attribute_values;
+             DELETE FROM coordination_issue_labels;
+             DELETE FROM coordination_issue_current;
              DELETE FROM coordination_issue_metadata;",
         )
         .await
@@ -875,9 +928,14 @@ pub(super) async fn purge_workspace(
 ) -> Result<(), TursoError> {
     let workspace = Value::Text(workspace_id.to_string());
     for table in [
-        "coordination_issue_history",
+        "coordination_issue_activity",
+        "coordination_issue_events",
         "coordination_issue_receipts",
-        "coordination_issues",
+        "coordination_issue_search_projection",
+        "coordination_issue_references",
+        "coordination_issue_attribute_values",
+        "coordination_issue_labels",
+        "coordination_issue_current",
         "coordination_issue_metadata",
     ] {
         connection

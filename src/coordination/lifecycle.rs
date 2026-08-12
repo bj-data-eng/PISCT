@@ -19,7 +19,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use turso::{Builder, Connection, Error as TursoError, Value};
+use turso::{Connection, Error as TursoError, Value};
 
 #[cfg(test)]
 use turso::Database;
@@ -847,15 +847,6 @@ impl RoleEventPayload {
 }
 
 #[derive(Debug)]
-struct IssueRoleLedgerEvent {
-    sequence: u64,
-    event_id: EventId,
-    workspace_sequence: u64,
-    workspace_id: WorkspaceId,
-    payload: RoleEventPayload,
-}
-
-#[derive(Debug)]
 struct StrictRoleSequenceValidator {
     expected_sequence: u64,
     workspace_sequences: BTreeMap<WorkspaceId, u64>,
@@ -902,56 +893,6 @@ impl StrictRoleSequenceValidator {
             .insert(workspace_id.clone(), workspace_sequence);
         Ok(())
     }
-}
-
-pub(super) async fn validate_issue_ledger_read_only(
-    source: &Connection,
-) -> Result<(), CoordinationStoreError> {
-    let events = read_issue_role_events(source).await?;
-    let scratch = Builder::new_local(":memory:").build().await?;
-    let scratch_connection = scratch.connect()?;
-    super::schema::install_current_schema(&scratch_connection)
-        .await
-        .map_err(|error| issue_ledger_corrupt(0, error))?;
-    copy_issue_replay_basis(source, &scratch_connection)
-        .await
-        .map_err(|error| issue_ledger_corrupt(0, error))?;
-    scratch_connection
-        .sql_execute(
-            "INSERT INTO coordination_issue_metadata (workspace_id, issue_cursor)
-             SELECT workspace_id, 0 FROM coordination_workspace_projection",
-            Vec::<Value>::new(),
-        )
-        .await
-        .map_err(|error| issue_ledger_corrupt(0, error))?;
-
-    for event in events {
-        let sequence = event.sequence;
-        apply_role_payload(
-            &scratch_connection,
-            &event.workspace_id,
-            &event.payload,
-            &event.event_id,
-            event.sequence,
-            event.workspace_sequence,
-        )
-        .await
-        .map_err(|error| issue_ledger_corrupt(sequence, error))?;
-    }
-
-    let expected = super::issue_storage::projection_bytes(source)
-        .await
-        .map_err(|error| issue_ledger_corrupt(0, error))?;
-    let replayed = super::issue_storage::projection_bytes(&scratch_connection)
-        .await
-        .map_err(|error| issue_ledger_corrupt(0, error))?;
-    if replayed != expected {
-        return Err(issue_ledger_corrupt(
-            0,
-            "issue projection does not match deterministic role-event replay",
-        ));
-    }
-    Ok(())
 }
 
 pub(super) async fn validate_parent_reauthoring_ledger_read_only(
@@ -1458,148 +1399,6 @@ fn parent_reauthoring_ledger_corrupt(
     CoordinationStoreError::CorruptLedger {
         sequence,
         reason: format!("parent reauthoring ledger is corrupt: {reason}"),
-    }
-}
-
-async fn read_issue_role_events(
-    source: &Connection,
-) -> Result<Vec<IssueRoleLedgerEvent>, CoordinationStoreError> {
-    let mut rows = source
-        .sql_query(
-            "SELECT sequence, event_id, workspace_sequence, workspace_id, command_kind,
-                    subject_path, command_json, command_digest, payload_json
-             FROM coordination_role_events ORDER BY sequence",
-            Vec::<Value>::new(),
-        )
-        .await?;
-    let mut events = Vec::new();
-    let mut sequences = StrictRoleSequenceValidator::new();
-    while let Some(row) = rows.next().await? {
-        let sequence =
-            u64::try_from(row.get::<i64>(0)?).map_err(|error| issue_ledger_corrupt(0, error))?;
-        let workspace_sequence = u64::try_from(row.get::<i64>(2)?)
-            .map_err(|error| issue_ledger_corrupt(sequence, error))?;
-        let workspace_id = WorkspaceId::parse(row.get::<String>(3)?)
-            .map_err(|error| issue_ledger_corrupt(sequence, error))?;
-        sequences
-            .observe(sequence, &workspace_id, workspace_sequence)
-            .map_err(|error| issue_ledger_corrupt(sequence, error))?;
-        let command_kind = row.get::<String>(4)?;
-        let payload_json = row.get::<String>(8)?;
-        let parsed_payload = serde_json::from_str::<serde_json::Value>(&payload_json);
-        let payload_names_issue = parsed_payload.as_ref().is_ok_and(|payload| {
-            matches!(
-                payload.get("event").and_then(serde_json::Value::as_str),
-                Some("issue_created" | "issue_edited" | "issue_commented" | "issue_state_changed")
-            )
-        });
-        let command_names_issue = matches!(
-            command_kind.as_str(),
-            "issue_created" | "issue_edited" | "issue_commented" | "issue_state_changed"
-        );
-        if !command_names_issue && !payload_names_issue {
-            continue;
-        }
-        let payload = serde_json::from_str::<RoleEventPayload>(&payload_json).map_err(|error| {
-            issue_ledger_corrupt(
-                sequence,
-                format!("issue role event payload is invalid: {error}"),
-            )
-        })?;
-        let Some((expected_kind, expected_subject)) = payload.issue_command_relation() else {
-            return Err(issue_ledger_corrupt(
-                sequence,
-                "issue role event kind does not match its payload",
-            ));
-        };
-        let event_id = EventId::parse(row.get::<String>(1)?)
-            .map_err(|error| issue_ledger_corrupt(sequence, error))?;
-        let subject_path = row.get::<String>(5)?;
-        let command_json = row.get::<String>(6)?;
-        let command_digest = row.get::<String>(7)?;
-        if command_kind != expected_kind
-            || subject_path != expected_subject.to_string()
-            || command_json != payload_json
-            || sha256::digest_hex(command_json.as_bytes()) != command_digest
-        {
-            return Err(issue_ledger_corrupt(
-                sequence,
-                "issue role command, payload, subject, or digest is inconsistent",
-            ));
-        }
-        events.push(IssueRoleLedgerEvent {
-            sequence,
-            event_id,
-            workspace_sequence,
-            workspace_id,
-            payload,
-        });
-    }
-    Ok(events)
-}
-
-async fn copy_issue_replay_basis(
-    source: &Connection,
-    target: &Connection,
-) -> Result<(), TursoError> {
-    copy_rows(
-        source,
-        target,
-        "SELECT workspace_id, title FROM coordination_workspace_projection
-         ORDER BY workspace_id",
-        "INSERT INTO coordination_workspace_projection (workspace_id, title) VALUES (?, ?)",
-        2,
-    )
-    .await?;
-    copy_rows(
-        source,
-        target,
-        "SELECT workspace_id, provenance_key, incarnation, canonical_repository, display_label
-         FROM coordination_workspace_runtime ORDER BY workspace_id",
-        "INSERT INTO coordination_workspace_runtime (
-            workspace_id, provenance_key, incarnation, canonical_repository, display_label
-         ) VALUES (?, ?, ?, ?, ?)",
-        5,
-    )
-    .await?;
-    copy_rows(
-        source,
-        target,
-        "SELECT entity_id, workspace_id, kind, parent_entity_id, owner_key, canonical_path,
-                numeric_code, title, archived, last_sequence
-         FROM coordination_entity_projection
-         ORDER BY length(canonical_path), canonical_path",
-        "INSERT INTO coordination_entity_projection (
-            entity_id, workspace_id, kind, parent_entity_id, owner_key, canonical_path,
-            numeric_code, title, archived, last_sequence
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        10,
-    )
-    .await
-}
-
-async fn copy_rows(
-    source: &Connection,
-    target: &Connection,
-    select: &str,
-    insert: &str,
-    width: usize,
-) -> Result<(), TursoError> {
-    let mut rows = source.sql_query(select, Vec::<Value>::new()).await?;
-    while let Some(row) = rows.next().await? {
-        let mut values = Vec::with_capacity(width);
-        for column in 0..width {
-            values.push(row.get_value(column)?);
-        }
-        target.sql_execute(insert, values).await?;
-    }
-    Ok(())
-}
-
-fn issue_ledger_corrupt(sequence: u64, reason: impl fmt::Display) -> CoordinationStoreError {
-    CoordinationStoreError::CorruptLedger {
-        sequence,
-        reason: reason.to_string(),
     }
 }
 

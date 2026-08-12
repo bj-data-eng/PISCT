@@ -134,7 +134,7 @@ async fn trigger_body_begin_remains_executable_ddl() {
     let connection = database.connect().expect("connection");
 
     connection
-        .sql_execute_batch(super::super::schema::SCHEMA_V5)
+        .sql_execute_batch(super::super::schema::CORE_SCHEMA)
         .await
         .expect("schema trigger BEGIN tokens are not transaction openers");
 

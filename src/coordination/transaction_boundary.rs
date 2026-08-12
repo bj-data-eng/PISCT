@@ -6,7 +6,6 @@ use turso::{
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum MutationProcedure {
     InitializeSchema,
-    MigrateSchema,
     CreateHierarchy,
     ExecuteCoordinationCommand,
     #[cfg(test)]
@@ -54,7 +53,6 @@ pub(super) enum InterruptionPoint {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum MutationClassification {
     InitializeSchema,
-    MigrateSchema,
     CreateHierarchy,
     CoordinationCreate,
     CoordinationEditDocument,
@@ -115,7 +113,6 @@ impl MutationClassification {
 
         match self {
             Self::InitializeSchema => Procedure::InitializeSchema,
-            Self::MigrateSchema => Procedure::MigrateSchema,
             Self::CreateHierarchy => Procedure::CreateHierarchy,
             Self::CoordinationCreate
             | Self::CoordinationEditDocument

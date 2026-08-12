@@ -1,7 +1,4 @@
-use std::{fs, path::PathBuf};
-
-use turso::{Builder, Value};
-use uuid::Uuid;
+use turso::Value;
 
 use super::{create, hierarchy_issue_store, issue_store, mutate};
 use crate::coordination::{
@@ -13,11 +10,6 @@ use crate::coordination::{
     role::{
         CoordinatorIssueCommandInput, IssuePriorityInput, IssueReadQueryInput, IssueReadRequest,
         IssueReadResult, IssueReadView, IssueStateInput,
-    },
-    schema::{
-        IMMEDIATE_PREDECESSOR_SCHEMA_IDENTITY, ImmediatePredecessorSchemaContract,
-        LEGACY_PREDECESSOR_SCHEMA_IDENTITY, LegacyPredecessorSchemaContract, SCHEMA_V5,
-        install_v6_migration_additions,
     },
     store::CoordinationStore,
     transaction_boundary::StoreSql as _,
@@ -531,7 +523,7 @@ async fn issue_detail_requires_exact_attachment_and_pages_history() {
 }
 
 #[tokio::test]
-async fn zero_cursor_first_read_is_empty_after_fresh_migration_rebuild_purge_and_reincarnation() {
+async fn zero_cursor_first_read_is_empty_after_fresh_rebuild_purge_and_reincarnation() {
     let repository = "/workspace/issue-reader-zero";
     let store = issue_store(repository).await;
     assert_zero_read(&store, repository).await;
@@ -553,18 +545,6 @@ async fn zero_cursor_first_read_is_empty_after_fresh_migration_rebuild_purge_and
     );
     canonical_project(&store, repository, "Reincarnated reader project", 0).await;
     assert_zero_read(&store, repository).await;
-
-    for immediate in [false, true] {
-        let legacy_repository = if immediate {
-            "/workspace/issue-reader-v6"
-        } else {
-            "/workspace/issue-reader-v5"
-        };
-        let (root, migrated) = migrated_store(immediate, legacy_repository).await;
-        assert_zero_read(&migrated, legacy_repository).await;
-        drop(migrated);
-        drop(root);
-    }
 }
 
 #[tokio::test]
@@ -663,99 +643,4 @@ async fn assert_zero_read(store: &CoordinationStore, repository: &str) {
         (result.issue_cursor, items.len(), total, next),
         (0, 0, 0, None)
     );
-}
-
-struct LegacyRoot(PathBuf);
-
-impl LegacyRoot {
-    fn new(label: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("surgeist-{label}-{}", Uuid::now_v7()));
-        fs::create_dir(&root).expect("legacy reader root");
-        Self(root)
-    }
-
-    fn database(&self) -> PathBuf {
-        self.0.join("coordination.db")
-    }
-}
-
-impl Drop for LegacyRoot {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-async fn migrated_store(immediate: bool, repository: &str) -> (LegacyRoot, CoordinationStore) {
-    let root = LegacyRoot::new(if immediate {
-        "issue-read-v6"
-    } else {
-        "issue-read-v5"
-    });
-    let path = root.database();
-    let database = Builder::new_local(path.to_str().unwrap())
-        .build()
-        .await
-        .unwrap();
-    database
-        .connect()
-        .unwrap()
-        .sql_execute_batch(SCHEMA_V5)
-        .await
-        .unwrap();
-    let legacy = CoordinationStore::from_test_database_without_family_admission(database.clone());
-    canonical_project(&legacy, repository, "Migrated reader project", 0).await;
-    drop(legacy);
-
-    if immediate {
-        install_v6_migration_additions(&database.connect().unwrap())
-            .await
-            .unwrap();
-    }
-    let metadata = if immediate {
-        ImmediatePredecessorSchemaContract::compiled()
-            .await
-            .unwrap()
-            .metadata()
-    } else {
-        LegacyPredecessorSchemaContract::compiled()
-            .await
-            .unwrap()
-            .metadata()
-    };
-    let connection = database.connect().unwrap();
-    for (key, value) in metadata {
-        connection
-            .sql_execute(
-                "INSERT INTO coordination_schema_metadata (key, value) VALUES (?, ?)",
-                vec![Value::Text(key), Value::Text(value)],
-            )
-            .await
-            .unwrap();
-    }
-    let expected_identity = if immediate {
-        IMMEDIATE_PREDECESSOR_SCHEMA_IDENTITY
-    } else {
-        LEGACY_PREDECESSOR_SCHEMA_IDENTITY
-    };
-    let mut rows = connection
-        .sql_query(
-            "SELECT value FROM coordination_schema_metadata WHERE key = 'schema_identity'",
-            (),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        rows.next()
-            .await
-            .unwrap()
-            .unwrap()
-            .get::<String>(0)
-            .unwrap(),
-        expected_identity
-    );
-    drop(rows);
-    drop(connection);
-    drop(database);
-    let store = CoordinationStore::open_isolated(&path).await.unwrap();
-    (root, store)
 }
