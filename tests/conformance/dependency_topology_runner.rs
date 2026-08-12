@@ -332,7 +332,15 @@ struct StrictGitCommit {
     commit_id: String,
     tree_id: String,
     parents: Vec<String>,
-    changed_paths: Vec<String>,
+    subject: String,
+    changes: Vec<StrictGitChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictGitChange {
+    kind: String,
+    path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -374,57 +382,163 @@ pub(super) enum TopologyExecutionError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct InvalidDocumentSectionKernelReadback {
-    number: Option<String>,
-    heading: String,
-    body: String,
-    kind: String,
-    archived: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct InvalidDocumentKernelReadback {
     path: String,
-    title: String,
     generation: u64,
-    total_sections: u64,
-    sections: Vec<InvalidDocumentSectionKernelReadback>,
+    source: String,
+    locator: String,
+    body: String,
 }
 
-fn actual_invalid_document_readback(
-    document: &Value,
+fn read_invalid_topology_document(
+    scenario: &mut LifecycleScenario,
+    path: &str,
 ) -> Result<InvalidDocumentKernelReadback, TopologyExecutionError> {
-    let content = document.get("structuredContent").ok_or_else(|| {
-        TopologyExecutionError::PublicReadback("document read omitted structuredContent".into())
+    let search = scenario
+        .call(
+            "document_search",
+            json!({
+                "basis": {"kind": "drafts", "scope": path},
+                "scope": path,
+                "query": {"kind": "literal", "value": format!("Complete {path}.")},
+                "fields": ["body"],
+                "section_kinds": ["objective"],
+                "archived": "exclude",
+                "limit": 1
+            }),
+        )
+        .map_err(fixture)?;
+    let search_text = single_concise_text(&search, "invalid-topology document search")?;
+    let mut rows = search_text.lines();
+    let row = rows.next().ok_or_else(|| {
+        TopologyExecutionError::PublicReadback(
+            "invalid-topology document search returned no objective".into(),
+        )
     })?;
-    let sections = required_array(content, "/sections")?
-        .iter()
-        .map(|section| {
-            Ok(InvalidDocumentSectionKernelReadback {
-                number: section
-                    .get("number")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                heading: required_str(section, "/heading")?.to_owned(),
-                body: required_str(section, "/body")?.to_owned(),
-                kind: required_str(section, "/kind")?.to_owned(),
-                archived: section
-                    .get("archived")
-                    .and_then(Value::as_bool)
-                    .ok_or_else(|| {
-                        TopologyExecutionError::PublicReadback(
-                            "document section omitted archived state".into(),
-                        )
-                    })?,
-            })
-        })
-        .collect::<Result<Vec<_>, TopologyExecutionError>>()?;
+    if rows.next().is_some() {
+        return Err(TopologyExecutionError::PublicReadback(
+            "invalid-topology document search returned more than one objective".into(),
+        ));
+    }
+    let mut columns = row.splitn(3, ' ');
+    let source = columns
+        .next()
+        .ok_or_else(|| TopologyExecutionError::PublicReadback("search omitted source".into()))?;
+    let locator = columns
+        .next()
+        .ok_or_else(|| TopologyExecutionError::PublicReadback("search omitted locator".into()))?;
+    if columns.next().is_none() {
+        return Err(TopologyExecutionError::PublicReadback(
+            "search omitted objective excerpt".into(),
+        ));
+    }
+    let draft = source.strip_prefix("draft:").ok_or_else(|| {
+        TopologyExecutionError::PublicReadback("search source was not a draft".into())
+    })?;
+    let (source_path, generation_and_basis) = draft.rsplit_once("/G").ok_or_else(|| {
+        TopologyExecutionError::PublicReadback("draft source omitted generation".into())
+    })?;
+    let (generation, basis_digest) = generation_and_basis.split_once('@').ok_or_else(|| {
+        TopologyExecutionError::PublicReadback("draft source omitted basis digest".into())
+    })?;
+    let generation = generation.parse::<u64>().map_err(|error| {
+        TopologyExecutionError::PublicReadback(format!("invalid draft generation: {error}"))
+    })?;
+    if source_path != path || !basis_digest.starts_with("sha256:") {
+        return Err(TopologyExecutionError::PublicReadback(
+            "draft source did not preserve the requested path and basis".into(),
+        ));
+    }
+    let read = scenario
+        .call(
+            "document_read",
+            json!({
+                "selection": {
+                    "kind": "sections",
+                    "items": [{
+                        "source": {
+                            "kind": "draft",
+                            "path": source_path,
+                            "generation": generation,
+                            "basis_digest": basis_digest
+                        },
+                        "locator": locator
+                    }]
+                },
+                "limit": 1
+            }),
+        )
+        .map_err(fixture)?;
+    let read_text = single_concise_text(&read, "invalid-topology document read")?;
+    let body = counted_document_body(read_text)?;
     Ok(InvalidDocumentKernelReadback {
-        path: required_str(content, "/path")?.to_owned(),
-        title: required_str(content, "/title")?.to_owned(),
-        generation: required_u64(content, "/generation")?,
-        total_sections: required_u64(content, "/total_sections")?,
-        sections,
+        path: path.to_owned(),
+        generation,
+        source: source.to_owned(),
+        locator: locator.to_owned(),
+        body: body.to_owned(),
+    })
+}
+
+fn single_concise_text<'a>(
+    result: &'a Value,
+    label: &str,
+) -> Result<&'a str, TopologyExecutionError> {
+    if result.get("structuredContent").is_some()
+        || result.get("isError").and_then(Value::as_bool) != Some(false)
+        || result
+            .get("content")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            != Some(1)
+        || result.pointer("/content/0/type").and_then(Value::as_str) != Some("text")
+    {
+        return Err(TopologyExecutionError::PublicReadback(format!(
+            "{label} was not one concise text result"
+        )));
+    }
+    required_str(result, "/content/0/text")
+}
+
+fn counted_document_body(text: &str) -> Result<&str, TopologyExecutionError> {
+    let header_end = text.find('\n').ok_or_else(|| {
+        TopologyExecutionError::PublicReadback("document body frame omitted its header LF".into())
+    })?;
+    let header = &text[..header_end];
+    let range = header.split_whitespace().nth(3).ok_or_else(|| {
+        TopologyExecutionError::PublicReadback("document body frame omitted its range".into())
+    })?;
+    let (offsets, total) = range.split_once('/').ok_or_else(|| {
+        TopologyExecutionError::PublicReadback("document body frame range omitted total".into())
+    })?;
+    let (start, end) = offsets.split_once("..").ok_or_else(|| {
+        TopologyExecutionError::PublicReadback("document body frame range omitted offsets".into())
+    })?;
+    let start = start.parse::<usize>().map_err(|error| {
+        TopologyExecutionError::PublicReadback(format!("invalid body start: {error}"))
+    })?;
+    let end = end.parse::<usize>().map_err(|error| {
+        TopologyExecutionError::PublicReadback(format!("invalid body end: {error}"))
+    })?;
+    let total = total.parse::<usize>().map_err(|error| {
+        TopologyExecutionError::PublicReadback(format!("invalid body total: {error}"))
+    })?;
+    if start != 0 || end != total {
+        return Err(TopologyExecutionError::PublicReadback(
+            "invalid-topology read did not return one complete body".into(),
+        ));
+    }
+    let body_start = header_end + 1;
+    let body_end = body_start.checked_add(total).ok_or_else(|| {
+        TopologyExecutionError::PublicReadback("document body length overflowed".into())
+    })?;
+    if text.as_bytes().get(body_end) != Some(&b'\n') || body_end + 1 != text.len() {
+        return Err(TopologyExecutionError::PublicReadback(
+            "document body frame length did not locate its exact framing LF".into(),
+        ));
+    }
+    text.get(body_start..body_end).ok_or_else(|| {
+        TopologyExecutionError::PublicReadback("document body frame split UTF-8".into())
     })
 }
 
@@ -2277,30 +2391,13 @@ fn prepare_replanning_revisions(
     objective: &str,
 ) -> Result<Vec<String>, TopologyExecutionError> {
     let path = "P01/I01/S01/C01/T04";
-    let document = scenario.document(path).map_err(fixture)?;
-    let content = document.get("structuredContent").ok_or_else(|| {
-        TopologyExecutionError::PublicReadback("candidate document omitted content".into())
-    })?;
-    let generation = required_u64(content, "/generation")?;
-    let section_id = required_array(content, "/sections")?
-        .iter()
-        .find(|section| section.get("kind").and_then(Value::as_str) == Some("objective"))
-        .and_then(|section| section.get("section_id"))
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            TopologyExecutionError::PublicReadback("candidate objective is absent".into())
-        })?;
-    scenario
-        .replace_objective(path, generation, section_id, objective)
-        .map_err(fixture)?;
-    scenario
-        .publish_revision(path, generation + 1)
-        .map_err(fixture)?;
+    append_candidate_change(scenario, path, objective)?;
+    scenario.publish_revision(path, 2).map_err(fixture)?;
     Ok(revision_paths("P01", 4, 1)
         .into_iter()
         .map(|revision| {
             if revision.starts_with(&format!("{path}/V")) {
-                format!("{path}/V{:02}", generation + 1)
+                format!("{path}/V02")
             } else {
                 revision
             }
@@ -2631,7 +2728,7 @@ fn execute_invalid_topology_case_with_evidence(
         .map_err(|error| TopologyExecutionError::Receipt(format!("{error:?}")))?;
 
     let target_path = invalid_target_path(program, &tasks)?;
-    let pre_document = scenario.document(&target_path).map_err(fixture)?;
+    let pre_document = read_invalid_topology_document(&mut scenario, &target_path)?;
     let foreign_pre = if has_dependency_shape(program, DependencyRequestShape::CrossProject) {
         Some(scenario.status("P02").map_err(fixture)?)
     } else {
@@ -2648,9 +2745,7 @@ fn execute_invalid_topology_case_with_evidence(
             "repeated invalid-topology status was not byte-stable".into(),
         ));
     }
-    let post_document = scenario.document(&target_path).map_err(fixture)?;
-    let pre_document = actual_invalid_document_readback(&pre_document)?;
-    let post_document = actual_invalid_document_readback(&post_document)?;
+    let post_document = read_invalid_topology_document(&mut scenario, &target_path)?;
     let document_unchanged = post_document == pre_document;
     if !document_unchanged {
         return Err(TopologyExecutionError::PublicReadback(
@@ -3221,6 +3316,7 @@ impl<'a> TopologyCaseExecution<'a> {
         captured_success_result(&verify_expectation, &verification)?;
         self.checkpoint("review verification preserves full checked-out status")?;
         self.prepare_expected_review_checkpoint(task, "completed", true)?;
+        let before_acceptance = self.oracle.eligible_tasks();
         let review_completion_expectation =
             PreparedTransportExpectation::for_submission("P01", &review);
         let review_completion = self.transport.record(
@@ -3232,26 +3328,21 @@ impl<'a> TopologyCaseExecution<'a> {
             &review_completion_expectation,
             &review_completion,
         )?);
-        let before_acceptance = self.oracle.eligible_tasks();
-        self.checkpoint("immediate review completed but not accepted")?;
-        let rejection_expectation = PreparedFailureExpectation {
-            operation: PublicOperation::CoordinatorNext,
-            target: "P01".into(),
-            class: PublicResultClass::CoordinationRejected,
-        };
-        let rejection = self.transport.record(
-            &self.observation_intent,
-            PublicOperation::CoordinatorNext,
-            || {
-                self.scenario
-                    .call_recorded("coordinator_next", json!({"path": "P01"}))
-            },
-        )?;
-        rejection_expectation.observe(&rejection)?;
-        self.checkpoint("rejected next leaves completed review unchanged")?;
+        let completed_review = self.checkpoint("immediate review completed but not accepted")?;
+        if completed_review
+            .state
+            .immediate_review_lifecycle
+            .get(&task)
+            .map(String::as_str)
+            != Some("completed")
+        {
+            return Err(TopologyExecutionError::PublicReadback(
+                "recorded successful completion did not leave the current review completed".into(),
+            ));
+        }
         if self.oracle.eligible_tasks() != before_acceptance {
             return Err(TopologyExecutionError::Oracle(
-                "rejected selection changed oracle readiness".into(),
+                "completed review changed dependency readiness before acceptance".into(),
             ));
         }
         self.oracle
@@ -4203,35 +4294,13 @@ fn publish_replacement_candidate(
     scenario: &mut LifecycleScenario,
 ) -> Result<(), TopologyExecutionError> {
     let path = "P01/I01/S01/C01/T04";
-    let document = scenario.document(path).map_err(fixture)?;
-    let content = document.get("structuredContent").ok_or_else(|| {
-        TopologyExecutionError::PublicReadback("candidate document omitted content".into())
-    })?;
-    let generation = required_u64(content, "/generation")?;
-    let section_id = required_array(content, "/sections")?
-        .iter()
-        .find(|section| section.get("kind").and_then(Value::as_str) == Some("objective"))
-        .and_then(|section| section.get("section_id"))
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            TopologyExecutionError::PublicReadback("candidate objective is absent".into())
-        })?;
-    scenario
-        .replace_objective(
-            path,
-            generation,
-            section_id,
-            "Replacement candidate objective.",
-        )
-        .map_err(fixture)?;
-    scenario
-        .publish_revision(path, generation + 1)
-        .map_err(fixture)?;
+    append_candidate_change(scenario, path, "Replacement candidate objective.")?;
+    scenario.publish_revision(path, 2).map_err(fixture)?;
     let revisions = revision_paths("P01", 4, 1)
         .into_iter()
         .map(|revision| {
             if revision.starts_with(&format!("{path}/V")) {
-                format!("{path}/V{:02}", generation + 1)
+                format!("{path}/V02")
             } else {
                 revision
             }
@@ -4240,6 +4309,32 @@ fn publish_replacement_candidate(
     scenario
         .publish_snapshot("P01", &revisions)
         .map_err(fixture)
+}
+
+fn append_candidate_change(
+    scenario: &mut LifecycleScenario,
+    path: &str,
+    body: &str,
+) -> Result<(), TopologyExecutionError> {
+    scenario
+        .call(
+            "coordinator_edit",
+            json!({
+                "path": path,
+                "expected_generation": 1,
+                "document_operations": [{
+                    "operation": "insert",
+                    "parent_section_id": null,
+                    "ordinal": 2,
+                    "heading": "Candidate change V02",
+                    "body": body,
+                    "section_kind": "constraint"
+                }],
+                "dependency_operations": []
+            }),
+        )
+        .map_err(fixture)?;
+    Ok(())
 }
 
 fn apply_public_edits(
@@ -5234,9 +5329,18 @@ fn validate_strict_git_set(set: &StrictGitEvidenceSet) -> Result<(), TopologyExe
         .map(|commit| commit.commit_id.as_str())
         .collect::<BTreeSet<_>>();
     for commit in &set.commits {
+        let changed_paths = commit
+            .changes
+            .iter()
+            .map(|change| change.path.as_str())
+            .collect::<BTreeSet<_>>();
         if commit.commit_id.is_empty()
             || commit.tree_id.is_empty()
-            || commit.changed_paths.iter().any(String::is_empty)
+            || commit.subject.is_empty()
+            || commit.changes.iter().any(|change| {
+                change.path.is_empty() || !matches!(change.kind.as_str(), "A" | "M" | "D" | "T")
+            })
+            || changed_paths.len() != commit.changes.len()
             || commit.parents.iter().any(String::is_empty)
         {
             return Err(TopologyExecutionError::PublicReadback(

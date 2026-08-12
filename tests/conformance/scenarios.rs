@@ -803,6 +803,14 @@ fn assert_single_text_result(scenario: &LifecycleScenario, result: &Value, label
     scenario_assert!(scenario, result.get("structuredContent").is_none());
     scenario_assert_eq!(
         scenario,
+        result
+            .get("content")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+    scenario_assert_eq!(
+        scenario,
         result.pointer("/content/0/type"),
         Some(&json!("text"))
     );
@@ -830,6 +838,66 @@ fn continuation_request(text: &str, tool: &str) -> Result<Value, String> {
     serde_json::from_str(line).map_err(|error| format!("invalid {tool} continuation: {error}"))
 }
 
+fn generation_apply_basis(text: &str) -> Result<Value, String> {
+    let mut drift = Vec::new();
+    let mut basis = None;
+    for line in text.lines() {
+        if let Some(raw_basis) = line.strip_prefix("--basis ") {
+            if basis.is_some() {
+                return Err("generation preview repeated its exact basis".into());
+            }
+            let components = raw_basis.split_whitespace().collect::<Vec<_>>();
+            if components.len() != 3 {
+                return Err("generation preview basis must contain exactly three digests".into());
+            }
+            basis = Some((
+                components[0].to_owned(),
+                components[1].to_owned(),
+                components[2].to_owned(),
+            ));
+            continue;
+        }
+        if basis.is_some() {
+            return Err("generation preview emitted drift after its exact basis".into());
+        }
+        let (kind, path) = line
+            .split_once(' ')
+            .ok_or_else(|| "generation drift row omitted its path".to_owned())?;
+        let kind = match kind {
+            "A" => "added",
+            "M" => "modified",
+            "D" => "deleted",
+            "?" => "unexpected",
+            _ => return Err(format!("generation drift row has invalid kind {kind:?}")),
+        };
+        let path = serde_json::from_str::<String>(path)
+            .map_err(|error| format!("generation drift path is invalid: {error}"))?;
+        drift.push(json!({"kind": kind, "path": path}));
+    }
+    let (snapshot_digest, candidate_digest, drift_digest) =
+        basis.ok_or_else(|| "generation preview omitted its exact basis".to_owned())?;
+    Ok(json!({
+        "snapshot_digest": snapshot_digest,
+        "candidate_digest": candidate_digest,
+        "drift_digest": drift_digest,
+        "drift": drift
+    }))
+}
+
+fn concise_git_commit_ids(text: &str) -> Vec<String> {
+    text.lines()
+        .skip(1)
+        .filter_map(|line| {
+            let (token, _) = line.split_once(' ')?;
+            (token.len() == 40
+                && token
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
+            .then_some(token.to_owned())
+        })
+        .collect()
+}
+
 fn draft_source_from_token(token: &str) -> Result<Value, String> {
     let draft = token
         .strip_prefix("draft:")
@@ -846,6 +914,60 @@ fn draft_source_from_token(token: &str) -> Result<Value, String> {
         "generation": generation.parse::<u64>().map_err(|error| error.to_string())?,
         "basis_digest": basis_digest
     }))
+}
+
+fn unique_draft_body(
+    scenario: &mut LifecycleScenario,
+    path: &str,
+    query: &str,
+) -> Result<String, String> {
+    let search = scenario.call(
+        "document_search",
+        json!({
+            "basis": {"kind": "drafts", "scope": path},
+            "scope": path,
+            "query": {"kind": "literal", "value": query},
+            "fields": ["body"],
+            "section_kinds": ["objective"],
+            "archived": "exclude",
+            "limit": 2
+        }),
+    )?;
+    assert_single_text_result(scenario, &search, "unique draft search");
+    let search_text = response_text(scenario, &search, "unique draft search")?;
+    let rows = search_text.lines().collect::<Vec<_>>();
+    if rows.len() != 1 {
+        return Err(scenario.decorate(format!(
+            "draft search for {path} returned {} rows instead of one: {search_text:?}",
+            rows.len()
+        )));
+    }
+    let mut columns = rows[0].splitn(3, ' ');
+    let source = draft_source_from_token(
+        columns
+            .next()
+            .ok_or_else(|| scenario.decorate("draft search row omitted its source"))?,
+    )?;
+    let locator = columns
+        .next()
+        .ok_or_else(|| scenario.decorate("draft search row omitted its locator"))?;
+    if columns.next().is_none() {
+        return Err(scenario.decorate("draft search row omitted its preview"));
+    }
+    let read = scenario.call(
+        "document_read",
+        json!({
+            "selection": {
+                "kind": "sections",
+                "items": [{"source": source, "locator": locator}]
+            },
+            "limit": 1
+        }),
+    )?;
+    assert_single_text_result(scenario, &read, "unique draft read");
+    counted_body(response_text(scenario, &read, "unique draft read")?)
+        .map(str::to_owned)
+        .map_err(|error| scenario.decorate(error))
 }
 
 fn counted_body(text: &str) -> Result<&str, String> {
@@ -872,8 +994,20 @@ fn counted_body(text: &str) -> Result<&str, String> {
     }
     let body_start = header_end + 1;
     let body_end = body_start + total;
-    if text.as_bytes().get(body_end) != Some(&b'\n') || body_end + 1 != text.len() {
+    if text.as_bytes().get(body_end) != Some(&b'\n') {
         return Err("body frame length does not locate its exact framing LF".to_owned());
+    }
+    let suffix = &text[body_end + 1..];
+    if !suffix.is_empty() {
+        let continuation = suffix
+            .strip_prefix("--next document_read ")
+            .and_then(|line| line.strip_suffix('\n'))
+            .ok_or_else(|| "body frame has invalid trailing content".to_owned())?;
+        let continuation = serde_json::from_str::<Value>(continuation)
+            .map_err(|error| format!("body frame continuation is invalid: {error}"))?;
+        if !continuation.is_object() {
+            return Err("body frame continuation is not an object".to_owned());
+        }
     }
     text.get(body_start..body_end)
         .ok_or_else(|| "body frame split UTF-8".to_owned())
@@ -4831,32 +4965,25 @@ fn run_comprehensive_observability_generation_and_recovery_mode(reopen_transport
         Some("P01")
     );
 
-    let (help_compact, help_json) = read_pair(
-        &mut scenario,
-        "tool_help",
-        json!({"tool": "git_evidence"}),
-        true,
-    )
-    .expect("tool help pair");
-    scenario_assert!(scenario, help_compact.contains("git_evidence"));
-    scenario_assert_eq!(
-        scenario,
-        help_json.get("name").and_then(Value::as_str),
-        Some("git_evidence")
-    );
+    let help = scenario
+        .call("tool_help", json!({"tool": "git_evidence"}))
+        .expect("concise tool help");
+    assert_single_text_result(&scenario, &help, "tool_help");
+    let help_text = response_text(&scenario, &help, "tool_help").expect("tool help text");
+    scenario_assert!(scenario, help_text.contains("git_evidence"));
+    scenario_assert!(scenario, help_text.contains("\nPurpose\n"));
 
-    let (validation_compact, validation_json) = read_pair(
-        &mut scenario,
-        "commit_validate",
-        json!({"message": "test(conformance): prove topology recovery"}),
-        false,
-    )
-    .expect("commit validation pair");
-    scenario_assert!(scenario, validation_compact.starts_with("VALID\t"));
+    let validation = scenario
+        .call(
+            "commit_validate",
+            json!({"message": "test(conformance): prove topology recovery"}),
+        )
+        .expect("concise commit validation");
+    assert_single_text_result(&scenario, &validation, "commit_validate");
     scenario_assert_eq!(
         scenario,
-        validation_json.get("valid").and_then(Value::as_bool),
-        Some(true)
+        response_text(&scenario, &validation, "commit_validate").expect("commit validation text"),
+        "valid\n"
     );
 
     let (dashboard_compact, dashboard_json) = read_pair(
@@ -4876,33 +5003,87 @@ fn run_comprehensive_observability_generation_and_recovery_mode(reopen_transport
 
     author_project(&mut scenario, "P01", 1).expect("author one-task project");
 
-    let (document_compact, document_json) = read_pair(
-        &mut scenario,
-        "document_read",
-        json!({"path": "P01/I01/S01/C01/T01"}),
-        true,
-    )
-    .expect("document pair");
-    scenario_assert!(scenario, document_compact.contains("P01/I01/S01/C01/T01"));
+    let document_request = json!({
+        "selection": {
+            "kind": "sections",
+            "items": [
+                {
+                    "source": {
+                        "kind": "revision",
+                        "revision_path": "P01/I01/S01/C01/T01/V01"
+                    },
+                    "locator": "01"
+                },
+                {
+                    "source": {
+                        "kind": "revision",
+                        "revision_path": "P01/I01/S01/C01/V01"
+                    },
+                    "locator": "01"
+                }
+            ]
+        },
+        "limit": 1
+    });
+    let first_document = scenario
+        .call("document_read", document_request.clone())
+        .expect("first concise document page");
+    assert_single_text_result(&scenario, &first_document, "document_read first page");
+    let first_document_text = response_text(&scenario, &first_document, "document_read first page")
+        .expect("first document page text");
     scenario_assert_eq!(
         scenario,
-        document_json.get("path").and_then(Value::as_str),
-        Some("P01/I01/S01/C01/T01")
+        counted_body(first_document_text).expect("first counted document body"),
+        "Complete P01/I01/S01/C01/T01."
+    );
+    let document_next = continuation_request(first_document_text, "document_read")
+        .expect("copyable document continuation");
+    scenario_assert_eq!(
+        scenario,
+        document_next["selection"],
+        document_request["selection"]
+    );
+    scenario_assert_eq!(scenario, document_next["limit"], json!(1));
+    scenario_assert!(scenario, document_next["continuation"].is_object());
+    let second_document = scenario
+        .call("document_read", document_next)
+        .expect("copied document continuation");
+    assert_single_text_result(&scenario, &second_document, "document_read continuation");
+    scenario_assert_eq!(
+        scenario,
+        counted_body(
+            response_text(&scenario, &second_document, "document_read continuation")
+                .expect("second document page text")
+        )
+        .expect("second counted document body"),
+        "Complete P01/I01/S01/C01."
     );
 
-    let (search_compact, search_json) = read_pair(
-        &mut scenario,
-        "document_search",
-        json!({"path": "P01", "query": "Complete"}),
-        true,
-    )
-    .expect("search pair");
-    let search_matches = search_json
-        .get("matches")
-        .and_then(Value::as_array)
-        .expect("search matches");
-    scenario_assert!(scenario, !search_matches.is_empty());
-    scenario_assert!(scenario, search_compact.contains("matches="));
+    let search = scenario
+        .call(
+            "document_search",
+            json!({
+                "basis": {"kind": "drafts", "scope": "P01"},
+                "scope": "P01",
+                "query": {"kind": "literal", "value": "Complete"},
+                "fields": ["body"],
+                "section_kinds": null,
+                "archived": "exclude",
+                "limit": 32
+            }),
+        )
+        .expect("concise document search");
+    assert_single_text_result(&scenario, &search, "document_search");
+    let search_text =
+        response_text(&scenario, &search, "document_search").expect("document search text");
+    scenario_assert!(
+        scenario,
+        search_text.contains("draft:P01/I01/S01/C01/T01/G1@sha256:")
+    );
+    scenario_assert!(
+        scenario,
+        search_text.contains("Complete P01/I01/S01/C01/T01.")
+    );
 
     scenario
         .submit(&author, "completed")
@@ -5026,56 +5207,57 @@ fn run_comprehensive_observability_generation_and_recovery_mode(reopen_transport
         .submit(&review, "accepted")
         .expect("review acceptance");
 
-    let (task_evidence_compact, task_evidence) = read_pair(
-        &mut scenario,
-        "git_evidence",
-        json!({"path": "P01/I01/S01/C01/T01"}),
-        true,
-    )
-    .expect("task evidence pair");
-    scenario_assert!(
-        scenario,
-        task_evidence_compact.contains(&first_implementation_commit)
-    );
-    scenario_assert!(
-        scenario,
-        task_evidence_compact.contains(&second_implementation_commit)
-    );
+    for aggregation in ["direct", "recursive"] {
+        let task_evidence = scenario
+            .call(
+                "git_evidence",
+                json!({
+                    "path": "P01/I01/S01/C01/T01",
+                    "aggregation": aggregation
+                }),
+            )
+            .expect("selected task Git evidence");
+        assert_single_text_result(&scenario, &task_evidence, "task git_evidence");
+        let task_evidence_text = response_text(&scenario, &task_evidence, "task git_evidence")
+            .expect("task Git evidence text");
+        scenario_assert_eq!(
+            scenario,
+            concise_git_commit_ids(task_evidence_text),
+            vec![
+                first_implementation_commit.clone(),
+                second_implementation_commit.clone()
+            ]
+        );
+    }
+
+    let cycle_direct = scenario
+        .call(
+            "git_evidence",
+            json!({"path": "P01/I01/S01/C01", "aggregation": "direct"}),
+        )
+        .expect("direct cycle Git evidence");
+    assert_single_text_result(&scenario, &cycle_direct, "direct cycle git_evidence");
+    let cycle_direct_text = response_text(&scenario, &cycle_direct, "direct cycle git_evidence")
+        .expect("direct cycle Git evidence text");
     scenario_assert_eq!(
         scenario,
-        commit_ids(&scenario, &task_evidence, "/direct/commits").expect("task direct commits"),
-        vec![
-            first_implementation_commit.clone(),
-            second_implementation_commit.clone()
-        ]
-    );
-    scenario_assert_eq!(
-        scenario,
-        commit_ids(&scenario, &task_evidence, "/recursive/commits")
-            .expect("task recursive commits"),
-        vec![
-            first_implementation_commit.clone(),
-            second_implementation_commit.clone()
-        ]
+        concise_git_commit_ids(cycle_direct_text),
+        Vec::<String>::new()
     );
 
-    let (_, cycle_evidence) = read_pair(
-        &mut scenario,
-        "git_evidence",
-        json!({"path": "P01/I01/S01/C01"}),
-        true,
-    )
-    .expect("cycle evidence pair");
-    scenario_assert!(
-        scenario,
-        commit_ids(&scenario, &cycle_evidence, "/direct/commits")
-            .expect("cycle direct commits")
-            .is_empty()
-    );
+    let cycle_recursive = scenario
+        .call(
+            "git_evidence",
+            json!({"path": "P01/I01/S01/C01", "aggregation": "recursive"}),
+        )
+        .expect("recursive cycle Git evidence");
+    assert_single_text_result(&scenario, &cycle_recursive, "recursive cycle git_evidence");
+    let cycle_recursive_text =
+        response_text(&scenario, &cycle_recursive, "recursive cycle git_evidence")
+            .expect("recursive cycle Git evidence text");
     scenario_assert_eq!(
         scenario,
-        commit_ids(&scenario, &cycle_evidence, "/recursive/commits")
-            .expect("cycle recursive commits"),
+        concise_git_commit_ids(cycle_recursive_text),
         vec![first_implementation_commit, second_implementation_commit]
     );
 
@@ -5140,25 +5322,23 @@ fn run_comprehensive_observability_generation_and_recovery_mode(reopen_transport
             json!({"path": "P01", "mode": "preview"}),
         )
         .expect("generation preview");
-    let snapshot_digest =
-        required_response_str(&scenario, &preview, "/structuredContent/snapshot_digest")
-            .expect("generation snapshot digest")
-            .to_owned();
+    assert_single_text_result(&scenario, &preview, "generation preview");
+    let preview_text =
+        response_text(&scenario, &preview, "generation preview").expect("generation preview text");
+    let generation_basis =
+        generation_apply_basis(preview_text).expect("generation preview exact basis");
+    let snapshot_digest = generation_basis["snapshot_digest"]
+        .as_str()
+        .expect("generation snapshot digest")
+        .to_owned();
     scenario.capture("generation_snapshot_digest", snapshot_digest.clone());
-    scenario_assert_eq!(
-        scenario,
-        preview
-            .pointer("/structuredContent/resulting_commit")
-            .and_then(Value::as_str),
-        None
-    );
 
     let peer_one = scenario.spawn_peer().expect("first shared-runtime peer");
     let peer_two = scenario.spawn_peer().expect("second shared-runtime peer");
     let pending_generation = scenario
         .begin_call(
             "coordinator_generate",
-            json!({"path": "P01", "mode": "apply"}),
+            json!({"path": "P01", "mode": "apply", "basis": generation_basis}),
         )
         .expect("withheld generation apply");
     let observed_generation =
@@ -5210,13 +5390,12 @@ fn run_comprehensive_observability_generation_and_recovery_mode(reopen_transport
             json!({"path": "P01", "mode": "preview"}),
         )
         .expect("post-recovery generation preview");
-    scenario_assert_eq!(
-        scenario,
-        clean_preview
-            .pointer("/structuredContent/clean")
-            .and_then(Value::as_bool),
-        Some(true)
-    );
+    assert_single_text_result(&scenario, &clean_preview, "clean generation preview");
+    let clean_preview_text = response_text(&scenario, &clean_preview, "clean generation preview")
+        .expect("clean generation preview text");
+    let clean_basis =
+        generation_apply_basis(clean_preview_text).expect("clean generation preview exact basis");
+    scenario_assert_eq!(scenario, clean_basis["drift"], json!([]));
     scenario.verify(&generation).expect("generation gate");
     scenario
         .submit(&generation, "completed")
@@ -5821,11 +6000,16 @@ fn complete_reopened_project_publication(
         "coordinator_generate",
         json!({"path": "P01", "mode": "preview"}),
     )?;
-    let snapshot_digest =
-        required_response_str(scenario, &preview, "/structuredContent/snapshot_digest")?.to_owned();
+    assert_single_text_result(scenario, &preview, "reopened generation preview");
+    let preview_text = response_text(scenario, &preview, "reopened generation preview")?;
+    let basis = generation_apply_basis(preview_text)?;
+    let snapshot_digest = basis["snapshot_digest"]
+        .as_str()
+        .ok_or_else(|| scenario.decorate("reopened generation basis omitted snapshot digest"))?
+        .to_owned();
     scenario.call(
         "coordinator_generate",
-        json!({"path": "P01", "mode": "apply"}),
+        json!({"path": "P01", "mode": "apply", "basis": basis}),
     )?;
     scenario.verify(&generation)?;
     scenario.submit(&generation, "completed")?;
@@ -5934,22 +6118,12 @@ fn run_comprehensive_repository_topology_is_isolated() {
         Some(&json!(["P01"]))
     );
 
-    let first_document = first.document("P01").expect("first P01 document");
-    let second_document = second.document("P01").expect("second P01 document");
-    scenario_assert_eq!(
-        first,
-        first_document
-            .pointer("/structuredContent/sections/0/body")
-            .and_then(Value::as_str),
-        Some("First repository state.")
-    );
-    scenario_assert_eq!(
-        second,
-        second_document
-            .pointer("/structuredContent/sections/0/body")
-            .and_then(Value::as_str),
-        Some("Second repository state.")
-    );
+    let first_document =
+        unique_draft_body(&mut first, "P01", "First repository state.").expect("first P01 body");
+    let second_document =
+        unique_draft_body(&mut second, "P01", "Second repository state.").expect("second P01 body");
+    scenario_assert_eq!(first, first_document, "First repository state.");
+    scenario_assert_eq!(second, second_document, "Second repository state.");
 
     let linked_worktree = first
         .add_linked_worktree("assignment-peer")
@@ -6017,10 +6191,65 @@ fn run_comprehensive_replanning_and_correction_preserve_only_unaffected_work() {
             "Seed a task only when the candidate is accepted.",
         )
         .expect("candidate task draft authoring");
-    let (candidate_generation, candidate_section) =
-        document_generation_and_objective(&mut scenario, "P01/I01/S01/C01/T04")
-            .expect("candidate draft state");
+    let candidate_search = scenario
+        .call(
+            "document_search",
+            json!({
+                "basis": {"kind": "drafts", "scope": "P01/I01/S01/C01/T04"},
+                "scope": "P01/I01/S01/C01/T04",
+                "query": {"kind": "literal", "value": "Seed a task"},
+                "fields": ["body"],
+                "section_kinds": ["objective"],
+                "archived": "exclude",
+                "limit": 1
+            }),
+        )
+        .expect("candidate draft search");
+    assert_single_text_result(&scenario, &candidate_search, "candidate draft search");
+    let candidate_search_text =
+        response_text(&scenario, &candidate_search, "candidate draft search")
+            .expect("candidate draft search text");
+    let candidate_row = candidate_search_text
+        .lines()
+        .next()
+        .expect("candidate draft search row");
+    let mut candidate_columns = candidate_row.splitn(3, ' ');
+    let candidate_source = draft_source_from_token(
+        candidate_columns
+            .next()
+            .expect("candidate draft source token"),
+    )
+    .expect("candidate draft source");
+    let candidate_locator = candidate_columns.next().expect("candidate draft locator");
+    let candidate_generation = candidate_source["generation"]
+        .as_u64()
+        .expect("candidate draft generation");
     scenario_assert_eq!(scenario, candidate_generation, 1);
+    let candidate_read = scenario
+        .call(
+            "document_read",
+            json!({
+                "selection": {
+                    "kind": "sections",
+                    "items": [{
+                        "source": candidate_source,
+                        "locator": candidate_locator
+                    }]
+                },
+                "limit": 1
+            }),
+        )
+        .expect("copied candidate draft read");
+    assert_single_text_result(&scenario, &candidate_read, "candidate draft read");
+    scenario_assert_eq!(
+        scenario,
+        counted_body(
+            response_text(&scenario, &candidate_read, "candidate draft read")
+                .expect("candidate draft read text")
+        )
+        .expect("candidate counted body"),
+        "Seed a task only when the candidate is accepted."
+    );
     scenario
         .submit(&author, "completed")
         .expect("author completion");
@@ -6153,11 +6382,12 @@ fn run_comprehensive_replanning_and_correction_preserve_only_unaffected_work() {
                 "path": "P01/I01/S01/C01/T04",
                 "expected_generation": 0,
                 "document_operations": [{
-                    "operation": "replace",
-                    "section_id": candidate_section,
-                    "heading": "Objective",
+                    "operation": "insert",
+                    "parent_section_id": null,
+                    "ordinal": 2,
+                    "heading": "Stale write",
                     "body": "This stale write must not be accepted.",
-                    "section_kind": "objective"
+                    "section_kind": "constraint"
                 }],
                 "dependency_operations": []
             }),
@@ -6193,7 +6423,7 @@ fn run_comprehensive_replanning_and_correction_preserve_only_unaffected_work() {
     scenario
         .publish_revision("P01/I01/S01/C01/T04", 1)
         .expect("candidate task revision");
-    revise_objective(
+    append_candidate_change(
         &mut scenario,
         "P01/I01/S01/C01/T01",
         "Returned candidate objective.",
@@ -6219,7 +6449,7 @@ fn run_comprehensive_replanning_and_correction_preserve_only_unaffected_work() {
         }),
     )
     .expect("candidate freezes dependency edits");
-    revise_objective(
+    append_candidate_change(
         &mut scenario,
         "P01/I01/S01/C01/T01",
         "Nested candidate objective.",
@@ -6540,19 +6770,29 @@ fn assert_public_rejection_contract(scenario: &mut LifecycleScenario) -> Result<
         ),
         (
             "document_read",
-            json!({"path": invalid_path, "format": "json"}),
+            json!({
+                "selection": {
+                    "kind": "outline",
+                    "source": {"kind": "revision", "revision_path": invalid_path}
+                },
+                "limit": 1
+            }),
         ),
         (
             "document_search",
             json!({
-                "path": invalid_path,
-                "query": "objective",
-                "format": "json"
+                "basis": {"kind": "drafts", "scope": invalid_path},
+                "scope": invalid_path,
+                "query": {"kind": "literal", "value": "objective"},
+                "fields": ["heading"],
+                "section_kinds": null,
+                "archived": "exclude",
+                "limit": 1
             }),
         ),
         (
             "git_evidence",
-            json!({"path": invalid_path, "format": "json"}),
+            json!({"path": invalid_path, "aggregation": "direct"}),
         ),
         (
             "issue_read",
@@ -6613,23 +6853,19 @@ fn assert_public_rejection_contract(scenario: &mut LifecycleScenario) -> Result<
 
     let invalid_commit = scenario.call(
         "commit_validate",
-        json!({"message": "not a commit message", "format": "json"}),
+        json!({"message": "not a commit message"}),
     )?;
-    if invalid_commit
-        .pointer("/structuredContent/valid")
-        .and_then(Value::as_bool)
-        != Some(false)
-    {
+    assert_single_text_result(scenario, &invalid_commit, "commit_validate rejection");
+    let invalid_commit_text =
+        response_text(scenario, &invalid_commit, "commit_validate rejection")?;
+    if !invalid_commit_text.starts_with("invalid\n") || invalid_commit_text.lines().count() < 2 {
         return Err(scenario.decorate(format!(
             "commit_validate did not reject invalid input: {invalid_commit}"
         )));
     }
     covered.insert("commit_validate");
 
-    let unknown_help = scenario.call_error(
-        "tool_help",
-        json!({"tool": "not_registered", "format": "json"}),
-    )?;
+    let unknown_help = scenario.call_error("tool_help", json!({"tool": "not_registered"}))?;
     match unknown_help.class {
         FailureClass::JsonRpc => {
             if unknown_help
@@ -6651,6 +6887,12 @@ fn assert_public_rejection_contract(scenario: &mut LifecycleScenario) -> Result<
                 .as_ref()
                 .ok_or_else(|| scenario.decorate("tool_help rejection omitted its MCP result"))?;
             if response.get("isError").and_then(Value::as_bool) != Some(true)
+                || response.get("structuredContent").is_some()
+                || response
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    != Some(1)
                 || response
                     .pointer("/content/0/text")
                     .and_then(Value::as_str)
@@ -7201,28 +7443,6 @@ fn json_result(structured: Value) -> Value {
     json!({"structuredContent": structured})
 }
 
-fn commit_ids(
-    scenario: &LifecycleScenario,
-    evidence: &Value,
-    pointer: &str,
-) -> Result<Vec<String>, String> {
-    evidence
-        .pointer(pointer)
-        .and_then(Value::as_array)
-        .ok_or_else(|| scenario.decorate(format!("Git evidence omitted {pointer}")))?
-        .iter()
-        .map(|commit| {
-            commit
-                .get("commit_id")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .ok_or_else(|| {
-                    scenario.decorate(format!("Git evidence has invalid commit: {commit}"))
-                })
-        })
-        .collect()
-}
-
 fn assert_rejected_without_cursor_change(
     scenario: &mut LifecycleScenario,
     scope: &str,
@@ -7551,21 +7771,32 @@ fn current_action_value(
     })
 }
 
-fn revise_objective(
+fn append_candidate_change(
     scenario: &mut LifecycleScenario,
     path: &str,
     body: &str,
     expected_revision: u64,
 ) -> Result<(), String> {
-    let (generation, section_id) = document_generation_and_objective(scenario, path)?;
-    scenario.replace_objective(path, generation, &section_id, body)?;
-    scenario.publish_revision(path, generation + 1)?;
-    if generation + 1 != expected_revision {
-        return Err(scenario.decorate(format!(
-            "expected revision V{expected_revision:02}, document reached V{:02}",
-            generation + 1
-        )));
-    }
+    let expected_generation = expected_revision
+        .checked_sub(1)
+        .ok_or_else(|| scenario.decorate("candidate revision cannot precede V01"))?;
+    scenario.call(
+        "coordinator_edit",
+        json!({
+            "path": path,
+            "expected_generation": expected_generation,
+            "document_operations": [{
+                "operation": "insert",
+                "parent_section_id": null,
+                "ordinal": expected_revision,
+                "heading": format!("Candidate change V{expected_revision:02}"),
+                "body": body,
+                "section_kind": "constraint"
+            }],
+            "dependency_operations": []
+        }),
+    )?;
+    scenario.publish_revision(path, expected_revision)?;
     Ok(())
 }
 
