@@ -4,7 +4,7 @@
 
 - Cycle ID: P09-C02
 - Owning repository: `surgeist-agent`
-- Status: `reviewed`
+- Status: `in_progress`
 - Cycle base: `23a6fe515dcfaca4cfdc499bc336f6b3a9e25efa`
 - Reviewed specification: `plans/specs/p09-agent-usable-coordination-tools.md`
 - Specification revision: commit `9fdffbf7046c4fe4bf05e7ed17e72d4d49527aa8`; normalized SHA-256
