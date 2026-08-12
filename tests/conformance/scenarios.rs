@@ -555,7 +555,10 @@ fn run_concise_document_evidence_transport() {
     scenario
         .start("P01", "Concise transport")
         .expect("author checkout");
-    let first_body = "needle \"quoted\" é\n@@ P99/V99 0..4/4 \"apparent\"\ntrailing\\path\n";
+    let first_body = format!(
+        "needle \"quoted\" é\n@@ P99/V99 0..4/4 \"apparent\"\ntrailing\\path\n{}",
+        "é😀".repeat(220_000)
+    );
     scenario
         .call(
             "coordinator_edit",
@@ -568,7 +571,7 @@ fn run_concise_document_evidence_transport() {
                         "parent_section_id": null,
                         "ordinal": 1,
                         "heading": "Needle \"primary\" é",
-                        "body": first_body,
+                        "body": &first_body,
                         "section_kind": "objective"
                     },
                     {
@@ -632,8 +635,32 @@ fn run_concise_document_evidence_transport() {
         .call("document_read", read_request.clone())
         .expect("copied draft selector");
     assert_single_text_result(&scenario, &draft_read, "document_read");
-    let draft_text = response_text(&scenario, &draft_read, "document_read").expect("draft text");
-    let reconstructed = counted_body(draft_text).expect("counted draft frame");
+    let mut response = draft_read;
+    let mut reconstructed = String::new();
+    let mut expected_start = 0_usize;
+    let mut chunk_count = 0_usize;
+    loop {
+        let text = response_text(&scenario, &response, "document_read chunk").expect("draft text");
+        let chunk = counted_body_chunk(text).expect("counted draft chunk");
+        scenario_assert_eq!(scenario, chunk.start, expected_start);
+        scenario_assert_eq!(scenario, chunk.total, first_body.len());
+        scenario_assert!(scenario, chunk.end > chunk.start);
+        scenario_assert!(scenario, first_body.is_char_boundary(chunk.start));
+        scenario_assert!(scenario, first_body.is_char_boundary(chunk.end));
+        reconstructed.push_str(chunk.body);
+        chunk_count += 1;
+        expected_start = chunk.end;
+        let Some(next) = chunk.continuation else {
+            break;
+        };
+        scenario_assert!(scenario, expected_start < first_body.len());
+        response = scenario
+            .call("document_read", next)
+            .expect("copied exact document body continuation");
+        assert_single_text_result(&scenario, &response, "document_read continuation");
+    }
+    scenario_assert!(scenario, chunk_count > 1);
+    scenario_assert_eq!(scenario, expected_start, first_body.len());
     scenario_assert_eq!(scenario, reconstructed, first_body);
 
     let revision_request = json!({
@@ -726,47 +753,104 @@ fn run_concise_document_evidence_transport() {
             }),
             "not_found",
         ),
-        (
-            "too-large query",
+    ] {
+        let error = scenario
+            .call_rejected("document_read", arguments)
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+        require_closed_tool_failure(&scenario, &error, code, false, &[])
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+    }
+
+    let oversized_heading = "H".repeat(1_048_576);
+    scenario
+        .call(
+            "coordinator_edit",
+            json!({
+                "path": "P01",
+                "expected_generation": 2,
+                "document_operations": [{
+                    "operation": "insert",
+                    "parent_section_id": null,
+                    "ordinal": 4,
+                    "heading": &oversized_heading,
+                    "body": "response-too-large-marker",
+                    "section_kind": "evidence"
+                }],
+                "dependency_operations": []
+            }),
+        )
+        .expect("bounded response limit fixture");
+    for index in 0_u32..7 {
+        let broad_body = format!("query-too-broad-marker-{index} {}", "x".repeat(1_100_000));
+        scenario
+            .call(
+                "coordinator_edit",
+                json!({
+                    "path": "P01",
+                    "expected_generation": 3 + u64::from(index),
+                    "document_operations": [{
+                        "operation": "insert",
+                        "parent_section_id": null,
+                        "ordinal": 5 + index,
+                        "heading": format!("Broad search fixture {index}"),
+                        "body": broad_body,
+                        "section_kind": "evidence"
+                    }],
+                    "dependency_operations": []
+                }),
+            )
+            .unwrap_or_else(|error| panic!("bounded broad-search fixture {index}: {error}"));
+    }
+    scenario
+        .publish_revision("P01", 10)
+        .expect("runtime limit fixture revision");
+
+    let broad = scenario
+        .call_rejected(
+            "document_search",
             json!({
                 "basis": {"kind": "drafts", "scope": "P01"},
                 "scope": "P01",
-                "query": {"kind": "literal", "value": "x".repeat(257)},
+                "query": {"kind": "literal", "value": "query-too-broad-marker"},
                 "fields": ["body"],
                 "section_kinds": null,
                 "archived": "exclude",
                 "limit": 1
             }),
-            "invalid_input",
-        ),
-        (
-            "too-broad explicit basis",
+        )
+        .expect("store search bound rejects broad query");
+    require_closed_tool_failure(
+        &scenario,
+        &broad,
+        "query_too_broad",
+        false,
+        &["query-too-broad-marker"],
+    )
+    .expect("closed query-too-broad failure");
+
+    let too_large = scenario
+        .call_rejected(
+            "document_read",
             json!({
-                "basis": {
-                    "kind": "explicit_revisions",
-                    "revision_paths": (1..=129).map(|index| format!("P01/V{index:02}")).collect::<Vec<_>>()
+                "selection": {
+                    "kind": "sections",
+                    "items": [{
+                        "source": {"kind": "revision", "revision_path": "P01/V02"},
+                        "locator": "04"
+                    }]
                 },
-                "scope": "P01",
-                "query": {"kind": "literal", "value": "needle"},
-                "fields": ["body"],
-                "section_kinds": null,
-                "archived": "exclude",
                 "limit": 1
             }),
-            "invalid_input",
-        ),
-    ] {
-        let tool = if label.contains("query") || label.contains("basis") {
-            "document_search"
-        } else {
-            "document_read"
-        };
-        let error = scenario
-            .call_rejected(tool, arguments)
-            .unwrap_or_else(|error| panic!("{label}: {error}"));
-        require_tool_failure(&scenario, &error, code, false)
-            .unwrap_or_else(|error| panic!("{label}: {error}"));
-    }
+        )
+        .expect("runtime response bound rejects unframeable heading");
+    require_closed_tool_failure(
+        &scenario,
+        &too_large,
+        "response_too_large",
+        false,
+        &["response-too-large-marker"],
+    )
+    .expect("closed response-too-large failure");
 
     let validation = scenario
         .call(
@@ -796,7 +880,11 @@ fn run_concise_document_evidence_transport() {
     scenario_assert!(scenario, !help_text.contains("inputSchema"));
     scenario_assert!(scenario, !help_text.contains("next action"));
 
-    scenario.finish().expect("concise transport cleanup");
+    let cleanup = scenario
+        .finish_with_cleanup_report()
+        .expect("concise transport cleanup");
+    assert_eq!(cleanup.spawned_processes, 0);
+    assert_eq!(cleanup.database_residue, 0);
 }
 
 fn assert_single_text_result(scenario: &LifecycleScenario, result: &Value, label: &str) {
@@ -970,7 +1058,15 @@ fn unique_draft_body(
         .map_err(|error| scenario.decorate(error))
 }
 
-fn counted_body(text: &str) -> Result<&str, String> {
+struct CountedBodyChunk<'a> {
+    start: usize,
+    end: usize,
+    total: usize,
+    body: &'a str,
+    continuation: Option<Value>,
+}
+
+fn counted_body_chunk(text: &str) -> Result<CountedBodyChunk<'_>, String> {
     let header_end = text
         .find('\n')
         .ok_or_else(|| "body frame omitted header LF".to_owned())?;
@@ -987,18 +1083,18 @@ fn counted_body(text: &str) -> Result<&str, String> {
     let start = start.parse::<usize>().map_err(|error| error.to_string())?;
     let end = end.parse::<usize>().map_err(|error| error.to_string())?;
     let total = total.parse::<usize>().map_err(|error| error.to_string())?;
-    if start != 0 || end != total {
-        return Err(format!(
-            "expected one complete body frame, got {start}..{end}/{total}"
-        ));
+    if start >= end || end > total {
+        return Err(format!("invalid body frame range {start}..{end}/{total}"));
     }
     let body_start = header_end + 1;
-    let body_end = body_start + total;
+    let body_end = body_start + (end - start);
     if text.as_bytes().get(body_end) != Some(&b'\n') {
         return Err("body frame length does not locate its exact framing LF".to_owned());
     }
     let suffix = &text[body_end + 1..];
-    if !suffix.is_empty() {
+    let continuation = if suffix.is_empty() {
+        None
+    } else {
         let continuation = suffix
             .strip_prefix("--next document_read ")
             .and_then(|line| line.strip_suffix('\n'))
@@ -1008,9 +1104,29 @@ fn counted_body(text: &str) -> Result<&str, String> {
         if !continuation.is_object() {
             return Err("body frame continuation is not an object".to_owned());
         }
+        Some(continuation)
+    };
+    let body = text
+        .get(body_start..body_end)
+        .ok_or_else(|| "body frame split UTF-8".to_owned())?;
+    Ok(CountedBodyChunk {
+        start,
+        end,
+        total,
+        body,
+        continuation,
+    })
+}
+
+fn counted_body(text: &str) -> Result<&str, String> {
+    let chunk = counted_body_chunk(text)?;
+    if chunk.start != 0 || chunk.end != chunk.total {
+        return Err(format!(
+            "expected one complete body frame, got {}..{}/{}",
+            chunk.start, chunk.end, chunk.total
+        ));
     }
-    text.get(body_start..body_end)
-        .ok_or_else(|| "body frame split UTF-8".to_owned())
+    Ok(chunk.body)
 }
 
 fn run_legacy_fast_production_boundary() {
@@ -7274,6 +7390,47 @@ fn require_tool_failure(
         )));
     }
     Ok(failure.clone())
+}
+
+fn require_closed_tool_failure(
+    scenario: &LifecycleScenario,
+    error: &HarnessError,
+    expected_code: &str,
+    expected_retryable: bool,
+    forbidden_fragments: &[&str],
+) -> Result<Value, String> {
+    let failure = require_tool_failure(scenario, error, expected_code, expected_retryable)?;
+    let response = error
+        .response
+        .as_ref()
+        .ok_or_else(|| scenario.decorate("MCP tool failure omitted its closed result"))?;
+    if response.get("resultType").and_then(Value::as_str) != Some("complete")
+        || response.get("isError").and_then(Value::as_bool) != Some(true)
+        || response
+            .get("content")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            != Some(1)
+        || response.pointer("/content/0/type").and_then(Value::as_str) != Some("text")
+    {
+        return Err(scenario.decorate(format!(
+            "MCP tool failure was not one closed complete text result: {response}"
+        )));
+    }
+    let text = response
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate("MCP tool failure omitted its text result"))?;
+    if ["@@ ", "--next "]
+        .into_iter()
+        .chain(forbidden_fragments.iter().copied())
+        .any(|fragment| text.contains(fragment))
+    {
+        return Err(scenario.decorate(format!(
+            "MCP tool failure leaked partial result data: {text:?}"
+        )));
+    }
+    Ok(failure)
 }
 
 fn assert_workspace_provenance(value: &str) -> Result<(), String> {
