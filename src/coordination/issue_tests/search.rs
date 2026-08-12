@@ -388,20 +388,33 @@ async fn issue_search_literals_filters_and_excerpts_are_exact() {
     assert!(!output.contains("Foreign literal"));
     assert!(!output.contains("SQL wildcard decoy"));
     assert!(!output.contains("Unsupported attribute decoy"));
+}
 
-    let exact_scope = search(
+#[tokio::test]
+async fn issue_search_without_authorized_match_fails_without_page_data() {
+    let repository = "/workspace/issue-search-no-match";
+    let store = hierarchy_issue_store(repository).await;
+    let no_match = search(
         &store,
         repository,
         request(json!({
-            "scope": "P01/I01/S01/C01",
-            "include_descendants": false,
-            "sort": "updated_desc",
+            "scope": "P01",
+            "include_descendants": true,
+            "query": "absent literal",
+            "sort": "relevance",
             "limit": 128
         })),
     )
     .await
-    .expect("exact parsed scope");
-    assert!(issue_ids(&exact_scope).is_empty());
+    .expect_err("authorized search without a match must fail closed");
+    assert!(matches!(no_match, IssueSearchError::NoMatches));
+    assert_eq!(
+        no_match.to_string(),
+        "no issues matched the authorized search"
+    );
+    assert!(no_match.fresh_recovery().is_none());
+    assert!(!no_match.to_string().contains("--cursor"));
+    assert!(!no_match.to_string().contains("--next"));
 }
 
 #[tokio::test]
