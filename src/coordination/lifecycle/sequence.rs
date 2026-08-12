@@ -44,11 +44,6 @@ struct SequenceEditCommand<'a> {
     document_command: Option<&'a NormalizedCommand>,
 }
 
-struct CurrentSequenceState {
-    declarations: Vec<StoredSequenceDeclaration>,
-    edges: Vec<StoredSequenceEdge>,
-}
-
 impl CoordinationStore {
     #[expect(
         clippy::too_many_arguments,
@@ -151,6 +146,13 @@ async fn edit_sequence_in_transaction(
         });
     }
 
+    let current = crate::coordination::sequence_storage::validated_current_graph(
+        connection,
+        workspace_id,
+        path,
+        expected_generation,
+    )
+    .await?;
     let allocated_paths = allocate_paths(
         connection,
         workspace_id,
@@ -160,7 +162,6 @@ async fn edit_sequence_in_transaction(
         edits.declaration_count(),
     )
     .await?;
-    let current = current_sequence_state(connection, workspace_id, path).await?;
     let application = apply_authoring_edits(
         path,
         current.declarations,
@@ -313,41 +314,6 @@ pub(super) async fn apply_sequence_edited(
     )
     .await?;
     Ok(())
-}
-
-async fn current_sequence_state(
-    connection: &Connection,
-    workspace_id: &WorkspaceId,
-    path: &HierarchyPath,
-) -> Result<CurrentSequenceState, LifecycleError> {
-    let mut rows = connection
-        .sql_query(
-            "SELECT declarations_json, edges_json
-             FROM coordination_sequence_projection
-             WHERE workspace_id = ? AND sequence_path = ? LIMIT 2",
-            vec![
-                Value::Text(workspace_id.to_string()),
-                Value::Text(path.to_string()),
-            ],
-        )
-        .await?;
-    let Some(row) = rows.next().await? else {
-        return Ok(CurrentSequenceState {
-            declarations: Vec::new(),
-            edges: Vec::new(),
-        });
-    };
-    let declarations = serde_json::from_str(&row.get::<String>(0)?)?;
-    let edges = serde_json::from_str(&row.get::<String>(1)?)?;
-    if rows.next().await?.is_some() {
-        return Err(LifecycleError::Corrupt(
-            "sequence projection identity is ambiguous".into(),
-        ));
-    }
-    Ok(CurrentSequenceState {
-        declarations,
-        edges,
-    })
 }
 
 async fn sequence_document_state(
@@ -623,6 +589,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn live_sequence_edit_rejects_missing_or_extra_projection_rows_without_writes() {
+        for corruption in [
+            "edge_missing",
+            "edge_extra",
+            "declaration_missing",
+            "declaration_extra",
+        ] {
+            let (store, workspace_id, sequence) = sequence_fixture().await;
+            let cursor = store.workspace_cursor(&workspace_id).await.unwrap();
+            store
+                .edit_sequence(
+                    &workspace_id,
+                    &sequence,
+                    0,
+                    Some(cursor),
+                    authored_edits(vec![
+                        declaration("First"),
+                        declaration("Second"),
+                        edit(serde_json::json!({
+                            "operation": "add_predecessor",
+                            "cycle_path": "P09/I01/S01/C02",
+                            "depends_on": "P09/I01/S01/C01"
+                        })),
+                    ]),
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                )
+                .await
+                .expect("seed authoritative graph");
+
+            corrupt_live_sequence_projection(&store, &workspace_id, corruption).await;
+            let before = mutation_census(&store, &workspace_id, &sequence).await;
+            let (expected_cursor, edits) = if corruption.starts_with("edge_") {
+                (
+                    None,
+                    authored_edits(vec![edit(serde_json::json!({
+                        "operation": "revise_cycle",
+                        "path": "P09/I01/S01/C01",
+                        "title": "Unrelated revision",
+                        "outcome": "Outcome",
+                        "repository": "surgeist-agent",
+                        "specification_sections": ["P09-S09.2"],
+                        "entry_conditions": ["Reviewed plan"],
+                        "exit_evidence": ["Focused tests"],
+                        "handoff": "Candidate"
+                    }))]),
+                )
+            } else {
+                (Some(cursor + 2), authored_edits(vec![declaration("Third")]))
+            };
+
+            let error = store
+                .edit_sequence(
+                    &workspace_id,
+                    &sequence,
+                    1,
+                    expected_cursor,
+                    edits,
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                )
+                .await
+                .expect_err("divergent live projection must fail closed");
+
+            assert!(
+                matches!(
+                    error,
+                    LifecycleError::Corrupt(ref reason)
+                        if reason.contains("sequence authority and projection differ")
+                ),
+                "unexpected {corruption} error: {error}"
+            );
+            assert_eq!(
+                mutation_census(&store, &workspace_id, &sequence).await,
+                before,
+                "{corruption} was repaired or edited during failed live mutation"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn dependency_and_sequence_edit_batch_is_rejected_without_writes() {
         let (store, workspace_id, sequence) = sequence_fixture().await;
         let cursor = store.workspace_cursor(&workspace_id).await.unwrap();
@@ -755,6 +804,74 @@ mod tests {
         )
     }
 
+    async fn corrupt_live_sequence_projection(
+        store: &CoordinationStore,
+        workspace_id: &crate::coordination::domain::WorkspaceId,
+        corruption: &str,
+    ) {
+        let connection = store.database.connect().unwrap();
+        let workspace = Value::Text(workspace_id.to_string());
+        match corruption {
+            "edge_missing" => {
+                connection
+                    .sql_execute(
+                        "DELETE FROM coordination_sequence_edge_projection
+                         WHERE workspace_id = ? AND cycle_path = 'P09/I01/S01/C02'",
+                        vec![workspace],
+                    )
+                    .await
+                    .unwrap();
+            }
+            "edge_extra" => {
+                connection
+                    .sql_execute(
+                        "INSERT INTO coordination_sequence_edge_projection (
+                            workspace_id, sequence_path, cycle_path, depends_on,
+                            sequence_generation, last_event_sequence
+                         )
+                         SELECT workspace_id, sequence_path, 'P09/I01/S01/C01',
+                                'P09/I01/S01/C02', sequence_generation, last_event_sequence
+                         FROM coordination_sequence_edge_projection
+                         WHERE workspace_id = ? LIMIT 1",
+                        vec![workspace],
+                    )
+                    .await
+                    .unwrap();
+            }
+            "declaration_missing" => {
+                connection
+                    .sql_execute(
+                        "DELETE FROM coordination_sequence_declaration_projection
+                         WHERE workspace_id = ? AND cycle_path = 'P09/I01/S01/C01'",
+                        vec![workspace],
+                    )
+                    .await
+                    .unwrap();
+            }
+            "declaration_extra" => {
+                connection
+                    .sql_execute(
+                        "INSERT INTO coordination_sequence_declaration_projection (
+                            workspace_id, sequence_path, cycle_path, declaration_json,
+                            status, sequence_generation, sequence_digest,
+                            materialized_cycle_generation, publication_basis_json,
+                            last_event_sequence
+                         )
+                         SELECT workspace_id, sequence_path, 'P09/I01/S01/C99',
+                                declaration_json, status, sequence_generation,
+                                sequence_digest, materialized_cycle_generation,
+                                publication_basis_json, last_event_sequence
+                         FROM coordination_sequence_declaration_projection
+                         WHERE workspace_id = ? LIMIT 1",
+                        vec![workspace],
+                    )
+                    .await
+                    .unwrap();
+            }
+            _ => unreachable!(),
+        }
+    }
+
     fn authored_edits(
         operations: Vec<SequenceEditInput>,
     ) -> crate::coordination::sequence::NormalizedSequenceEdits {
@@ -832,6 +949,7 @@ mod tests {
         document_generation: u64,
         document_last_sequence: u64,
         document_body: String,
+        document_revisions: u64,
         role_events: u64,
         role_projection_last_sequence: u64,
         action_dependencies: u64,
@@ -839,9 +957,12 @@ mod tests {
         allocation_tombstones: u64,
         workspace_cursor: u64,
         sequence_events: u64,
+        sequence_authority_events: u64,
+        sequence_receipts: u64,
         sequence_declarations: u64,
         sequence_edges: u64,
         sequence_tombstones: u64,
+        sequence_projection_bytes: Vec<u8>,
     }
 
     async fn mutation_census(
@@ -881,6 +1002,12 @@ mod tests {
                  ORDER BY section.ordinal LIMIT 1",
                 workspace_id,
                 sequence,
+            )
+            .await,
+            document_revisions: scalar(
+                &connection,
+                "SELECT COUNT(*) FROM coordination_document_revisions WHERE workspace_id = ?",
+                workspace_id,
             )
             .await,
             role_events: scalar(
@@ -932,9 +1059,25 @@ mod tests {
                 sequence,
             )
             .await,
+            sequence_authority_events: scalar(
+                &connection,
+                "SELECT COUNT(*) FROM coordination_sequence_events WHERE workspace_id = ?",
+                workspace_id,
+            )
+            .await,
+            sequence_receipts: scalar(
+                &connection,
+                "SELECT COUNT(*) FROM coordination_sequence_receipts WHERE workspace_id = ?",
+                workspace_id,
+            )
+            .await,
             sequence_declarations,
             sequence_edges,
             sequence_tombstones,
+            sequence_projection_bytes:
+                crate::coordination::sequence_storage::projection_snapshot_bytes(&connection)
+                    .await
+                    .unwrap(),
         }
     }
 

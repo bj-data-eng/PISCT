@@ -40,6 +40,11 @@ struct ReducedSequenceState {
     declarations: BTreeMap<String, DeclarationProjection>,
 }
 
+pub(super) struct ValidatedSequenceGraph {
+    pub(super) declarations: Vec<StoredSequenceDeclaration>,
+    pub(super) edges: Vec<StoredSequenceEdge>,
+}
+
 #[derive(Debug)]
 struct StoredSequenceEvent {
     sequence: u64,
@@ -159,6 +164,46 @@ pub(super) async fn validate_sequence_ledger_read_only(
         return Err(corrupt(0, "sequence authority and projection differ"));
     }
     validate_receipts(connection).await
+}
+
+pub(super) async fn validated_current_graph(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    sequence_path: &HierarchyPath,
+    expected_generation: u64,
+) -> Result<ValidatedSequenceGraph, LifecycleError> {
+    let events =
+        read_sequence_events(connection, workspace_id, sequence_path, expected_generation).await?;
+    let state = reduce_events(&events)?;
+    let expected = projection_bytes_from_state(&state)?;
+    let actual = projection_bytes_for_sequence(connection, workspace_id, sequence_path).await?;
+    if expected != actual {
+        return Err(LifecycleError::Corrupt(
+            "sequence authority and projection differ".into(),
+        ));
+    }
+
+    let graph_key = format!("{}\u{0}{}", workspace_id, sequence_path);
+    let Some(graph) = state.graphs.get(&graph_key) else {
+        if expected_generation != 0 {
+            return Err(LifecycleError::Corrupt(
+                "sequence authority and document generation differ".into(),
+            ));
+        }
+        return Ok(ValidatedSequenceGraph {
+            declarations: Vec::new(),
+            edges: Vec::new(),
+        });
+    };
+    if graph.generation != expected_generation {
+        return Err(LifecycleError::Corrupt(
+            "sequence authority and document generation differ".into(),
+        ));
+    }
+    Ok(ValidatedSequenceGraph {
+        declarations: graph.declarations.clone(),
+        edges: graph.edges.clone(),
+    })
 }
 
 #[cfg(test)]
@@ -343,6 +388,51 @@ async fn read_events(
             sequence_digest: row.get::<String>(7)?,
             fact_json: row.get::<String>(8)?,
         });
+    }
+    Ok(events)
+}
+
+async fn read_sequence_events(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    sequence_path: &HierarchyPath,
+    expected_generation: u64,
+) -> Result<Vec<StoredSequenceEvent>, LifecycleError> {
+    let probe_limit = expected_generation
+        .checked_add(1)
+        .ok_or_else(|| LifecycleError::Corrupt("sequence generation overflow".into()))?;
+    let mut rows = connection
+        .sql_query(
+            "SELECT sequence, event_id, workspace_sequence, workspace_id, kind,
+                    sequence_path, generation, sequence_digest, fact_json
+             FROM coordination_sequence_events
+             WHERE workspace_id = ? AND sequence_path = ?
+             ORDER BY sequence LIMIT ?",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(sequence_path.to_string()),
+                Value::Integer(to_i64(probe_limit)?),
+            ],
+        )
+        .await?;
+    let mut events = Vec::new();
+    while let Some(row) = rows.next().await? {
+        events.push(StoredSequenceEvent {
+            sequence: from_i64(row.get::<i64>(0)?)?,
+            event_id: row.get::<String>(1)?,
+            workspace_sequence: from_i64(row.get::<i64>(2)?)?,
+            workspace_id: row.get::<String>(3)?,
+            kind: row.get::<String>(4)?,
+            sequence_path: row.get::<String>(5)?,
+            generation: from_i64(row.get::<i64>(6)?)?,
+            sequence_digest: row.get::<String>(7)?,
+            fact_json: row.get::<String>(8)?,
+        });
+    }
+    if u64::try_from(events.len()).ok() != Some(expected_generation) {
+        return Err(LifecycleError::Corrupt(
+            "sequence authority and document generation differ".into(),
+        ));
     }
     Ok(events)
 }
@@ -778,15 +868,30 @@ fn projection_bytes_from_state(state: &ReducedSequenceState) -> Result<Vec<u8>, 
 }
 
 async fn projection_bytes(connection: &Connection) -> Result<Vec<u8>, LifecycleError> {
+    projection_bytes_scoped(connection, None).await
+}
+
+async fn projection_bytes_for_sequence(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    sequence_path: &HierarchyPath,
+) -> Result<Vec<u8>, LifecycleError> {
+    projection_bytes_scoped(connection, Some((workspace_id, sequence_path))).await
+}
+
+async fn projection_bytes_scoped(
+    connection: &Connection,
+    scope: Option<(&WorkspaceId, &HierarchyPath)>,
+) -> Result<Vec<u8>, LifecycleError> {
     let mut graphs = Vec::new();
-    let mut rows = connection
-        .sql_query(
-            "SELECT workspace_id, sequence_path, generation, sequence_digest,
-                    declarations_json, edges_json, last_event_sequence
-             FROM coordination_sequence_projection ORDER BY workspace_id, sequence_path",
-            Vec::<Value>::new(),
-        )
-        .await?;
+    let (sql, values) = projection_query(
+        "SELECT workspace_id, sequence_path, generation, sequence_digest,
+                declarations_json, edges_json, last_event_sequence
+         FROM coordination_sequence_projection",
+        "workspace_id, sequence_path",
+        scope,
+    );
+    let mut rows = connection.sql_query(&sql, values).await?;
     while let Some(row) = rows.next().await? {
         graphs.push(serde_json::json!({
             "workspace_id": row.get::<String>(0)?,
@@ -799,17 +904,16 @@ async fn projection_bytes(connection: &Connection) -> Result<Vec<u8>, LifecycleE
         }));
     }
     let mut declarations = Vec::new();
-    let mut rows = connection
-        .sql_query(
-            "SELECT workspace_id, sequence_path, cycle_path, declaration_json,
-                    status, sequence_generation, sequence_digest,
-                    materialized_cycle_generation, publication_basis_json,
-                    last_event_sequence
-             FROM coordination_sequence_declaration_projection
-             ORDER BY workspace_id, cycle_path",
-            Vec::<Value>::new(),
-        )
-        .await?;
+    let (sql, values) = projection_query(
+        "SELECT workspace_id, sequence_path, cycle_path, declaration_json,
+                status, sequence_generation, sequence_digest,
+                materialized_cycle_generation, publication_basis_json,
+                last_event_sequence
+         FROM coordination_sequence_declaration_projection",
+        "workspace_id, cycle_path",
+        scope,
+    );
+    let mut rows = connection.sql_query(&sql, values).await?;
     while let Some(row) = rows.next().await? {
         declarations.push(serde_json::json!({
             "workspace_id": row.get::<String>(0)?,
@@ -825,15 +929,14 @@ async fn projection_bytes(connection: &Connection) -> Result<Vec<u8>, LifecycleE
         }));
     }
     let mut edges = Vec::new();
-    let mut rows = connection
-        .sql_query(
-            "SELECT workspace_id, sequence_path, cycle_path, depends_on,
-                    sequence_generation, last_event_sequence
-             FROM coordination_sequence_edge_projection
-             ORDER BY workspace_id, sequence_path, cycle_path, depends_on",
-            Vec::<Value>::new(),
-        )
-        .await?;
+    let (sql, values) = projection_query(
+        "SELECT workspace_id, sequence_path, cycle_path, depends_on,
+                sequence_generation, last_event_sequence
+         FROM coordination_sequence_edge_projection",
+        "workspace_id, sequence_path, cycle_path, depends_on",
+        scope,
+    );
+    let mut rows = connection.sql_query(&sql, values).await?;
     while let Some(row) = rows.next().await? {
         edges.push(serde_json::json!({
             "workspace_id": row.get::<String>(0)?,
@@ -845,15 +948,14 @@ async fn projection_bytes(connection: &Connection) -> Result<Vec<u8>, LifecycleE
         }));
     }
     let mut candidates = Vec::new();
-    let mut rows = connection
-        .sql_query(
-            "SELECT workspace_id, sequence_path, generation, revision_id,
-                    sequence_digest, candidate_json, review_status, last_event_sequence
-             FROM coordination_sequence_candidate_projection
-             ORDER BY workspace_id, sequence_path, generation, sequence_digest",
-            Vec::<Value>::new(),
-        )
-        .await?;
+    let (sql, values) = projection_query(
+        "SELECT workspace_id, sequence_path, generation, revision_id,
+                sequence_digest, candidate_json, review_status, last_event_sequence
+         FROM coordination_sequence_candidate_projection",
+        "workspace_id, sequence_path, generation, sequence_digest",
+        scope,
+    );
+    let mut rows = connection.sql_query(&sql, values).await?;
     while let Some(row) = rows.next().await? {
         candidates.push(serde_json::json!({
             "workspace_id": row.get::<String>(0)?,
@@ -873,6 +975,26 @@ async fn projection_bytes(connection: &Connection) -> Result<Vec<u8>, LifecycleE
         "candidates": candidates,
     }))
     .map_err(LifecycleError::Serialize)
+}
+
+fn projection_query(
+    selection: &str,
+    order_by: &str,
+    scope: Option<(&WorkspaceId, &HierarchyPath)>,
+) -> (String, Vec<Value>) {
+    let (filter, values) = scope.map_or_else(
+        || ("", Vec::new()),
+        |(workspace_id, sequence_path)| {
+            (
+                " WHERE workspace_id = ? AND sequence_path = ?",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(sequence_path.to_string()),
+                ],
+            )
+        },
+    );
+    (format!("{selection}{filter} ORDER BY {order_by}"), values)
 }
 
 fn to_i64(value: u64) -> Result<i64, LifecycleError> {
