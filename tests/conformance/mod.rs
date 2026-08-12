@@ -23,6 +23,7 @@ mod lifecycle_oracle;
 mod metrics;
 mod process;
 mod protocol;
+mod reviewed_sequence_transport;
 mod scenario_assertion;
 mod scenario_capture;
 mod scenario_loader;

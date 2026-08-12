@@ -55,7 +55,7 @@ old generation and never exposes a second writer.
 
 The current schema identity is `surgeist-agent:coordination:v8`, with compiled
 schema contract digest
-`sha256:ed078d1889d67e28ec8de15b3f900fc03333f01aff7014c19ea45b998426c95f`.
+`sha256:f54a5fd463dddee4036a11bc3f4d3fac8c95a5fc4ccb4972ae377307a1982d35`.
 Before any write-capable open, the primary database and its WAL/SHM sidecars are
 classified as one family. A completely absent family initializes directly as
 the exact v8 catalog. An exact catalog with matching identity and digest reopens
@@ -88,6 +88,24 @@ The storage model contains:
 - Git worktree, basis, span, commit, operation, file, and append-only Git event
   records; and
 - projection metadata and bounded purge guards.
+
+Reviewed sequence declaration storage is an append-only
+`coordination_sequence_events` ledger whose only event kind is `edited`, plus
+immutable edit receipts and rebuildable graph, declaration, edge, and candidate
+projections. That reducer-supported `edited` event is the complete sequence
+event vocabulary. A successful edit records the exact generation, resulting workspace
+cursor, graph digest, and normalized declaration/edge payload. The catalog does
+not admit reducer-unsupported candidate or status event vocabulary. Candidate
+state (`draft`, `under_review`, `accepted`, or `superseded`) is derived from the
+authoritative document-revision and planning-review ledgers and pins the exact
+sequence generation, immutable revision, digest, and deterministic rendering.
+Restart and projection rebuild replay those facts; whole-workspace purge removes
+every sequence ledger, receipt, and projection row atomically.
+
+Publication availability is not stored as an independent status or public
+materialization. It is derived from the accepted explicit edge graph and exact
+verified predecessor receipts, partitioning declarations into available,
+blocked, withdrawn, and already-created work without creating cycle entities.
 
 Canonical v8 contains durable parent reauthoring sessions and receipts plus one
 workspace issue cursor, current issue content, normalized labels, attributes,

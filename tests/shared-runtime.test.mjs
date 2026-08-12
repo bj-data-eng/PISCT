@@ -67,6 +67,11 @@ const expectedDiscovery = {
   cacheScope: "private"
 };
 
+function schemaNodes(value) {
+  if (value === null || typeof value !== "object") return [];
+  return [value, ...Object.values(value).flatMap(schemaNodes)];
+}
+
 function withTimeout(promise, message) {
   let timer;
   const deadline = new Promise((_, reject) => {
@@ -257,6 +262,38 @@ test("two stdio clients share one coordination service and recover after leader 
       "destructiveHint", "idempotentHint", "openWorldHint", "readOnlyHint"
     ]);
   }
+  const sequenceEdit = leaderTools.find((tool) => tool.name === "coordinator_edit");
+  assert.deepEqual(Object.keys(sequenceEdit.inputSchema.properties).sort(), [
+    "dependency_operations",
+    "document_operations",
+    "expected_generation",
+    "expected_workspace_cursor",
+    "path",
+    "sequence_operations"
+  ]);
+  const sequenceNodes = schemaNodes(sequenceEdit.inputSchema.properties.sequence_operations);
+  assert(sequenceNodes.some((node) => node.minItems === 1 && node.maxItems === 128));
+  const operationValues = new Set(sequenceNodes.flatMap((node) => [
+    ...(node.enum ?? []),
+    ...(typeof node.const === "string" ? [node.const] : [])
+  ]));
+  assert.deepEqual([...operationValues].sort(), [
+    "add_predecessor", "declare_cycle", "remove_cycle", "remove_predecessor", "revise_cycle"
+  ]);
+  assert.match(
+    sequenceEdit.inputSchema.properties.expected_workspace_cursor.description,
+    /Required when the sequence batch.*declares at least one cycle/su
+  );
+  const receiptBranches = sequenceEdit.outputSchema.oneOf ?? sequenceEdit.outputSchema.anyOf;
+  assert.equal(receiptBranches.length, 2);
+  assert.deepEqual(
+    receiptBranches.map((branch) => Object.keys(branch.properties).sort()).sort(),
+    [
+      ["context_digest", "detail", "operation", "path", "publication_preparation", "review_report", "workspace_cursor"],
+      ["allocated_paths", "generation", "operation", "path", "sequence_digest", "workspace_cursor"]
+    ].sort()
+  );
+  assert.equal(leaderTools.some((tool) => tool.name === "sequence_availability"), false);
   assert.equal(leaderResources.length, 1);
   assert.deepEqual(followerResources, leaderResources);
   const resourceUri = leaderResources[0].uri;

@@ -1,0 +1,435 @@
+use std::collections::BTreeSet;
+
+use serde_json::{Value, json};
+
+use super::{
+    Action, EXPECTED_TOOLS, LifecycleScenario,
+    client::{ToolCallOutcome, ToolCallWireRecord},
+    contract::{validate_discovery, validate_sequence_shapes},
+    revision_paths,
+};
+
+pub(super) const SCENARIO_ID: &str = "reviewed-sequence-publication-availability";
+
+const RERUN: &str = "SURGEIST_CONFORMANCE_SCENARIO=reviewed-sequence-publication-availability \
+cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture";
+
+pub(super) fn run() -> Result<(), String> {
+    let mut scenario = LifecycleScenario::new(SCENARIO_ID, RERUN)?;
+    validate_contract(&mut scenario)?;
+
+    let author = scenario.start("P01", "Reviewed Sequence Transport")?;
+    require_action(
+        &scenario,
+        &author,
+        "coordinator",
+        "author",
+        "authored_planning",
+    )?;
+    author_fixture(&mut scenario, &author)?;
+
+    let follower = scenario.spawn_peer()?;
+    let edit_request = json!({
+        "path": "P01/I01/S01",
+        "expected_generation": 1,
+        "document_operations": [{
+            "operation": "insert",
+            "parent_section_id": null,
+            "ordinal": 2,
+            "heading": "Sequence authority",
+            "body": "The declaration graph is server-owned.",
+            "section_kind": "constraint"
+        }],
+        "dependency_operations": [],
+        "sequence_operations": [
+            declaration("Transport closure", "First handoff"),
+            declaration("Availability closure", "Published predecessor handoff"),
+            {
+                "operation": "add_predecessor",
+                "cycle_path": "P01/I01/S01/C03",
+                "depends_on": "P01/I01/S01/C02"
+            }
+        ],
+        "expected_workspace_cursor": 5
+    });
+    let edited = scenario.peer_call(&follower, "coordinator_edit", edit_request.clone())?;
+    let receipt = exact_sequence_receipt(&scenario, &edited, 2, 7)?;
+    let first_digest = required_string(&scenario, receipt, "sequence_digest")?;
+    if !first_digest.starts_with("sha256:") || first_digest.len() != 71 {
+        return Err(scenario.decorate(format!("invalid sequence digest {first_digest:?}")));
+    }
+    follower
+        .close()
+        .map_err(|error| scenario.decorate(format!("follower close failed: {error}")))?;
+
+    let before_stale = scenario.status("P01/I01/S01")?;
+    let mut stale_request = edit_request.clone();
+    stale_request["sequence_operations"][0]["title"] = json!("Changed stale declaration");
+    let stale = scenario.call_recorded("coordinator_edit", stale_request)?;
+    require_tool_failure(&scenario, &stale, "stale_generation")?;
+    let after_stale = scenario.status("P01/I01/S01")?;
+    require_equal(
+        &scenario,
+        &before_stale,
+        &after_stale,
+        "stale sequence edit",
+    )?;
+
+    let invalid_request = json!({
+        "path": "P01/I01/S01",
+        "expected_generation": 2,
+        "document_operations": [],
+        "dependency_operations": [],
+        "sequence_operations": [{
+            "operation": "add_predecessor",
+            "cycle_path": "P01/I01/S01/C02",
+            "depends_on": "P01/I01/S01/C02"
+        }]
+    });
+    let invalid = scenario.call_recorded("coordinator_edit", invalid_request)?;
+    require_tool_failure(&scenario, &invalid, "invalid_input")?;
+    let mixed_dependencies = json!({
+        "path": "P01/I01/S01",
+        "expected_generation": 2,
+        "document_operations": [],
+        "dependency_operations": [{"operation": "add", "depends_on": "P01/I01/S01/C02"}],
+        "sequence_operations": [{
+            "operation": "remove_predecessor",
+            "cycle_path": "P01/I01/S01/C03",
+            "depends_on": "P01/I01/S01/C02"
+        }]
+    });
+    let mixed = scenario.call_recorded("coordinator_edit", mixed_dependencies)?;
+    require_tool_failure(&scenario, &mixed, "invalid_input")?;
+    let after_invalid = scenario.status("P01/I01/S01")?;
+    require_equal(
+        &scenario,
+        &before_stale,
+        &after_invalid,
+        "invalid sequence batches",
+    )?;
+
+    let unknown = scenario.call_recorded(
+        "coordinator_edit",
+        json!({
+            "path": "P01/I01/S01",
+            "expected_generation": 2,
+            "document_operations": [],
+            "dependency_operations": [],
+            "sequence_operations": [],
+            "unexpected": true
+        }),
+    )?;
+    let unknown_result = unknown
+        .raw_response
+        .get("result")
+        .ok_or_else(|| scenario.decorate("unknown edit field omitted its raw MCP result"))?;
+    if unknown_result.get("isError").and_then(Value::as_bool) != Some(true)
+        || !unknown_result
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .is_some_and(|text| text.contains("unknown field `unexpected`"))
+    {
+        return Err(scenario.decorate(format!(
+            "unknown edit field did not fail in the raw closed-schema result: {}",
+            unknown.raw_response
+        )));
+    }
+
+    scenario.restart()?;
+    let revised = scenario.call(
+        "coordinator_edit",
+        json!({
+            "path": "P01/I01/S01",
+            "expected_generation": 2,
+            "document_operations": [],
+            "dependency_operations": [],
+            "sequence_operations": [{
+                "operation": "revise_cycle",
+                "path": "P01/I01/S01/C03",
+                "title": "Availability closure after replay",
+                "outcome": "Prove exact receipt-backed readiness partitions",
+                "repository": "surgeist-agent",
+                "specification_sections": ["P09-S09.2"],
+                "entry_conditions": ["Reviewed predecessor graph"],
+                "exit_evidence": ["Verified publication basis"],
+                "handoff": "C05 receives availability only"
+            }]
+        }),
+    )?;
+    let revised_receipt = exact_sequence_receipt(&scenario, &revised, 3, 7)?;
+    let revised_digest = required_string(&scenario, revised_receipt, "sequence_digest")?;
+    if revised_digest == first_digest {
+        return Err(scenario.decorate("semantic revision retained the prior graph digest"));
+    }
+
+    for (path, generation) in [
+        ("P01", 1),
+        ("P01/I01", 1),
+        ("P01/I01/S01", 3),
+        ("P01/I01/S01/C01", 1),
+        ("P01/I01/S01/C01/T01", 1),
+    ] {
+        scenario.publish_revision(path, generation)?;
+    }
+    scenario.publish_snapshot("P01", &revision_paths("P01", 1, 1))?;
+    scenario.submit(&author, "completed")?;
+    scenario.submit(&author, "accepted")?;
+
+    let review = scenario.next("P01")?;
+    require_action(&scenario, &review, "reviewer", "review", "planning_review")?;
+    let prompt = scenario.prompt(&review)?;
+    let frozen = sequence_candidate(&scenario, &prompt)?.clone();
+    validate_frozen_candidate(&scenario, &frozen, &revised_digest)?;
+    scenario.restart()?;
+    let restarted_prompt = scenario.prompt(&review)?;
+    let restarted = sequence_candidate(&scenario, &restarted_prompt)?;
+    require_equal(
+        &scenario,
+        &frozen,
+        restarted,
+        "restarted immutable sequence candidate",
+    )?;
+    scenario.submit(&review, "completed")?;
+    scenario.submit(&review, "accepted")?;
+
+    for declaration_path in ["P01/I01/S01/C02", "P01/I01/S01/C03"] {
+        let absent = scenario.call_rejected(
+            "coordinator_status",
+            json!({"path": declaration_path, "format": "json"}),
+        )?;
+        let failure = absent
+            .structured_tool_failure()
+            .map_err(|error| scenario.decorate(error))?;
+        if failure.get("code").and_then(Value::as_str) != Some("coordination_rejected")
+            || !failure
+                .get("message")
+                .and_then(Value::as_str)
+                .is_some_and(|message| message.contains("does not exist"))
+        {
+            return Err(scenario.decorate(format!(
+                "declaration created lifecycle work at {declaration_path}: {failure}"
+            )));
+        }
+    }
+
+    let preview = scenario.call("admin_purge", json!({"path": "P01"}))?;
+    let confirmation = preview
+        .pointer("/structuredContent/confirmation")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate("purge preview omitted confirmation"))?
+        .to_owned();
+    let purged = scenario.call(
+        "admin_purge",
+        json!({"path": "P01", "confirmation": confirmation}),
+    )?;
+    if purged
+        .pointer("/structuredContent/purged")
+        .and_then(Value::as_bool)
+        != Some(true)
+    {
+        return Err(scenario.decorate(format!("sequence workspace purge failed: {purged}")));
+    }
+    scenario.restart()?;
+    let absent = scenario.call("coordinator_status", json!({"format": "json"}))?;
+    if absent
+        .pointer("/structuredContent/workspace/registered")
+        .and_then(Value::as_bool)
+        != Some(false)
+    {
+        return Err(scenario.decorate(format!(
+            "purged sequence authority reappeared after restart: {absent}"
+        )));
+    }
+
+    scenario.finish()
+}
+
+fn validate_contract(scenario: &mut LifecycleScenario) -> Result<(), String> {
+    let tools = scenario.request("tools/list", json!({}))?;
+    let resources = scenario.request("resources/list", json!({}))?;
+    validate_discovery(&tools, &resources).map_err(|error| scenario.decorate(error))?;
+    validate_sequence_shapes(&tools).map_err(|error| scenario.decorate(error))?;
+    let names = tools
+        .get("tools")
+        .and_then(Value::as_array)
+        .ok_or_else(|| scenario.decorate("tools/list omitted descriptors"))?
+        .iter()
+        .filter_map(|tool| tool.get("name").and_then(Value::as_str))
+        .collect::<BTreeSet<_>>();
+    let expected = EXPECTED_TOOLS.iter().map(|tool| tool.name).collect();
+    if names != expected {
+        return Err(scenario.decorate(format!(
+            "sequence transport changed tool inventory: {names:?}"
+        )));
+    }
+    let encoded = tools.to_string();
+    if encoded.contains("sequence_availability") || encoded.contains("materialize_sequence") {
+        return Err(scenario.decorate("C05 availability or materialization escaped discovery"));
+    }
+    Ok(())
+}
+
+fn author_fixture(scenario: &mut LifecycleScenario, author: &Action) -> Result<(), String> {
+    scenario.insert_objective("P01", "Review the explicit sequence graph.")?;
+    for (path, title) in [
+        ("P01/I01", "Sequence Initiative"),
+        ("P01/I01/S01", "Reviewed Sequence"),
+        ("P01/I01/S01/C01", "Existing Cycle"),
+        ("P01/I01/S01/C01/T01", "Existing Task"),
+    ] {
+        scenario.create_document_from_author(path, title, author)?;
+        scenario.insert_objective(path, &format!("Complete {path}."))?;
+    }
+    Ok(())
+}
+
+fn declaration(title: &str, handoff: &str) -> Value {
+    json!({
+        "operation": "declare_cycle",
+        "title": title,
+        "outcome": "Implement one bounded reviewed cycle",
+        "repository": "surgeist-agent",
+        "specification_sections": ["P09-S09.2"],
+        "entry_conditions": ["Reviewed declaration graph"],
+        "exit_evidence": ["Published authority main"],
+        "handoff": handoff
+    })
+}
+
+fn exact_sequence_receipt<'a>(
+    scenario: &LifecycleScenario,
+    response: &'a Value,
+    generation: u64,
+    cursor: u64,
+) -> Result<&'a Value, String> {
+    let result = response
+        .get("structuredContent")
+        .ok_or_else(|| scenario.decorate("sequence edit omitted structuredContent"))?;
+    let fields = result
+        .as_object()
+        .ok_or_else(|| scenario.decorate("sequence receipt is not an object"))?
+        .keys()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    let expected = BTreeSet::from([
+        "allocated_paths",
+        "generation",
+        "operation",
+        "path",
+        "sequence_digest",
+        "workspace_cursor",
+    ]);
+    if fields != expected
+        || result.get("operation").and_then(Value::as_str) != Some("sequence_edited")
+        || result.get("path").and_then(Value::as_str) != Some("P01/I01/S01")
+        || result.get("generation").and_then(Value::as_u64) != Some(generation)
+        || result.get("workspace_cursor").and_then(Value::as_u64) != Some(cursor)
+    {
+        return Err(scenario.decorate(format!("sequence receipt drifted: {result}")));
+    }
+    Ok(result)
+}
+
+fn require_tool_failure(
+    scenario: &LifecycleScenario,
+    record: &ToolCallWireRecord,
+    expected_code: &str,
+) -> Result<(), String> {
+    let ToolCallOutcome::Failure(error) = &record.outcome else {
+        return Err(scenario.decorate(format!("expected {expected_code} failure: {record:?}")));
+    };
+    let failure = error
+        .structured_tool_failure()
+        .map_err(|detail| scenario.decorate(detail))?;
+    if failure.get("code").and_then(Value::as_str) != Some(expected_code) {
+        return Err(scenario.decorate(format!("expected {expected_code}, observed {failure}")));
+    }
+    Ok(())
+}
+
+fn sequence_candidate<'a>(
+    scenario: &LifecycleScenario,
+    prompt: &'a Value,
+) -> Result<&'a Value, String> {
+    let candidates = prompt
+        .pointer("/structuredContent/sequence_candidates")
+        .and_then(Value::as_array)
+        .ok_or_else(|| scenario.decorate("reviewer prompt omitted sequence_candidates"))?;
+    if candidates.len() != 1 {
+        return Err(scenario.decorate(format!(
+            "reviewer prompt expected one sequence candidate: {candidates:?}"
+        )));
+    }
+    Ok(&candidates[0])
+}
+
+fn validate_frozen_candidate(
+    scenario: &LifecycleScenario,
+    candidate: &Value,
+    expected_digest: &str,
+) -> Result<(), String> {
+    if candidate.get("sequence_path").and_then(Value::as_str) != Some("P01/I01/S01")
+        || candidate.get("generation").and_then(Value::as_u64) != Some(3)
+        || candidate.get("revision_path").and_then(Value::as_str) != Some("P01/I01/S01/V01")
+        || candidate.get("sequence_digest").and_then(Value::as_str) != Some(expected_digest)
+    {
+        return Err(scenario.decorate(format!("frozen sequence identity drifted: {candidate}")));
+    }
+    let markdown = candidate
+        .get("markdown")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate("frozen candidate omitted markdown"))?;
+    let first = markdown
+        .find("`P01/I01/S01/C02`")
+        .ok_or_else(|| scenario.decorate("render omitted C02"))?;
+    let second = markdown
+        .find("`P01/I01/S01/C03`")
+        .ok_or_else(|| scenario.decorate("render omitted C03"))?;
+    if first >= second
+        || !markdown.contains("1. `P01/I01/S01/C03` depends on `P01/I01/S01/C02`")
+        || !markdown.contains(expected_digest)
+    {
+        return Err(scenario.decorate(format!("sequence rendering drifted: {markdown}")));
+    }
+    Ok(())
+}
+
+fn require_action(
+    scenario: &LifecycleScenario,
+    action: &Action,
+    role: &str,
+    operation: &str,
+    stage: &str,
+) -> Result<(), String> {
+    if action.role != role || action.action != operation || action.stage != stage {
+        return Err(scenario.decorate(format!("unexpected action: {action:?}")));
+    }
+    Ok(())
+}
+
+fn required_string(
+    scenario: &LifecycleScenario,
+    value: &Value,
+    field: &str,
+) -> Result<String, String> {
+    value
+        .get(field)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| scenario.decorate(format!("missing string {field}: {value}")))
+}
+
+fn require_equal(
+    scenario: &LifecycleScenario,
+    left: &Value,
+    right: &Value,
+    label: &str,
+) -> Result<(), String> {
+    if left != right {
+        return Err(scenario.decorate(format!(
+            "{label} changed observable state: before={left}, after={right}"
+        )));
+    }
+    Ok(())
+}

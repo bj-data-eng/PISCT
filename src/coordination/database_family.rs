@@ -1753,6 +1753,18 @@ mod tests {
                 && object_names.contains("coordination_sequence_receipts_no_update"),
             "authoritative issue and sequence rows must be immutable"
         );
+        let sequence_event_schema = query_text_rows(
+            &connection,
+            "SELECT sql FROM sqlite_schema WHERE type = 'table' \
+             AND name = 'coordination_sequence_events'",
+            1,
+        )
+        .await;
+        assert_eq!(sequence_event_schema.len(), 1);
+        assert!(
+            sequence_event_schema[0][0].contains("kind = 'edited'"),
+            "the compiled sequence event vocabulary must expose only reducer-owned edited facts"
+        );
         assert!(issue_cursors(&database).await.is_empty());
     }
 

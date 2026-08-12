@@ -15,7 +15,7 @@ publication, purge, or direct-database authority.
 - The append-only command ledger owns accepted coordination history.
 - The local store uses exact `surgeist-agent:coordination:v8`, with compiled
   schema contract digest
-  `sha256:ed078d1889d67e28ec8de15b3f900fc03333f01aff7014c19ea45b998426c95f`.
+  `sha256:f54a5fd463dddee4036a11bc3f4d3fac8c95a5fc4ccb4972ae377307a1982d35`.
   A completely absent database family initializes directly as that exact
   catalog. Every pre-v8, partial, extra, altered, future, unavailable, or corrupt
   family fails closed without migration, reset, overwrite, or a published store
@@ -244,6 +244,28 @@ planning revision may interrupt implementation, but the plane invalidates only
 actions whose frozen planning context changed and their dependent closure,
 releases their reservations, and requires the replacement planning review before
 work resumes.
+
+### Reviewed Sequence Declaration Flow
+
+At an existing S path, use `coordinator_edit` with one through 128 closed
+`declare_cycle`, `revise_cycle`, `remove_cycle`, `add_predecessor`, or `remove_predecessor`
+operations. Document edits may be included in the same atomic generation.
+Dependency edits are task-only and inapplicable to this batch. Copy the exact
+live allocation cursor when a declaration is present and omit it otherwise;
+after `stale_generation` or `stale_workspace_cursor`, reread authority and
+rebuild the complete request. Invalid, stale, and inapplicable requests write
+nothing. Retain the returned `sequence_edited` generation, workspace cursor,
+allocated paths, and sequence digest. A declaration does not create cycle work, a document, an
+assignment, or a file.
+
+Publish the S document revision to freeze one candidate identity containing the
+sequence generation, immutable revision, graph digest, and deterministic
+Markdown. Planning review evaluates that exact identity; a clean decision
+accepts it and revised authoring supersedes it. Availability is internal derived
+state from explicit accepted edges and exact verified predecessor receipts.
+There is no public availability/materialization tool and no caller-owned status
+to persist. Restart, rebuild, and purge preserve or remove sequence state through
+the coordination ledger and projections.
 
 ## Role Flow
 

@@ -196,11 +196,6 @@ pub(super) async fn validated_current_graph(
 
     let graph_key = format!("{}\u{0}{}", workspace_id, sequence_path);
     let Some(graph) = state.graphs.get(&graph_key) else {
-        if expected_generation != 0 {
-            return Err(LifecycleError::Corrupt(
-                "sequence authority and document generation differ".into(),
-            ));
-        }
         return Ok(ValidatedSequenceGraph {
             sequence_digest: String::new(),
             declarations: Vec::new(),

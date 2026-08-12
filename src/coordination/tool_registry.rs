@@ -386,15 +386,15 @@ const COORDINATOR_REOPEN_USAGE: ToolUsage = ToolUsage::new(
 );
 const COORDINATOR_EDIT_USAGE: ToolUsage = ToolUsage::new(
     "Existing P/I/S/C/T document path; sequence operations apply only to S paths, and dependency operations remain task-only.",
-    "The caller workspace is registered, expected_generation matches the document or dependency state, and dependency operations are absent when sequence operations are present.",
-    "Atomically applies document and sequence authoring; legacy task dependency edits remain supported but cannot be combined with sequence operations.",
-    "Read the current document or status, rebuild the complete atomic batch with the fresh generation, and retry.",
-    r#"{"path":"P01/I01","expected_generation":1,"document_operations":[{"operation":"replace","section_id":"018f0000-0000-7000-8000-000000000001","heading":"Objective","body":"Updated objective.","section_kind":"objective"}],"dependency_operations":[]}"#,
+    "The caller workspace is registered, expected_generation matches the live document/sequence generation, dependency operations are absent for sequence edits, and expected_workspace_cursor is present exactly when a declaration allocates a path.",
+    "Atomically applies document and sequence authoring for reviewed declarations and returns either the exact document receipt or sequence_edited generation, workspace cursor, allocated paths, and sequence digest; legacy task dependency edits remain supported but cannot be combined with sequence operations, and declarations never create lifecycle cycle work.",
+    "Read the current document or status after stale_generation or stale_workspace_cursor, then rebuild the complete atomic batch; invalid or inapplicable batches write nothing.",
+    r#"{"path":"P01/I01/S01","expected_generation":0,"document_operations":[],"dependency_operations":[],"sequence_operations":[{"operation":"declare_cycle","title":"Build","outcome":"Implement one bounded cycle","repository":"surgeist-agent","specification_sections":["P09-S09.2"],"entry_conditions":["Reviewed sequence"],"exit_evidence":["Published main"],"handoff":"Review handoff"}],"expected_workspace_cursor":3}"#,
 );
 const COORDINATOR_PUBLISH_USAGE: ToolUsage = ToolUsage::new(
     "Document revision: P/I/S/C/T. Planning snapshot and publication: project Pxx. Snapshot members: immutable P/I/S/C/T/Vxx paths.",
     "The command variant has exact generations or revisions; publication variants own the checked-out authorized-publication action and frozen snapshot.",
-    "Publishes an immutable revision or snapshot, or prepares/attests one journaled publication operation.",
+    "Publishes an immutable revision or snapshot, or prepares/attests one journaled publication operation; an S revision freezes its reviewed sequence generation, revision, graph digest, and deterministic rendering.",
     "Read coordinator_status before retrying; reconcile any recorded publication state with its exact digest and expected HEAD.",
     r#"{"command":{"operation":"document_revision","path":"P01/I01","expected_generation":1}}"#,
 );
@@ -408,7 +408,7 @@ const COORDINATOR_VERIFY_USAGE: ToolUsage = ToolUsage::new(
 const COORDINATOR_SUBMIT_USAGE: ToolUsage = ToolUsage::new(
     "Exact checked-out P/I/S/C/T assignment path; never a Vxx revision path.",
     "Generation and context match; terminal outcomes have a complete passing required gate where applicable; owned Git scope is stable.",
-    "Records one outcome, derives and persists any owned Git span, releases the reservation, and advances only legal lifecycle state.",
+    "Records one outcome, derives and persists any owned Git span, releases the reservation, and advances only legal lifecycle state; a clean planning review accepts the exact frozen sequence candidate identity.",
     "Because submission is stateful, read coordinator_status before any retry and use the current generation only.",
     r#"{"path":"P01/I01/S01/C01/T01","generation":1,"context_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","outcome":"completed"}"#,
 );

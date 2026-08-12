@@ -137,6 +137,31 @@ For development of this crate, pass one operation name followed by `--help` to
 opening Turso or starting the runtime. An operation name without `--help` is
 rejected.
 
+## Reviewed Sequence Declarations
+
+`coordinator_edit` accepts `sequence_operations` only at an existing S path.
+The closed one-through-128 operation union is `declare_cycle`, `revise_cycle`,
+`remove_cycle`, `add_predecessor`, and `remove_predecessor`. Document operations may share
+the batch and its live `expected_generation`; task-only dependency operations
+are inapplicable and make the whole request fail with `invalid_input` and no
+write. `expected_workspace_cursor` is required exactly when a declaration
+allocates a canonical cycle path and must otherwise be omitted. A stale
+generation or allocation cursor returns its typed stale failure without writes.
+
+The sequence success branch is exactly `operation: "sequence_edited"`, `path`,
+`generation`, `workspace_cursor`, `allocated_paths`, and `sequence_digest`; the alternative
+document-edit receipt remains closed and distinct. A declaration reserves an
+identity inside the reviewed graph but does not create lifecycle cycle work,
+documents, actions, assignments, or files.
+
+Publishing the sequence document freezes the candidate's exact generation,
+immutable revision, graph digest, and deterministic Markdown rendering.
+`reviewer_prompt` reads that identity, restart and rebuild preserve it, and a
+clean planning-review submission accepts it exactly. Replacement authoring
+supersedes the old candidate. Availability remains an internal derivation from
+accepted explicit edges and exact verified predecessor receipts; the 28-tool
+catalog deliberately has no availability or materialization operation.
+
 ## Completed-Parent Reauthoring
 
 `coordinator_reopen` accepts a closed request containing one canonical P/I/S/C

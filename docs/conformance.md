@@ -162,3 +162,21 @@ validated path, and runs the current Node suite. Those Node clients also use
 metadata only for stateful tools, compare leader/follower result shapes, exercise
 leader replacement and high contention, and finish with their owned processes
 and disposable resources reaped.
+
+The fast `reviewed-sequence-publication-availability` scenario exercises the
+compiled sequence schema and exact 28-tool catalog through real stdio. It proves
+direct and authenticated-follower mixed edits, exact receipts, stale/invalid
+whole-batch rollback, immutable frozen review rendering, restart/rebuild replay,
+purge, declaration-without-cycle-work, and the absence of a public availability
+surface. Run only that scenario with:
+
+```sh
+SURGEIST_CONFORMANCE_SCENARIO=reviewed-sequence-publication-availability cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
+```
+
+`checks/node-tests` independently pins the coordinator-edit sequence operation
+union, cursor rule, closed receipt alternatives, exact tool inventory, and no
+availability tool across leader and follower descriptors. The catalog-family
+tests pin the ledger vocabulary to the reducer-supported `edited` event and the
+compiled guidance check binds documentation and bundled guidance to the current
+schema identity and digest.

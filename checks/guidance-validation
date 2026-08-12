@@ -317,6 +317,8 @@ required_anchors = {
         "exact 28-operation surface",
         "one complete `--next` JSON request",
         "explicitly transitional structured surfaces until C07",
+        "Reviewed Sequence Declarations",
+        "There is no public availability tool",
     ],
     "docs/mcp-reference.md": [
         "Structured Planning-Review Decisions",
@@ -350,6 +352,8 @@ required_anchors = {
         "Shared Runtime Cleanup",
         "copyable source/locator rows",
         "tools/list` alone owns finalized closed schemas",
+        "Reviewed Sequence Declarations",
+        "sequence_edited",
     ],
     "docs/storage.md": [
         schema_identity,
@@ -364,6 +368,8 @@ required_anchors = {
         "MCP `2026-07-28`",
         "never exposes a second writer",
         "C03 adds no relation or migration",
+        "coordination_sequence_events",
+        "reducer-supported `edited` event",
     ],
     "docs/dashboard.md": [
         "bounded current-summary read model",
@@ -414,6 +420,8 @@ required_anchors = {
         "worker's one current trusted worktree map",
         "reviewer's one current",
         "Copy a complete `--next` JSON request unchanged",
+        "Reviewed Sequence Declaration Flow",
+        "There is no public availability/materialization tool",
     ],
     "docs/conformance.md": [
         "exact 28-tool inventory",
@@ -438,6 +446,8 @@ required_anchors = {
         "complete `resultType`",
         "concise-document-evidence-transport",
         "semantic help without a structured mirror",
+        "reviewed-sequence-publication-availability",
+        "reducer-supported `edited` event",
     ],
 }
 for path, anchors in required_anchors.items():
@@ -482,6 +492,8 @@ for anchor in [
     "issue records remain independent from lifecycle authority",
     "stateless MCP 2026-07-28 and RMCP 3.1.2",
     "fresh request metadata",
+    "Author reviewed sequence declarations atomically",
+    "without pre-creating cycle work or exposing an availability tool",
     "Copy document search continuations exactly",
     "remain transitional structured surfaces",
 ]:

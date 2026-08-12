@@ -677,13 +677,21 @@ pub mod issue_contract {
 pub struct CoordinatorEditRequest {
     pub path: String,
     pub expected_generation: u64,
+    /// Ordered document edits sharing the same live generation and transaction
+    /// as any sequence edits.
     #[serde(default)]
     pub document_operations: Vec<DocumentEditInput>,
+    /// Legacy task-only dependency edits. A nonempty list is inapplicable to
+    /// sequence authoring and is rejected atomically with no writes.
     #[serde(default)]
     pub dependency_operations: Vec<DependencyEditInput>,
+    /// Ordered sequence-authoring edits. They apply only to a sequence path and
+    /// never create cycle entities, documents, actions, assignments, or files.
     #[serde(default)]
     #[schemars(length(min = 1, max = 128))]
     pub sequence_operations: Vec<SequenceEditInput>,
+    /// Exact workspace allocation cursor. Required when the sequence batch
+    /// declares at least one cycle and otherwise omitted.
     #[serde(default, deserialize_with = "deserialize_optional_public_cursor")]
     #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
     pub expected_workspace_cursor: Option<u64>,
@@ -1314,77 +1322,35 @@ pub struct SequenceEditResult {
     pub sequence_digest: String,
 }
 
+/// Closed edit receipt union. Sequence authoring returns exactly the
+/// `sequence_edited` receipt; document and legacy task-dependency authoring
+/// returns exactly the ordinary operation receipt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CoordinatorEditResult {
-    pub operation: String,
-    pub path: String,
-    #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
-    pub workspace_cursor: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
-    pub generation: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(length(max = 128))]
-    pub allocated_paths: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sequence_digest: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub context_digest: Option<Option<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub review_report: Option<PlanningReviewReceiptView>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub publication_preparation: Option<PublicationPreparationView>,
+#[serde(untagged)]
+pub enum CoordinatorEditResult {
+    Sequence(SequenceEditResult),
+    Document(OperationResult),
 }
 
 impl From<SequenceEditResult> for CoordinatorEditResult {
     fn from(result: SequenceEditResult) -> Self {
-        Self {
-            operation: result.operation,
-            path: result.path,
-            workspace_cursor: result.workspace_cursor,
-            generation: Some(result.generation),
-            allocated_paths: Some(result.allocated_paths),
-            sequence_digest: Some(result.sequence_digest),
-            context_digest: None,
-            detail: None,
-            review_report: None,
-            publication_preparation: None,
-        }
+        Self::Sequence(result)
     }
 }
 
 impl From<OperationResult> for CoordinatorEditResult {
     fn from(result: OperationResult) -> Self {
-        Self {
-            operation: result.operation,
-            path: result.path,
-            workspace_cursor: result.workspace_cursor,
-            generation: None,
-            allocated_paths: None,
-            sequence_digest: None,
-            context_digest: Some(result.context_digest),
-            detail: Some(result.detail),
-            review_report: result.review_report,
-            publication_preparation: result.publication_preparation,
-        }
+        Self::Document(result)
     }
 }
 
 #[cfg(test)]
 impl CoordinatorEditResult {
     pub fn into_operation_result(self) -> Option<OperationResult> {
-        Some(OperationResult {
-            path: self.path,
-            operation: self.operation,
-            workspace_cursor: self.workspace_cursor,
-            context_digest: self.context_digest?,
-            detail: self.detail?,
-            review_report: self.review_report,
-            publication_preparation: self.publication_preparation,
-        })
+        match self {
+            Self::Document(result) => Some(result),
+            Self::Sequence(_) => None,
+        }
     }
 }
 

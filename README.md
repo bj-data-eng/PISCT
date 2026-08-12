@@ -41,7 +41,7 @@ See [coordination authority](docs/coordination-authority.md), the
 
 The current local schema identity is `surgeist-agent:coordination:v8`, with
 compiled schema contract digest
-`sha256:ed078d1889d67e28ec8de15b3f900fc03333f01aff7014c19ea45b998426c95f`.
+`sha256:f54a5fd463dddee4036a11bc3f4d3fac8c95a5fc4ccb4972ae377307a1982d35`.
 A completely absent database family initializes directly as that exact catalog.
 Every pre-v8, partial, extra, altered, future, unavailable, or corrupt family
 fails closed without migration, reset, overwrite, or a published store/runtime
@@ -59,6 +59,29 @@ strict manifest v2 packet, validates the complete allocation history, and
 commits one receipt-backed import or no state. A successful create or import
 advances the target workspace allocation cursor exactly once; document,
 lifecycle, verification, and Git operations do not advance it.
+
+### Reviewed Sequence Declarations
+
+`coordinator_edit` authors a reviewed sequence graph at an existing S path. A
+closed batch contains one through 128 `declare_cycle`, `revise_cycle`,
+`remove_cycle`, `add_predecessor`, or `remove_predecessor` operations and may include
+document edits in the same generation and transaction. The exact live workspace
+cursor is required when any operation declares a cycle and must otherwise be
+omitted. Task-only dependency operations are inapplicable to sequence authoring;
+stale, invalid, or inapplicable batches write nothing. Success returns only the
+`sequence_edited` path, generation, resulting workspace cursor, allocated paths,
+and `sequence_digest`. Declarations reserve canonical cycle paths but create no cycle
+entity, document, action, assignment, or file.
+
+Publishing the S document revision freezes one candidate identity: sequence
+generation, immutable revision path, graph digest, and deterministic Markdown
+rendering. Planning review reads that exact frozen candidate; a clean decision
+accepts that identity, while replacement authoring produces a different
+candidate. Restart and projection rebuild reproduce the same graph and candidate,
+and whole-workspace purge removes their ledger and projection rows. Publication
+availability is an internal derived partition over explicit graph edges and
+exact verified predecessor receipts. There is no public availability tool or
+materialized availability authority.
 
 Canonical Git common-directory identity derives the full `WorkspaceProvenanceKey`,
 a `repo-sha256:` value with 64 lowercase hexadecimal digits. That full value

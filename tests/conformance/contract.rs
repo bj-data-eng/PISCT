@@ -96,8 +96,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         false,
         false,
-        0x9b57_8042_bcfe_664c,
-        0x0ce8_1a23_bab9_7e0f,
+        0x7df5_88c6_11d6_6a63,
+        0x3398_e981_46e7_d93a,
     ),
     expected_tool(
         "coordinator_generate",
@@ -114,7 +114,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0xba2b_19d7_2963_f07d,
+        0x145f_5730_4638_59b5,
         0xab73_673d_ac51_6ed9,
     ),
     expected_tool(
@@ -123,7 +123,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0xa9f4_4043_d661_2c6d,
+        0x377f_cb81_945b_0dc5,
         0xea82_08b2_1564_1635,
     ),
     expected_tool(
@@ -133,7 +133,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         0x3986_150c_dcff_5739,
-        0x513c_29d5_d78c_09ad,
+        0x8020_c7bf_1184_ca1d,
     ),
     expected_tool(
         "coordinator_reopen",
@@ -159,7 +159,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x80be_ad7c_42e2_26bb,
+        0x9711_095d_bd7d_7393,
         0x883c_d373_d44f_debb,
     ),
     expected_tool(
@@ -169,7 +169,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         false,
         0xb0b3_c4e4_eeb1_6fae,
-        0x3222_7146_b9de_5bc1,
+        0x711c_e910_63de_efce,
     ),
     expected_tool(
         "coordinator_verify",
@@ -258,7 +258,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0xac9b_0d01_dde8_7cda,
+        0x7825_79c7_b05b_9b42,
         0x981f_4405_aa92_3971,
     ),
     expected_tool(
@@ -285,7 +285,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x5c04_6984_a95d_0960,
+        0x4991_1774_b47e_64c8,
         0x247c_815a_846b_7f4a,
     ),
     expected_tool(
@@ -788,6 +788,166 @@ pub(crate) fn validate_structured_review_shapes(tools_result: &Value) -> Result<
     )
 }
 
+pub(crate) fn validate_sequence_shapes(tools_result: &Value) -> Result<(), String> {
+    let tools = tools_result
+        .get("tools")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "tools/list omitted its tools array".to_owned())?;
+    let edit = named_tool(tools, "coordinator_edit")?;
+    let input = edit
+        .get("inputSchema")
+        .ok_or_else(|| "coordinator_edit omitted inputSchema".to_owned())?;
+    require_property_names(
+        input,
+        &[
+            "dependency_operations",
+            "document_operations",
+            "expected_generation",
+            "expected_workspace_cursor",
+            "path",
+            "sequence_operations",
+        ],
+        "coordinator_edit input",
+    )?;
+    require_required_names(
+        input,
+        &["expected_generation", "path"],
+        "coordinator_edit input",
+    )?;
+    require_array_bounds(
+        input,
+        "sequence_operations",
+        1,
+        128,
+        "coordinator_edit sequence_operations",
+    )?;
+    let cursor_description = input
+        .pointer("/properties/expected_workspace_cursor/description")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !cursor_description.contains("Required when the sequence batch declares")
+        || !cursor_description.contains("otherwise omitted")
+    {
+        return Err(format!(
+            "coordinator_edit cursor rule is absent from compiled schema: {cursor_description:?}"
+        ));
+    }
+    let dependency_description = input
+        .pointer("/properties/dependency_operations/description")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !dependency_description.contains("inapplicable to sequence authoring")
+        || !dependency_description.contains("no writes")
+    {
+        return Err(format!(
+            "coordinator_edit dependency rule is absent from compiled schema: {dependency_description:?}"
+        ));
+    }
+    let operation_values = string_values_for_key(
+        input
+            .pointer("/properties/sequence_operations/items")
+            .ok_or_else(|| "coordinator_edit omitted sequence operation items".to_owned())?,
+        "operation",
+    );
+    let expected_operations = BTreeSet::from([
+        "add_predecessor",
+        "declare_cycle",
+        "remove_cycle",
+        "remove_predecessor",
+        "revise_cycle",
+    ]);
+    if operation_values != expected_operations {
+        return Err(format!(
+            "coordinator_edit sequence operation union drift: {operation_values:?}"
+        ));
+    }
+
+    let output = edit
+        .get("outputSchema")
+        .ok_or_else(|| "coordinator_edit omitted outputSchema".to_owned())?;
+    let sequence_receipt = object_schema_with_property(output, "sequence_digest")?;
+    require_property_names(
+        sequence_receipt,
+        &[
+            "allocated_paths",
+            "generation",
+            "operation",
+            "path",
+            "sequence_digest",
+            "workspace_cursor",
+        ],
+        "coordinator_edit sequence receipt",
+    )?;
+    require_required_names(
+        sequence_receipt,
+        &[
+            "allocated_paths",
+            "generation",
+            "operation",
+            "path",
+            "sequence_digest",
+            "workspace_cursor",
+        ],
+        "coordinator_edit sequence receipt",
+    )?;
+    let document_receipt = object_schema_with_property(output, "context_digest")?;
+    require_property_names(
+        document_receipt,
+        &[
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "publication_preparation",
+            "review_report",
+            "workspace_cursor",
+        ],
+        "coordinator_edit document receipt",
+    )?;
+    if sequence_receipt == document_receipt {
+        return Err(
+            "coordinator_edit receipt alternatives collapsed into one optional shape".into(),
+        );
+    }
+    Ok(())
+}
+
+fn string_values_for_key<'a>(value: &'a Value, key: &str) -> BTreeSet<&'a str> {
+    let mut values = BTreeSet::new();
+    match value {
+        Value::Object(object) => {
+            if let Some(property) = object
+                .get("properties")
+                .and_then(Value::as_object)
+                .and_then(|properties| properties.get(key))
+            {
+                if let Some(value) = property.get("const").and_then(Value::as_str) {
+                    values.insert(value);
+                }
+                if let Some(variants) = property.get("enum").and_then(Value::as_array) {
+                    values.extend(variants.iter().filter_map(Value::as_str));
+                }
+            }
+            for nested in object.values() {
+                values.extend(string_values_for_key(nested, key));
+            }
+        }
+        Value::Array(array) => {
+            for nested in array {
+                values.extend(string_values_for_key(nested, key));
+            }
+        }
+        _ => {}
+    }
+    values
+}
+
 pub(crate) fn validate_issue_shapes(tools_result: &Value) -> Result<(), String> {
     let tools = tools_result
         .get("tools")
@@ -1122,11 +1282,27 @@ fn validate_inlined_closed_schema(
     name: &str,
     field: &str,
 ) -> Result<(), String> {
-    if schema.get("type").and_then(Value::as_str) != Some("object") {
-        return Err(format!("{name} {field} root is not an object schema"));
-    }
-    if !schema.contains_key("properties") {
-        return Err(format!("{name} {field} has an open schema shape at $"));
+    if schema.get("type").and_then(Value::as_str) == Some("object") {
+        if !schema.contains_key("properties") {
+            return Err(format!("{name} {field} has an open schema shape at $"));
+        }
+    } else {
+        let alternatives = schema
+            .get("oneOf")
+            .or_else(|| schema.get("anyOf"))
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("{name} {field} root is not a closed object or object union"))?;
+        if alternatives.is_empty()
+            || alternatives.iter().any(|alternative| {
+                alternative.get("type").and_then(Value::as_str) != Some("object")
+                    || !alternative.get("properties").is_some_and(Value::is_object)
+                    || alternative.get("additionalProperties") != Some(&Value::Bool(false))
+            })
+        {
+            return Err(format!(
+                "{name} {field} root object union contains an open alternative"
+            ));
+        }
     }
     validate_schema_node(&Value::Object(schema.clone()), name, field, "$")
 }

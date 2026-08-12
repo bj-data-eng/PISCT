@@ -923,7 +923,7 @@ async fn schema_base_catalog_and_sequence_storage_contract_are_exact_v8() {
     assert_eq!(metadata.len(), 2, "exact v8 has two metadata rows");
     let digest = catalog_digest(&connection).await;
     assert_eq!(
-        digest, "sha256:7d7d413b27f11b23e0f9367636fa7ed0d4fa05977c20c2371cab9ef97b01c194",
+        digest, "sha256:f54a5fd463dddee4036a11bc3f4d3fac8c95a5fc4ccb4972ae377307a1982d35",
         "compiled exact-v8 catalog digest drifted"
     );
     assert_eq!(metadata[0], ("schema_contract_digest".to_owned(), digest));
