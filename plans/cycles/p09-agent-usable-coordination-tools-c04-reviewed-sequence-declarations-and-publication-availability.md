@@ -7,14 +7,14 @@
 - Status: `in_progress`
 - Cycle base: `505fffbffa01c7cd36b9ee4e01dbd30ca67b1056`
 - Reviewed specification: `plans/specs/p09-agent-usable-coordination-tools.md`
-- Specification revision: commit `9fdffbf7046c4fe4bf05e7ed17e72d4d49527aa8`; normalized SHA-256
+- Specification revision: `9fdffbf7046c4fe4bf05e7ed17e72d4d49527aa8`; normalized SHA-256
   `d84683b85cf8b676acc8a3d757beaa73606af89324198bd53c56731207fcfb7d`.
 - Specification sections: applicable P09-S04 shared bounds, authority, control,
   and errors; P09-S09.2; P09-S10.2 sequence ledger, projection, replay, purge,
   and greenfield rules; applicable P09-S10.3 and P09-S10.4; P09-S12 clauses 1,
   2, 7, 9, 10, and 12.
 - Reviewed sequence: `plans/sequences/p09-agent-usable-coordination-tools.md`
-- Sequence revision: commit `ff302f566d9f9cf2441b51d16504553773e84c57`; normalized SHA-256
+- Sequence revision: `ff302f566d9f9cf2441b51d16504553773e84c57`; normalized SHA-256
   `7ad695363890cdf0b2c5342cefee1687a92b58ae9b5ce4ea1d337273b237fbf4`.
 - Sequence entry: P09-C04, Reviewed sequence declarations and publication availability.
 - Bounded outcome: move sequence meaning from document content into one
@@ -27,11 +27,10 @@
 
 ### Current evidence and authority
 
-- Local `main`, `origin/main`, and observed authority-remote `main` are the exact
-  cycle base. The worktree and Process audit are clean. P09-C01 is C04's sole
-  semantic predecessor and is published; the composed current source also contains
-  published C03 and C02, which are implementation baseline only and create no
-  C04 compatibility or dependency requirement.
+- Local `main`, `origin/main`, and observed authority-remote `main` equal the cycle
+  base; the worktree and Process audit are clean. Published P09-C01 is C04's sole
+  semantic predecessor. Published C02/C03 are implementation baseline only and
+  create no C04 compatibility or dependency requirement.
 - Sequence semantics currently live in authored document sections. `coordinator_edit`
   accepts only document and action-dependency operations; revision publication
   freezes document content but no declaration digest; planning review freezes a
@@ -41,42 +40,38 @@
   purge, while the Git journal records durable `publication_recorded` facts.
   C04 extends that exact v8 source catalog and compiled digest; it does not add a
   migration, compatibility reader, reset, alias, or new schema-family version.
-- `role.rs`, `document.rs`, `planning_store.rs`, `lifecycle.rs`, `planning_review.rs`,
-  `schema.rs`, `store/`, `git_publication/`, `git_journal.rs`,
-  `renderer.rs`, and `mcp.rs` are the existing owning seams. Public Rust remains
-  the intentional `src/lib.rs` front door; root owns no C04 artifact or follow-up.
+- Existing owning seams are `role.rs`, `document.rs`, `planning_store.rs`,
+  `lifecycle.rs`, `planning_review.rs`, `schema.rs`, `store/`, `git_publication/`,
+  `git_journal.rs`, `renderer.rs`, and `mcp.rs`. Public Rust remains the intentional
+  `src/lib.rs` front door; root owns no C04 artifact or follow-up.
 
 ### Included constraints and decisions
 
 - Authored declarations/edges, normalized edits, immutable candidates, accepted
-  current graphs, and availability views are distinct phases.
-  Server-owned paths, generations, digests, statuses, and publication bases are
-  semantic values; one reducer owns graph validation and deterministic ordering.
-- One ordered sequence-author edit request may combine document and sequence
-  operations against the same live `S/g`. It validates and accounts for the
-  complete final graph and success receipt before one transaction writes anything.
-  A nonempty `dependency_operations` list is invalid and inapplicable to sequence
-  authoring, so a request that combines dependency and sequence operations writes
-  nothing. Declared paths advance the workspace allocation cursor once per
-  declaration; every other operation leaves it unchanged. Legacy task dependency
-  behavior outside sequence authoring remains unchanged.
-- Candidate publication freezes one exact document revision plus canonical graph
-  digest. Review assignment, findings, accepted evidence, currentness, and later
-  visibility bind that same `S/g`, revision, and digest. Rejected, superseded,
-  removed, and prior accepted records remain immutable and addressable but never
-  become current or ready.
+  current graphs, and availability views are distinct phases. Server-owned paths,
+  generations, digests, statuses, and publication bases are semantic values; one
+  reducer owns graph validation and deterministic ordering.
+- One ordered sequence-author edit may combine document and sequence operations
+  against the same live `S/g`. Complete final-graph and success-receipt validation
+  and accounting precede one transaction. A nonempty `dependency_operations` list
+  is invalid and inapplicable to sequence authoring; dependency-plus-sequence writes
+  nothing. Each declaration advances the workspace allocation cursor once; other
+  operations do not. Legacy task dependency behavior elsewhere remains unchanged.
+- Candidate publication freezes one exact document revision and canonical graph
+  digest. Review assignment, findings, accepted evidence, currentness, and visibility
+  bind the same `S/g`, revision, and digest. Rejected, superseded, removed, and prior
+  accepted records stay immutable and addressable but never current or ready.
 - Availability is a derived read predicate, not authored state: a declaration is
   current, accepted, unmaterialized, and every explicit predecessor has an exact
-  durable publication receipt proving the recorded cycle generation reached and
-  was remotely verified at its publication basis. Numeric order never implies an
-  edge. C05, not C04, consumes the handoff to expose selectable central-loop work
-  and materialize a JIT cycle generation.
-- Sequence review/export Markdown is generated deterministically from the frozen
-  graph. It is not parsed back as authority and never creates cycle/task Markdown,
-  files, commands, bodies, actions, assignments, or reservations.
-- Run one Cargo/check process at a time, poll the same yielded process to terminal
-  exit, never duplicate it, and finish every worker, review, final, publication,
-  and cleanup transition with the Process audit at zero.
+  durable publication receipt proving its recorded cycle generation reached and was
+  remotely verified at its publication basis. Numeric order never implies an edge.
+  C05 consumes this handoff to expose selectable work and materialize a JIT generation.
+- Sequence review/export Markdown is rendered deterministically from the frozen
+  graph, never parsed as authority, and creates no cycle/task Markdown, files,
+  commands, bodies, actions, assignments, or reservations.
+- Run one Cargo/check process at a time, poll it to terminal exit without duplication,
+  and finish each worker, review, final, publication, and cleanup transition with a
+  zero Process audit.
 - Surgeist-owned code contains no `unsafe` code. There is no approval escape hatch:
   do not add or retain unsafe blocks, functions, traits, impls, extern declarations,
   unsafe attributes, mutable statics, or lint allowances that permit unsafe.
@@ -122,16 +117,14 @@ then the exact Process audit.
 
 ### P09-C04-T01. Define closed declaration, edge, edit, and digest models
 
-- Files/area: a private sequence model owner, `role.rs`, `document.rs`, `sha256.rs`,
-  `src/lib.rs` reexports only where already public, and focused model,
-  digest, serialization, and schema tests. No persistence or routed mutation yet.
+- Files/area: private sequence model owner, `role.rs`, `document.rs`, `sha256.rs`, and
+  `src/lib.rs` reexports only where already public; focused model/digest/serialization/schema tests; no persistence or routed mutation.
 - Intended behavior/outcome: separate authored, normalized, candidate, accepted,
-  status, and availability phases; encode all bounds/unions and one canonical graph
-  digest/render order without allowing callers to construct an invalid graph.
+  status, and availability phases; encode every bound/union and one canonical graph
+  digest/render order while preventing construction of invalid graphs.
 - RED evidence: first add `sequence_models_close_bounds_and_unknown_fields`,
   `sequence_graph_rejects_missing_self_duplicate_and_cycles`, and
-  `sequence_digest_is_order_independent_but_semantic`; prove current types cannot
-  represent or validate the reviewed declarations/edges.
+  `sequence_digest_is_order_independent_but_semantic`; prove current types cannot represent or validate the reviewed graph.
 - Acceptance criteria:
   - exact declaration fields, scalar/list/count/byte limits, same-sequence paths,
     256 active-declaration and 1,024-edge ceilings, and closed five-operation union
@@ -150,21 +143,17 @@ then the exact Process audit.
 
 ### P09-C04-T02. Apply document and sequence authoring atomically
 
-- Files/area: sequence reducer/service, `planning_store.rs`, `lifecycle.rs`,
-  `command_boundary.rs`, `transaction_boundary.rs`, `mcp.rs`, `role.rs`, and
-  focused direct-service/MCP mutation tests.
+- Files/area: sequence reducer/service, `planning_store.rs`, `lifecycle.rs`, `command_boundary.rs`,
+  `transaction_boundary.rs`, `mcp.rs`, `role.rs`, and focused direct-service/MCP mutation tests.
 - Intended behavior/outcome: extend sequence-author `coordinator_edit` with ordered
-  sequence operations, exact cursor rules, final-graph preflight, and the exact
-  `sequence_edited` receipt in the same transaction as document edits. Reject a
-  nonempty `dependency_operations` list as invalid and inapplicable to sequence
-  authoring without changing legacy task dependency behavior elsewhere.
-- RED evidence: add
-  `document_and_sequence_edit_batch_is_atomic_and_allocates_in_order`,
+  sequence operations, exact cursor rules, final-graph preflight, and the exact `sequence_edited`
+  receipt in the document-edit transaction. Reject nonempty `dependency_operations` as
+  invalid and inapplicable to sequence authoring without changing legacy task dependency behavior elsewhere.
+- RED evidence: add `document_and_sequence_edit_batch_is_atomic_and_allocates_in_order`,
   `dependency_and_sequence_edit_batch_is_rejected_without_writes`,
-  `sequence_edit_stale_or_invalid_graph_writes_nothing`, and
-  `sequence_declarations_never_create_cycle_work`; prove the current boundary
-  cannot author a graph, reject an inapplicable dependency-plus-sequence batch, or
-  avoid creating a body through current child creation.
+  `sequence_edit_stale_or_invalid_graph_writes_nothing`, and `sequence_declarations_never_create_cycle_work`;
+  prove the current boundary cannot author a graph, reject the inapplicable mixed batch,
+  or avoid creating a body through current child creation.
 - Acceptance criteria:
   - `expected_workspace_cursor` is required iff a declaration exists; declared
     paths allocate in operation order, advance the cursor once each, and are never
@@ -194,8 +183,7 @@ then the exact Process audit.
 ### P09-C04-T03. Persist and replay the exact v8 sequence ledger
 
 - Files/area: `schema.rs`, `database_family.rs`, `store/`, sequence storage/reducer,
-  purge/rebuild paths, compiled catalog evidence, and focused restart, replay,
-  corruption, catalog, and purge tests.
+  purge/rebuild paths, compiled catalog evidence, and focused restart/replay/corruption/catalog/purge tests.
 - Intended behavior/outcome: add append-only edit/candidate/status facts and
   rebuildable current projections to the exact v8 family, with one
   deterministic reducer for live mutation, restart, rebuild, and validation.
