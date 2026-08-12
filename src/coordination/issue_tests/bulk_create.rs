@@ -122,6 +122,90 @@ async fn issue_bulk_preflight_accounts_complete_receipt_before_write() {
 }
 
 #[tokio::test]
+async fn issue_create_persists_and_returns_exact_preflighted_receipt_and_identities() {
+    let repository = "/workspace/issue-create-exact-preflight";
+    let store = issue_store(repository).await;
+    let request = IssueCreateRequest {
+        expected_issue_cursor: 0,
+        rows: vec![row(0), row(1)],
+    };
+
+    let (result, preflight) = crate::coordination::issue_mutation::with_create_preflight_capture(
+        create(&store, repository, request),
+    )
+    .await;
+    let result = result.expect("bulk create");
+    let preflight = preflight.expect("create records one complete preflight before writing");
+
+    assert_eq!(
+        serde_json::to_string(&result).unwrap(),
+        preflight.result_json
+    );
+
+    let connection = store.database.connect().expect("issue preflight readback");
+    let mut receipt = connection
+        .sql_query(
+            "SELECT receipt_id, result_json FROM coordination_issue_receipts",
+            (),
+        )
+        .await
+        .expect("receipt readback");
+    let receipt = receipt.next().await.unwrap().expect("stored receipt");
+    assert_eq!(
+        receipt.get::<String>(0).unwrap(),
+        preflight.receipt_id.to_string()
+    );
+    assert_eq!(receipt.get::<String>(1).unwrap(), preflight.result_json);
+
+    let mut role_event = connection
+        .sql_query(
+            "SELECT event_id FROM coordination_role_events WHERE command_kind = 'issue_created'",
+            (),
+        )
+        .await
+        .expect("role event readback");
+    assert_eq!(
+        role_event
+            .next()
+            .await
+            .unwrap()
+            .expect("stored role event")
+            .get::<String>(0)
+            .unwrap(),
+        preflight.role_event_id.to_string()
+    );
+
+    let mut persisted_rows = connection
+        .sql_query(
+            "SELECT event_id, activity_id, issue_id FROM coordination_issue_events
+             ORDER BY batch_ordinal",
+            (),
+        )
+        .await
+        .expect("issue identity readback");
+    for planned in &preflight.rows {
+        let persisted = persisted_rows
+            .next()
+            .await
+            .unwrap()
+            .expect("stored issue row");
+        assert_eq!(
+            persisted.get::<String>(0).unwrap(),
+            planned.event_id.to_string()
+        );
+        assert_eq!(
+            persisted.get::<String>(1).unwrap(),
+            planned.activity_id.to_string()
+        );
+        assert_eq!(
+            persisted.get::<String>(2).unwrap(),
+            planned.mutation.current().issue_id().as_str()
+        );
+    }
+    assert!(persisted_rows.next().await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn issue_create_388_row_census_is_atomic_and_recognizable() {
     let repository = "/workspace/issue-create-census";
     let store = issue_store(repository).await;

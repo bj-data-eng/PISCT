@@ -22,7 +22,38 @@ use super::{
 };
 
 const ISSUE_PAYLOAD_LIMIT: usize = 1_048_576;
-const PREFLIGHT_ISSUE_ID: &str = "00000000-0000-7000-8000-000000000000";
+
+#[cfg(test)]
+tokio::task_local! {
+    static CREATE_PREFLIGHT: std::cell::RefCell<Option<IssueCreateBatchEvent>>;
+}
+
+#[cfg(test)]
+pub(super) async fn with_create_preflight_capture<F>(
+    future: F,
+) -> (F::Output, Option<IssueCreateBatchEvent>)
+where
+    F: std::future::Future,
+{
+    CREATE_PREFLIGHT
+        .scope(std::cell::RefCell::new(None), async move {
+            let output = future.await;
+            let preflight = CREATE_PREFLIGHT.with(|capture| capture.borrow().clone());
+            (output, preflight)
+        })
+        .await
+}
+
+#[cfg(test)]
+fn record_create_preflight(event: &IssueCreateBatchEvent) {
+    let _ = CREATE_PREFLIGHT.try_with(|capture| {
+        let previous = capture.borrow_mut().replace(event.clone());
+        assert!(
+            previous.is_none(),
+            "create recorded more than one preflight"
+        );
+    });
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -258,22 +289,6 @@ impl CoordinationStore {
             .await?;
         }
 
-        let placeholder = IssueId::parse(PREFLIGHT_ISSUE_ID)?;
-        let preflight = create
-            .rows()
-            .iter()
-            .enumerate()
-            .map(|(index, row)| Ok((index, row.provision(placeholder.clone())?)))
-            .collect::<Result<Vec<_>, LifecycleError>>()?;
-        let predicted_result = create_result(result_cursor, &preflight);
-        let predicted_json = serde_json::to_string(&predicted_result)?;
-        if predicted_json.len() > ISSUE_PAYLOAD_LIMIT {
-            return Err(LifecycleError::IssueResponseTooLarge {
-                maximum: ISSUE_PAYLOAD_LIMIT,
-                observed: predicted_json.len(),
-            });
-        }
-
         let role_event_id = EventId::generate();
         let receipt_id = EventId::generate();
         let mut rows = Vec::with_capacity(create.rows().len());
@@ -293,10 +308,11 @@ impl CoordinationStore {
             .collect::<Vec<_>>();
         let result = create_result(result_cursor, &actual);
         let result_json = serde_json::to_string(&result)?;
-        if result_json.len() != predicted_json.len() {
-            return Err(LifecycleError::Corrupt(
-                "issue create response preflight length changed after identity allocation".into(),
-            ));
+        if result_json.len() > ISSUE_PAYLOAD_LIMIT {
+            return Err(LifecycleError::IssueResponseTooLarge {
+                maximum: ISSUE_PAYLOAD_LIMIT,
+                observed: result_json.len(),
+            });
         }
         let event = IssueCreateBatchEvent {
             role_event_id,
@@ -312,6 +328,8 @@ impl CoordinationStore {
             result_cursor,
             rows,
         };
+        #[cfg(test)]
+        record_create_preflight(&event);
         super::lifecycle::append_issue_create_batch_event_in_transaction(&transaction, &event)
             .await?;
         transaction.commit().await?;
