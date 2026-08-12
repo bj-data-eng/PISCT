@@ -166,12 +166,21 @@ and disposable resources reaped.
 The fast `reviewed-sequence-publication-availability` scenario exercises the
 compiled sequence schema and exact 28-tool catalog through real stdio. It proves
 direct and authenticated-follower mixed edits, exact receipts, stale/invalid
-whole-batch rollback, immutable frozen review rendering, restart/rebuild replay,
-purge, declaration-without-cycle-work, and the absence of a public availability
-surface. Run only that scenario with:
+whole-batch rollback, immutable frozen review rendering, restart replay, purge,
+declaration-without-cycle-work, and the absence of a public availability surface.
+Run only that raw stdio scenario with:
 
 ```sh
 SURGEIST_CONFORMANCE_SCENARIO=reviewed-sequence-publication-availability cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
+```
+
+Full projection-rebuild equivalence is separate focused Rust evidence. The
+`sequence_ledger_replays_exact_projection` test restarts the persisted store,
+rebuilds its projections, and compares the canonical sequence receipts and
+projection bytes with their live values. Run that proof with:
+
+```sh
+cargo test --offline --locked --lib coordination::sequence_replay::sequence_ledger_replays_exact_projection -- --exact --nocapture
 ```
 
 `checks/node-tests` independently pins the coordinator-edit sequence operation
