@@ -280,20 +280,109 @@ pub(super) struct GitCheckoutRequest {
     pub(super) authorized_write_set: AuthorizedWriteSet,
 }
 
+pub(super) async fn persist_preflighted_checkout_in_transaction(
+    connection: &Connection,
+    request: &GitCheckoutRequest,
+    expected_basis: &AssignmentGitBasis,
+) -> Result<(), GitStoreError> {
+    let observation = inspect_worktree(&request.worktree_root).await?;
+    let repository_id =
+        project_repository_id(connection, &request.workspace_id, &request.project_path).await?;
+    validate_or_record_repository(connection, &repository_id, &observation).await?;
+    let canonical_root = observation.worktree_root().as_str();
+    let registered = if let Some(existing) =
+        read_registered_worktree(connection, &request.workspace_id, canonical_root).await?
+    {
+        validate_registered_observation(&existing, &observation)?;
+        existing
+    } else {
+        let registered = RegisteredRow {
+            id: WorktreeId::generate(),
+            repository_id: repository_id.clone(),
+            canonical_root: canonical_root.to_owned(),
+            git_directory: observation.git_directory().as_str().to_owned(),
+        };
+        connection
+            .sql_execute(
+                "INSERT INTO coordination_git_worktrees (
+                    worktree_id, workspace_id, repository_id, canonical_root,
+                    git_directory, active_assignment_id
+                 ) VALUES (?, ?, ?, ?, ?, NULL)",
+                vec![
+                    Value::Text(registered.id.to_string()),
+                    Value::Text(request.workspace_id.to_string()),
+                    Value::Text(registered.repository_id.to_string()),
+                    Value::Text(registered.canonical_root.clone()),
+                    Value::Text(registered.git_directory.clone()),
+                ],
+            )
+            .await?;
+        append_checkpoint(
+            connection,
+            registered.id.as_str(),
+            &request.workspace_id,
+            &request.project_path,
+            "repository_registered",
+        )
+        .await?;
+        append_checkpoint(
+            connection,
+            registered.id.as_str(),
+            &request.workspace_id,
+            &request.project_path,
+            "worktree_registered",
+        )
+        .await?;
+        registered
+    };
+    if registered.repository_id != repository_id {
+        return Err(GitStoreError::WorktreeIdentityMismatch("repository"));
+    }
+    let observed_basis = AssignmentGitBasis::capture(
+        &observation,
+        request.check_policy_digest.clone(),
+        request.authorized_write_set.clone(),
+    )?;
+    if &observed_basis != expected_basis {
+        return Err(GitStoreError::WorktreeIdentityMismatch(
+            "preflighted checkout basis",
+        ));
+    }
+    let changed = connection
+        .sql_execute(
+            "UPDATE coordination_git_worktrees
+             SET active_assignment_id = ?
+             WHERE worktree_id = ? AND active_assignment_id IS NULL",
+            vec![
+                Value::Text(request.assignment_id.to_string()),
+                Value::Text(registered.id.to_string()),
+            ],
+        )
+        .await?;
+    if changed != 1 {
+        return Err(GitStoreError::WorktreeReserved);
+    }
+    persist_checkout(
+        connection,
+        request,
+        &registered,
+        &GitBasisId::generate(),
+        &observed_basis,
+    )
+    .await
+}
+
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct CheckedOutGitAssignment {
     assignment_id: AssignmentId,
-    basis: AssignmentGitBasis,
 }
 
+#[cfg(test)]
 impl CheckedOutGitAssignment {
     #[cfg(test)]
     pub(super) const fn assignment_id(&self) -> &AssignmentId {
         &self.assignment_id
-    }
-
-    pub(super) const fn basis(&self) -> &AssignmentGitBasis {
-        &self.basis
     }
 }
 
@@ -368,6 +457,7 @@ impl CoordinationStore {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) async fn set_assignment_context_digest(
         &self,
         assignment_id: &AssignmentId,
@@ -518,10 +608,10 @@ impl CoordinationStore {
         transaction.commit().await?;
         Ok(CheckedOutGitAssignment {
             assignment_id: request.assignment_id,
-            basis,
         })
     }
 
+    #[cfg(test)]
     pub(super) async fn register_and_checkout_git_assignment(
         &self,
         request: GitCheckoutRequest,
@@ -614,7 +704,6 @@ impl CoordinationStore {
         transaction.commit().await?;
         Ok(CheckedOutGitAssignment {
             assignment_id: request.assignment_id,
-            basis,
         })
     }
 

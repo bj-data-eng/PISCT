@@ -16,6 +16,7 @@ pub(super) enum MutationProcedure {
     ReopenAcceptedAction,
     MutateIssue,
     PurgeWorkspace,
+    CheckoutLegalWork,
     AppendRoleEvent,
     OpenParentReauthoring,
     ReturnParentReauthoring,
@@ -24,6 +25,7 @@ pub(super) enum MutationProcedure {
     RegisterGitWorktree,
     #[cfg(test)]
     CheckoutGitAssignment,
+    #[cfg(test)]
     RegisterAndCheckoutGitAssignment,
     ReleaseGitReservation,
     RecordGitSubmission,
@@ -81,10 +83,12 @@ pub(super) enum MutationClassification {
     LifecycleFindingResolved,
     LifecycleVerificationRecorded,
     LifecyclePurgeWorkspace,
+    LifecycleCheckout,
     #[cfg(test)]
     GitRegisterWorktree,
     #[cfg(test)]
     GitCheckoutAssignment,
+    #[cfg(test)]
     GitRegisterAndCheckoutAssignment,
     GitReleaseCompletion,
     GitReleaseCheckIn,
@@ -136,6 +140,7 @@ impl MutationClassification {
             Self::LifecycleParentReauthoringOpened => Procedure::OpenParentReauthoring,
             Self::LifecycleParentReauthoringReturned => Procedure::ReturnParentReauthoring,
             Self::LifecyclePurgeWorkspace => Procedure::PurgeWorkspace,
+            Self::LifecycleCheckout => Procedure::CheckoutLegalWork,
             Self::LifecycleAssignmentCheckedOut
             | Self::LifecycleAssignmentTransitioned
             | Self::LifecycleReturnedRetried
@@ -148,6 +153,7 @@ impl MutationClassification {
             Self::GitRegisterWorktree => Procedure::RegisterGitWorktree,
             #[cfg(test)]
             Self::GitCheckoutAssignment => Procedure::CheckoutGitAssignment,
+            #[cfg(test)]
             Self::GitRegisterAndCheckoutAssignment => Procedure::RegisterAndCheckoutGitAssignment,
             Self::GitReleaseCompletion
             | Self::GitReleaseCheckIn

@@ -1056,6 +1056,31 @@ pub(super) mod control_contract {
         },
     }
 
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct CheckoutResultAuthority {
+        pub(crate) disposition: CheckoutDisposition,
+        pub(crate) assignment: AssignmentSummaryView,
+        pub(crate) prompt_request: PromptRequestGuard,
+        pub(crate) affordance_cursor: u64,
+    }
+
+    impl CheckoutResultAuthority {
+        pub(crate) fn new(
+            disposition: CheckoutDisposition,
+            assignment: AssignmentSummaryView,
+            prompt_request: PromptRequestGuard,
+            affordance_cursor: u64,
+        ) -> Self {
+            Self {
+                disposition,
+                assignment,
+                prompt_request,
+                affordance_cursor,
+            }
+        }
+    }
+
     impl CoordinatorNextResult {
         pub(crate) fn from_outcome(
             outcome: CoordinatorNextOutcome,
@@ -1116,6 +1141,30 @@ pub(super) mod control_contract {
                 eligible_tasks,
                 available_cycles,
             }
+        }
+
+        pub(crate) fn validate_checkout_authority(
+            &self,
+            expected: &CheckoutResultAuthority,
+        ) -> Result<(), &'static str> {
+            let expected_reason = match expected.disposition {
+                CheckoutDisposition::Existing => CheckoutReason::ActiveAssignment,
+                CheckoutDisposition::Reserved => CheckoutReason::SelectedActionReserved,
+                CheckoutDisposition::Resumed => CheckoutReason::SelectedBlockedResumed,
+                CheckoutDisposition::Inspected => {
+                    return Err("checkout receipt authority cannot describe inspection");
+                }
+            };
+            if self.mode != NextMode::Checkout
+                || self.checkout.disposition != expected.disposition
+                || self.checkout.reason != expected_reason
+                || self.assignment.as_ref() != Some(&expected.assignment)
+                || self.prompt_request.as_ref() != Some(&expected.prompt_request)
+                || self.affordance_cursor != expected.affordance_cursor
+            {
+                return Err("checkout receipt result diverges from its authoritative outcome");
+            }
+            Ok(())
         }
     }
 

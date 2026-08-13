@@ -46,9 +46,10 @@ use super::{
         RepositoryRelativePath, Title, WorkspaceAllocationCursor, WorkspaceDisplayLabel,
         WorkspaceId, WorkspaceProvenanceKey,
     },
+    git_adapter::inspect_worktree,
     git_operation::GitOperationError,
     git_publication::{PublicationTarget, RemoteName},
-    git_span::AuthorizedWriteSet,
+    git_span::{AssignmentGitBasis, AuthorizedWriteSet},
     git_store::{GitCheckoutRequest, ReservationRelease},
     issue_status::{IssueReadError, IssueSearchError},
     issues::{
@@ -56,9 +57,10 @@ use super::{
         NormalizedIssueSearch, NormalizedIssueUpdate,
     },
     lifecycle::{
-        ActionRecord, CheckoutReceiptRequest, CoordinatorCreateResolutionRequest,
+        ActionRecord, CheckoutMutation, CheckoutReceiptRequest, CoordinatorCreateResolutionRequest,
         ForeignProjectResolution, FrozenAssignmentContext, LegalWorkInspection, LifecycleError,
-        StoredActionKind, StoredAssignmentState, assignment_authority_context_digest, project_of,
+        PreparedAssignmentCheckout, StoredActionKind, StoredAssignmentState,
+        assignment_authority_context_digest, project_of,
     },
     mcp_support::{
         WIDGET_HTML, WIDGET_MIME_TYPE, WIDGET_URI, closed_structured_response,
@@ -93,12 +95,12 @@ use super::{
         PromptRequest, PublicationPreparationView, PublicationTargetInput, PurgePreview, RoleInput,
         StatusRequest, SubmissionOutcome, VerificationBundle, VerifyRequest,
         control_contract::{
-            AssignmentSummaryView, AvailableCycleView, CheckoutAffordanceView, CheckoutMode,
-            CheckoutRequestView, CheckoutSelectionInput, CoordinatorNextOutcome,
-            CoordinatorNextRequest, CoordinatorNextResult, CoordinatorStatusRequest,
-            CoordinatorStatusResult, MAX_ASSIGNMENT_EXCERPT_BYTES, MAX_INVENTORY_ITEMS,
-            MAX_PUBLIC_PAYLOAD_BYTES, MaterializeCycleOperation, MaterializeCycleRequestView,
-            PredecessorPublicationInput, PromptRequestGuard,
+            AssignmentSummaryView, AvailableCycleView, CheckoutAffordanceView, CheckoutDisposition,
+            CheckoutMode, CheckoutRequestView, CheckoutResultAuthority, CheckoutSelectionInput,
+            CoordinatorNextOutcome, CoordinatorNextRequest, CoordinatorNextResult,
+            CoordinatorStatusRequest, CoordinatorStatusResult, MAX_ASSIGNMENT_EXCERPT_BYTES,
+            MAX_INVENTORY_ITEMS, MAX_PUBLIC_PAYLOAD_BYTES, MaterializeCycleOperation,
+            MaterializeCycleRequestView, PredecessorPublicationInput, PromptRequestGuard,
         },
     },
     store::{CoordinationStore, CoordinationStoreError},
@@ -1132,15 +1134,21 @@ impl CoordinationService {
                     .map_err(tool_error)?;
                 require_repository_basis_worktree(&view.repository, &caller)?;
                 let assignment = self.assignment_summary_from_view(&selected, view).await?;
-                let result = inventory.result(CoordinatorNextOutcome::Existing {
-                    prompt_request: prompt_request(&assignment),
+                let (result, authority) = inventory.checkout_result(
+                    &scope,
+                    &caller,
+                    &selected,
                     assignment,
-                });
+                    CheckoutDisposition::Existing,
+                    0,
+                )?;
                 preflight_next_result(&result, &scope, inventory.narrowing_candidate().as_ref())?;
                 self.complete_checkout(
                     checkout_receipt_request
                         .expect("checkout request has normalized receipt identity"),
                     result,
+                    CheckoutMutation::Existing { action: selected },
+                    authority,
                     &scope,
                     inventory.narrowing_candidate().as_ref(),
                 )
@@ -1156,97 +1164,56 @@ impl CoordinationService {
                 let preflight_assignment = self
                     .assignment_summary_from_view(&selected, current.clone())
                     .await?;
-                let preflight_inventory = self
-                    .next_inventory(&workspace_id, &scope, &caller, Some(i64::MAX as u64))
-                    .await?;
-                let preflight = preflight_inventory.result(CoordinatorNextOutcome::Resumed {
-                    prompt_request: prompt_request(&preflight_assignment),
-                    assignment: preflight_assignment,
-                });
-                preflight_next_result(
-                    &preflight,
+                let (result, authority) = inventory.checkout_result(
                     &scope,
-                    preflight_inventory.narrowing_candidate().as_ref(),
+                    &caller,
+                    &selected,
+                    preflight_assignment,
+                    CheckoutDisposition::Resumed,
+                    1,
                 )?;
-                self.store
-                    .resume_blocked_assignment(selected.clone())
-                    .await
-                    .map_err(tool_error)?;
-                let refreshed = self
-                    .next_inventory(&workspace_id, &scope, &caller, None)
-                    .await?;
-                let resumed = self
-                    .store
-                    .next_action(&workspace_id, &selected.target_path)
-                    .await
-                    .map_err(tool_error)?;
-                let view = self
-                    .store
-                    .assignment_view_for_action(&resumed)
-                    .await
-                    .map_err(tool_error)?;
-                let assignment = self.assignment_summary_from_view(&resumed, view).await?;
-                let result = refreshed.result(CoordinatorNextOutcome::Resumed {
-                    prompt_request: prompt_request(&assignment),
-                    assignment,
-                });
                 self.complete_checkout(
                     checkout_receipt_request
                         .expect("checkout request has normalized receipt identity"),
                     result,
+                    CheckoutMutation::Resume { action: selected },
+                    authority,
                     &scope,
-                    refreshed.narrowing_candidate().as_ref(),
+                    inventory.narrowing_candidate().as_ref(),
                 )
                 .await
             }
             StoredAssignmentState::Pending | StoredAssignmentState::Returned => {
-                let mut preflight_action = selected.clone();
-                if preflight_action.state == StoredAssignmentState::Returned {
-                    preflight_action.generation = preflight_action
-                        .generation
-                        .checked_add(1)
-                        .ok_or_else(|| invalid("assignment generation overflow"))?;
-                    preflight_action.state = StoredAssignmentState::Pending;
-                    preflight_action.assignment_id = None;
-                }
-                let preflight_assignment = self
-                    .preflight_assignment_summary(&preflight_action, &caller)
-                    .await?;
-                let preflight_inventory = self
-                    .next_inventory(&workspace_id, &scope, &caller, Some(i64::MAX as u64))
-                    .await?;
-                let preflight = preflight_inventory.result(CoordinatorNextOutcome::Reserved {
-                    prompt_request: prompt_request(&preflight_assignment),
-                    assignment: preflight_assignment,
-                });
-                preflight_next_result(
-                    &preflight,
-                    &scope,
-                    preflight_inventory.narrowing_candidate().as_ref(),
-                )?;
-                let action = if selected.state == StoredAssignmentState::Returned {
-                    self.store
-                        .retry_returned(&selected)
-                        .await
-                        .map_err(tool_error)?
+                let returned_action =
+                    (selected.state == StoredAssignmentState::Returned).then(|| selected.clone());
+                let action = if returned_action.is_some() {
+                    CoordinationStore::prepare_returned_retry(&selected).map_err(tool_error)?
                 } else {
                     selected
                 };
-                let view = self.checkout_action(action.clone(), &caller).await?;
-                let refreshed = self
-                    .next_inventory(&workspace_id, &scope, &caller, None)
+                let prepared = self
+                    .prepare_checkout_action(action, &caller, returned_action)
                     .await?;
-                let assignment = self.assignment_summary_from_view(&action, view).await?;
-                let result = refreshed.result(CoordinatorNextOutcome::Reserved {
-                    prompt_request: prompt_request(&assignment),
-                    assignment,
-                });
+                let cursor_advance = match &prepared.mutation {
+                    CheckoutMutation::RetryAndReserve { .. } => 2,
+                    _ => 1,
+                };
+                let (result, authority) = inventory.checkout_result(
+                    &scope,
+                    &caller,
+                    &prepared.action,
+                    prepared.assignment,
+                    CheckoutDisposition::Reserved,
+                    cursor_advance,
+                )?;
                 self.complete_checkout(
                     checkout_receipt_request
                         .expect("checkout request has normalized receipt identity"),
                     result,
+                    prepared.mutation,
+                    authority,
                     &scope,
-                    refreshed.narrowing_candidate().as_ref(),
+                    inventory.narrowing_candidate().as_ref(),
                 )
                 .await
             }
@@ -2773,12 +2740,14 @@ impl CoordinationService {
         &self,
         request: CheckoutReceiptRequest,
         result: CoordinatorNextResult,
+        mutation: CheckoutMutation,
+        result_authority: CheckoutResultAuthority,
         scope: &HierarchyPath,
         narrowing_candidate: Option<&HierarchyPath>,
     ) -> Result<Json<CoordinatorNextResult>, ToolError> {
         preflight_next_result(&result, scope, narrowing_candidate)?;
         self.store
-            .record_checkout_receipt(request, &result)
+            .commit_checkout(request, mutation, result_authority, &result)
             .await
             .map_err(tool_error)?;
         Ok(Json(result))
@@ -2821,94 +2790,36 @@ impl CoordinationService {
         })
     }
 
-    async fn preflight_assignment_summary(
-        &self,
-        action: &ActionRecord,
-        caller: &CallerWorkspace,
-    ) -> Result<AssignmentSummaryView, ToolError> {
-        let (title, objective) = self
-            .store
-            .action_title_and_objective(action)
-            .await
-            .map_err(tool_error)?;
-        let observation = caller.observation();
-        Ok(AssignmentSummaryView {
-            path: action.target_path.to_string(),
-            title,
-            objective_excerpt: assignment_excerpt(&objective),
-            generation: action.generation,
-            role: action.role.into(),
-            action: action.action.into(),
-            stage: action.stage.into(),
-            state: AssignmentStateInput::CheckedOut,
-            context_digest: format!("sha256:{}", "0".repeat(64)),
-            planning_snapshot_digest: action
-                .planning_snapshot_digest
-                .as_ref()
-                .ok_or_else(|| invalid("action has no planning snapshot digest"))?
-                .as_str()
-                .to_owned(),
-            repository_basis: super::role::RepositoryBasisView {
-                repository_root: observation.repository_directory().as_str().to_owned(),
-                worktree_root: observation.worktree_root().as_str().to_owned(),
-                branch: observation.head_reference().to_owned(),
-                base_commit: observation.head_commit().as_str().to_owned(),
-                base_tree: observation.head_tree().as_str().to_owned(),
-                status_digest: observation.status().digest().as_str().to_owned(),
-                authorized_write_paths: default_write_set()?
-                    .paths()
-                    .map(|path| path.as_str().to_owned())
-                    .collect(),
-            },
-        })
-    }
-
-    async fn checkout_action(
+    async fn prepare_checkout_action(
         &self,
         action: ActionRecord,
         caller: &CallerWorkspace,
-    ) -> Result<AssignmentView, ToolError> {
-        let observation = caller.observation();
+        returned_action: Option<ActionRecord>,
+    ) -> Result<PreparedCheckout, ToolError> {
+        let observation = inspect_worktree(caller.worktree_root())
+            .await
+            .map_err(tool_error)?;
+        if observation.repository_directory() != caller.observation().repository_directory()
+            || observation.worktree_root() != caller.observation().worktree_root()
+        {
+            return Err(invalid(
+                "checkout worktree identity changed during preflight",
+            ));
+        }
         let policy =
             load_accepted_policy(caller.worktree_root(), observation.head_commit().clone())
                 .await
                 .map_err(tool_error)?;
         let assignment_id = AssignmentId::generate();
-        let placeholder = ContextDigest::parse(super::sha256::digest_hex(
-            format!(
-                "surgeist-agent:coordination:checkout-placeholder:v1:{}:{}",
-                action.target_path, action.generation
-            )
-            .as_bytes(),
-        ))
-        .map_err(tool_error)?;
         let write_set = default_write_set()?;
-        let checkout = self
-            .store
-            .register_and_checkout_git_assignment(GitCheckoutRequest {
-                assignment_id: assignment_id.clone(),
-                workspace_id: action.workspace_id.clone(),
-                project_path: action.project_path.clone(),
-                target_path: action.target_path.clone(),
-                generation: action.generation,
-                role: action.role,
-                action: action.action.git_action(),
-                context_digest: placeholder,
-                planning_snapshot_id: action
-                    .planning_snapshot_id
-                    .clone()
-                    .ok_or_else(|| invalid("action has no planning snapshot basis"))?,
-                worktree_root: caller.worktree_root().to_path_buf(),
-                check_policy_digest: policy.digest().clone(),
-                authorized_write_set: write_set,
-            })
-            .await
-            .map_err(tool_error)?;
+        let git_basis =
+            AssignmentGitBasis::capture(&observation, policy.digest().clone(), write_set.clone())
+                .map_err(tool_error)?;
         let compiled = compile_prompt(
             &self.store,
             &action.workspace_id,
             &action,
-            checkout.basis(),
+            &git_basis,
             &policy,
             None,
         )
@@ -2929,17 +2840,13 @@ impl CoordinationService {
         let context_digest = assignment_authority_context_digest(&authority).map_err(tool_error)?;
         prompt.context_digest = context_digest.as_str().to_owned();
         prompt.return_contract.exact_context_digest = context_digest.as_str().to_owned();
-        self.store
-            .set_assignment_context_digest(&assignment_id, &context_digest)
-            .await
-            .map_err(tool_error)?;
         let snapshot_digest = action
             .planning_snapshot_digest
             .clone()
             .ok_or_else(|| invalid("action has no snapshot digest"))?;
         let frozen = FrozenAssignmentContext {
-            assignment_id,
-            context_digest,
+            assignment_id: assignment_id.clone(),
+            context_digest: context_digest.clone(),
             policy_blob_id: policy.blob_id().as_str().to_owned(),
             policy_digest: policy.digest().clone(),
             snapshot_digest,
@@ -2947,8 +2854,86 @@ impl CoordinationService {
             prompt_json: serde_json::to_string(&prompt).map_err(tool_error)?,
             repository_basis: prompt.repository_basis.clone(),
         };
+        let git_request = GitCheckoutRequest {
+            assignment_id,
+            workspace_id: action.workspace_id.clone(),
+            project_path: action.project_path.clone(),
+            target_path: action.target_path.clone(),
+            generation: action.generation,
+            role: action.role,
+            action: action.action.git_action(),
+            context_digest,
+            planning_snapshot_id: action
+                .planning_snapshot_id
+                .clone()
+                .ok_or_else(|| invalid("action has no planning snapshot basis"))?,
+            worktree_root: caller.worktree_root().to_path_buf(),
+            check_policy_digest: policy.digest().clone(),
+            authorized_write_set: write_set,
+        };
+        let assignment = self
+            .assignment_summary_from_view(
+                &action,
+                AssignmentView {
+                    path: action.target_path.to_string(),
+                    generation: action.generation,
+                    role: action.role.into(),
+                    action: action.action.into(),
+                    stage: action.stage.into(),
+                    state: AssignmentStateInput::CheckedOut,
+                    context_digest: frozen.context_digest.as_str().to_owned(),
+                    planning_snapshot_digest: frozen.snapshot_digest.as_str().to_owned(),
+                    sequence_candidates: Vec::new(),
+                    check_policy_blob: frozen.policy_blob_id.clone(),
+                    check_policy_digest: frozen.policy_digest.as_str().to_owned(),
+                    repository: frozen.repository_basis.clone(),
+                },
+            )
+            .await?;
+        let mutation = match returned_action {
+            None => CheckoutMutation::Reserve(Box::new(PreparedAssignmentCheckout {
+                action: action.clone(),
+                git_request,
+                git_basis,
+                context: frozen,
+                authority,
+            })),
+            Some(returned_action) => CheckoutMutation::RetryAndReserve {
+                returned_action,
+                checkout: Box::new(PreparedAssignmentCheckout {
+                    action: action.clone(),
+                    git_request,
+                    git_basis,
+                    context: frozen,
+                    authority,
+                }),
+            },
+        };
+        Ok(PreparedCheckout {
+            mutation,
+            action,
+            assignment,
+        })
+    }
+
+    #[cfg(test)]
+    async fn checkout_action(
+        &self,
+        action: ActionRecord,
+        caller: &CallerWorkspace,
+    ) -> Result<AssignmentView, ToolError> {
+        let prepared = self
+            .prepare_checkout_action(action.clone(), caller, None)
+            .await?;
+        let CheckoutMutation::Reserve(checkout) = prepared.mutation else {
+            unreachable!("test checkout helper always prepares pending work")
+        };
         self.store
-            .record_assignment_checkout(action.clone(), frozen, authority)
+            .register_and_checkout_git_assignment(checkout.git_request)
+            .await
+            .map_err(tool_error)?;
+        self.store
+            .record_assignment_checkout(action.clone(), checkout.context, checkout.authority)
             .await
             .map_err(tool_error)?;
         let checked_out = self
@@ -4004,6 +3989,12 @@ struct NextInventory {
     available_cycles: Vec<AvailableCycleView>,
 }
 
+struct PreparedCheckout {
+    mutation: CheckoutMutation,
+    action: ActionRecord,
+    assignment: AssignmentSummaryView,
+}
+
 impl NextInventory {
     fn result(&self, outcome: CoordinatorNextOutcome) -> CoordinatorNextResult {
         self.result_with_cursor(outcome, self.affordance_cursor)
@@ -4079,6 +4070,78 @@ impl NextInventory {
                     .first()
                     .and_then(|cycle| HierarchyPath::parse(&cycle.path).ok())
             })
+    }
+
+    fn checkout_result(
+        &self,
+        scope: &HierarchyPath,
+        caller: &CallerWorkspace,
+        action: &ActionRecord,
+        assignment: AssignmentSummaryView,
+        disposition: CheckoutDisposition,
+        cursor_advance: u64,
+    ) -> Result<(CoordinatorNextResult, CheckoutResultAuthority), ToolError> {
+        let affordance_cursor = self
+            .affordance_cursor
+            .checked_add(cursor_advance)
+            .ok_or_else(|| invalid("checkout affordance cursor overflow"))?;
+        let mut checked_out = action.clone();
+        checked_out.state = StoredAssignmentState::CheckedOut;
+        let scope_action = (checked_out.target_path == *scope).then(|| {
+            checkout_affordance(
+                &checked_out,
+                &checked_out.workspace_id,
+                scope,
+                caller,
+                affordance_cursor,
+            )
+        });
+        let eligible_tasks = self
+            .eligible_tasks
+            .iter()
+            .filter(|(candidate, _)| candidate.action_id != action.action_id)
+            .map(|(candidate, _)| {
+                checkout_affordance(
+                    candidate,
+                    &candidate.workspace_id,
+                    scope,
+                    caller,
+                    affordance_cursor,
+                )
+            })
+            .collect();
+        let prompt_request = prompt_request(&assignment);
+        let outcome = match disposition {
+            CheckoutDisposition::Existing => CoordinatorNextOutcome::Existing {
+                assignment: assignment.clone(),
+                prompt_request: prompt_request.clone(),
+            },
+            CheckoutDisposition::Reserved => CoordinatorNextOutcome::Reserved {
+                assignment: assignment.clone(),
+                prompt_request: prompt_request.clone(),
+            },
+            CheckoutDisposition::Resumed => CoordinatorNextOutcome::Resumed {
+                assignment: assignment.clone(),
+                prompt_request: prompt_request.clone(),
+            },
+            CheckoutDisposition::Inspected => {
+                return Err(invalid("inspection is not a checkout outcome"));
+            }
+        };
+        let result = CoordinatorNextResult::from_outcome(
+            outcome,
+            affordance_cursor,
+            scope_action,
+            eligible_tasks,
+            self.available_cycles.clone(),
+        );
+        let authority = CheckoutResultAuthority::new(
+            disposition,
+            assignment,
+            prompt_request,
+            affordance_cursor,
+        );
+        Ok((result, authority))
     }
 }
 

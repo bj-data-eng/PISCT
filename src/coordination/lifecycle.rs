@@ -45,7 +45,11 @@ use super::{
         WorkspaceDisplayLabel, WorkspaceId, WorkspaceIncarnationId, WorkspaceProvenanceKey,
     },
     git_adapter::{RepositoryObservation, inspect_worktree},
-    git_store::{GitStoreError, ReservationRelease, release_git_reservation_in_transaction},
+    git_span::AssignmentGitBasis,
+    git_store::{
+        GitCheckoutRequest, GitStoreError, ReservationRelease,
+        persist_preflighted_checkout_in_transaction, release_git_reservation_in_transaction,
+    },
     issue_mutation::{IssueCreateBatchEvent, IssueUpdateBatchEvent},
     issues::{IssueId, IssueModelError},
     parent_reauthoring::{
@@ -75,7 +79,7 @@ use super::{
         PublicationAttestationStateInput, RecoveryStateInput, RepositoryBasisView,
         ReservationStatusView, ReviewPageInput, RoleInput, ScopedStatusView, SnapshotBasisView,
         StatusView, SubmissionOutcome, WorkspaceStatusView,
-        control_contract::CoordinatorNextResult,
+        control_contract::{CheckoutDisposition, CheckoutResultAuthority, CoordinatorNextResult},
     },
     store::{
         CommandResult, CoordinationStore, CoordinationStoreError, execute_in_transaction,
@@ -792,6 +796,9 @@ impl CheckoutReceiptRequest {
 struct CheckoutReceipt {
     request_key: String,
     request: CheckoutReceiptRequest,
+    selected_action: ActionRecord,
+    outcome_action: ActionRecord,
+    result_authority: CheckoutResultAuthority,
     result_json: String,
 }
 
@@ -800,19 +807,81 @@ struct CheckoutReceipt {
 struct CheckoutReceiptCommand {
     request_key: String,
     request: CheckoutReceiptRequest,
+    selected_action: ActionRecord,
+    outcome_action: ActionRecord,
+    result_authority: CheckoutResultAuthority,
+    result_digest: String,
+}
+
+pub(super) enum CheckoutMutation {
+    Existing {
+        action: ActionRecord,
+    },
+    Resume {
+        action: ActionRecord,
+    },
+    Reserve(Box<PreparedAssignmentCheckout>),
+    RetryAndReserve {
+        returned_action: ActionRecord,
+        checkout: Box<PreparedAssignmentCheckout>,
+    },
+}
+
+pub(super) struct PreparedAssignmentCheckout {
+    pub(super) action: ActionRecord,
+    pub(super) git_request: GitCheckoutRequest,
+    pub(super) git_basis: AssignmentGitBasis,
+    pub(super) context: FrozenAssignmentContext,
+    pub(super) authority: FrozenCoordinatorAuthority,
+}
+
+impl CheckoutMutation {
+    fn receipt_actions(&self) -> (ActionRecord, ActionRecord) {
+        match self {
+            Self::Existing { action } => (action.clone(), action.clone()),
+            Self::Resume { action } => {
+                let mut outcome = action.clone();
+                outcome.state = StoredAssignmentState::CheckedOut;
+                (action.clone(), outcome)
+            }
+            Self::Reserve(checkout) => {
+                let mut outcome = checkout.action.clone();
+                outcome.state = StoredAssignmentState::CheckedOut;
+                outcome.assignment_id = Some(checkout.context.assignment_id.clone());
+                (checkout.action.clone(), outcome)
+            }
+            Self::RetryAndReserve {
+                returned_action,
+                checkout,
+            } => {
+                let mut outcome = checkout.action.clone();
+                outcome.state = StoredAssignmentState::CheckedOut;
+                outcome.assignment_id = Some(checkout.context.assignment_id.clone());
+                (returned_action.clone(), outcome)
+            }
+        }
+    }
 }
 
 impl CheckoutReceipt {
     fn new(
         request: CheckoutReceiptRequest,
+        selected_action: ActionRecord,
+        outcome_action: ActionRecord,
+        result_authority: CheckoutResultAuthority,
         result: &CoordinatorNextResult,
     ) -> Result<Self, LifecycleError> {
         let request_key = request.request_key()?;
-        Ok(Self {
+        let receipt = Self {
             request_key,
             request,
+            selected_action,
+            outcome_action,
+            result_authority,
             result_json: serde_json::to_string(result)?,
-        })
+        };
+        receipt.validate()?;
+        Ok(receipt)
     }
 
     fn validate(&self) -> Result<CoordinatorNextResult, LifecycleError> {
@@ -827,6 +896,61 @@ impl CheckoutReceipt {
                 "checkout receipt result is not canonical".into(),
             ));
         }
+        result
+            .validate_checkout_authority(&self.result_authority)
+            .map_err(|reason| LifecycleError::Corrupt(reason.into()))?;
+        let selection = self.request.request.selection();
+        let assignment = &self.result_authority.assignment;
+        let transition_matches = match self.result_authority.disposition {
+            CheckoutDisposition::Existing => {
+                self.selected_action.state == StoredAssignmentState::CheckedOut
+                    && self.outcome_action.action_id == self.selected_action.action_id
+                    && self.outcome_action.generation == self.selected_action.generation
+            }
+            CheckoutDisposition::Resumed => {
+                self.selected_action.state == StoredAssignmentState::Blocked
+                    && self.outcome_action.action_id == self.selected_action.action_id
+                    && self.outcome_action.generation == self.selected_action.generation
+            }
+            CheckoutDisposition::Reserved => match self.selected_action.state {
+                StoredAssignmentState::Pending => {
+                    self.outcome_action.action_id == self.selected_action.action_id
+                        && self.outcome_action.generation == self.selected_action.generation
+                }
+                StoredAssignmentState::Returned => {
+                    self.outcome_action.action_id != self.selected_action.action_id
+                        && self.selected_action.generation.checked_add(1)
+                            == Some(self.outcome_action.generation)
+                }
+                _ => false,
+            },
+            CheckoutDisposition::Inspected => false,
+        };
+        if self.selected_action.target_path != *selection.path()
+            || self.selected_action.generation != selection.generation()
+            || RoleInput::from(self.selected_action.role) != selection.role()
+            || ActionInput::from(self.selected_action.action) != selection.action()
+            || self.outcome_action.workspace_id != self.selected_action.workspace_id
+            || self.outcome_action.target_path != self.selected_action.target_path
+            || self.outcome_action.project_path != self.selected_action.project_path
+            || self.outcome_action.role != self.selected_action.role
+            || self.outcome_action.action != self.selected_action.action
+            || self.outcome_action.stage != self.selected_action.stage
+            || self.outcome_action.state != StoredAssignmentState::CheckedOut
+            || assignment.path != self.outcome_action.target_path.to_string()
+            || assignment.generation != self.outcome_action.generation
+            || assignment.generation != self.result_authority.prompt_request.generation
+            || assignment.context_digest != self.result_authority.prompt_request.context_digest
+            || self.result_authority.prompt_request.path != assignment.path
+            || RoleInput::from(self.outcome_action.role) != assignment.role
+            || ActionInput::from(self.outcome_action.action) != assignment.action
+            || self.outcome_action.assignment_id.is_none()
+            || !transition_matches
+        {
+            return Err(LifecycleError::Corrupt(
+                "checkout receipt result does not bind its normalized selection".into(),
+            ));
+        }
         Ok(result)
     }
 
@@ -834,6 +958,10 @@ impl CheckoutReceipt {
         CheckoutReceiptCommand {
             request_key: self.request_key.clone(),
             request: self.request.clone(),
+            selected_action: self.selected_action.clone(),
+            outcome_action: self.outcome_action.clone(),
+            result_authority: self.result_authority.clone(),
+            result_digest: sha256::digest_hex(self.result_json.as_bytes()),
         }
     }
 }
@@ -1672,6 +1800,7 @@ async fn decode_role_events(
         .await?;
     let mut events = Vec::new();
     let mut sequences = StrictRoleSequenceValidator::new();
+    let mut authoritative_actions = Vec::<ActionRecord>::new();
     while let Some(row) = rows.next().await? {
         let sequence = from_i64(row.get::<i64>(0)?)?;
         let workspace_sequence = from_i64(row.get::<i64>(2)?)?;
@@ -1693,6 +1822,13 @@ async fn decode_role_events(
         let payload = serde_json::from_str::<RoleEventPayload>(&payload_json)?;
         if let RoleEventPayload::CheckoutReceiptRecorded { receipt } = &payload {
             receipt.validate()?;
+            if !authoritative_actions.contains(&receipt.selected_action)
+                || !authoritative_actions.contains(&receipt.outcome_action)
+            {
+                return Err(LifecycleError::Corrupt(format!(
+                    "checkout receipt action authority mismatch at sequence {sequence}"
+                )));
+            }
         }
         if let Some(authored_command) = payload.authored_planning_review_command() {
             if !matches!(
@@ -1789,8 +1925,40 @@ async fn decode_role_events(
             workspace_id,
             payload,
         });
+        collect_role_payload_actions(&payload_json, &mut authoritative_actions)?;
     }
     Ok(events)
+}
+
+fn collect_role_payload_actions(
+    payload_json: &str,
+    output: &mut Vec<ActionRecord>,
+) -> Result<(), LifecycleError> {
+    fn collect(value: &serde_json::Value, output: &mut Vec<ActionRecord>) {
+        match value {
+            serde_json::Value::Object(object) => {
+                if object.contains_key("action_id")
+                    && object.contains_key("workspace_id")
+                    && object.contains_key("target_path")
+                    && let Ok(action) = serde_json::from_value::<ActionRecord>(value.clone())
+                    && !output.contains(&action)
+                {
+                    output.push(action);
+                }
+                for child in object.values() {
+                    collect(child, output);
+                }
+            }
+            serde_json::Value::Array(values) => {
+                for child in values {
+                    collect(child, output);
+                }
+            }
+            _ => {}
+        }
+    }
+    collect(&serde_json::from_str(payload_json)?, output);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2570,6 +2738,7 @@ impl CoordinationStore {
         }
     }
 
+    #[cfg(test)]
     pub(super) async fn next_action(
         &self,
         workspace_id: &WorkspaceId,
@@ -2637,9 +2806,10 @@ impl CoordinationStore {
     ) -> Result<Option<CoordinatorNextResult>, LifecycleError> {
         let request_key = request.request_key()?;
         let connection = self.database.connect()?;
+        decode_role_events(&connection).await?;
         let mut rows = connection
             .sql_query(
-                "SELECT payload_json
+                "SELECT command_kind, subject_path, command_json, command_digest, payload_json
                  FROM coordination_role_events
                  WHERE workspace_id = ? AND command_kind = 'checkout_receipt_recorded'
                    AND json_extract(payload_json, '$.receipt.request_key') = ?
@@ -2653,7 +2823,11 @@ impl CoordinationStore {
         let Some(row) = rows.next().await? else {
             return Ok(None);
         };
-        let payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(0)?)?;
+        let command_kind = row.get::<String>(0)?;
+        let subject_path = row.get::<String>(1)?;
+        let command_json = row.get::<String>(2)?;
+        let command_digest = row.get::<String>(3)?;
+        let payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(4)?)?;
         let RoleEventPayload::CheckoutReceiptRecorded { receipt } = payload else {
             return Err(LifecycleError::Corrupt(
                 "checkout receipt query resolved a different role event".into(),
@@ -2667,31 +2841,130 @@ impl CoordinationStore {
         if receipt.request != *request {
             return Err(LifecycleError::ReplayConflict);
         }
+        let command = receipt.command();
+        if command_kind != "checkout_receipt_recorded"
+            || subject_path != request.scope().to_string()
+            || serde_json::to_string(&command)? != command_json
+            || sha256::digest_hex(command_json.as_bytes()) != command_digest
+        {
+            return Err(LifecycleError::Corrupt(
+                "checkout receipt command, digest, and payload disagree".into(),
+            ));
+        }
         receipt.validate().map(Some)
     }
 
-    pub(super) async fn record_checkout_receipt(
+    pub(super) async fn commit_checkout(
         &self,
         request: CheckoutReceiptRequest,
+        mutation: CheckoutMutation,
+        result_authority: CheckoutResultAuthority,
         result: &CoordinatorNextResult,
     ) -> Result<u64, LifecycleError> {
         let subject = request.scope().clone();
         let workspace_id = request.workspace_id().clone();
         let lookup = request.clone();
-        let receipt = CheckoutReceipt::new(request, result)?;
+        let (selected_action, outcome_action) = mutation.receipt_actions();
+        let receipt = CheckoutReceipt::new(
+            request,
+            selected_action,
+            outcome_action,
+            result_authority,
+            result,
+        )?;
         let command = receipt.command();
-        let payload = RoleEventPayload::CheckoutReceiptRecorded {
+        let receipt_payload = RoleEventPayload::CheckoutReceiptRecorded {
             receipt: Box::new(receipt),
         };
-        let cursor = self
-            .append_role_event(
-                &workspace_id,
-                "checkout_receipt_recorded",
-                &subject,
-                &command,
-                &payload,
-            )
-            .await?;
+        let _writer = self.writer.lock().await;
+        let mut connection = self.database.connect()?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::CheckoutLegalWork,
+            MutationClassification::LifecycleCheckout,
+        )
+        .await?;
+        match mutation {
+            CheckoutMutation::Existing { action } => {
+                let current = latest_action(&transaction, &workspace_id, &subject).await?;
+                if current != action || current.state != StoredAssignmentState::CheckedOut {
+                    return Err(LifecycleError::ReplayConflict);
+                }
+            }
+            CheckoutMutation::Resume { mut action } => {
+                let current =
+                    active_action_by_id(&transaction, &workspace_id, &action.action_id).await?;
+                if current != action || action.state != StoredAssignmentState::Blocked {
+                    return Err(LifecycleError::ReplayConflict);
+                }
+                action.state = StoredAssignmentState::CheckedOut;
+                let payload = RoleEventPayload::AssignmentTransitioned {
+                    action: action.clone(),
+                    derived_actions: Vec::new(),
+                    invalidated_action_ids: Vec::new(),
+                    lifecycle_advance: None,
+                    parent_reauthoring_review: None,
+                    review_decision: None,
+                };
+                append_role_event_in_transaction(
+                    &transaction,
+                    &workspace_id,
+                    "assignment_resumed",
+                    &action.target_path,
+                    &payload,
+                    &payload,
+                )
+                .await?;
+            }
+            CheckoutMutation::Reserve(checkout) => {
+                append_atomic_assignment_checkout(
+                    &transaction,
+                    &checkout.action,
+                    checkout.git_request,
+                    &checkout.git_basis,
+                    checkout.context,
+                    checkout.authority,
+                )
+                .await?;
+            }
+            CheckoutMutation::RetryAndReserve {
+                returned_action,
+                checkout,
+            } => {
+                let retry_payload = RoleEventPayload::ReturnedRetried {
+                    returned_action_id: returned_action.action_id,
+                    new_action: checkout.action.clone(),
+                };
+                append_role_event_in_transaction(
+                    &transaction,
+                    &workspace_id,
+                    "returned_retried",
+                    &checkout.action.target_path,
+                    &retry_payload,
+                    &retry_payload,
+                )
+                .await?;
+                append_atomic_assignment_checkout(
+                    &transaction,
+                    &checkout.action,
+                    checkout.git_request,
+                    &checkout.git_basis,
+                    checkout.context,
+                    checkout.authority,
+                )
+                .await?;
+            }
+        }
+        let cursor = append_role_event_in_transaction(
+            &transaction,
+            &workspace_id,
+            "checkout_receipt_recorded",
+            &subject,
+            &command,
+            &receipt_payload,
+        )
+        .await?;
+        transaction.commit().await?;
         let stored = self.checkout_receipt(&lookup).await?.ok_or_else(|| {
             LifecycleError::Corrupt("checkout receipt commit has no durable readback".into())
         })?;
@@ -2784,6 +3057,7 @@ impl CoordinationStore {
         })
     }
 
+    #[cfg(test)]
     pub(super) async fn record_assignment_checkout(
         &self,
         mut action: ActionRecord,
@@ -3048,36 +3322,28 @@ impl CoordinationStore {
         Ok(authorization)
     }
 
-    pub(super) async fn resume_blocked_assignment(
+    #[cfg(test)]
+    pub(super) async fn retry_returned(
         &self,
-        mut action: ActionRecord,
-    ) -> Result<u64, LifecycleError> {
-        if action.state != StoredAssignmentState::Blocked || action.assignment_id.is_none() {
-            return Err(LifecycleError::Corrupt(
-                "only a reserved blocked assignment can resume".into(),
-            ));
-        }
-        action.state = StoredAssignmentState::CheckedOut;
-        let payload = RoleEventPayload::AssignmentTransitioned {
-            action: action.clone(),
-            derived_actions: Vec::new(),
-            invalidated_action_ids: Vec::new(),
-            lifecycle_advance: None,
-            parent_reauthoring_review: None,
-            review_decision: None,
+        returned: &ActionRecord,
+    ) -> Result<ActionRecord, LifecycleError> {
+        let retry = Self::prepare_returned_retry(returned)?;
+        let payload = RoleEventPayload::ReturnedRetried {
+            returned_action_id: returned.action_id.clone(),
+            new_action: retry.clone(),
         };
         self.append_role_event(
-            &action.workspace_id,
-            "assignment_resumed",
-            &action.target_path,
+            &returned.workspace_id,
+            "returned_retried",
+            &returned.target_path,
             &payload,
             &payload,
         )
-        .await
+        .await?;
+        Ok(retry)
     }
 
-    pub(super) async fn retry_returned(
-        &self,
+    pub(super) fn prepare_returned_retry(
         returned: &ActionRecord,
     ) -> Result<ActionRecord, LifecycleError> {
         if returned.state != StoredAssignmentState::Returned {
@@ -3102,18 +3368,6 @@ impl CoordinationStore {
             returned.planning_snapshot_digest.clone(),
             returned.dependencies.clone(),
         );
-        let payload = RoleEventPayload::ReturnedRetried {
-            returned_action_id: returned.action_id.clone(),
-            new_action: retry.clone(),
-        };
-        self.append_role_event(
-            &returned.workspace_id,
-            "returned_retried",
-            &returned.target_path,
-            &payload,
-            &payload,
-        )
-        .await?;
         Ok(retry)
     }
 
@@ -5513,6 +5767,66 @@ async fn append_role_event_in_transaction<C: Serialize>(
         &event_id,
     )
     .await
+}
+
+async fn append_atomic_assignment_checkout(
+    connection: &Connection,
+    action: &ActionRecord,
+    git_request: GitCheckoutRequest,
+    git_basis: &AssignmentGitBasis,
+    context: FrozenAssignmentContext,
+    authority: FrozenCoordinatorAuthority,
+) -> Result<(), LifecycleError> {
+    let current = active_action_by_id(connection, &action.workspace_id, &action.action_id).await?;
+    if current != *action || action.state != StoredAssignmentState::Pending {
+        return Err(LifecycleError::ReplayConflict);
+    }
+    require_action_mutation_allowed(connection, action).await?;
+    validate_static_assignment_authority(action, &context, &authority)?;
+    if git_request.assignment_id != context.assignment_id
+        || git_request.workspace_id != action.workspace_id
+        || git_request.project_path != action.project_path
+        || git_request.target_path != action.target_path
+        || git_request.generation != action.generation
+        || git_request.role != action.role
+        || git_request.action != action.action.git_action()
+        || git_request.context_digest != context.context_digest
+        || git_request.planning_snapshot_id.as_str()
+            != action
+                .planning_snapshot_id
+                .as_ref()
+                .ok_or_else(|| LifecycleError::Corrupt("action has no snapshot ID".into()))?
+                .as_str()
+    {
+        return Err(LifecycleError::Corrupt(
+            "atomic checkout inputs do not describe one assignment".into(),
+        ));
+    }
+    persist_preflighted_checkout_in_transaction(connection, &git_request, git_basis).await?;
+    let review_prerequisites = if is_boundary_review(action) {
+        Some(freeze_action_prerequisites(connection, action).await?)
+    } else {
+        None
+    };
+    let mut checked_out = action.clone();
+    checked_out.state = StoredAssignmentState::CheckedOut;
+    checked_out.assignment_id = Some(context.assignment_id.clone());
+    let payload = RoleEventPayload::AssignmentCheckedOut {
+        action: checked_out,
+        context: Box::new(context),
+        authority: Box::new(authority),
+        review_prerequisites,
+    };
+    append_role_event_in_transaction(
+        connection,
+        &action.workspace_id,
+        "assignment_checked_out",
+        &action.target_path,
+        &payload,
+        &payload,
+    )
+    .await?;
+    Ok(())
 }
 
 async fn append_role_event_with_id_in_transaction<C: Serialize>(

@@ -359,6 +359,10 @@ impl NormalizedCheckoutRequest {
     pub(super) const fn scope(&self) -> &HierarchyPath {
         &self.scope
     }
+
+    pub(super) const fn selection(&self) -> &NormalizedCheckoutGuard {
+        &self.selection
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -389,6 +393,22 @@ impl NormalizedCheckoutGuard {
             eligibility_digest: semantic_digest("eligibility_digest", input.eligibility_digest)?,
             affordance_cursor: input.affordance_cursor,
         })
+    }
+
+    pub(super) const fn path(&self) -> &HierarchyPath {
+        &self.path
+    }
+
+    pub(super) const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub(super) const fn role(&self) -> super::role::RoleInput {
+        self.role
+    }
+
+    pub(super) const fn action(&self) -> super::role::ActionInput {
+        self.action
     }
 }
 
