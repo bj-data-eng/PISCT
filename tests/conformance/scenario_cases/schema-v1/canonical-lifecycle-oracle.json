@@ -3420,7 +3420,7 @@
         {
           "kind": "pointer_equals",
           "pointer": "/structuredContent/role",
-          "value": "coordinator"
+          "value": "reviewer"
         },
         {
           "kind": "pointer_equals",
@@ -3461,7 +3461,7 @@
       "id": "setup-semver-prompt",
       "kind": "mcp_call",
       "client": "primary",
-      "tool": "coordinator_prompt",
+      "tool": "reviewer_prompt",
       "arguments": {
         "path": {
           "$ref": "semver-path"

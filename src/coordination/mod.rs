@@ -141,6 +141,8 @@ mod renderer_tests;
 #[cfg(test)]
 mod review_graph_replay;
 #[cfg(test)]
+mod review_graph_tests;
+#[cfg(test)]
 mod role_tests;
 #[cfg(test)]
 mod tests;

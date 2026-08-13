@@ -1327,11 +1327,6 @@ async fn validate_recorded_completion_basis(
                     StoredActionKind::Review,
                     LifecycleStage::InitiativeSprawlReview,
                 ));
-                expected_actions.push((
-                    parent_path.clone(),
-                    StoredActionKind::Verify,
-                    LifecycleStage::SemverClassification,
-                ));
             }
         }
         EntityKind::Task => {

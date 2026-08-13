@@ -1895,7 +1895,7 @@ fn expected_public_action(
         "planning_review" | "task_review" | "holistic_review" | "initiative_sprawl_review" => {
             "review"
         }
-        "semver_classification" => "author",
+        "semver_classification" => "review",
         "generated_planning_snapshot" => "generate",
         "authorized_publication" => "publish",
         _ => return Err(ReceiptMismatch::Closure),
@@ -1907,8 +1907,9 @@ fn expected_public_action(
         ("implementation", _) => "implementation",
         ("task_review", _) => "task_review",
         ("holistic_review", _) => "holistic_cycle_review",
-        ("publication_eligible", "initiative_sprawl_review") => "initiative_sprawl_review",
-        ("publication_eligible", "semver_classification") => "semver_classification",
+        ("publication_eligible", "initiative_sprawl_review" | "semver_classification") => {
+            "implementation"
+        }
         ("publication_eligible", "generated_planning_snapshot") => "generated_planning_snapshot",
         ("publication_eligible", "authorized_publication") => "authorized_publication",
         _ => return Err(ReceiptMismatch::Closure),
@@ -2995,10 +2996,11 @@ fn public_stage_matches(stage: Stage, public: &str) -> bool {
         Stage::Reauthoring => public == "reauthoring",
         Stage::PlanningReview => public == "planning_review",
         Stage::Implementation | Stage::TaskReview => public == "implementation",
-        Stage::HolisticReview => public == "holistic_cycle_review",
+        Stage::HolisticReview => public == "implementation",
         Stage::PublicationEligible => matches!(
             public,
-            "publication_eligible"
+            "implementation"
+                | "publication_eligible"
                 | "initiative_sprawl_review"
                 | "semver_classification"
                 | "generated_planning_snapshot"

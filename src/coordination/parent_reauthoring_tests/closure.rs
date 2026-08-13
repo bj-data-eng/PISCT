@@ -614,7 +614,7 @@ async fn public_cycle_reopen_appends_task_and_republishes_to_complete() {
         ("P02/I01/S01/C01/T02", "task_review", "review"),
         ("P02/I01/S01/C01", "holistic_cycle_review", "review"),
         ("P02/I01", "initiative_sprawl_review", "review"),
-        ("P02/I01", "semver_classification", "verify"),
+        ("P02", "semver_classification", "review"),
         ("P02", "generated_planning_snapshot", "generate"),
         ("P02", "authorized_publication", "publish"),
     ] {

@@ -295,7 +295,7 @@ async fn accepted_cycle_extension_reseeds_exact_c_i_and_project_closure() {
         ("P02/I01/S01/C01/T02", "implementation", "implement"),
         ("P02/I01/S01/C01", "holistic_cycle_review", "review"),
         ("P02/I01", "initiative_sprawl_review", "review"),
-        ("P02/I01", "semver_classification", "verify"),
+        ("P02", "semver_classification", "review"),
         ("P02", "generated_planning_snapshot", "generate"),
         ("P02", "authorized_publication", "publish"),
     ] {
@@ -341,16 +341,16 @@ async fn accepted_sequence_initiative_and_project_extensions_follow_scope_matrix
             "holistic_cycle_review".into(),
             "review".into()
         )));
-        for (stage, action) in [
-            ("initiative_sprawl_review", "review"),
-            ("semver_classification", "verify"),
-        ] {
-            assert!(contracts.contains(&(
-                affected_initiative.to_owned(),
-                stage.into(),
-                action.into()
-            )));
-        }
+        assert!(contracts.contains(&(
+            affected_initiative.to_owned(),
+            "initiative_sprawl_review".into(),
+            "review".into()
+        )));
+        assert!(contracts.contains(&(
+            "P02".into(),
+            "semver_classification".into(),
+            "review".into()
+        )));
         for (stage, action) in [
             ("generated_planning_snapshot", "generate"),
             ("authorized_publication", "publish"),
@@ -505,9 +505,9 @@ async fn changed_p_i_s_ancestor_inputs_invalidate_affected_descendant_closure() 
             "review".into()
         )));
         assert!(contracts.contains(&(
-            "P02/I01".into(),
+            "P02".into(),
             "semver_classification".into(),
-            "verify".into()
+            "review".into()
         )));
     }
 }

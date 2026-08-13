@@ -168,6 +168,30 @@ async fn direct_publication_attestation_rejects_a_non_frozen_snapshot_without_wr
         .expect("seed publication prerequisites");
     connection
         .sql_execute(
+            "INSERT INTO coordination_review_receipt_projection (
+                 workspace_id, receipt_id, review_path, review_generation,
+                 action_id, disposition, evidence_id, finding_ids_json,
+                 basis_digest, result_json, current, invalidation_id,
+                 last_event_sequence
+             )
+             SELECT workspace_id, 'publication-attestation-project-review', target_path,
+                    generation, action_id, 'accepted',
+                    'publication-attestation-project-evidence', '[]',
+                    ?, '{}', 1, NULL, 10000
+             FROM coordination_action_projection
+             WHERE workspace_id = ? AND target_path = ?
+               AND action_kind = 'review' AND lifecycle_stage = 'semver_classification'
+               AND invalidated_sequence IS NULL",
+            vec![
+                Value::Text(format!("sha256:{}", "d".repeat(64))),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project.to_string()),
+            ],
+        )
+        .await
+        .expect("seed accepted project review receipt");
+    connection
+        .sql_execute(
             "INSERT INTO coordination_lifecycle_decisions (
                  decision_id, workspace_id, project_path, from_stage, to_stage,
                  basis_digest, recorded_sequence

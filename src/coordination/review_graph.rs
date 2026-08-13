@@ -839,6 +839,7 @@ fn apply_action(
     fact: &ActionPrerequisitesFact,
 ) -> Result<(), ReviewGraphModelError> {
     validate_referenced_receipts(state, &event.workspace_id, &fact.prerequisites)?;
+    validate_complete_boundary_prerequisites(state, &event.workspace_id, fact)?;
     let key = action_key(
         &event.workspace_id,
         &fact.path,
@@ -880,6 +881,16 @@ fn apply_decision(
                 "frozen review basis diverges from action prerequisites".into(),
             ));
         }
+        validate_complete_boundary_prerequisites(
+            state,
+            &event.workspace_id,
+            &ActionPrerequisitesFact {
+                path: stored.path.clone(),
+                action_generation: stored.action_generation,
+                action_id: stored.action_id.clone(),
+                prerequisites: stored.prerequisites.clone(),
+            },
+        )?;
     } else if !fact.basis.prerequisites.is_empty() {
         return Err(ReviewGraphModelError::BasisMismatch(
             "review decision has no immutable action prerequisites".into(),
@@ -930,6 +941,17 @@ fn apply_invalidation(
     event: &StoredReviewGraphEvent,
     fact: &ReviewInvalidationFact,
 ) -> Result<(), ReviewGraphModelError> {
+    let expected = invalidation_closure(
+        state,
+        &event.workspace_id,
+        &fact.changed_path,
+        fact.changed_generation,
+    )?;
+    if expected != fact.invalidated_receipt_ids {
+        return Err(ReviewGraphModelError::InvalidTransition(
+            "invalidation does not equal the changed descendant and ancestor closure".into(),
+        ));
+    }
     for receipt_id in &fact.invalidated_receipt_ids {
         let key = receipt_key(&event.workspace_id, receipt_id);
         let receipt = state
@@ -964,6 +986,104 @@ fn apply_invalidation(
         );
     }
     Ok(())
+}
+
+fn validate_complete_boundary_prerequisites(
+    state: &ReducedReviewGraph,
+    workspace_id: &str,
+    fact: &ActionPrerequisitesFact,
+) -> Result<(), ReviewGraphModelError> {
+    let boundary = canonical_path(fact.path.clone())?;
+    let level = BoundaryLevel::for_path(&boundary)?;
+    if level == BoundaryLevel::Task {
+        return Ok(());
+    }
+    let mut expected = state
+        .receipts
+        .values()
+        .filter(|receipt| {
+            receipt.workspace_id == workspace_id
+                && receipt.current
+                && receipt.fact.disposition == ReviewDisposition::Accepted
+        })
+        .filter_map(|receipt| {
+            let path = canonical_path(receipt.fact.basis.path.clone()).ok()?;
+            (Some(receipt.fact.basis.level) == level.prerequisite()
+                && review_parent(&path).as_ref() == Some(&boundary))
+            .then(|| ReviewPrerequisite {
+                path: receipt.fact.basis.path.clone(),
+                generation: receipt.fact.basis.generation,
+                receipt_id: receipt.fact.receipt_id.clone(),
+            })
+        })
+        .collect::<Vec<_>>();
+    expected.sort();
+    if expected != fact.prerequisites {
+        return Err(ReviewGraphModelError::BasisMismatch(
+            "action does not freeze the complete prerequisite receipt set".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn invalidation_closure(
+    state: &ReducedReviewGraph,
+    workspace_id: &str,
+    changed_path: &str,
+    changed_generation: u64,
+) -> Result<Vec<String>, ReviewGraphModelError> {
+    let changed_path = canonical_path(changed_path.to_owned())?;
+    let mut affected = state
+        .receipts
+        .values()
+        .filter(|receipt| {
+            receipt.workspace_id == workspace_id
+                && receipt.current
+                && receipt.fact.disposition == ReviewDisposition::Accepted
+                && receipt.fact.basis.path == changed_path.to_string()
+                && receipt.fact.basis.generation == changed_generation
+        })
+        .map(|receipt| receipt.fact.receipt_id.clone())
+        .collect::<Vec<_>>();
+    if affected.is_empty() {
+        return Err(ReviewGraphModelError::MissingReceipt(
+            changed_path.to_string(),
+        ));
+    }
+    loop {
+        let prior_len = affected.len();
+        let affected_set = affected
+            .iter()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        for action in state.actions.values().filter(|action| {
+            action.workspace_id == workspace_id
+                && action
+                    .prerequisites
+                    .iter()
+                    .any(|prerequisite| affected_set.contains(&prerequisite.receipt_id))
+        }) {
+            affected.extend(
+                state
+                    .receipts
+                    .values()
+                    .filter(|receipt| {
+                        receipt.workspace_id == workspace_id
+                            && receipt.current
+                            && receipt.fact.disposition == ReviewDisposition::Accepted
+                            && receipt.fact.basis.path == action.path
+                            && receipt.fact.basis.generation == action.action_generation
+                    })
+                    .map(|receipt| receipt.fact.receipt_id.clone()),
+            );
+        }
+        affected.sort();
+        affected.dedup();
+        if affected.len() == prior_len {
+            break;
+        }
+    }
+    Ok(affected)
 }
 
 fn apply_materialization(

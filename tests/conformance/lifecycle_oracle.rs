@@ -1766,7 +1766,6 @@ enum NormalizedAssignmentKind {
     TaskReview,
     HolisticReview,
     InitiativeSprawlReview,
-    SemverClassification,
     GeneratedPlanningSnapshot,
     AuthorizedPublication,
 }
@@ -1826,7 +1825,6 @@ const fn normalized_assignment_kind_label(kind: NormalizedAssignmentKind) -> &'s
         NormalizedAssignmentKind::TaskReview => "task_review",
         NormalizedAssignmentKind::HolisticReview => "holistic_review",
         NormalizedAssignmentKind::InitiativeSprawlReview => "initiative_sprawl_review",
-        NormalizedAssignmentKind::SemverClassification => "semver_classification",
         NormalizedAssignmentKind::GeneratedPlanningSnapshot => "generated_planning_snapshot",
         NormalizedAssignmentKind::AuthorizedPublication => "authorized_publication",
     }
@@ -2669,19 +2667,21 @@ impl PublicObservation {
             OracleStage::Reauthoring => "reauthoring",
             OracleStage::PlanningReview => "planning_review",
             OracleStage::Implementation | OracleStage::TaskReview => "implementation",
-            OracleStage::HolisticReview => "holistic_cycle_review",
+            OracleStage::HolisticReview => "implementation",
             OracleStage::PublicationEligible => match self
                 .eligible_action
                 .as_ref()
                 .and_then(EligibleAction::publication_assignment)
             {
-                Some(PublicationAssignment::InitiativeSprawlReview) => "initiative_sprawl_review",
-                Some(PublicationAssignment::SemverClassification) => "semver_classification",
+                Some(
+                    PublicationAssignment::InitiativeSprawlReview
+                    | PublicationAssignment::SemverClassification,
+                )
+                | None => "implementation",
                 Some(PublicationAssignment::GeneratedPlanningSnapshot) => {
                     "generated_planning_snapshot"
                 }
                 Some(PublicationAssignment::AuthorizedPublication) => "authorized_publication",
-                None => "publication_eligible",
             },
             OracleStage::Published => "complete",
         }
@@ -2796,7 +2796,11 @@ impl PublicObservation {
             }
             Some((Path::Cycle, ActionKind::HolisticReview, _)) => &[Path::TaskOne, Path::TaskTwo],
             Some((Path::Initiative, ActionKind::HolisticReview, _)) => &[Path::Cycle],
-            Some((Path::Initiative, ActionKind::Author, _)) => &[Path::Initiative],
+            Some((
+                Path::Project,
+                ActionKind::HolisticReview,
+                Some(PublicationAssignment::SemverClassification),
+            )) => &[Path::Initiative],
             Some((
                 Path::Project,
                 ActionKind::Author,
@@ -2804,7 +2808,7 @@ impl PublicObservation {
                     PublicationAssignment::GeneratedPlanningSnapshot
                     | PublicationAssignment::AuthorizedPublication,
                 ),
-            )) => &[Path::TaskOne, Path::TaskTwo],
+            )) => &[Path::Project],
             _ => &[],
         }
     }
@@ -2904,7 +2908,7 @@ const fn action_wire_identity(action: &EligibleAction) -> (&'static str, &'stati
         Some(PublicationAssignment::InitiativeSprawlReview) => {
             ("review", "initiative_sprawl_review")
         }
-        Some(PublicationAssignment::SemverClassification) => ("verify", "semver_classification"),
+        Some(PublicationAssignment::SemverClassification) => ("review", "semver_classification"),
         Some(PublicationAssignment::GeneratedPlanningSnapshot) => {
             ("generate", "generated_planning_snapshot")
         }
@@ -3704,11 +3708,6 @@ impl LifecycleOracle {
                         LifecycleState::Work(Work::PlanningReview),
                         PublicResult::SubmissionAccepted,
                     ),
-                    LifecycleState::Work(Work::SemverClassification) => self
-                        .expected_matrix_advance(
-                            LifecycleState::Work(Work::GeneratedPlanningSnapshot),
-                            PublicResult::SubmissionAccepted,
-                        ),
                     LifecycleState::Work(Work::GeneratedPlanningSnapshot) => self
                         .expected_matrix_advance(
                             LifecycleState::Work(Work::AuthorizedPublication),
@@ -3778,6 +3777,11 @@ impl LifecycleOracle {
                     LifecycleState::Work(Work::InitiativeSprawlReview) => self
                         .expected_matrix_advance(
                             LifecycleState::Work(Work::SemverClassification),
+                            PublicResult::ReviewAccepted,
+                        ),
+                    LifecycleState::Work(Work::SemverClassification) => self
+                        .expected_matrix_advance(
+                            LifecycleState::Work(Work::GeneratedPlanningSnapshot),
                             PublicResult::ReviewAccepted,
                         ),
                     _ => self.expected_matrix_rejection(StableErrorCode::CoordinationRejected),
@@ -4002,10 +4006,6 @@ impl LifecycleOracle {
                 LifecycleState::Work(Work::PlanningReview),
                 PublicResult::SubmissionAccepted,
             ),
-            LifecycleState::Work(Work::SemverClassification) => self.advance_to(
-                LifecycleState::Work(Work::GeneratedPlanningSnapshot),
-                PublicResult::SubmissionAccepted,
-            ),
             LifecycleState::Work(Work::GeneratedPlanningSnapshot) => self.advance_to(
                 LifecycleState::Work(Work::AuthorizedPublication),
                 PublicResult::SubmissionAccepted,
@@ -4068,6 +4068,10 @@ impl LifecycleOracle {
             ),
             LifecycleState::Work(Work::InitiativeSprawlReview) => self.advance_to(
                 LifecycleState::Work(Work::SemverClassification),
+                PublicResult::ReviewAccepted,
+            ),
+            LifecycleState::Work(Work::SemverClassification) => self.advance_to(
+                LifecycleState::Work(Work::GeneratedPlanningSnapshot),
                 PublicResult::ReviewAccepted,
             ),
             _ => self.reject(StableErrorCode::CoordinationRejected),
@@ -4284,9 +4288,9 @@ impl LifecycleOracle {
                 Some(PublicationAssignment::InitiativeSprawlReview),
             ),
             Work::SemverClassification => (
-                Role::Coordinator,
-                ActionKind::Author,
-                Path::Initiative,
+                Role::Reviewer,
+                ActionKind::HolisticReview,
+                Path::Project,
                 Some(PublicationAssignment::SemverClassification),
             ),
             Work::GeneratedPlanningSnapshot => (
@@ -4454,7 +4458,8 @@ const fn work_path(work: Work) -> Path {
             Path::TaskTwo
         }
         Work::HolisticReview => Path::Cycle,
-        Work::InitiativeSprawlReview | Work::SemverClassification => Path::Initiative,
+        Work::InitiativeSprawlReview => Path::Initiative,
+        Work::SemverClassification => Path::Project,
         Work::Author
         | Work::PlanningReview
         | Work::GeneratedPlanningSnapshot
@@ -4608,7 +4613,7 @@ const fn normalized_assignment_kind(work: Work) -> NormalizedAssignmentKind {
         Work::TaskOneReview | Work::TaskTwoReview => NormalizedAssignmentKind::TaskReview,
         Work::HolisticReview => NormalizedAssignmentKind::HolisticReview,
         Work::InitiativeSprawlReview => NormalizedAssignmentKind::InitiativeSprawlReview,
-        Work::SemverClassification => NormalizedAssignmentKind::SemverClassification,
+        Work::SemverClassification => NormalizedAssignmentKind::PlanningReview,
         Work::GeneratedPlanningSnapshot => NormalizedAssignmentKind::GeneratedPlanningSnapshot,
         Work::AuthorizedPublication => NormalizedAssignmentKind::AuthorizedPublication,
     }

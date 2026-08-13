@@ -57,6 +57,11 @@ use super::{
     },
     path::{EntityKind, HierarchyPath},
     prompt::{PromptError, planning_context_digest_with_connection},
+    review_graph::{
+        ActionPrerequisitesFact, BoundaryReviewBasis, ReviewDecisionFact, ReviewDisposition,
+        ReviewGraphFact, ReviewGraphMutation, ReviewInvalidationFact, ReviewPrerequisite,
+    },
+    review_graph_storage,
     review_status::{ReviewStatusError, read_review_status},
     role::{
         ActionInput, ActionStatusView, AssignmentStateInput, AssignmentView, DependencyEdgeView,
@@ -678,6 +683,8 @@ enum RoleEventPayload {
         action: ActionRecord,
         context: Box<FrozenAssignmentContext>,
         authority: Box<FrozenCoordinatorAuthority>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review_prerequisites: Option<ActionPrerequisitesFact>,
     },
     AssignmentTransitioned {
         action: ActionRecord,
@@ -686,6 +693,8 @@ enum RoleEventPayload {
         lifecycle_advance: Option<LifecycleAdvance>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_reauthoring_review: Option<Box<ParentReauthoringReviewTransition>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review_decision: Option<ReviewDecisionFact>,
     },
     PlanningSnapshotProposed {
         project_path: HierarchyPath,
@@ -2356,6 +2365,8 @@ impl CoordinationStore {
             .ok_or_else(|| LifecycleError::NotStarted(project.clone()))?;
         let current =
             current_validated_dependency_state(&connection, workspace_id, &project).await?;
+        let accepted_reviews =
+            current_accepted_review_generations(&connection, workspace_id, &project).await?;
         let mut actions = current
             .actions
             .iter()
@@ -2385,12 +2396,17 @@ impl CoordinationStore {
         });
         actions.sort_by(action_order);
         for action in actions {
-            let precedence_satisfied = action.action == StoredActionKind::Implement
-                || lower_precedence_satisfied(&connection, workspace_id, &action).await?;
+            let precedence_satisfied =
+                matches!(
+                    action.action,
+                    StoredActionKind::Implement | StoredActionKind::Review
+                ) || lower_precedence_satisfied(&connection, workspace_id, &action).await?;
             if precedence_satisfied
-                && current
-                    .dependencies
-                    .is_action_eligible(&action, &current.actions)
+                && current.dependencies.is_action_eligible(
+                    &action,
+                    &current.actions,
+                    &accepted_reviews,
+                )
             {
                 return Ok(action);
             }
@@ -2407,12 +2423,18 @@ impl CoordinationStore {
         let connection = self.database.connect()?;
         require_action_mutation_allowed(&connection, &action).await?;
         validate_static_assignment_authority(&action, &context, &authority)?;
+        let review_prerequisites = if is_boundary_review(&action) {
+            Some(freeze_action_prerequisites(&connection, &action).await?)
+        } else {
+            None
+        };
         action.state = StoredAssignmentState::CheckedOut;
         action.assignment_id = Some(context.assignment_id.clone());
         let payload = RoleEventPayload::AssignmentCheckedOut {
             action: action.clone(),
             context: Box::new(context),
             authority: Box::new(authority),
+            review_prerequisites,
         };
         self.append_role_event(
             &action.workspace_id,
@@ -2672,6 +2694,7 @@ impl CoordinationStore {
             invalidated_action_ids: Vec::new(),
             lifecycle_advance: None,
             parent_reauthoring_review: None,
+            review_decision: None,
         };
         self.append_role_event(
             &action.workspace_id,
@@ -3014,6 +3037,12 @@ impl CoordinationStore {
                 .await;
         }
         action.state = next_state;
+        let review_decision =
+            if action.state == StoredAssignmentState::Accepted && is_boundary_review(&action) {
+                Some(freeze_accepted_review_decision(&connection, workspace_id, &action).await?)
+            } else {
+                None
+            };
         let mut derived_actions = Vec::new();
         if action.state == StoredAssignmentState::Completed
             && action.role == CoordinationRole::Worker
@@ -3084,6 +3113,7 @@ impl CoordinationStore {
             invalidated_action_ids: Vec::new(),
             lifecycle_advance,
             parent_reauthoring_review,
+            review_decision,
         };
         let cursor = self
             .append_role_event(
@@ -4503,22 +4533,79 @@ impl ValidatedDependencyGraph {
         rows
     }
 
-    fn is_action_eligible(&self, action: &ActionRecord, actions: &[ActionRecord]) -> bool {
-        if action.action != StoredActionKind::Implement {
+    fn is_action_eligible(
+        &self,
+        action: &ActionRecord,
+        actions: &[ActionRecord],
+        accepted_reviews: &BTreeMap<HierarchyPath, u64>,
+    ) -> bool {
+        let dependencies = if action.action == StoredActionKind::Implement {
+            let Some(precedents) = self.dependencies.get(&action.target_path) else {
+                return false;
+            };
+            precedents
+        } else if matches!(
+            action.action,
+            StoredActionKind::Review | StoredActionKind::Generate | StoredActionKind::Publish
+        ) {
+            return action.dependencies.iter().all(|dependency| {
+                current_receipt_matches_action(dependency, actions, accepted_reviews)
+            });
+        } else {
             return true;
-        }
-        let Some(precedents) = self.dependencies.get(&action.target_path) else {
-            return false;
         };
-        precedents.iter().all(|precedent| {
-            actions.iter().any(|candidate| {
-                candidate.target_path == *precedent
-                    && candidate.action == StoredActionKind::Review
-                    && candidate.stage == LifecycleStage::TaskReview
-                    && candidate.state == StoredAssignmentState::Accepted
-            })
-        })
+        dependencies
+            .iter()
+            .all(|dependency| current_receipt_matches_action(dependency, actions, accepted_reviews))
     }
+}
+
+fn current_receipt_matches_action(
+    path: &HierarchyPath,
+    actions: &[ActionRecord],
+    accepted_reviews: &BTreeMap<HierarchyPath, u64>,
+) -> bool {
+    let Some(generation) = accepted_reviews.get(path) else {
+        return false;
+    };
+    actions.iter().any(|candidate| {
+        candidate.target_path == *path
+            && candidate.action == StoredActionKind::Review
+            && candidate.generation == *generation
+            && candidate.state == StoredAssignmentState::Accepted
+    })
+}
+
+async fn current_accepted_review_generations(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+) -> Result<BTreeMap<HierarchyPath, u64>, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT review_path, review_generation
+             FROM coordination_review_receipt_projection
+             WHERE workspace_id = ? AND disposition = 'accepted' AND current = 1
+               AND (review_path = ? OR review_path LIKE ?)
+             ORDER BY review_path, review_generation",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project_path.to_string()),
+                Value::Text(format!("{project_path}/%")),
+            ],
+        )
+        .await?;
+    let mut accepted = BTreeMap::new();
+    while let Some(row) = rows.next().await? {
+        let path = HierarchyPath::parse(&row.get::<String>(0)?)?;
+        let generation = from_i64(row.get::<i64>(1)?)?;
+        if accepted.insert(path.clone(), generation).is_some() {
+            return Err(LifecycleError::Corrupt(format!(
+                "review path '{path}' has multiple current accepted receipts"
+            )));
+        }
+    }
+    Ok(accepted)
 }
 
 async fn current_validated_dependency_state(
@@ -4781,6 +4868,7 @@ async fn apply_role_payload(
             action,
             context,
             authority,
+            review_prerequisites,
         } => {
             reducer::assignments_dependencies::apply_assignment_checked_out(
                 connection,
@@ -4793,6 +4881,15 @@ async fn apply_role_payload(
                 event_sequence,
             )
             .await?;
+            if let Some(prerequisites) = review_prerequisites {
+                let mutation = ReviewGraphMutation::new(
+                    workspace_id.clone(),
+                    format!("role-checkout-{event_id}"),
+                    ReviewGraphFact::ActionPrerequisites(prerequisites.clone()),
+                )
+                .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+                review_graph_storage::persist_in_transaction(connection, &mutation).await?;
+            }
         }
         RoleEventPayload::AssignmentTransitioned {
             action,
@@ -4800,6 +4897,7 @@ async fn apply_role_payload(
             invalidated_action_ids,
             lifecycle_advance,
             parent_reauthoring_review,
+            review_decision,
         } => {
             if let Some(review) = parent_reauthoring_review.as_deref() {
                 reducer::parent_reauthoring::validate_review_transition(
@@ -4824,6 +4922,15 @@ async fn apply_role_payload(
                 event_sequence,
             )
             .await?;
+            if let Some(decision) = review_decision {
+                let mutation = ReviewGraphMutation::new(
+                    workspace_id.clone(),
+                    format!("role-decision-{event_id}"),
+                    ReviewGraphFact::ReviewDecision(decision.clone()),
+                )
+                .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+                review_graph_storage::persist_in_transaction(connection, &mutation).await?;
+            }
             if let Some(review) = parent_reauthoring_review.as_deref() {
                 reducer::parent_reauthoring::apply_review_transition(
                     connection,
@@ -4917,6 +5024,13 @@ async fn apply_role_payload(
                 event_sequence,
             )
             .await?;
+            invalidate_reconciled_review_receipts(
+                connection,
+                workspace_id,
+                invalidated_action_ids,
+                event_id,
+            )
+            .await?;
         }
         RoleEventPayload::PlanningSnapshotReturnedWithReview { decision } => {
             reducer::planning_review::apply_returned_with_review(
@@ -4933,6 +5047,13 @@ async fn apply_role_payload(
                 workspace_id,
                 decision,
                 event_sequence,
+            )
+            .await?;
+            invalidate_reconciled_review_receipts(
+                connection,
+                workspace_id,
+                &decision.invalidated_action_ids,
+                event_id,
             )
             .await?;
         }
@@ -5016,6 +5137,13 @@ async fn apply_role_payload(
                     lifecycle_rewind: lifecycle_rewind.as_ref(),
                 },
                 event_sequence,
+            )
+            .await?;
+            invalidate_reconciled_review_receipts(
+                connection,
+                workspace_id,
+                invalidated_action_ids,
+                event_id,
             )
             .await?;
         }
@@ -5869,28 +5997,27 @@ async fn seed_planned_actions(
             Some(snapshot.digest.clone()),
             cycle_dependencies,
         ));
-        let verification_generation = next_action_generation(
-            connection,
-            workspace_id,
-            initiative,
-            StoredActionKind::Verify,
-        )
-        .await?;
-        actions.push(new_action(
-            workspace_id,
-            project_path,
-            initiative,
-            verification_generation,
-            CoordinationRole::Coordinator,
-            StoredActionKind::Verify,
-            LifecycleStage::SemverClassification,
-            8,
-            Some(snapshot.id.clone()),
-            Some(snapshot.digest.clone()),
-            vec![initiative.clone()],
-        ));
     }
-    let task_dependencies = tasks.clone();
+    // The project planning review and the project boundary review share the
+    // same path and action kind. Reserve the next distinct generation for the
+    // latter while constructing this single atomic seed batch.
+    let project_review_generation = planning_review_generation
+        .checked_add(1)
+        .ok_or_else(|| LifecycleError::Corrupt("project review generation overflow".into()))?;
+    actions.push(new_action(
+        workspace_id,
+        project_path,
+        project_path,
+        project_review_generation,
+        CoordinationRole::Reviewer,
+        StoredActionKind::Review,
+        LifecycleStage::SemverClassification,
+        8,
+        Some(snapshot.id.clone()),
+        Some(snapshot.digest.clone()),
+        initiatives.into_iter().collect(),
+    ));
+    let project_review_dependency = vec![project_path.clone()];
     for (action, stage, precedence) in [
         (
             StoredActionKind::Generate,
@@ -5916,7 +6043,7 @@ async fn seed_planned_actions(
             precedence,
             Some(snapshot.id.clone()),
             Some(snapshot.digest.clone()),
-            task_dependencies.clone(),
+            project_review_dependency.clone(),
         ));
     }
     Ok(actions)
@@ -6429,9 +6556,10 @@ async fn validate_parent_reauthoring_reconciliation_matrix(
             LifecycleStage::HolisticCycleReview => {
                 Some(affected_cycles.contains(&action.target_path))
             }
-            LifecycleStage::InitiativeSprawlReview | LifecycleStage::SemverClassification => {
+            LifecycleStage::InitiativeSprawlReview => {
                 Some(affected_initiatives.contains(&action.target_path))
             }
+            LifecycleStage::SemverClassification => Some(true),
             LifecycleStage::GeneratedPlanningSnapshot | LifecycleStage::AuthorizedPublication => {
                 Some(true)
             }
@@ -6459,13 +6587,13 @@ async fn validate_parent_reauthoring_reconciliation_matrix(
             LifecycleStage::InitiativeSprawlReview,
             StoredActionKind::Review,
         )?;
-        require_one_replacement_contract(
-            &reconciliation.replacement_actions,
-            initiative,
-            LifecycleStage::SemverClassification,
-            StoredActionKind::Verify,
-        )?;
     }
+    require_one_replacement_contract(
+        &reconciliation.replacement_actions,
+        project_path,
+        LifecycleStage::SemverClassification,
+        StoredActionKind::Review,
+    )?;
     require_one_replacement_contract(
         &reconciliation.replacement_actions,
         project_path,
@@ -6937,44 +7065,13 @@ fn parent_reauthoring_review_return_basis_digest(
 }
 
 async fn planning_acceptance_stage(
-    connection: &Connection,
-    workspace_id: &WorkspaceId,
-    project_path: &HierarchyPath,
-    invalidated_action_ids: &[String],
-    replacement_actions: &[ActionRecord],
+    _connection: &Connection,
+    _workspace_id: &WorkspaceId,
+    _project_path: &HierarchyPath,
+    _invalidated_action_ids: &[String],
+    _replacement_actions: &[ActionRecord],
 ) -> Result<LifecycleStage, LifecycleError> {
-    let invalidated = invalidated_action_ids.iter().collect::<BTreeSet<_>>();
-    let mut execution = read_actions(connection, workspace_id, project_path)
-        .await?
-        .into_iter()
-        .filter(|action| {
-            !invalidated.contains(&action.action_id)
-                && matches!(
-                    action.stage,
-                    LifecycleStage::Implementation | LifecycleStage::TaskReview
-                )
-        })
-        .collect::<Vec<_>>();
-    execution.extend(
-        replacement_actions
-            .iter()
-            .filter(|action| {
-                matches!(
-                    action.stage,
-                    LifecycleStage::Implementation | LifecycleStage::TaskReview
-                )
-            })
-            .cloned(),
-    );
-    if !execution.is_empty()
-        && execution
-            .iter()
-            .all(|action| action.state == StoredAssignmentState::Accepted)
-    {
-        Ok(LifecycleStage::HolisticCycleReview)
-    } else {
-        Ok(LifecycleStage::Implementation)
-    }
+    Ok(LifecycleStage::Implementation)
 }
 
 async fn planning_projection_state(
@@ -7351,6 +7448,204 @@ fn review_action(completed: &ActionRecord) -> ActionRecord {
         completed.planning_snapshot_digest.clone(),
         Vec::new(),
     )
+}
+
+fn is_boundary_review(action: &ActionRecord) -> bool {
+    action.role == CoordinationRole::Reviewer
+        && action.action == StoredActionKind::Review
+        && matches!(
+            action.stage,
+            LifecycleStage::TaskReview
+                | LifecycleStage::HolisticCycleReview
+                | LifecycleStage::InitiativeSprawlReview
+                | LifecycleStage::SemverClassification
+        )
+}
+
+async fn freeze_action_prerequisites(
+    connection: &Connection,
+    action: &ActionRecord,
+) -> Result<ActionPrerequisitesFact, LifecycleError> {
+    let mut prerequisites = Vec::new();
+    for dependency in &action.dependencies {
+        let mut rows = connection
+            .sql_query(
+                "SELECT receipt_id, review_generation
+                 FROM coordination_review_receipt_projection
+                 WHERE workspace_id = ? AND review_path = ?
+                   AND disposition = 'accepted' AND current = 1
+                 ORDER BY review_generation DESC, receipt_id LIMIT 2",
+                vec![
+                    Value::Text(action.workspace_id.to_string()),
+                    Value::Text(dependency.to_string()),
+                ],
+            )
+            .await?;
+        let row = rows
+            .next()
+            .await?
+            .ok_or_else(|| LifecycleError::NoEligibleAction(action.target_path.clone()))?;
+        let receipt_id = row.get::<String>(0)?;
+        let generation = from_i64(row.get::<i64>(1)?)?;
+        if rows.next().await?.is_some() {
+            return Err(LifecycleError::Corrupt(format!(
+                "review dependency '{dependency}' has multiple current accepted receipts"
+            )));
+        }
+        prerequisites.push(
+            ReviewPrerequisite::new(dependency.to_string(), generation, receipt_id)
+                .map_err(|error| LifecycleError::Corrupt(error.to_string()))?,
+        );
+    }
+    ActionPrerequisitesFact::new(
+        action.target_path.to_string(),
+        action.generation,
+        action.action_id.clone(),
+        prerequisites,
+    )
+    .map_err(|error| LifecycleError::Corrupt(error.to_string()))
+}
+
+async fn stored_action_prerequisites(
+    connection: &Connection,
+    action: &ActionRecord,
+) -> Result<Vec<ReviewPrerequisite>, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT prerequisites_json
+             FROM coordination_action_prerequisite_set_projection
+             WHERE workspace_id = ? AND action_path = ?
+               AND action_generation = ? AND action_id = ? LIMIT 2",
+            vec![
+                Value::Text(action.workspace_id.to_string()),
+                Value::Text(action.target_path.to_string()),
+                Value::Integer(to_i64(action.generation)?),
+                Value::Text(action.action_id.clone()),
+            ],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("boundary review has no frozen prerequisite set".into())
+    })?;
+    let prerequisites = serde_json::from_str::<Vec<ReviewPrerequisite>>(&row.get::<String>(0)?)?;
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "boundary review has multiple frozen prerequisite sets".into(),
+        ));
+    }
+    Ok(prerequisites)
+}
+
+async fn freeze_accepted_review_decision(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+) -> Result<ReviewDecisionFact, LifecycleError> {
+    let prerequisites = stored_action_prerequisites(connection, action).await?;
+    let assignment_id = action.assignment_id.as_ref().ok_or_else(|| {
+        LifecycleError::Corrupt("accepted boundary review has no assignment".into())
+    })?;
+    let context = read_frozen_context(connection, assignment_id).await?;
+    let git_evidence_digest = repository_basis_digest(&context.repository_basis)?;
+    let basis = BoundaryReviewBasis::freeze(
+        action.target_path.to_string(),
+        action.generation,
+        prerequisites,
+        git_evidence_digest.as_str(),
+    )
+    .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+    let receipt_id = sha256::digest_hex(&serde_json::to_vec(&(
+        "surgeist-agent:coordination:boundary-review-receipt:v1",
+        workspace_id,
+        &action.action_id,
+        &basis.basis_digest,
+        &context.context_digest,
+    ))?);
+    ReviewDecisionFact::new(
+        action.action_id.clone(),
+        basis,
+        ReviewDisposition::Accepted,
+        receipt_id,
+        context.context_digest.as_str(),
+        Vec::new(),
+    )
+    .map_err(|error| LifecycleError::Corrupt(error.to_string()))
+}
+
+async fn invalidate_reconciled_review_receipts(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    invalidated_action_ids: &[String],
+    event_id: &EventId,
+) -> Result<(), LifecycleError> {
+    let mut changed = Vec::<ActionRecord>::new();
+    for action_id in invalidated_action_ids {
+        let action = read_action(connection, action_id).await?;
+        if !is_boundary_review(&action) {
+            continue;
+        }
+        let mut rows = connection
+            .sql_query(
+                "SELECT 1 FROM coordination_review_receipt_projection
+                 WHERE workspace_id = ? AND action_id = ?
+                   AND disposition = 'accepted' AND current = 1 LIMIT 1",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(action.action_id.clone()),
+                ],
+            )
+            .await?;
+        if rows.next().await?.is_some() {
+            changed.push(action);
+        }
+    }
+    changed.sort_by(|left, right| left.target_path.cmp(&right.target_path));
+    let changed_paths = changed
+        .iter()
+        .map(|action| (action.action_id.clone(), action.target_path.clone()))
+        .collect::<Vec<_>>();
+    changed.retain(|candidate| {
+        !changed_paths.iter().any(|(action_id, path)| {
+            action_id != &candidate.action_id && path.is_descendant_of(&candidate.target_path)
+        })
+    });
+    for (index, action) in changed.into_iter().enumerate() {
+        let invalidated_receipt_ids = review_graph_storage::derive_invalidation_receipts(
+            connection,
+            workspace_id,
+            &action.target_path.to_string(),
+            action.generation,
+        )
+        .await?;
+        let reason_digest = sha256::digest_hex(&serde_json::to_vec(&(
+            "surgeist-agent:coordination:planning-reconciliation-review-invalidation:v1",
+            event_id,
+            &action.action_id,
+            &invalidated_receipt_ids,
+        ))?);
+        let invalidation_id = sha256::digest_hex(&serde_json::to_vec(&(
+            "surgeist-agent:coordination:review-invalidation-identity:v1",
+            event_id,
+            index,
+        ))?);
+        let fact = ReviewInvalidationFact::new(
+            invalidation_id,
+            action.target_path.to_string(),
+            action.generation,
+            action.action_id,
+            invalidated_receipt_ids,
+            reason_digest,
+        )
+        .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+        let mutation = ReviewGraphMutation::new(
+            workspace_id.clone(),
+            format!("role-reconciliation-{event_id}-{index}"),
+            ReviewGraphFact::ReviewInvalidated(fact),
+        )
+        .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+        review_graph_storage::persist_in_transaction(connection, &mutation).await?;
+    }
+    Ok(())
 }
 
 async fn read_actions(
@@ -7842,7 +8137,13 @@ fn action_is_current_for_project_stage(
     project_stage == action_stage
         || matches!(
             (project_stage, action_stage),
-            (LifecycleStage::Implementation, LifecycleStage::TaskReview)
+            (
+                LifecycleStage::Implementation,
+                LifecycleStage::TaskReview
+                    | LifecycleStage::HolisticCycleReview
+                    | LifecycleStage::InitiativeSprawlReview
+                    | LifecycleStage::SemverClassification
+            )
         )
 }
 
@@ -7969,20 +8270,29 @@ async fn lifecycle_advance_after(
             to: action.stage,
         });
     }
+    if observed == LifecycleStage::Implementation
+        && action.action == StoredActionKind::Review
+        && action.target_path.kind() == EntityKind::Project
+        && action.state == StoredAssignmentState::Accepted
+    {
+        return Ok(Some(LifecycleAdvance {
+            decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
+            from: observed,
+            to: LifecycleStage::GeneratedPlanningSnapshot,
+            basis_digest: basis_digest.clone(),
+        }));
+    }
     let triggered = match action.stage {
         LifecycleStage::AuthoredPlanning => {
             action.action == StoredActionKind::Author
                 && action.state == StoredAssignmentState::Accepted
         }
         LifecycleStage::Implementation => false,
-        LifecycleStage::TaskReview => {
-            action.action == StoredActionKind::Review
-                && action.state == StoredAssignmentState::Accepted
-        }
-        LifecycleStage::PlanningReview
+        LifecycleStage::TaskReview
         | LifecycleStage::HolisticCycleReview
         | LifecycleStage::InitiativeSprawlReview
-        | LifecycleStage::SemverClassification
+        | LifecycleStage::SemverClassification => false,
+        LifecycleStage::PlanningReview
         | LifecycleStage::GeneratedPlanningSnapshot
         | LifecycleStage::AuthorizedPublication => action.state == StoredAssignmentState::Accepted,
         LifecycleStage::Directive | LifecycleStage::Reauthoring | LifecycleStage::Complete => false,

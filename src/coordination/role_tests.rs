@@ -389,6 +389,80 @@ async fn dependency_independent_roots_are_check_outable_while_dependent_is_block
     );
 }
 
+mod dependency {
+    use super::*;
+
+    #[tokio::test]
+    async fn task_dependency_waits_for_accepted_review_not_completion() {
+        let (store, workspace_id, project, repository) =
+            lifecycle_store_with_task_count_and_dependencies(2, true).await;
+        accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
+        let first = HierarchyPath::parse("P02/I01/S01/C01/T01").expect("first task");
+        let second = HierarchyPath::parse("P02/I01/S01/C01/T02").expect("dependent task");
+
+        let implementation = store
+            .next_action(&workspace_id, &first)
+            .await
+            .expect("first implementation");
+        let implementation_context =
+            checkout_lifecycle_action(&store, &repository, implementation.clone(), 301).await;
+        store
+            .transition_assignment(
+                &workspace_id,
+                &first,
+                implementation.generation,
+                &implementation_context,
+                SubmissionOutcome::Completed,
+            )
+            .await
+            .expect("implementation completion");
+        assert!(matches!(
+            store.next_action(&workspace_id, &second).await,
+            Err(LifecycleError::NoEligibleAction(_))
+        ));
+
+        let review = store
+            .next_action(&workspace_id, &first)
+            .await
+            .expect("task review");
+        let review_context =
+            checkout_lifecycle_action(&store, &repository, review.clone(), 302).await;
+        store
+            .transition_assignment(
+                &workspace_id,
+                &first,
+                review.generation,
+                &review_context,
+                SubmissionOutcome::Completed,
+            )
+            .await
+            .expect("review completion");
+        assert!(matches!(
+            store.next_action(&workspace_id, &second).await,
+            Err(LifecycleError::NoEligibleAction(_))
+        ));
+
+        store
+            .transition_assignment(
+                &workspace_id,
+                &first,
+                review.generation,
+                &review_context,
+                SubmissionOutcome::Accepted,
+            )
+            .await
+            .expect("accepted task review");
+        assert_eq!(
+            store
+                .next_action(&workspace_id, &second)
+                .await
+                .expect("dependent implementation after accepted review")
+                .target_path,
+            second
+        );
+    }
+}
+
 #[tokio::test]
 async fn dependency_display_rejects_projection_disagreement() {
     let (store, workspace_id, project, repository) =
@@ -984,33 +1058,33 @@ const LIFECYCLE_STEPS: [LifecycleStep; 8] = [
         role: CoordinationRole::Reviewer,
         action: StoredActionKind::Review,
         target: "P02/I01/S01/C01/T01",
-        next: LifecycleStage::HolisticCycleReview,
+        next: LifecycleStage::Implementation,
         accept: true,
     },
     LifecycleStep {
-        project_stage: LifecycleStage::HolisticCycleReview,
+        project_stage: LifecycleStage::Implementation,
         action_stage: LifecycleStage::HolisticCycleReview,
         role: CoordinationRole::Reviewer,
         action: StoredActionKind::Review,
         target: "P02/I01/S01/C01",
-        next: LifecycleStage::InitiativeSprawlReview,
+        next: LifecycleStage::Implementation,
         accept: true,
     },
     LifecycleStep {
-        project_stage: LifecycleStage::InitiativeSprawlReview,
+        project_stage: LifecycleStage::Implementation,
         action_stage: LifecycleStage::InitiativeSprawlReview,
         role: CoordinationRole::Reviewer,
         action: StoredActionKind::Review,
         target: "P02/I01",
-        next: LifecycleStage::SemverClassification,
+        next: LifecycleStage::Implementation,
         accept: true,
     },
     LifecycleStep {
-        project_stage: LifecycleStage::SemverClassification,
+        project_stage: LifecycleStage::Implementation,
         action_stage: LifecycleStage::SemverClassification,
-        role: CoordinationRole::Coordinator,
-        action: StoredActionKind::Verify,
-        target: "P02/I01",
+        role: CoordinationRole::Reviewer,
+        action: StoredActionKind::Review,
+        target: "P02",
         next: LifecycleStage::GeneratedPlanningSnapshot,
         accept: true,
     },
@@ -1200,11 +1274,7 @@ async fn completed_implementation_selects_task_review_before_next_task_or_holist
                     .await
                     .expect("review status"),
             ),
-            if index == 0 {
-                LifecycleStageInput::Implementation
-            } else {
-                LifecycleStageInput::HolisticCycleReview
-            }
+            LifecycleStageInput::Implementation
         );
     }
 }
@@ -1265,7 +1335,7 @@ async fn reopening_accepted_task_rewinds_its_recursive_dependency_closure() {
                 .await
                 .expect("holistic stage"),
         ),
-        LifecycleStageInput::HolisticCycleReview
+        LifecycleStageInput::Implementation
     );
 
     let first_task = HierarchyPath::parse("P02/I01/S01/C01/T01").expect("first task");

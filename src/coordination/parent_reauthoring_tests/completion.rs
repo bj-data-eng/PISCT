@@ -98,18 +98,6 @@ impl CompletionFixture {
                 )
                 .unwrap(),
             );
-            actions.push(
-                CompletionActionEvidence::current(
-                    format!("semver-{initiative}"),
-                    workspace.clone(),
-                    path(initiative),
-                    1,
-                    ActionKind::Verify,
-                    LifecycleStage::SemverClassification,
-                    true,
-                )
-                .unwrap(),
-            );
         }
         actions.push(
             CompletionActionEvidence::current(
@@ -189,11 +177,6 @@ fn completion_predicates_use_current_accepted_actions_for_each_parent_kind() {
             "sprawl-P01/I01",
             "P01/I01",
             ParentCompletionReason::InitiativeSprawlReviewNotAccepted(path("P01/I01")),
-        ),
-        (
-            "semver-P01/I01",
-            "P01/I01",
-            ParentCompletionReason::InitiativeSemverNotAccepted(path("P01/I01")),
         ),
         (
             "publication",

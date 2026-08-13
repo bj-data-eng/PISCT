@@ -317,7 +317,7 @@ async fn child_completion_can_pause_a_later_sibling_stage_without_rewriting_it()
     let result = store.open_parent_reauthoring(open).await.unwrap();
     assert_eq!(
         result.interrupted_stage().get(),
-        LifecycleStage::InitiativeSprawlReview
+        LifecycleStage::Implementation
     );
     assert_eq!(
         persisted_action_state(&store, &paused.action_id).await,

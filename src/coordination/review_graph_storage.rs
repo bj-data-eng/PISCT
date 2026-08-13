@@ -10,7 +10,8 @@ use super::{
     domain::WorkspaceId,
     review_graph::{
         BoundaryLevel, ReducedReviewGraph, ReviewGraphFact, ReviewGraphModelError,
-        ReviewGraphMutation, ReviewGraphReceipt, StoredReviewGraphEvent, reduce,
+        ReviewGraphMutation, ReviewGraphReceipt, StoredReviewGraphEvent, invalidation_closure,
+        reduce,
     },
     store::{CoordinationStore, CoordinationStoreError},
     transaction_boundary::{MutationClassification, MutationProcedure, StoreSql as _},
@@ -42,7 +43,7 @@ pub(super) async fn persist(
     }
 }
 
-async fn persist_in_transaction(
+pub(super) async fn persist_in_transaction(
     connection: &Connection,
     mutation: &ReviewGraphMutation,
 ) -> Result<ReviewGraphReceipt, CoordinationStoreError> {
@@ -239,6 +240,23 @@ pub(super) async fn validate_read_only(
     let state = reduce(&events).map_err(invalid_model)?;
     validate_operation_receipts(connection, &events).await?;
     validate_projection(connection, &state).await
+}
+
+pub(super) async fn derive_invalidation_receipts(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    changed_path: &str,
+    changed_generation: u64,
+) -> Result<Vec<String>, CoordinationStoreError> {
+    let events = read_events(connection).await?;
+    let state = reduce(&events).map_err(invalid_model)?;
+    invalidation_closure(
+        &state,
+        &workspace_id.to_string(),
+        changed_path,
+        changed_generation,
+    )
+    .map_err(invalid_model)
 }
 
 async fn validate_operation_receipts(

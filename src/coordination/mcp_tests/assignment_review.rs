@@ -208,7 +208,7 @@ async fn promotion_restarts_only_changed_assignment_and_dependency_closure() {
         .await
         .expect("replacement planning review");
     assert_eq!(planning_review.stage, LifecycleStage::PlanningReview);
-    assert_eq!(planning_review.generation, 2);
+    assert_eq!(planning_review.generation, 4);
     let review_worktree = repository.add_worktree();
     service
         .store

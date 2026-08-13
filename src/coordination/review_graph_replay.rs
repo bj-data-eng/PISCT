@@ -271,7 +271,7 @@ async fn seed_exact_graph(
         "P01/I01/S01/C01/T02",
         1,
         "task-review-action",
-        vec!["receipt-t02".to_owned()],
+        vec!["receipt-t02".to_owned(), "receipt-c01".to_owned()],
         digest("changed-task"),
     )
     .expect("invalidation lineage");

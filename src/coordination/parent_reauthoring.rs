@@ -1565,7 +1565,6 @@ pub(super) enum ParentCompletionReason {
     TaskReviewNotAccepted(HierarchyPath),
     CycleHolisticReviewNotAccepted(HierarchyPath),
     InitiativeSprawlReviewNotAccepted(HierarchyPath),
-    InitiativeSemverNotAccepted(HierarchyPath),
     AuthorizedPublicationNotAccepted(HierarchyPath),
 }
 
@@ -1584,7 +1583,6 @@ impl ParentCompletionReason {
             Self::TaskReviewNotAccepted(_) => "task_review_not_accepted",
             Self::CycleHolisticReviewNotAccepted(_) => "cycle_holistic_review_not_accepted",
             Self::InitiativeSprawlReviewNotAccepted(_) => "initiative_sprawl_review_not_accepted",
-            Self::InitiativeSemverNotAccepted(_) => "initiative_semver_not_accepted",
             Self::AuthorizedPublicationNotAccepted(_) => "authorized_publication_not_accepted",
         }
     }
@@ -1595,7 +1593,6 @@ impl ParentCompletionReason {
             | Self::TaskReviewNotAccepted(path)
             | Self::CycleHolisticReviewNotAccepted(path)
             | Self::InitiativeSprawlReviewNotAccepted(path)
-            | Self::InitiativeSemverNotAccepted(path)
             | Self::AuthorizedPublicationNotAccepted(path) => Some(path),
             Self::UnknownParent
             | Self::ForeignWorkspace
@@ -1744,18 +1741,6 @@ impl ParentCompletionEvaluator {
                             ParentCompletionReason::InitiativeSprawlReviewNotAccepted(
                                 parent_path.clone(),
                             )
-                        })?,
-                    );
-                    required_actions.push(
-                        accepted_action_evidence(
-                            actions,
-                            workspace_id,
-                            parent_path,
-                            ActionKind::Verify,
-                            LifecycleStage::SemverClassification,
-                        )
-                        .ok_or_else(|| {
-                            ParentCompletionReason::InitiativeSemverNotAccepted(parent_path.clone())
                         })?,
                     );
                 }
