@@ -7,6 +7,11 @@ mod commit_message;
     reason = "the concise grammar owner precedes its document and evidence consumers in later cycle tasks"
 )]
 mod concise_output;
+#[expect(
+    dead_code,
+    reason = "the closed control models precede their route, lifecycle, and persistence consumers in later C05 tasks"
+)]
+mod control_contracts;
 mod dashboard;
 mod dashboard_projection;
 mod dashboard_transport;

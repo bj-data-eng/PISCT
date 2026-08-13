@@ -672,6 +672,867 @@ pub mod issue_contract {
     }
 }
 
+/// Final P09 central-loop wire contracts. These authored request and receipt
+/// shapes are intentionally separate from the private normalized, frozen, and
+/// affordance models in `control_contracts`; later routing tasks consume them
+/// without making transport input authoritative.
+#[expect(
+    dead_code,
+    reason = "closed C05 wire contracts precede route and lifecycle consumers in later tasks"
+)]
+pub(super) mod control_contract {
+    use std::borrow::Cow;
+
+    use schemars::JsonSchema;
+    use serde::{Deserialize, Serialize};
+
+    use super::{
+        ActionInput, AssignmentStateInput, CoordinatorCreateKind, CoordinatorCreateReference,
+        FindingSeverityInput, LifecycleStageInput, RepositoryBasisView, RoleInput,
+        WorkspaceProvenanceKey, deserialize_public_cursor, deserialize_public_positive,
+        deserialize_required_option,
+    };
+
+    pub(crate) const MAX_PUBLIC_PAYLOAD_BYTES: usize = 1_048_576;
+    pub(crate) const MAX_STATUS_PROJECTS: usize = 99;
+    pub(crate) const MAX_SCOPE_ACTIONS: usize = 256;
+    pub(crate) const MAX_SCOPE_DEPENDENCIES: usize = 1_024;
+    pub(crate) const MAX_CURRENT_FINDINGS: usize = 128;
+    pub(crate) const MAX_PAGE_ITEMS: u16 = 128;
+    pub(crate) const MAX_INVENTORY_ITEMS: usize = 256;
+    pub(crate) const MAX_PREDECESSOR_PUBLICATIONS: usize = 256;
+    pub(crate) const MAX_AUTHORED_LIST_ITEMS: usize = 128;
+    pub(crate) const MAX_ASSIGNMENT_EXCERPT_BYTES: usize = 1_024;
+    pub(crate) const MAX_CONTROL_TEXT_BYTES: usize = 2_048;
+    pub(crate) const MAX_FINDINGS: usize = 64;
+    pub(crate) const MAX_FINDING_SUMMARY_BYTES: usize = 512;
+    pub(crate) const MAX_FINDING_DETAIL_BYTES: usize = 16_384;
+
+    fn deserialize_page_limit<'de, D>(deserializer: D) -> Result<u16, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = u16::deserialize(deserializer)?;
+        if (1..=MAX_PAGE_ITEMS).contains(&value) {
+            Ok(value)
+        } else {
+            Err(serde::de::Error::custom("page limit must be in 1..=128"))
+        }
+    }
+
+    fn deserialize_nonempty_findings<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+        T: Deserialize<'de>,
+    {
+        let findings = Vec::<T>::deserialize(deserializer)?;
+        if (1..=MAX_FINDINGS).contains(&findings.len()) {
+            Ok(findings)
+        } else {
+            Err(serde::de::Error::custom(
+                "changes_requested findings must contain 1..=64 rows",
+            ))
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(untagged)]
+    pub(crate) enum CoordinatorStatusRequest {
+        Workspace(WorkspaceStatusRequest),
+        Scope(ScopeStatusRequest),
+        ReviewRecords(ReviewRecordsStatusRequest),
+        Recovery(RecoveryStatusRequest),
+    }
+
+    #[derive(JsonSchema)]
+    #[schemars(untagged)]
+    enum CoordinatorStatusRequestSchema {
+        Workspace(WorkspaceStatusRequest),
+        Scope(ScopeStatusRequest),
+        ReviewRecords(ReviewRecordsStatusRequest),
+        Recovery(RecoveryStatusRequest),
+    }
+
+    impl JsonSchema for CoordinatorStatusRequest {
+        fn schema_name() -> Cow<'static, str> {
+            Cow::Borrowed("CoordinatorStatusRequest")
+        }
+
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            let mut schema = CoordinatorStatusRequestSchema::json_schema(generator);
+            schema
+                .as_object_mut()
+                .expect("derived status union schema is an object")
+                .insert(
+                    "type".to_owned(),
+                    serde_json::Value::String("object".to_owned()),
+                );
+            schema
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct WorkspaceStatusRequest {
+        pub(crate) concern: WorkspaceConcern,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum WorkspaceConcern {
+        Workspace,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct ScopeStatusRequest {
+        pub(crate) concern: ScopeConcern,
+        pub(crate) path: String,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum ScopeConcern {
+        Scope,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct ReviewRecordsStatusRequest {
+        pub(crate) concern: ReviewRecordsConcern,
+        pub(crate) path: String,
+        #[serde(default)]
+        pub(crate) page: Option<ReviewRecordsPageInput>,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum ReviewRecordsConcern {
+        ReviewRecords,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct RecoveryStatusRequest {
+        pub(crate) concern: RecoveryConcern,
+        pub(crate) path: String,
+        #[serde(default)]
+        pub(crate) page: Option<RecoveryPageInput>,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum RecoveryConcern {
+        Recovery,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct ReviewRecordsPageInput {
+        #[serde(deserialize_with = "deserialize_required_option")]
+        #[schemars(required, range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) review_cursor: Option<u64>,
+        #[serde(deserialize_with = "deserialize_required_option")]
+        #[schemars(required)]
+        pub(crate) finding_after: Option<String>,
+        #[serde(deserialize_with = "deserialize_required_option")]
+        #[schemars(required)]
+        pub(crate) evidence_after: Option<String>,
+        #[serde(deserialize_with = "deserialize_page_limit")]
+        #[schemars(range(min = 1, max = 128))]
+        pub(crate) limit: u16,
+    }
+
+    impl Default for ReviewRecordsPageInput {
+        fn default() -> Self {
+            Self {
+                review_cursor: None,
+                finding_after: None,
+                evidence_after: None,
+                limit: MAX_PAGE_ITEMS,
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct RecoveryPageInput {
+        #[serde(deserialize_with = "deserialize_required_option")]
+        #[schemars(required, range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) recovery_cursor: Option<u64>,
+        #[serde(deserialize_with = "deserialize_required_option")]
+        #[schemars(required, range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) after: Option<u64>,
+        #[serde(deserialize_with = "deserialize_page_limit")]
+        #[schemars(range(min = 1, max = 128))]
+        pub(crate) limit: u16,
+    }
+
+    impl Default for RecoveryPageInput {
+        fn default() -> Self {
+            Self {
+                recovery_cursor: None,
+                after: None,
+                limit: MAX_PAGE_ITEMS,
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+    pub(crate) enum CoordinatorNextRequest {
+        Inspect {
+            scope: String,
+        },
+        Checkout {
+            scope: String,
+            selection: CheckoutSelectionInput,
+        },
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct CheckoutSelectionInput {
+        pub(crate) path: String,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) generation: u64,
+        pub(crate) role: RoleInput,
+        pub(crate) action: ActionInput,
+        pub(crate) eligibility_digest: String,
+        #[serde(deserialize_with = "deserialize_public_cursor")]
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) affordance_cursor: u64,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum CheckoutDisposition {
+        Inspected,
+        Existing,
+        Reserved,
+        Resumed,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum CheckoutReason {
+        InspectionOnly,
+        ActiveAssignment,
+        SelectedActionReserved,
+        SelectedBlockedResumed,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct CheckoutView {
+        pub(crate) disposition: CheckoutDisposition,
+        pub(crate) reason: CheckoutReason,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct CheckoutAffordanceView {
+        pub(crate) path: String,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) generation: u64,
+        pub(crate) role: RoleInput,
+        pub(crate) action: ActionInput,
+        pub(crate) eligibility_digest: String,
+        pub(crate) checkout_request: CheckoutRequestView,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct CheckoutRequestView {
+        pub(crate) mode: CheckoutMode,
+        pub(crate) scope: String,
+        pub(crate) selection: CheckoutSelectionInput,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum CheckoutMode {
+        Checkout,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct AvailableCycleView {
+        pub(crate) path: String,
+        #[schemars(length(min = 1, max = 2_048))]
+        pub(crate) title: String,
+        #[schemars(length(min = 1, max = 2_048))]
+        pub(crate) outcome: String,
+        #[schemars(length(min = 1, max = 2_048))]
+        pub(crate) repository: String,
+        #[schemars(length(min = 1, max = 128))]
+        pub(crate) specification_sections: Vec<String>,
+        #[schemars(length(min = 1, max = 128))]
+        pub(crate) entry_conditions: Vec<String>,
+        #[schemars(length(min = 1, max = 128))]
+        pub(crate) exit_evidence: Vec<String>,
+        #[schemars(length(min = 1, max = 2_048))]
+        pub(crate) handoff: String,
+        pub(crate) sequence_path: String,
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) sequence_generation: u64,
+        pub(crate) sequence_digest: String,
+        #[schemars(length(max = 256))]
+        pub(crate) predecessor_publications: Vec<PredecessorPublicationInput>,
+        pub(crate) availability_digest: String,
+        pub(crate) materialize_request: MaterializeCycleRequestView,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct CoordinatorNextResult {
+        pub(crate) mode: NextMode,
+        pub(crate) checkout: CheckoutView,
+        #[schemars(required)]
+        pub(crate) assignment: Option<AssignmentSummaryView>,
+        #[schemars(required)]
+        pub(crate) prompt_request: Option<PromptRequestGuard>,
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) affordance_cursor: u64,
+        #[schemars(required)]
+        pub(crate) scope_action: Option<CheckoutAffordanceView>,
+        #[schemars(length(max = 256))]
+        pub(crate) eligible_tasks: Vec<CheckoutAffordanceView>,
+        #[schemars(length(max = 256))]
+        pub(crate) available_cycles: Vec<AvailableCycleView>,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum NextMode {
+        Inspect,
+        Checkout,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct AssignmentSummaryView {
+        pub(crate) path: String,
+        pub(crate) title: String,
+        #[schemars(length(max = 1_024))]
+        pub(crate) objective_excerpt: String,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) generation: u64,
+        pub(crate) role: RoleInput,
+        pub(crate) action: ActionInput,
+        pub(crate) stage: LifecycleStageInput,
+        pub(crate) state: AssignmentStateInput,
+        pub(crate) context_digest: String,
+        pub(crate) planning_snapshot_digest: String,
+        pub(crate) repository_basis: RepositoryBasisView,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct PredecessorPublicationInput {
+        pub(crate) cycle_path: String,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) cycle_generation: u64,
+        pub(crate) publication_receipt_id: String,
+        pub(crate) remote: String,
+        pub(crate) remote_main_commit: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct AvailableCycleInput {
+        pub(crate) path: String,
+        pub(crate) title: String,
+        pub(crate) outcome: String,
+        pub(crate) repository: String,
+        pub(crate) specification_sections: Vec<String>,
+        pub(crate) entry_conditions: Vec<String>,
+        pub(crate) exit_evidence: Vec<String>,
+        pub(crate) handoff: String,
+        pub(crate) sequence_path: String,
+        pub(crate) sequence_generation: u64,
+        pub(crate) sequence_digest: String,
+        pub(crate) predecessor_publications: Vec<PredecessorPublicationInput>,
+        pub(crate) expected_workspace_cursor: u64,
+        pub(crate) authorization: CoordinatorCreateReference,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+    pub(crate) enum CoordinatorCreateRequest {
+        Allocate {
+            parent: Option<String>,
+            #[schemars(length(min = 1, max = 2_048))]
+            title: String,
+            #[serde(deserialize_with = "deserialize_public_cursor")]
+            #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+            expected_workspace_cursor: u64,
+            authorization: Option<CoordinatorCreateReference>,
+        },
+        MaterializeCycle {
+            path: String,
+            #[serde(deserialize_with = "deserialize_public_cursor")]
+            #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+            expected_workspace_cursor: u64,
+            authorization: CoordinatorCreateReference,
+            sequence_path: String,
+            #[serde(deserialize_with = "deserialize_public_positive")]
+            #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+            sequence_generation: u64,
+            sequence_digest: String,
+            #[schemars(length(max = 256))]
+            predecessor_publications: Vec<PredecessorPublicationInput>,
+            availability_digest: String,
+        },
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct MaterializeCycleRequestView {
+        pub(crate) operation: MaterializeCycleOperation,
+        pub(crate) path: String,
+        #[serde(deserialize_with = "deserialize_public_cursor")]
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) expected_workspace_cursor: u64,
+        pub(crate) authorization: CoordinatorCreateReference,
+        pub(crate) sequence_path: String,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) sequence_generation: u64,
+        pub(crate) sequence_digest: String,
+        #[schemars(length(max = 256))]
+        pub(crate) predecessor_publications: Vec<PredecessorPublicationInput>,
+        pub(crate) availability_digest: String,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum MaterializeCycleOperation {
+        MaterializeCycle,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(untagged)]
+    pub(crate) enum CoordinatorCreateResult {
+        Allocated(AllocationReceipt),
+        CycleMaterialized(CycleMaterializedReceipt),
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct AllocationReceipt {
+        pub(crate) kind: CoordinatorCreateKind,
+        pub(crate) path: String,
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) workspace_cursor: u64,
+        pub(crate) actor_workspace: WorkspaceProvenanceKey,
+        pub(crate) target_workspace: WorkspaceProvenanceKey,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct CycleMaterializedReceipt {
+        pub(crate) operation: CycleMaterializedOperation,
+        pub(crate) kind: CycleMaterializedKind,
+        pub(crate) path: String,
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) generation: u64,
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) workspace_cursor: u64,
+        pub(crate) actor_workspace: WorkspaceProvenanceKey,
+        pub(crate) target_workspace: WorkspaceProvenanceKey,
+        pub(crate) sequence_path: String,
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) sequence_generation: u64,
+        pub(crate) sequence_digest: String,
+        #[schemars(length(max = 256))]
+        pub(crate) predecessor_publications: Vec<PredecessorPublicationInput>,
+        pub(crate) availability_digest: String,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum CycleMaterializedOperation {
+        CycleMaterialized,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum CycleMaterializedKind {
+        Cycle,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum VerificationState {
+        Passed,
+        Failed,
+        Incomplete,
+        UnsafeCleanup,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct VerificationReceipt {
+        pub(crate) state: VerificationState,
+        pub(crate) path: String,
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) generation: u64,
+        pub(crate) context_digest: String,
+        pub(crate) evidence_digest: String,
+        pub(crate) cleanup_safe: bool,
+        #[schemars(length(max = 256))]
+        pub(crate) reusable_guards: Vec<VerificationGuardView>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct VerificationGuardView {
+        pub(crate) name: String,
+        pub(crate) digest: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct PromptSubmissionContract {
+        pub(crate) allowed_outcomes: Vec<SubmissionDisposition>,
+        pub(crate) generation: u64,
+        pub(crate) context_digest: String,
+        pub(crate) rules: Vec<SubmissionFieldRule>,
+    }
+
+    /// Concise prompt output has no structured semantic mirror. The renderer is
+    /// the sole constructor and this private field prevents accidental JSON
+    /// construction by later routes.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct ConcisePromptResult(String);
+
+    impl ConcisePromptResult {
+        pub(crate) fn new(rendered: String) -> Result<Self, &'static str> {
+            if rendered.is_empty() || rendered.len() > MAX_PUBLIC_PAYLOAD_BYTES {
+                Err("concise prompt must fit 1..=1 MiB UTF-8 bytes")
+            } else {
+                Ok(Self(rendered))
+            }
+        }
+
+        pub(crate) fn as_str(&self) -> &str {
+            &self.0
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum SubmissionFieldRule {
+        SummaryRequired,
+        SummaryForbidden,
+        ReportRequired,
+        ReportForbidden,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum SubmissionDisposition {
+        Blocked,
+        ReturnedAssignment,
+        Completed,
+        Accepted,
+        ChangesRequested,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(untagged)]
+    pub(crate) enum SubmissionOutcomeInput {
+        Blocked(BlockedSubmissionInput),
+        ReturnedAssignment(ReturnedAssignmentInput),
+        Completed(CompletedSubmissionInput),
+        Accepted(AcceptedSubmissionInput),
+        ChangesRequested(ChangesRequestedSubmissionInput),
+    }
+
+    macro_rules! disposition_token {
+        ($name:ident, $variant:ident) => {
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+            #[serde(rename_all = "snake_case")]
+            pub(crate) enum $name {
+                $variant,
+            }
+        };
+    }
+
+    disposition_token!(BlockedDisposition, Blocked);
+    disposition_token!(ReturnedAssignmentDisposition, ReturnedAssignment);
+    disposition_token!(CompletedDisposition, Completed);
+    disposition_token!(AcceptedDisposition, Accepted);
+    disposition_token!(ChangesRequestedDisposition, ChangesRequested);
+    disposition_token!(PlanningKind, Planning);
+    disposition_token!(BoundaryKind, Boundary);
+    disposition_token!(CleanDisposition, Clean);
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct BlockedSubmissionInput {
+        pub(crate) disposition: BlockedDisposition,
+        #[schemars(length(min = 1, max = 2_048))]
+        pub(crate) summary: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct ReturnedAssignmentInput {
+        pub(crate) disposition: ReturnedAssignmentDisposition,
+        #[schemars(length(min = 1, max = 2_048))]
+        pub(crate) summary: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct CompletedSubmissionInput {
+        pub(crate) disposition: CompletedDisposition,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct AcceptedSubmissionInput {
+        pub(crate) disposition: AcceptedDisposition,
+        pub(crate) report: CleanReviewReportInput,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct ChangesRequestedSubmissionInput {
+        pub(crate) disposition: ChangesRequestedDisposition,
+        pub(crate) report: ChangesRequestedReviewReportInput,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(untagged)]
+    pub(crate) enum CleanReviewReportInput {
+        Planning(PlanningCleanReportInput),
+        Boundary(BoundaryCleanReportInput),
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(untagged)]
+    pub(crate) enum ChangesRequestedReviewReportInput {
+        Planning(PlanningChangesReportInput),
+        Boundary(BoundaryChangesReportInput),
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct PlanningCleanReportInput {
+        pub(crate) kind: PlanningKind,
+        pub(crate) disposition: CleanDisposition,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct BoundaryCleanReportInput {
+        pub(crate) kind: BoundaryKind,
+        pub(crate) disposition: CleanDisposition,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct PlanningChangesReportInput {
+        pub(crate) kind: PlanningKind,
+        pub(crate) disposition: ChangesRequestedDisposition,
+        #[serde(deserialize_with = "deserialize_nonempty_findings")]
+        #[schemars(length(min = 1, max = 64))]
+        pub(crate) findings: Vec<PlanningFindingInput>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct BoundaryChangesReportInput {
+        pub(crate) kind: BoundaryKind,
+        pub(crate) disposition: ChangesRequestedDisposition,
+        #[serde(deserialize_with = "deserialize_nonempty_findings")]
+        #[schemars(length(min = 1, max = 64))]
+        pub(crate) findings: Vec<BoundaryFindingInput>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct PlanningFindingInput {
+        pub(crate) revision_path: String,
+        pub(crate) section_id: String,
+        pub(crate) severity: FindingSeverityInput,
+        #[schemars(length(min = 1, max = 512))]
+        pub(crate) summary: String,
+        #[schemars(length(min = 1, max = 16_384))]
+        pub(crate) detail: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct BoundaryFindingInput {
+        pub(crate) task_path: String,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) task_generation: u64,
+        pub(crate) severity: FindingSeverityInput,
+        #[schemars(length(min = 1, max = 512))]
+        pub(crate) summary: String,
+        #[schemars(length(min = 1, max = 16_384))]
+        pub(crate) detail: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct SubmissionReceipt {
+        pub(crate) operation: SubmittedOperation,
+        pub(crate) path: String,
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) generation: u64,
+        pub(crate) assignment_id: String,
+        pub(crate) outcome: SubmissionDisposition,
+        pub(crate) before: AssignmentStateView,
+        pub(crate) after: AssignmentStateView,
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) workspace_cursor: u64,
+        #[schemars(required)]
+        pub(crate) review_receipt: Option<ReviewReceiptView>,
+        #[schemars(length(max = 4_096))]
+        pub(crate) invalidated: Vec<InvalidatedReviewView>,
+        #[schemars(length(max = 4_096))]
+        pub(crate) reseeded: Vec<ReseededActionView>,
+        #[schemars(required)]
+        pub(crate) prompt_request: Option<PromptRequestGuard>,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum SubmittedOperation {
+        Submitted,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct AssignmentStateView {
+        pub(crate) role: RoleInput,
+        pub(crate) action: ActionInput,
+        pub(crate) stage: LifecycleStageInput,
+        pub(crate) state: AssignmentStateInput,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct PromptRequestGuard {
+        pub(crate) path: String,
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) generation: u64,
+        pub(crate) context_digest: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct ReviewReceiptView {
+        pub(crate) kind: ReviewReceiptKind,
+        pub(crate) disposition: ReviewReceiptDisposition,
+        pub(crate) frozen_basis_digest: String,
+        pub(crate) evidence_id: String,
+        pub(crate) finding_ids: Vec<String>,
+        pub(crate) finding_targets: Vec<String>,
+        pub(crate) invalidated: Vec<InvalidatedReviewView>,
+        pub(crate) reseeded: Vec<ReseededActionView>,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum ReviewReceiptKind {
+        Planning,
+        Boundary,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum ReviewReceiptDisposition {
+        Clean,
+        ChangesRequested,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct InvalidatedReviewView {
+        pub(crate) path: String,
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) action_generation: u64,
+        pub(crate) action_id: String,
+        #[schemars(required)]
+        pub(crate) receipt_id: Option<String>,
+        pub(crate) prior_state: AssignmentStateInput,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct ReseededActionView {
+        pub(crate) path: String,
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) action_generation: u64,
+        pub(crate) action_id: String,
+        pub(crate) state: PendingState,
+        pub(crate) waits_for: Vec<String>,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum PendingState {
+        Pending,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct RecoveryStatusResult {
+        pub(crate) path: String,
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) recovery_cursor: u64,
+        #[schemars(length(max = 128))]
+        pub(crate) items: Vec<RecoveryRecordView>,
+        #[schemars(required)]
+        pub(crate) next: Option<CoordinatorStatusRequest>,
+    }
+
+    /// Workspace, scope, and review-record status are concise-only. Recovery is
+    /// the sole structured status shape.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) enum CoordinatorStatusResult {
+        Workspace(ConciseStatusResult),
+        Scope(ConciseStatusResult),
+        ReviewRecords(ConciseStatusResult),
+        Recovery(RecoveryStatusResult),
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct ConciseStatusResult(String);
+
+    impl ConciseStatusResult {
+        pub(crate) fn new(rendered: String) -> Result<Self, &'static str> {
+            if rendered.is_empty() || rendered.len() > MAX_PUBLIC_PAYLOAD_BYTES {
+                Err("concise status must fit 1..=1 MiB UTF-8 bytes")
+            } else {
+                Ok(Self(rendered))
+            }
+        }
+
+        pub(crate) fn as_str(&self) -> &str {
+            &self.0
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+    pub(crate) enum RecoveryRecordView {
+        Generation { path: String, detail: String },
+        Publication { path: String, detail: String },
+        Reconciliation { path: String, detail: String },
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CoordinatorEditRequest {
