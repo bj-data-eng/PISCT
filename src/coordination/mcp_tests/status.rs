@@ -73,3 +73,58 @@ pub(crate) async fn verify_coordinator_status_rejects_oversized_request_before_a
     assert_eq!(failure["retryable"], false);
     assert!(failure.get("recovery").is_none());
 }
+
+#[tokio::test]
+async fn coordinator_status_rejects_recovery_cursor_overflow_without_rows_or_writes() {
+    verify_coordinator_status_rejects_recovery_cursor_overflow_without_rows_or_writes().await;
+}
+
+pub(crate) async fn verify_coordinator_status_rejects_recovery_cursor_overflow_without_rows_or_writes()
+ {
+    let (repository, service, _, project) =
+        submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+    let events_before = service.store.event_count().await.expect("event count");
+    let overflow = u64::try_from(i64::MAX).expect("public integer bound") + 1;
+
+    for (field, recovery_cursor, after) in
+        [("recovery_cursor", overflow, 0), ("after", 0, overflow)]
+    {
+        let request = serde_json::from_value::<StatusRequest>(serde_json::json!({
+            "concern": "recovery",
+            "path": project.to_string(),
+            "page": {
+                "recovery_cursor": recovery_cursor,
+                "after": after,
+                "limit": 1
+            }
+        }))
+        .expect("typed overflowing recovery request reaches public normalization");
+        let failure = service
+            .coordinator_status(
+                Parameters(request),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect_err("overflowing recovery cursor must be invalid input");
+        let failure = tool_failure_json(failure);
+        assert_eq!(failure["code"], "invalid_input");
+        assert_eq!(failure["retryable"], false);
+        assert!(
+            failure["message"]
+                .as_str()
+                .expect("failure message")
+                .contains(field),
+            "failure must identify the overflowing field: {failure}"
+        );
+        assert!(
+            failure.get("items").is_none(),
+            "failure leaked recovery rows"
+        );
+    }
+
+    assert_eq!(
+        service.store.event_count().await.expect("event count"),
+        events_before,
+        "overflowing recovery reads must not write the ledger"
+    );
+}

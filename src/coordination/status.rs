@@ -65,6 +65,7 @@ pub(super) async fn read_recovery_status(
     path: &HierarchyPath,
     page: RecoveryPageInput,
 ) -> Result<RecoveryStatusResult, RecoveryReadError> {
+    validate_recovery_page(&page)?;
     let mut connection = database.connect()?;
     let transaction = begin_deferred_read(&mut connection).await?;
     let result = read_in_transaction(&transaction, workspace_id, path, &page).await;
@@ -78,6 +79,20 @@ pub(super) async fn read_recovery_status(
             Err(error)
         }
     }
+}
+
+fn validate_recovery_page(page: &RecoveryPageInput) -> Result<(), RecoveryReadError> {
+    for (field, value) in [
+        ("recovery_cursor", page.recovery_cursor),
+        ("after", page.after),
+    ] {
+        if value.is_some_and(|value| value > i64::MAX as u64) {
+            return Err(RecoveryReadError::InvalidInput(format!(
+                "{field} exceeds the public integer bound"
+            )));
+        }
+    }
+    Ok(())
 }
 
 async fn read_in_transaction(

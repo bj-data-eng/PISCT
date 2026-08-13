@@ -61,6 +61,11 @@ pub(super) mod status {
     }
 
     #[tokio::test]
+    async fn coordinator_status_rejects_recovery_cursor_overflow_without_rows_or_writes() {
+        crate::coordination::mcp::tests::status::verify_coordinator_status_rejects_recovery_cursor_overflow_without_rows_or_writes().await;
+    }
+
+    #[tokio::test]
     async fn review_and_recovery_continuations_stale_without_rows() {
         crate::coordination::mcp::tests::status_readback::verify_review_and_recovery_continuations_stale_without_rows().await;
     }

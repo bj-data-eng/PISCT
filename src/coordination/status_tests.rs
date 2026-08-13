@@ -75,6 +75,20 @@ fn review_and_recovery_concerns_have_independent_cursor_shapes() {
 }
 
 #[test]
+fn recovery_cursor_schema_caps_both_cursor_fields_at_the_public_integer_bound() {
+    let schema = serde_json::Value::Object(
+        (*schema_for_input::<StatusRequest>().expect("status input schema")).clone(),
+    );
+    let encoded = serde_json::to_string(&schema).expect("status schema JSON");
+    let public_maximum = format!(r#""maximum":{}"#, i64::MAX);
+    assert_eq!(
+        encoded.matches(&public_maximum).count(),
+        3,
+        "review_cursor, recovery_cursor, and after must share the public integer bound"
+    );
+}
+
+#[test]
 fn status_concise_concerns_share_one_closed_request_representation() {
     for value in [
         json!({"concern": "workspace"}),
