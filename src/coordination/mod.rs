@@ -93,6 +93,7 @@ mod search;
     reason = "sequence graph contracts precede persistence and routed mutation in later cycle tasks"
 )]
 mod sequence;
+mod sequence_materialization;
 #[cfg(test)]
 mod sequence_replay;
 mod sequence_storage;

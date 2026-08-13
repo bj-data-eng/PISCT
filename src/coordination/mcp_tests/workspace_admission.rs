@@ -401,11 +401,11 @@ async fn cross_workspace_result_and_retry_survive_assignment_advancement() {
         .as_u64()
         .expect("cross-workspace cursor");
 
-    let request = CoordinatorCreateRequest {
+    let request = CoordinatorCreateRequest::Allocate {
         parent: Some("P02".into()),
         title: "Cross Workspace Initiative".into(),
         expected_workspace_cursor: cursor,
-        authorization: Some(authorization),
+        authorization: Some(authorization.clone()),
     };
     let original = service
         .coordinator_create(
@@ -415,6 +415,9 @@ async fn cross_workspace_result_and_retry_survive_assignment_advancement() {
         .await
         .expect("cross-workspace create")
         .0;
+    let CoordinatorCreateResult::Allocated(original) = original else {
+        unreachable!("ordinary allocation returned materialization receipt")
+    };
     assert_eq!(original.actor_workspace, actor.provenance_key().clone());
     assert_eq!(original.target_workspace, target.provenance_key().clone());
     assert_ne!(original.actor_workspace, original.target_workspace);
@@ -434,11 +437,11 @@ async fn cross_workspace_result_and_retry_survive_assignment_advancement() {
     let events_after_original = service.store.event_count().await.expect("event count");
     let changed = match service
         .coordinator_create(
-            Parameters(CoordinatorCreateRequest {
-                parent: request.parent.clone(),
+            Parameters(CoordinatorCreateRequest::Allocate {
+                parent: Some("P02".into()),
                 title: "Changed After Assignment Advance".into(),
                 expected_workspace_cursor: original.workspace_cursor,
-                authorization: request.authorization.clone(),
+                authorization: Some(authorization.clone()),
             }),
             CallerMetadata::for_worktree(&actor_worktree),
         )
@@ -460,6 +463,9 @@ async fn cross_workspace_result_and_retry_survive_assignment_advancement() {
         .await
         .expect("cross-workspace exact retry")
         .0;
+    let CoordinatorCreateResult::Allocated(retry) = retry else {
+        unreachable!("ordinary retry returned materialization receipt")
+    };
     assert_eq!(
         serde_json::to_vec(&retry).expect("retry bytes"),
         serde_json::to_vec(&original).expect("original bytes")

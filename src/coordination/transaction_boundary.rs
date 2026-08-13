@@ -18,6 +18,7 @@ pub(super) enum MutationProcedure {
     PurgeWorkspace,
     CheckoutLegalWork,
     AppendRoleEvent,
+    MaterializeCycle,
     OpenParentReauthoring,
     ReturnParentReauthoring,
     PersistReviewGraph,
@@ -75,6 +76,7 @@ pub(super) enum MutationClassification {
     LifecycleTransitioned,
     LifecycleDependenciesEdited,
     LifecycleSequenceEdited,
+    LifecycleCycleMaterialized,
     LifecycleAcceptedReopened,
     LifecycleIssueMutation,
     LifecycleReviewGraphMutation,
@@ -135,6 +137,7 @@ impl MutationClassification {
                 Procedure::TransitionPlanningSnapshotReview
             }
             Self::LifecycleAcceptedReopened => Procedure::ReopenAcceptedAction,
+            Self::LifecycleCycleMaterialized => Procedure::MaterializeCycle,
             Self::LifecycleIssueMutation => Procedure::MutateIssue,
             Self::LifecycleReviewGraphMutation => Procedure::PersistReviewGraph,
             Self::LifecycleParentReauthoringOpened => Procedure::OpenParentReauthoring,

@@ -56,6 +56,7 @@ use super::{
         IssueId, IssueModelError, NormalizedFinalIssueRead, NormalizedIssueCreate,
         NormalizedIssueSearch, NormalizedIssueUpdate,
     },
+    lifecycle::sequence_materialization::AuthoredCycleMaterialization,
     lifecycle::{
         ActionRecord, CheckoutEligibilityContext, CheckoutMutation, CheckoutReceiptRequest,
         CoordinatorCreateResolutionRequest, ForeignProjectResolution, FrozenAssignmentContext,
@@ -85,7 +86,8 @@ use super::{
     role::{
         ActionInput, AdminCorrectionOperation, AdminCorrectionRequest, AdminImportRequest,
         AdminPurgeRequest, AssignmentStateInput, AssignmentView, CoordinatorCreateReference,
-        CoordinatorCreateRequest, CoordinatorCreateResult, CoordinatorCreationContext,
+        CoordinatorCreateRequest as AllocationRequest,
+        CoordinatorCreateResult as AllocatedCreateResult, CoordinatorCreationContext,
         CoordinatorEditRequest, CoordinatorEditResult, CoordinatorGenerateRequest,
         CoordinatorPromptRequest, CoordinatorPromptResult, CoordinatorPublishOperation,
         CoordinatorPublishRequest, CoordinatorReopenRequest, CoordinatorReopenResult,
@@ -97,12 +99,14 @@ use super::{
         RepositoryBasisView, RoleInput, StatusRequest, SubmissionOutcome, VerificationBundle,
         VerifyRequest,
         control_contract::{
-            AssignmentSummaryView, AvailableCycleView, CheckoutAffordanceView, CheckoutDisposition,
-            CheckoutMode, CheckoutRequestView, CheckoutResultAuthority, CheckoutSelectionInput,
+            AllocationReceipt, AssignmentSummaryView, AvailableCycleView, CheckoutAffordanceView,
+            CheckoutDisposition, CheckoutMode, CheckoutRequestView, CheckoutResultAuthority,
+            CheckoutSelectionInput, CoordinatorCreateRequest, CoordinatorCreateResult,
             CoordinatorNextOutcome, CoordinatorNextRequest, CoordinatorNextResult,
-            CoordinatorStatusRequest, CoordinatorStatusResult, MAX_ASSIGNMENT_EXCERPT_BYTES,
-            MAX_INVENTORY_ITEMS, MAX_PUBLIC_PAYLOAD_BYTES, MaterializeCycleOperation,
-            MaterializeCycleRequestView, PredecessorPublicationInput, PromptRequestGuard,
+            CoordinatorStatusRequest, CoordinatorStatusResult, CycleMaterializedReceipt,
+            MAX_ASSIGNMENT_EXCERPT_BYTES, MAX_INVENTORY_ITEMS, MAX_PUBLIC_PAYLOAD_BYTES,
+            MaterializeCycleOperation, MaterializeCycleRequestView, PredecessorPublicationInput,
+            PromptRequestGuard,
         },
     },
     store::{CoordinationStore, CoordinationStoreError},
@@ -867,7 +871,7 @@ impl CoordinationService {
     ///
     /// Returns an error when the dashboard configuration is invalid.
     #[cfg(test)]
-    async fn open_memory_isolated(
+    pub(super) async fn open_memory_isolated(
         config: CoordinationServiceConfig,
     ) -> Result<Self, CoordinationServiceOpenError> {
         let store = CoordinationStore::open_memory_isolated()
@@ -1327,7 +1331,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Consume one closed CoordinatorCreateRequest and atomically allocate one server-owned canonical path, returning the exact five-field CoordinatorCreateResult.",
+        description = "Consume one closed CoordinatorCreateRequest to allocate an ordinary hierarchy item or materialize one exact reviewed cycle affordance atomically and exactly once.",
         output_schema = read_output_schema::<CoordinatorCreateResult>(),
         annotations(
             read_only_hint = false,
@@ -1336,11 +1340,68 @@ impl CoordinationService {
             open_world_hint = false
         )
     )]
-    async fn coordinator_create(
+    pub(super) async fn coordinator_create(
         &self,
         Parameters(request): Parameters<CoordinatorCreateRequest>,
         metadata: CallerMetadata,
     ) -> Result<Json<CoordinatorCreateResult>, ToolError> {
+        match request {
+            CoordinatorCreateRequest::Allocate {
+                parent,
+                title,
+                expected_workspace_cursor,
+                authorization,
+            } => self
+                .coordinator_allocate(
+                    AllocationRequest {
+                        parent,
+                        title,
+                        expected_workspace_cursor,
+                        authorization,
+                    },
+                    metadata,
+                )
+                .await
+                .map(|result| {
+                    Json(CoordinatorCreateResult::Allocated(AllocationReceipt {
+                        kind: result.kind,
+                        path: result.path,
+                        workspace_cursor: result.workspace_cursor,
+                        actor_workspace: result.actor_workspace,
+                        target_workspace: result.target_workspace,
+                    }))
+                }),
+            CoordinatorCreateRequest::MaterializeCycle {
+                path,
+                expected_workspace_cursor,
+                authorization,
+                sequence_path,
+                sequence_generation,
+                sequence_digest,
+                predecessor_publications,
+                availability_digest,
+            } => self
+                .coordinator_materialize_cycle(
+                    path,
+                    expected_workspace_cursor,
+                    authorization,
+                    sequence_path,
+                    sequence_generation,
+                    sequence_digest,
+                    predecessor_publications,
+                    availability_digest,
+                    metadata,
+                )
+                .await
+                .map(|result| Json(CoordinatorCreateResult::CycleMaterialized(result))),
+        }
+    }
+
+    async fn coordinator_allocate(
+        &self,
+        request: AllocationRequest,
+        metadata: CallerMetadata,
+    ) -> Result<AllocatedCreateResult, ToolError> {
         let parent = request
             .parent
             .as_deref()
@@ -1391,6 +1452,17 @@ impl CoordinationService {
             return Err(create_invalid(
                 "submitted parent kind cannot own a child",
                 Some(parent),
+                Some(actor_provenance),
+                None,
+            ));
+        }
+        if parent
+            .as_ref()
+            .is_some_and(|parent| parent.kind() == EntityKind::Sequence)
+        {
+            return Err(create_invalid(
+                "ordinary coordinator_create cannot allocate a cycle child; consume the exact reviewed materialize_cycle affordance",
+                parent.as_ref(),
                 Some(actor_provenance),
                 None,
             ));
@@ -1448,7 +1520,7 @@ impl CoordinationService {
                 )
             })?
         {
-            return Ok(Json(result));
+            return Ok(result);
         }
 
         let resolved_target = if let Some(parent) = parent.as_ref() {
@@ -1539,16 +1611,134 @@ impl CoordinationService {
             )?,
             authorization,
         };
-        self.store
-            .create(authored)
+        self.store.create(authored).await.map_err(|error| {
+            create_store_error(
+                error,
+                parent.as_ref(),
+                Some(actor_provenance),
+                target_provenance,
+            )
+        })
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the closed materialization request retains its complete reviewed basis"
+    )]
+    async fn coordinator_materialize_cycle(
+        &self,
+        path: String,
+        expected_workspace_cursor: u64,
+        authorization: CoordinatorCreateReference,
+        sequence_path: String,
+        sequence_generation: u64,
+        sequence_digest: String,
+        predecessor_publications: Vec<PredecessorPublicationInput>,
+        availability_digest: String,
+        metadata: CallerMetadata,
+    ) -> Result<CycleMaterializedReceipt, ToolError> {
+        let path =
+            HierarchyPath::parse(&path).map_err(|error| create_invalid(error, None, None, None))?;
+        let sequence_path = HierarchyPath::parse(&sequence_path)
+            .map_err(|error| create_invalid(error, Some(&path), None, None))?;
+        let expected_cursor = WorkspaceAllocationCursor::new(expected_workspace_cursor)
+            .map_err(|error| create_invalid(error, Some(&path), None, None))?;
+        let reference_path = HierarchyPath::parse(&authorization.path)
+            .map_err(|error| create_invalid(error, Some(&path), None, None))?;
+        ContextDigest::parse(authorization.context_digest.clone())
+            .map_err(|error| create_invalid(error, Some(&path), None, None))?;
+        if path.kind() != EntityKind::Cycle
+            || sequence_path.kind() != EntityKind::Sequence
+            || path.parent().as_ref() != Some(&sequence_path)
+            || reference_path != sequence_path
+            || authorization.generation != sequence_generation
+            || authorization.context_digest != sequence_digest
+        {
+            return Err(create_invalid(
+                "materialize_cycle must reproduce one exact reviewed sequence affordance",
+                Some(&path),
+                None,
+                None,
+            ));
+        }
+        let caller = CallerWorkspace::resolve(&metadata)
             .await
-            .map(Json)
+            .map_err(|error| create_caller_workspace_error(error, Some(&path)))?;
+        let actor_provenance = caller.provenance_key().clone();
+        let command = AuthoredCycleMaterialization {
+            actor_workspace: actor_provenance.clone(),
+            path: path.clone(),
+            expected_workspace_cursor: expected_cursor,
+            authorization,
+            sequence_path: sequence_path.clone(),
+            sequence_generation,
+            sequence_digest,
+            predecessor_publications,
+            availability_digest,
+        };
+        if let Some(receipt) = self
+            .store
+            .cycle_materialization_receipt(&command)
+            .await
             .map_err(|error| {
-                create_store_error(
+                create_lifecycle_error(error, Some(&path), Some(actor_provenance.clone()), None)
+            })?
+        {
+            return Ok(receipt);
+        }
+        let target = self
+            .resolve_workspace_runtime(&caller, &sequence_path)
+            .await?;
+        let target_provenance = target.provenance_key().clone();
+        let actor = self
+            .store
+            .workspace_for_provenance(&actor_provenance)
+            .await
+            .map_err(|error| {
+                create_lifecycle_error(
                     error,
-                    parent.as_ref(),
+                    Some(&path),
+                    Some(actor_provenance.clone()),
+                    Some(target_provenance.clone()),
+                )
+            })?
+            .ok_or_else(|| {
+                create_failure(
+                    "stale_workspace",
+                    "materialization actor workspace is no longer active",
+                    true,
+                    Some(&path),
+                    None,
+                    None,
+                    (
+                        Some(actor_provenance.clone()),
+                        Some(target_provenance.clone()),
+                    ),
+                )
+            })?;
+        if actor.canonical_repository() != caller.repository_directory() {
+            return Err(create_failure(
+                "stale_workspace",
+                "materialization actor repository binding has changed",
+                true,
+                Some(&path),
+                None,
+                None,
+                (
+                    Some(actor_provenance.clone()),
+                    Some(target_provenance.clone()),
+                ),
+            ));
+        }
+        self.store
+            .materialize_cycle(command, actor.frozen_authority(), target.frozen_authority())
+            .await
+            .map_err(|error| {
+                create_lifecycle_error(
+                    error,
+                    Some(&path),
                     Some(actor_provenance),
-                    target_provenance,
+                    Some(target_provenance),
                 )
             })
     }
@@ -2463,7 +2653,7 @@ impl CoordinationService {
         caller: &CallerWorkspace,
     ) -> Result<WorkspaceId, ToolError> {
         self.coordinator_create(
-            Parameters(CoordinatorCreateRequest {
+            Parameters(CoordinatorCreateRequest::Allocate {
                 parent: None,
                 title: "Test project".to_owned(),
                 expected_workspace_cursor: 0,

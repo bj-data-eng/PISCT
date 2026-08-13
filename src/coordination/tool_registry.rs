@@ -371,11 +371,11 @@ const COORDINATOR_PROMPT_USAGE: ToolUsage = ToolUsage::new(
     r#"{"path":"P01/I01/S01/C01"}"#,
 );
 const COORDINATOR_CREATE_USAGE: ToolUsage = ToolUsage::new(
-    "Omit parent to allocate a project; otherwise supply one existing canonical P/I/S/C parent whose kind infers the only valid child.",
-    "Trusted caller metadata resolves one actor repository. Parentless creation forbids authorization; child creation requires the complete frozen CoordinatorCreateReference and exact target allocation cursor.",
-    "Atomically creates one server-owned path and returns its kind, actor and target workspaces, and updated allocation cursor. No caller supplies a generated path or code.",
-    "Exact retries return the original result. Re-read unscoped coordinator_status for project creation or coordinator_prompt for child creation after a retryable stale cursor.",
-    r#"{"title":"Project","expected_workspace_cursor":0}"#,
+    "Choose allocate for P/I/S/T allocation; create cycles only by replaying one exact reviewed materialize_cycle request from coordinator_next.",
+    "Trusted caller metadata resolves one actor repository. Child allocation requires frozen authority; materialization additionally requires the exact current sequence generation, digest, predecessor receipts, availability digest, and cursor.",
+    "Atomically allocates one ordinary hierarchy item or consumes one reviewed cycle declaration exactly once. Ordinary allocation never creates a sequence child.",
+    "Exact retries return the original result. Re-inspect coordinator_next after any stale materialization basis.",
+    r#"{"operation":"allocate","parent":null,"title":"Project","expected_workspace_cursor":0,"authorization":null}"#,
 );
 const COORDINATOR_REOPEN_USAGE: ToolUsage = ToolUsage::new(
     "One existing canonical project, initiative, sequence, or cycle path; tasks are invalid.",
@@ -583,7 +583,7 @@ impl ToolName {
     fn semantic_purpose(self, descriptor_purpose: Option<&str>) -> &str {
         match self {
             Self::CoordinatorCreate => {
-                "Atomically allocate one server-owned canonical hierarchy path."
+                "Atomically allocate one ordinary hierarchy item or materialize one exact reviewed cycle declaration."
             }
             Self::CoordinatorStatus => {
                 "Read bounded current coordination state for discovery or one canonical scope."
@@ -679,7 +679,9 @@ fn append_section(output: &mut String, heading: &str, body: &str) {
 mod tests {
     use super::{ToolName, ToolNameParseError};
     use crate::CoordinationService;
-    use crate::coordination::role::control_contract::CoordinatorNextRequest;
+    use crate::coordination::role::control_contract::{
+        CoordinatorCreateRequest, CoordinatorNextRequest,
+    };
     use crate::coordination::role::issue_contract::{
         IssueCreateRequest, IssueReadRequest as FinalIssueReadRequest, IssueSearchRequest,
         IssueUpdateRequest,

@@ -323,7 +323,7 @@ async fn child_kind_contiguous_allocation_and_authorization_errors_are_exact() {
     assert_eq!(sequence.kind, CoordinatorCreateKind::Sequence);
     assert_eq!(sequence.path, "P02/I02/S01");
 
-    let cycle = create_hierarchy_item(
+    let ordinary_cycle = create_hierarchy_item(
         &service,
         &repository,
         Some("P02/I02/S01"),
@@ -332,34 +332,8 @@ async fn child_kind_contiguous_allocation_and_authorization_errors_are_exact() {
         Some(authorization.clone()),
     )
     .await
-    .expect("C01 allocation");
-    assert_eq!(cycle.kind, CoordinatorCreateKind::Cycle);
-    assert_eq!(cycle.path, "P02/I02/S01/C01");
-
-    let task = create_hierarchy_item(
-        &service,
-        &repository,
-        Some("P02/I02/S01/C01"),
-        "First Task",
-        cursor + 4,
-        Some(authorization.clone()),
-    )
-    .await
-    .expect("T01 allocation");
-    assert_eq!(task.kind, CoordinatorCreateKind::Task);
-    assert_eq!(task.path, "P02/I02/S01/C01/T01");
-
-    let invalid_parent = create_hierarchy_item(
-        &service,
-        &repository,
-        Some("P02/I02/S01/C01/T01"),
-        "Impossible Child",
-        cursor + 5,
-        Some(authorization),
-    )
-    .await
-    .expect_err("task cannot own a child");
-    assert_eq!(tool_failure_json(invalid_parent)["code"], "invalid_input");
+    .expect_err("ordinary create cannot allocate a sequence child");
+    assert_eq!(tool_failure_json(ordinary_cycle)["code"], "invalid_input");
 }
 
 #[tokio::test]
@@ -651,6 +625,7 @@ async fn rollback_code_and_cursor_exhaustion_have_no_effect() {
 async fn request_bounds_and_start_existing_only_are_enforced() {
     assert!(
         serde_json::from_value::<CoordinatorCreateRequest>(serde_json::json!({
+            "operation": "allocate",
             "parent": null,
             "title": "Bounded",
             "expected_workspace_cursor": 9_223_372_036_854_775_807_u64,
@@ -660,6 +635,7 @@ async fn request_bounds_and_start_existing_only_are_enforced() {
     );
     assert!(
         serde_json::from_value::<CoordinatorCreateRequest>(serde_json::json!({
+            "operation": "allocate",
             "parent": null,
             "title": "Unbounded",
             "expected_workspace_cursor": 9_223_372_036_854_775_808_u64,
@@ -669,6 +645,7 @@ async fn request_bounds_and_start_existing_only_are_enforced() {
     );
     assert!(
         serde_json::from_value::<CoordinatorCreateRequest>(serde_json::json!({
+            "operation": "allocate",
             "parent": null,
             "title": "Missing Cursor",
             "authorization": null
@@ -677,6 +654,7 @@ async fn request_bounds_and_start_existing_only_are_enforced() {
     );
     assert!(
         serde_json::from_value::<CoordinatorCreateRequest>(serde_json::json!({
+            "operation": "allocate",
             "parent": null,
             "title": "Unknown Field",
             "expected_workspace_cursor": 0,

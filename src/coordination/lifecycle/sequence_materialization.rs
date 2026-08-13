@@ -1,0 +1,519 @@
+use serde::{Deserialize, Serialize};
+use turso::{Connection, Value};
+
+use super::{
+    LifecycleError, RoleEventPayload, append_role_event_with_id_in_transaction,
+    sequence_availability::{
+        SequenceAvailability, SequenceMaterializationBasis, derive_sequence_availability,
+    },
+};
+use crate::coordination::{
+    domain::{
+        DocumentId, EntityId, EventId, FrozenWorkspaceAuthority, WorkspaceAllocationCursor,
+        WorkspaceId, WorkspaceProvenanceKey,
+    },
+    path::{EntityKind, HierarchyPath},
+    planning_store::insert_entity_document,
+    review_graph::{
+        CycleMaterializationFact, MaterializationPredecessor, ReviewGraphFact, ReviewGraphMutation,
+    },
+    review_graph_storage,
+    role::{
+        CoordinatorCreateReference,
+        control_contract::{
+            CycleMaterializedKind, CycleMaterializedOperation, CycleMaterializedReceipt,
+            PredecessorPublicationInput,
+        },
+    },
+    sha256,
+    store::CoordinationStore,
+    transaction_boundary::{
+        MutationClassification, MutationProcedure, StoreSql as _, begin_mutation,
+    },
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::coordination) struct AuthoredCycleMaterialization {
+    pub(in crate::coordination) actor_workspace: WorkspaceProvenanceKey,
+    pub(in crate::coordination) path: HierarchyPath,
+    pub(in crate::coordination) expected_workspace_cursor: WorkspaceAllocationCursor,
+    pub(in crate::coordination) authorization: CoordinatorCreateReference,
+    pub(in crate::coordination) sequence_path: HierarchyPath,
+    pub(in crate::coordination) sequence_generation: u64,
+    pub(in crate::coordination) sequence_digest: String,
+    pub(in crate::coordination) predecessor_publications: Vec<PredecessorPublicationInput>,
+    pub(in crate::coordination) availability_digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::coordination) struct CycleMaterializedEvent {
+    pub(in crate::coordination) command: AuthoredCycleMaterialization,
+    actor: FrozenWorkspaceAuthority,
+    target: FrozenWorkspaceAuthority,
+    parent_entity_id: EntityId,
+    entity_id: EntityId,
+    document_id: DocumentId,
+    title: crate::coordination::domain::Title,
+    result: CycleMaterializedReceipt,
+}
+
+impl CoordinationStore {
+    /// Receipt lookup deliberately precedes workspace, cursor, authorization, and readiness guards.
+    pub(in crate::coordination) async fn cycle_materialization_receipt(
+        &self,
+        command: &AuthoredCycleMaterialization,
+    ) -> Result<Option<CycleMaterializedReceipt>, LifecycleError> {
+        let connection = self.database.connect()?;
+        exact_receipt(&connection, command).await
+    }
+
+    pub(in crate::coordination) async fn materialize_cycle(
+        &self,
+        command: AuthoredCycleMaterialization,
+        actor: FrozenWorkspaceAuthority,
+        target: FrozenWorkspaceAuthority,
+    ) -> Result<CycleMaterializedReceipt, LifecycleError> {
+        let _planning_transition = self.planning_transition_guard().await;
+        let _writer = self.writer.lock().await;
+
+        let mut connection = self.database.connect()?;
+        if let Some(receipt) = exact_receipt(&connection, &command).await? {
+            return Ok(receipt);
+        }
+        let transaction = begin_mutation(
+            &mut connection,
+            MutationProcedure::MaterializeCycle,
+            MutationClassification::LifecycleCycleMaterialized,
+        )
+        .await?;
+        let attempt = materialize_in_transaction(&transaction, command, actor, target).await;
+        match attempt {
+            Ok(result) => {
+                transaction.commit().await?;
+                Ok(result)
+            }
+            Err(error) => {
+                transaction.rollback().await?;
+                Err(error)
+            }
+        }
+    }
+}
+
+async fn exact_receipt(
+    connection: &Connection,
+    command: &AuthoredCycleMaterialization,
+) -> Result<Option<CycleMaterializedReceipt>, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT payload_json FROM coordination_role_events
+             WHERE command_kind = 'cycle_materialized' AND subject_path = ?
+             ORDER BY sequence",
+            vec![Value::Text(command.path.to_string())],
+        )
+        .await?;
+    let mut receipt = None;
+    while let Some(row) = rows.next().await? {
+        let payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(0)?)?;
+        let RoleEventPayload::CycleMaterialized { materialization } = payload else {
+            return Err(LifecycleError::Corrupt(
+                "cycle materialization ledger kind has the wrong payload".into(),
+            ));
+        };
+        if materialization.command == *command && receipt.replace(materialization.result).is_some()
+        {
+            return Err(LifecycleError::Corrupt(
+                "cycle materialization has duplicate exact receipts".into(),
+            ));
+        }
+    }
+    Ok(receipt)
+}
+
+async fn materialize_in_transaction(
+    connection: &Connection,
+    command: AuthoredCycleMaterialization,
+    actor: FrozenWorkspaceAuthority,
+    target: FrozenWorkspaceAuthority,
+) -> Result<CycleMaterializedReceipt, LifecycleError> {
+    if let Some(receipt) = exact_receipt(connection, &command).await? {
+        return Ok(receipt);
+    }
+    validate_command_shape(&command)?;
+    if actor.provenance_key != command.actor_workspace {
+        return Err(LifecycleError::AuthorizationDenied(
+            "cycle materialization authorization does not match the submitted affordance".into(),
+        ));
+    }
+    let workspace_id = target.workspace_id.clone();
+    let availability = current_exact_availability(connection, &workspace_id, &command).await?;
+    let (incarnation, current_cursor) = current_cursor(connection, &workspace_id).await?;
+    if incarnation != target.incarnation {
+        return Err(LifecycleError::ExecutionWorkspaceStale(
+            target.provenance_key,
+        ));
+    }
+    if current_cursor != command.expected_workspace_cursor {
+        return Err(LifecycleError::StaleSequenceCursor {
+            expected: command.expected_workspace_cursor.get(),
+            observed: current_cursor.get(),
+        });
+    }
+    let next_cursor = current_cursor.checked_next()?;
+    let (entity_id, parent_entity_id) = reserved_cycle_identity(
+        connection,
+        &workspace_id,
+        &incarnation.to_string(),
+        &command.path,
+    )
+    .await?;
+    let document_id = DocumentId::generate();
+    let event_id = EventId::generate();
+    let result = CycleMaterializedReceipt {
+        operation: CycleMaterializedOperation::CycleMaterialized,
+        kind: CycleMaterializedKind::Cycle,
+        path: command.path.to_string(),
+        generation: 1,
+        workspace_cursor: next_cursor.get(),
+        actor_workspace: actor.provenance_key.clone(),
+        target_workspace: target.provenance_key.clone(),
+        sequence_path: command.sequence_path.to_string(),
+        sequence_generation: command.sequence_generation,
+        sequence_digest: command.sequence_digest.clone(),
+        predecessor_publications: command.predecessor_publications.clone(),
+        availability_digest: command.availability_digest.clone(),
+    };
+    let event = CycleMaterializedEvent {
+        command: command.clone(),
+        actor,
+        target,
+        parent_entity_id,
+        entity_id,
+        document_id,
+        title: crate::coordination::domain::Title::normalize(availability.declaration.title)?,
+        result: result.clone(),
+    };
+    let payload = RoleEventPayload::CycleMaterialized {
+        materialization: Box::new(event),
+    };
+    append_role_event_with_id_in_transaction(
+        connection,
+        &workspace_id,
+        "cycle_materialized",
+        &command.path,
+        &command,
+        &payload,
+        &event_id,
+    )
+    .await?;
+    Ok(result)
+}
+
+fn validate_command_shape(command: &AuthoredCycleMaterialization) -> Result<(), LifecycleError> {
+    if command.path.kind() != EntityKind::Cycle
+        || command.sequence_path.kind() != EntityKind::Sequence
+        || command.path.parent().as_ref() != Some(&command.sequence_path)
+        || command.authorization.path != command.sequence_path.to_string()
+        || command.authorization.generation != command.sequence_generation
+        || command.authorization.context_digest != command.sequence_digest
+    {
+        return Err(LifecycleError::AuthorizationDenied(
+            "cycle materialization request is not the exact reviewed sequence affordance".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn current_exact_availability(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    command: &AuthoredCycleMaterialization,
+) -> Result<SequenceAvailability, LifecycleError> {
+    let available =
+        derive_sequence_availability(connection, workspace_id, &command.sequence_path).await?;
+    let Some(current) = available
+        .into_iter()
+        .find(|candidate| candidate.declaration.path == command.path.to_string())
+    else {
+        return Err(LifecycleError::AuthorizationDenied(
+            "reviewed cycle availability is stale, changed, or already consumed".into(),
+        ));
+    };
+    let predecessors = current
+        .predecessor_publications
+        .iter()
+        .map(|receipt| PredecessorPublicationInput {
+            cycle_path: receipt.cycle_path.clone(),
+            cycle_generation: receipt.cycle_generation,
+            publication_receipt_id: receipt.publication_receipt_id.clone(),
+            remote: receipt.remote.clone(),
+            remote_main_commit: receipt.remote_main_commit.clone(),
+        })
+        .collect::<Vec<_>>();
+    if current.sequence_generation != command.sequence_generation
+        || current.sequence_digest != command.sequence_digest
+        || current.availability_digest != command.availability_digest
+        || predecessors != command.predecessor_publications
+    {
+        return Err(LifecycleError::AuthorizationDenied(
+            "reviewed cycle availability basis has changed".into(),
+        ));
+    }
+    Ok(current)
+}
+
+async fn current_cursor(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+) -> Result<
+    (
+        crate::coordination::domain::WorkspaceIncarnationId,
+        WorkspaceAllocationCursor,
+    ),
+    LifecycleError,
+> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT incarnation, cursor FROM coordination_workspace_cursor
+             WHERE workspace_id = ? LIMIT 2",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| LifecycleError::Corrupt("workspace cursor is missing".into()))?;
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "workspace cursor is ambiguous".into(),
+        ));
+    }
+    Ok((
+        crate::coordination::domain::WorkspaceIncarnationId::parse(row.get::<String>(0)?)?,
+        WorkspaceAllocationCursor::new(
+            u64::try_from(row.get::<i64>(1)?)
+                .map_err(|_| LifecycleError::Corrupt("workspace cursor is negative".into()))?,
+        )?,
+    ))
+}
+
+async fn reserved_cycle_identity(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    incarnation: &str,
+    path: &HierarchyPath,
+) -> Result<(EntityId, EntityId), LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT entity_id, owner_entity_id FROM coordination_allocation_history
+             WHERE workspace_id = ? AND incarnation = ? AND canonical_path = ?
+               AND disposition = 'active' LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(incarnation.to_owned()),
+                Value::Text(path.to_string()),
+            ],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("reviewed cycle has no reserved allocation identity".into())
+    })?;
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "reviewed cycle reserved allocation identity is inconsistent".into(),
+        ));
+    }
+    let entity_id = EntityId::parse(row.get::<String>(0)?)?;
+    let parent_entity_id = EntityId::parse(row.get::<Option<String>>(1)?.ok_or_else(|| {
+        LifecycleError::Corrupt("reviewed cycle reserved allocation has no sequence parent".into())
+    })?)?;
+    let sequence_path = path.parent().ok_or_else(|| {
+        LifecycleError::Corrupt("reviewed cycle has no sequence parent path".into())
+    })?;
+    let mut parent_rows = connection
+        .sql_query(
+            "SELECT COUNT(*) FROM coordination_entity_projection
+             WHERE workspace_id = ? AND entity_id = ? AND canonical_path = ?
+               AND kind = 'sequence' AND archived = 0",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(parent_entity_id.to_string()),
+                Value::Text(sequence_path.to_string()),
+            ],
+        )
+        .await?;
+    let parent_count = parent_rows
+        .next()
+        .await?
+        .ok_or_else(|| LifecycleError::Corrupt("sequence parent count is missing".into()))?
+        .get::<i64>(0)?;
+    if parent_count != 1 || parent_rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "reviewed cycle reserved parent is not the active sequence".into(),
+        ));
+    }
+    Ok((entity_id, parent_entity_id))
+}
+
+pub(in crate::coordination) async fn apply_cycle_materialized(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    event: &CycleMaterializedEvent,
+    event_id: &EventId,
+    event_sequence: u64,
+) -> Result<(), LifecycleError> {
+    let command = &event.command;
+    validate_command_shape(command)?;
+    let expected_result = CycleMaterializedReceipt {
+        operation: CycleMaterializedOperation::CycleMaterialized,
+        kind: CycleMaterializedKind::Cycle,
+        path: command.path.to_string(),
+        generation: 1,
+        workspace_cursor: command.expected_workspace_cursor.checked_next()?.get(),
+        actor_workspace: event.actor.provenance_key.clone(),
+        target_workspace: event.target.provenance_key.clone(),
+        sequence_path: command.sequence_path.to_string(),
+        sequence_generation: command.sequence_generation,
+        sequence_digest: command.sequence_digest.clone(),
+        predecessor_publications: command.predecessor_publications.clone(),
+        availability_digest: command.availability_digest.clone(),
+    };
+    if &event.target.workspace_id != workspace_id
+        || event.actor.provenance_key != command.actor_workspace
+        || event.result != expected_result
+    {
+        return Err(LifecycleError::Corrupt(
+            "cycle materialization event envelope is inconsistent".into(),
+        ));
+    }
+    let availability = current_exact_availability(connection, workspace_id, command).await?;
+    if event.title.as_str() != availability.declaration.title {
+        return Err(LifecycleError::Corrupt(
+            "cycle materialization title differs from reviewed declaration".into(),
+        ));
+    }
+    let (incarnation, cursor) = current_cursor(connection, workspace_id).await?;
+    if incarnation != event.target.incarnation || cursor != command.expected_workspace_cursor {
+        return Err(LifecycleError::Corrupt(
+            "cycle materialization replay cursor or incarnation differs".into(),
+        ));
+    }
+    let (reserved, parent_entity_id) = reserved_cycle_identity(
+        connection,
+        workspace_id,
+        &incarnation.to_string(),
+        &command.path,
+    )
+    .await?;
+    if reserved != event.entity_id || parent_entity_id != event.parent_entity_id {
+        return Err(LifecycleError::Corrupt(
+            "cycle materialization event changed the reserved identity".into(),
+        ));
+    }
+    insert_entity_document(
+        connection,
+        workspace_id,
+        &event.entity_id,
+        Some(&event.parent_entity_id),
+        &event.document_id,
+        &command.path,
+        &event.title,
+        0,
+        event_sequence,
+    )
+    .await?;
+    let next = cursor.checked_next()?;
+    let affected = connection
+        .sql_execute(
+            "UPDATE coordination_workspace_cursor SET cursor = ?, last_event_id = ?
+             WHERE workspace_id = ? AND incarnation = ? AND cursor = ?",
+            vec![
+                Value::Integer(next.as_sql()),
+                Value::Text(event_id.to_string()),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(incarnation.to_string()),
+                Value::Integer(cursor.as_sql()),
+            ],
+        )
+        .await?;
+    if affected != 1 {
+        return Err(LifecycleError::Corrupt(
+            "cycle materialization cursor did not advance exactly once".into(),
+        ));
+    }
+    let basis = SequenceMaterializationBasis {
+        sequence_path: command.sequence_path.to_string(),
+        sequence_generation: command.sequence_generation,
+        sequence_digest: command.sequence_digest.clone(),
+        predecessor_publications: availability.predecessor_publications.clone(),
+        availability_digest: command.availability_digest.clone(),
+    };
+    let affected = connection
+        .sql_execute(
+            "UPDATE coordination_sequence_declaration_projection
+             SET status = 'materialized', materialized_cycle_generation = 1,
+                 publication_basis_json = ?, last_event_sequence = ?
+             WHERE workspace_id = ? AND sequence_path = ? AND cycle_path = ?
+               AND status = 'declared' AND sequence_generation = ? AND sequence_digest = ?",
+            vec![
+                Value::Text(serde_json::to_string(&basis)?),
+                Value::Integer(
+                    i64::try_from(event_sequence)
+                        .map_err(|_| LifecycleError::Corrupt("event sequence overflow".into()))?,
+                ),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(command.sequence_path.to_string()),
+                Value::Text(command.path.to_string()),
+                Value::Integer(
+                    i64::try_from(command.sequence_generation).map_err(|_| {
+                        LifecycleError::Corrupt("sequence generation overflow".into())
+                    })?,
+                ),
+                Value::Text(command.sequence_digest.clone()),
+            ],
+        )
+        .await?;
+    if affected != 1 {
+        return Err(LifecycleError::Corrupt(
+            "cycle materialization did not consume one exact declaration".into(),
+        ));
+    }
+
+    let predecessors = command
+        .predecessor_publications
+        .iter()
+        .map(|receipt| {
+            MaterializationPredecessor::new(
+                receipt.cycle_path.clone(),
+                receipt.cycle_generation,
+                receipt.publication_receipt_id.clone(),
+                receipt.remote.clone(),
+                receipt.remote_main_commit.clone(),
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+    let fact = CycleMaterializationFact::new(
+        event_id.to_string(),
+        command.path.to_string(),
+        1,
+        command.sequence_path.to_string(),
+        command.sequence_generation,
+        command.sequence_digest.clone(),
+        predecessors,
+        command.availability_digest.clone(),
+        next.get(),
+    )
+    .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+    let request_key = sha256::digest_hex(serde_json::to_string(command)?.as_bytes());
+    let mutation = ReviewGraphMutation::new(
+        workspace_id.clone(),
+        request_key,
+        ReviewGraphFact::CycleMaterialized(fact),
+    )
+    .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+    review_graph_storage::persist_in_transaction(connection, &mutation).await?;
+    Ok(())
+}

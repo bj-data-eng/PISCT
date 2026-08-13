@@ -61,6 +61,28 @@ pub(super) mod coordinator_next {
     }
 }
 
+pub(super) mod coordinator_create {
+    use crate::{CoordinationService, ToolName};
+
+    #[test]
+    fn route_exposes_reviewed_cycle_materialization_union() {
+        let descriptor = CoordinationService::describe_tool(ToolName::CoordinatorCreate)
+            .expect("coordinator_create descriptor");
+        let input = serde_json::Value::Object(descriptor.tool().input_schema.as_ref().clone());
+        let output = serde_json::Value::Object(
+            descriptor
+                .tool()
+                .output_schema
+                .as_ref()
+                .expect("coordinator_create output schema")
+                .as_ref()
+                .clone(),
+        );
+        assert!(input.to_string().contains("materialize_cycle"));
+        assert!(output.to_string().contains("cycle_materialized"));
+    }
+}
+
 pub(super) mod status {
     #[test]
     fn coordinator_status_schema_is_one_closed_concern_union() {

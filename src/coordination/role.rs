@@ -1224,26 +1224,47 @@ pub(super) mod control_contract {
         pub(crate) authorization: CoordinatorCreateReference,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
     pub(crate) enum CoordinatorCreateRequest {
         Allocate {
             parent: Option<String>,
-            #[schemars(length(min = 1, max = 2_048))]
             title: String,
             #[serde(deserialize_with = "deserialize_public_cursor")]
-            #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
             expected_workspace_cursor: u64,
             authorization: Option<CoordinatorCreateReference>,
         },
         MaterializeCycle {
             path: String,
             #[serde(deserialize_with = "deserialize_public_cursor")]
-            #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
             expected_workspace_cursor: u64,
             authorization: CoordinatorCreateReference,
             sequence_path: String,
             #[serde(deserialize_with = "deserialize_public_positive")]
+            sequence_generation: u64,
+            sequence_digest: String,
+            predecessor_publications: Vec<PredecessorPublicationInput>,
+            availability_digest: String,
+        },
+    }
+
+    #[derive(JsonSchema)]
+    #[schemars(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+    enum CoordinatorCreateRequestSchema {
+        Allocate {
+            parent: Option<String>,
+            #[schemars(length(min = 1, max = 2_048))]
+            title: String,
+            #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+            expected_workspace_cursor: u64,
+            authorization: Option<CoordinatorCreateReference>,
+        },
+        MaterializeCycle {
+            path: String,
+            #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+            expected_workspace_cursor: u64,
+            authorization: CoordinatorCreateReference,
+            sequence_path: String,
             #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
             sequence_generation: u64,
             sequence_digest: String,
@@ -1251,6 +1272,31 @@ pub(super) mod control_contract {
             predecessor_publications: Vec<PredecessorPublicationInput>,
             availability_digest: String,
         },
+    }
+
+    impl JsonSchema for CoordinatorCreateRequest {
+        fn schema_name() -> Cow<'static, str> {
+            Cow::Borrowed("CoordinatorCreateRequest")
+        }
+
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            let mut schema = CoordinatorCreateRequestSchema::json_schema(generator);
+            schema
+                .as_object_mut()
+                .expect("derived create union schema is an object")
+                .insert(
+                    "type".to_owned(),
+                    serde_json::Value::String("object".to_owned()),
+                );
+            schema
+                .as_object_mut()
+                .expect("derived create union schema is an object")
+                .insert(
+                    "additionalProperties".to_owned(),
+                    serde_json::Value::Bool(false),
+                );
+            schema
+        }
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1278,14 +1324,14 @@ pub(super) mod control_contract {
         MaterializeCycle,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(untagged)]
     pub(crate) enum CoordinatorCreateResult {
         Allocated(AllocationReceipt),
         CycleMaterialized(CycleMaterializedReceipt),
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
     pub(crate) struct AllocationReceipt {
         pub(crate) kind: CoordinatorCreateKind,
@@ -1296,7 +1342,7 @@ pub(super) mod control_contract {
         pub(crate) target_workspace: WorkspaceProvenanceKey,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
     pub(crate) struct CycleMaterializedReceipt {
         pub(crate) operation: CycleMaterializedOperation,
@@ -1317,13 +1363,13 @@ pub(super) mod control_contract {
         pub(crate) availability_digest: String,
     }
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(rename_all = "snake_case")]
     pub(crate) enum CycleMaterializedOperation {
         CycleMaterialized,
     }
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(rename_all = "snake_case")]
     pub(crate) enum CycleMaterializedKind {
         Cycle,

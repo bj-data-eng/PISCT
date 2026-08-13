@@ -1627,7 +1627,7 @@ async fn validate_import_parent_identity(
     clippy::too_many_arguments,
     reason = "one entity and its owned document are inserted atomically"
 )]
-async fn insert_entity_document(
+pub(in crate::coordination) async fn insert_entity_document(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     entity_id: &EntityId,

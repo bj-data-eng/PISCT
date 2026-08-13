@@ -134,7 +134,7 @@ pub(super) async fn derive_sequence_availability_for_scope(
     Ok(available)
 }
 
-async fn derive_sequence_availability(
+pub(in crate::coordination) async fn derive_sequence_availability(
     connection: &Connection,
     workspace_id: &crate::coordination::domain::WorkspaceId,
     sequence_path: &HierarchyPath,
@@ -678,14 +678,18 @@ fn from_i64(value: i64) -> Result<u64, LifecycleError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::coordination) mod tests {
     use std::collections::BTreeSet;
     use turso::Value;
 
     use super::{SequenceMaterializationBasis, availability_digest};
 
     use crate::coordination::{
-        domain::{DocumentId, DocumentRevisionId, GitOperationId, PlanningSnapshotId, WorkspaceId},
+        domain::{
+            CanonicalRepositoryRoot, DocumentId, DocumentRevisionId, EntityId, EventId,
+            FrozenWorkspaceAuthority, GitOperationId, PlanningSnapshotId, WorkspaceId,
+            WorkspaceIncarnationId, WorkspaceProvenanceKey,
+        },
         git_publication::{PublicationTarget, RemoteName},
         path::{HierarchyPath, RevisionPath},
         renderer::render_sequence_candidate_markdown,
@@ -696,6 +700,129 @@ mod tests {
         store::CoordinationStore,
         transaction_boundary::StoreSql as _,
     };
+
+    use crate::coordination::{
+        lifecycle::sequence_materialization::AuthoredCycleMaterialization,
+        role::{
+            CoordinatorCreateReference,
+            control_contract::{CycleMaterializedOperation, PredecessorPublicationInput},
+        },
+    };
+
+    pub(in crate::coordination) async fn verify_cycle_materialization_consumes_exact_reviewed_availability()
+     {
+        let fixture = AvailabilityFixture::new(&[]).await;
+        let (actor, cursor) = fixture.install_materialization_authority().await;
+        let available = fixture
+            .store
+            .sequence_availability(&fixture.workspace_id, &fixture.sequence)
+            .await
+            .unwrap()
+            .into_iter()
+            .next()
+            .expect("ready cycle");
+        let command = AuthoredCycleMaterialization {
+            actor_workspace: actor.provenance_key.clone(),
+            path: HierarchyPath::parse(&available.declaration.path).unwrap(),
+            expected_workspace_cursor: cursor,
+            authorization: CoordinatorCreateReference {
+                path: fixture.sequence.to_string(),
+                generation: available.sequence_generation,
+                context_digest: available.sequence_digest.clone(),
+            },
+            sequence_path: fixture.sequence.clone(),
+            sequence_generation: available.sequence_generation,
+            sequence_digest: available.sequence_digest,
+            predecessor_publications: available
+                .predecessor_publications
+                .into_iter()
+                .map(|receipt| PredecessorPublicationInput {
+                    cycle_path: receipt.cycle_path,
+                    cycle_generation: receipt.cycle_generation,
+                    publication_receipt_id: receipt.publication_receipt_id,
+                    remote: receipt.remote,
+                    remote_main_commit: receipt.remote_main_commit,
+                })
+                .collect(),
+            availability_digest: available.availability_digest,
+        };
+        let receipt = fixture
+            .store
+            .materialize_cycle(command.clone(), actor.clone(), actor.clone())
+            .await
+            .expect("materialize reviewed cycle");
+        assert_eq!(
+            receipt.operation,
+            CycleMaterializedOperation::CycleMaterialized
+        );
+        assert_eq!(receipt.workspace_cursor, cursor.get() + 1);
+        assert!(!fixture.ready_paths().await.contains(&receipt.path));
+        let retry = fixture
+            .store
+            .materialize_cycle(command, actor.clone(), actor)
+            .await
+            .expect("exact materialization retry");
+        assert_eq!(
+            serde_json::to_vec(&retry).unwrap(),
+            serde_json::to_vec(&receipt).unwrap()
+        );
+    }
+
+    pub(in crate::coordination) async fn verify_materialization_retry_rollback_and_stale_basis_are_atomic()
+     {
+        use crate::coordination::transaction_boundary::{
+            InterruptionPoint, MutationClassification, with_interruption,
+        };
+
+        let fixture = AvailabilityFixture::new(&[]).await;
+        let (actor, cursor) = fixture.install_materialization_authority().await;
+        let command = fixture.materialization_command(&actor, cursor).await;
+        let interrupted = with_interruption(
+            MutationClassification::LifecycleCycleMaterialized,
+            InterruptionPoint::BeforeCommit,
+            fixture
+                .store
+                .materialize_cycle(command.clone(), actor.clone(), actor.clone()),
+        )
+        .await;
+        assert!(interrupted.is_err());
+        assert!(
+            fixture
+                .ready_paths()
+                .await
+                .contains(&command.path.to_string())
+        );
+        assert_eq!(fixture.workspace_cursor().await, cursor.get());
+        assert_eq!(fixture.entity_count(&command.path).await, 0);
+
+        let mut stale = command.clone();
+        stale.availability_digest = digest('8');
+        assert!(
+            fixture
+                .store
+                .materialize_cycle(stale, actor.clone(), actor.clone())
+                .await
+                .is_err()
+        );
+        assert_eq!(fixture.workspace_cursor().await, cursor.get());
+        assert_eq!(fixture.entity_count(&command.path).await, 0);
+
+        let lost_ack = with_interruption(
+            MutationClassification::LifecycleCycleMaterialized,
+            InterruptionPoint::AfterCommitBeforeAcknowledge,
+            fixture
+                .store
+                .materialize_cycle(command.clone(), actor.clone(), actor.clone()),
+        )
+        .await;
+        assert!(lost_ack.is_err());
+        let recovered = fixture
+            .store
+            .materialize_cycle(command, actor.clone(), actor)
+            .await
+            .expect("recover commit before acknowledgement");
+        assert_eq!(recovered.workspace_cursor, cursor.get() + 1);
+    }
 
     #[tokio::test]
     async fn sequence_availability_requires_exact_verified_predecessor_receipts() {
@@ -1051,6 +1178,182 @@ mod tests {
                 .into_iter()
                 .map(|view| view.declaration.path)
                 .collect()
+        }
+
+        async fn install_materialization_authority(
+            &self,
+        ) -> (
+            FrozenWorkspaceAuthority,
+            crate::coordination::domain::WorkspaceAllocationCursor,
+        ) {
+            let connection = self.store.database.connect().unwrap();
+            let incarnation = WorkspaceIncarnationId::generate();
+            let repository =
+                CanonicalRepositoryRoot::normalize("/tmp/surgeist-materialization").unwrap();
+            let provenance = WorkspaceProvenanceKey::for_repository(&repository);
+            let cursor = crate::coordination::domain::WorkspaceAllocationCursor::new(4).unwrap();
+            connection
+                .sql_execute(
+                    "INSERT INTO coordination_workspace_runtime (
+                        workspace_id, provenance_key, incarnation, canonical_repository, display_label
+                     ) VALUES (?, ?, ?, ?, 'materialization-test')",
+                    vec![
+                        Value::Text(self.workspace_id.to_string()),
+                        Value::Text(provenance.to_string()),
+                        Value::Text(incarnation.to_string()),
+                        Value::Text(repository.as_str().to_owned()),
+                    ],
+                )
+                .await
+                .unwrap();
+            connection
+                .sql_execute(
+                    "INSERT INTO coordination_workspace_cursor (
+                        workspace_id, incarnation, cursor, last_event_id
+                     ) VALUES (?, ?, ?, ?)",
+                    vec![
+                        Value::Text(self.workspace_id.to_string()),
+                        Value::Text(incarnation.to_string()),
+                        Value::Integer(cursor.as_sql()),
+                        Value::Text(EventId::generate().to_string()),
+                    ],
+                )
+                .await
+                .unwrap();
+            let project = EntityId::generate();
+            let initiative = EntityId::generate();
+            let sequence = EntityId::generate();
+            for (entity, parent, kind, owner, path) in [
+                (&project, None, "project", "workspace".to_owned(), "P09"),
+                (
+                    &initiative,
+                    Some(&project),
+                    "initiative",
+                    project.to_string(),
+                    "P09/I01",
+                ),
+                (
+                    &sequence,
+                    Some(&initiative),
+                    "sequence",
+                    initiative.to_string(),
+                    "P09/I01/S01",
+                ),
+            ] {
+                connection
+                    .sql_execute(
+                        "INSERT INTO coordination_entity_projection (
+                        entity_id, workspace_id, kind, parent_entity_id, owner_key,
+                        canonical_path, numeric_code, title, archived, last_sequence
+                     ) VALUES (?, ?, ?, ?, ?, ?, 1, 'Test', 0, 1)",
+                        vec![
+                            Value::Text(entity.to_string()),
+                            Value::Text(self.workspace_id.to_string()),
+                            Value::Text(kind.to_owned()),
+                            parent.map_or(Value::Null, |value| Value::Text(value.to_string())),
+                            Value::Text(owner),
+                            Value::Text(path.to_owned()),
+                        ],
+                    )
+                    .await
+                    .unwrap();
+            }
+            let cycle = self.ready_paths().await.into_iter().next().unwrap();
+            connection
+                .sql_execute(
+                    "INSERT INTO coordination_allocation_history (
+                    workspace_id, incarnation, owner_key, owner_entity_id, entity_id,
+                    kind, numeric_code, canonical_path, disposition, event_id, cursor
+                 ) VALUES (?, ?, ?, ?, ?, 'cycle', 1, ?, 'active', ?, 4)",
+                    vec![
+                        Value::Text(self.workspace_id.to_string()),
+                        Value::Text(incarnation.to_string()),
+                        Value::Text(sequence.to_string()),
+                        Value::Text(sequence.to_string()),
+                        Value::Text(EntityId::generate().to_string()),
+                        Value::Text(cycle),
+                        Value::Text(EventId::generate().to_string()),
+                    ],
+                )
+                .await
+                .unwrap();
+            (
+                FrozenWorkspaceAuthority {
+                    workspace_id: self.workspace_id.clone(),
+                    incarnation,
+                    provenance_key: provenance,
+                    canonical_repository: repository,
+                },
+                cursor,
+            )
+        }
+
+        async fn materialization_command(
+            &self,
+            actor: &FrozenWorkspaceAuthority,
+            cursor: crate::coordination::domain::WorkspaceAllocationCursor,
+        ) -> AuthoredCycleMaterialization {
+            let available = self
+                .store
+                .sequence_availability(&self.workspace_id, &self.sequence)
+                .await
+                .unwrap()
+                .into_iter()
+                .next()
+                .unwrap();
+            AuthoredCycleMaterialization {
+                actor_workspace: actor.provenance_key.clone(),
+                path: HierarchyPath::parse(&available.declaration.path).unwrap(),
+                expected_workspace_cursor: cursor,
+                authorization: CoordinatorCreateReference {
+                    path: self.sequence.to_string(),
+                    generation: available.sequence_generation,
+                    context_digest: available.sequence_digest.clone(),
+                },
+                sequence_path: self.sequence.clone(),
+                sequence_generation: available.sequence_generation,
+                sequence_digest: available.sequence_digest,
+                predecessor_publications: available
+                    .predecessor_publications
+                    .into_iter()
+                    .map(|receipt| PredecessorPublicationInput {
+                        cycle_path: receipt.cycle_path,
+                        cycle_generation: receipt.cycle_generation,
+                        publication_receipt_id: receipt.publication_receipt_id,
+                        remote: receipt.remote,
+                        remote_main_commit: receipt.remote_main_commit,
+                    })
+                    .collect(),
+                availability_digest: available.availability_digest,
+            }
+        }
+
+        async fn workspace_cursor(&self) -> u64 {
+            let connection = self.store.database.connect().unwrap();
+            let mut rows = connection
+                .sql_query(
+                    "SELECT cursor FROM coordination_workspace_cursor WHERE workspace_id = ?",
+                    vec![Value::Text(self.workspace_id.to_string())],
+                )
+                .await
+                .unwrap();
+            u64::try_from(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap()).unwrap()
+        }
+
+        async fn entity_count(&self, path: &HierarchyPath) -> u64 {
+            let connection = self.store.database.connect().unwrap();
+            let mut rows = connection
+                .sql_query(
+                    "SELECT COUNT(*) FROM coordination_entity_projection
+                     WHERE workspace_id = ? AND canonical_path = ?",
+                    vec![
+                        Value::Text(self.workspace_id.to_string()),
+                        Value::Text(path.to_string()),
+                    ],
+                )
+                .await
+                .unwrap();
+            u64::try_from(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap()).unwrap()
         }
 
         async fn reauthor(&self, authored_edges: &[(&str, &str)]) {

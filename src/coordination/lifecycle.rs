@@ -10,6 +10,7 @@ pub(in crate::coordination) mod sequence;
     reason = "the private readiness contract intentionally precedes its C05 selection consumer"
 )]
 pub(in crate::coordination) mod sequence_availability;
+pub(in crate::coordination) mod sequence_materialization;
 
 #[cfg(test)]
 pub(super) use planning_review_orchestration::planning_review_retry_key;
@@ -599,6 +600,15 @@ impl WorkspaceRuntime {
 
     pub(super) const fn canonical_repository(&self) -> &CanonicalRepositoryRoot {
         &self.canonical_repository
+    }
+
+    pub(super) fn frozen_authority(&self) -> FrozenWorkspaceAuthority {
+        FrozenWorkspaceAuthority {
+            workspace_id: self.workspace_id.clone(),
+            incarnation: self.incarnation.clone(),
+            provenance_key: self.provenance_key.clone(),
+            canonical_repository: self.canonical_repository.clone(),
+        }
     }
 }
 
@@ -1393,6 +1403,9 @@ enum RoleEventPayload {
     SequenceEdited {
         edit: Box<sequence::SequenceEditedEvent>,
     },
+    CycleMaterialized {
+        materialization: Box<sequence_materialization::CycleMaterializedEvent>,
+    },
     AcceptedReopened {
         accepted_action_id: String,
         invalidated_action_ids: Vec<String>,
@@ -1471,6 +1484,7 @@ impl RoleEventPayload {
             Self::LifecycleTransitioned { .. } => MutationClassification::LifecycleTransitioned,
             Self::DependenciesEdited { .. } => MutationClassification::LifecycleDependenciesEdited,
             Self::SequenceEdited { .. } => MutationClassification::LifecycleSequenceEdited,
+            Self::CycleMaterialized { .. } => MutationClassification::LifecycleCycleMaterialized,
             Self::AcceptedReopened { .. } => MutationClassification::LifecycleAcceptedReopened,
             Self::FindingResolved { .. } => MutationClassification::LifecycleFindingResolved,
             Self::ParentReauthoringOpened { .. } => {
@@ -1501,6 +1515,15 @@ impl RoleEventPayload {
     fn boundary_review_command(&self) -> Option<&BoundaryChangesRequestedCommand> {
         match self {
             Self::BoundaryReviewChangesRequested { correction } => Some(&correction.command),
+            _ => None,
+        }
+    }
+
+    fn cycle_materialization_command(
+        &self,
+    ) -> Option<&sequence_materialization::AuthoredCycleMaterialization> {
+        match self {
+            Self::CycleMaterialized { materialization } => Some(&materialization.command),
             _ => None,
         }
     }
@@ -2196,6 +2219,15 @@ async fn decode_role_events(
             {
                 return Err(LifecycleError::Corrupt(format!(
                     "boundary review command and payload differ at sequence {sequence}"
+                )));
+            }
+        } else if let Some(materialization) = payload.cycle_materialization_command() {
+            if command_kind != "cycle_materialized"
+                || subject_path != materialization.path.to_string()
+                || serde_json::to_string(materialization)? != command_json
+            {
+                return Err(LifecycleError::Corrupt(format!(
+                    "cycle materialization command and payload differ at sequence {sequence}"
                 )));
             }
         } else if let Some((expected_kind, expected_subject)) = payload.issue_command_relation() {
@@ -6845,6 +6877,16 @@ async fn apply_role_payload(
                 event_id,
                 event_sequence,
                 workspace_sequence,
+            )
+            .await?;
+        }
+        RoleEventPayload::CycleMaterialized { materialization } => {
+            sequence_materialization::apply_cycle_materialized(
+                connection,
+                workspace_id,
+                materialization,
+                event_id,
+                event_sequence,
             )
             .await?;
         }

@@ -2929,7 +2929,7 @@ async fn create_task_revision(
     let path = HierarchyPath::parse(path).expect("canonical task path");
     let created = service
         .coordinator_create(
-            Parameters(CoordinatorCreateRequest {
+            Parameters(CoordinatorCreateRequest::Allocate {
                 parent: path.parent().map(|parent| parent.to_string()),
                 title: title.to_owned(),
                 expected_workspace_cursor: creation.expected_workspace_cursor,
@@ -2940,6 +2940,9 @@ async fn create_task_revision(
         .await
         .expect("canonical task creation")
         .0;
+    let CoordinatorCreateResult::Allocated(created) = created else {
+        unreachable!("task allocation returned materialization receipt")
+    };
     assert_eq!(created.path, path.to_string());
     let boundary = CoordinationCommandBoundary::new(service.store.clone());
     boundary

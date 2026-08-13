@@ -89,10 +89,10 @@ pub(super) async fn create_hierarchy_item(
     title: &str,
     expected_workspace_cursor: u64,
     authorization: Option<CoordinatorCreateReference>,
-) -> Result<CoordinatorCreateResult, ToolError> {
-    service
+) -> Result<AllocatedCreateResult, ToolError> {
+    let result = service
         .coordinator_create(
-            Parameters(CoordinatorCreateRequest {
+            Parameters(CoordinatorCreateRequest::Allocate {
                 parent: parent.map(str::to_owned),
                 title: title.to_owned(),
                 expected_workspace_cursor,
@@ -100,8 +100,18 @@ pub(super) async fn create_hierarchy_item(
             }),
             caller_metadata(&repository.canonical_path()),
         )
-        .await
-        .map(|result| result.0)
+        .await?
+        .0;
+    let CoordinatorCreateResult::Allocated(result) = result else {
+        unreachable!("allocate request returned a materialization receipt")
+    };
+    Ok(AllocatedCreateResult {
+        kind: result.kind,
+        path: result.path,
+        workspace_cursor: result.workspace_cursor,
+        actor_workspace: result.actor_workspace,
+        target_workspace: result.target_workspace,
+    })
 }
 
 pub(super) fn tool_failure_json(error: ToolError) -> serde_json::Value {
