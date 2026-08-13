@@ -906,6 +906,10 @@ pub(in crate::coordination) mod tests {
             "duplicate_event",
             "event_command",
             "event_payload",
+            "allocation",
+            "entity_projection",
+            "document_projection",
+            "declaration_projection",
             "graph_receipt",
             "graph_projection",
         ] {
@@ -946,6 +950,56 @@ pub(in crate::coordination) mod tests {
             .materialize_cycle(dependent, actor.clone(), actor)
             .await
             .expect_err("current dependent actor binding is independently enforced");
+    }
+
+    pub(in crate::coordination) async fn verify_predecessor_authority_survives_workspace_incarnation_refresh()
+     {
+        let fixture = AvailabilityFixture::new(&[("C02", "C01")]).await;
+        let (old_actor, cursor) = fixture.install_materialization_authority().await;
+        let predecessor = fixture.materialization_command(&old_actor, cursor).await;
+        let predecessor_receipt = fixture
+            .store
+            .materialize_cycle(predecessor.clone(), old_actor.clone(), old_actor.clone())
+            .await
+            .expect("authoritative predecessor materialization");
+        fixture.record_push("C01", 1).await;
+
+        let predecessor_before = fixture
+            .materialization_write_census(&predecessor.path)
+            .await;
+        let (current_actor, current_cursor) = fixture.refresh_workspace_incarnation().await;
+        assert_eq!(current_cursor.get(), predecessor_receipt.workspace_cursor);
+
+        let retry_error = fixture
+            .store
+            .materialize_cycle(predecessor, old_actor.clone(), old_actor)
+            .await
+            .expect_err("old-incarnation receipt retry must remain stale");
+        assert!(
+            retry_error.to_string().contains("stale")
+                || retry_error.to_string().contains("authorized"),
+            "old-incarnation retry returned the wrong error: {retry_error}"
+        );
+        assert_eq!(
+            fixture
+                .materialization_write_census(&HierarchyPath::parse(&fixture.cycle("C01")).unwrap())
+                .await,
+            predecessor_before,
+            "old-incarnation retry changed predecessor materialization state"
+        );
+
+        assert_eq!(fixture.ready_paths().await, [fixture.cycle("C02")]);
+        fixture
+            .reserve_materialization_identity(&current_actor, &fixture.cycle("C02"), current_cursor)
+            .await;
+        let dependent = fixture
+            .materialization_command_for(&current_actor, current_cursor, &fixture.cycle("C02"))
+            .await;
+        fixture
+            .store
+            .materialize_cycle(dependent, current_actor.clone(), current_actor)
+            .await
+            .expect("successor materialization after workspace incarnation refresh");
     }
 
     async fn dependent_materialization_fixture() -> (
@@ -2057,6 +2111,80 @@ pub(in crate::coordination) mod tests {
                 .unwrap();
         }
 
+        async fn refresh_workspace_incarnation(
+            &self,
+        ) -> (
+            FrozenWorkspaceAuthority,
+            crate::coordination::domain::WorkspaceAllocationCursor,
+        ) {
+            let connection = self.store.database.connect().unwrap();
+            let incarnation = WorkspaceIncarnationId::generate();
+            let mut runtime_rows = connection
+                .sql_query(
+                    "SELECT provenance_key, canonical_repository
+                     FROM coordination_workspace_runtime WHERE workspace_id = ? LIMIT 2",
+                    vec![Value::Text(self.workspace_id.to_string())],
+                )
+                .await
+                .unwrap();
+            let runtime = runtime_rows.next().await.unwrap().unwrap();
+            let provenance =
+                WorkspaceProvenanceKey::parse(runtime.get::<String>(0).unwrap()).unwrap();
+            let repository =
+                CanonicalRepositoryRoot::normalize(runtime.get::<String>(1).unwrap()).unwrap();
+            assert!(runtime_rows.next().await.unwrap().is_none());
+            connection
+                .sql_execute(
+                    "UPDATE coordination_workspace_runtime SET incarnation = ?
+                     WHERE workspace_id = ?",
+                    vec![
+                        Value::Text(incarnation.to_string()),
+                        Value::Text(self.workspace_id.to_string()),
+                    ],
+                )
+                .await
+                .unwrap();
+            connection
+                .sql_execute(
+                    "UPDATE coordination_workspace_cursor SET incarnation = ?
+                     WHERE workspace_id = ?",
+                    vec![
+                        Value::Text(incarnation.to_string()),
+                        Value::Text(self.workspace_id.to_string()),
+                    ],
+                )
+                .await
+                .unwrap();
+            connection
+                .sql_execute(
+                    "UPDATE coordination_project_repository_projection
+                     SET execution_incarnation = ?
+                     WHERE project_entity_id = (
+                         SELECT entity_id FROM coordination_entity_projection
+                         WHERE workspace_id = ? AND canonical_path = 'P09'
+                     )",
+                    vec![
+                        Value::Text(incarnation.to_string()),
+                        Value::Text(self.workspace_id.to_string()),
+                    ],
+                )
+                .await
+                .unwrap();
+            let cursor = crate::coordination::domain::WorkspaceAllocationCursor::new(
+                self.workspace_cursor().await,
+            )
+            .unwrap();
+            (
+                FrozenWorkspaceAuthority {
+                    workspace_id: self.workspace_id.clone(),
+                    incarnation,
+                    provenance_key: provenance,
+                    canonical_repository: repository,
+                },
+                cursor,
+            )
+        }
+
         async fn corrupt_retry_authority(&self, corruption: &str) {
             let connection = self.store.database.connect().unwrap();
             match corruption {
@@ -2121,6 +2249,16 @@ pub(in crate::coordination) mod tests {
                         .sql_execute(
                             "UPDATE coordination_entity_projection SET title = 'Corrupt'
                              WHERE workspace_id = ? AND kind = 'cycle'",
+                            vec![Value::Text(self.workspace_id.to_string())],
+                        )
+                        .await
+                        .unwrap();
+                }
+                "document_projection" => {
+                    connection
+                        .sql_execute(
+                            "UPDATE coordination_document_projection SET title = 'Corrupt'
+                             WHERE workspace_id = ?",
                             vec![Value::Text(self.workspace_id.to_string())],
                         )
                         .await
@@ -2256,6 +2394,26 @@ pub(in crate::coordination) mod tests {
                         other => other,
                     })
                     .await;
+                }
+                "allocation" => {
+                    connection
+                        .sql_execute_batch("DROP TRIGGER coordination_allocation_history_no_delete")
+                        .await
+                        .unwrap();
+                    connection
+                        .sql_execute(
+                            "DELETE FROM coordination_allocation_history
+                             WHERE workspace_id = ? AND canonical_path = ?",
+                            vec![
+                                Value::Text(self.workspace_id.to_string()),
+                                Value::Text(self.cycle("C01")),
+                            ],
+                        )
+                        .await
+                        .unwrap();
+                }
+                "entity_projection" | "document_projection" | "declaration_projection" => {
+                    self.corrupt_retry_authority(corruption).await;
                 }
                 other => panic!("unknown historical corruption fixture {other}"),
             }

@@ -143,7 +143,7 @@ async fn exact_receipt(
             ));
         }
         validate_materialization_event(&workspace_id, &materialization)?;
-        validate_materialization_projection(
+        validate_current_materialization_projection(
             connection,
             &workspace_id,
             &materialization,
@@ -229,7 +229,7 @@ pub(super) async fn validate_historical_materialization_authority(
         ));
     }
     validate_materialization_event(workspace_id, &materialization)?;
-    validate_materialization_projection(
+    validate_historical_materialization_projection(
         connection,
         workspace_id,
         &materialization,
@@ -419,6 +419,10 @@ fn validate_materialization_event(
     validate_command_shape(&event.command)?;
     if &event.target.workspace_id != workspace_id
         || event.actor.provenance_key != event.command.actor_workspace
+        || event.actor.provenance_key
+            != WorkspaceProvenanceKey::for_repository(&event.actor.canonical_repository)
+        || event.target.provenance_key
+            != WorkspaceProvenanceKey::for_repository(&event.target.canonical_repository)
         || event.result != canonical_materialization_receipt(event)?
     {
         return Err(LifecycleError::Corrupt(
@@ -428,7 +432,7 @@ fn validate_materialization_event(
     Ok(())
 }
 
-async fn validate_materialization_projection(
+async fn validate_current_materialization_projection(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     event: &CycleMaterializedEvent,
@@ -436,7 +440,6 @@ async fn validate_materialization_projection(
     event_sequence: u64,
     workspace_sequence: u64,
 ) -> Result<(), LifecycleError> {
-    let command = &event.command;
     let mut runtime_rows = connection
         .sql_query(
             "SELECT incarnation, provenance_key, canonical_repository
@@ -462,7 +465,26 @@ async fn validate_materialization_projection(
             "materialization cursor or incarnation diverges".into(),
         ));
     }
+    validate_historical_materialization_projection(
+        connection,
+        workspace_id,
+        event,
+        event_id,
+        event_sequence,
+        workspace_sequence,
+    )
+    .await
+}
 
+async fn validate_historical_materialization_projection(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    event: &CycleMaterializedEvent,
+    event_id: &EventId,
+    event_sequence: u64,
+    workspace_sequence: u64,
+) -> Result<(), LifecycleError> {
+    let command = &event.command;
     let mut entity_rows = connection
         .sql_query(
             "SELECT entity.parent_entity_id, entity.canonical_path, entity.title,

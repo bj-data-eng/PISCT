@@ -134,6 +134,11 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn predecessor_authority_survives_workspace_incarnation_refresh() {
+        crate::coordination::lifecycle::sequence_availability::tests::verify_predecessor_authority_survives_workspace_incarnation_refresh().await;
+    }
+
+    #[tokio::test]
     async fn materialization_receipt_requires_current_incarnation_and_project_binding() {
         crate::coordination::lifecycle::sequence_availability::tests::verify_materialization_receipt_requires_current_incarnation_and_project_binding().await;
     }
