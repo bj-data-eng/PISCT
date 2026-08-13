@@ -66,6 +66,11 @@ pub(super) mod status {
     }
 
     #[tokio::test]
+    async fn coordinator_status_raw_invalid_inputs_are_structured_and_side_effect_free() {
+        crate::coordination::mcp::tests::status::verify_raw_status_invalid_inputs_are_structured_and_side_effect_free().await;
+    }
+
+    #[tokio::test]
     async fn review_and_recovery_continuations_stale_without_rows() {
         crate::coordination::mcp::tests::status_readback::verify_review_and_recovery_continuations_stale_without_rows().await;
     }

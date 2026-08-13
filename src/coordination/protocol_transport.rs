@@ -2,10 +2,11 @@ use std::sync::Arc;
 
 use rmcp::{
     RoleServer,
-    model::{ErrorCode, ErrorData, RequestId},
+    model::{ErrorCode, ErrorData, RequestId, ServerResult},
     service::{RxJsonRpcMessage, TxJsonRpcMessage},
     transport::Transport,
 };
+use serde::de::Visitor;
 
 use super::request_workspace::{admit_request_meta_value, validate_cancelled_notification_params};
 use tokio::{
@@ -61,7 +62,7 @@ where
                 continue;
             }
 
-            let raw = match serde_json::from_slice::<serde_json::Value>(line) {
+            let raw = match serde_json::from_slice::<PreservedJson>(line) {
                 Ok(raw) => raw,
                 Err(_) => {
                     self.line.clear();
@@ -70,6 +71,9 @@ where
             };
             self.line.clear();
 
+            let status_arguments_error = raw.status_arguments_error();
+            let raw = raw.into_value();
+
             if let Err(rejection) = admit_inbound_message(&raw) {
                 if rejection.respond {
                     let error =
@@ -77,6 +81,25 @@ where
                     if write_message(Arc::clone(&self.write), error).await.is_err() {
                         return None;
                     }
+                }
+                continue;
+            }
+
+            if let Some(error) = status_arguments_error {
+                let request_id = message_request_id(&raw)
+                    .expect("admitted tools/call request has a readable id");
+                let response = match super::mcp::status_invalid_input_response(error) {
+                    Ok(response) => TxJsonRpcMessage::<RoleServer>::response(
+                        ServerResult::CallToolResult(response),
+                        request_id,
+                    ),
+                    Err(error) => TxJsonRpcMessage::<RoleServer>::error(error, Some(request_id)),
+                };
+                if write_message(Arc::clone(&self.write), response)
+                    .await
+                    .is_err()
+                {
+                    return None;
                 }
                 continue;
             }
@@ -103,6 +126,162 @@ where
             write.shutdown().await?;
         }
         Ok(())
+    }
+}
+
+#[derive(Debug)]
+enum PreservedJson {
+    Null,
+    Bool(bool),
+    Number(serde_json::Number),
+    String(String),
+    Array(Vec<Self>),
+    Object(Vec<(String, Self)>),
+}
+
+impl PreservedJson {
+    fn object_value(&self, key: &str) -> Option<&Self> {
+        let Self::Object(entries) = self else {
+            return None;
+        };
+        entries
+            .iter()
+            .rev()
+            .find_map(|(candidate, value)| (candidate == key).then_some(value))
+    }
+
+    fn string_value(&self) -> Option<&str> {
+        let Self::String(value) = self else {
+            return None;
+        };
+        Some(value)
+    }
+
+    fn contains_duplicate_object_key(&self) -> bool {
+        match self {
+            Self::Array(values) => values.iter().any(Self::contains_duplicate_object_key),
+            Self::Object(entries) => {
+                let mut keys = std::collections::BTreeSet::new();
+                entries.iter().any(|(key, value)| {
+                    !keys.insert(key.as_str()) || value.contains_duplicate_object_key()
+                })
+            }
+            Self::Null | Self::Bool(_) | Self::Number(_) | Self::String(_) => false,
+        }
+    }
+
+    fn status_arguments_error(&self) -> Option<&'static str> {
+        if self.object_value("method")?.string_value()? != "tools/call" {
+            return None;
+        }
+        let params = self.object_value("params")?;
+        if params.object_value("name")?.string_value()? != "coordinator_status" {
+            return None;
+        }
+        match params.object_value("arguments") {
+            Some(arguments @ Self::Object(_)) if arguments.contains_duplicate_object_key() => {
+                Some("coordinator_status arguments contain a duplicate field")
+            }
+            Some(Self::Null | Self::Object(_)) | None => None,
+            Some(_) => Some("coordinator_status arguments must be an object"),
+        }
+    }
+
+    fn into_value(self) -> serde_json::Value {
+        match self {
+            Self::Null => serde_json::Value::Null,
+            Self::Bool(value) => serde_json::Value::Bool(value),
+            Self::Number(value) => serde_json::Value::Number(value),
+            Self::String(value) => serde_json::Value::String(value),
+            Self::Array(values) => {
+                serde_json::Value::Array(values.into_iter().map(Self::into_value).collect())
+            }
+            Self::Object(entries) => {
+                let mut object = serde_json::Map::new();
+                for (key, value) in entries {
+                    object.insert(key, value.into_value());
+                }
+                serde_json::Value::Object(object)
+            }
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PreservedJson {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct PreservedJsonVisitor;
+
+        impl<'de> Visitor<'de> for PreservedJsonVisitor {
+            type Value = PreservedJson;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a JSON value")
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(PreservedJson::Bool(value))
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
+                Ok(PreservedJson::Number(value.into()))
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(PreservedJson::Number(value.into()))
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                serde_json::Number::from_f64(value)
+                    .map(PreservedJson::Number)
+                    .ok_or_else(|| E::custom("JSON number must be finite"))
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(PreservedJson::String(value.to_owned()))
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
+                Ok(PreservedJson::String(value))
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(PreservedJson::Null)
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(PreservedJson::Null)
+            }
+
+            fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                let mut values = Vec::new();
+                while let Some(value) = sequence.next_element()? {
+                    values.push(value);
+                }
+                Ok(PreservedJson::Array(values))
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut entries = Vec::new();
+                while let Some(entry) = map.next_entry()? {
+                    entries.push(entry);
+                }
+                Ok(PreservedJson::Object(entries))
+            }
+        }
+
+        deserializer.deserialize_any(PreservedJsonVisitor)
     }
 }
 

@@ -226,7 +226,7 @@ pub(crate) async fn verify_client_info_never_selects_authority() {
             "method": "tools/call",
             "params": {
                 "name": "coordinator_status",
-                "arguments": {},
+                "arguments": {"concern": "workspace"},
                 "_meta": {
                     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
                     "io.modelcontextprotocol/clientCapabilities": {},

@@ -1,5 +1,66 @@
 use super::support::*;
 use super::*;
+use tokio::io::{AsyncBufReadExt as _, BufReader};
+
+async fn raw_status_calls(
+    service: CoordinationService,
+    repository: &std::path::Path,
+    arguments: &[&str],
+) -> Vec<serde_json::Value> {
+    let (client, server) = tokio::io::duplex(64 * 1024);
+    let (server_read, server_write) = tokio::io::split(server);
+    let server = tokio::spawn(async move {
+        let running = service
+            .serve((server_read, server_write))
+            .await
+            .map_err(|error| error.to_string())?;
+        running
+            .waiting()
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    });
+
+    let metadata = serde_json::to_string(caller_metadata(repository).meta())
+        .expect("status request metadata JSON");
+    let (client_read, mut client_write) = tokio::io::split(client);
+    let mut client_read = BufReader::new(client_read);
+    let mut responses = Vec::new();
+    for (index, arguments) in arguments.iter().enumerate() {
+        let request = format!(
+            r#"{{"jsonrpc":"2.0","id":{},"method":"tools/call","params":{{"name":"coordinator_status","arguments":{},"_meta":{}}}}}"#,
+            index + 1,
+            arguments,
+            metadata
+        );
+        client_write
+            .write_all(request.as_bytes())
+            .await
+            .expect("write raw status request");
+        client_write
+            .write_all(b"\n")
+            .await
+            .expect("terminate raw status request");
+
+        let mut line = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            client_read.read_line(&mut line),
+        )
+        .await
+        .expect("raw status response deadline")
+        .expect("read raw status response");
+        assert!(!line.is_empty(), "server closed before status response");
+        responses.push(serde_json::from_str(&line).expect("raw status response JSON"));
+    }
+    drop(client_write);
+    drop(client_read);
+    server
+        .await
+        .expect("raw status server join")
+        .expect("raw status server");
+    responses
+}
 
 #[test]
 fn coordinator_status_schema_is_one_closed_concern_union() {
@@ -52,6 +113,65 @@ pub(crate) fn verify_coordinator_status_rejects_obsolete_and_mixed_requests() {
     ] {
         assert!(serde_json::from_value::<StatusRequest>(partial).is_err());
     }
+}
+
+#[tokio::test]
+async fn coordinator_status_raw_invalid_inputs_are_structured_and_side_effect_free() {
+    verify_raw_status_invalid_inputs_are_structured_and_side_effect_free().await;
+}
+
+pub(crate) async fn verify_raw_status_invalid_inputs_are_structured_and_side_effect_free() {
+    let (repository, service, _, project) =
+        submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+    let events_before = service.store.event_count().await.expect("event count");
+    let project = project.to_string();
+    let cases = [
+        "null".to_owned(),
+        r#"{"concern":"scope"}"#.to_owned(),
+        r#"{"concern":"workspace","unknown":false}"#.to_owned(),
+        "[]".to_owned(),
+        r#"{"concern":7}"#.to_owned(),
+        r#"{"concern":"scope","path":false}"#.to_owned(),
+        r#"{"concern":"workspace","concern":"scope","path":"P02"}"#.to_owned(),
+        format!(
+            r#"{{"concern":"review_records","path":"{project}","page":{{"review_cursor":null,"finding_after":null,"evidence_after":null,"limit":1,"limit":2}}}}"#
+        ),
+        format!(
+            r#"{{"concern":"recovery","path":"{project}","page":{{"recovery_cursor":9223372036854775808,"after":null,"limit":1}}}}"#
+        ),
+    ];
+    let case_refs = cases.iter().map(String::as_str).collect::<Vec<_>>();
+    let responses =
+        raw_status_calls(service.clone(), &repository.canonical_path(), &case_refs).await;
+
+    for response in responses {
+        let result = &response["result"];
+        assert_eq!(result["resultType"], "complete", "{response}");
+        assert_eq!(result["isError"], true, "{response}");
+        assert_eq!(result["content"], serde_json::json!([]), "{response}");
+        assert_eq!(
+            result["structuredContent"]["code"], "invalid_input",
+            "{response}"
+        );
+        assert_eq!(
+            result["structuredContent"]["retryable"], false,
+            "{response}"
+        );
+        assert!(
+            result["structuredContent"]["message"].is_string(),
+            "{response}"
+        );
+        assert!(
+            result["structuredContent"].get("items").is_none()
+                && result["structuredContent"].get("rows").is_none(),
+            "invalid status input returned status rows: {response}"
+        );
+    }
+    assert_eq!(
+        service.store.event_count().await.expect("event count"),
+        events_before,
+        "invalid raw status calls must not write the ledger"
+    );
 }
 
 pub(crate) async fn verify_coordinator_status_rejects_oversized_request_before_authority() {

@@ -442,6 +442,22 @@ fn closed_structured_error(value: serde_json::Value) -> CallToolResult {
     response
 }
 
+fn status_invalid_input(error: impl ToString) -> ToolError {
+    ToolError::Status(Box::new(StatusToolFailure {
+        code: "invalid_input",
+        message: error.to_string(),
+        retryable: false,
+        path: None,
+        recovery: None,
+    }))
+}
+
+pub(super) fn status_invalid_input_response(
+    error: impl ToString,
+) -> Result<CallToolResult, ErrorData> {
+    status_invalid_input(error).into_call_tool_result()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CreateBoundaryDecision {
     Parentless,
@@ -3421,6 +3437,14 @@ impl ServerHandler for CoordinationService {
         mut context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let mut admission = admit_request_context(&context)?;
+        if request.name == "coordinator_status" {
+            let arguments = request.arguments.clone().unwrap_or_default();
+            if let Err(error) =
+                serde_json::from_value::<StatusRequest>(serde_json::Value::Object(arguments))
+            {
+                return status_invalid_input_response(error).map(Into::into);
+            }
+        }
         if !matches!(request.name.as_ref(), "commit_validate" | "tool_help") {
             let workspace = match CallerWorkspace::resolve(&admission).await {
                 Ok(workspace) => workspace,
