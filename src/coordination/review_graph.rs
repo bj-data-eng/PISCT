@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -1049,6 +1052,14 @@ fn apply_decision(
             "review decision has no immutable action prerequisites".into(),
         ));
     }
+    validate_finding_targets_against_frozen_basis(
+        state,
+        &event.workspace_id,
+        &fact.basis,
+        fact.findings
+            .iter()
+            .map(|finding| (finding.task_path.clone(), finding.task_generation)),
+    )?;
     let receipt_key = receipt_key(&event.workspace_id, &fact.receipt_id);
     if state.receipts.contains_key(&receipt_key) {
         return Err(ReviewGraphModelError::ImmutableIdentityReused(receipt_key));
@@ -1087,6 +1098,92 @@ fn apply_decision(
         },
     );
     Ok(())
+}
+
+pub(super) fn validate_finding_targets_against_frozen_basis(
+    state: &ReducedReviewGraph,
+    workspace_id: &str,
+    basis: &BoundaryReviewBasis,
+    targets: impl IntoIterator<Item = (String, u64)>,
+) -> Result<Vec<Option<ReviewPrerequisite>>, ReviewGraphModelError> {
+    let boundary = basis.validate()?;
+    let closure = frozen_prerequisite_receipt_closure(state, workspace_id, basis)?;
+    targets
+        .into_iter()
+        .map(|(task_path, task_generation)| {
+            let task = canonical_kind(task_path, EntityKind::Task)?;
+            let in_scope = if basis.level == BoundaryLevel::Task {
+                task == boundary
+            } else {
+                task.is_descendant_of(&boundary)
+            };
+            if !in_scope {
+                return Err(ReviewGraphModelError::InvalidBoundary(task.to_string()));
+            }
+            if basis.level == BoundaryLevel::Task {
+                if task_generation != basis.generation {
+                    return Err(ReviewGraphModelError::BasisMismatch(format!(
+                        "finding target '{task}/g{task_generation}' is not the exact task under review"
+                    )));
+                }
+                return Ok(None);
+            }
+
+            let mut current = state.receipts.values().filter(|receipt| {
+                receipt.workspace_id == workspace_id
+                    && receipt.current
+                    && receipt.fact.disposition == ReviewDisposition::Accepted
+                    && receipt.fact.basis.level == BoundaryLevel::Task
+                    && receipt.fact.basis.path == task.to_string()
+                    && receipt.fact.basis.generation == task_generation
+            });
+            let receipt = current.next().ok_or_else(|| {
+                ReviewGraphModelError::BasisMismatch(format!(
+                    "finding target '{task}/g{task_generation}' has no exact current task-review receipt"
+                ))
+            })?;
+            if current.next().is_some() {
+                return Err(ReviewGraphModelError::Duplicate(
+                    "current task-review receipts",
+                ));
+            }
+            let prerequisite = ReviewPrerequisite {
+                path: receipt.fact.basis.path.clone(),
+                generation: receipt.fact.basis.generation,
+                receipt_id: receipt.fact.receipt_id.clone(),
+            };
+            if !closure.contains(&prerequisite.receipt_id) {
+                return Err(ReviewGraphModelError::BasisMismatch(format!(
+                    "finding target '{task}/g{task_generation}' exact current receipt '{}' is absent from the frozen prerequisite receipt closure",
+                    prerequisite.receipt_id
+                )));
+            }
+            Ok(Some(prerequisite))
+        })
+        .collect()
+}
+
+fn frozen_prerequisite_receipt_closure(
+    state: &ReducedReviewGraph,
+    workspace_id: &str,
+    basis: &BoundaryReviewBasis,
+) -> Result<BTreeSet<String>, ReviewGraphModelError> {
+    let mut closure = BTreeSet::new();
+    let mut pending = basis.prerequisites.clone();
+    while let Some(prerequisite) = pending.pop() {
+        if !closure.insert(prerequisite.receipt_id.clone()) {
+            continue;
+        }
+        validate_referenced_receipts(state, workspace_id, std::slice::from_ref(&prerequisite))?;
+        let receipt = state
+            .receipts
+            .get(&receipt_key(workspace_id, &prerequisite.receipt_id))
+            .ok_or_else(|| {
+                ReviewGraphModelError::MissingReceipt(prerequisite.receipt_id.clone())
+            })?;
+        pending.extend(receipt.fact.basis.prerequisites.iter().cloned());
+    }
+    Ok(closure)
 }
 
 fn apply_invalidation(

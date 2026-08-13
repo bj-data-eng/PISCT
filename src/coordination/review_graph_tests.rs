@@ -7,8 +7,9 @@ use super::{
     },
     path::HierarchyPath,
     review_graph::{
-        ActionPrerequisitesFact, BoundaryReviewBasis, ReviewDecisionFact, ReviewDisposition,
-        ReviewFindingSeverity, ReviewGraphFact, ReviewGraphMutation, ReviewInvalidationFact,
+        ActionPrerequisitesFact, BoundaryReviewBasis, BoundaryReviewFindingFact,
+        ReviewDecisionFact, ReviewDisposition, ReviewFindingSeverity, ReviewGraphFact,
+        ReviewGraphMutation, ReviewInvalidationFact, ReviewPrerequisite,
     },
     review_graph_storage,
     role::SubmissionOutcome,
@@ -89,6 +90,41 @@ async fn accept_task(
         .await
         .expect("review acceptance");
     (implementation, review)
+}
+
+async fn accept_boundary(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    repository: &PolicyRepository,
+    path: &HierarchyPath,
+    index: usize,
+) -> (ActionRecord, super::domain::ContextDigest) {
+    let review = store
+        .next_action(workspace_id, path)
+        .await
+        .expect("boundary review");
+    let context = checkout_lifecycle_action(store, repository, review.clone(), index).await;
+    store
+        .transition_assignment(
+            workspace_id,
+            path,
+            review.generation,
+            &context,
+            SubmissionOutcome::Completed,
+        )
+        .await
+        .expect("boundary review completion");
+    store
+        .transition_assignment(
+            workspace_id,
+            path,
+            review.generation,
+            &context,
+            SubmissionOutcome::Accepted,
+        )
+        .await
+        .expect("boundary review acceptance");
+    (review, context)
 }
 
 async fn lifecycle_boundary_fixture() -> (
@@ -197,6 +233,55 @@ fn task_decision(action_id: &str, path: &str, receipt_id: &str) -> ReviewDecisio
     .expect("task decision")
 }
 
+fn prerequisite(path: &str, generation: u64, receipt_id: &str) -> ReviewPrerequisite {
+    ReviewPrerequisite::new(path, generation, receipt_id).expect("review prerequisite")
+}
+
+fn accepted_boundary_decision(
+    action_id: &str,
+    path: &str,
+    receipt_id: &str,
+    prerequisites: Vec<ReviewPrerequisite>,
+) -> ReviewDecisionFact {
+    ReviewDecisionFact::new(
+        action_id,
+        BoundaryReviewBasis::freeze(path, 1, prerequisites, digest(b'b')).expect("boundary basis"),
+        ReviewDisposition::Accepted,
+        receipt_id,
+        format!("evidence-{receipt_id}"),
+        Vec::new(),
+    )
+    .expect("accepted boundary decision")
+}
+
+fn changes_requested_decision(
+    action_id: &str,
+    path: &str,
+    receipt_id: &str,
+    prerequisites: Vec<ReviewPrerequisite>,
+    task_path: &str,
+) -> ReviewDecisionFact {
+    ReviewDecisionFact::changes_requested(
+        action_id,
+        BoundaryReviewBasis::freeze(path, 1, prerequisites, digest(b'c'))
+            .expect("changes-requested basis"),
+        receipt_id,
+        format!("evidence-{receipt_id}"),
+        vec![
+            BoundaryReviewFindingFact::new(
+                format!("finding-{receipt_id}"),
+                task_path,
+                1,
+                ReviewFindingSeverity::High,
+                "frozen closure correction",
+                "the task receipt must occur in the exact frozen closure",
+            )
+            .expect("boundary finding"),
+        ],
+    )
+    .expect("changes-requested decision")
+}
+
 async fn persist(store: &CoordinationStore, request: &str, fact: ReviewGraphFact) {
     review_graph_storage::persist(
         store,
@@ -257,6 +342,353 @@ async fn boundary_reviews_freeze_exact_children_and_git_basis() {
         error.to_string().contains("complete prerequisite"),
         "unexpected incomplete-basis error: {error}"
     );
+}
+
+#[tokio::test]
+async fn changes_requested_accepts_a_task_in_the_multilevel_frozen_receipt_closure() {
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("coordination store");
+    persist(
+        &store,
+        "accepted-task",
+        ReviewGraphFact::ReviewDecision(task_decision(
+            "task-review",
+            "P01/I01/S01/C01/T01",
+            "receipt-task",
+        )),
+    )
+    .await;
+    let task = prerequisite("P01/I01/S01/C01/T01", 1, "receipt-task");
+    persist(
+        &store,
+        "cycle-action",
+        ReviewGraphFact::ActionPrerequisites(
+            ActionPrerequisitesFact::new("P01/I01/S01/C01", 1, "cycle-review", vec![task.clone()])
+                .expect("cycle prerequisites"),
+        ),
+    )
+    .await;
+    persist(
+        &store,
+        "accepted-cycle",
+        ReviewGraphFact::ReviewDecision(accepted_boundary_decision(
+            "cycle-review",
+            "P01/I01/S01/C01",
+            "receipt-cycle",
+            vec![task],
+        )),
+    )
+    .await;
+    let cycle = prerequisite("P01/I01/S01/C01", 1, "receipt-cycle");
+    persist(
+        &store,
+        "initiative-action",
+        ReviewGraphFact::ActionPrerequisites(
+            ActionPrerequisitesFact::new("P01/I01", 1, "initiative-review", vec![cycle.clone()])
+                .expect("initiative prerequisites"),
+        ),
+    )
+    .await;
+    persist(
+        &store,
+        "accepted-initiative",
+        ReviewGraphFact::ReviewDecision(accepted_boundary_decision(
+            "initiative-review",
+            "P01/I01",
+            "receipt-initiative",
+            vec![cycle],
+        )),
+    )
+    .await;
+    let initiative = prerequisite("P01/I01", 1, "receipt-initiative");
+    persist(
+        &store,
+        "project-action",
+        ReviewGraphFact::ActionPrerequisites(
+            ActionPrerequisitesFact::new("P01", 1, "project-review", vec![initiative.clone()])
+                .expect("project prerequisites"),
+        ),
+    )
+    .await;
+
+    persist(
+        &store,
+        "project-changes",
+        ReviewGraphFact::ReviewDecision(changes_requested_decision(
+            "project-review",
+            "P01",
+            "receipt-project-changes",
+            vec![initiative],
+            "P01/I01/S01/C01/T01",
+        )),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn boundary_changes_requested_rejects_a_later_current_task_absent_from_the_frozen_basis_without_writing()
+ {
+    let (store, workspace_id, project, repository) =
+        lifecycle_store_with_task_count_and_dependencies(1, false).await;
+    accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
+    let task = HierarchyPath::parse("P02/I01/S01/C01/T01").expect("task");
+    accept_task(&store, &workspace_id, &repository, &task, 801).await;
+    let cycle = HierarchyPath::parse("P02/I01/S01/C01").expect("cycle");
+    accept_boundary(&store, &workspace_id, &repository, &cycle, 803).await;
+    let initiative = HierarchyPath::parse("P02/I01").expect("initiative");
+    let review = store
+        .next_action(&workspace_id, &initiative)
+        .await
+        .expect("initiative review");
+    let context = checkout_lifecycle_action(&store, &repository, review.clone(), 805).await;
+
+    let late_task = "P02/I01/S01/C01/T02";
+    review_graph_storage::persist(
+        &store,
+        ReviewGraphMutation::new(
+            workspace_id.clone(),
+            "late-task-review",
+            ReviewGraphFact::ReviewDecision(task_decision(
+                "late-task-review-action",
+                late_task,
+                "late-task-review-receipt",
+            )),
+        )
+        .expect("late task review mutation"),
+    )
+    .await
+    .expect("late task review receipt");
+    let connection = store.database.connect().expect("late action connection");
+    connection
+        .sql_execute(
+            "INSERT INTO coordination_action_projection (
+                action_id, workspace_id, project_path, target_path, generation, role,
+                action_kind, lifecycle_stage, state, precedence, assignment_id,
+                planning_snapshot_id, planning_snapshot_digest, invalidated_sequence,
+                last_sequence
+             ) VALUES (?, ?, 'P02', ?, 1, 'reviewer', 'review', 'task_review',
+                       'accepted', 1, NULL, NULL, NULL, NULL, 1)",
+            vec![
+                turso::Value::Text("late-task-review-action".into()),
+                turso::Value::Text(workspace_id.to_string()),
+                turso::Value::Text(late_task.into()),
+            ],
+        )
+        .await
+        .expect("late accepted task action");
+    let before = durable_boundary_state(&store).await;
+
+    let error = submit_boundary_changes_requested(
+        &store,
+        &workspace_id,
+        &review,
+        &context,
+        vec![correction_finding(late_task, 1, "late task correction")],
+    )
+    .await
+    .expect_err("a later task receipt cannot enter the frozen review basis");
+    assert!(
+        matches!(error, LifecycleError::InvalidReviewDecision(ref detail)
+            if detail.contains("frozen prerequisite receipt closure")),
+        "unexpected absent-basis error: {error}"
+    );
+    assert_eq!(durable_boundary_state(&store).await, before);
+}
+
+#[tokio::test]
+async fn corrupted_multilevel_finding_absent_from_the_frozen_basis_rejects_restart_and_rebuild_without_projection_mutation()
+ {
+    let root = std::env::temp_dir().join(format!(
+        "surgeist-agent-frozen-finding-corruption-{}",
+        uuid::Uuid::now_v7()
+    ));
+    std::fs::create_dir_all(&root).expect("corruption directory");
+    let database_path = root.join("coordination.db");
+    let store = CoordinationStore::open_isolated(&database_path)
+        .await
+        .expect("coordination store");
+    persist(
+        &store,
+        "accepted-task-one",
+        ReviewGraphFact::ReviewDecision(task_decision(
+            "task-review-one",
+            "P01/I01/S01/C01/T01",
+            "receipt-task-one",
+        )),
+    )
+    .await;
+    let task_one = prerequisite("P01/I01/S01/C01/T01", 1, "receipt-task-one");
+    persist(
+        &store,
+        "cycle-action",
+        ReviewGraphFact::ActionPrerequisites(
+            ActionPrerequisitesFact::new(
+                "P01/I01/S01/C01",
+                1,
+                "cycle-review",
+                vec![task_one.clone()],
+            )
+            .expect("cycle prerequisites"),
+        ),
+    )
+    .await;
+    persist(
+        &store,
+        "accepted-cycle",
+        ReviewGraphFact::ReviewDecision(accepted_boundary_decision(
+            "cycle-review",
+            "P01/I01/S01/C01",
+            "receipt-cycle",
+            vec![task_one],
+        )),
+    )
+    .await;
+    let cycle = prerequisite("P01/I01/S01/C01", 1, "receipt-cycle");
+    persist(
+        &store,
+        "initiative-action",
+        ReviewGraphFact::ActionPrerequisites(
+            ActionPrerequisitesFact::new("P01/I01", 1, "initiative-review", vec![cycle.clone()])
+                .expect("initiative prerequisites"),
+        ),
+    )
+    .await;
+    persist(
+        &store,
+        "accepted-task-two-after-freeze",
+        ReviewGraphFact::ReviewDecision(task_decision(
+            "task-review-two",
+            "P01/I01/S01/C01/T02",
+            "receipt-task-two",
+        )),
+    )
+    .await;
+    let valid = changes_requested_decision(
+        "initiative-review",
+        "P01/I01",
+        "receipt-initiative-changes",
+        vec![cycle.clone()],
+        "P01/I01/S01/C01/T01",
+    );
+    persist(
+        &store,
+        "initiative-changes",
+        ReviewGraphFact::ReviewDecision(valid),
+    )
+    .await;
+    let before = review_graph_storage::projection_bytes(&store.database)
+        .await
+        .expect("projection bytes");
+
+    let corrupt = ReviewGraphMutation::new(
+        workspace(),
+        "initiative-changes",
+        ReviewGraphFact::ReviewDecision(changes_requested_decision(
+            "initiative-review",
+            "P01/I01",
+            "receipt-initiative-changes",
+            vec![cycle],
+            "P01/I01/S01/C01/T02",
+        )),
+    )
+    .expect("corrupt decision command");
+    let command_json = corrupt.canonical_json().expect("canonical corrupt command");
+    let command_digest = corrupt.digest().expect("corrupt command digest");
+    let fact_json = serde_json::to_string(&corrupt.fact).expect("corrupt fact JSON");
+    let connection = store.database.connect().expect("corruption connection");
+    connection
+        .sql_execute_batch(
+            "DROP TRIGGER coordination_review_graph_events_no_update;
+             DROP TRIGGER coordination_review_graph_operation_receipts_no_update;",
+        )
+        .await
+        .expect("drop immutable triggers");
+    connection
+        .sql_execute(
+            "UPDATE coordination_review_graph_events
+             SET command_digest = ?, command_json = ?, fact_json = ?
+             WHERE workspace_id = ? AND request_key = 'initiative-changes'",
+            vec![
+                turso::Value::Text(command_digest.clone()),
+                turso::Value::Text(command_json.clone()),
+                turso::Value::Text(fact_json),
+                turso::Value::Text(workspace().to_string()),
+            ],
+        )
+        .await
+        .expect("corrupt decision event");
+    connection
+        .sql_execute(
+            "UPDATE coordination_review_graph_operation_receipts
+             SET command_digest = ?, command_json = ?
+             WHERE workspace_id = ? AND request_key = 'initiative-changes'",
+            vec![
+                turso::Value::Text(command_digest),
+                turso::Value::Text(command_json),
+                turso::Value::Text(workspace().to_string()),
+            ],
+        )
+        .await
+        .expect("corrupt decision operation receipt");
+    connection
+        .sql_execute_batch(
+            "CREATE TRIGGER coordination_review_graph_events_no_update
+             BEFORE UPDATE ON coordination_review_graph_events
+             BEGIN
+                 SELECT RAISE(ABORT, 'coordination review graph events are append-only');
+             END;
+             CREATE TRIGGER coordination_review_graph_operation_receipts_no_update
+             BEFORE UPDATE ON coordination_review_graph_operation_receipts
+             BEGIN
+                 SELECT RAISE(ABORT, 'coordination review graph operation receipts are immutable');
+             END;",
+        )
+        .await
+        .expect("restore immutable triggers");
+    assert_eq!(
+        review_graph_storage::projection_bytes(&store.database)
+            .await
+            .expect("projection after corruption"),
+        before,
+        "ledger corruption must not alter the projection"
+    );
+
+    let startup_error = CoordinationStore::open_isolated(&database_path)
+        .await
+        .expect_err("startup must reject the absent frozen finding target");
+    assert!(
+        startup_error
+            .to_string()
+            .contains("frozen prerequisite receipt closure"),
+        "unexpected startup rejection: {startup_error}"
+    );
+    assert_eq!(
+        review_graph_storage::projection_bytes(&store.database)
+            .await
+            .expect("projection after rejected startup"),
+        before,
+        "rejected startup must not mutate the projection"
+    );
+    let rebuild_error = store
+        .rebuild_projections()
+        .await
+        .expect_err("rebuild must reject the absent frozen finding target");
+    assert!(
+        rebuild_error
+            .to_string()
+            .contains("frozen prerequisite receipt closure"),
+        "unexpected rebuild rejection: {rebuild_error}"
+    );
+    assert_eq!(
+        review_graph_storage::projection_bytes(&store.database)
+            .await
+            .expect("projection after rejected rebuild"),
+        before,
+        "rejected rebuild must not mutate the projection"
+    );
+    drop(store);
+    std::fs::remove_dir_all(root).expect("corruption cleanup");
 }
 
 #[tokio::test]

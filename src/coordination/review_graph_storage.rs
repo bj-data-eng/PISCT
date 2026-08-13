@@ -242,6 +242,13 @@ pub(super) async fn validate_read_only(
     validate_projection(connection, &state).await
 }
 
+pub(super) async fn reduced_state(
+    connection: &Connection,
+) -> Result<ReducedReviewGraph, CoordinationStoreError> {
+    let events = read_events(connection).await?;
+    reduce(&events).map_err(invalid_model)
+}
+
 pub(super) async fn derive_invalidation_receipts(
     connection: &Connection,
     workspace_id: &WorkspaceId,

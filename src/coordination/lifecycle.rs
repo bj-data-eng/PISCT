@@ -62,6 +62,7 @@ use super::{
         ActionPrerequisitesFact, BoundaryReviewBasis, BoundaryReviewFindingFact,
         ReviewDecisionFact, ReviewDisposition, ReviewFindingSeverity, ReviewGraphFact,
         ReviewGraphMutation, ReviewInvalidationFact, ReviewPrerequisite,
+        validate_finding_targets_against_frozen_basis,
     },
     review_graph_storage,
     review_status::{ReviewStatusError, read_review_status},
@@ -3257,9 +3258,6 @@ impl CoordinationStore {
                     "changes requested requires one checked-out boundary review".into(),
                 ));
             }
-            validate_boundary_finding_targets(&transaction, workspace_id, &action, &command)
-                .await?;
-
             let prerequisites = stored_action_prerequisites(&transaction, &action).await?;
             let assignment_id = action.assignment_id.clone().ok_or_else(|| {
                 LifecycleError::Corrupt(
@@ -3274,6 +3272,14 @@ impl CoordinationStore {
                 repository_basis_digest(&context.repository_basis)?.as_str(),
             )
             .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+            let validated_finding_actions = validate_boundary_finding_targets(
+                &transaction,
+                workspace_id,
+                &action,
+                &basis,
+                &command,
+            )
+            .await?;
             let evidence_id = Uuid::now_v7().to_string();
             let finding_facts = command
                 .findings
@@ -3316,14 +3322,14 @@ impl CoordinationStore {
                 .collect::<BTreeSet<_>>();
             let event_id = EventId::generate();
             for (index, (task_path, task_generation)) in unique_targets.iter().enumerate() {
-                let changed_action_id = current_task_review_action_id(
-                    &transaction,
-                    workspace_id,
-                    &action,
-                    task_path,
-                    *task_generation,
-                )
-                .await?;
+                let changed_action_id = validated_finding_actions
+                    .get(&(task_path.clone(), *task_generation))
+                    .cloned()
+                    .ok_or_else(|| {
+                        LifecycleError::Corrupt(
+                            "validated boundary finding target is missing".into(),
+                        )
+                    })?;
                 let closure = if changed_action_id.is_some() {
                     review_graph_storage::derive_invalidation_receipts(
                         &transaction,
@@ -8003,30 +8009,42 @@ async fn validate_boundary_finding_targets(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     action: &ActionRecord,
+    basis: &BoundaryReviewBasis,
     command: &BoundaryChangesRequestedCommand,
-) -> Result<(), LifecycleError> {
-    for finding in &command.findings {
-        let in_scope = if action.target_path.kind() == EntityKind::Task {
-            finding.task_path == action.target_path
-        } else {
-            finding.task_path.is_descendant_of(&action.target_path)
-        };
-        if !in_scope {
-            return Err(LifecycleError::InvalidReviewDecision(format!(
-                "finding target '{}' is outside review scope '{}'",
-                finding.task_path, action.target_path
-            )));
-        }
-        current_task_review_action_id(
+) -> Result<BTreeMap<(HierarchyPath, u64), Option<String>>, LifecycleError> {
+    let graph = review_graph_storage::reduced_state(connection).await?;
+    let frozen_receipts = validate_finding_targets_against_frozen_basis(
+        &graph,
+        &workspace_id.to_string(),
+        basis,
+        command
+            .findings
+            .iter()
+            .map(|finding| (finding.task_path.to_string(), finding.task_generation)),
+    )
+    .map_err(|error| LifecycleError::InvalidReviewDecision(error.to_string()))?;
+    let mut validated = BTreeMap::new();
+    for (finding, frozen_receipt) in command.findings.iter().zip(&frozen_receipts) {
+        let action_id = current_task_review_action_id(
             connection,
             workspace_id,
             action,
             &finding.task_path,
             finding.task_generation,
+            frozen_receipt.as_ref(),
         )
         .await?;
+        if let Some(prior) = validated.insert(
+            (finding.task_path.clone(), finding.task_generation),
+            action_id.clone(),
+        ) && prior != action_id
+        {
+            return Err(LifecycleError::Corrupt(
+                "duplicate boundary finding target resolved inconsistently".into(),
+            ));
+        }
     }
-    Ok(())
+    Ok(validated)
 }
 
 #[cfg_attr(
@@ -8042,8 +8060,14 @@ async fn current_task_review_action_id(
     boundary_action: &ActionRecord,
     task_path: &HierarchyPath,
     task_generation: u64,
+    frozen_receipt: Option<&ReviewPrerequisite>,
 ) -> Result<Option<String>, LifecycleError> {
     if boundary_action.stage == LifecycleStage::TaskReview {
+        if frozen_receipt.is_some() {
+            return Err(LifecycleError::Corrupt(
+                "task-review finding unexpectedly resolved a prerequisite receipt".into(),
+            ));
+        }
         let implementation = completed_implementation(connection, workspace_id, task_path)
             .await?
             .ok_or_else(|| {
@@ -8063,7 +8087,7 @@ async fn current_task_review_action_id(
     }
     let mut rows = connection
         .sql_query(
-            "SELECT receipt.action_id
+            "SELECT receipt.action_id, receipt.receipt_id
              FROM coordination_review_receipt_projection receipt
              JOIN coordination_action_projection action
                ON action.workspace_id = receipt.workspace_id
@@ -8080,19 +8104,29 @@ async fn current_task_review_action_id(
             ],
         )
         .await?;
-    let action_id = rows
-        .next()
-        .await?
-        .map(|row| row.get::<String>(0))
-        .transpose()?
-        .ok_or_else(|| {
-            LifecycleError::InvalidReviewDecision(format!(
-                "finding target '{task_path}/g{task_generation}' is not the exact current task review"
-            ))
-        })?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::InvalidReviewDecision(format!(
+            "finding target '{task_path}/g{task_generation}' is not the exact current task review"
+        ))
+    })?;
+    let action_id = row.get::<String>(0)?;
+    let receipt_id = row.get::<String>(1)?;
     if rows.next().await?.is_some() {
         return Err(LifecycleError::Corrupt(format!(
             "finding target '{task_path}/g{task_generation}' has multiple accepted receipts"
+        )));
+    }
+    let frozen_receipt = frozen_receipt.ok_or_else(|| {
+        LifecycleError::Corrupt(
+            "non-task boundary finding has no frozen task-review receipt".into(),
+        )
+    })?;
+    if frozen_receipt.path != task_path.to_string()
+        || frozen_receipt.generation != task_generation
+        || frozen_receipt.receipt_id != receipt_id
+    {
+        return Err(LifecycleError::InvalidReviewDecision(format!(
+            "finding target '{task_path}/g{task_generation}' does not match its exact current receipt in the frozen prerequisite receipt closure"
         )));
     }
     Ok(Some(action_id))
