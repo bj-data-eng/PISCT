@@ -35,6 +35,7 @@ use super::sha256;
 
 use super::{
     check_policy::{CheckDisposition, load_accepted_policy},
+    control_contracts::NormalizedCheckoutRequest,
     document::NormalizedPublishSnapshot,
     domain::{
         ActionKind, AssignmentId, CanonicalRepositoryRoot, ContentDigest, ContextDigest,
@@ -74,6 +75,7 @@ use super::{
         PublicationAttestationStateInput, RecoveryStateInput, RepositoryBasisView,
         ReservationStatusView, ReviewPageInput, RoleInput, ScopedStatusView, SnapshotBasisView,
         StatusView, SubmissionOutcome, WorkspaceStatusView,
+        control_contract::CoordinatorNextResult,
     },
     store::{
         CommandResult, CoordinationStore, CoordinationStoreError, execute_in_transaction,
@@ -740,6 +742,103 @@ struct BoundaryReviewChangesRequested {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CheckoutReceiptRequest {
+    actor_provenance: WorkspaceProvenanceKey,
+    actor_repository: CanonicalRepositoryRoot,
+    actor_worktree: CanonicalRepositoryRoot,
+    target_workspace_id: WorkspaceId,
+    target_incarnation: WorkspaceIncarnationId,
+    request: NormalizedCheckoutRequest,
+}
+
+impl CheckoutReceiptRequest {
+    pub(super) fn new(
+        actor_provenance: WorkspaceProvenanceKey,
+        actor_repository: CanonicalRepositoryRoot,
+        actor_worktree: CanonicalRepositoryRoot,
+        target_workspace_id: WorkspaceId,
+        target_incarnation: WorkspaceIncarnationId,
+        request: NormalizedCheckoutRequest,
+    ) -> Self {
+        Self {
+            actor_provenance,
+            actor_repository,
+            actor_worktree,
+            target_workspace_id,
+            target_incarnation,
+            request,
+        }
+    }
+
+    fn request_key(&self) -> Result<String, LifecycleError> {
+        Ok(sha256::digest_hex(&serde_json::to_vec(&(
+            "surgeist-agent:coordination:checkout-receipt:v1",
+            self,
+        ))?))
+    }
+
+    pub(super) const fn workspace_id(&self) -> &WorkspaceId {
+        &self.target_workspace_id
+    }
+
+    pub(super) const fn scope(&self) -> &HierarchyPath {
+        self.request.scope()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckoutReceipt {
+    request_key: String,
+    request: CheckoutReceiptRequest,
+    result_json: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckoutReceiptCommand {
+    request_key: String,
+    request: CheckoutReceiptRequest,
+}
+
+impl CheckoutReceipt {
+    fn new(
+        request: CheckoutReceiptRequest,
+        result: &CoordinatorNextResult,
+    ) -> Result<Self, LifecycleError> {
+        let request_key = request.request_key()?;
+        Ok(Self {
+            request_key,
+            request,
+            result_json: serde_json::to_string(result)?,
+        })
+    }
+
+    fn validate(&self) -> Result<CoordinatorNextResult, LifecycleError> {
+        if self.request_key != self.request.request_key()? {
+            return Err(LifecycleError::Corrupt(
+                "checkout receipt request key diverges from its authority and request".into(),
+            ));
+        }
+        let result = serde_json::from_str::<CoordinatorNextResult>(&self.result_json)?;
+        if serde_json::to_string(&result)? != self.result_json {
+            return Err(LifecycleError::Corrupt(
+                "checkout receipt result is not canonical".into(),
+            ));
+        }
+        Ok(result)
+    }
+
+    fn command(&self) -> CheckoutReceiptCommand {
+        CheckoutReceiptCommand {
+            request_key: self.request_key.clone(),
+            request: self.request.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 enum RoleEventPayload {
     ProjectStarted {
@@ -814,6 +913,9 @@ enum RoleEventPayload {
     ReturnedRetried {
         returned_action_id: String,
         new_action: ActionRecord,
+    },
+    CheckoutReceiptRecorded {
+        receipt: Box<CheckoutReceipt>,
     },
     LifecycleTransitioned {
         decision_id: String,
@@ -899,6 +1001,9 @@ impl RoleEventPayload {
                 MutationClassification::LifecyclePlanningSnapshotReturned
             }
             Self::ReturnedRetried { .. } => MutationClassification::LifecycleReturnedRetried,
+            Self::CheckoutReceiptRecorded { .. } => {
+                MutationClassification::LifecycleAssignmentCheckedOut
+            }
             Self::LifecycleTransitioned { .. } => MutationClassification::LifecycleTransitioned,
             Self::DependenciesEdited { .. } => MutationClassification::LifecycleDependenciesEdited,
             Self::SequenceEdited { .. } => MutationClassification::LifecycleSequenceEdited,
@@ -969,6 +1074,13 @@ impl RoleEventPayload {
             Self::ParentReauthoringReturned { returning } => {
                 Some((&returning.command, returning.command.parent_path()))
             }
+            _ => None,
+        }
+    }
+
+    fn checkout_receipt_command(&self) -> Option<CheckoutReceiptCommand> {
+        match self {
+            Self::CheckoutReceiptRecorded { receipt } => Some(receipt.command()),
             _ => None,
         }
     }
@@ -1579,6 +1691,9 @@ async fn decode_role_events(
         }
         let payload_json = row.get::<String>(8)?;
         let payload = serde_json::from_str::<RoleEventPayload>(&payload_json)?;
+        if let RoleEventPayload::CheckoutReceiptRecorded { receipt } = &payload {
+            receipt.validate()?;
+        }
         if let Some(authored_command) = payload.authored_planning_review_command() {
             if !matches!(
                 command_kind.as_str(),
@@ -1651,6 +1766,15 @@ async fn decode_role_events(
             {
                 return Err(LifecycleError::Corrupt(format!(
                     "parent reauthoring return command and payload differ at sequence {sequence}"
+                )));
+            }
+        } else if let Some(command) = payload.checkout_receipt_command() {
+            if command_kind != "checkout_receipt_recorded"
+                || subject_path != command.request.scope().to_string()
+                || serde_json::to_string(&command)? != command_json
+            {
+                return Err(LifecycleError::Corrupt(format!(
+                    "checkout receipt command and payload differ at sequence {sequence}"
                 )));
             }
         } else if command_json != payload_json {
@@ -2507,6 +2631,76 @@ impl CoordinationStore {
         Err(LifecycleError::NoEligibleAction(scope.clone()))
     }
 
+    pub(super) async fn checkout_receipt(
+        &self,
+        request: &CheckoutReceiptRequest,
+    ) -> Result<Option<CoordinatorNextResult>, LifecycleError> {
+        let request_key = request.request_key()?;
+        let connection = self.database.connect()?;
+        let mut rows = connection
+            .sql_query(
+                "SELECT payload_json
+                 FROM coordination_role_events
+                 WHERE workspace_id = ? AND command_kind = 'checkout_receipt_recorded'
+                   AND json_extract(payload_json, '$.receipt.request_key') = ?
+                 LIMIT 2",
+                vec![
+                    Value::Text(request.workspace_id().to_string()),
+                    Value::Text(request_key),
+                ],
+            )
+            .await?;
+        let Some(row) = rows.next().await? else {
+            return Ok(None);
+        };
+        let payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(0)?)?;
+        let RoleEventPayload::CheckoutReceiptRecorded { receipt } = payload else {
+            return Err(LifecycleError::Corrupt(
+                "checkout receipt query resolved a different role event".into(),
+            ));
+        };
+        if rows.next().await?.is_some() {
+            return Err(LifecycleError::Corrupt(
+                "checkout request has more than one immutable receipt".into(),
+            ));
+        }
+        if receipt.request != *request {
+            return Err(LifecycleError::ReplayConflict);
+        }
+        receipt.validate().map(Some)
+    }
+
+    pub(super) async fn record_checkout_receipt(
+        &self,
+        request: CheckoutReceiptRequest,
+        result: &CoordinatorNextResult,
+    ) -> Result<u64, LifecycleError> {
+        let subject = request.scope().clone();
+        let workspace_id = request.workspace_id().clone();
+        let lookup = request.clone();
+        let receipt = CheckoutReceipt::new(request, result)?;
+        let command = receipt.command();
+        let payload = RoleEventPayload::CheckoutReceiptRecorded {
+            receipt: Box::new(receipt),
+        };
+        let cursor = self
+            .append_role_event(
+                &workspace_id,
+                "checkout_receipt_recorded",
+                &subject,
+                &command,
+                &payload,
+            )
+            .await?;
+        let stored = self.checkout_receipt(&lookup).await?.ok_or_else(|| {
+            LifecycleError::Corrupt("checkout receipt commit has no durable readback".into())
+        })?;
+        if &stored != result {
+            return Err(LifecycleError::ReplayConflict);
+        }
+        Ok(cursor)
+    }
+
     pub(super) async fn inspect_legal_work(
         &self,
         workspace_id: &WorkspaceId,
@@ -2583,7 +2777,7 @@ impl CoordinationStore {
             .filter(|action| action.target_path.kind() == EntityKind::Task)
             .collect();
         Ok(LegalWorkInspection {
-            affordance_cursor: role_cursor(&connection, workspace_id).await?,
+            affordance_cursor: checkout_affordance_cursor(&connection, workspace_id).await?,
             active_assignment,
             scope_action,
             eligible_tasks,
@@ -5667,6 +5861,9 @@ async fn apply_role_payload(
                 event_sequence,
             )
             .await?;
+        }
+        RoleEventPayload::CheckoutReceiptRecorded { receipt } => {
+            receipt.validate()?;
         }
         RoleEventPayload::LifecycleTransitioned {
             decision_id,
@@ -10401,6 +10598,20 @@ async fn role_cursor(
         connection,
         "SELECT COALESCE(MAX(last_workspace_sequence), 0)
          FROM coordination_role_projection_metadata WHERE workspace_id = ?",
+        vec![Value::Text(workspace_id.to_string())],
+    )
+    .await
+}
+
+async fn checkout_affordance_cursor(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+) -> Result<u64, LifecycleError> {
+    scalar_u64(
+        connection,
+        "SELECT COALESCE(MAX(workspace_sequence), 0)
+         FROM coordination_role_events
+         WHERE workspace_id = ? AND command_kind <> 'checkout_receipt_recorded'",
         vec![Value::Text(workspace_id.to_string())],
     )
     .await

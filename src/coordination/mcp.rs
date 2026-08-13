@@ -38,6 +38,7 @@ use super::{
         CoordinationCommandBoundary, PublishDocumentRevision, document_read_anchor,
     },
     commit_message::{ValidateCommitMessageRequest, validate_commit_message},
+    control_contracts::NormalizedCheckoutRequest,
     document::NormalizedPublishSnapshot,
     domain::{
         AssignmentId, AuthoredCreateIntent, CommandId, ContentDigest, ContextDigest,
@@ -55,9 +56,9 @@ use super::{
         NormalizedIssueSearch, NormalizedIssueUpdate,
     },
     lifecycle::{
-        ActionRecord, CoordinatorCreateResolutionRequest, ForeignProjectResolution,
-        FrozenAssignmentContext, LegalWorkInspection, LifecycleError, StoredActionKind,
-        StoredAssignmentState, assignment_authority_context_digest, project_of,
+        ActionRecord, CheckoutReceiptRequest, CoordinatorCreateResolutionRequest,
+        ForeignProjectResolution, FrozenAssignmentContext, LegalWorkInspection, LifecycleError,
+        StoredActionKind, StoredAssignmentState, assignment_authority_context_digest, project_of,
     },
     mcp_support::{
         WIDGET_HTML, WIDGET_MIME_TYPE, WIDGET_URI, closed_structured_response,
@@ -1066,6 +1067,13 @@ impl CoordinationService {
             CoordinatorNextRequest::Inspect { scope } => (scope, None),
             CoordinatorNextRequest::Checkout { scope, selection } => (scope, Some(selection)),
         };
+        let normalized_checkout = selection
+            .as_ref()
+            .map(|selection| {
+                NormalizedCheckoutRequest::normalize(scope_text.clone(), selection.clone())
+                    .map_err(invalid)
+            })
+            .transpose()?;
         let scope = parse_path(&scope_text)?;
         let _planning_transition = self.store.planning_transition_guard().await;
         let caller = if selection.is_some() {
@@ -1077,7 +1085,28 @@ impl CoordinationService {
                 .await
                 .map_err(caller_workspace_error)?
         };
-        let workspace_id = self.resolve_workspace(&caller, &scope).await?;
+        let workspace = self.resolve_workspace_runtime(&caller, &scope).await?;
+        let workspace_id = workspace.workspace_id().clone();
+        let checkout_receipt_request = normalized_checkout.map(|request| {
+            CheckoutReceiptRequest::new(
+                caller.provenance_key().clone(),
+                caller.repository_directory().clone(),
+                caller.observation().worktree_root().clone(),
+                workspace.workspace_id().clone(),
+                workspace.incarnation_id().clone(),
+                request,
+            )
+        });
+        if let Some(request) = checkout_receipt_request.as_ref()
+            && let Some(result) = self
+                .store
+                .checkout_receipt(request)
+                .await
+                .map_err(tool_error)?
+        {
+            preflight_next_result(&result, &scope, None)?;
+            return Ok(Json(result));
+        }
         let inventory = self
             .next_inventory(&workspace_id, &scope, &caller, None)
             .await?;
@@ -1108,7 +1137,14 @@ impl CoordinationService {
                     assignment,
                 });
                 preflight_next_result(&result, &scope, inventory.narrowing_candidate().as_ref())?;
-                Ok(Json(result))
+                self.complete_checkout(
+                    checkout_receipt_request
+                        .expect("checkout request has normalized receipt identity"),
+                    result,
+                    &scope,
+                    inventory.narrowing_candidate().as_ref(),
+                )
+                .await
             }
             StoredAssignmentState::Blocked => {
                 let current = self
@@ -1150,10 +1186,18 @@ impl CoordinationService {
                     .await
                     .map_err(tool_error)?;
                 let assignment = self.assignment_summary_from_view(&resumed, view).await?;
-                Ok(Json(refreshed.result(CoordinatorNextOutcome::Resumed {
+                let result = refreshed.result(CoordinatorNextOutcome::Resumed {
                     prompt_request: prompt_request(&assignment),
                     assignment,
-                })))
+                });
+                self.complete_checkout(
+                    checkout_receipt_request
+                        .expect("checkout request has normalized receipt identity"),
+                    result,
+                    &scope,
+                    refreshed.narrowing_candidate().as_ref(),
+                )
+                .await
             }
             StoredAssignmentState::Pending | StoredAssignmentState::Returned => {
                 let mut preflight_action = selected.clone();
@@ -1193,10 +1237,18 @@ impl CoordinationService {
                     .next_inventory(&workspace_id, &scope, &caller, None)
                     .await?;
                 let assignment = self.assignment_summary_from_view(&action, view).await?;
-                Ok(Json(refreshed.result(CoordinatorNextOutcome::Reserved {
+                let result = refreshed.result(CoordinatorNextOutcome::Reserved {
                     prompt_request: prompt_request(&assignment),
                     assignment,
-                })))
+                });
+                self.complete_checkout(
+                    checkout_receipt_request
+                        .expect("checkout request has normalized receipt identity"),
+                    result,
+                    &scope,
+                    refreshed.narrowing_candidate().as_ref(),
+                )
+                .await
             }
             StoredAssignmentState::Completed | StoredAssignmentState::Accepted => {
                 Err(control_failure(
@@ -2715,6 +2767,21 @@ impl CoordinationService {
             eligible_tasks,
             available_cycles,
         })
+    }
+
+    async fn complete_checkout(
+        &self,
+        request: CheckoutReceiptRequest,
+        result: CoordinatorNextResult,
+        scope: &HierarchyPath,
+        narrowing_candidate: Option<&HierarchyPath>,
+    ) -> Result<Json<CoordinatorNextResult>, ToolError> {
+        preflight_next_result(&result, scope, narrowing_candidate)?;
+        self.store
+            .record_checkout_receipt(request, &result)
+            .await
+            .map_err(tool_error)?;
+        Ok(Json(result))
     }
 
     async fn assignment_summary(

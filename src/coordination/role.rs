@@ -990,7 +990,7 @@ pub(super) mod control_contract {
         Checkout,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
     pub(crate) struct AvailableCycleView {
         pub(crate) path: String,
@@ -1018,7 +1018,7 @@ pub(super) mod control_contract {
         pub(crate) materialize_request: MaterializeCycleRequestView,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
     pub(crate) struct CoordinatorNextResult {
         mode: NextMode,
@@ -1119,7 +1119,7 @@ pub(super) mod control_contract {
         }
     }
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(rename_all = "snake_case")]
     pub(crate) enum NextMode {
         Inspect,
@@ -1535,7 +1535,7 @@ pub(super) mod control_contract {
         pub(crate) state: AssignmentStateInput,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
     pub(crate) struct PromptRequestGuard {
         pub(crate) path: String,

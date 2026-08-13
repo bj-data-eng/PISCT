@@ -334,7 +334,35 @@ pub(super) struct MaterializationAffordance {
     availability_digest: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NormalizedCheckoutRequest {
+    scope: HierarchyPath,
+    selection: NormalizedCheckoutGuard,
+}
+
+impl NormalizedCheckoutRequest {
+    pub(super) fn normalize(
+        scope: String,
+        selection: CheckoutSelectionInput,
+    ) -> Result<Self, ControlModelError> {
+        let scope = HierarchyPath::parse(&scope).map_err(|_| ControlModelError::InvalidPath {
+            field: "scope",
+            path: scope,
+        })?;
+        Ok(Self {
+            scope,
+            selection: NormalizedCheckoutGuard::normalize(selection)?,
+        })
+    }
+
+    pub(super) const fn scope(&self) -> &HierarchyPath {
+        &self.scope
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct NormalizedCheckoutGuard {
     path: HierarchyPath,
     generation: u64,

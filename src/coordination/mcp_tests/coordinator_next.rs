@@ -5,6 +5,7 @@ use crate::coordination::{
     path::{HierarchyPath, RevisionPath},
     renderer::render_sequence_candidate_markdown,
     role::control_contract::CoordinatorNextRequest,
+    role_tests::{accept_initial_imported_planning, lifecycle_store_isolated},
     sequence::{FrozenSequenceCandidate, StoredSequenceDeclaration, validate_stored_graph},
 };
 
@@ -267,4 +268,274 @@ pub(crate) async fn verify_checkout_revalidates_exact_affordance_before_reservat
         Some("stale_generation" | "action_unavailable")
     ));
     assert_eq!(mutation_census(&service).await, before);
+}
+
+#[tokio::test]
+async fn checkout_exact_retry_returns_original_reserved_response_without_mutation() {
+    verify_checkout_exact_retry_returns_original_reserved_response_without_mutation().await;
+}
+
+pub(crate) async fn verify_checkout_exact_retry_returns_original_reserved_response_without_mutation()
+ {
+    let (repository, service, _workspace_id, project) = fixture().await;
+    let inspected = inspect(&service, &repository, &project).await;
+    let selection = serde_json::from_value(
+        inspected["eligible_tasks"][0]["checkout_request"]["selection"].clone(),
+    )
+    .expect("checkout selection");
+    let request = CoordinatorNextRequest::Checkout {
+        scope: project.to_string(),
+        selection,
+    };
+    let metadata = caller_metadata(&repository.canonical_path());
+
+    let original = service
+        .coordinator_next(Parameters(request.clone()), metadata.clone())
+        .await
+        .expect("initial checkout")
+        .0;
+    let after_checkout = mutation_census(&service).await;
+    let retry = service
+        .coordinator_next(Parameters(request.clone()), metadata.clone())
+        .await
+        .expect("exact checkout retry")
+        .0;
+
+    assert_eq!(
+        serde_json::to_vec(&retry).expect("retry bytes"),
+        serde_json::to_vec(&original).expect("original bytes")
+    );
+    assert_eq!(mutation_census(&service).await, after_checkout);
+
+    let mut changed = serde_json::to_value(request).expect("checkout request JSON");
+    changed["selection"]["eligibility_digest"] =
+        serde_json::Value::String(format!("sha256:{}", "e".repeat(64)));
+    let changed = serde_json::from_value(changed).expect("changed checkout request");
+    let changed_result = service
+        .coordinator_next(Parameters(changed), metadata)
+        .await;
+    assert!(
+        changed_result.is_err(),
+        "changed checkout request must not collide with the exact receipt"
+    );
+    assert_eq!(mutation_census(&service).await, after_checkout);
+}
+
+async fn checkout_request(
+    service: &CoordinationService,
+    repository: &SubmitRepository,
+    scope: &HierarchyPath,
+) -> CoordinatorNextRequest {
+    let inspected = inspect(service, repository, scope).await;
+    let selection = inspected["scope_action"]
+        .get("checkout_request")
+        .or_else(|| {
+            inspected["eligible_tasks"]
+                .as_array()
+                .and_then(|tasks| tasks.first())
+                .and_then(|task| task.get("checkout_request"))
+        })
+        .and_then(|request| request.get("selection"))
+        .cloned()
+        .expect("one checkout selection");
+    CoordinatorNextRequest::Checkout {
+        scope: scope.to_string(),
+        selection: serde_json::from_value(selection).expect("typed checkout selection"),
+    }
+}
+
+async fn checkout_result(
+    service: &CoordinationService,
+    repository: &SubmitRepository,
+    request: CoordinatorNextRequest,
+) -> crate::coordination::role::control_contract::CoordinatorNextResult {
+    service
+        .coordinator_next(
+            Parameters(request),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+        .expect("checkout")
+        .0
+}
+
+async fn assignment_from_result(
+    service: &CoordinationService,
+    workspace_id: &WorkspaceId,
+    result: &crate::coordination::role::control_contract::CoordinatorNextResult,
+) -> AssignmentView {
+    let result = serde_json::to_value(result).expect("checkout result JSON");
+    let path = HierarchyPath::parse(
+        result["assignment"]["path"]
+            .as_str()
+            .expect("assignment path"),
+    )
+    .expect("assignment hierarchy path");
+    let action = service
+        .store
+        .next_action(workspace_id, &path)
+        .await
+        .expect("current assignment action");
+    service
+        .store
+        .assignment_view_for_action(&action)
+        .await
+        .expect("assignment view")
+}
+
+async fn assert_exact_retry_without_mutation(
+    service: &CoordinationService,
+    repository: &SubmitRepository,
+    request: CoordinatorNextRequest,
+) -> crate::coordination::role::control_contract::CoordinatorNextResult {
+    let original = checkout_result(service, repository, request.clone()).await;
+    let after_checkout = mutation_census(service).await;
+    let retry = checkout_result(service, repository, request).await;
+    assert_eq!(
+        serde_json::to_vec(&retry).expect("retry bytes"),
+        serde_json::to_vec(&original).expect("original bytes")
+    );
+    assert_eq!(mutation_census(service).await, after_checkout);
+    original
+}
+
+#[tokio::test]
+async fn checkout_exact_retries_preserve_resumed_and_returned_work_receipts() {
+    verify_checkout_exact_retries_preserve_resumed_and_returned_work_receipts().await;
+}
+
+pub(crate) async fn verify_checkout_exact_retries_preserve_resumed_and_returned_work_receipts() {
+    let (repository, service, workspace_id, project) = fixture().await;
+    let initial_request = checkout_request(&service, &repository, &project).await;
+    let initial = assert_exact_retry_without_mutation(&service, &repository, initial_request).await;
+    let assignment = assignment_from_result(&service, &workspace_id, &initial).await;
+    submit_outcome(&service, &assignment, SubmissionOutcome::Blocked)
+        .await
+        .expect("block assignment");
+    let task = HierarchyPath::parse(&assignment.path).expect("blocked task path");
+    let resume_request = checkout_request(&service, &repository, &task).await;
+    let resumed = assert_exact_retry_without_mutation(&service, &repository, resume_request).await;
+    assert_eq!(
+        serde_json::to_value(resumed).expect("resumed JSON")["checkout"]["disposition"],
+        "resumed"
+    );
+
+    let (repository, service, workspace_id, project) = fixture().await;
+    let initial_request = checkout_request(&service, &repository, &project).await;
+    let initial = assert_exact_retry_without_mutation(&service, &repository, initial_request).await;
+    let assignment = assignment_from_result(&service, &workspace_id, &initial).await;
+    submit_outcome(&service, &assignment, SubmissionOutcome::Returned)
+        .await
+        .expect("return assignment");
+    let task = HierarchyPath::parse(&assignment.path).expect("returned task path");
+    let retry_request = checkout_request(&service, &repository, &task).await;
+    let retried = assert_exact_retry_without_mutation(&service, &repository, retry_request).await;
+    let retried = serde_json::to_value(retried).expect("returned retry JSON");
+    assert_eq!(retried["checkout"]["disposition"], "reserved");
+    assert_eq!(
+        retried["assignment"]["generation"].as_u64(),
+        Some(assignment.generation + 1)
+    );
+}
+
+#[tokio::test]
+async fn checkout_receipt_survives_reopen_and_rejects_foreign_caller_collision() {
+    verify_checkout_receipt_survives_reopen_and_rejects_foreign_caller_collision().await;
+}
+
+pub(crate) async fn verify_checkout_receipt_survives_reopen_and_rejects_foreign_caller_collision() {
+    let root = std::env::temp_dir().join(format!(
+        "surgeist-agent-checkout-receipt-reopen-{}",
+        uuid::Uuid::now_v7()
+    ));
+    std::fs::create_dir_all(&root).expect("checkout receipt test directory");
+    let database_path = root.join("coordination.db");
+    let (store, workspace_id, project, repository) = lifecycle_store_isolated(&database_path).await;
+    accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
+    let service = CoordinationService::from_store(
+        store,
+        CoordinationServiceConfig {
+            dashboard: DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/dashboard".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        },
+    )
+    .expect("file-backed checkout service");
+    let caller_path = repository.path().canonicalize().expect("caller path");
+    let inspected = service
+        .coordinator_next(
+            Parameters(CoordinatorNextRequest::Inspect {
+                scope: project.to_string(),
+            }),
+            caller_metadata(&caller_path),
+        )
+        .await
+        .expect("persistent inspect");
+    let inspected = serde_json::to_value(inspected.0).expect("persistent inspect JSON");
+    let request = CoordinatorNextRequest::Checkout {
+        scope: project.to_string(),
+        selection: serde_json::from_value(
+            inspected["eligible_tasks"][0]["checkout_request"]["selection"].clone(),
+        )
+        .expect("persistent checkout selection"),
+    };
+    let original = service
+        .coordinator_next(Parameters(request.clone()), caller_metadata(&caller_path))
+        .await
+        .expect("persistent checkout")
+        .0;
+    service
+        .store
+        .rebuild_projections()
+        .await
+        .expect("rebuild projections with checkout receipt");
+    drop(service);
+
+    let reopened = CoordinationStore::open_isolated(&database_path)
+        .await
+        .expect("reopen receipt store");
+    let service = CoordinationService::from_store(
+        reopened,
+        CoordinationServiceConfig {
+            dashboard: DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/dashboard".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        },
+    )
+    .expect("reopened checkout service");
+    let before_retry = mutation_census(&service).await;
+    let retry = service
+        .coordinator_next(Parameters(request.clone()), caller_metadata(&caller_path))
+        .await
+        .expect("checkout retry after reopen")
+        .0;
+    assert_eq!(
+        serde_json::to_vec(&retry).expect("reopened retry bytes"),
+        serde_json::to_vec(&original).expect("persistent original bytes")
+    );
+    assert_eq!(mutation_census(&service).await, before_retry);
+
+    let foreign = SubmitRepository::new();
+    foreign.write_policy(include_bytes!("../../../.surgeist/checks.json"));
+    foreign.commit_all("foreign checkout caller");
+    let before_foreign = mutation_census(&service).await;
+    let foreign_result = service
+        .coordinator_next(
+            Parameters(request),
+            caller_metadata(&foreign.canonical_path()),
+        )
+        .await;
+    assert!(
+        foreign_result.is_err(),
+        "foreign caller must not recover receipt"
+    );
+    assert_eq!(mutation_census(&service).await, before_foreign);
+
+    drop(service);
+    drop(repository);
+    std::fs::remove_dir_all(root).expect("checkout receipt test cleanup");
 }
