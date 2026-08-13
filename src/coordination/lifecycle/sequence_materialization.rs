@@ -165,10 +165,105 @@ async fn exact_receipt(
     Ok(receipt)
 }
 
+pub(super) async fn validate_historical_materialization_authority(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    cycle_path: &HierarchyPath,
+    cycle_generation: u64,
+    expected_basis: &SequenceMaterializationBasis,
+) -> Result<(), LifecycleError> {
+    super::decode_role_events(connection).await?;
+    let mut rows = connection
+        .sql_query(
+            "SELECT sequence, event_id, workspace_sequence, workspace_id,
+                    command_digest, command_json, payload_json
+             FROM coordination_role_events
+             WHERE workspace_id = ? AND command_kind = 'cycle_materialized'
+               AND subject_path = ?
+             ORDER BY sequence LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(cycle_path.to_string()),
+            ],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt(
+            "materialized predecessor has no immutable materialization event".into(),
+        )
+    })?;
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "materialized predecessor has duplicate materialization events".into(),
+        ));
+    }
+    let event_sequence = u64::try_from(row.get::<i64>(0)?)
+        .map_err(|_| LifecycleError::Corrupt("negative role event sequence".into()))?;
+    let event_id = EventId::parse(row.get::<String>(1)?)?;
+    let workspace_sequence = u64::try_from(row.get::<i64>(2)?)
+        .map_err(|_| LifecycleError::Corrupt("negative role workspace sequence".into()))?;
+    let stored_workspace_id = WorkspaceId::parse(row.get::<String>(3)?)?;
+    let command_digest = row.get::<String>(4)?;
+    let command_json = row.get::<String>(5)?;
+    let payload_json = row.get::<String>(6)?;
+    let payload = serde_json::from_str::<RoleEventPayload>(&payload_json)?;
+    let RoleEventPayload::CycleMaterialized { materialization } = payload else {
+        return Err(LifecycleError::Corrupt(
+            "cycle materialization ledger kind has the wrong payload".into(),
+        ));
+    };
+    let canonical_command = serde_json::to_string(&materialization.command)?;
+    let canonical_payload = serde_json::to_string(&RoleEventPayload::CycleMaterialized {
+        materialization: materialization.clone(),
+    })?;
+    if stored_workspace_id != *workspace_id
+        || canonical_command != command_json
+        || sha256::digest_hex(command_json.as_bytes()) != command_digest
+        || canonical_payload != payload_json
+        || materialization.command.path != *cycle_path
+        || materialization.result.generation != cycle_generation
+        || materialization_basis(&materialization.command) != *expected_basis
+    {
+        return Err(LifecycleError::Corrupt(
+            "historical cycle materialization event authority diverges".into(),
+        ));
+    }
+    validate_materialization_event(workspace_id, &materialization)?;
+    validate_materialization_projection(
+        connection,
+        workspace_id,
+        &materialization,
+        &event_id,
+        event_sequence,
+        workspace_sequence,
+    )
+    .await
+}
+
 fn canonical_materialization_receipt(
     event: &CycleMaterializedEvent,
 ) -> Result<CycleMaterializedReceipt, LifecycleError> {
     materialization_result(&event.command, &event.actor, &event.target)
+}
+
+fn materialization_basis(command: &AuthoredCycleMaterialization) -> SequenceMaterializationBasis {
+    SequenceMaterializationBasis {
+        sequence_path: command.sequence_path.to_string(),
+        sequence_generation: command.sequence_generation,
+        sequence_digest: command.sequence_digest.clone(),
+        predecessor_publications: command
+            .predecessor_publications
+            .iter()
+            .map(|receipt| PredecessorPublicationReceipt {
+                cycle_path: receipt.cycle_path.clone(),
+                cycle_generation: receipt.cycle_generation,
+                publication_receipt_id: receipt.publication_receipt_id.clone(),
+                remote: receipt.remote.clone(),
+                remote_main_commit: receipt.remote_main_commit.clone(),
+            })
+            .collect(),
+        availability_digest: command.availability_digest.clone(),
+    }
 }
 
 fn materialization_request(command: &AuthoredCycleMaterialization) -> CoordinatorCreateRequest {
@@ -456,23 +551,7 @@ async fn validate_materialization_projection(
     let stored_declaration = serde_json::from_str::<
         crate::coordination::sequence::StoredSequenceDeclaration,
     >(&declaration_json)?;
-    let basis = SequenceMaterializationBasis {
-        sequence_path: command.sequence_path.to_string(),
-        sequence_generation: command.sequence_generation,
-        sequence_digest: command.sequence_digest.clone(),
-        predecessor_publications: command
-            .predecessor_publications
-            .iter()
-            .map(|receipt| PredecessorPublicationReceipt {
-                cycle_path: receipt.cycle_path.clone(),
-                cycle_generation: receipt.cycle_generation,
-                publication_receipt_id: receipt.publication_receipt_id.clone(),
-                remote: receipt.remote.clone(),
-                remote_main_commit: receipt.remote_main_commit.clone(),
-            })
-            .collect(),
-        availability_digest: command.availability_digest.clone(),
-    };
+    let basis = materialization_basis(command);
     let basis_json = serde_json::to_string(&basis)?;
     if serde_json::to_string(&stored_declaration)? != declaration_json
         || stored_declaration.path != command.path.to_string()
@@ -831,13 +910,12 @@ pub(in crate::coordination) async fn apply_cycle_materialized(
             "cycle materialization cursor did not advance exactly once".into(),
         ));
     }
-    let basis = SequenceMaterializationBasis {
-        sequence_path: command.sequence_path.to_string(),
-        sequence_generation: command.sequence_generation,
-        sequence_digest: command.sequence_digest.clone(),
-        predecessor_publications: availability.predecessor_publications.clone(),
-        availability_digest: command.availability_digest.clone(),
-    };
+    let basis = materialization_basis(command);
+    if basis.predecessor_publications != availability.predecessor_publications {
+        return Err(LifecycleError::Corrupt(
+            "cycle materialization publication basis changed during replay".into(),
+        ));
+    }
     let affected = connection
         .sql_execute(
             "UPDATE coordination_sequence_declaration_projection

@@ -192,10 +192,23 @@ pub(in crate::coordination) async fn derive_sequence_availability(
             LifecycleError::Corrupt("sequence edge predecessor has no status projection".into())
         })?;
         let basis = valid_materialization_basis(&predecessor, state, &accepted_paths)?;
-        if state.status == "materialized"
-            && let Some(cycle_generation) = state.materialized_cycle_generation
-            && let Some(basis) = basis.as_ref()
-        {
+        if state.status == "materialized" {
+            let cycle_generation = state.materialized_cycle_generation.ok_or_else(|| {
+                LifecycleError::Corrupt("materialized predecessor has no cycle generation".into())
+            })?;
+            let basis = basis.as_ref().ok_or_else(|| {
+                LifecycleError::Corrupt(
+                    "materialized predecessor has no canonical materialization basis".into(),
+                )
+            })?;
+            super::sequence_materialization::validate_historical_materialization_authority(
+                connection,
+                workspace_id,
+                &predecessor,
+                cycle_generation,
+                basis,
+            )
+            .await?;
             evidence_keys.insert((predecessor.clone(), cycle_generation));
             for receipt in &basis.predecessor_publications {
                 evidence_keys.insert((
@@ -746,6 +759,9 @@ pub(in crate::coordination) mod tests {
                 .collect(),
             availability_digest: available.availability_digest,
         };
+        fixture
+            .reserve_materialization_identity(&actor, &command.path.to_string(), cursor)
+            .await;
         let receipt = fixture
             .store
             .materialize_cycle(command.clone(), actor.clone(), actor.clone())
@@ -881,6 +897,83 @@ pub(in crate::coordination) mod tests {
                 "{corruption} retry changed materialization state"
             );
         }
+    }
+
+    pub(in crate::coordination) async fn verify_dependent_materialization_requires_immutable_predecessor_authority()
+     {
+        for corruption in [
+            "missing_event",
+            "duplicate_event",
+            "event_command",
+            "event_payload",
+            "graph_receipt",
+            "graph_projection",
+        ] {
+            let (fixture, actor, dependent) = dependent_materialization_fixture().await;
+            fixture.corrupt_historical_authority(corruption).await;
+
+            let error = fixture
+                .store
+                .sequence_availability(&fixture.workspace_id, &fixture.sequence)
+                .await
+                .expect_err("corrupt predecessor authority must expose no dependent");
+            assert!(
+                error.to_string().contains("corrupt"),
+                "{corruption} returned the wrong inspection error: {error}"
+            );
+            let before = fixture.materialization_write_census(&dependent.path).await;
+            let error = fixture
+                .store
+                .materialize_cycle(dependent.clone(), actor.clone(), actor)
+                .await
+                .expect_err("corrupt predecessor authority must block materialization");
+            assert!(
+                error.to_string().contains("corrupt"),
+                "{corruption} returned the wrong materialization error: {error}"
+            );
+            assert_eq!(
+                fixture.materialization_write_census(&dependent.path).await,
+                before,
+                "{corruption} changed dependent materialization state"
+            );
+        }
+
+        let (fixture, actor, dependent) = dependent_materialization_fixture().await;
+        fixture.retarget_project_execution().await;
+        assert_eq!(fixture.ready_paths().await, [fixture.cycle("C02")]);
+        fixture
+            .store
+            .materialize_cycle(dependent, actor.clone(), actor)
+            .await
+            .expect_err("current dependent actor binding is independently enforced");
+    }
+
+    async fn dependent_materialization_fixture() -> (
+        AvailabilityFixture,
+        FrozenWorkspaceAuthority,
+        AuthoredCycleMaterialization,
+    ) {
+        let fixture = AvailabilityFixture::new(&[("C02", "C01")]).await;
+        let (actor, cursor) = fixture.install_materialization_authority().await;
+        let predecessor = fixture.materialization_command(&actor, cursor).await;
+        let predecessor_receipt = fixture
+            .store
+            .materialize_cycle(predecessor, actor.clone(), actor.clone())
+            .await
+            .expect("authoritative predecessor materialization");
+        fixture.record_push("C01", 1).await;
+        assert_eq!(fixture.ready_paths().await, [fixture.cycle("C02")]);
+        let dependent_cursor = crate::coordination::domain::WorkspaceAllocationCursor::new(
+            predecessor_receipt.workspace_cursor,
+        )
+        .unwrap();
+        fixture
+            .reserve_materialization_identity(&actor, &fixture.cycle("C02"), dependent_cursor)
+            .await;
+        let dependent = fixture
+            .materialization_command(&actor, dependent_cursor)
+            .await;
+        (fixture, actor, dependent)
     }
 
     pub(in crate::coordination) async fn verify_materialization_receipt_requires_current_incarnation_and_project_binding()
@@ -1132,11 +1225,14 @@ pub(in crate::coordination) mod tests {
     #[tokio::test]
     async fn stale_generation_or_publication_basis_exposes_no_ready_declaration() {
         let fixture = AvailabilityFixture::new(&[("C02", "C01")]).await;
-        fixture.materialize("C01", 2).await;
+        fixture.corrupt_projection_materialization("C01", 2).await;
         fixture.record_push("C01", 1).await;
-        assert!(fixture.ready_paths().await.is_empty());
+        assert!(fixture.availability_error().await.contains("corrupt"));
 
+        let fixture = AvailabilityFixture::new(&[("C02", "C01")]).await;
         fixture.materialize("C01", 1).await;
+        fixture.record_push("C01", 1).await;
+
         fixture
             .set_operation_field(
                 "resulting_commit",
@@ -1207,10 +1303,13 @@ pub(in crate::coordination) mod tests {
         fixture
             .set_operation_field("workspace_id", &fixture.workspace_id.to_string())
             .await;
+        let canonical_basis = fixture.materialization_basis("C01").await;
         fixture.set_materialization_basis("C01", "{}").await;
-        assert!(fixture.ready_paths().await.is_empty());
+        assert!(fixture.availability_error().await.contains("corrupt"));
 
-        fixture.materialize("C01", 1).await;
+        fixture
+            .set_materialization_basis("C01", &canonical_basis)
+            .await;
         assert_eq!(fixture.ready_paths().await, [fixture.cycle("C02")]);
     }
 
@@ -1439,6 +1538,14 @@ pub(in crate::coordination) mod tests {
                 .collect()
         }
 
+        async fn availability_error(&self) -> String {
+            self.store
+                .sequence_availability(&self.workspace_id, &self.sequence)
+                .await
+                .expect_err("corrupt availability authority")
+                .to_string()
+        }
+
         async fn install_materialization_authority(
             &self,
         ) -> (
@@ -1446,6 +1553,38 @@ pub(in crate::coordination) mod tests {
             crate::coordination::domain::WorkspaceAllocationCursor,
         ) {
             let connection = self.store.database.connect().unwrap();
+            let mut existing = connection
+                .sql_query(
+                    "SELECT runtime.incarnation, runtime.provenance_key,
+                            runtime.canonical_repository, cursor.cursor
+                     FROM coordination_workspace_runtime runtime
+                     JOIN coordination_workspace_cursor cursor
+                       ON cursor.workspace_id = runtime.workspace_id
+                      AND cursor.incarnation = runtime.incarnation
+                     WHERE runtime.workspace_id = ? LIMIT 2",
+                    vec![Value::Text(self.workspace_id.to_string())],
+                )
+                .await
+                .unwrap();
+            if let Some(row) = existing.next().await.unwrap() {
+                let authority = FrozenWorkspaceAuthority {
+                    workspace_id: self.workspace_id.clone(),
+                    incarnation: WorkspaceIncarnationId::parse(row.get::<String>(0).unwrap())
+                        .unwrap(),
+                    provenance_key: WorkspaceProvenanceKey::parse(row.get::<String>(1).unwrap())
+                        .unwrap(),
+                    canonical_repository: CanonicalRepositoryRoot::normalize(
+                        row.get::<String>(2).unwrap(),
+                    )
+                    .unwrap(),
+                };
+                let cursor = crate::coordination::domain::WorkspaceAllocationCursor::new(
+                    u64::try_from(row.get::<i64>(3).unwrap()).unwrap(),
+                )
+                .unwrap();
+                assert!(existing.next().await.unwrap().is_none());
+                return (authority, cursor);
+            }
             let incarnation = WorkspaceIncarnationId::generate();
             let repository =
                 CanonicalRepositoryRoot::normalize("/tmp/surgeist-materialization").unwrap();
@@ -1533,34 +1672,13 @@ pub(in crate::coordination) mod tests {
                 )
                 .await
                 .unwrap();
-            let cycle = self.ready_paths().await.into_iter().next().unwrap();
-            connection
-                .sql_execute(
-                    "INSERT INTO coordination_allocation_history (
-                    workspace_id, incarnation, owner_key, owner_entity_id, entity_id,
-                    kind, numeric_code, canonical_path, disposition, event_id, cursor
-                 ) VALUES (?, ?, ?, ?, ?, 'cycle', 1, ?, 'active', ?, 4)",
-                    vec![
-                        Value::Text(self.workspace_id.to_string()),
-                        Value::Text(incarnation.to_string()),
-                        Value::Text(sequence.to_string()),
-                        Value::Text(sequence.to_string()),
-                        Value::Text(EntityId::generate().to_string()),
-                        Value::Text(cycle),
-                        Value::Text(EventId::generate().to_string()),
-                    ],
-                )
-                .await
-                .unwrap();
-            (
-                FrozenWorkspaceAuthority {
-                    workspace_id: self.workspace_id.clone(),
-                    incarnation,
-                    provenance_key: provenance,
-                    canonical_repository: repository,
-                },
-                cursor,
-            )
+            let authority = FrozenWorkspaceAuthority {
+                workspace_id: self.workspace_id.clone(),
+                incarnation,
+                provenance_key: provenance,
+                canonical_repository: repository,
+            };
+            (authority, cursor)
         }
 
         async fn materialization_command(
@@ -1568,14 +1686,35 @@ pub(in crate::coordination) mod tests {
             actor: &FrozenWorkspaceAuthority,
             cursor: crate::coordination::domain::WorkspaceAllocationCursor,
         ) -> AuthoredCycleMaterialization {
-            let available = self
+            let path = self
                 .store
                 .sequence_availability(&self.workspace_id, &self.sequence)
                 .await
                 .unwrap()
                 .into_iter()
                 .next()
-                .unwrap();
+                .unwrap()
+                .declaration
+                .path;
+            self.reserve_materialization_identity(actor, &path, cursor)
+                .await;
+            self.materialization_command_for(actor, cursor, &path).await
+        }
+
+        async fn materialization_command_for(
+            &self,
+            actor: &FrozenWorkspaceAuthority,
+            cursor: crate::coordination::domain::WorkspaceAllocationCursor,
+            path: &str,
+        ) -> AuthoredCycleMaterialization {
+            let available = self
+                .store
+                .sequence_availability(&self.workspace_id, &self.sequence)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|candidate| candidate.declaration.path == path)
+                .expect("requested cycle availability");
             AuthoredCycleMaterialization {
                 actor_workspace: actor.provenance_key.clone(),
                 path: HierarchyPath::parse(&available.declaration.path).unwrap(),
@@ -1610,6 +1749,29 @@ pub(in crate::coordination) mod tests {
             cursor: crate::coordination::domain::WorkspaceAllocationCursor,
         ) {
             let connection = self.store.database.connect().unwrap();
+            let mut existing = connection
+                .sql_query(
+                    "SELECT COUNT(*) FROM coordination_allocation_history
+                     WHERE workspace_id = ? AND incarnation = ? AND canonical_path = ?",
+                    vec![
+                        Value::Text(self.workspace_id.to_string()),
+                        Value::Text(actor.incarnation.to_string()),
+                        Value::Text(path.to_owned()),
+                    ],
+                )
+                .await
+                .unwrap();
+            if existing
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<i64>(0)
+                .unwrap()
+                == 1
+            {
+                return;
+            }
             let mut parent_rows = connection
                 .sql_query(
                     "SELECT entity_id FROM coordination_entity_projection
@@ -1629,18 +1791,23 @@ pub(in crate::coordination) mod tests {
                 .get::<String>(0)
                 .unwrap();
             assert!(parent_rows.next().await.unwrap().is_none());
+            let numeric_code = path
+                .rsplit_once('C')
+                .and_then(|(_, code)| code.parse::<i64>().ok())
+                .expect("canonical cycle numeric code");
             connection
                 .sql_execute(
                     "INSERT INTO coordination_allocation_history (
                         workspace_id, incarnation, owner_key, owner_entity_id, entity_id,
                         kind, numeric_code, canonical_path, disposition, event_id, cursor
-                     ) VALUES (?, ?, ?, ?, ?, 'cycle', 2, ?, 'active', ?, ?)",
+                     ) VALUES (?, ?, ?, ?, ?, 'cycle', ?, ?, 'active', ?, ?)",
                     vec![
                         Value::Text(self.workspace_id.to_string()),
                         Value::Text(actor.incarnation.to_string()),
                         Value::Text(parent.clone()),
                         Value::Text(parent),
                         Value::Text(EntityId::generate().to_string()),
+                        Value::Integer(numeric_code),
                         Value::Text(path.to_owned()),
                         Value::Text(EventId::generate().to_string()),
                         Value::Integer(cursor.as_sql()),
@@ -1805,6 +1972,44 @@ pub(in crate::coordination) mod tests {
                 allocations,
                 entities,
                 format!("{}:{ready}", self.workspace_cursor().await),
+            )
+        }
+
+        async fn materialization_write_census(
+            &self,
+            path: &HierarchyPath,
+        ) -> (u64, u64, u64, u64, String) {
+            let connection = self.store.database.connect().unwrap();
+            let mut rows = connection
+                .sql_query(
+                    "SELECT
+                        (SELECT COUNT(*) FROM coordination_role_events WHERE workspace_id = ?),
+                        (SELECT COUNT(*) FROM coordination_review_graph_operation_receipts WHERE workspace_id = ?),
+                        (SELECT COUNT(*) FROM coordination_cycle_materialization_projection WHERE workspace_id = ?),
+                        (SELECT COUNT(*) FROM coordination_entity_projection WHERE workspace_id = ? AND canonical_path = ?),
+                        (SELECT status || ':' || COALESCE(publication_basis_json, '')
+                           FROM coordination_sequence_declaration_projection
+                          WHERE workspace_id = ? AND cycle_path = ?)",
+                    vec![
+                        Value::Text(self.workspace_id.to_string()),
+                        Value::Text(self.workspace_id.to_string()),
+                        Value::Text(self.workspace_id.to_string()),
+                        Value::Text(self.workspace_id.to_string()),
+                        Value::Text(path.to_string()),
+                        Value::Text(self.workspace_id.to_string()),
+                        Value::Text(path.to_string()),
+                    ],
+                )
+                .await
+                .unwrap();
+            let row = rows.next().await.unwrap().unwrap();
+            assert!(rows.next().await.unwrap().is_none());
+            (
+                u64::try_from(row.get::<i64>(0).unwrap()).unwrap(),
+                u64::try_from(row.get::<i64>(1).unwrap()).unwrap(),
+                u64::try_from(row.get::<i64>(2).unwrap()).unwrap(),
+                u64::try_from(row.get::<i64>(3).unwrap()).unwrap(),
+                row.get::<String>(4).unwrap(),
             )
         }
 
@@ -1977,6 +2182,85 @@ pub(in crate::coordination) mod tests {
             }
         }
 
+        async fn corrupt_historical_authority(&self, corruption: &str) {
+            let connection = self.store.database.connect().unwrap();
+            match corruption {
+                "missing_event" => {
+                    connection
+                        .sql_execute_batch("DROP TRIGGER coordination_role_events_no_delete")
+                        .await
+                        .unwrap();
+                    connection
+                        .sql_execute(
+                            "DELETE FROM coordination_role_events
+                             WHERE workspace_id = ? AND command_kind = 'cycle_materialized'",
+                            vec![Value::Text(self.workspace_id.to_string())],
+                        )
+                        .await
+                        .unwrap();
+                }
+                "duplicate_event" => {
+                    let mut rows = connection
+                        .sql_query(
+                            "SELECT command_json, payload_json
+                             FROM coordination_role_events
+                             WHERE workspace_id = ? AND command_kind = 'cycle_materialized'",
+                            vec![Value::Text(self.workspace_id.to_string())],
+                        )
+                        .await
+                        .unwrap();
+                    let row = rows.next().await.unwrap().unwrap();
+                    let mut command =
+                        serde_json::from_str::<serde_json::Value>(&row.get::<String>(0).unwrap())
+                            .unwrap();
+                    let mut payload =
+                        serde_json::from_str::<serde_json::Value>(&row.get::<String>(1).unwrap())
+                            .unwrap();
+                    command["expected_workspace_cursor"] = serde_json::json!(99);
+                    payload["materialization"]["command"]["expected_workspace_cursor"] =
+                        serde_json::json!(99);
+                    payload["materialization"]["result"]["workspace_cursor"] =
+                        serde_json::json!(100);
+                    let command_json = serde_json::to_string(&command).unwrap();
+                    let payload_json = serde_json::to_string(&payload).unwrap();
+                    let command_digest =
+                        crate::coordination::sha256::digest_hex(command_json.as_bytes());
+                    connection
+                        .sql_execute(
+                            "INSERT INTO coordination_role_events (
+                                sequence, event_id, workspace_sequence, workspace_id,
+                                command_digest, command_kind, subject_path,
+                                command_json, payload_json
+                             ) VALUES (
+                                (SELECT MAX(sequence) + 1 FROM coordination_role_events), ?,
+                                (SELECT MAX(workspace_sequence) + 1 FROM coordination_role_events
+                                  WHERE workspace_id = ?), ?, ?, 'cycle_materialized', ?, ?, ?
+                             )",
+                            vec![
+                                Value::Text(EventId::generate().to_string()),
+                                Value::Text(self.workspace_id.to_string()),
+                                Value::Text(self.workspace_id.to_string()),
+                                Value::Text(command_digest),
+                                Value::Text(self.cycle("C01")),
+                                Value::Text(command_json),
+                                Value::Text(payload_json),
+                            ],
+                        )
+                        .await
+                        .unwrap();
+                }
+                "event_command" | "event_payload" | "graph_receipt" | "graph_projection" => {
+                    self.corrupt_retry_authority(match corruption {
+                        "event_command" => "command",
+                        "event_payload" => "payload",
+                        other => other,
+                    })
+                    .await;
+                }
+                other => panic!("unknown historical corruption fixture {other}"),
+            }
+        }
+
         async fn reauthor(&self, authored_edges: &[(&str, &str)]) {
             let connection = self.store.database.connect().unwrap();
             let mut rows = connection
@@ -2117,6 +2401,21 @@ pub(in crate::coordination) mod tests {
         }
 
         async fn materialize(&self, suffix: &str, cycle_generation: u64) {
+            assert_eq!(cycle_generation, 1, "real materialization starts C/g1");
+            let (actor, cursor) = self.install_materialization_authority().await;
+            let path = self.cycle(suffix);
+            self.reserve_materialization_identity(&actor, &path, cursor)
+                .await;
+            let command = self
+                .materialization_command_for(&actor, cursor, &path)
+                .await;
+            self.store
+                .materialize_cycle(command, actor.clone(), actor)
+                .await
+                .expect("authoritative cycle materialization");
+        }
+
+        async fn corrupt_projection_materialization(&self, suffix: &str, cycle_generation: u64) {
             let cycle = HierarchyPath::parse(&self.cycle(suffix)).unwrap();
             let basis = SequenceMaterializationBasis {
                 sequence_path: self.sequence.to_string(),

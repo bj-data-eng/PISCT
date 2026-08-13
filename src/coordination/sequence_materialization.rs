@@ -129,6 +129,11 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dependent_materialization_requires_immutable_predecessor_authority() {
+        crate::coordination::lifecycle::sequence_availability::tests::verify_dependent_materialization_requires_immutable_predecessor_authority().await;
+    }
+
+    #[tokio::test]
     async fn materialization_receipt_requires_current_incarnation_and_project_binding() {
         crate::coordination::lifecycle::sequence_availability::tests::verify_materialization_receipt_requires_current_incarnation_and_project_binding().await;
     }
