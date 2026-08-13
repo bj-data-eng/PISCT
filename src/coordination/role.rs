@@ -735,6 +735,14 @@ pub(super) mod control_contract {
         }
     }
 
+    fn deserialize_present_page<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+        T: Deserialize<'de>,
+    {
+        T::deserialize(deserializer).map(Some)
+    }
+
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(untagged)]
     pub(crate) enum CoordinatorStatusRequest {
@@ -801,7 +809,8 @@ pub(super) mod control_contract {
     pub(crate) struct ReviewRecordsStatusRequest {
         pub(crate) concern: ReviewRecordsConcern,
         pub(crate) path: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "deserialize_present_page")]
+        #[schemars(with = "ReviewRecordsPageInput")]
         pub(crate) page: Option<ReviewRecordsPageInput>,
     }
 
@@ -816,7 +825,8 @@ pub(super) mod control_contract {
     pub(crate) struct RecoveryStatusRequest {
         pub(crate) concern: RecoveryConcern,
         pub(crate) path: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "deserialize_present_page")]
+        #[schemars(with = "RecoveryPageInput")]
         pub(crate) page: Option<RecoveryPageInput>,
     }
 
@@ -988,20 +998,102 @@ pub(super) mod control_contract {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
     pub(crate) struct CoordinatorNextResult {
-        pub(crate) mode: NextMode,
-        pub(crate) checkout: CheckoutView,
+        mode: NextMode,
+        checkout: CheckoutView,
         #[schemars(required)]
-        pub(crate) assignment: Option<AssignmentSummaryView>,
+        assignment: Option<AssignmentSummaryView>,
         #[schemars(required)]
-        pub(crate) prompt_request: Option<PromptRequestGuard>,
+        prompt_request: Option<PromptRequestGuard>,
         #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
-        pub(crate) affordance_cursor: u64,
+        affordance_cursor: u64,
         #[schemars(required)]
-        pub(crate) scope_action: Option<CheckoutAffordanceView>,
+        scope_action: Option<CheckoutAffordanceView>,
         #[schemars(length(max = 256))]
-        pub(crate) eligible_tasks: Vec<CheckoutAffordanceView>,
+        eligible_tasks: Vec<CheckoutAffordanceView>,
         #[schemars(length(max = 256))]
-        pub(crate) available_cycles: Vec<AvailableCycleView>,
+        available_cycles: Vec<AvailableCycleView>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) enum CoordinatorNextOutcome {
+        Inspected {
+            assignment: Option<AssignmentSummaryView>,
+        },
+        Existing {
+            assignment: AssignmentSummaryView,
+            prompt_request: PromptRequestGuard,
+        },
+        Reserved {
+            assignment: AssignmentSummaryView,
+            prompt_request: PromptRequestGuard,
+        },
+        Resumed {
+            assignment: AssignmentSummaryView,
+            prompt_request: PromptRequestGuard,
+        },
+    }
+
+    impl CoordinatorNextResult {
+        pub(crate) fn from_outcome(
+            outcome: CoordinatorNextOutcome,
+            affordance_cursor: u64,
+            scope_action: Option<CheckoutAffordanceView>,
+            eligible_tasks: Vec<CheckoutAffordanceView>,
+            available_cycles: Vec<AvailableCycleView>,
+        ) -> Self {
+            let (mode, disposition, reason, assignment, prompt_request) = match outcome {
+                CoordinatorNextOutcome::Inspected { assignment } => (
+                    NextMode::Inspect,
+                    CheckoutDisposition::Inspected,
+                    CheckoutReason::InspectionOnly,
+                    assignment,
+                    None,
+                ),
+                CoordinatorNextOutcome::Existing {
+                    assignment,
+                    prompt_request,
+                } => (
+                    NextMode::Checkout,
+                    CheckoutDisposition::Existing,
+                    CheckoutReason::ActiveAssignment,
+                    Some(assignment),
+                    Some(prompt_request),
+                ),
+                CoordinatorNextOutcome::Reserved {
+                    assignment,
+                    prompt_request,
+                } => (
+                    NextMode::Checkout,
+                    CheckoutDisposition::Reserved,
+                    CheckoutReason::SelectedActionReserved,
+                    Some(assignment),
+                    Some(prompt_request),
+                ),
+                CoordinatorNextOutcome::Resumed {
+                    assignment,
+                    prompt_request,
+                } => (
+                    NextMode::Checkout,
+                    CheckoutDisposition::Resumed,
+                    CheckoutReason::SelectedBlockedResumed,
+                    Some(assignment),
+                    Some(prompt_request),
+                ),
+            };
+            Self {
+                mode,
+                checkout: CheckoutView {
+                    disposition,
+                    reason,
+                },
+                assignment,
+                prompt_request,
+                affordance_cursor,
+                scope_action,
+                eligible_tasks,
+                available_cycles,
+            }
+        }
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
@@ -1494,7 +1586,25 @@ pub(super) mod control_contract {
         #[schemars(length(max = 128))]
         pub(crate) items: Vec<RecoveryRecordView>,
         #[schemars(required)]
-        pub(crate) next: Option<CoordinatorStatusRequest>,
+        pub(crate) next: Option<RecoveryContinuationRequest>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct RecoveryContinuationRequest {
+        concern: RecoveryConcern,
+        path: String,
+        page: RecoveryPageInput,
+    }
+
+    impl RecoveryContinuationRequest {
+        pub(crate) fn new(path: String, page: RecoveryPageInput) -> Self {
+            Self {
+                concern: RecoveryConcern::Recovery,
+                path,
+                page,
+            }
+        }
     }
 
     /// Workspace, scope, and review-record status are concise-only. Recovery is

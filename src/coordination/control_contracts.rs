@@ -17,7 +17,9 @@ use super::{
 
 #[cfg(test)]
 use super::role::control_contract::{
-    CoordinatorNextRequest, CoordinatorNextResult, CoordinatorStatusRequest, VerificationState,
+    AssignmentSummaryView, CoordinatorNextOutcome, CoordinatorNextRequest, CoordinatorNextResult,
+    CoordinatorStatusRequest, PromptRequestGuard, RecoveryContinuationRequest, RecoveryPageInput,
+    RecoveryStatusResult, VerificationState,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +27,8 @@ pub(super) enum ControlModelError {
     InvalidPath { field: &'static str, path: String },
     InvalidReviewLevel { path: String },
     InvalidPrerequisite { path: String },
+    MissingPrerequisite { path: String },
+    UnexpectedPrerequisite { path: String },
     ReviewNotAccepted,
     ZeroValue { field: &'static str },
     ValueTooLarge { field: &'static str },
@@ -51,6 +55,18 @@ impl fmt::Display for ControlModelError {
                 write!(
                     formatter,
                     "review prerequisite '{path}' has the wrong boundary"
+                )
+            }
+            Self::MissingPrerequisite { path } => {
+                write!(
+                    formatter,
+                    "review prerequisite '{path}' has no accepted receipt"
+                )
+            }
+            Self::UnexpectedPrerequisite { path } => {
+                write!(
+                    formatter,
+                    "accepted review receipt '{path}' is not applicable"
                 )
             }
             Self::ReviewNotAccepted => formatter
@@ -171,6 +187,7 @@ impl AcceptedReviewReceipt {
 pub(super) struct FrozenReviewBasis {
     level: ReviewLevel,
     path: HierarchyPath,
+    applicable_prerequisites: Vec<HierarchyPath>,
     prerequisites: Vec<AcceptedReviewReceipt>,
     git_evidence_digest: String,
     semantic_digest: String,
@@ -180,6 +197,7 @@ impl FrozenReviewBasis {
     pub(super) fn freeze(
         level: ReviewLevel,
         path: HierarchyPath,
+        mut applicable_prerequisites: Vec<HierarchyPath>,
         mut prerequisites: Vec<AcceptedReviewReceipt>,
         git_evidence_digest: impl Into<String>,
     ) -> Result<Self, ControlModelError> {
@@ -189,10 +207,39 @@ impl FrozenReviewBasis {
             });
         }
         let required = level.prerequisite();
-        if required.is_none() && !prerequisites.is_empty() {
-            return Err(ControlModelError::InvalidPrerequisite {
-                path: prerequisites[0].path.to_string(),
+        if required.is_none() {
+            if let Some(prerequisite) = applicable_prerequisites.first() {
+                return Err(ControlModelError::InvalidPrerequisite {
+                    path: prerequisite.to_string(),
+                });
+            }
+            if let Some(receipt) = prerequisites.first() {
+                return Err(ControlModelError::UnexpectedPrerequisite {
+                    path: receipt.path.to_string(),
+                });
+            }
+        } else if applicable_prerequisites.is_empty() {
+            return Err(ControlModelError::EmptyList {
+                field: "applicable review prerequisites",
             });
+        }
+        for prerequisite in &applicable_prerequisites {
+            if Some(ReviewLevel::for_path(prerequisite)?) != required
+                || review_parent(prerequisite) != Some(path.clone())
+            {
+                return Err(ControlModelError::InvalidPrerequisite {
+                    path: prerequisite.to_string(),
+                });
+            }
+        }
+        applicable_prerequisites.sort();
+        for pair in applicable_prerequisites.windows(2) {
+            if pair[0] == pair[1] {
+                return Err(ControlModelError::Duplicate {
+                    field: "applicable review prerequisites",
+                    value: pair[0].to_string(),
+                });
+            }
         }
         for receipt in &prerequisites {
             if Some(receipt.level) != required || review_parent(&receipt.path) != Some(path.clone())
@@ -211,18 +258,37 @@ impl FrozenReviewBasis {
                 });
             }
         }
+        for prerequisite in &applicable_prerequisites {
+            if !prerequisites
+                .iter()
+                .any(|receipt| receipt.path == *prerequisite)
+            {
+                return Err(ControlModelError::MissingPrerequisite {
+                    path: prerequisite.to_string(),
+                });
+            }
+        }
+        for receipt in &prerequisites {
+            if !applicable_prerequisites.contains(&receipt.path) {
+                return Err(ControlModelError::UnexpectedPrerequisite {
+                    path: receipt.path.to_string(),
+                });
+            }
+        }
         let git_evidence_digest =
             semantic_digest("git_evidence_digest", git_evidence_digest.into())?;
         #[derive(Serialize)]
         struct DigestBasis<'a> {
             level: ReviewLevel,
             path: &'a HierarchyPath,
+            applicable_prerequisites: &'a [HierarchyPath],
             prerequisites: &'a [AcceptedReviewReceipt],
             git_evidence_digest: &'a str,
         }
         let encoded = serde_json::to_vec(&DigestBasis {
             level,
             path: &path,
+            applicable_prerequisites: &applicable_prerequisites,
             prerequisites: &prerequisites,
             git_evidence_digest: &git_evidence_digest,
         })
@@ -230,6 +296,7 @@ impl FrozenReviewBasis {
         Ok(Self {
             level,
             path,
+            applicable_prerequisites,
             prerequisites,
             git_evidence_digest,
             semantic_digest: sha256::digest_hex(&encoded),
@@ -721,6 +788,48 @@ fn central_loop_contracts_close_unions_bounds_and_unknown_fields() {
         }))
         .is_err()
     );
+    for concern in ["review_records", "recovery"] {
+        serde_json::from_value::<CoordinatorStatusRequest>(serde_json::json!({
+            "concern": concern,
+            "path": "P01"
+        }))
+        .expect("omitting the whole page selects the first-page default");
+        assert!(
+            serde_json::from_value::<CoordinatorStatusRequest>(serde_json::json!({
+                "concern": concern,
+                "path": "P01",
+                "page": null
+            }))
+            .is_err(),
+            "{concern} must reject an explicit null page"
+        );
+        assert!(
+            serde_json::from_value::<CoordinatorStatusRequest>(serde_json::json!({
+                "concern": concern,
+                "path": "P01",
+                "page": {"limit": 128}
+            }))
+            .is_err(),
+            "{concern} must reject a partial page"
+        );
+        assert!(
+            serde_json::from_value::<CoordinatorStatusRequest>(serde_json::json!({
+                "concern": concern,
+                "path": "P01",
+                "page": {
+                    "review_cursor": null,
+                    "finding_after": null,
+                    "evidence_after": null,
+                    "recovery_cursor": null,
+                    "after": null,
+                    "limit": 128,
+                    "unknown": true
+                }
+            }))
+            .is_err(),
+            "{concern} must reject unknown page fields"
+        );
+    }
     assert!(
         serde_json::from_value::<CoordinatorStatusRequest>(serde_json::json!({
             "concern": "recovery",
@@ -828,9 +937,20 @@ fn central_loop_contracts_close_unions_bounds_and_unknown_fields() {
         serde_json::to_value(schemars::schema_for!(CoordinatorNextResult)).expect("next schema");
     let create_schema = serde_json::to_value(schemars::schema_for!(CoordinatorCreateRequest))
         .expect("create schema");
+    let recovery_schema =
+        serde_json::to_value(schemars::schema_for!(RecoveryStatusResult)).expect("recovery schema");
     for schema in [&status_schema, &next_schema, &create_schema] {
         assert_schema_objects_are_closed(schema);
     }
+    let page_schemas = property_schemas(&status_schema, "page");
+    assert_eq!(page_schemas.len(), 2);
+    assert!(
+        page_schemas
+            .iter()
+            .all(|schema| !directly_allows_null(schema)),
+        "status page schemas permit omission but not explicit null"
+    );
+    assert_eq!(optional_property_objects(&status_schema, "page"), (2, true));
     assert!(schema_contains(
         schema_values(&status_schema),
         "maximum",
@@ -846,6 +966,72 @@ fn central_loop_contracts_close_unions_bounds_and_unknown_fields() {
         "maximum",
         i64::MAX
     ));
+    assert!(schema_contains(
+        &recovery_schema,
+        "enum",
+        serde_json::json!(["recovery"])
+    ));
+    assert!(!schema_contains(
+        &recovery_schema,
+        "enum",
+        serde_json::json!(["workspace"])
+    ));
+    assert_eq!(
+        optional_property_objects(&recovery_schema, "page"),
+        (1, false)
+    );
+
+    let inspected = CoordinatorNextResult::from_outcome(
+        CoordinatorNextOutcome::Inspected { assignment: None },
+        7,
+        None,
+        Vec::new(),
+        Vec::new(),
+    );
+    assert_eq!(
+        serde_json::to_value(inspected).expect("serialize inspected result"),
+        serde_json::json!({
+            "mode": "inspect",
+            "checkout": {"disposition": "inspected", "reason": "inspection_only"},
+            "assignment": null,
+            "prompt_request": null,
+            "affordance_cursor": 7,
+            "scope_action": null,
+            "eligible_tasks": [],
+            "available_cycles": []
+        })
+    );
+
+    let checked_out = CoordinatorNextResult::from_outcome(
+        CoordinatorNextOutcome::Existing {
+            assignment: assignment_summary(),
+            prompt_request: PromptRequestGuard {
+                path: "P01/I01/S01/C01/T01".to_owned(),
+                generation: 2,
+                context_digest: digest('a'),
+            },
+        },
+        8,
+        None,
+        Vec::new(),
+        Vec::new(),
+    );
+    let checked_out = serde_json::to_value(checked_out).expect("serialize checkout result");
+    assert_eq!(checked_out["mode"], "checkout");
+    assert_eq!(checked_out["checkout"]["disposition"], "existing");
+    assert_eq!(checked_out["checkout"]["reason"], "active_assignment");
+    assert_eq!(checked_out["prompt_request"]["path"], "P01/I01/S01/C01/T01");
+
+    let recovery_next =
+        RecoveryContinuationRequest::new("P01".to_owned(), RecoveryPageInput::default());
+    assert_eq!(
+        serde_json::to_value(recovery_next).expect("serialize recovery continuation"),
+        serde_json::json!({
+            "concern": "recovery",
+            "path": "P01",
+            "page": {"recovery_cursor": null, "after": null, "limit": 128}
+        })
+    );
 }
 
 #[test]
@@ -856,9 +1042,23 @@ fn review_graph_excludes_sequences_and_requires_accepted_receipts() {
     let task_one = accepted_receipt("P01/I01/S01/C01/T10", 2, "receipt-10");
     let task_two = accepted_receipt("P01/I01/S01/C01/T02", 3, "receipt-02");
     let cycle = HierarchyPath::parse("P01/I01/S01/C01").expect("cycle path");
+    assert!(
+        FrozenReviewBasis::freeze(
+            ReviewLevel::Cycle,
+            cycle.clone(),
+            vec![],
+            vec![],
+            digest('9')
+        )
+        .is_err(),
+        "a cycle review cannot freeze without accepted task receipts"
+    );
+    let task_one_path = HierarchyPath::parse("P01/I01/S01/C01/T10").expect("task path");
+    let task_two_path = HierarchyPath::parse("P01/I01/S01/C01/T02").expect("task path");
     let first = FrozenReviewBasis::freeze(
         ReviewLevel::Cycle,
         cycle.clone(),
+        vec![task_one_path.clone(), task_two_path.clone()],
         vec![task_one.clone(), task_two.clone()],
         digest('9'),
     )
@@ -866,6 +1066,7 @@ fn review_graph_excludes_sequences_and_requires_accepted_receipts() {
     let second = FrozenReviewBasis::freeze(
         ReviewLevel::Cycle,
         cycle,
+        vec![task_two_path.clone(), task_one_path.clone()],
         vec![task_two, task_one],
         digest('9'),
     )
@@ -875,6 +1076,100 @@ fn review_graph_excludes_sequences_and_requires_accepted_receipts() {
         first.prerequisite_paths(),
         ["P01/I01/S01/C01/T02", "P01/I01/S01/C01/T10"]
     );
+
+    let task_one = accepted_receipt("P01/I01/S01/C01/T10", 2, "receipt-10");
+    let task_two = accepted_receipt("P01/I01/S01/C01/T02", 3, "receipt-02");
+    let cycle = HierarchyPath::parse("P01/I01/S01/C01").expect("cycle path");
+    assert!(
+        FrozenReviewBasis::freeze(
+            ReviewLevel::Cycle,
+            cycle.clone(),
+            vec![task_one_path.clone(), task_two_path.clone()],
+            vec![task_one.clone()],
+            digest('9'),
+        )
+        .is_err()
+    );
+    assert!(
+        FrozenReviewBasis::freeze(
+            ReviewLevel::Cycle,
+            cycle.clone(),
+            vec![task_one_path.clone()],
+            vec![task_one.clone(), task_two.clone()],
+            digest('9'),
+        )
+        .is_err()
+    );
+    assert!(
+        FrozenReviewBasis::freeze(
+            ReviewLevel::Cycle,
+            cycle.clone(),
+            vec![task_one_path.clone(), task_one_path.clone()],
+            vec![task_one.clone()],
+            digest('9'),
+        )
+        .is_err()
+    );
+    assert!(
+        FrozenReviewBasis::freeze(
+            ReviewLevel::Cycle,
+            cycle.clone(),
+            vec![task_one_path.clone()],
+            vec![task_one.clone(), task_one.clone()],
+            digest('9'),
+        )
+        .is_err()
+    );
+    assert!(
+        FrozenReviewBasis::freeze(
+            ReviewLevel::Cycle,
+            cycle,
+            vec![HierarchyPath::parse("P01/I01/S01/C01").expect("wrong-level cycle path")],
+            vec![task_one],
+            digest('9'),
+        )
+        .is_err()
+    );
+
+    let initiative = HierarchyPath::parse("P01/I01").expect("initiative path");
+    let cycle_path = HierarchyPath::parse("P01/I01/S01/C01").expect("cycle path");
+    let cycle_receipt = accepted_receipt("P01/I01/S01/C01", 1, "receipt-cycle");
+    let project = HierarchyPath::parse("P01").expect("project path");
+    let initiative_path = HierarchyPath::parse("P01/I01").expect("initiative path");
+    let initiative_receipt = accepted_receipt("P01/I01", 1, "receipt-initiative");
+    for (level, parent) in [
+        (ReviewLevel::Initiative, initiative.clone()),
+        (ReviewLevel::Project, project.clone()),
+    ] {
+        assert!(
+            FrozenReviewBasis::freeze(level, parent, vec![], vec![], digest('9')).is_err(),
+            "every non-task review requires at least one applicable child"
+        );
+    }
+    FrozenReviewBasis::freeze(
+        ReviewLevel::Initiative,
+        initiative,
+        vec![cycle_path],
+        vec![cycle_receipt],
+        digest('9'),
+    )
+    .expect("initiative freezes its complete accepted cycle set");
+    FrozenReviewBasis::freeze(
+        ReviewLevel::Project,
+        project,
+        vec![initiative_path],
+        vec![initiative_receipt],
+        digest('9'),
+    )
+    .expect("project freezes its complete accepted initiative set");
+    FrozenReviewBasis::freeze(
+        ReviewLevel::Task,
+        task_two_path,
+        vec![],
+        vec![],
+        digest('9'),
+    )
+    .expect("task review retains its exact implementation and Git evidence basis");
 
     let rejected = ReviewDecision::changes_requested("evidence-rejected");
     assert!(
@@ -971,6 +1266,31 @@ fn reference() -> super::role::CoordinatorCreateReference {
     }
 }
 
+#[cfg(test)]
+fn assignment_summary() -> AssignmentSummaryView {
+    AssignmentSummaryView {
+        path: "P01/I01/S01/C01/T01".to_owned(),
+        title: "Task".to_owned(),
+        objective_excerpt: "Implement the task".to_owned(),
+        generation: 2,
+        role: super::role::RoleInput::Worker,
+        action: super::role::ActionInput::Implement,
+        stage: super::role::LifecycleStageInput::Implementation,
+        state: super::role::AssignmentStateInput::CheckedOut,
+        context_digest: digest('a'),
+        planning_snapshot_digest: digest('b'),
+        repository_basis: super::role::RepositoryBasisView {
+            repository_root: "/repo".to_owned(),
+            worktree_root: "/repo".to_owned(),
+            branch: "main".to_owned(),
+            base_commit: "a".repeat(40),
+            base_tree: "b".repeat(40),
+            status_digest: digest('c'),
+            authorized_write_paths: vec!["src/coordination".to_owned()],
+        },
+    }
+}
+
 fn digest(character: char) -> String {
     format!("sha256:{}", character.to_string().repeat(64))
 }
@@ -1000,6 +1320,93 @@ fn assert_schema_objects_are_closed(schema: &serde_json::Value) {
 
 fn schema_values(schema: &serde_json::Value) -> &serde_json::Value {
     schema
+}
+
+fn property_schemas<'a>(
+    schema: &'a serde_json::Value,
+    property: &str,
+) -> Vec<&'a serde_json::Value> {
+    fn visit<'a>(
+        schema: &'a serde_json::Value,
+        property: &str,
+        matches: &mut Vec<&'a serde_json::Value>,
+    ) {
+        match schema {
+            serde_json::Value::Object(object) => {
+                if let Some(value) = object
+                    .get("properties")
+                    .and_then(serde_json::Value::as_object)
+                    .and_then(|properties| properties.get(property))
+                {
+                    matches.push(value);
+                }
+                for value in object.values() {
+                    visit(value, property, matches);
+                }
+            }
+            serde_json::Value::Array(values) => {
+                for value in values {
+                    visit(value, property, matches);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut matches = Vec::new();
+    visit(schema, property, &mut matches);
+    matches
+}
+
+fn directly_allows_null(schema: &serde_json::Value) -> bool {
+    let is_null_type = |candidate: &serde_json::Value| match candidate.get("type") {
+        Some(serde_json::Value::String(kind)) => kind == "null",
+        Some(serde_json::Value::Array(kinds)) => kinds.iter().any(|kind| kind == "null"),
+        _ => false,
+    };
+    is_null_type(schema)
+        || ["anyOf", "oneOf"]
+            .into_iter()
+            .filter_map(|key| schema.get(key).and_then(serde_json::Value::as_array))
+            .flatten()
+            .any(is_null_type)
+}
+
+fn optional_property_objects(schema: &serde_json::Value, property: &str) -> (usize, bool) {
+    fn visit(schema: &serde_json::Value, property: &str, count: &mut usize, optional: &mut bool) {
+        match schema {
+            serde_json::Value::Object(object) => {
+                if object
+                    .get("properties")
+                    .and_then(serde_json::Value::as_object)
+                    .is_some_and(|properties| properties.contains_key(property))
+                {
+                    *count += 1;
+                    if object
+                        .get("required")
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|required| required.iter().any(|value| value == property))
+                    {
+                        *optional = false;
+                    }
+                }
+                for value in object.values() {
+                    visit(value, property, count, optional);
+                }
+            }
+            serde_json::Value::Array(values) => {
+                for value in values {
+                    visit(value, property, count, optional);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut count = 0;
+    let mut optional = true;
+    visit(schema, property, &mut count, &mut optional);
+    (count, optional)
 }
 
 fn schema_contains(
