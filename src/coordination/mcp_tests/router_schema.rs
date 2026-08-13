@@ -2,6 +2,32 @@ use super::support::*;
 use super::*;
 
 #[test]
+fn materialization_size_failures_use_closed_nonretryable_codes() {
+    for (error, expected) in [
+        (
+            LifecycleError::MaterializationRequestTooLarge {
+                maximum: MAX_PUBLIC_PAYLOAD_BYTES,
+                observed: MAX_PUBLIC_PAYLOAD_BYTES + 1,
+            },
+            "request_too_large",
+        ),
+        (
+            LifecycleError::MaterializationResponseTooLarge {
+                maximum: MAX_PUBLIC_PAYLOAD_BYTES,
+                observed: MAX_PUBLIC_PAYLOAD_BYTES + 1,
+            },
+            "response_too_large",
+        ),
+    ] {
+        let ToolError::Authority(failure) = create_lifecycle_error(error, None, None, None) else {
+            panic!("materialization size failure used the wrong envelope");
+        };
+        assert_eq!(failure.failure.code, expected);
+        assert!(!failure.failure.retryable);
+    }
+}
+
+#[test]
 fn invalid_dashboard_binding_preserves_parse_source_and_readable_display() {
     let error = validate_dashboard_info(&DashboardInfo {
         dashboard_url: "http://not-an-address/dashboard".into(),

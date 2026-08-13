@@ -127,4 +127,14 @@ mod tests {
     async fn live_retry_rejects_corrupt_materialization_authority_without_mutation() {
         crate::coordination::lifecycle::sequence_availability::tests::verify_live_retry_rejects_corrupt_materialization_authority_without_mutation().await;
     }
+
+    #[tokio::test]
+    async fn materialization_receipt_requires_current_incarnation_and_project_binding() {
+        crate::coordination::lifecycle::sequence_availability::tests::verify_materialization_receipt_requires_current_incarnation_and_project_binding().await;
+    }
+
+    #[tokio::test]
+    async fn materialization_preflight_enforces_exact_one_mib_boundaries_before_mutation() {
+        crate::coordination::lifecycle::sequence_availability::tests::verify_materialization_preflight_enforces_exact_one_mib_boundaries_before_mutation().await;
+    }
 }

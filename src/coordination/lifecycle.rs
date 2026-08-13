@@ -185,6 +185,14 @@ pub(super) enum LifecycleError {
         maximum: usize,
         observed: usize,
     },
+    MaterializationRequestTooLarge {
+        maximum: usize,
+        observed: usize,
+    },
+    MaterializationResponseTooLarge {
+        maximum: usize,
+        observed: usize,
+    },
     IssueReferenceBackend(String),
     UnknownIssue(IssueId),
     Issue(IssueModelError),
@@ -331,6 +339,14 @@ impl fmt::Display for LifecycleError {
             Self::IssueResponseTooLarge { maximum, observed } => write!(
                 formatter,
                 "complete issue response is {observed} bytes; the maximum is {maximum}"
+            ),
+            Self::MaterializationRequestTooLarge { maximum, observed } => write!(
+                formatter,
+                "canonical materialization request is {observed} bytes; the maximum is {maximum}"
+            ),
+            Self::MaterializationResponseTooLarge { maximum, observed } => write!(
+                formatter,
+                "complete materialization receipt is {observed} bytes; the maximum is {maximum}"
             ),
             Self::IssueReferenceBackend(reason) => {
                 write!(formatter, "issue reference validation failed: {reason}")

@@ -22,8 +22,8 @@ use crate::coordination::{
     role::{
         CoordinatorCreateReference,
         control_contract::{
-            CycleMaterializedKind, CycleMaterializedOperation, CycleMaterializedReceipt,
-            PredecessorPublicationInput,
+            CoordinatorCreateRequest, CycleMaterializedKind, CycleMaterializedOperation,
+            CycleMaterializedReceipt, MAX_PUBLIC_PAYLOAD_BYTES, PredecessorPublicationInput,
         },
     },
     sha256,
@@ -61,35 +61,25 @@ pub(in crate::coordination) struct CycleMaterializedEvent {
 }
 
 impl CoordinationStore {
-    /// Receipt lookup deliberately precedes workspace, cursor, authorization, and readiness guards.
-    pub(in crate::coordination) async fn cycle_materialization_receipt(
-        &self,
-        command: &AuthoredCycleMaterialization,
-    ) -> Result<Option<CycleMaterializedReceipt>, LifecycleError> {
-        let connection = self.database.connect()?;
-        exact_receipt(&connection, command).await
-    }
-
     pub(in crate::coordination) async fn materialize_cycle(
         &self,
         command: AuthoredCycleMaterialization,
         actor: FrozenWorkspaceAuthority,
         target: FrozenWorkspaceAuthority,
     ) -> Result<CycleMaterializedReceipt, LifecycleError> {
+        let prepared_result = preflight_materialization(&command, &actor, &target)?;
         let _planning_transition = self.planning_transition_guard().await;
         let _writer = self.writer.lock().await;
 
         let mut connection = self.database.connect()?;
-        if let Some(receipt) = exact_receipt(&connection, &command).await? {
-            return Ok(receipt);
-        }
         let transaction = begin_mutation(
             &mut connection,
             MutationProcedure::MaterializeCycle,
             MutationClassification::LifecycleCycleMaterialized,
         )
         .await?;
-        let attempt = materialize_in_transaction(&transaction, command, actor, target).await;
+        let attempt =
+            materialize_in_transaction(&transaction, command, actor, target, prepared_result).await;
         match attempt {
             Ok(result) => {
                 transaction.commit().await?;
@@ -106,6 +96,8 @@ impl CoordinationStore {
 async fn exact_receipt(
     connection: &Connection,
     command: &AuthoredCycleMaterialization,
+    actor: &FrozenWorkspaceAuthority,
+    target: &FrozenWorkspaceAuthority,
 ) -> Result<Option<CycleMaterializedReceipt>, LifecycleError> {
     super::decode_role_events(connection).await?;
     let mut rows = connection
@@ -113,9 +105,13 @@ async fn exact_receipt(
             "SELECT sequence, event_id, workspace_sequence, workspace_id,
                     command_digest, command_json, payload_json
              FROM coordination_role_events
-             WHERE command_kind = 'cycle_materialized' AND subject_path = ?
+             WHERE workspace_id = ? AND command_kind = 'cycle_materialized'
+               AND subject_path = ?
              ORDER BY sequence",
-            vec![Value::Text(command.path.to_string())],
+            vec![
+                Value::Text(target.workspace_id.to_string()),
+                Value::Text(command.path.to_string()),
+            ],
         )
         .await?;
     let mut receipt = None;
@@ -157,6 +153,8 @@ async fn exact_receipt(
         )
         .await?;
         if materialization.command == *command
+            && materialization.actor == *actor
+            && materialization.target == *target
             && receipt.replace(materialization.result.clone()).is_some()
         {
             return Err(LifecycleError::Corrupt(
@@ -170,24 +168,153 @@ async fn exact_receipt(
 fn canonical_materialization_receipt(
     event: &CycleMaterializedEvent,
 ) -> Result<CycleMaterializedReceipt, LifecycleError> {
+    materialization_result(&event.command, &event.actor, &event.target)
+}
+
+fn materialization_request(command: &AuthoredCycleMaterialization) -> CoordinatorCreateRequest {
+    CoordinatorCreateRequest::MaterializeCycle {
+        path: command.path.to_string(),
+        expected_workspace_cursor: command.expected_workspace_cursor.get(),
+        authorization: command.authorization.clone(),
+        sequence_path: command.sequence_path.to_string(),
+        sequence_generation: command.sequence_generation,
+        sequence_digest: command.sequence_digest.clone(),
+        predecessor_publications: command.predecessor_publications.clone(),
+        availability_digest: command.availability_digest.clone(),
+    }
+}
+
+pub(in crate::coordination) fn canonical_request_bytes(
+    command: &AuthoredCycleMaterialization,
+) -> Result<usize, LifecycleError> {
+    Ok(serde_json::to_vec(&materialization_request(command))?.len())
+}
+
+pub(in crate::coordination) fn preflight_request(
+    command: &AuthoredCycleMaterialization,
+) -> Result<(), LifecycleError> {
+    let observed = canonical_request_bytes(command)?;
+    if observed > MAX_PUBLIC_PAYLOAD_BYTES {
+        return Err(LifecycleError::MaterializationRequestTooLarge {
+            maximum: MAX_PUBLIC_PAYLOAD_BYTES,
+            observed,
+        });
+    }
+    Ok(())
+}
+
+fn materialization_result(
+    command: &AuthoredCycleMaterialization,
+    actor: &FrozenWorkspaceAuthority,
+    target: &FrozenWorkspaceAuthority,
+) -> Result<CycleMaterializedReceipt, LifecycleError> {
     Ok(CycleMaterializedReceipt {
         operation: CycleMaterializedOperation::CycleMaterialized,
         kind: CycleMaterializedKind::Cycle,
-        path: event.command.path.to_string(),
+        path: command.path.to_string(),
         generation: 1,
-        workspace_cursor: event
-            .command
-            .expected_workspace_cursor
-            .checked_next()?
-            .get(),
-        actor_workspace: event.actor.provenance_key.clone(),
-        target_workspace: event.target.provenance_key.clone(),
-        sequence_path: event.command.sequence_path.to_string(),
-        sequence_generation: event.command.sequence_generation,
-        sequence_digest: event.command.sequence_digest.clone(),
-        predecessor_publications: event.command.predecessor_publications.clone(),
-        availability_digest: event.command.availability_digest.clone(),
+        workspace_cursor: command.expected_workspace_cursor.checked_next()?.get(),
+        actor_workspace: actor.provenance_key.clone(),
+        target_workspace: target.provenance_key.clone(),
+        sequence_path: command.sequence_path.to_string(),
+        sequence_generation: command.sequence_generation,
+        sequence_digest: command.sequence_digest.clone(),
+        predecessor_publications: command.predecessor_publications.clone(),
+        availability_digest: command.availability_digest.clone(),
     })
+}
+
+#[cfg(test)]
+pub(in crate::coordination) fn materialization_result_for_test(
+    command: &AuthoredCycleMaterialization,
+    actor: &FrozenWorkspaceAuthority,
+    target: &FrozenWorkspaceAuthority,
+) -> Result<CycleMaterializedReceipt, LifecycleError> {
+    materialization_result(command, actor, target)
+}
+
+#[cfg(test)]
+pub(in crate::coordination) fn canonical_result_bytes(
+    command: &AuthoredCycleMaterialization,
+    actor: &FrozenWorkspaceAuthority,
+    target: &FrozenWorkspaceAuthority,
+) -> Result<usize, LifecycleError> {
+    Ok(serde_json::to_vec(&materialization_result(command, actor, target)?)?.len())
+}
+
+fn preflight_materialization(
+    command: &AuthoredCycleMaterialization,
+    actor: &FrozenWorkspaceAuthority,
+    target: &FrozenWorkspaceAuthority,
+) -> Result<CycleMaterializedReceipt, LifecycleError> {
+    preflight_request(command)?;
+    let result = materialization_result(command, actor, target)?;
+    preflight_result(&result)?;
+    Ok(result)
+}
+
+pub(in crate::coordination) fn preflight_result(
+    result: &CycleMaterializedReceipt,
+) -> Result<(), LifecycleError> {
+    let observed = serde_json::to_vec(result)?.len();
+    if observed > MAX_PUBLIC_PAYLOAD_BYTES {
+        return Err(LifecycleError::MaterializationResponseTooLarge {
+            maximum: MAX_PUBLIC_PAYLOAD_BYTES,
+            observed,
+        });
+    }
+    Ok(())
+}
+
+async fn validate_current_materialization_authority(
+    connection: &Connection,
+    command: &AuthoredCycleMaterialization,
+    actor: &FrozenWorkspaceAuthority,
+    target: &FrozenWorkspaceAuthority,
+) -> Result<(), LifecycleError> {
+    validate_command_shape(command)?;
+    if command.actor_workspace != actor.provenance_key {
+        return Err(LifecycleError::AuthorizationDenied(
+            "cycle materialization actor does not match the submitted affordance".into(),
+        ));
+    }
+    let current_actor = super::workspace_runtime_for_provenance(connection, &actor.provenance_key)
+        .await?
+        .ok_or_else(|| {
+            LifecycleError::AuthorizationDenied(
+                "materialization actor workspace incarnation is stale".into(),
+            )
+        })?;
+    if super::frozen_workspace(&current_actor) != *actor {
+        return Err(LifecycleError::AuthorizationDenied(
+            "materialization actor workspace incarnation is stale".into(),
+        ));
+    }
+    let current_target =
+        super::workspace_runtime_for_provenance(connection, &target.provenance_key)
+            .await?
+            .ok_or_else(|| {
+                LifecycleError::AuthorizationDenied(
+                    "materialization target workspace incarnation is stale".into(),
+                )
+            })?;
+    if super::frozen_workspace(&current_target) != *target {
+        return Err(LifecycleError::AuthorizationDenied(
+            "materialization target workspace incarnation is stale".into(),
+        ));
+    }
+    let project = super::project_of(&command.sequence_path);
+    let binding =
+        super::read_project_execution_binding(connection, &target.workspace_id, &project).await?;
+    if binding.workspace_id != actor.workspace_id
+        || binding.incarnation != actor.incarnation
+        || binding.provenance_key != actor.provenance_key
+    {
+        return Err(LifecycleError::AuthorizationDenied(
+            "materialization sequence project execution binding is stale or revoked".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_materialization_event(
@@ -427,15 +554,16 @@ async fn materialize_in_transaction(
     command: AuthoredCycleMaterialization,
     actor: FrozenWorkspaceAuthority,
     target: FrozenWorkspaceAuthority,
+    prepared_result: CycleMaterializedReceipt,
 ) -> Result<CycleMaterializedReceipt, LifecycleError> {
-    if let Some(receipt) = exact_receipt(connection, &command).await? {
+    validate_current_materialization_authority(connection, &command, &actor, &target).await?;
+    if let Some(receipt) = exact_receipt(connection, &command, &actor, &target).await? {
+        if receipt != prepared_result {
+            return Err(LifecycleError::Corrupt(
+                "materialization retry receipt differs from its complete preflight".into(),
+            ));
+        }
         return Ok(receipt);
-    }
-    validate_command_shape(&command)?;
-    if actor.provenance_key != command.actor_workspace {
-        return Err(LifecycleError::AuthorizationDenied(
-            "cycle materialization authorization does not match the submitted affordance".into(),
-        ));
     }
     let workspace_id = target.workspace_id.clone();
     let availability = current_exact_availability(connection, &workspace_id, &command).await?;
@@ -461,20 +589,12 @@ async fn materialize_in_transaction(
     .await?;
     let document_id = DocumentId::generate();
     let event_id = EventId::generate();
-    let result = CycleMaterializedReceipt {
-        operation: CycleMaterializedOperation::CycleMaterialized,
-        kind: CycleMaterializedKind::Cycle,
-        path: command.path.to_string(),
-        generation: 1,
-        workspace_cursor: next_cursor.get(),
-        actor_workspace: actor.provenance_key.clone(),
-        target_workspace: target.provenance_key.clone(),
-        sequence_path: command.sequence_path.to_string(),
-        sequence_generation: command.sequence_generation,
-        sequence_digest: command.sequence_digest.clone(),
-        predecessor_publications: command.predecessor_publications.clone(),
-        availability_digest: command.availability_digest.clone(),
-    };
+    if prepared_result.workspace_cursor != next_cursor.get() {
+        return Err(LifecycleError::Corrupt(
+            "materialization preflight cursor differs from the live cursor".into(),
+        ));
+    }
+    let result = prepared_result;
     let event = CycleMaterializedEvent {
         command: command.clone(),
         actor,

@@ -687,8 +687,8 @@ pub(in crate::coordination) mod tests {
     use crate::coordination::{
         domain::{
             CanonicalRepositoryRoot, DocumentId, DocumentRevisionId, EntityId, EventId,
-            FrozenWorkspaceAuthority, GitOperationId, PlanningSnapshotId, WorkspaceId,
-            WorkspaceIncarnationId, WorkspaceProvenanceKey,
+            FrozenWorkspaceAuthority, GitOperationId, PlanningSnapshotId, RepositoryId,
+            WorkspaceId, WorkspaceIncarnationId, WorkspaceProvenanceKey,
         },
         git_publication::{PublicationTarget, RemoteName},
         path::{HierarchyPath, RevisionPath},
@@ -881,6 +881,206 @@ pub(in crate::coordination) mod tests {
                 "{corruption} retry changed materialization state"
             );
         }
+    }
+
+    pub(in crate::coordination) async fn verify_materialization_receipt_requires_current_incarnation_and_project_binding()
+     {
+        let fixture = AvailabilityFixture::new(&[]).await;
+        let (actor, cursor) = fixture.install_materialization_authority().await;
+        let command = fixture.materialization_command(&actor, cursor).await;
+        let receipt = fixture
+            .store
+            .materialize_cycle(command.clone(), actor.clone(), actor.clone())
+            .await
+            .expect("initial materialization");
+        let current_retry = fixture
+            .store
+            .materialize_cycle(command.clone(), actor.clone(), actor.clone())
+            .await
+            .expect("current-incarnation exact retry");
+        assert_eq!(
+            serde_json::to_vec(&current_retry).unwrap(),
+            serde_json::to_vec(&receipt).unwrap()
+        );
+
+        fixture.retarget_project_execution().await;
+        let before = fixture.materialization_state(&command.path).await;
+        let error = fixture
+            .store
+            .materialize_cycle(command, actor.clone(), actor)
+            .await
+            .expect_err("receipt from revoked project binding must not return");
+        assert!(
+            error.to_string().contains("authorized") || error.to_string().contains("stale"),
+            "revoked binding returned the wrong error: {error}"
+        );
+        assert_eq!(
+            fixture
+                .materialization_state(&HierarchyPath::parse("P09/I01/S01/C01").unwrap())
+                .await,
+            before
+        );
+    }
+
+    pub(in crate::coordination) async fn verify_materialization_preflight_enforces_exact_one_mib_boundaries_before_mutation()
+     {
+        use crate::coordination::{
+            lifecycle::{LifecycleError, sequence_materialization as materialization},
+            role::control_contract::MAX_PUBLIC_PAYLOAD_BYTES,
+        };
+
+        let fixture = AvailabilityFixture::new(&[]).await;
+        let (actor, cursor) = fixture.install_materialization_authority().await;
+        let base = fixture.materialization_command(&actor, cursor).await;
+
+        for size in [
+            MAX_PUBLIC_PAYLOAD_BYTES - 1,
+            MAX_PUBLIC_PAYLOAD_BYTES,
+            MAX_PUBLIC_PAYLOAD_BYTES + 1,
+        ] {
+            let command = materialization_command_with_request_bytes(base.clone(), size);
+            assert_eq!(
+                materialization::canonical_request_bytes(&command).unwrap(),
+                size
+            );
+            let result = materialization::preflight_request(&command);
+            if size <= MAX_PUBLIC_PAYLOAD_BYTES {
+                result.expect("at-or-below-limit request preflight");
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(LifecycleError::MaterializationRequestTooLarge {
+                        maximum: MAX_PUBLIC_PAYLOAD_BYTES,
+                        observed
+                    }) if observed == size
+                ));
+            }
+        }
+        for size in [
+            MAX_PUBLIC_PAYLOAD_BYTES - 1,
+            MAX_PUBLIC_PAYLOAD_BYTES,
+            MAX_PUBLIC_PAYLOAD_BYTES + 1,
+        ] {
+            let command = materialization_command_with_result_bytes(base.clone(), &actor, size);
+            let result =
+                materialization::materialization_result_for_test(&command, &actor, &actor).unwrap();
+            let preflight = materialization::preflight_result(&result);
+            if size <= MAX_PUBLIC_PAYLOAD_BYTES {
+                preflight.expect("at-or-below-limit result preflight");
+            } else {
+                assert!(matches!(
+                    preflight,
+                    Err(LifecycleError::MaterializationResponseTooLarge {
+                        maximum: MAX_PUBLIC_PAYLOAD_BYTES,
+                        observed
+                    }) if observed == size
+                ));
+            }
+        }
+
+        let oversized =
+            materialization_command_with_request_bytes(base.clone(), MAX_PUBLIC_PAYLOAD_BYTES + 1);
+        let before = fixture.unmaterialized_state(&base.path).await;
+        let error = fixture
+            .store
+            .materialize_cycle(oversized, actor.clone(), actor.clone())
+            .await
+            .expect_err("oversized request");
+        assert!(matches!(
+            error,
+            LifecycleError::MaterializationRequestTooLarge { .. }
+        ));
+        assert_eq!(fixture.unmaterialized_state(&base.path).await, before);
+
+        let response_oversized = materialization_command_with_result_bytes(
+            base.clone(),
+            &actor,
+            MAX_PUBLIC_PAYLOAD_BYTES + 1,
+        );
+        assert!(
+            materialization::canonical_request_bytes(&response_oversized).unwrap()
+                <= MAX_PUBLIC_PAYLOAD_BYTES,
+            "response-overflow fixture must retain an admissible request"
+        );
+        let error = fixture
+            .store
+            .materialize_cycle(response_oversized, actor.clone(), actor.clone())
+            .await
+            .expect_err("oversized response");
+        assert!(matches!(
+            error,
+            LifecycleError::MaterializationResponseTooLarge { .. }
+        ));
+        assert_eq!(fixture.unmaterialized_state(&base.path).await, before);
+
+        let receipt = fixture
+            .store
+            .materialize_cycle(base.clone(), actor.clone(), actor.clone())
+            .await
+            .expect("valid retry after oversized attempts");
+        let retry = fixture
+            .store
+            .materialize_cycle(base, actor.clone(), actor)
+            .await
+            .expect("exact current-incarnation retry");
+        assert_eq!(
+            serde_json::to_vec(&retry).unwrap(),
+            serde_json::to_vec(&receipt).unwrap()
+        );
+    }
+
+    fn materialization_command_with_request_bytes(
+        mut command: AuthoredCycleMaterialization,
+        target: usize,
+    ) -> AuthoredCycleMaterialization {
+        command.predecessor_publications = vec![PredecessorPublicationInput {
+            cycle_path: "P09/I01/S01/C99".into(),
+            cycle_generation: 1,
+            publication_receipt_id: EventId::generate().to_string(),
+            remote: "x".into(),
+            remote_main_commit: "a".repeat(40),
+        }];
+        let current =
+            crate::coordination::lifecycle::sequence_materialization::canonical_request_bytes(
+                &command,
+            )
+            .unwrap();
+        assert!(current <= target);
+        command.predecessor_publications[0]
+            .remote
+            .push_str(&"x".repeat(target - current));
+        command
+    }
+
+    fn materialization_command_with_result_bytes(
+        mut command: AuthoredCycleMaterialization,
+        actor: &FrozenWorkspaceAuthority,
+        target: usize,
+    ) -> AuthoredCycleMaterialization {
+        command.predecessor_publications = vec![PredecessorPublicationInput {
+            cycle_path: "P09/I01/S01/C99".into(),
+            cycle_generation: 1,
+            publication_receipt_id: EventId::generate().to_string(),
+            remote: "x".into(),
+            remote_main_commit: "a".repeat(40),
+        }];
+        let current =
+            crate::coordination::lifecycle::sequence_materialization::canonical_result_bytes(
+                &command, actor, actor,
+            )
+            .unwrap();
+        assert!(current <= target);
+        command.predecessor_publications[0]
+            .remote
+            .push_str(&"x".repeat(target - current));
+        assert_eq!(
+            crate::coordination::lifecycle::sequence_materialization::canonical_result_bytes(
+                &command, actor, actor
+            )
+            .unwrap(),
+            target
+        );
+        command
     }
 
     #[tokio::test]
@@ -1317,6 +1517,22 @@ pub(in crate::coordination) mod tests {
                     .await
                     .unwrap();
             }
+            connection
+                .sql_execute(
+                    "INSERT INTO coordination_project_repository_projection (
+                        project_entity_id, repository_id, execution_workspace_id,
+                        execution_incarnation, execution_provenance_key
+                     ) VALUES (?, ?, ?, ?, ?)",
+                    vec![
+                        Value::Text(project.to_string()),
+                        Value::Text(RepositoryId::generate().to_string()),
+                        Value::Text(self.workspace_id.to_string()),
+                        Value::Text(incarnation.to_string()),
+                        Value::Text(provenance.to_string()),
+                    ],
+                )
+                .await
+                .unwrap();
             let cycle = self.ready_paths().await.into_iter().next().unwrap();
             connection
                 .sql_execute(
@@ -1524,6 +1740,116 @@ pub(in crate::coordination) mod tests {
                 declaration,
                 graph,
             )
+        }
+
+        async fn unmaterialized_state(&self, path: &HierarchyPath) -> (u64, u64, u64, u64, String) {
+            let connection = self.store.database.connect().unwrap();
+            let mut event_rows = connection
+                .sql_query(
+                    "SELECT COUNT(*) FROM coordination_role_events WHERE workspace_id = ?",
+                    vec![Value::Text(self.workspace_id.to_string())],
+                )
+                .await
+                .unwrap();
+            let events = u64::try_from(
+                event_rows
+                    .next()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .get::<i64>(0)
+                    .unwrap(),
+            )
+            .unwrap();
+            let mut receipt_rows = connection
+                .sql_query(
+                    "SELECT COUNT(*) FROM coordination_review_graph_operation_receipts
+                     WHERE workspace_id = ?",
+                    vec![Value::Text(self.workspace_id.to_string())],
+                )
+                .await
+                .unwrap();
+            let receipts = u64::try_from(
+                receipt_rows
+                    .next()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .get::<i64>(0)
+                    .unwrap(),
+            )
+            .unwrap();
+            let mut allocation_rows = connection
+                .sql_query(
+                    "SELECT COUNT(*) FROM coordination_allocation_history
+                     WHERE workspace_id = ?",
+                    vec![Value::Text(self.workspace_id.to_string())],
+                )
+                .await
+                .unwrap();
+            let allocations = u64::try_from(
+                allocation_rows
+                    .next()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .get::<i64>(0)
+                    .unwrap(),
+            )
+            .unwrap();
+            let entities = self.entity_count(path).await;
+            let ready = self.ready_paths().await.join(",");
+            (
+                events,
+                receipts,
+                allocations,
+                entities,
+                format!("{}:{ready}", self.workspace_cursor().await),
+            )
+        }
+
+        async fn retarget_project_execution(&self) {
+            let connection = self.store.database.connect().unwrap();
+            let workspace = WorkspaceId::generate();
+            let incarnation = WorkspaceIncarnationId::generate();
+            let repository = CanonicalRepositoryRoot::normalize(format!(
+                "/tmp/surgeist-materialization-retarget-{}",
+                uuid::Uuid::now_v7()
+            ))
+            .unwrap();
+            let provenance = WorkspaceProvenanceKey::for_repository(&repository);
+            connection
+                .sql_execute(
+                    "INSERT INTO coordination_workspace_runtime (
+                        workspace_id, provenance_key, incarnation, canonical_repository, display_label
+                     ) VALUES (?, ?, ?, ?, 'materialization-retarget')",
+                    vec![
+                        Value::Text(workspace.to_string()),
+                        Value::Text(provenance.to_string()),
+                        Value::Text(incarnation.to_string()),
+                        Value::Text(repository.as_str().to_owned()),
+                    ],
+                )
+                .await
+                .unwrap();
+            connection
+                .sql_execute(
+                    "UPDATE coordination_project_repository_projection
+                     SET execution_workspace_id = ?, execution_incarnation = ?,
+                         execution_provenance_key = ?
+                     WHERE project_entity_id = (
+                         SELECT entity_id FROM coordination_entity_projection
+                         WHERE workspace_id = ? AND canonical_path = 'P09'
+                     )",
+                    vec![
+                        Value::Text(workspace.to_string()),
+                        Value::Text(incarnation.to_string()),
+                        Value::Text(provenance.to_string()),
+                        Value::Text(self.workspace_id.to_string()),
+                    ],
+                )
+                .await
+                .unwrap();
         }
 
         async fn corrupt_retry_authority(&self, corruption: &str) {

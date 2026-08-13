@@ -1665,27 +1665,6 @@ impl CoordinationService {
             .await
             .map_err(|error| create_caller_workspace_error(error, Some(&path)))?;
         let actor_provenance = caller.provenance_key().clone();
-        let command = AuthoredCycleMaterialization {
-            actor_workspace: actor_provenance.clone(),
-            path: path.clone(),
-            expected_workspace_cursor: expected_cursor,
-            authorization,
-            sequence_path: sequence_path.clone(),
-            sequence_generation,
-            sequence_digest,
-            predecessor_publications,
-            availability_digest,
-        };
-        if let Some(receipt) = self
-            .store
-            .cycle_materialization_receipt(&command)
-            .await
-            .map_err(|error| {
-                create_lifecycle_error(error, Some(&path), Some(actor_provenance.clone()), None)
-            })?
-        {
-            return Ok(receipt);
-        }
         let target = self
             .resolve_workspace_runtime(&caller, &sequence_path)
             .await?;
@@ -1730,6 +1709,17 @@ impl CoordinationService {
                 ),
             ));
         }
+        let command = AuthoredCycleMaterialization {
+            actor_workspace: actor_provenance.clone(),
+            path: path.clone(),
+            expected_workspace_cursor: expected_cursor,
+            authorization,
+            sequence_path: sequence_path.clone(),
+            sequence_generation,
+            sequence_digest,
+            predecessor_publications,
+            availability_digest,
+        };
         self.store
             .materialize_cycle(command, actor.frozen_authority(), target.frozen_authority())
             .await
@@ -4735,6 +4725,24 @@ fn create_lifecycle_error(
     target_workspace: Option<WorkspaceProvenanceKey>,
 ) -> ToolError {
     match error {
+        error @ LifecycleError::MaterializationRequestTooLarge { .. } => create_failure(
+            "request_too_large",
+            error,
+            false,
+            path,
+            None,
+            None,
+            (actor_workspace, target_workspace),
+        ),
+        error @ LifecycleError::MaterializationResponseTooLarge { .. } => create_failure(
+            "response_too_large",
+            error,
+            false,
+            path,
+            None,
+            None,
+            (actor_workspace, target_workspace),
+        ),
         LifecycleError::StaleGeneration { expected, observed } => create_failure(
             "stale_generation",
             format!("target workspace cursor is stale: expected {expected}, observed {observed}"),
