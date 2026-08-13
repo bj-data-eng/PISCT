@@ -391,7 +391,8 @@ pub(super) struct MaterializationPredecessor {
     pub(super) cycle_path: String,
     pub(super) cycle_generation: u64,
     pub(super) publication_receipt_id: String,
-    pub(super) git_evidence_digest: String,
+    pub(super) remote: String,
+    pub(super) remote_main_commit: String,
 }
 
 impl MaterializationPredecessor {
@@ -399,18 +400,21 @@ impl MaterializationPredecessor {
         cycle_path: impl Into<String>,
         cycle_generation: u64,
         publication_receipt_id: impl Into<String>,
-        git_evidence_digest: impl Into<String>,
+        remote: impl Into<String>,
+        remote_main_commit: impl Into<String>,
     ) -> Result<Self, ReviewGraphModelError> {
         let cycle_path = canonical_kind(cycle_path.into(), EntityKind::Cycle)?.to_string();
         positive(cycle_generation)?;
         let publication_receipt_id =
             identifier("publication_receipt_id", publication_receipt_id.into())?;
-        let git_evidence_digest = digest("git_evidence", git_evidence_digest.into())?;
+        let remote = normalize_remote(remote.into())?;
+        let remote_main_commit = exact_sha1(remote_main_commit.into())?;
         Ok(Self {
             cycle_path,
             cycle_generation,
             publication_receipt_id,
-            git_evidence_digest,
+            remote,
+            remote_main_commit,
         })
     }
 
@@ -419,7 +423,8 @@ impl MaterializationPredecessor {
             self.cycle_path.clone(),
             self.cycle_generation,
             self.publication_receipt_id.clone(),
-            self.git_evidence_digest.clone(),
+            self.remote.clone(),
+            self.remote_main_commit.clone(),
         )?;
         if normalized != *self {
             return Err(ReviewGraphModelError::BasisMismatch(
@@ -680,6 +685,7 @@ pub(super) struct StoredReviewGraphEvent {
     pub(super) workspace_id: String,
     pub(super) request_key: String,
     pub(super) command_digest: String,
+    pub(super) command_json: String,
     pub(super) kind: String,
     pub(super) subject_path: String,
     pub(super) generation: u64,
@@ -803,8 +809,17 @@ fn validate_event_envelope(
     identifier("event_id", event.event_id.clone())?;
     identifier("request_key", event.request_key.clone())?;
     digest("command", event.command_digest.clone())?;
+    let command = serde_json::from_str::<ReviewGraphMutation>(&event.command_json)
+        .map_err(|error| ReviewGraphModelError::Serialize(error.to_string()))?;
+    let canonical_command = command.canonical_json()?;
+    let canonical_digest = command.digest()?;
     event.fact.validate()?;
-    if event.kind != event.fact.kind()
+    if event.command_json != canonical_command
+        || event.command_digest != canonical_digest
+        || command.workspace_id.to_string() != event.workspace_id
+        || command.request_key != event.request_key
+        || command.fact != event.fact
+        || event.kind != event.fact.kind()
         || event.subject_path != event.fact.subject_path()
         || event.generation != event.fact.generation()
         || serde_json::to_string(&event.fact)
@@ -1133,6 +1148,30 @@ fn identifier(field: &'static str, value: String) -> Result<String, ReviewGraphM
         Err(ReviewGraphModelError::InvalidIdentifier(field))
     } else {
         Ok(value)
+    }
+}
+
+fn normalize_remote(value: String) -> Result<String, ReviewGraphModelError> {
+    let normalized = value.trim().to_owned();
+    if normalized.is_empty()
+        || normalized.len() > MAX_IDENTIFIER_BYTES
+        || normalized.chars().any(char::is_control)
+    {
+        Err(ReviewGraphModelError::InvalidIdentifier("remote"))
+    } else {
+        Ok(normalized)
+    }
+}
+
+fn exact_sha1(value: String) -> Result<String, ReviewGraphModelError> {
+    if value.len() == 40
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        Ok(value)
+    } else {
+        Err(ReviewGraphModelError::InvalidDigest("remote_main_commit"))
     }
 }
 

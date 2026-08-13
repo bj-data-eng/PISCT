@@ -88,6 +88,7 @@ async fn persist_in_transaction(
         workspace_id: mutation.workspace_id.to_string(),
         request_key: mutation.request_key.clone(),
         command_digest: command_digest.clone(),
+        command_json: command_json.clone(),
         kind: mutation.fact.kind().to_owned(),
         subject_path: mutation.fact.subject_path().to_owned(),
         generation: mutation.fact.generation(),
@@ -269,6 +270,7 @@ async fn validate_operation_receipts(
                 )
             })?;
         mutation.fact.validate().map_err(invalid_model)?;
+        let canonical_command_json = mutation.canonical_json().map_err(invalid_model)?;
         let expected_digest = mutation.digest().map_err(invalid_model)?;
         let result_json = row.get::<String>(7)?;
         let result = serde_json::from_str::<ReviewGraphReceipt>(&result_json).map_err(|error| {
@@ -282,6 +284,8 @@ async fn validate_operation_receipts(
             || row.get::<String>(2)? != event.event_id
             || from_i64(row.get::<i64>(4)?, sequence)? != event.workspace_sequence
             || row.get::<String>(5)? != event.command_digest
+            || command_json != canonical_command_json
+            || command_json != event.command_json
             || event.command_digest != expected_digest
             || mutation.workspace_id.to_string() != event.workspace_id
             || mutation.request_key != event.request_key
@@ -308,6 +312,7 @@ async fn validate_operation_receipts(
 pub(super) async fn rebuild_all(connection: &Connection) -> Result<(), CoordinationStoreError> {
     let events = read_events(connection).await?;
     let state = reduce(&events).map_err(invalid_model)?;
+    validate_operation_receipts(connection, &events).await?;
     let workspaces = events
         .iter()
         .map(|event| event.workspace_id.clone())
@@ -367,8 +372,8 @@ async fn read_events(
     let mut rows = connection
         .sql_query(
             "SELECT sequence, event_id, workspace_sequence, workspace_id,
-                    request_key, command_digest, kind, subject_path,
-                    generation, fact_json
+                    request_key, command_digest, command_json, kind,
+                    subject_path, generation, fact_json
              FROM coordination_review_graph_events ORDER BY sequence",
             Vec::<Value>::new(),
         )
@@ -376,25 +381,69 @@ async fn read_events(
     let mut events = Vec::new();
     while let Some(row) = rows.next().await? {
         let sequence = from_i64(row.get::<i64>(0)?, 0)?;
-        let fact_json = row.get::<String>(9)?;
+        let command_json = row.get::<String>(6)?;
+        let fact_json = row.get::<String>(10)?;
         let fact = serde_json::from_str::<ReviewGraphFact>(&fact_json).map_err(|error| {
             corrupt(sequence, format!("invalid review graph fact JSON: {error}"))
         })?;
-        events.push(StoredReviewGraphEvent {
+        let event = StoredReviewGraphEvent {
             sequence,
             event_id: row.get::<String>(1)?,
             workspace_sequence: from_i64(row.get::<i64>(2)?, sequence)?,
             workspace_id: row.get::<String>(3)?,
             request_key: row.get::<String>(4)?,
             command_digest: row.get::<String>(5)?,
-            kind: row.get::<String>(6)?,
-            subject_path: row.get::<String>(7)?,
-            generation: from_i64(row.get::<i64>(8)?, sequence)?,
+            command_json,
+            kind: row.get::<String>(7)?,
+            subject_path: row.get::<String>(8)?,
+            generation: from_i64(row.get::<i64>(9)?, sequence)?,
             fact_json,
             fact,
-        });
+        };
+        validate_event_command(&event)?;
+        events.push(event);
     }
     Ok(events)
+}
+
+fn validate_event_command(event: &StoredReviewGraphEvent) -> Result<(), CoordinationStoreError> {
+    let mutation =
+        serde_json::from_str::<ReviewGraphMutation>(&event.command_json).map_err(|error| {
+            corrupt(
+                event.sequence,
+                format!("invalid review graph event command JSON: {error}"),
+            )
+        })?;
+    mutation.fact.validate().map_err(|error| {
+        corrupt(
+            event.sequence,
+            format!("invalid review graph event command: {error}"),
+        )
+    })?;
+    let canonical_json = mutation.canonical_json().map_err(|error| {
+        corrupt(
+            event.sequence,
+            format!("invalid review graph event command: {error}"),
+        )
+    })?;
+    let canonical_digest = mutation.digest().map_err(|error| {
+        corrupt(
+            event.sequence,
+            format!("invalid review graph event command digest: {error}"),
+        )
+    })?;
+    if event.command_json != canonical_json
+        || event.command_digest != canonical_digest
+        || mutation.workspace_id.to_string() != event.workspace_id
+        || mutation.request_key != event.request_key
+        || mutation.fact != event.fact
+    {
+        return Err(corrupt(
+            event.sequence,
+            "review graph event command bytes, digest, and fact differ",
+        ));
+    }
+    Ok(())
 }
 
 async fn rewrite_workspace(

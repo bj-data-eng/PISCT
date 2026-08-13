@@ -1,5 +1,6 @@
 use std::{fs, path::PathBuf};
 
+use turso::Value;
 use uuid::Uuid;
 
 use super::{
@@ -11,7 +12,9 @@ use super::{
     },
     review_graph_storage, sha256,
     store::{CoordinationStore, CoordinationStoreError},
-    transaction_boundary::{InterruptionPoint, MutationClassification, with_interruption},
+    transaction_boundary::{
+        InterruptionPoint, MutationClassification, StoreSql as _, with_interruption,
+    },
 };
 
 fn digest(seed: &str) -> String {
@@ -20,6 +23,118 @@ fn digest(seed: &str) -> String {
 
 fn prerequisite(path: &str, generation: u64, receipt_id: &str) -> ReviewPrerequisite {
     ReviewPrerequisite::new(path, generation, receipt_id).expect("review prerequisite")
+}
+
+fn predecessor_json(
+    publication_receipt_id: &str,
+    remote: &str,
+    remote_main_commit: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "cycle_path": "P01/I01/S01/C01",
+        "cycle_generation": 1,
+        "publication_receipt_id": publication_receipt_id,
+        "remote": remote,
+        "remote_main_commit": remote_main_commit,
+    })
+}
+
+async fn replace_review_graph_event_command(
+    store: &CoordinationStore,
+    sequence: u64,
+    command_json: String,
+) {
+    let connection = store
+        .database
+        .connect()
+        .expect("review graph corruption connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT sql FROM sqlite_schema
+             WHERE type = 'trigger'
+               AND name = 'coordination_review_graph_events_no_update'",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("review graph trigger query");
+    let trigger_sql = rows
+        .next()
+        .await
+        .expect("review graph trigger row")
+        .expect("review graph update trigger")
+        .get::<String>(0)
+        .expect("review graph trigger SQL");
+    connection
+        .sql_execute_batch("DROP TRIGGER coordination_review_graph_events_no_update;")
+        .await
+        .expect("drop review graph update trigger");
+    connection
+        .sql_execute(
+            "UPDATE coordination_review_graph_events
+             SET command_json = ? WHERE sequence = ?",
+            vec![
+                Value::Text(command_json),
+                Value::Integer(i64::try_from(sequence).expect("event sequence fits i64")),
+            ],
+        )
+        .await
+        .expect("replace review graph event command");
+    connection
+        .sql_execute_batch(&trigger_sql)
+        .await
+        .expect("restore review graph update trigger");
+}
+
+async fn review_graph_event_command(store: &CoordinationStore, sequence: u64) -> String {
+    let connection = store
+        .database
+        .connect()
+        .expect("review graph event connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT command_json FROM coordination_review_graph_events WHERE sequence = ?",
+            vec![Value::Integer(
+                i64::try_from(sequence).expect("event sequence fits i64"),
+            )],
+        )
+        .await
+        .expect("review graph event query");
+    rows.next()
+        .await
+        .expect("review graph event row")
+        .expect("review graph event")
+        .get::<String>(0)
+        .expect("review graph event command")
+}
+
+fn tamper_predecessor_command(command_json: &str, field: &str, value: &str) -> String {
+    let mut command = serde_json::from_str::<serde_json::Value>(command_json)
+        .expect("canonical materialization command");
+    command["fact"]["predecessor_publications"][0][field] =
+        serde_json::Value::String(value.to_owned());
+    serde_json::to_string(&command).expect("tampered materialization command")
+}
+
+async fn stored_predecessors(database: &turso::Database) -> Vec<MaterializationPredecessor> {
+    let connection = database
+        .connect()
+        .expect("materialization projection connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT predecessor_publications_json
+             FROM coordination_cycle_materialization_projection",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("materialization projection query");
+    let json = rows
+        .next()
+        .await
+        .expect("materialization projection row")
+        .expect("materialization projection")
+        .get::<String>(0)
+        .expect("predecessor publication JSON");
+    serde_json::from_str(&json).expect("canonical predecessor publication projection")
 }
 
 fn accepted_task(
@@ -130,7 +245,8 @@ async fn seed_exact_graph(
                 "P01/I01/S01/C01",
                 1,
                 "publication-receipt",
-                digest("publication-git"),
+                "origin",
+                "0123456789abcdef0123456789abcdef01234567",
             )
             .expect("predecessor"),
         ],
@@ -185,6 +301,20 @@ async fn review_graph_replays_exact_prerequisites_and_receipts() {
             .await
             .expect("fresh exact catalog");
         let before = seed_exact_graph(&store, &workspace_id, "replay").await;
+        assert_eq!(
+            stored_predecessors(&store.database).await,
+            vec![
+                MaterializationPredecessor::new(
+                    "P01/I01/S01/C01",
+                    1,
+                    "publication-receipt",
+                    "origin",
+                    "0123456789abcdef0123456789abcdef01234567",
+                )
+                .expect("expected predecessor authority")
+            ],
+            "live projection must preserve the complete predecessor authority"
+        );
         review_graph_storage::validate_read_only(&store.database.connect().unwrap())
             .await
             .expect("live graph validates");
@@ -199,6 +329,11 @@ async fn review_graph_replays_exact_prerequisites_and_receipts() {
             before,
             "rebuild must use the same deterministic reducer as live apply"
         );
+        assert_eq!(
+            stored_predecessors(&store.database).await[0].remote_main_commit,
+            "0123456789abcdef0123456789abcdef01234567",
+            "rebuild must preserve the exact frozen remote-main commit"
+        );
         before
     };
 
@@ -210,6 +345,11 @@ async fn review_graph_replays_exact_prerequisites_and_receipts() {
             .await
             .expect("restart projection"),
         before
+    );
+    assert_eq!(
+        stored_predecessors(&reopened.database).await[0].publication_receipt_id,
+        "publication-receipt",
+        "startup must preserve the exact predecessor publication receipt"
     );
 
     let retry = accepted_task(
@@ -229,6 +369,231 @@ async fn review_graph_replays_exact_prerequisites_and_receipts() {
         serde_json::to_vec(&second).unwrap(),
         "semantic retry receipts must be byte-exact"
     );
+}
+
+#[test]
+fn materialization_predecessor_requires_complete_canonical_publication_authority() {
+    let expected = predecessor_json(
+        "publication-receipt",
+        "origin",
+        "0123456789abcdef0123456789abcdef01234567",
+    );
+    let predecessor = serde_json::from_value::<MaterializationPredecessor>(expected.clone())
+        .expect("complete predecessor authority");
+    assert_eq!(
+        serde_json::to_value(&predecessor).expect("canonical predecessor JSON"),
+        expected,
+        "the frozen predecessor must round-trip receipt, remote, and exact main commit"
+    );
+    assert_eq!(
+        MaterializationPredecessor::new(
+            "P01/I01/S01/C01",
+            1,
+            "publication-receipt",
+            "  origin\r\n",
+            "0123456789abcdef0123456789abcdef01234567",
+        )
+        .expect("live predecessor input normalizes")
+        .remote,
+        "origin",
+        "live input must persist a canonical normalized remote"
+    );
+
+    let normalized = serde_json::from_value::<MaterializationPredecessor>(predecessor_json(
+        "publication-receipt",
+        "  origin\r\n",
+        "0123456789abcdef0123456789abcdef01234567",
+    ))
+    .expect("structural predecessor fixture");
+    let materialization = CycleMaterializationFact::new(
+        "materialization-receipt",
+        "P01/I01/S01/C02",
+        1,
+        "P01/I01/S01",
+        4,
+        digest("sequence"),
+        vec![normalized],
+        digest("available"),
+        9,
+    );
+    assert!(
+        materialization.is_err(),
+        "stored predecessor remotes must already be canonical"
+    );
+
+    for (label, publication_receipt_id, remote, remote_main_commit) in [
+        (
+            "empty receipt identity",
+            "",
+            "origin",
+            "0123456789abcdef0123456789abcdef01234567",
+        ),
+        (
+            "empty remote",
+            "publication-receipt",
+            "",
+            "0123456789abcdef0123456789abcdef01234567",
+        ),
+        (
+            "non-SHA-1 commit",
+            "publication-receipt",
+            "origin",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        ),
+        (
+            "uppercase commit",
+            "publication-receipt",
+            "origin",
+            "0123456789ABCDEF0123456789ABCDEF01234567",
+        ),
+    ] {
+        let predecessor = serde_json::from_value::<MaterializationPredecessor>(predecessor_json(
+            publication_receipt_id,
+            remote,
+            remote_main_commit,
+        ))
+        .expect("structural predecessor fixture");
+        assert!(
+            CycleMaterializationFact::new(
+                "materialization-receipt",
+                "P01/I01/S01/C02",
+                1,
+                "P01/I01/S01",
+                4,
+                digest("sequence"),
+                vec![predecessor],
+                digest("available"),
+                9,
+            )
+            .is_err(),
+            "{label} must not enter the frozen materialization basis"
+        );
+    }
+}
+
+#[tokio::test]
+async fn rebuild_rejects_noncanonical_event_command_without_mutating_projection() {
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("fresh exact catalog");
+    let workspace_id = WorkspaceId::generate();
+    let before = seed_exact_graph(&store, &workspace_id, "command-rebuild").await;
+    let command = review_graph_event_command(&store, 5).await;
+    replace_review_graph_event_command(&store, 5, format!(" {command}\n")).await;
+
+    assert!(matches!(
+        store.rebuild_projections().await,
+        Err(CoordinationStoreError::CorruptLedger { sequence: 5, .. })
+    ));
+    assert_eq!(
+        review_graph_storage::projection_bytes(&store.database)
+            .await
+            .expect("projection after rejected rebuild"),
+        before,
+        "a noncanonical authority command must be rejected before projection mutation"
+    );
+}
+
+#[tokio::test]
+async fn rebuild_rejects_predecessor_authority_corruption_without_mutating_projection() {
+    for (label, field, changed) in [
+        ("remote", "remote", "upstream"),
+        (
+            "remote main commit",
+            "remote_main_commit",
+            "89abcdef0123456789abcdef0123456789abcdef",
+        ),
+        (
+            "publication receipt",
+            "publication_receipt_id",
+            "different-publication-receipt",
+        ),
+    ] {
+        let store = CoordinationStore::open_memory_isolated()
+            .await
+            .expect("fresh exact catalog");
+        let workspace_id = WorkspaceId::generate();
+        let before = seed_exact_graph(&store, &workspace_id, label).await;
+        let command = review_graph_event_command(&store, 5).await;
+        replace_review_graph_event_command(
+            &store,
+            5,
+            tamper_predecessor_command(&command, field, changed),
+        )
+        .await;
+
+        assert!(
+            matches!(
+                store.rebuild_projections().await,
+                Err(CoordinationStoreError::CorruptLedger { sequence: 5, .. })
+            ),
+            "rebuild admitted changed predecessor {label}"
+        );
+        assert_eq!(
+            review_graph_storage::projection_bytes(&store.database)
+                .await
+                .expect("projection after rejected predecessor corruption"),
+            before,
+            "rejected predecessor {label} corruption mutated the projection"
+        );
+    }
+}
+
+#[tokio::test]
+async fn startup_rejects_semantically_changed_event_command_without_mutating_projection() {
+    for (label, field, changed) in [
+        ("remote", "remote", "upstream"),
+        (
+            "remote-main-commit",
+            "remote_main_commit",
+            "89abcdef0123456789abcdef0123456789abcdef",
+        ),
+        (
+            "publication-receipt",
+            "publication_receipt_id",
+            "different-publication-receipt",
+        ),
+    ] {
+        let database = FileBackedDatabase::new(label);
+        let workspace_id = WorkspaceId::generate();
+        let before = {
+            let store = CoordinationStore::open_isolated(database.path())
+                .await
+                .expect("fresh exact catalog");
+            let before = seed_exact_graph(&store, &workspace_id, label).await;
+            let command = review_graph_event_command(&store, 5).await;
+            replace_review_graph_event_command(
+                &store,
+                5,
+                tamper_predecessor_command(&command, field, changed),
+            )
+            .await;
+            before
+        };
+
+        assert!(
+            CoordinationStore::open_isolated(database.path())
+                .await
+                .is_err(),
+            "startup admitted a changed predecessor {label}"
+        );
+        let raw_database = turso::Builder::new_local(
+            database
+                .path()
+                .to_str()
+                .expect("UTF-8 review graph database path"),
+        )
+        .build()
+        .await
+        .expect("raw database after rejected startup");
+        assert_eq!(
+            review_graph_storage::projection_bytes(&raw_database)
+                .await
+                .expect("projection after rejected startup"),
+            before,
+            "rejected predecessor {label} corruption mutated the projection"
+        );
+    }
 }
 
 #[tokio::test]
