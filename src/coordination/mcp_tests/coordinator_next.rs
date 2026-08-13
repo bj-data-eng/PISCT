@@ -2,6 +2,7 @@ use super::support::*;
 use super::*;
 use crate::coordination::domain::DocumentRevisionId;
 use crate::coordination::{
+    lifecycle::{CheckoutReceiptTestCorruption, corrupt_latest_checkout_receipt_for_test},
     path::{HierarchyPath, RevisionPath},
     renderer::render_sequence_candidate_markdown,
     role::control_contract::CoordinatorNextRequest,
@@ -569,11 +570,20 @@ async fn checkout_exact_retries_preserve_resumed_and_returned_work_receipts() {
 pub(crate) async fn verify_checkout_exact_retries_preserve_resumed_and_returned_work_receipts() {
     let (repository, service, workspace_id, project) = fixture().await;
     let initial_request = checkout_request(&service, &repository, &project).await;
+    let historical_request = initial_request.clone();
     let initial = assert_exact_retry_without_mutation(&service, &repository, initial_request).await;
     let assignment = assignment_from_result(&service, &workspace_id, &initial).await;
     submit_outcome(&service, &assignment, SubmissionOutcome::Blocked)
         .await
         .expect("block assignment");
+    let after_progress = mutation_census(&service).await;
+    let historical_retry = checkout_result(&service, &repository, historical_request).await;
+    assert_eq!(
+        serde_json::to_vec(&historical_retry).expect("historical blocked retry bytes"),
+        serde_json::to_vec(&initial).expect("initial reserved bytes"),
+        "later blocked progress must not invalidate the original historical receipt"
+    );
+    assert_eq!(mutation_census(&service).await, after_progress);
     let task = HierarchyPath::parse(&assignment.path).expect("blocked task path");
     let resume_request = checkout_request(&service, &repository, &task).await;
     let resumed = assert_exact_retry_without_mutation(&service, &repository, resume_request).await;
@@ -584,11 +594,20 @@ pub(crate) async fn verify_checkout_exact_retries_preserve_resumed_and_returned_
 
     let (repository, service, workspace_id, project) = fixture().await;
     let initial_request = checkout_request(&service, &repository, &project).await;
+    let historical_request = initial_request.clone();
     let initial = assert_exact_retry_without_mutation(&service, &repository, initial_request).await;
     let assignment = assignment_from_result(&service, &workspace_id, &initial).await;
     submit_outcome(&service, &assignment, SubmissionOutcome::Returned)
         .await
         .expect("return assignment");
+    let after_progress = mutation_census(&service).await;
+    let historical_retry = checkout_result(&service, &repository, historical_request).await;
+    assert_eq!(
+        serde_json::to_vec(&historical_retry).expect("historical returned retry bytes"),
+        serde_json::to_vec(&initial).expect("initial reserved bytes"),
+        "later returned progress must not invalidate the original historical receipt"
+    );
+    assert_eq!(mutation_census(&service).await, after_progress);
     let task = HierarchyPath::parse(&assignment.path).expect("returned task path");
     let retry_request = checkout_request(&service, &repository, &task).await;
     let retried = assert_exact_retry_without_mutation(&service, &repository, retry_request).await;
@@ -605,88 +624,22 @@ async fn checkout_receipt_survives_reopen_and_rejects_foreign_caller_collision()
     verify_checkout_receipt_survives_reopen_and_rejects_foreign_caller_collision().await;
 }
 
-#[derive(Clone, Copy)]
-enum CheckoutReceiptCorruption {
-    ResultDigest,
-    AuthoritativeAction,
-}
-
 async fn corrupt_checkout_receipt(
     service: &CoordinationService,
-    corruption: CheckoutReceiptCorruption,
+    corruption: CheckoutReceiptTestCorruption,
 ) {
-    let connection = service
-        .store
-        .database
-        .connect()
-        .expect("corruption connection");
-    let mut rows = connection
-        .sql_query(
-            "SELECT sequence, command_json, payload_json FROM coordination_role_events
-             WHERE command_kind = 'checkout_receipt_recorded'
-             ORDER BY sequence DESC LIMIT 1",
-            Vec::<Value>::new(),
-        )
+    corrupt_latest_checkout_receipt_for_test(&service.store.database, corruption)
         .await
-        .expect("receipt query");
-    let row = rows
-        .next()
-        .await
-        .expect("receipt read")
-        .expect("receipt row");
-    let sequence = row.get::<i64>(0).expect("receipt sequence");
-    let mut command =
-        serde_json::from_str::<serde_json::Value>(&row.get::<String>(1).expect("receipt command"))
-            .expect("receipt command JSON");
-    let mut payload =
-        serde_json::from_str::<serde_json::Value>(&row.get::<String>(2).expect("receipt payload"))
-            .expect("receipt payload JSON");
-    match corruption {
-        CheckoutReceiptCorruption::ResultDigest => {
-            let result_json = payload["receipt"]["result_json"]
-                .as_str()
-                .expect("stored result JSON");
-            let mut substituted =
-                serde_json::from_str::<serde_json::Value>(result_json).expect("stored result");
-            substituted["checkout"]["disposition"] = serde_json::json!("existing");
-            substituted["checkout"]["reason"] = serde_json::json!("active_assignment");
-            payload["receipt"]["result_json"] = serde_json::Value::String(
-                serde_json::to_string(&substituted).expect("substituted result JSON"),
-            );
-        }
-        CheckoutReceiptCorruption::AuthoritativeAction => {
-            payload["receipt"]["outcome_action"]["action_id"] =
-                serde_json::json!("action-corrupt-authority");
-            command["outcome_action"]["action_id"] = serde_json::json!("action-corrupt-authority");
-        }
-    }
-    let command_json = serde_json::to_string(&command).expect("corrupt command JSON");
-    let payload_json = serde_json::to_string(&payload).expect("corrupt payload JSON");
-    let command_digest = crate::coordination::sha256::digest_hex(command_json.as_bytes());
-    connection
-        .sql_execute_batch("DROP TRIGGER coordination_role_events_no_update;")
-        .await
-        .expect("drop role append-only guard");
-    connection
-        .sql_execute(
-            "UPDATE coordination_role_events
-             SET command_json = ?, command_digest = ?, payload_json = ? WHERE sequence = ?",
-            vec![
-                Value::Text(command_json),
-                Value::Text(command_digest),
-                Value::Text(payload_json),
-                Value::Integer(sequence),
-            ],
-        )
-        .await
-        .expect("install receipt corruption");
+        .expect("install coherent checkout receipt corruption");
 }
 
 #[tokio::test]
 async fn corrupt_checkout_receipt_fails_closed_on_retry_rebuild_and_startup() {
     for corruption in [
-        CheckoutReceiptCorruption::ResultDigest,
-        CheckoutReceiptCorruption::AuthoritativeAction,
+        CheckoutReceiptTestCorruption::ResultDigest,
+        CheckoutReceiptTestCorruption::AuthoritativeAction,
+        CheckoutReceiptTestCorruption::RepositoryBasis,
+        CheckoutReceiptTestCorruption::EligibilityDigest,
     ] {
         let root = std::env::temp_dir().join(format!(
             "surgeist-agent-checkout-receipt-corrupt-{}",
@@ -731,17 +684,25 @@ async fn corrupt_checkout_receipt_fails_closed_on_retry_rebuild_and_startup() {
             .await
             .expect("persistent corruption checkout");
         corrupt_checkout_receipt(&service, corruption).await;
+        let after_corruption = mutation_census(&service).await;
 
-        assert!(
-            service
-                .coordinator_next(Parameters(request), caller_metadata(&caller_path),)
-                .await
-                .is_err(),
-            "corrupt receipt retry must fail closed"
+        let retry = service
+            .coordinator_next(Parameters(request), caller_metadata(&caller_path))
+            .await;
+        assert!(retry.is_err(), "corrupt receipt retry must fail closed");
+        assert_eq!(
+            mutation_census(&service).await,
+            after_corruption,
+            "corrupt receipt retry must not mutate persisted state"
         );
         assert!(
             service.store.rebuild_projections().await.is_err(),
             "corrupt receipt rebuild must fail closed"
+        );
+        assert_eq!(
+            mutation_census(&service).await,
+            after_corruption,
+            "corrupt receipt rebuild must fail before projection mutation"
         );
         drop(service);
         drop(repository);

@@ -410,6 +410,14 @@ impl NormalizedCheckoutGuard {
     pub(super) const fn action(&self) -> super::role::ActionInput {
         self.action
     }
+
+    pub(super) fn eligibility_digest(&self) -> &str {
+        self.eligibility_digest.as_str()
+    }
+
+    pub(super) const fn affordance_cursor(&self) -> u64 {
+        self.affordance_cursor
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

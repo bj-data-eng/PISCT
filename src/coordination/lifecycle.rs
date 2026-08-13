@@ -48,7 +48,8 @@ use super::{
     git_span::AssignmentGitBasis,
     git_store::{
         GitCheckoutRequest, GitStoreError, ReservationRelease,
-        persist_preflighted_checkout_in_transaction, release_git_reservation_in_transaction,
+        authoritative_assignment_repository_basis, persist_preflighted_checkout_in_transaction,
+        release_git_reservation_in_transaction,
     },
     issue_mutation::{IssueCreateBatchEvent, IssueUpdateBatchEvent},
     issues::{IssueId, IssueModelError},
@@ -79,7 +80,10 @@ use super::{
         PublicationAttestationStateInput, RecoveryStateInput, RepositoryBasisView,
         ReservationStatusView, ReviewPageInput, RoleInput, ScopedStatusView, SnapshotBasisView,
         StatusView, SubmissionOutcome, WorkspaceStatusView,
-        control_contract::{CheckoutDisposition, CheckoutResultAuthority, CoordinatorNextResult},
+        control_contract::{
+            AssignmentSummaryView, CheckoutDisposition, CheckoutResultAuthority,
+            CoordinatorNextResult, MAX_ASSIGNMENT_EXCERPT_BYTES,
+        },
     },
     store::{
         CommandResult, CoordinationStore, CoordinationStoreError, execute_in_transaction,
@@ -813,6 +817,70 @@ struct CheckoutReceiptCommand {
     result_digest: String,
 }
 
+#[derive(Serialize)]
+struct CheckoutEligibilityDigestBasis<'a> {
+    frame: &'static str,
+    actor_workspace: &'a str,
+    actor_repository: &'a str,
+    actor_worktree: &'a str,
+    head_commit: &'a str,
+    head_tree: &'a str,
+    status_digest: &'a str,
+    target_workspace: &'a WorkspaceId,
+    scope: &'a HierarchyPath,
+    affordance_cursor: u64,
+    action_id: &'a str,
+    path: &'a HierarchyPath,
+    generation: u64,
+    role: CoordinationRole,
+    action: StoredActionKind,
+    stage: LifecycleStage,
+    state: StoredAssignmentState,
+    planning_snapshot_id: &'a Option<PlanningSnapshotId>,
+    planning_snapshot_digest: &'a Option<ContentDigest>,
+    prerequisites: &'a [HierarchyPath],
+}
+
+pub(super) struct CheckoutEligibilityContext<'a> {
+    pub(super) actor_workspace: &'a WorkspaceProvenanceKey,
+    pub(super) actor_repository: &'a CanonicalRepositoryRoot,
+    pub(super) actor_worktree: &'a CanonicalRepositoryRoot,
+    pub(super) repository_basis: &'a RepositoryBasisView,
+    pub(super) target_workspace: &'a WorkspaceId,
+    pub(super) scope: &'a HierarchyPath,
+    pub(super) affordance_cursor: u64,
+}
+
+pub(super) fn checkout_eligibility_digest(
+    action: &ActionRecord,
+    context: &CheckoutEligibilityContext<'_>,
+) -> Result<String, LifecycleError> {
+    Ok(sha256::digest_hex(&serde_json::to_vec(
+        &CheckoutEligibilityDigestBasis {
+            frame: "surgeist-agent:coordination:checkout-affordance:v1",
+            actor_workspace: context.actor_workspace.as_str(),
+            actor_repository: context.actor_repository.as_str(),
+            actor_worktree: context.actor_worktree.as_str(),
+            head_commit: &context.repository_basis.base_commit,
+            head_tree: &context.repository_basis.base_tree,
+            status_digest: &context.repository_basis.status_digest,
+            target_workspace: context.target_workspace,
+            scope: context.scope,
+            affordance_cursor: context.affordance_cursor,
+            action_id: &action.action_id,
+            path: &action.target_path,
+            generation: action.generation,
+            role: action.role,
+            action: action.action,
+            stage: action.stage,
+            state: action.state,
+            planning_snapshot_id: &action.planning_snapshot_id,
+            planning_snapshot_digest: &action.planning_snapshot_digest,
+            prerequisites: &action.dependencies,
+        },
+    )?))
+}
+
 pub(super) enum CheckoutMutation {
     Existing {
         action: ActionRecord,
@@ -964,6 +1032,253 @@ impl CheckoutReceipt {
             result_digest: sha256::digest_hex(self.result_json.as_bytes()),
         }
     }
+}
+
+#[derive(Debug, Clone)]
+struct HistoricalCheckoutAssignment {
+    action: ActionRecord,
+    context: FrozenAssignmentContext,
+    authority: FrozenCoordinatorAuthority,
+}
+
+async fn validate_checkout_receipt_persisted_authority(
+    connection: &Connection,
+    receipt: &CheckoutReceipt,
+    assignments: &BTreeMap<AssignmentId, HistoricalCheckoutAssignment>,
+    authoritative_actions: &[ActionRecord],
+    historical_affordance_cursor: u64,
+) -> Result<(), LifecycleError> {
+    let assignment_id = receipt
+        .outcome_action
+        .assignment_id
+        .as_ref()
+        .ok_or_else(|| {
+            LifecycleError::Corrupt("checkout receipt has no assignment identity".into())
+        })?;
+    let historical = assignments.get(assignment_id).ok_or_else(|| {
+        LifecycleError::Corrupt(
+            "checkout receipt assignment has no prior authoritative checkout event".into(),
+        )
+    })?;
+    validate_static_assignment_authority(
+        &historical.action,
+        &historical.context,
+        &historical.authority,
+    )?;
+    if historical.action != receipt.outcome_action {
+        return Err(LifecycleError::Corrupt(
+            "checkout receipt outcome diverges from its historical assignment action".into(),
+        ));
+    }
+
+    let repository_basis = authoritative_assignment_repository_basis(connection, assignment_id)
+        .await
+        .map_err(LifecycleError::Git)?;
+    if repository_basis != historical.context.repository_basis {
+        return Err(LifecycleError::Corrupt(
+            "checkout receipt assignment context diverges from persisted Git authority".into(),
+        ));
+    }
+    validate_persisted_checkout_assignment(connection, historical).await?;
+
+    let request = &receipt.request;
+    if request.actor_provenance != historical.authority.actor.provenance_key
+        || request.actor_repository != historical.authority.actor.canonical_repository
+        || request.actor_repository.as_str() != repository_basis.repository_root
+        || request.actor_worktree.as_str() != repository_basis.worktree_root
+        || request.target_workspace_id != historical.authority.target.workspace_id
+        || request.target_incarnation != historical.authority.target.incarnation
+    {
+        return Err(LifecycleError::Corrupt(
+            "checkout receipt caller or workspace authority diverges from persisted assignment"
+                .into(),
+        ));
+    }
+
+    let (title, objective) = action_title_and_objective(connection, &historical.action).await?;
+    let assignment_state = match receipt.result_authority.disposition {
+        CheckoutDisposition::Resumed => AssignmentStateInput::Blocked,
+        CheckoutDisposition::Existing | CheckoutDisposition::Reserved => {
+            AssignmentStateInput::CheckedOut
+        }
+        CheckoutDisposition::Inspected => {
+            return Err(LifecycleError::Corrupt(
+                "checkout receipt cannot persist an inspected disposition".into(),
+            ));
+        }
+    };
+    let expected_assignment = AssignmentSummaryView {
+        path: historical.action.target_path.to_string(),
+        title,
+        objective_excerpt: assignment_excerpt(&objective),
+        generation: historical.action.generation,
+        role: historical.action.role.into(),
+        action: historical.action.action.into(),
+        stage: historical.action.stage.into(),
+        state: assignment_state,
+        context_digest: historical.context.context_digest.as_str().to_owned(),
+        planning_snapshot_digest: historical.context.snapshot_digest.as_str().to_owned(),
+        repository_basis: repository_basis.clone(),
+    };
+    if receipt.result_authority.assignment != expected_assignment {
+        return Err(LifecycleError::Corrupt(
+            "checkout receipt assignment summary diverges from persisted historical authority"
+                .into(),
+        ));
+    }
+
+    let selected_action = historical_checkout_selection(receipt, authoritative_actions)?;
+    if selected_action != &receipt.selected_action {
+        return Err(LifecycleError::Corrupt(
+            "checkout receipt selection diverges from the historical pre-checkout action".into(),
+        ));
+    }
+    let selection = receipt.request.request.selection();
+    let expected_eligibility_digest = checkout_eligibility_digest(
+        selected_action,
+        &CheckoutEligibilityContext {
+            actor_workspace: &request.actor_provenance,
+            actor_repository: &request.actor_repository,
+            actor_worktree: &request.actor_worktree,
+            repository_basis: &repository_basis,
+            target_workspace: &request.target_workspace_id,
+            scope: receipt.request.scope(),
+            affordance_cursor: selection.affordance_cursor(),
+        },
+    )?;
+    let cursor_advance = match receipt.result_authority.disposition {
+        CheckoutDisposition::Existing => 0,
+        CheckoutDisposition::Resumed => 1,
+        CheckoutDisposition::Reserved
+            if receipt.selected_action.state == StoredAssignmentState::Returned =>
+        {
+            2
+        }
+        CheckoutDisposition::Reserved => 1,
+        CheckoutDisposition::Inspected => {
+            return Err(LifecycleError::Corrupt(
+                "checkout receipt cannot persist an inspected disposition".into(),
+            ));
+        }
+    };
+    if selection.eligibility_digest() != expected_eligibility_digest
+        || selection.affordance_cursor().checked_add(cursor_advance)
+            != Some(historical_affordance_cursor)
+        || receipt.result_authority.affordance_cursor != historical_affordance_cursor
+    {
+        return Err(LifecycleError::Corrupt(
+            "checkout receipt eligibility digest or historical affordance cursor diverges".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn historical_checkout_selection<'a>(
+    receipt: &CheckoutReceipt,
+    authoritative_actions: &'a [ActionRecord],
+) -> Result<&'a ActionRecord, LifecycleError> {
+    let (generation, state, action_id) = match receipt.result_authority.disposition {
+        CheckoutDisposition::Existing => (
+            receipt.outcome_action.generation,
+            StoredAssignmentState::CheckedOut,
+            Some(receipt.outcome_action.action_id.as_str()),
+        ),
+        CheckoutDisposition::Resumed => (
+            receipt.outcome_action.generation,
+            StoredAssignmentState::Blocked,
+            Some(receipt.outcome_action.action_id.as_str()),
+        ),
+        CheckoutDisposition::Reserved
+            if receipt.selected_action.state == StoredAssignmentState::Returned =>
+        {
+            (
+                receipt
+                    .outcome_action
+                    .generation
+                    .checked_sub(1)
+                    .ok_or_else(|| {
+                        LifecycleError::Corrupt(
+                            "returned checkout receipt outcome has no prior generation".into(),
+                        )
+                    })?,
+                StoredAssignmentState::Returned,
+                None,
+            )
+        }
+        CheckoutDisposition::Reserved => (
+            receipt.outcome_action.generation,
+            StoredAssignmentState::Pending,
+            Some(receipt.outcome_action.action_id.as_str()),
+        ),
+        CheckoutDisposition::Inspected => {
+            return Err(LifecycleError::Corrupt(
+                "checkout receipt cannot persist an inspected disposition".into(),
+            ));
+        }
+    };
+    authoritative_actions
+        .iter()
+        .rev()
+        .find(|action| {
+            action.workspace_id == receipt.outcome_action.workspace_id
+                && action.target_path == receipt.outcome_action.target_path
+                && action.project_path == receipt.outcome_action.project_path
+                && action.generation == generation
+                && action.role == receipt.outcome_action.role
+                && action.action == receipt.outcome_action.action
+                && action.stage == receipt.outcome_action.stage
+                && action.state == state
+                && action_id.is_none_or(|expected| action.action_id == expected)
+        })
+        .ok_or_else(|| {
+            LifecycleError::Corrupt(
+                "checkout receipt has no authoritative historical pre-checkout action".into(),
+            )
+        })
+}
+
+async fn validate_persisted_checkout_assignment(
+    connection: &Connection,
+    historical: &HistoricalCheckoutAssignment,
+) -> Result<(), LifecycleError> {
+    let assignment_id = historical.action.assignment_id.as_ref().ok_or_else(|| {
+        LifecycleError::Corrupt("historical checkout action has no assignment identity".into())
+    })?;
+    let mut rows = connection
+        .sql_query(
+            "SELECT workspace_id, target_path, generation, role, action_kind,
+                    context_digest, planning_snapshot_id
+             FROM coordination_assignments WHERE assignment_id = ? LIMIT 2",
+            vec![Value::Text(assignment_id.to_string())],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("checkout receipt persisted assignment is missing".into())
+    })?;
+    if rows.next().await?.is_some()
+        || row.get::<String>(0)? != historical.action.workspace_id.to_string()
+        || row.get::<String>(1)? != historical.action.target_path.to_string()
+        || from_i64(row.get::<i64>(2)?)? != historical.action.generation
+        || parse_role(&row.get::<String>(3)?)? != historical.action.role
+        || row.get::<String>(4)? != historical.action.action.as_str()
+        || row.get::<String>(5)? != historical.context.context_digest.as_str()
+        || row.get::<String>(6)?
+            != historical
+                .action
+                .planning_snapshot_id
+                .as_ref()
+                .ok_or_else(|| {
+                    LifecycleError::Corrupt(
+                        "historical checkout action has no planning snapshot identity".into(),
+                    )
+                })?
+                .to_string()
+    {
+        return Err(LifecycleError::Corrupt(
+            "checkout receipt persisted assignment relation diverges from role authority".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1801,6 +2116,8 @@ async fn decode_role_events(
     let mut events = Vec::new();
     let mut sequences = StrictRoleSequenceValidator::new();
     let mut authoritative_actions = Vec::<ActionRecord>::new();
+    let mut checkout_assignments = BTreeMap::<AssignmentId, HistoricalCheckoutAssignment>::new();
+    let mut historical_affordance_cursors = BTreeMap::<WorkspaceId, u64>::new();
     while let Some(row) = rows.next().await? {
         let sequence = from_i64(row.get::<i64>(0)?)?;
         let workspace_sequence = from_i64(row.get::<i64>(2)?)?;
@@ -1829,6 +2146,17 @@ async fn decode_role_events(
                     "checkout receipt action authority mismatch at sequence {sequence}"
                 )));
             }
+            validate_checkout_receipt_persisted_authority(
+                connection,
+                receipt,
+                &checkout_assignments,
+                &authoritative_actions,
+                historical_affordance_cursors
+                    .get(&workspace_id)
+                    .copied()
+                    .unwrap_or(0),
+            )
+            .await?;
         }
         if let Some(authored_command) = payload.authored_planning_review_command() {
             if !matches!(
@@ -1918,6 +2246,36 @@ async fn decode_role_events(
                 "role command and payload differ at sequence {sequence}"
             )));
         }
+        if let RoleEventPayload::AssignmentCheckedOut {
+            action,
+            context,
+            authority,
+            ..
+        } = &payload
+        {
+            validate_static_assignment_authority(action, context, authority)?;
+            let assignment_id = action.assignment_id.clone().ok_or_else(|| {
+                LifecycleError::Corrupt(format!(
+                    "assignment checkout has no assignment identity at sequence {sequence}"
+                ))
+            })?;
+            let historical = HistoricalCheckoutAssignment {
+                action: action.clone(),
+                context: context.as_ref().clone(),
+                authority: authority.as_ref().clone(),
+            };
+            if checkout_assignments
+                .insert(assignment_id, historical)
+                .is_some()
+            {
+                return Err(LifecycleError::Corrupt(format!(
+                    "assignment checkout identity repeats at sequence {sequence}"
+                )));
+            }
+        }
+        if command_kind != "checkout_receipt_recorded" {
+            historical_affordance_cursors.insert(workspace_id.clone(), workspace_sequence);
+        }
         events.push(RoleLedgerEvent {
             sequence,
             event_id,
@@ -1958,6 +2316,93 @@ fn collect_role_payload_actions(
         }
     }
     collect(&serde_json::from_str(payload_json)?, output);
+    Ok(())
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy)]
+pub(super) enum CheckoutReceiptTestCorruption {
+    ResultDigest,
+    AuthoritativeAction,
+    RepositoryBasis,
+    EligibilityDigest,
+}
+
+#[cfg(test)]
+pub(super) async fn corrupt_latest_checkout_receipt_for_test(
+    database: &Database,
+    corruption: CheckoutReceiptTestCorruption,
+) -> Result<(), LifecycleError> {
+    let connection = database.connect()?;
+    let mut rows = connection
+        .sql_query(
+            "SELECT sequence, payload_json FROM coordination_role_events
+             WHERE command_kind = 'checkout_receipt_recorded'
+             ORDER BY sequence DESC LIMIT 1",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("test fixture has no checkout receipt to corrupt".into())
+    })?;
+    let sequence = row.get::<i64>(0)?;
+    let mut payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(1)?)?;
+    let RoleEventPayload::CheckoutReceiptRecorded { receipt } = &mut payload else {
+        return Err(LifecycleError::Corrupt(
+            "test fixture selected a non-checkout receipt event".into(),
+        ));
+    };
+    match corruption {
+        CheckoutReceiptTestCorruption::ResultDigest => {
+            let mut result = serde_json::from_str::<serde_json::Value>(&receipt.result_json)?;
+            result["checkout"]["disposition"] = serde_json::json!("existing");
+            result["checkout"]["reason"] = serde_json::json!("active_assignment");
+            receipt.result_json = serde_json::to_string(&result)?;
+        }
+        CheckoutReceiptTestCorruption::AuthoritativeAction => {
+            receipt.outcome_action.action_id = "action-corrupt-authority".into();
+        }
+        CheckoutReceiptTestCorruption::RepositoryBasis => {
+            let substituted = "0".repeat(40);
+            receipt
+                .result_authority
+                .assignment
+                .repository_basis
+                .base_commit
+                .clone_from(&substituted);
+            let mut result = serde_json::from_str::<serde_json::Value>(&receipt.result_json)?;
+            result["assignment"]["repository_basis"]["base_commit"] =
+                serde_json::json!(substituted);
+            let result = serde_json::from_value::<CoordinatorNextResult>(result)?;
+            receipt.result_json = serde_json::to_string(&result)?;
+        }
+        CheckoutReceiptTestCorruption::EligibilityDigest => {
+            let substituted = format!("sha256:{}", "e".repeat(64));
+            let mut request = serde_json::to_value(&receipt.request.request)?;
+            request["selection"]["eligibility_digest"] = serde_json::json!(substituted);
+            receipt.request.request = serde_json::from_value(request)?;
+            receipt.request_key = receipt.request.request_key()?;
+        }
+    }
+    let command = receipt.command();
+    let command_json = serde_json::to_string(&command)?;
+    let payload_json = serde_json::to_string(&payload)?;
+    let command_digest = sha256::digest_hex(command_json.as_bytes());
+    connection
+        .sql_execute_batch("DROP TRIGGER coordination_role_events_no_update;")
+        .await?;
+    connection
+        .sql_execute(
+            "UPDATE coordination_role_events
+             SET command_json = ?, command_digest = ?, payload_json = ? WHERE sequence = ?",
+            vec![
+                Value::Text(command_json),
+                Value::Text(command_digest),
+                Value::Text(payload_json),
+                Value::Integer(sequence),
+            ],
+        )
+        .await?;
     Ok(())
 }
 
@@ -4790,65 +5235,7 @@ impl CoordinationStore {
         action: &ActionRecord,
     ) -> Result<(String, String), LifecycleError> {
         let connection = self.database.connect()?;
-        let mut title_rows = connection
-            .sql_query(
-                "SELECT title
-                 FROM coordination_entity_projection
-                 WHERE workspace_id = ? AND canonical_path = ? AND archived = 0
-                 LIMIT 2",
-                vec![
-                    Value::Text(action.workspace_id.to_string()),
-                    Value::Text(action.target_path.to_string()),
-                ],
-            )
-            .await?;
-        let title = title_rows
-            .next()
-            .await?
-            .ok_or_else(|| {
-                LifecycleError::Corrupt(format!(
-                    "action target '{}' has no active entity",
-                    action.target_path
-                ))
-            })?
-            .get::<String>(0)?;
-        if title_rows.next().await?.is_some() {
-            return Err(LifecycleError::Corrupt(format!(
-                "action target '{}' is ambiguous",
-                action.target_path
-            )));
-        }
-        let snapshot_id = action
-            .planning_snapshot_id
-            .as_ref()
-            .ok_or_else(|| LifecycleError::Corrupt("action has no planning snapshot ID".into()))?;
-        let mut objective_rows = connection
-            .sql_query(
-                "SELECT section.body
-                 FROM coordination_snapshot_revisions selection
-                 JOIN coordination_revision_sections section
-                   ON section.revision_id = selection.revision_id
-                 WHERE selection.snapshot_id = ? AND selection.entity_path = ?
-                   AND section.archived = 0
-                   AND section.section_kind IN ('objective', 'purpose')
-                 ORDER BY CASE section.section_kind WHEN 'objective' THEN 0 ELSE 1 END,
-                          section.ordinal
-                 LIMIT 2",
-                vec![
-                    Value::Text(snapshot_id.to_string()),
-                    Value::Text(action.target_path.to_string()),
-                ],
-            )
-            .await?;
-        let objective = match objective_rows.next().await? {
-            Some(row) => row.get::<String>(0)?,
-            None => format!(
-                "Perform the {} action for {}.",
-                action.action.as_str(),
-                action.target_path
-            ),
-        };
-        Ok((title, objective))
+        action_title_and_objective(&connection, action).await
     }
 
     pub(super) async fn require_action_mutation_allowed(
@@ -10432,6 +10819,83 @@ async fn assignment_view(
         check_policy_digest: context.policy_digest.as_str().to_owned(),
         repository: context.repository_basis,
     })
+}
+
+async fn action_title_and_objective(
+    connection: &Connection,
+    action: &ActionRecord,
+) -> Result<(String, String), LifecycleError> {
+    let mut title_rows = connection
+        .sql_query(
+            "SELECT title
+             FROM coordination_entity_projection
+             WHERE workspace_id = ? AND canonical_path = ? AND archived = 0
+             LIMIT 2",
+            vec![
+                Value::Text(action.workspace_id.to_string()),
+                Value::Text(action.target_path.to_string()),
+            ],
+        )
+        .await?;
+    let title = title_rows
+        .next()
+        .await?
+        .ok_or_else(|| {
+            LifecycleError::Corrupt(format!(
+                "action target '{}' has no active entity",
+                action.target_path
+            ))
+        })?
+        .get::<String>(0)?;
+    if title_rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(format!(
+            "action target '{}' is ambiguous",
+            action.target_path
+        )));
+    }
+    let snapshot_id = action
+        .planning_snapshot_id
+        .as_ref()
+        .ok_or_else(|| LifecycleError::Corrupt("action has no planning snapshot ID".into()))?;
+    let mut objective_rows = connection
+        .sql_query(
+            "SELECT section.body
+             FROM coordination_snapshot_revisions selection
+             JOIN coordination_revision_sections section
+               ON section.revision_id = selection.revision_id
+             WHERE selection.snapshot_id = ? AND selection.entity_path = ?
+               AND section.archived = 0
+               AND section.section_kind IN ('objective', 'purpose')
+             ORDER BY CASE section.section_kind WHEN 'objective' THEN 0 ELSE 1 END,
+                      section.ordinal
+             LIMIT 2",
+            vec![
+                Value::Text(snapshot_id.to_string()),
+                Value::Text(action.target_path.to_string()),
+            ],
+        )
+        .await?;
+    let objective = match objective_rows.next().await? {
+        Some(row) => row.get::<String>(0)?,
+        None => format!(
+            "Perform the {} action for {}.",
+            action.action.as_str(),
+            action.target_path
+        ),
+    };
+    Ok((title, objective))
+}
+
+fn assignment_excerpt(objective: &str) -> String {
+    let normalized = objective.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.len() <= MAX_ASSIGNMENT_EXCERPT_BYTES {
+        return normalized;
+    }
+    let mut end = MAX_ASSIGNMENT_EXCERPT_BYTES - 3;
+    while !normalized.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &normalized[..end])
 }
 
 async fn require_entity_exists(

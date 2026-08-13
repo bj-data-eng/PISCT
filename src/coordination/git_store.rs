@@ -1686,6 +1686,62 @@ async fn read_assignment_basis(
     })
 }
 
+pub(super) async fn authoritative_assignment_repository_basis(
+    connection: &Connection,
+    assignment_id: &AssignmentId,
+) -> Result<RepositoryBasisView, GitStoreError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT basis.head_reference, basis.base_commit, basis.base_tree,
+                    basis.status_digest, basis.status_json, basis.check_set_digest,
+                    basis.authorized_paths_json, basis.basis_json,
+                    repository.canonical_root, worktree.canonical_root
+             FROM coordination_assignments assignment
+             JOIN coordination_git_bases basis
+               ON basis.git_basis_id = assignment.git_basis_id
+              AND basis.assignment_id = assignment.assignment_id
+              AND basis.workspace_id = assignment.workspace_id
+             JOIN coordination_repository_projection repository
+               ON repository.repository_id = basis.repository_id
+              AND repository.workspace_id = basis.workspace_id
+             JOIN coordination_git_worktrees worktree
+               ON worktree.worktree_id = basis.worktree_id
+              AND worktree.repository_id = basis.repository_id
+              AND worktree.workspace_id = basis.workspace_id
+             WHERE assignment.assignment_id = ? LIMIT 2",
+            vec![Value::Text(assignment_id.to_string())],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or(GitStoreError::AssignmentNotReserved)?;
+    if rows.next().await?.is_some() {
+        return Err(GitStoreError::Corrupt(
+            "assignment resolves to more than one persisted Git basis".into(),
+        ));
+    }
+    let basis = serde_json::from_str::<AssignmentGitBasis>(&row.get::<String>(7)?)?;
+    let status_json = serde_json::to_string(basis.preexisting_status())?;
+    let authorized_paths_json =
+        serde_json::to_string(&basis.authorized_write_set().paths().collect::<Vec<_>>())?;
+    if row.get::<String>(0)? != basis.head_reference().as_str()
+        || row.get::<String>(1)? != basis.base_commit().as_str()
+        || row.get::<String>(2)? != basis.base_tree().as_str()
+        || row.get::<String>(3)? != basis.preexisting_status().digest().as_str()
+        || row.get::<String>(4)? != status_json
+        || row.get::<String>(5)? != basis.check_policy_digest().as_str()
+        || row.get::<String>(6)? != authorized_paths_json
+        || row.get::<String>(8)? != basis.repository_directory().as_str()
+        || row.get::<String>(9)? != basis.worktree_root().as_str()
+    {
+        return Err(GitStoreError::Corrupt(
+            "persisted assignment Git basis columns diverge from their authoritative basis".into(),
+        ));
+    }
+    Ok(repository_basis_view(&basis))
+}
+
 async fn read_assignment_span(
     connection: &Connection,
     assignment_id: &AssignmentId,

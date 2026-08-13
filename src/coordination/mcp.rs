@@ -57,10 +57,11 @@ use super::{
         NormalizedIssueSearch, NormalizedIssueUpdate,
     },
     lifecycle::{
-        ActionRecord, CheckoutMutation, CheckoutReceiptRequest, CoordinatorCreateResolutionRequest,
-        ForeignProjectResolution, FrozenAssignmentContext, LegalWorkInspection, LifecycleError,
-        PreparedAssignmentCheckout, StoredActionKind, StoredAssignmentState,
-        assignment_authority_context_digest, project_of,
+        ActionRecord, CheckoutEligibilityContext, CheckoutMutation, CheckoutReceiptRequest,
+        CoordinatorCreateResolutionRequest, ForeignProjectResolution, FrozenAssignmentContext,
+        LegalWorkInspection, LifecycleError, PreparedAssignmentCheckout, StoredActionKind,
+        StoredAssignmentState, assignment_authority_context_digest, checkout_eligibility_digest,
+        project_of,
     },
     mcp_support::{
         WIDGET_HTML, WIDGET_MIME_TYPE, WIDGET_URI, closed_structured_response,
@@ -92,8 +93,9 @@ use super::{
         DocumentReadInput, DocumentSearchInput, DocumentSectionView, DocumentView,
         GenerationApplyBasis, GenerationMode, GenerationResult, GitEvidenceRequest, ImportResult,
         OpenDashboardRequest, OperationResult, ParentReopenOperationView, PromptEnvelope,
-        PromptRequest, PublicationPreparationView, PublicationTargetInput, PurgePreview, RoleInput,
-        StatusRequest, SubmissionOutcome, VerificationBundle, VerifyRequest,
+        PromptRequest, PublicationPreparationView, PublicationTargetInput, PurgePreview,
+        RepositoryBasisView, RoleInput, StatusRequest, SubmissionOutcome, VerificationBundle,
+        VerifyRequest,
         control_contract::{
             AssignmentSummaryView, AvailableCycleView, CheckoutAffordanceView, CheckoutDisposition,
             CheckoutMode, CheckoutRequestView, CheckoutResultAuthority, CheckoutSelectionInput,
@@ -4145,30 +4147,6 @@ impl NextInventory {
     }
 }
 
-#[derive(Serialize)]
-struct EligibilityDigestBasis<'a> {
-    frame: &'static str,
-    actor_workspace: &'a str,
-    actor_repository: &'a str,
-    actor_worktree: &'a str,
-    head_commit: &'a str,
-    head_tree: &'a str,
-    status_digest: &'a str,
-    target_workspace: &'a WorkspaceId,
-    scope: &'a HierarchyPath,
-    affordance_cursor: u64,
-    action_id: &'a str,
-    path: &'a HierarchyPath,
-    generation: u64,
-    role: CoordinationRole,
-    action: StoredActionKind,
-    stage: LifecycleStage,
-    state: StoredAssignmentState,
-    planning_snapshot_id: &'a Option<super::domain::PlanningSnapshotId>,
-    planning_snapshot_digest: &'a Option<ContentDigest>,
-    prerequisites: &'a [HierarchyPath],
-}
-
 fn checkout_affordance(
     action: &ActionRecord,
     workspace_id: &WorkspaceId,
@@ -4177,31 +4155,28 @@ fn checkout_affordance(
     affordance_cursor: u64,
 ) -> CheckoutAffordanceView {
     let observation = caller.observation();
-    let eligibility_digest = super::sha256::digest_hex(
-        &serde_json::to_vec(&EligibilityDigestBasis {
-            frame: "surgeist-agent:coordination:checkout-affordance:v1",
-            actor_workspace: caller.provenance_key().as_str(),
-            actor_repository: observation.repository_directory().as_str(),
-            actor_worktree: observation.worktree_root().as_str(),
-            head_commit: observation.head_commit().as_str(),
-            head_tree: observation.head_tree().as_str(),
-            status_digest: observation.status().digest().as_str(),
+    let repository_basis = RepositoryBasisView {
+        repository_root: observation.repository_directory().as_str().to_owned(),
+        worktree_root: observation.worktree_root().as_str().to_owned(),
+        branch: observation.head_reference().to_owned(),
+        base_commit: observation.head_commit().as_str().to_owned(),
+        base_tree: observation.head_tree().as_str().to_owned(),
+        status_digest: observation.status().digest().as_str().to_owned(),
+        authorized_write_paths: Vec::new(),
+    };
+    let eligibility_digest = checkout_eligibility_digest(
+        action,
+        &CheckoutEligibilityContext {
+            actor_workspace: caller.provenance_key(),
+            actor_repository: observation.repository_directory(),
+            actor_worktree: observation.worktree_root(),
+            repository_basis: &repository_basis,
             target_workspace: workspace_id,
             scope,
             affordance_cursor,
-            action_id: &action.action_id,
-            path: &action.target_path,
-            generation: action.generation,
-            role: action.role,
-            action: action.action,
-            stage: action.stage,
-            state: action.state,
-            planning_snapshot_id: &action.planning_snapshot_id,
-            planning_snapshot_digest: &action.planning_snapshot_digest,
-            prerequisites: &action.dependencies,
-        })
-        .expect("closed affordance basis serialization cannot fail"),
-    );
+        },
+    )
+    .expect("closed affordance basis serialization cannot fail");
     let selection = CheckoutSelectionInput {
         path: action.target_path.to_string(),
         generation: action.generation,
