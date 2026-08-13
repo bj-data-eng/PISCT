@@ -272,6 +272,74 @@ pub(crate) async fn verify_checkout_revalidates_exact_affordance_before_reservat
 }
 
 #[tokio::test]
+async fn checkout_rejects_cursor_advanced_after_async_preparation_without_reservation() {
+    use crate::coordination::mcp::{
+        CheckoutPreTransactionInterleaving, with_checkout_pre_transaction_interleaving,
+    };
+
+    let (repository, service, _workspace_id, project) = fixture().await;
+    let request = checkout_request(&service, &repository, &project).await;
+    let before = mutation_census(&service).await;
+    let result = with_checkout_pre_transaction_interleaving(
+        CheckoutPreTransactionInterleaving::AdvanceAffordanceCursor,
+        service.coordinator_next(
+            Parameters(request),
+            caller_metadata(&repository.canonical_path()),
+        ),
+    )
+    .await;
+
+    assert!(result.is_err(), "cursor-stale checkout must be rejected");
+    let after = mutation_census(&service).await;
+    assert_eq!(
+        after[0],
+        before[0] + 1,
+        "only the interleaved role fact is new"
+    );
+    assert_eq!(
+        after[1..],
+        before[1..],
+        "checkout wrote no reservation or receipt"
+    );
+}
+
+#[tokio::test]
+async fn checkout_rejects_sequence_readiness_changed_after_async_preparation_without_reservation() {
+    use crate::coordination::mcp::{
+        CheckoutPreTransactionInterleaving, with_checkout_pre_transaction_interleaving,
+    };
+
+    let (repository, service, _workspace_id, project) = fixture().await;
+    let request = checkout_request(&service, &repository, &project).await;
+    let before = mutation_census(&service).await;
+    let result = with_checkout_pre_transaction_interleaving(
+        CheckoutPreTransactionInterleaving::InvalidateSequenceReadiness {
+            sequence_path: HierarchyPath::parse("P02/I01/S01").expect("sequence path"),
+        },
+        service.coordinator_next(
+            Parameters(request),
+            caller_metadata(&repository.canonical_path()),
+        ),
+    )
+    .await;
+
+    let error = match result {
+        Ok(_) => panic!("readiness-stale checkout must be rejected"),
+        Err(error) => error,
+    };
+    let failure = tool_failure_json(error);
+    assert_eq!(
+        failure["code"], "stale_generation",
+        "readiness change must be the rejection cause: {failure}"
+    );
+    assert_eq!(
+        mutation_census(&service).await,
+        before,
+        "checkout wrote no action, reservation, or receipt"
+    );
+}
+
+#[tokio::test]
 async fn checkout_exact_retry_returns_original_reserved_response_without_mutation() {
     verify_checkout_exact_retry_returns_original_reserved_response_without_mutation().await;
 }

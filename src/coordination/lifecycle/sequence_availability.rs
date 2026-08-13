@@ -77,54 +77,61 @@ impl CoordinationStore {
         scope: &HierarchyPath,
     ) -> Result<Vec<SequenceAvailability>, LifecycleError> {
         let connection = self.database.connect()?;
-        let (sequence_paths, exact_cycle) = match scope.kind() {
-            EntityKind::Sequence => (vec![scope.clone()], None),
-            EntityKind::Project | EntityKind::Initiative => {
-                let mut rows = connection
-                    .sql_query(
-                        "SELECT canonical_path
+        derive_sequence_availability_for_scope(&connection, workspace_id, scope).await
+    }
+}
+
+pub(super) async fn derive_sequence_availability_for_scope(
+    connection: &Connection,
+    workspace_id: &crate::coordination::domain::WorkspaceId,
+    scope: &HierarchyPath,
+) -> Result<Vec<SequenceAvailability>, LifecycleError> {
+    let (sequence_paths, exact_cycle) = match scope.kind() {
+        EntityKind::Sequence => (vec![scope.clone()], None),
+        EntityKind::Project | EntityKind::Initiative => {
+            let mut rows = connection
+                .sql_query(
+                    "SELECT canonical_path
                          FROM coordination_entity_projection
                          WHERE workspace_id = ? AND kind = 'sequence' AND archived = 0
                            AND canonical_path LIKE ?
                          ORDER BY canonical_path",
-                        vec![
-                            Value::Text(workspace_id.to_string()),
-                            Value::Text(format!("{scope}/%")),
-                        ],
-                    )
-                    .await?;
-                let mut paths = Vec::new();
-                while let Some(row) = rows.next().await? {
-                    paths.push(HierarchyPath::parse(&row.get::<String>(0)?)?);
-                }
-                paths.sort();
-                (paths, None)
+                    vec![
+                        Value::Text(workspace_id.to_string()),
+                        Value::Text(format!("{scope}/%")),
+                    ],
+                )
+                .await?;
+            let mut paths = Vec::new();
+            while let Some(row) = rows.next().await? {
+                paths.push(HierarchyPath::parse(&row.get::<String>(0)?)?);
             }
-            EntityKind::Cycle => (
-                vec![scope.parent().ok_or_else(|| {
-                    LifecycleError::Corrupt(format!("cycle '{scope}' has no sequence parent"))
-                })?],
-                Some(scope),
-            ),
-            EntityKind::Task => (Vec::new(), None),
-        };
-        let mut available = Vec::new();
-        for sequence in sequence_paths {
-            available
-                .extend(derive_sequence_availability(&connection, workspace_id, &sequence).await?);
+            paths.sort();
+            (paths, None)
         }
-        available.sort_by(|left, right| {
-            let left = HierarchyPath::parse(&left.declaration.path)
-                .expect("validated available-cycle path");
-            let right = HierarchyPath::parse(&right.declaration.path)
-                .expect("validated available-cycle path");
-            left.cmp(&right)
-        });
-        if let Some(exact_cycle) = exact_cycle {
-            available.retain(|cycle| cycle.declaration.path == exact_cycle.to_string());
-        }
-        Ok(available)
+        EntityKind::Cycle => (
+            vec![scope.parent().ok_or_else(|| {
+                LifecycleError::Corrupt(format!("cycle '{scope}' has no sequence parent"))
+            })?],
+            Some(scope),
+        ),
+        EntityKind::Task => (Vec::new(), None),
+    };
+    let mut available = Vec::new();
+    for sequence in sequence_paths {
+        available.extend(derive_sequence_availability(connection, workspace_id, &sequence).await?);
     }
+    available.sort_by(|left, right| {
+        let left =
+            HierarchyPath::parse(&left.declaration.path).expect("validated available-cycle path");
+        let right =
+            HierarchyPath::parse(&right.declaration.path).expect("validated available-cycle path");
+        left.cmp(&right)
+    });
+    if let Some(exact_cycle) = exact_cycle {
+        available.retain(|cycle| cycle.declaration.path == exact_cycle.to_string());
+    }
+    Ok(available)
 }
 
 async fn derive_sequence_availability(

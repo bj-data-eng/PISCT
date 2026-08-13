@@ -1152,7 +1152,7 @@ impl CoordinationService {
                     CheckoutMutation::Existing { action: selected },
                     authority,
                     &scope,
-                    inventory.narrowing_candidate().as_ref(),
+                    &inventory,
                 )
                 .await
             }
@@ -1181,7 +1181,7 @@ impl CoordinationService {
                     CheckoutMutation::Resume { action: selected },
                     authority,
                     &scope,
-                    inventory.narrowing_candidate().as_ref(),
+                    &inventory,
                 )
                 .await
             }
@@ -1196,6 +1196,14 @@ impl CoordinationService {
                 let prepared = self
                     .prepare_checkout_action(action, &caller, returned_action)
                     .await?;
+                #[cfg(test)]
+                run_checkout_pre_transaction_interleaving(
+                    &self.store,
+                    &workspace_id,
+                    &prepared.action,
+                )
+                .await
+                .map_err(tool_error)?;
                 let cursor_advance = match &prepared.mutation {
                     CheckoutMutation::RetryAndReserve { .. } => 2,
                     _ => 1,
@@ -1215,7 +1223,7 @@ impl CoordinationService {
                     prepared.mutation,
                     authority,
                     &scope,
-                    inventory.narrowing_candidate().as_ref(),
+                    &inventory,
                 )
                 .await
             }
@@ -2705,11 +2713,7 @@ impl CoordinationService {
                 )
             })
             .collect::<Vec<_>>();
-        let available = self
-            .store
-            .sequence_availability_for_scope(workspace_id, scope)
-            .await
-            .map_err(tool_error)?;
+        let available = inspection.available_cycles.clone();
         if available.len() > MAX_INVENTORY_ITEMS {
             let candidate = available
                 .first()
@@ -2720,11 +2724,7 @@ impl CoordinationService {
                 "available cycle inventory exceeds 256 rows",
             ));
         }
-        let workspace_cursor = self
-            .store
-            .workspace_cursor(workspace_id)
-            .await
-            .map_err(tool_error)?;
+        let workspace_cursor = inspection.workspace_cursor;
         let available_cycles = available
             .into_iter()
             .map(|cycle| available_cycle_view(cycle, workspace_cursor))
@@ -2745,13 +2745,22 @@ impl CoordinationService {
         mutation: CheckoutMutation,
         result_authority: CheckoutResultAuthority,
         scope: &HierarchyPath,
-        narrowing_candidate: Option<&HierarchyPath>,
+        inventory: &NextInventory,
     ) -> Result<Json<CoordinatorNextResult>, ToolError> {
-        preflight_next_result(&result, scope, narrowing_candidate)?;
+        preflight_next_result(&result, scope, inventory.narrowing_candidate().as_ref())?;
         self.store
-            .commit_checkout(request, mutation, result_authority, &result)
+            .commit_checkout(
+                request,
+                mutation,
+                inventory.inspection.clone(),
+                result_authority,
+                &result,
+            )
             .await
-            .map_err(tool_error)?;
+            .map_err(|error| match error {
+                LifecycleError::CheckoutAffordanceChanged { .. } => stale_affordance(scope),
+                error => tool_error(error),
+            })?;
         Ok(Json(result))
     }
 
@@ -3674,6 +3683,56 @@ impl CoordinationService {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) enum CheckoutPreTransactionInterleaving {
+    AdvanceAffordanceCursor,
+    InvalidateSequenceReadiness { sequence_path: HierarchyPath },
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    static CHECKOUT_PRE_TRANSACTION_INTERLEAVING: CheckoutPreTransactionInterleaving;
+}
+
+#[cfg(test)]
+pub(crate) async fn with_checkout_pre_transaction_interleaving<F>(
+    interleaving: CheckoutPreTransactionInterleaving,
+    future: F,
+) -> F::Output
+where
+    F: std::future::Future,
+{
+    CHECKOUT_PRE_TRANSACTION_INTERLEAVING
+        .scope(interleaving, future)
+        .await
+}
+
+#[cfg(test)]
+async fn run_checkout_pre_transaction_interleaving(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+) -> Result<(), LifecycleError> {
+    let interleaving = CHECKOUT_PRE_TRANSACTION_INTERLEAVING
+        .try_with(Clone::clone)
+        .ok();
+    match interleaving {
+        Some(CheckoutPreTransactionInterleaving::AdvanceAffordanceCursor) => {
+            store
+                .advance_checkout_affordance_cursor_for_test(workspace_id, &action.target_path)
+                .await?;
+        }
+        Some(CheckoutPreTransactionInterleaving::InvalidateSequenceReadiness { sequence_path }) => {
+            store
+                .invalidate_sequence_readiness_for_checkout_test(workspace_id, &sequence_path)
+                .await?;
+        }
+        None => {}
+    }
+    Ok(())
 }
 
 #[tool_handler(router = self.tool_router)]

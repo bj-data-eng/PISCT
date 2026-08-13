@@ -110,6 +110,10 @@ pub(super) enum LifecycleError {
     UnknownScope(HierarchyPath),
     NotStarted(HierarchyPath),
     NoEligibleAction(HierarchyPath),
+    CheckoutAffordanceChanged {
+        expected_cursor: u64,
+        current_cursor: u64,
+    },
     AmbiguousAssignment(HierarchyPath),
     AmbiguousRoleAssignment {
         path: HierarchyPath,
@@ -217,6 +221,13 @@ impl fmt::Display for LifecycleError {
                     "scope '{path}' has no dependency-eligible action"
                 )
             }
+            Self::CheckoutAffordanceChanged {
+                expected_cursor,
+                current_cursor,
+            } => write!(
+                formatter,
+                "checkout affordance changed after preparation: selected cursor {expected_cursor}, current cursor {current_cursor}"
+            ),
             Self::AmbiguousAssignment(path) => write!(
                 formatter,
                 "assignment path '{path}' is active in more than one workspace"
@@ -448,12 +459,14 @@ pub(super) struct ActionRecord {
     pub(super) dependencies: Vec<HierarchyPath>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct LegalWorkInspection {
     pub(super) affordance_cursor: u64,
     pub(super) active_assignment: Option<ActionRecord>,
     pub(super) scope_action: Option<ActionRecord>,
     pub(super) eligible_tasks: Vec<ActionRecord>,
+    pub(super) available_cycles: Vec<sequence_availability::SequenceAvailability>,
+    pub(super) workspace_cursor: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -927,6 +940,14 @@ impl CheckoutMutation {
                 outcome.assignment_id = Some(checkout.context.assignment_id.clone());
                 (returned_action.clone(), outcome)
             }
+        }
+    }
+
+    const fn cursor_advance(&self) -> u64 {
+        match self {
+            Self::Existing { .. } => 0,
+            Self::Resume { .. } | Self::Reserve(_) => 1,
+            Self::RetryAndReserve { .. } => 2,
         }
     }
 }
@@ -2766,6 +2787,52 @@ async fn read_project_execution_binding(
 }
 
 impl CoordinationStore {
+    #[cfg(test)]
+    pub(super) async fn advance_checkout_affordance_cursor_for_test(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+    ) -> Result<u64, LifecycleError> {
+        let connection = self.database.connect()?;
+        let action = latest_action(&connection, workspace_id, path).await?;
+        let payload = RoleEventPayload::DependenciesEdited { action };
+        self.append_role_event(
+            workspace_id,
+            "dependencies_edited",
+            path,
+            &payload,
+            &payload,
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn invalidate_sequence_readiness_for_checkout_test(
+        &self,
+        workspace_id: &WorkspaceId,
+        sequence_path: &HierarchyPath,
+    ) -> Result<(), LifecycleError> {
+        let _writer = self.writer.lock().await;
+        let connection = self.database.connect()?;
+        let changed = connection
+            .sql_execute(
+                "UPDATE coordination_sequence_candidate_projection
+                 SET review_status = 'rejected'
+                 WHERE workspace_id = ? AND sequence_path = ? AND review_status = 'accepted'",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(sequence_path.to_string()),
+                ],
+            )
+            .await?;
+        if changed != 1 {
+            return Err(LifecycleError::Corrupt(
+                "test checkout interleaving did not change one sequence readiness fact".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) async fn workspace_for_key(
         &self,
         workspace_key: &str,
@@ -3303,6 +3370,7 @@ impl CoordinationStore {
         &self,
         request: CheckoutReceiptRequest,
         mutation: CheckoutMutation,
+        inspected_legal_work: LegalWorkInspection,
         result_authority: CheckoutResultAuthority,
         result: &CoordinatorNextResult,
     ) -> Result<u64, LifecycleError> {
@@ -3311,22 +3379,33 @@ impl CoordinationStore {
         let lookup = request.clone();
         let (selected_action, outcome_action) = mutation.receipt_actions();
         let receipt = CheckoutReceipt::new(
-            request,
+            request.clone(),
             selected_action,
             outcome_action,
-            result_authority,
+            result_authority.clone(),
             result,
         )?;
         let command = receipt.command();
         let receipt_payload = RoleEventPayload::CheckoutReceiptRecorded {
             receipt: Box::new(receipt),
         };
+        let checkout_observation =
+            preflight_checkout_git_observation(&mutation, inspected_legal_work.affordance_cursor)
+                .await?;
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
             MutationProcedure::CheckoutLegalWork,
             MutationClassification::LifecycleCheckout,
+        )
+        .await?;
+        validate_checkout_legal_work_in_transaction(
+            &transaction,
+            &request,
+            &mutation,
+            &inspected_legal_work,
+            &result_authority,
         )
         .await?;
         match mutation {
@@ -3367,6 +3446,11 @@ impl CoordinationStore {
                     &checkout.action,
                     checkout.git_request,
                     &checkout.git_basis,
+                    checkout_observation.as_ref().ok_or_else(|| {
+                        LifecycleError::Corrupt(
+                            "prepared checkout has no revalidated Git observation".into(),
+                        )
+                    })?,
                     checkout.context,
                     checkout.authority,
                 )
@@ -3394,6 +3478,11 @@ impl CoordinationStore {
                     &checkout.action,
                     checkout.git_request,
                     &checkout.git_basis,
+                    checkout_observation.as_ref().ok_or_else(|| {
+                        LifecycleError::Corrupt(
+                            "prepared retry checkout has no revalidated Git observation".into(),
+                        )
+                    })?,
                     checkout.context,
                     checkout.authority,
                 )
@@ -3424,82 +3513,12 @@ impl CoordinationStore {
         workspace_id: &WorkspaceId,
         scope: &HierarchyPath,
     ) -> Result<LegalWorkInspection, LifecycleError> {
-        let connection = self.database.connect()?;
-        let project = project_of(scope);
-        let stage = project_stage(&connection, workspace_id, &project)
-            .await?
-            .ok_or_else(|| LifecycleError::NotStarted(project.clone()))?;
-        let current =
-            current_validated_dependency_state(&connection, workspace_id, &project).await?;
-        let accepted_reviews =
-            current_accepted_review_generations(&connection, workspace_id, &project).await?;
-        let mut scoped = current
-            .actions
-            .iter()
-            .filter(|action| {
-                action.target_path == *scope || action.target_path.is_descendant_of(scope)
-            })
-            .filter(|action| action_is_current_for_project_stage(stage, action.stage))
-            .cloned()
-            .collect::<Vec<_>>();
-        scoped.sort_by(action_order);
-        let active_assignment = scoped
-            .iter()
-            .find(|action| {
-                matches!(
-                    action.state,
-                    StoredAssignmentState::CheckedOut | StoredAssignmentState::Blocked
-                )
-            })
-            .cloned();
-
-        let mut selectable = Vec::new();
-        for action in scoped.iter().filter(|action| {
-            action.state == StoredAssignmentState::Pending
-                || (action.state == StoredAssignmentState::Returned
-                    && action.stage != LifecycleStage::Reauthoring)
-        }) {
-            let precedence_satisfied =
-                matches!(
-                    action.action,
-                    StoredActionKind::Implement | StoredActionKind::Review
-                ) || lower_precedence_satisfied(&connection, workspace_id, action).await?;
-            if precedence_satisfied
-                && current.dependencies.is_action_eligible(
-                    action,
-                    &current.actions,
-                    &accepted_reviews,
-                )
-            {
-                selectable.push(action.clone());
-            }
-        }
-        let scope_action = scoped
-            .iter()
-            .find(|action| {
-                action.target_path == *scope
-                    && matches!(
-                        action.state,
-                        StoredAssignmentState::CheckedOut | StoredAssignmentState::Blocked
-                    )
-            })
-            .cloned()
-            .or_else(|| {
-                selectable
-                    .iter()
-                    .find(|action| action.target_path == *scope)
-                    .cloned()
-            });
-        let eligible_tasks = selectable
-            .into_iter()
-            .filter(|action| action.target_path.kind() == EntityKind::Task)
-            .collect();
-        Ok(LegalWorkInspection {
-            affordance_cursor: checkout_affordance_cursor(&connection, workspace_id).await?,
-            active_assignment,
-            scope_action,
-            eligible_tasks,
-        })
+        let mut connection = self.database.connect()?;
+        let transaction = super::transaction_boundary::begin_deferred_read(&mut connection).await?;
+        let inspection =
+            inspect_legal_work_in_connection(&transaction, workspace_id, scope).await?;
+        transaction.commit().await?;
+        Ok(inspection)
     }
 
     #[cfg(test)]
@@ -5682,6 +5701,223 @@ impl CoordinationStore {
     }
 }
 
+async fn inspect_legal_work_in_connection(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    scope: &HierarchyPath,
+) -> Result<LegalWorkInspection, LifecycleError> {
+    let project = project_of(scope);
+    let stage = project_stage(connection, workspace_id, &project)
+        .await?
+        .ok_or_else(|| LifecycleError::NotStarted(project.clone()))?;
+    let current = current_validated_dependency_state(connection, workspace_id, &project).await?;
+    let accepted_reviews =
+        current_accepted_review_generations(connection, workspace_id, &project).await?;
+    let mut scoped = current
+        .actions
+        .iter()
+        .filter(|action| action.target_path == *scope || action.target_path.is_descendant_of(scope))
+        .filter(|action| action_is_current_for_project_stage(stage, action.stage))
+        .cloned()
+        .collect::<Vec<_>>();
+    scoped.sort_by(action_order);
+    let active_assignment = scoped
+        .iter()
+        .find(|action| {
+            matches!(
+                action.state,
+                StoredAssignmentState::CheckedOut | StoredAssignmentState::Blocked
+            )
+        })
+        .cloned();
+
+    let mut selectable = Vec::new();
+    for action in scoped.iter().filter(|action| {
+        action.state == StoredAssignmentState::Pending
+            || (action.state == StoredAssignmentState::Returned
+                && action.stage != LifecycleStage::Reauthoring)
+    }) {
+        let precedence_satisfied =
+            matches!(
+                action.action,
+                StoredActionKind::Implement | StoredActionKind::Review
+            ) || lower_precedence_satisfied(connection, workspace_id, action).await?;
+        if precedence_satisfied
+            && current
+                .dependencies
+                .is_action_eligible(action, &current.actions, &accepted_reviews)
+        {
+            selectable.push(action.clone());
+        }
+    }
+    let scope_action = scoped
+        .iter()
+        .find(|action| {
+            action.target_path == *scope
+                && matches!(
+                    action.state,
+                    StoredAssignmentState::CheckedOut | StoredAssignmentState::Blocked
+                )
+        })
+        .cloned()
+        .or_else(|| {
+            selectable
+                .iter()
+                .find(|action| action.target_path == *scope)
+                .cloned()
+        });
+    let eligible_tasks = selectable
+        .into_iter()
+        .filter(|action| action.target_path.kind() == EntityKind::Task)
+        .collect();
+    Ok(LegalWorkInspection {
+        affordance_cursor: checkout_affordance_cursor(connection, workspace_id).await?,
+        active_assignment,
+        scope_action,
+        eligible_tasks,
+        available_cycles: sequence_availability::derive_sequence_availability_for_scope(
+            connection,
+            workspace_id,
+            scope,
+        )
+        .await?,
+        workspace_cursor: workspace_allocation_cursor(connection, workspace_id)
+            .await?
+            .get(),
+    })
+}
+
+async fn validate_checkout_legal_work_in_transaction(
+    connection: &Connection,
+    request: &CheckoutReceiptRequest,
+    mutation: &CheckoutMutation,
+    inspected: &LegalWorkInspection,
+    result_authority: &CheckoutResultAuthority,
+) -> Result<(), LifecycleError> {
+    let current =
+        inspect_legal_work_in_connection(connection, request.workspace_id(), request.scope())
+            .await?;
+    if &current != inspected {
+        return Err(LifecycleError::CheckoutAffordanceChanged {
+            expected_cursor: inspected.affordance_cursor,
+            current_cursor: current.affordance_cursor,
+        });
+    }
+
+    let target = workspace_runtime_by_id(connection, request.workspace_id()).await?;
+    if target.incarnation_id() != &request.target_incarnation {
+        return Err(LifecycleError::CheckoutAffordanceChanged {
+            expected_cursor: inspected.affordance_cursor,
+            current_cursor: current.affordance_cursor,
+        });
+    }
+    let project = project_of(request.scope());
+    let execution =
+        read_project_execution_binding(connection, request.workspace_id(), &project).await?;
+    let actor = actor_runtime_for_identity(
+        connection,
+        &request.actor_provenance,
+        &request.actor_repository,
+    )
+    .await?;
+    if execution.workspace_id != *actor.workspace_id()
+        || execution.incarnation != *actor.incarnation_id()
+        || execution.provenance_key != *actor.provenance_key()
+    {
+        return Err(LifecycleError::CheckoutAffordanceChanged {
+            expected_cursor: inspected.affordance_cursor,
+            current_cursor: current.affordance_cursor,
+        });
+    }
+
+    let (selected_action, _) = mutation.receipt_actions();
+    let selection = request.request.selection();
+    let candidate = current
+        .scope_action
+        .iter()
+        .chain(current.eligible_tasks.iter())
+        .find(|action| {
+            action.target_path == *selection.path()
+                && action.generation == selection.generation()
+                && RoleInput::from(action.role) == selection.role()
+                && ActionInput::from(action.action) == selection.action()
+        });
+    if candidate != Some(&selected_action)
+        || selection.affordance_cursor() != current.affordance_cursor
+    {
+        return Err(LifecycleError::CheckoutAffordanceChanged {
+            expected_cursor: selection.affordance_cursor(),
+            current_cursor: current.affordance_cursor,
+        });
+    }
+
+    let repository_basis = match mutation {
+        CheckoutMutation::Existing { action } | CheckoutMutation::Resume { action } => {
+            let assignment_id = action.assignment_id.as_ref().ok_or_else(|| {
+                LifecycleError::Corrupt("active checkout action has no assignment identity".into())
+            })?;
+            authoritative_assignment_repository_basis(connection, assignment_id)
+                .await
+                .map_err(LifecycleError::Git)?
+        }
+        CheckoutMutation::Reserve(checkout)
+        | CheckoutMutation::RetryAndReserve { checkout, .. } => {
+            checkout.context.repository_basis.clone()
+        }
+    };
+    let expected_digest = checkout_eligibility_digest(
+        &selected_action,
+        &CheckoutEligibilityContext {
+            actor_workspace: &request.actor_provenance,
+            actor_repository: &request.actor_repository,
+            actor_worktree: &request.actor_worktree,
+            repository_basis: &repository_basis,
+            target_workspace: request.workspace_id(),
+            scope: request.scope(),
+            affordance_cursor: current.affordance_cursor,
+        },
+    )?;
+    if selection.eligibility_digest() != expected_digest
+        || selection
+            .affordance_cursor()
+            .checked_add(mutation.cursor_advance())
+            != Some(result_authority.affordance_cursor)
+    {
+        return Err(LifecycleError::CheckoutAffordanceChanged {
+            expected_cursor: selection.affordance_cursor(),
+            current_cursor: current.affordance_cursor,
+        });
+    }
+    Ok(())
+}
+
+async fn preflight_checkout_git_observation(
+    mutation: &CheckoutMutation,
+    affordance_cursor: u64,
+) -> Result<Option<RepositoryObservation>, LifecycleError> {
+    let checkout = match mutation {
+        CheckoutMutation::Reserve(checkout)
+        | CheckoutMutation::RetryAndReserve { checkout, .. } => checkout,
+        CheckoutMutation::Existing { .. } | CheckoutMutation::Resume { .. } => return Ok(None),
+    };
+    let observation = inspect_worktree(&checkout.git_request.worktree_root)
+        .await
+        .map_err(GitStoreError::from)?;
+    let current_basis = AssignmentGitBasis::capture(
+        &observation,
+        checkout.git_request.check_policy_digest.clone(),
+        checkout.git_request.authorized_write_set.clone(),
+    )
+    .map_err(GitStoreError::from)?;
+    if current_basis != checkout.git_basis {
+        return Err(LifecycleError::CheckoutAffordanceChanged {
+            expected_cursor: affordance_cursor,
+            current_cursor: affordance_cursor,
+        });
+    }
+    Ok(Some(observation))
+}
+
 pub(super) async fn append_issue_create_batch_event_in_transaction(
     connection: &Connection,
     mutation: &IssueCreateBatchEvent,
@@ -6161,6 +6397,7 @@ async fn append_atomic_assignment_checkout(
     action: &ActionRecord,
     git_request: GitCheckoutRequest,
     git_basis: &AssignmentGitBasis,
+    git_observation: &RepositoryObservation,
     context: FrozenAssignmentContext,
     authority: FrozenCoordinatorAuthority,
 ) -> Result<(), LifecycleError> {
@@ -6189,7 +6426,13 @@ async fn append_atomic_assignment_checkout(
             "atomic checkout inputs do not describe one assignment".into(),
         ));
     }
-    persist_preflighted_checkout_in_transaction(connection, &git_request, git_basis).await?;
+    persist_preflighted_checkout_in_transaction(
+        connection,
+        &git_request,
+        git_basis,
+        git_observation,
+    )
+    .await?;
     let review_prerequisites = if is_boundary_review(action) {
         Some(freeze_action_prerequisites(connection, action).await?)
     } else {

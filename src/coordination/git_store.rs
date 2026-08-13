@@ -284,16 +284,16 @@ pub(super) async fn persist_preflighted_checkout_in_transaction(
     connection: &Connection,
     request: &GitCheckoutRequest,
     expected_basis: &AssignmentGitBasis,
+    observation: &RepositoryObservation,
 ) -> Result<(), GitStoreError> {
-    let observation = inspect_worktree(&request.worktree_root).await?;
     let repository_id =
         project_repository_id(connection, &request.workspace_id, &request.project_path).await?;
-    validate_or_record_repository(connection, &repository_id, &observation).await?;
+    validate_or_record_repository(connection, &repository_id, observation).await?;
     let canonical_root = observation.worktree_root().as_str();
     let registered = if let Some(existing) =
         read_registered_worktree(connection, &request.workspace_id, canonical_root).await?
     {
-        validate_registered_observation(&existing, &observation)?;
+        validate_registered_observation(&existing, observation)?;
         existing
     } else {
         let registered = RegisteredRow {
@@ -339,7 +339,7 @@ pub(super) async fn persist_preflighted_checkout_in_transaction(
         return Err(GitStoreError::WorktreeIdentityMismatch("repository"));
     }
     let observed_basis = AssignmentGitBasis::capture(
-        &observation,
+        observation,
         request.check_policy_digest.clone(),
         request.authorized_write_set.clone(),
     )?;
