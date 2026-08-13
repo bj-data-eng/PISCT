@@ -4,13 +4,158 @@ use turso::Value;
 
 use super::{
     bootstrap_tests::{child_entry, project_entry, strict_packet},
-    domain::{CanonicalRepositoryRoot, WorkspaceId},
+    domain::{AssignmentId, CanonicalRepositoryRoot, GitOperationId, WorkspaceId},
+    git_publication::{PublicationTarget, RemoteName},
     path::HierarchyPath,
     role::{SequenceEditInput, SequenceEditResult},
     sequence::{AuthoredSequenceEdits, NormalizedSequenceEdits},
     store::{CoordinationStore, CoordinationStoreError},
     transaction_boundary::StoreSql as _,
 };
+
+#[tokio::test]
+async fn rebuild_restores_publication_projection_before_role_replay() {
+    use crate::coordination::transaction_boundary::{
+        InterruptionPoint, MutationClassification, with_interruption,
+    };
+
+    let family = TestDatabaseFamily::new("publication-before-role");
+    let store = CoordinationStore::open_isolated(&family.database)
+        .await
+        .unwrap();
+    let (workspace, sequence) = import_sequence(&store, "P09", "publication-before-role").await;
+    author_graph(&store, &workspace, &sequence).await;
+    let connection = store.database.connect().unwrap();
+    let operation_id = GitOperationId::generate().to_string();
+    let prepared_digest = digest('1');
+    let snapshot_digest = digest('2');
+    let expected_head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let target_json = serde_json::to_string(
+        &PublicationTarget::push(RemoteName::new("origin").unwrap(), "refs/heads/main").unwrap(),
+    )
+    .unwrap();
+    connection
+        .sql_execute(
+            "INSERT INTO coordination_git_operations (
+                operation_id, workspace_id, assignment_id, project_path,
+                operation_kind, state, prepared_digest, expected_head,
+                resulting_commit, worktree_root, git_directory, head_reference,
+                snapshot_digest, project_folder, target_json, external_before, failure
+             ) VALUES (?, ?, ?, 'P09', 'publication', 'recorded', ?, ?, ?,
+                       '/repo', '/repo/.git', 'refs/heads/main', ?, NULL, ?, NULL, NULL)",
+            vec![
+                Value::Text(operation_id.clone()),
+                Value::Text(workspace.to_string()),
+                Value::Text(AssignmentId::generate().to_string()),
+                Value::Text(prepared_digest.clone()),
+                Value::Text(expected_head.into()),
+                Value::Text(expected_head.into()),
+                Value::Text(snapshot_digest.clone()),
+                Value::Text(target_json.clone()),
+            ],
+        )
+        .await
+        .unwrap();
+    connection
+        .sql_execute(
+            "INSERT INTO coordination_publication_attestations (
+                attestation_digest, operation_id, project_path, publication_kind,
+                target_json, snapshot_digest, expected_head,
+                prepared_operation_digest, state
+             ) VALUES (?, ?, 'P09', 'push', ?, ?, ?, ?, 'consumed')",
+            vec![
+                Value::Text(digest('3')),
+                Value::Text(operation_id.clone()),
+                Value::Text(target_json),
+                Value::Text(snapshot_digest),
+                Value::Text(expected_head.into()),
+                Value::Text(prepared_digest),
+            ],
+        )
+        .await
+        .unwrap();
+    crate::coordination::git_journal::append_checkpoint(
+        &connection,
+        &operation_id,
+        &workspace,
+        &sequence,
+        "publication_recorded",
+    )
+    .await
+    .unwrap();
+    drop(connection);
+
+    let expected_sequence = sequence_projection_bytes(&store).await;
+    let expected_git = store
+        .git_projection_snapshot()
+        .await
+        .unwrap()
+        .canonical_bytes()
+        .unwrap();
+    drop(store);
+    let store = CoordinationStore::open_isolated(&family.database)
+        .await
+        .expect("publication projection reopens before full rebuild");
+    assert_eq!(sequence_projection_bytes(&store).await, expected_sequence);
+    assert_eq!(
+        store
+            .git_projection_snapshot()
+            .await
+            .unwrap()
+            .canonical_bytes()
+            .unwrap(),
+        expected_git
+    );
+
+    let connection = store.database.connect().unwrap();
+    connection
+        .sql_execute_batch(&format!(
+            "CREATE TRIGGER test_publication_precedes_role_replay
+             BEFORE INSERT ON coordination_role_projection_metadata
+             WHEN NOT EXISTS (
+                 SELECT 1 FROM coordination_publication_attestations
+                 WHERE operation_id = '{operation_id}' AND state = 'consumed'
+             )
+             BEGIN
+                 SELECT RAISE(ABORT, 'publication projection missing during role replay');
+             END;"
+        ))
+        .await
+        .unwrap();
+    drop(connection);
+    store
+        .rebuild_projections()
+        .await
+        .expect("publication basis is available during role replay");
+    assert_eq!(sequence_projection_bytes(&store).await, expected_sequence);
+    assert_eq!(
+        store
+            .git_projection_snapshot()
+            .await
+            .unwrap()
+            .canonical_bytes()
+            .unwrap(),
+        expected_git
+    );
+
+    let interrupted = with_interruption(
+        MutationClassification::RebuildProjections,
+        InterruptionPoint::BeforeCommit,
+        store.rebuild_projections(),
+    )
+    .await;
+    assert!(interrupted.is_err());
+    assert_eq!(sequence_projection_bytes(&store).await, expected_sequence);
+    assert_eq!(
+        store
+            .git_projection_snapshot()
+            .await
+            .unwrap()
+            .canonical_bytes()
+            .unwrap(),
+        expected_git
+    );
+}
 
 #[tokio::test]
 async fn sequence_ledger_replays_exact_projection() {
@@ -464,4 +609,8 @@ impl Drop for TestDatabaseFamily {
             let _ = fs::remove_file(PathBuf::from(path));
         }
     }
+}
+
+fn digest(character: char) -> String {
+    format!("sha256:{}", character.to_string().repeat(64))
 }

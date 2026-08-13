@@ -139,6 +139,11 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn published_predecessor_role_replay_uses_restored_git_basis() {
+        crate::coordination::lifecycle::sequence_availability::tests::verify_published_predecessor_role_replay_uses_restored_git_basis().await;
+    }
+
+    #[tokio::test]
     async fn materialization_receipt_requires_current_incarnation_and_project_binding() {
         crate::coordination::lifecycle::sequence_availability::tests::verify_materialization_receipt_requires_current_incarnation_and_project_binding().await;
     }

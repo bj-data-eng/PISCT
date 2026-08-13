@@ -2040,13 +2040,13 @@ impl CoordinationStore {
         super::issue_storage::seed_rebuilt_workspaces(&transaction).await?;
         super::review_graph_storage::rebuild_all(&transaction).await?;
         validate_specialized_receipts_read_only(&transaction).await?;
+        apply_git_snapshot(&transaction, git_projection).await?;
         super::lifecycle::apply_role_events(&transaction, role_events)
             .await
             .map_err(|error| CoordinationStoreError::CorruptLedger {
                 sequence: 0,
                 reason: error.to_string(),
             })?;
-        apply_git_snapshot(&transaction, git_projection).await?;
         super::lifecycle::apply_role_assignment_digests(&transaction)
             .await
             .map_err(|error| CoordinationStoreError::CorruptLedger {

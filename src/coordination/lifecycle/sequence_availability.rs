@@ -1002,6 +1002,132 @@ pub(in crate::coordination) mod tests {
             .expect("successor materialization after workspace incarnation refresh");
     }
 
+    pub(in crate::coordination) async fn verify_published_predecessor_role_replay_uses_restored_git_basis()
+     {
+        use crate::coordination::transaction_boundary::{
+            MutationClassification, MutationProcedure, begin_mutation,
+        };
+
+        let (fixture, actor, dependent) = dependent_materialization_fixture().await;
+        let receipt = fixture
+            .store
+            .materialize_cycle(dependent.clone(), actor.clone(), actor.clone())
+            .await
+            .expect("dependent materialization with published predecessor");
+        let exact_role = fixture.store.role_projection_bytes().await.unwrap();
+        let exact_sequence = crate::coordination::sequence_storage::projection_snapshot_bytes(
+            &fixture.store.database.connect().unwrap(),
+        )
+        .await
+        .unwrap();
+        let exact_review =
+            crate::coordination::review_graph_storage::projection_bytes(&fixture.store.database)
+                .await
+                .unwrap();
+        let git_projection = crate::coordination::git_journal::projection_snapshot(
+            &fixture.store.database.connect().unwrap(),
+        )
+        .await
+        .unwrap();
+        let exact_git = git_projection.canonical_bytes().unwrap();
+        let role_events = super::super::read_role_events(&fixture.store.database)
+            .await
+            .unwrap();
+
+        let mut connection = fixture.store.database.connect().unwrap();
+        let transaction = begin_mutation(
+            &mut connection,
+            MutationProcedure::RebuildProjections,
+            MutationClassification::RebuildProjections,
+        )
+        .await
+        .unwrap();
+        crate::coordination::transaction_boundary::enter_projection_rebuild_guard(&transaction)
+            .await
+            .unwrap();
+        crate::coordination::review_graph_storage::clear_for_rebuild(&transaction)
+            .await
+            .unwrap();
+        transaction
+            .sql_execute_batch(
+                "DELETE FROM coordination_document_projection
+                   WHERE entity_id IN (
+                       SELECT entity_id FROM coordination_entity_projection
+                       WHERE canonical_path IN ('P09/I01/S01/C01', 'P09/I01/S01/C02')
+                   );
+                 DELETE FROM coordination_entity_projection
+                   WHERE canonical_path IN ('P09/I01/S01/C01', 'P09/I01/S01/C02');
+                 UPDATE coordination_sequence_declaration_projection
+                    SET status = 'declared', materialized_cycle_generation = NULL,
+                        publication_basis_json = NULL, last_event_sequence = 1;
+                 UPDATE coordination_workspace_cursor SET cursor = 4;
+                 DELETE FROM coordination_role_projection_metadata;
+                 DELETE FROM coordination_publication_attestations;
+                 DELETE FROM coordination_git_operation_files;
+                 DELETE FROM coordination_git_operations;
+                 DELETE FROM coordination_git_span_commits;
+                 DELETE FROM coordination_git_spans;
+                 DELETE FROM coordination_assignments;
+                 DELETE FROM coordination_git_bases;
+                 DELETE FROM coordination_git_worktrees;",
+            )
+            .await
+            .unwrap();
+        crate::coordination::review_graph_storage::rebuild_all(&transaction)
+            .await
+            .unwrap();
+        crate::coordination::git_journal::apply_snapshot(&transaction, git_projection)
+            .await
+            .unwrap();
+        super::super::apply_role_events(&transaction, role_events)
+            .await
+            .expect("role replay sees restored predecessor publication");
+        super::super::apply_role_assignment_digests(&transaction)
+            .await
+            .unwrap();
+        crate::coordination::transaction_boundary::leave_projection_rebuild_guard(&transaction)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+
+        assert_eq!(
+            fixture.store.role_projection_bytes().await.unwrap(),
+            exact_role
+        );
+        assert_eq!(
+            crate::coordination::sequence_storage::projection_snapshot_bytes(
+                &fixture.store.database.connect().unwrap(),
+            )
+            .await
+            .unwrap(),
+            exact_sequence
+        );
+        assert_eq!(
+            crate::coordination::review_graph_storage::projection_bytes(&fixture.store.database)
+                .await
+                .unwrap(),
+            exact_review
+        );
+        assert_eq!(
+            crate::coordination::git_journal::projection_snapshot(
+                &fixture.store.database.connect().unwrap(),
+            )
+            .await
+            .unwrap()
+            .canonical_bytes()
+            .unwrap(),
+            exact_git
+        );
+        assert_eq!(
+            fixture
+                .store
+                .materialize_cycle(dependent, actor.clone(), actor)
+                .await
+                .expect("exact dependent retry after role replay"),
+            receipt
+        );
+    }
+
     async fn dependent_materialization_fixture() -> (
         AvailabilityFixture,
         FrozenWorkspaceAuthority,
