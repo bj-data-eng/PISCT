@@ -7,13 +7,11 @@ use crate::coordination::{path::HierarchyPath, transaction_boundary::StoreSql as
 use crate::{CoordinationService, ToolName};
 
 #[tokio::test]
-async fn sequence_availability_read_is_deterministic_and_has_no_public_affordance_or_write() {
-    verify_sequence_availability_read_is_deterministic_and_has_no_public_affordance_or_write()
-        .await;
+async fn sequence_availability_read_is_deterministic_public_and_has_no_write() {
+    verify_sequence_availability_read_is_deterministic_public_and_has_no_write().await;
 }
 
-pub(crate) async fn verify_sequence_availability_read_is_deterministic_and_has_no_public_affordance_or_write()
- {
+pub(crate) async fn verify_sequence_availability_read_is_deterministic_public_and_has_no_write() {
     let (repository, service, workspace_id, _project) =
         submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
     let sequence = HierarchyPath::parse("P02/I01/S01").unwrap();
@@ -36,8 +34,8 @@ pub(crate) async fn verify_sequence_availability_read_is_deterministic_and_has_n
     let next = CoordinationService::describe_tool(ToolName::CoordinatorNext)
         .expect("coordinator_next descriptor");
     let descriptor = serde_json::to_string(&next).unwrap();
-    assert!(!descriptor.contains("available_cycles"));
-    assert!(!descriptor.contains("materialize_cycle"));
+    assert!(descriptor.contains("available_cycles"));
+    assert!(descriptor.contains("materialize_cycle"));
     assert!(!descriptor.contains("sequence_availability"));
 }
 

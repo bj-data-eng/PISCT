@@ -17,16 +17,13 @@ async fn parent_candidate_admin_recovery_keeps_review_and_allows_fresh_reviewer(
         },
     )
     .unwrap();
-    let assignment = service
-        .coordinator_next(
-            Parameters(PathRequest {
-                path: project.to_string(),
-            }),
-            caller_metadata(&repository.path().canonicalize().unwrap()),
-        )
+    let caller = caller_workspace(&repository.path().canonicalize().unwrap()).await;
+    let action = service
+        .store
+        .next_action(&workspace, &project)
         .await
-        .unwrap()
-        .0;
+        .unwrap();
+    let assignment = service.checkout_action(action, &caller).await.unwrap();
     let result = service
         .admin_correct(
             Parameters(AdminCorrectionRequest {

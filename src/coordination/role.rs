@@ -37,13 +37,6 @@ pub struct CoordinatorStartRequest {
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct PathRequest {
-    /// Canonical PISCT path.
-    pub path: String,
-}
-
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct PromptRequest {
     /// Canonical P/I/S/C/T assignment path. Never append a Vxx document revision.
     pub path: String,
@@ -888,7 +881,7 @@ pub(super) mod control_contract {
         }
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
     pub(crate) enum CoordinatorNextRequest {
         Inspect {
@@ -898,6 +891,36 @@ pub(super) mod control_contract {
             scope: String,
             selection: CheckoutSelectionInput,
         },
+    }
+
+    #[derive(JsonSchema)]
+    #[schemars(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+    enum CoordinatorNextRequestSchema {
+        Inspect {
+            scope: String,
+        },
+        Checkout {
+            scope: String,
+            selection: CheckoutSelectionInput,
+        },
+    }
+
+    impl JsonSchema for CoordinatorNextRequest {
+        fn schema_name() -> Cow<'static, str> {
+            Cow::Borrowed("CoordinatorNextRequest")
+        }
+
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            let mut schema = CoordinatorNextRequestSchema::json_schema(generator);
+            schema
+                .as_object_mut()
+                .expect("derived next union schema is an object")
+                .insert(
+                    "type".to_owned(),
+                    serde_json::Value::String("object".to_owned()),
+                );
+            schema
+        }
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

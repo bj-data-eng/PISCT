@@ -44,6 +44,8 @@ mod issues;
 mod lifecycle;
 mod mcp;
 mod mcp_support;
+#[cfg(test)]
+mod next_tests;
 #[expect(
     dead_code,
     reason = "parent reauthoring contracts precede their lifecycle and persistence consumers in later cycle tasks"
@@ -103,6 +105,8 @@ mod store;
 mod tool_registry;
 mod transaction_boundary;
 mod verification;
+#[cfg(test)]
+mod workspace_admission;
 
 pub use mcp::{CoordinationService, CoordinationServiceOpenError};
 pub use role::issue_contract::{

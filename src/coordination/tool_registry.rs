@@ -358,10 +358,10 @@ const COORDINATOR_START_USAGE: ToolUsage = ToolUsage::new(
 );
 const COORDINATOR_NEXT_USAGE: ToolUsage = ToolUsage::new(
     "Any canonical P/I/S/C/T action scope; never a Vxx revision path.",
-    "The project is started, planning is accepted, dependencies are accepted, and the caller worktree can own the selected assignment.",
-    "Returns the existing checkout or atomically reserves one deterministic eligible action.",
-    "Read coordinator_status at the same scope, resolve its blocker, and retry; do not reconstruct or force an assignment.",
-    r#"{"path":"P01/I01"}"#,
+    "Inspect requires one authorized scope. Checkout additionally requires one exact affordance returned by a current inspect result.",
+    "Inspect returns every bounded legal task and ready-cycle affordance without mutation; checkout revalidates and reserves only the selected action.",
+    "After stale_generation or action_unavailable, repeat inspect at the recovery scope and select a current affordance; after response_too_large, inspect at the supplied narrower scope.",
+    r#"{"mode":"inspect","scope":"P01/I01"}"#,
 );
 const COORDINATOR_PROMPT_USAGE: ToolUsage = ToolUsage::new(
     "Exact checked-out coordinator P/I/S/C/T action path; never a Vxx revision path.",
@@ -679,6 +679,7 @@ fn append_section(output: &mut String, heading: &str, body: &str) {
 mod tests {
     use super::{ToolName, ToolNameParseError};
     use crate::CoordinationService;
+    use crate::coordination::role::control_contract::CoordinatorNextRequest;
     use crate::coordination::role::issue_contract::{
         IssueCreateRequest, IssueReadRequest as FinalIssueReadRequest, IssueSearchRequest,
         IssueUpdateRequest,
@@ -695,7 +696,7 @@ mod tests {
     fn assert_example_deserializes(tool: ToolName, value: &serde_json::Value) {
         match tool {
             ToolName::CoordinatorStart => assert_example::<CoordinatorStartRequest>(value, tool),
-            ToolName::CoordinatorNext => assert_example::<PathRequest>(value, tool),
+            ToolName::CoordinatorNext => assert_example::<CoordinatorNextRequest>(value, tool),
             ToolName::CoordinatorPrompt => {
                 assert_example::<CoordinatorPromptRequest>(value, tool);
             }
@@ -763,7 +764,10 @@ mod tests {
         for name in ToolName::ALL {
             let view = CoordinationService::describe_tool(name).expect("finalized registered tool");
             assert_eq!(view.tool().name, name.as_str());
-            if name != ToolName::CoordinatorStatus {
+            if !matches!(
+                name,
+                ToolName::CoordinatorNext | ToolName::CoordinatorStatus
+            ) {
                 assert_eq!(view.tool().input_schema["additionalProperties"], false);
             }
             let example: serde_json::Value =

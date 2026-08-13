@@ -56,8 +56,8 @@ use super::{
     },
     lifecycle::{
         ActionRecord, CoordinatorCreateResolutionRequest, ForeignProjectResolution,
-        FrozenAssignmentContext, LifecycleError, StoredActionKind, StoredAssignmentState,
-        assignment_authority_context_digest, project_of,
+        FrozenAssignmentContext, LegalWorkInspection, LifecycleError, StoredActionKind,
+        StoredAssignmentState, assignment_authority_context_digest, project_of,
     },
     mcp_support::{
         WIDGET_HTML, WIDGET_MIME_TYPE, WIDGET_URI, closed_structured_response,
@@ -79,20 +79,25 @@ use super::{
         IssueUpdateResult,
     },
     role::{
-        AdminCorrectionOperation, AdminCorrectionRequest, AdminImportRequest, AdminPurgeRequest,
-        AssignmentView, CoordinatorCreateReference, CoordinatorCreateRequest,
-        CoordinatorCreateResult, CoordinatorCreationContext, CoordinatorEditRequest,
-        CoordinatorEditResult, CoordinatorGenerateRequest, CoordinatorPromptRequest,
-        CoordinatorPromptResult, CoordinatorPublishOperation, CoordinatorPublishRequest,
-        CoordinatorReopenRequest, CoordinatorReopenResult, CoordinatorStartRequest,
-        CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult, DocumentReadInput,
-        DocumentSearchInput, DocumentSectionView, DocumentView, GenerationApplyBasis,
-        GenerationMode, GenerationResult, GitEvidenceRequest, ImportResult, OpenDashboardRequest,
-        OperationResult, ParentReopenOperationView, PathRequest, PromptEnvelope, PromptRequest,
-        PublicationPreparationView, PublicationTargetInput, PurgePreview, StatusRequest,
-        SubmissionOutcome, VerificationBundle, VerifyRequest,
+        ActionInput, AdminCorrectionOperation, AdminCorrectionRequest, AdminImportRequest,
+        AdminPurgeRequest, AssignmentStateInput, AssignmentView, CoordinatorCreateReference,
+        CoordinatorCreateRequest, CoordinatorCreateResult, CoordinatorCreationContext,
+        CoordinatorEditRequest, CoordinatorEditResult, CoordinatorGenerateRequest,
+        CoordinatorPromptRequest, CoordinatorPromptResult, CoordinatorPublishOperation,
+        CoordinatorPublishRequest, CoordinatorReopenRequest, CoordinatorReopenResult,
+        CoordinatorStartRequest, CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult,
+        DocumentReadInput, DocumentSearchInput, DocumentSectionView, DocumentView,
+        GenerationApplyBasis, GenerationMode, GenerationResult, GitEvidenceRequest, ImportResult,
+        OpenDashboardRequest, OperationResult, ParentReopenOperationView, PromptEnvelope,
+        PromptRequest, PublicationPreparationView, PublicationTargetInput, PurgePreview, RoleInput,
+        StatusRequest, SubmissionOutcome, VerificationBundle, VerifyRequest,
         control_contract::{
-            CoordinatorStatusRequest, CoordinatorStatusResult, MAX_PUBLIC_PAYLOAD_BYTES,
+            AssignmentSummaryView, AvailableCycleView, CheckoutAffordanceView, CheckoutMode,
+            CheckoutRequestView, CheckoutSelectionInput, CoordinatorNextOutcome,
+            CoordinatorNextRequest, CoordinatorNextResult, CoordinatorStatusRequest,
+            CoordinatorStatusResult, MAX_ASSIGNMENT_EXCERPT_BYTES, MAX_INVENTORY_ITEMS,
+            MAX_PUBLIC_PAYLOAD_BYTES, MaterializeCycleOperation, MaterializeCycleRequestView,
+            PredecessorPublicationInput, PromptRequestGuard,
         },
     },
     store::{CoordinationStore, CoordinationStoreError},
@@ -343,6 +348,17 @@ pub(super) struct StatusToolFailure {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub(super) struct ControlToolFailure {
+    pub code: &'static str,
+    pub message: String,
+    pub retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct IssueFailureGuard {
     pub expected_issue_cursor: u64,
@@ -354,6 +370,7 @@ pub(super) struct IssueFailureGuard {
 pub(super) enum ToolError {
     Domain(ToolFailure),
     Authority(Box<AuthorityToolFailure>),
+    Control(Box<ControlToolFailure>),
     Issue(Box<IssueToolFailure>),
     Status(Box<StatusToolFailure>),
     Protocol(ErrorData),
@@ -384,6 +401,14 @@ impl ToolError {
                         None,
                     )
                 }),
+            Self::Control(failure) => serde_json::to_value(failure)
+                .map(closed_structured_error)
+                .map_err(|error| {
+                    ErrorData::internal_error(
+                        format!("failed to serialize a control tool failure: {error}"),
+                        None,
+                    )
+                }),
             Self::Issue(failure) => serde_json::to_value(failure)
                 .map(closed_structured_error)
                 .map_err(|error| {
@@ -408,6 +433,14 @@ impl ToolError {
         match self {
             Self::Domain(failure) => failure,
             Self::Authority(failure) => failure.failure,
+            Self::Control(failure) => ToolFailure {
+                code: failure.code,
+                message: failure.message,
+                retryable: failure.retryable,
+                path: failure.path,
+                expected_generation: None,
+                observed_generation: None,
+            },
             Self::Issue(failure) => ToolFailure {
                 code: failure.code,
                 message: failure.message,
@@ -491,57 +524,6 @@ impl StartBoundaryDecision {
         match execution_workspace {
             None => Self::OwnerWorkspace,
             Some(workspace) => Self::ExplicitWorkspace(workspace),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NextReservationDecision {
-    RetryReturned,
-    KeepCurrent,
-}
-
-impl NextReservationDecision {
-    const fn select(state: StoredAssignmentState) -> Self {
-        match state {
-            StoredAssignmentState::Returned => Self::RetryReturned,
-            StoredAssignmentState::Pending
-            | StoredAssignmentState::CheckedOut
-            | StoredAssignmentState::Blocked
-            | StoredAssignmentState::Completed
-            | StoredAssignmentState::Accepted => Self::KeepCurrent,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NextCheckoutDecision {
-    ResumeBlocked,
-    ReturnCurrent,
-    CheckoutNew,
-}
-
-impl NextCheckoutDecision {
-    const fn select(action: &ActionRecord) -> Self {
-        match (action.assignment_id.is_some(), action.state) {
-            (true, StoredAssignmentState::Blocked) => Self::ResumeBlocked,
-            (
-                true,
-                StoredAssignmentState::Pending
-                | StoredAssignmentState::CheckedOut
-                | StoredAssignmentState::Completed
-                | StoredAssignmentState::Accepted
-                | StoredAssignmentState::Returned,
-            ) => Self::ReturnCurrent,
-            (
-                false,
-                StoredAssignmentState::Pending
-                | StoredAssignmentState::CheckedOut
-                | StoredAssignmentState::Blocked
-                | StoredAssignmentState::Completed
-                | StoredAssignmentState::Accepted
-                | StoredAssignmentState::Returned,
-            ) => Self::CheckoutNew,
         }
     }
 }
@@ -1067,7 +1049,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Return the existing checkout or atomically reserve and check out one deterministic dependency-eligible next action in canonical precedence and numeric path order.",
+        description = "Inspect every legal task and ready-cycle affordance without mutation, or checkout one exact inspected action after revalidating its complete point-in-time basis.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1077,43 +1059,89 @@ impl CoordinationService {
     )]
     async fn coordinator_next(
         &self,
-        Parameters(request): Parameters<PathRequest>,
+        Parameters(request): Parameters<CoordinatorNextRequest>,
         metadata: CallerMetadata,
-    ) -> Result<Json<AssignmentView>, ToolError> {
-        let caller = CallerWorkspace::resolve(&metadata)
-            .await
-            .map_err(caller_workspace_error)?;
-        let scope = parse_path(&request.path)?;
-        let workspace_id = self.resolve_workspace(&caller, &scope).await?;
-        let _planning_transition = self.store.planning_transition_guard().await;
-        let action = self
-            .store
-            .next_action(&workspace_id, &scope)
-            .await
-            .map_err(tool_error)?;
-        let action = match NextReservationDecision::select(action.state) {
-            NextReservationDecision::RetryReturned => self
-                .store
-                .retry_returned(&action)
-                .await
-                .map_err(tool_error)?,
-            NextReservationDecision::KeepCurrent => action,
+    ) -> Result<Json<CoordinatorNextResult>, ToolError> {
+        let (scope_text, selection) = match request {
+            CoordinatorNextRequest::Inspect { scope } => (scope, None),
+            CoordinatorNextRequest::Checkout { scope, selection } => (scope, Some(selection)),
         };
-        match NextCheckoutDecision::select(&action) {
-            NextCheckoutDecision::ResumeBlocked => {
+        let scope = parse_path(&scope_text)?;
+        let _planning_transition = self.store.planning_transition_guard().await;
+        let caller = if selection.is_some() {
+            CallerWorkspace::resolve_fresh(&metadata)
+                .await
+                .map_err(caller_workspace_error)?
+        } else {
+            CallerWorkspace::resolve(&metadata)
+                .await
+                .map_err(caller_workspace_error)?
+        };
+        let workspace_id = self.resolve_workspace(&caller, &scope).await?;
+        let inventory = self
+            .next_inventory(&workspace_id, &scope, &caller, None)
+            .await?;
+        let active_assignment = match inventory.inspection.active_assignment.as_ref() {
+            Some(action) => Some(self.assignment_summary(action).await?),
+            None => None,
+        };
+        let Some(selection) = selection else {
+            let result = inventory.result(CoordinatorNextOutcome::Inspected {
+                assignment: active_assignment,
+            });
+            preflight_next_result(&result, &scope, inventory.narrowing_candidate().as_ref())?;
+            return Ok(Json(result));
+        };
+
+        let selected = inventory.revalidate_selection(&selection, &scope)?;
+        match selected.state {
+            StoredAssignmentState::CheckedOut => {
+                let view = self
+                    .store
+                    .assignment_view_for_action(&selected)
+                    .await
+                    .map_err(tool_error)?;
+                require_repository_basis_worktree(&view.repository, &caller)?;
+                let assignment = self.assignment_summary_from_view(&selected, view).await?;
+                let result = inventory.result(CoordinatorNextOutcome::Existing {
+                    prompt_request: prompt_request(&assignment),
+                    assignment,
+                });
+                preflight_next_result(&result, &scope, inventory.narrowing_candidate().as_ref())?;
+                Ok(Json(result))
+            }
+            StoredAssignmentState::Blocked => {
                 let current = self
                     .store
-                    .assignment_view_for_action(&action)
+                    .assignment_view_for_action(&selected)
                     .await
                     .map_err(tool_error)?;
                 require_repository_basis_worktree(&current.repository, &caller)?;
+                let preflight_assignment = self
+                    .assignment_summary_from_view(&selected, current.clone())
+                    .await?;
+                let preflight_inventory = self
+                    .next_inventory(&workspace_id, &scope, &caller, Some(i64::MAX as u64))
+                    .await?;
+                let preflight = preflight_inventory.result(CoordinatorNextOutcome::Resumed {
+                    prompt_request: prompt_request(&preflight_assignment),
+                    assignment: preflight_assignment,
+                });
+                preflight_next_result(
+                    &preflight,
+                    &scope,
+                    preflight_inventory.narrowing_candidate().as_ref(),
+                )?;
                 self.store
-                    .resume_blocked_assignment(action.clone())
+                    .resume_blocked_assignment(selected.clone())
                     .await
                     .map_err(tool_error)?;
+                let refreshed = self
+                    .next_inventory(&workspace_id, &scope, &caller, None)
+                    .await?;
                 let resumed = self
                     .store
-                    .next_action(&workspace_id, &action.target_path)
+                    .next_action(&workspace_id, &selected.target_path)
                     .await
                     .map_err(tool_error)?;
                 let view = self
@@ -1121,20 +1149,63 @@ impl CoordinationService {
                     .assignment_view_for_action(&resumed)
                     .await
                     .map_err(tool_error)?;
-                require_repository_basis_worktree(&view.repository, &caller)?;
-                Ok(Json(view))
+                let assignment = self.assignment_summary_from_view(&resumed, view).await?;
+                Ok(Json(refreshed.result(CoordinatorNextOutcome::Resumed {
+                    prompt_request: prompt_request(&assignment),
+                    assignment,
+                })))
             }
-            NextCheckoutDecision::ReturnCurrent => {
-                let current = self
-                    .store
-                    .assignment_view_for_action(&action)
-                    .await
-                    .map_err(tool_error)?;
-                require_repository_basis_worktree(&current.repository, &caller)?;
-                Ok(Json(current))
+            StoredAssignmentState::Pending | StoredAssignmentState::Returned => {
+                let mut preflight_action = selected.clone();
+                if preflight_action.state == StoredAssignmentState::Returned {
+                    preflight_action.generation = preflight_action
+                        .generation
+                        .checked_add(1)
+                        .ok_or_else(|| invalid("assignment generation overflow"))?;
+                    preflight_action.state = StoredAssignmentState::Pending;
+                    preflight_action.assignment_id = None;
+                }
+                let preflight_assignment = self
+                    .preflight_assignment_summary(&preflight_action, &caller)
+                    .await?;
+                let preflight_inventory = self
+                    .next_inventory(&workspace_id, &scope, &caller, Some(i64::MAX as u64))
+                    .await?;
+                let preflight = preflight_inventory.result(CoordinatorNextOutcome::Reserved {
+                    prompt_request: prompt_request(&preflight_assignment),
+                    assignment: preflight_assignment,
+                });
+                preflight_next_result(
+                    &preflight,
+                    &scope,
+                    preflight_inventory.narrowing_candidate().as_ref(),
+                )?;
+                let action = if selected.state == StoredAssignmentState::Returned {
+                    self.store
+                        .retry_returned(&selected)
+                        .await
+                        .map_err(tool_error)?
+                } else {
+                    selected
+                };
+                let view = self.checkout_action(action.clone(), &caller).await?;
+                let refreshed = self
+                    .next_inventory(&workspace_id, &scope, &caller, None)
+                    .await?;
+                let assignment = self.assignment_summary_from_view(&action, view).await?;
+                Ok(Json(refreshed.result(CoordinatorNextOutcome::Reserved {
+                    prompt_request: prompt_request(&assignment),
+                    assignment,
+                })))
             }
-            NextCheckoutDecision::CheckoutNew => {
-                self.checkout_action(action, &caller).await.map(Json)
+            StoredAssignmentState::Completed | StoredAssignmentState::Accepted => {
+                Err(control_failure(
+                    "action_unavailable",
+                    "selected action is no longer available",
+                    true,
+                    Some(&scope),
+                    Some(inspect_recovery(&scope)),
+                ))
             }
         }
     }
@@ -2577,6 +2648,154 @@ impl CoordinationService {
         Ok(runtime)
     }
 
+    async fn next_inventory(
+        &self,
+        workspace_id: &WorkspaceId,
+        scope: &HierarchyPath,
+        caller: &CallerWorkspace,
+        cursor_override: Option<u64>,
+    ) -> Result<NextInventory, ToolError> {
+        let inspection = self
+            .store
+            .inspect_legal_work(workspace_id, scope)
+            .await
+            .map_err(tool_error)?;
+        let affordance_cursor = cursor_override.unwrap_or(inspection.affordance_cursor);
+        if inspection.eligible_tasks.len() > MAX_INVENTORY_ITEMS {
+            return Err(next_response_too_large(
+                scope,
+                inspection
+                    .eligible_tasks
+                    .first()
+                    .map(|action| &action.target_path),
+                "eligible task inventory exceeds 256 rows",
+            ));
+        }
+        let scope_action = inspection.scope_action.as_ref().map(|action| {
+            checkout_affordance(action, workspace_id, scope, caller, affordance_cursor)
+        });
+        let eligible_tasks = inspection
+            .eligible_tasks
+            .iter()
+            .map(|action| {
+                (
+                    action.clone(),
+                    checkout_affordance(action, workspace_id, scope, caller, affordance_cursor),
+                )
+            })
+            .collect::<Vec<_>>();
+        let available = self
+            .store
+            .sequence_availability_for_scope(workspace_id, scope)
+            .await
+            .map_err(tool_error)?;
+        if available.len() > MAX_INVENTORY_ITEMS {
+            let candidate = available
+                .first()
+                .and_then(|cycle| HierarchyPath::parse(&cycle.declaration.path).ok());
+            return Err(next_response_too_large(
+                scope,
+                candidate.as_ref(),
+                "available cycle inventory exceeds 256 rows",
+            ));
+        }
+        let workspace_cursor = self
+            .store
+            .workspace_cursor(workspace_id)
+            .await
+            .map_err(tool_error)?;
+        let available_cycles = available
+            .into_iter()
+            .map(|cycle| available_cycle_view(cycle, workspace_cursor))
+            .collect::<Vec<_>>();
+        Ok(NextInventory {
+            inspection,
+            affordance_cursor,
+            scope_action,
+            eligible_tasks,
+            available_cycles,
+        })
+    }
+
+    async fn assignment_summary(
+        &self,
+        action: &ActionRecord,
+    ) -> Result<AssignmentSummaryView, ToolError> {
+        let view = self
+            .store
+            .assignment_view_for_action(action)
+            .await
+            .map_err(tool_error)?;
+        self.assignment_summary_from_view(action, view).await
+    }
+
+    async fn assignment_summary_from_view(
+        &self,
+        action: &ActionRecord,
+        view: AssignmentView,
+    ) -> Result<AssignmentSummaryView, ToolError> {
+        let (title, objective) = self
+            .store
+            .action_title_and_objective(action)
+            .await
+            .map_err(tool_error)?;
+        Ok(AssignmentSummaryView {
+            path: view.path,
+            title,
+            objective_excerpt: assignment_excerpt(&objective),
+            generation: view.generation,
+            role: view.role,
+            action: view.action,
+            stage: view.stage,
+            state: view.state,
+            context_digest: view.context_digest,
+            planning_snapshot_digest: view.planning_snapshot_digest,
+            repository_basis: view.repository,
+        })
+    }
+
+    async fn preflight_assignment_summary(
+        &self,
+        action: &ActionRecord,
+        caller: &CallerWorkspace,
+    ) -> Result<AssignmentSummaryView, ToolError> {
+        let (title, objective) = self
+            .store
+            .action_title_and_objective(action)
+            .await
+            .map_err(tool_error)?;
+        let observation = caller.observation();
+        Ok(AssignmentSummaryView {
+            path: action.target_path.to_string(),
+            title,
+            objective_excerpt: assignment_excerpt(&objective),
+            generation: action.generation,
+            role: action.role.into(),
+            action: action.action.into(),
+            stage: action.stage.into(),
+            state: AssignmentStateInput::CheckedOut,
+            context_digest: format!("sha256:{}", "0".repeat(64)),
+            planning_snapshot_digest: action
+                .planning_snapshot_digest
+                .as_ref()
+                .ok_or_else(|| invalid("action has no planning snapshot digest"))?
+                .as_str()
+                .to_owned(),
+            repository_basis: super::role::RepositoryBasisView {
+                repository_root: observation.repository_directory().as_str().to_owned(),
+                worktree_root: observation.worktree_root().as_str().to_owned(),
+                branch: observation.head_reference().to_owned(),
+                base_commit: observation.head_commit().as_str().to_owned(),
+                base_tree: observation.head_tree().as_str().to_owned(),
+                status_digest: observation.status().digest().as_str().to_owned(),
+                authorized_write_paths: default_write_set()?
+                    .paths()
+                    .map(|path| path.as_str().to_owned())
+                    .collect(),
+            },
+        })
+    }
+
     async fn checkout_action(
         &self,
         action: ActionRecord,
@@ -3707,6 +3926,319 @@ fn operation_result(path: &HierarchyPath, operation: &str, cursor: u64) -> Opera
         review_report: None,
         publication_preparation: None,
     }
+}
+
+#[derive(Debug)]
+struct NextInventory {
+    inspection: LegalWorkInspection,
+    affordance_cursor: u64,
+    scope_action: Option<CheckoutAffordanceView>,
+    eligible_tasks: Vec<(ActionRecord, CheckoutAffordanceView)>,
+    available_cycles: Vec<AvailableCycleView>,
+}
+
+impl NextInventory {
+    fn result(&self, outcome: CoordinatorNextOutcome) -> CoordinatorNextResult {
+        self.result_with_cursor(outcome, self.affordance_cursor)
+    }
+
+    fn result_with_cursor(
+        &self,
+        outcome: CoordinatorNextOutcome,
+        affordance_cursor: u64,
+    ) -> CoordinatorNextResult {
+        CoordinatorNextResult::from_outcome(
+            outcome,
+            affordance_cursor,
+            self.scope_action.clone(),
+            self.eligible_tasks
+                .iter()
+                .map(|(_, affordance)| affordance.clone())
+                .collect(),
+            self.available_cycles.clone(),
+        )
+    }
+
+    fn revalidate_selection(
+        &self,
+        selection: &CheckoutSelectionInput,
+        scope: &HierarchyPath,
+    ) -> Result<ActionRecord, ToolError> {
+        let selected_path = parse_path(&selection.path)?;
+        ContextDigest::parse(selection.eligibility_digest.clone()).map_err(invalid)?;
+        if selection.affordance_cursor != self.affordance_cursor {
+            return Err(stale_affordance(scope));
+        }
+        let mut candidates = Vec::new();
+        if let (Some(action), Some(affordance)) =
+            (&self.inspection.scope_action, self.scope_action.as_ref())
+        {
+            candidates.push((action, affordance));
+        }
+        candidates.extend(
+            self.eligible_tasks
+                .iter()
+                .map(|(action, affordance)| (action, affordance)),
+        );
+        let matching_basis = candidates.into_iter().find(|(action, _)| {
+            action.target_path == selected_path
+                && action.generation == selection.generation
+                && RoleInput::from(action.role) == selection.role
+                && ActionInput::from(action.action) == selection.action
+        });
+        let Some((action, affordance)) = matching_basis else {
+            return Err(control_failure(
+                "action_unavailable",
+                "selected action is not a current legal affordance",
+                true,
+                Some(scope),
+                Some(inspect_recovery(scope)),
+            ));
+        };
+        if affordance.eligibility_digest != selection.eligibility_digest
+            || affordance.checkout_request.selection != *selection
+        {
+            return Err(stale_affordance(scope));
+        }
+        Ok(action.clone())
+    }
+
+    fn narrowing_candidate(&self) -> Option<HierarchyPath> {
+        self.eligible_tasks
+            .first()
+            .map(|(action, _)| action.target_path.clone())
+            .or_else(|| {
+                self.available_cycles
+                    .first()
+                    .and_then(|cycle| HierarchyPath::parse(&cycle.path).ok())
+            })
+    }
+}
+
+#[derive(Serialize)]
+struct EligibilityDigestBasis<'a> {
+    frame: &'static str,
+    actor_workspace: &'a str,
+    actor_repository: &'a str,
+    actor_worktree: &'a str,
+    head_commit: &'a str,
+    head_tree: &'a str,
+    status_digest: &'a str,
+    target_workspace: &'a WorkspaceId,
+    scope: &'a HierarchyPath,
+    affordance_cursor: u64,
+    action_id: &'a str,
+    path: &'a HierarchyPath,
+    generation: u64,
+    role: CoordinationRole,
+    action: StoredActionKind,
+    stage: LifecycleStage,
+    state: StoredAssignmentState,
+    planning_snapshot_id: &'a Option<super::domain::PlanningSnapshotId>,
+    planning_snapshot_digest: &'a Option<ContentDigest>,
+    prerequisites: &'a [HierarchyPath],
+}
+
+fn checkout_affordance(
+    action: &ActionRecord,
+    workspace_id: &WorkspaceId,
+    scope: &HierarchyPath,
+    caller: &CallerWorkspace,
+    affordance_cursor: u64,
+) -> CheckoutAffordanceView {
+    let observation = caller.observation();
+    let eligibility_digest = super::sha256::digest_hex(
+        &serde_json::to_vec(&EligibilityDigestBasis {
+            frame: "surgeist-agent:coordination:checkout-affordance:v1",
+            actor_workspace: caller.provenance_key().as_str(),
+            actor_repository: observation.repository_directory().as_str(),
+            actor_worktree: observation.worktree_root().as_str(),
+            head_commit: observation.head_commit().as_str(),
+            head_tree: observation.head_tree().as_str(),
+            status_digest: observation.status().digest().as_str(),
+            target_workspace: workspace_id,
+            scope,
+            affordance_cursor,
+            action_id: &action.action_id,
+            path: &action.target_path,
+            generation: action.generation,
+            role: action.role,
+            action: action.action,
+            stage: action.stage,
+            state: action.state,
+            planning_snapshot_id: &action.planning_snapshot_id,
+            planning_snapshot_digest: &action.planning_snapshot_digest,
+            prerequisites: &action.dependencies,
+        })
+        .expect("closed affordance basis serialization cannot fail"),
+    );
+    let selection = CheckoutSelectionInput {
+        path: action.target_path.to_string(),
+        generation: action.generation,
+        role: action.role.into(),
+        action: action.action.into(),
+        eligibility_digest: eligibility_digest.clone(),
+        affordance_cursor,
+    };
+    CheckoutAffordanceView {
+        path: action.target_path.to_string(),
+        generation: action.generation,
+        role: action.role.into(),
+        action: action.action.into(),
+        eligibility_digest,
+        checkout_request: CheckoutRequestView {
+            mode: CheckoutMode::Checkout,
+            scope: scope.to_string(),
+            selection,
+        },
+    }
+}
+
+fn available_cycle_view(
+    cycle: super::lifecycle::sequence_availability::SequenceAvailability,
+    expected_workspace_cursor: u64,
+) -> AvailableCycleView {
+    let predecessor_publications = cycle
+        .predecessor_publications
+        .into_iter()
+        .map(|receipt| PredecessorPublicationInput {
+            cycle_path: receipt.cycle_path,
+            cycle_generation: receipt.cycle_generation,
+            publication_receipt_id: receipt.publication_receipt_id,
+            remote: receipt.remote,
+            remote_main_commit: receipt.remote_main_commit,
+        })
+        .collect::<Vec<_>>();
+    let authorization = CoordinatorCreateReference {
+        path: cycle.sequence_path.clone(),
+        generation: cycle.sequence_generation,
+        context_digest: cycle.sequence_digest.clone(),
+    };
+    let materialize_request = MaterializeCycleRequestView {
+        operation: MaterializeCycleOperation::MaterializeCycle,
+        path: cycle.declaration.path.clone(),
+        expected_workspace_cursor,
+        authorization,
+        sequence_path: cycle.sequence_path.clone(),
+        sequence_generation: cycle.sequence_generation,
+        sequence_digest: cycle.sequence_digest.clone(),
+        predecessor_publications: predecessor_publications.clone(),
+        availability_digest: cycle.availability_digest.clone(),
+    };
+    AvailableCycleView {
+        path: cycle.declaration.path,
+        title: cycle.declaration.title,
+        outcome: cycle.declaration.outcome,
+        repository: cycle.declaration.repository,
+        specification_sections: cycle.declaration.specification_sections,
+        entry_conditions: cycle.declaration.entry_conditions,
+        exit_evidence: cycle.declaration.exit_evidence,
+        handoff: cycle.declaration.handoff,
+        sequence_path: cycle.sequence_path,
+        sequence_generation: cycle.sequence_generation,
+        sequence_digest: cycle.sequence_digest,
+        predecessor_publications,
+        availability_digest: cycle.availability_digest,
+        materialize_request,
+    }
+}
+
+fn prompt_request(assignment: &AssignmentSummaryView) -> PromptRequestGuard {
+    PromptRequestGuard {
+        path: assignment.path.clone(),
+        generation: assignment.generation,
+        context_digest: assignment.context_digest.clone(),
+    }
+}
+
+fn assignment_excerpt(objective: &str) -> String {
+    let normalized = objective.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.len() <= MAX_ASSIGNMENT_EXCERPT_BYTES {
+        return normalized;
+    }
+    let mut end = MAX_ASSIGNMENT_EXCERPT_BYTES - 3;
+    while !normalized.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &normalized[..end])
+}
+
+fn preflight_next_result(
+    result: &CoordinatorNextResult,
+    scope: &HierarchyPath,
+    narrowing_candidate: Option<&HierarchyPath>,
+) -> Result<(), ToolError> {
+    let bytes = serde_json::to_vec(result).map_err(tool_error)?;
+    if bytes.len() > MAX_PUBLIC_PAYLOAD_BYTES {
+        return Err(next_response_too_large(
+            scope,
+            narrowing_candidate,
+            "complete coordinator_next result exceeds one MiB",
+        ));
+    }
+    Ok(())
+}
+
+fn narrower_scope(scope: &HierarchyPath, candidate: Option<&HierarchyPath>) -> HierarchyPath {
+    let Some(candidate) = candidate else {
+        return scope.clone();
+    };
+    let mut narrowed = candidate.clone();
+    while let Some(parent) = narrowed.parent() {
+        if parent == *scope {
+            return narrowed;
+        }
+        if !parent.is_descendant_of(scope) {
+            break;
+        }
+        narrowed = parent;
+    }
+    candidate.clone()
+}
+
+fn inspect_recovery(scope: &HierarchyPath) -> serde_json::Value {
+    json!({"mode": "inspect", "scope": scope.to_string()})
+}
+
+fn next_response_too_large(
+    scope: &HierarchyPath,
+    candidate: Option<&HierarchyPath>,
+    message: impl ToString,
+) -> ToolError {
+    let narrowed = narrower_scope(scope, candidate);
+    control_failure(
+        "response_too_large",
+        message,
+        false,
+        Some(scope),
+        Some(inspect_recovery(&narrowed)),
+    )
+}
+
+fn stale_affordance(scope: &HierarchyPath) -> ToolError {
+    control_failure(
+        "stale_generation",
+        "checkout affordance no longer matches the current workspace, scope, action, or readiness basis",
+        true,
+        Some(scope),
+        Some(inspect_recovery(scope)),
+    )
+}
+
+fn control_failure(
+    code: &'static str,
+    message: impl ToString,
+    retryable: bool,
+    path: Option<&HierarchyPath>,
+    recovery: Option<serde_json::Value>,
+) -> ToolError {
+    ToolError::Control(Box::new(ControlToolFailure {
+        code,
+        message: message.to_string(),
+        retryable,
+        path: path.map(ToString::to_string),
+        recovery,
+    }))
 }
 
 fn create_failure(

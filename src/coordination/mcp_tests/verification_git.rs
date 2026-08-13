@@ -707,7 +707,7 @@ async fn zero_required_stage_advances_without_verification_evidence() {
 #[tokio::test]
 async fn blocked_and_returned_outcomes_do_not_require_verification_evidence() {
     let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
-    let (repository, service, _workspace_id, _project, assignment) =
+    let (repository, service, workspace_id, _project, assignment) =
         stale_submit_fixture_with_policy(&policy).await;
 
     submit_outcome(&service, &assignment, SubmissionOutcome::Blocked)
@@ -721,16 +721,13 @@ async fn blocked_and_returned_outcomes_do_not_require_verification_evidence() {
         table_count(&service.store, "coordination_verification_runs").await,
         0
     );
-    let retry = service
-        .coordinator_next(
-            Parameters(PathRequest {
-                path: assignment.path.clone(),
-            }),
-            caller_metadata(&repository.canonical_path()),
-        )
-        .await
-        .expect("returned assignment retry")
-        .0;
+    let retry = checkout_next(
+        &service,
+        &repository,
+        &workspace_id,
+        &HierarchyPath::parse(&assignment.path).expect("assignment path"),
+    )
+    .await;
     assert_eq!(retry.generation, assignment.generation + 1);
     assert_ne!(retry.context_digest, assignment.context_digest);
     assert_eq!(retry.state, AssignmentStateInput::CheckedOut);
@@ -849,6 +846,9 @@ fn assert_required_gate_error(result: Result<OperationResult, ToolError>) {
         ),
         ToolError::Authority(failure) => {
             panic!("unexpected authority error: {}", failure.failure.message)
+        }
+        ToolError::Control(failure) => {
+            panic!("unexpected control error: {}", failure.message)
         }
         ToolError::Issue(failure) => {
             panic!("unexpected issue error: {}", failure.message)

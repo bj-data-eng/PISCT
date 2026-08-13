@@ -44,6 +44,23 @@ pub(super) mod workspace_admission {
     }
 }
 
+pub(super) mod coordinator_next {
+    #[tokio::test]
+    async fn inspect_returns_all_independent_tasks_and_ready_cycles() {
+        crate::coordination::mcp::tests::coordinator_next::verify_inspect_returns_all_independent_tasks_and_ready_cycles().await;
+    }
+
+    #[tokio::test]
+    async fn inspect_is_no_write_and_never_silently_truncates() {
+        crate::coordination::mcp::tests::coordinator_next::verify_inspect_is_no_write_and_never_silently_truncates().await;
+    }
+
+    #[tokio::test]
+    async fn checkout_revalidates_exact_affordance_before_reservation() {
+        crate::coordination::mcp::tests::coordinator_next::verify_checkout_revalidates_exact_affordance_before_reservation().await;
+    }
+}
+
 pub(super) mod status {
     #[test]
     fn coordinator_status_schema_is_one_closed_concern_union() {
@@ -126,8 +143,8 @@ pub(super) mod sequence_edit {
 
 pub(super) mod sequence_availability {
     #[tokio::test]
-    async fn sequence_availability_read_is_deterministic_and_has_no_public_affordance_or_write() {
-        crate::coordination::mcp::tests::sequence_availability::verify_sequence_availability_read_is_deterministic_and_has_no_public_affordance_or_write().await;
+    async fn sequence_availability_read_is_deterministic_public_and_has_no_write() {
+        crate::coordination::mcp::tests::sequence_availability::verify_sequence_availability_read_is_deterministic_public_and_has_no_write().await;
     }
 }
 

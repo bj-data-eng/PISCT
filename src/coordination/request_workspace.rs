@@ -351,6 +351,12 @@ impl CallerWorkspace {
         if let Some(workspace) = &metadata.resolved_workspace {
             return Ok(workspace.clone());
         }
+        Self::resolve_fresh(metadata).await
+    }
+
+    pub(super) async fn resolve_fresh(
+        metadata: &CallerMetadata,
+    ) -> Result<Self, CallerWorkspaceError> {
         let worktree = worktree_from_meta(metadata.meta())?;
         let observation = inspect_worktree(&worktree)
             .await

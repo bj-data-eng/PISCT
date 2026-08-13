@@ -1,5 +1,6 @@
 use super::*;
 use crate::coordination::role::DocumentReadRequest;
+use crate::coordination::role::control_contract::{CheckoutSelectionInput, CoordinatorNextRequest};
 
 pub(super) fn caller_metadata(worktree_root: &Path) -> CallerMetadata {
     CallerMetadata::for_worktree(worktree_root)
@@ -21,6 +22,64 @@ pub(super) async fn provenance_bound_test_service() -> CoordinationService {
     })
     .await
     .expect("coordination service")
+}
+
+pub(super) async fn checkout_next(
+    service: &CoordinationService,
+    repository: &SubmitRepository,
+    workspace_id: &WorkspaceId,
+    scope: &HierarchyPath,
+) -> AssignmentView {
+    let inspected = service
+        .coordinator_next(
+            Parameters(CoordinatorNextRequest::Inspect {
+                scope: scope.to_string(),
+            }),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+        .expect("inspect next work");
+    let inspected = serde_json::to_value(inspected.0).expect("inspect JSON");
+    let selection = inspected["scope_action"]
+        .get("checkout_request")
+        .or_else(|| {
+            inspected["eligible_tasks"]
+                .as_array()
+                .and_then(|tasks| tasks.first())
+                .and_then(|task| task.get("checkout_request"))
+        })
+        .and_then(|request| request.get("selection"))
+        .cloned()
+        .expect("one selectable affordance");
+    let selection = serde_json::from_value::<CheckoutSelectionInput>(selection)
+        .expect("typed checkout selection");
+    let checked_out = service
+        .coordinator_next(
+            Parameters(CoordinatorNextRequest::Checkout {
+                scope: scope.to_string(),
+                selection,
+            }),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+        .expect("checkout selected work");
+    let checked_out = serde_json::to_value(checked_out.0).expect("checkout JSON");
+    let path = HierarchyPath::parse(
+        checked_out["assignment"]["path"]
+            .as_str()
+            .expect("checked-out path"),
+    )
+    .expect("checked-out hierarchy path");
+    let action = service
+        .store
+        .next_action(workspace_id, &path)
+        .await
+        .expect("checked-out action");
+    service
+        .store
+        .assignment_view_for_action(&action)
+        .await
+        .expect("checked-out assignment")
 }
 
 pub(super) async fn create_hierarchy_item(
@@ -51,6 +110,7 @@ pub(super) fn tool_failure_json(error: ToolError) -> serde_json::Value {
         ToolError::Authority(failure) => {
             serde_json::to_value(failure).expect("authority failure JSON")
         }
+        ToolError::Control(failure) => serde_json::to_value(failure).expect("control failure JSON"),
         ToolError::Issue(failure) => serde_json::to_value(failure).expect("issue failure JSON"),
         ToolError::Status(failure) => serde_json::to_value(failure).expect("status failure JSON"),
         ToolError::Protocol(error) => panic!("unexpected protocol failure: {error:?}"),

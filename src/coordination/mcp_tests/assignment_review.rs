@@ -1820,16 +1820,7 @@ async fn planning_review_prompt_includes_the_complete_snapshot_subtree() {
     submit_outcome(&service, &review_assignment, SubmissionOutcome::Returned)
         .await
         .expect("planning review return");
-    let retry_assignment = service
-        .coordinator_next(
-            Parameters(PathRequest {
-                path: project.to_string(),
-            }),
-            caller_metadata(&repository.canonical_path()),
-        )
-        .await
-        .expect("planning review retry")
-        .0;
+    let retry_assignment = checkout_next(&service, &repository, &workspace_id, &project).await;
     assert_eq!(retry_assignment.generation, 1);
     assert_eq!(retry_assignment.role, RoleInput::Coordinator);
     assert_eq!(

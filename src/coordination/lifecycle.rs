@@ -438,6 +438,14 @@ pub(super) struct ActionRecord {
     pub(super) dependencies: Vec<HierarchyPath>,
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct LegalWorkInspection {
+    pub(super) affordance_cursor: u64,
+    pub(super) active_assignment: Option<ActionRecord>,
+    pub(super) scope_action: Option<ActionRecord>,
+    pub(super) eligible_tasks: Vec<ActionRecord>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum StoredActionKind {
@@ -2499,6 +2507,89 @@ impl CoordinationStore {
         Err(LifecycleError::NoEligibleAction(scope.clone()))
     }
 
+    pub(super) async fn inspect_legal_work(
+        &self,
+        workspace_id: &WorkspaceId,
+        scope: &HierarchyPath,
+    ) -> Result<LegalWorkInspection, LifecycleError> {
+        let connection = self.database.connect()?;
+        let project = project_of(scope);
+        let stage = project_stage(&connection, workspace_id, &project)
+            .await?
+            .ok_or_else(|| LifecycleError::NotStarted(project.clone()))?;
+        let current =
+            current_validated_dependency_state(&connection, workspace_id, &project).await?;
+        let accepted_reviews =
+            current_accepted_review_generations(&connection, workspace_id, &project).await?;
+        let mut scoped = current
+            .actions
+            .iter()
+            .filter(|action| {
+                action.target_path == *scope || action.target_path.is_descendant_of(scope)
+            })
+            .filter(|action| action_is_current_for_project_stage(stage, action.stage))
+            .cloned()
+            .collect::<Vec<_>>();
+        scoped.sort_by(action_order);
+        let active_assignment = scoped
+            .iter()
+            .find(|action| {
+                matches!(
+                    action.state,
+                    StoredAssignmentState::CheckedOut | StoredAssignmentState::Blocked
+                )
+            })
+            .cloned();
+
+        let mut selectable = Vec::new();
+        for action in scoped.iter().filter(|action| {
+            action.state == StoredAssignmentState::Pending
+                || (action.state == StoredAssignmentState::Returned
+                    && action.stage != LifecycleStage::Reauthoring)
+        }) {
+            let precedence_satisfied =
+                matches!(
+                    action.action,
+                    StoredActionKind::Implement | StoredActionKind::Review
+                ) || lower_precedence_satisfied(&connection, workspace_id, action).await?;
+            if precedence_satisfied
+                && current.dependencies.is_action_eligible(
+                    action,
+                    &current.actions,
+                    &accepted_reviews,
+                )
+            {
+                selectable.push(action.clone());
+            }
+        }
+        let scope_action = scoped
+            .iter()
+            .find(|action| {
+                action.target_path == *scope
+                    && matches!(
+                        action.state,
+                        StoredAssignmentState::CheckedOut | StoredAssignmentState::Blocked
+                    )
+            })
+            .cloned()
+            .or_else(|| {
+                selectable
+                    .iter()
+                    .find(|action| action.target_path == *scope)
+                    .cloned()
+            });
+        let eligible_tasks = selectable
+            .into_iter()
+            .filter(|action| action.target_path.kind() == EntityKind::Task)
+            .collect();
+        Ok(LegalWorkInspection {
+            affordance_cursor: role_cursor(&connection, workspace_id).await?,
+            active_assignment,
+            scope_action,
+            eligible_tasks,
+        })
+    }
+
     pub(super) async fn record_assignment_checkout(
         &self,
         mut action: ActionRecord,
@@ -4244,6 +4335,72 @@ impl CoordinationStore {
     ) -> Result<AssignmentView, LifecycleError> {
         let connection = self.database.connect()?;
         assignment_view(&connection, action).await
+    }
+
+    pub(super) async fn action_title_and_objective(
+        &self,
+        action: &ActionRecord,
+    ) -> Result<(String, String), LifecycleError> {
+        let connection = self.database.connect()?;
+        let mut title_rows = connection
+            .sql_query(
+                "SELECT title
+                 FROM coordination_entity_projection
+                 WHERE workspace_id = ? AND canonical_path = ? AND archived = 0
+                 LIMIT 2",
+                vec![
+                    Value::Text(action.workspace_id.to_string()),
+                    Value::Text(action.target_path.to_string()),
+                ],
+            )
+            .await?;
+        let title = title_rows
+            .next()
+            .await?
+            .ok_or_else(|| {
+                LifecycleError::Corrupt(format!(
+                    "action target '{}' has no active entity",
+                    action.target_path
+                ))
+            })?
+            .get::<String>(0)?;
+        if title_rows.next().await?.is_some() {
+            return Err(LifecycleError::Corrupt(format!(
+                "action target '{}' is ambiguous",
+                action.target_path
+            )));
+        }
+        let snapshot_id = action
+            .planning_snapshot_id
+            .as_ref()
+            .ok_or_else(|| LifecycleError::Corrupt("action has no planning snapshot ID".into()))?;
+        let mut objective_rows = connection
+            .sql_query(
+                "SELECT section.body
+                 FROM coordination_snapshot_revisions selection
+                 JOIN coordination_revision_sections section
+                   ON section.revision_id = selection.revision_id
+                 WHERE selection.snapshot_id = ? AND selection.entity_path = ?
+                   AND section.archived = 0
+                   AND section.section_kind IN ('objective', 'purpose')
+                 ORDER BY CASE section.section_kind WHEN 'objective' THEN 0 ELSE 1 END,
+                          section.ordinal
+                 LIMIT 2",
+                vec![
+                    Value::Text(snapshot_id.to_string()),
+                    Value::Text(action.target_path.to_string()),
+                ],
+            )
+            .await?;
+        let objective = match objective_rows.next().await? {
+            Some(row) => row.get::<String>(0)?,
+            None => format!(
+                "Perform the {} action for {}.",
+                action.action.as_str(),
+                action.target_path
+            ),
+        };
+        Ok((title, objective))
     }
 
     pub(super) async fn require_action_mutation_allowed(

@@ -611,16 +611,13 @@ pub(crate) async fn verify_review_and_recovery_continuations_stale_without_rows(
     .expect("first status page");
     let records = &first["scope"]["review_records"];
     let cursor = records["review_cursor"].as_u64().expect("review cursor");
-    fixture
-        .service
-        .coordinator_next(
-            Parameters(PathRequest {
-                path: fixture.project.to_string(),
-            }),
-            caller_metadata(&fixture.repository.canonical_path()),
-        )
-        .await
-        .expect("observable role mutation");
+    checkout_next(
+        &fixture.service,
+        &fixture.repository,
+        &fixture.workspace_id,
+        &fixture.project,
+    )
+    .await;
     let stale = status_json(
         &fixture,
         status_request(json!({
