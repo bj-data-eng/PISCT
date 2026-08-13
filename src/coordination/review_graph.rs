@@ -10,6 +10,9 @@ use super::{
 
 const MAX_IDENTIFIER_BYTES: usize = 256;
 const MAX_GRAPH_ROWS: usize = 4_096;
+const MAX_REVIEW_FINDINGS: usize = 64;
+const MAX_FINDING_SUMMARY_BYTES: usize = 512;
+const MAX_FINDING_DETAIL_BYTES: usize = 16_384;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ReviewGraphModelError {
@@ -72,6 +75,15 @@ impl std::error::Error for ReviewGraphModelError {}
 pub(super) enum ReviewDisposition {
     Accepted,
     ChangesRequested,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ReviewFindingSeverity {
+    Low,
+    Medium,
+    High,
+    Critical,
 }
 
 impl ReviewDisposition {
@@ -268,6 +280,61 @@ pub(super) struct ReviewDecisionFact {
     pub(super) receipt_id: String,
     pub(super) evidence_id: String,
     pub(super) finding_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) findings: Vec<BoundaryReviewFindingFact>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BoundaryReviewFindingFact {
+    pub(super) finding_id: String,
+    pub(super) task_path: String,
+    pub(super) task_generation: u64,
+    pub(super) severity: ReviewFindingSeverity,
+    pub(super) summary: String,
+    pub(super) detail: String,
+}
+
+impl BoundaryReviewFindingFact {
+    pub(super) fn new(
+        finding_id: impl Into<String>,
+        task_path: impl Into<String>,
+        task_generation: u64,
+        severity: ReviewFindingSeverity,
+        summary: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> Result<Self, ReviewGraphModelError> {
+        let finding_id = identifier("finding_id", finding_id.into())?;
+        let task_path = canonical_kind(task_path.into(), EntityKind::Task)?.to_string();
+        positive(task_generation)?;
+        let summary = bounded_text("finding_summary", summary.into(), MAX_FINDING_SUMMARY_BYTES)?;
+        let detail = bounded_text("finding_detail", detail.into(), MAX_FINDING_DETAIL_BYTES)?;
+        Ok(Self {
+            finding_id,
+            task_path,
+            task_generation,
+            severity,
+            summary,
+            detail,
+        })
+    }
+
+    fn validate(&self) -> Result<(), ReviewGraphModelError> {
+        if Self::new(
+            self.finding_id.clone(),
+            self.task_path.clone(),
+            self.task_generation,
+            self.severity,
+            self.summary.clone(),
+            self.detail.clone(),
+        )? != *self
+        {
+            return Err(ReviewGraphModelError::BasisMismatch(
+                "boundary finding is not canonical".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl ReviewDecisionFact {
@@ -291,7 +358,12 @@ impl ReviewDecisionFact {
         }
         if disposition == ReviewDisposition::ChangesRequested && finding_ids.is_empty() {
             return Err(ReviewGraphModelError::InvalidTransition(
-                "changes-requested review has no findings".into(),
+                "changes-requested reviews require authored boundary findings".into(),
+            ));
+        }
+        if disposition == ReviewDisposition::ChangesRequested {
+            return Err(ReviewGraphModelError::InvalidTransition(
+                "changes-requested reviews require authored boundary findings".into(),
             ));
         }
         Ok(Self {
@@ -301,19 +373,100 @@ impl ReviewDecisionFact {
             receipt_id,
             evidence_id,
             finding_ids,
+            findings: Vec::new(),
+        })
+    }
+
+    pub(super) fn changes_requested(
+        action_id: impl Into<String>,
+        basis: BoundaryReviewBasis,
+        receipt_id: impl Into<String>,
+        evidence_id: impl Into<String>,
+        mut findings: Vec<BoundaryReviewFindingFact>,
+    ) -> Result<Self, ReviewGraphModelError> {
+        basis.validate()?;
+        let action_id = identifier("action_id", action_id.into())?;
+        let receipt_id = identifier("receipt_id", receipt_id.into())?;
+        let evidence_id = identifier("evidence_id", evidence_id.into())?;
+        if findings.is_empty() {
+            return Err(ReviewGraphModelError::InvalidTransition(
+                "changes-requested review has no findings".into(),
+            ));
+        }
+        if findings.len() > MAX_REVIEW_FINDINGS {
+            return Err(ReviewGraphModelError::TooManyRows("findings"));
+        }
+        for finding in &findings {
+            finding.validate()?;
+        }
+        findings.sort_by(|left, right| {
+            (
+                &left.task_path,
+                left.task_generation,
+                left.severity,
+                &left.summary,
+                &left.detail,
+                &left.finding_id,
+            )
+                .cmp(&(
+                    &right.task_path,
+                    right.task_generation,
+                    right.severity,
+                    &right.summary,
+                    &right.detail,
+                    &right.finding_id,
+                ))
+        });
+        if findings.windows(2).any(|pair| {
+            pair[0].task_path == pair[1].task_path
+                && pair[0].task_generation == pair[1].task_generation
+                && pair[0].severity == pair[1].severity
+                && pair[0].summary == pair[1].summary
+                && pair[0].detail == pair[1].detail
+        }) {
+            return Err(ReviewGraphModelError::Duplicate("findings"));
+        }
+        let finding_ids = normalize_identifiers(
+            "finding_ids",
+            findings
+                .iter()
+                .map(|finding| finding.finding_id.clone())
+                .collect(),
+            MAX_REVIEW_FINDINGS,
+        )?;
+        if finding_ids.len() != findings.len() {
+            return Err(ReviewGraphModelError::Duplicate("finding_ids"));
+        }
+        Ok(Self {
+            action_id,
+            basis,
+            disposition: ReviewDisposition::ChangesRequested,
+            receipt_id,
+            evidence_id,
+            finding_ids,
+            findings,
         })
     }
 
     fn validate(&self) -> Result<(), ReviewGraphModelError> {
-        if Self::new(
-            self.action_id.clone(),
-            self.basis.clone(),
-            self.disposition,
-            self.receipt_id.clone(),
-            self.evidence_id.clone(),
-            self.finding_ids.clone(),
-        )? != *self
-        {
+        let normalized = match self.disposition {
+            ReviewDisposition::Accepted => Self::new(
+                self.action_id.clone(),
+                self.basis.clone(),
+                self.disposition,
+                self.receipt_id.clone(),
+                self.evidence_id.clone(),
+                self.finding_ids.clone(),
+            )?,
+            ReviewDisposition::ChangesRequested => Self::changes_requested(
+                self.action_id.clone(),
+                self.basis.clone(),
+                self.receipt_id.clone(),
+                self.evidence_id.clone(),
+                self.findings.clone(),
+            )?,
+        };
+        if normalized != *self {
             return Err(ReviewGraphModelError::BasisMismatch(
                 "review decision is not canonical".into(),
             ));
@@ -1265,6 +1418,18 @@ fn identifier(field: &'static str, value: String) -> Result<String, ReviewGraphM
         || value.len() > MAX_IDENTIFIER_BYTES
         || value.bytes().any(|byte| byte.is_ascii_control())
     {
+        Err(ReviewGraphModelError::InvalidIdentifier(field))
+    } else {
+        Ok(value)
+    }
+}
+
+fn bounded_text(
+    field: &'static str,
+    value: String,
+    maximum: usize,
+) -> Result<String, ReviewGraphModelError> {
+    if value.is_empty() || value.len() > maximum || value.chars().any(char::is_control) {
         Err(ReviewGraphModelError::InvalidIdentifier(field))
     } else {
         Ok(value)

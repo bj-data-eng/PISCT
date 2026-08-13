@@ -26,6 +26,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use turso::{Connection, Error as TursoError, Value};
+use uuid::Uuid;
 
 #[cfg(test)]
 use turso::Database;
@@ -58,8 +59,9 @@ use super::{
     path::{EntityKind, HierarchyPath},
     prompt::{PromptError, planning_context_digest_with_connection},
     review_graph::{
-        ActionPrerequisitesFact, BoundaryReviewBasis, ReviewDecisionFact, ReviewDisposition,
-        ReviewGraphFact, ReviewGraphMutation, ReviewInvalidationFact, ReviewPrerequisite,
+        ActionPrerequisitesFact, BoundaryReviewBasis, BoundaryReviewFindingFact,
+        ReviewDecisionFact, ReviewDisposition, ReviewFindingSeverity, ReviewGraphFact,
+        ReviewGraphMutation, ReviewInvalidationFact, ReviewPrerequisite,
     },
     review_graph_storage,
     review_status::{ReviewStatusError, read_review_status},
@@ -127,6 +129,14 @@ pub(super) enum LifecycleError {
         observed: u64,
     },
     InvalidPlanningReview(String),
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the crate-private T03 boundary seam precedes its T07 transport consumer"
+        )
+    )]
+    InvalidReviewDecision(String),
     InvalidReviewPage(String),
     StaleReviewCursor {
         expected: u64,
@@ -243,6 +253,9 @@ impl fmt::Display for LifecycleError {
             ),
             Self::InvalidPlanningReview(reason) => {
                 write!(formatter, "planning review is invalid: {reason}")
+            }
+            Self::InvalidReviewDecision(reason) => {
+                write!(formatter, "boundary review decision is invalid: {reason}")
             }
             Self::InvalidReviewPage(reason) => write!(formatter, "invalid review page: {reason}"),
             Self::StaleReviewCursor { expected, observed } => write!(
@@ -669,6 +682,53 @@ pub(super) struct ParentReauthoringReturn {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BoundaryReviewFindingInput {
+    pub(super) task_path: HierarchyPath,
+    pub(super) task_generation: u64,
+    pub(super) severity: ReviewFindingSeverity,
+    pub(super) summary: String,
+    pub(super) detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BoundaryChangesRequestedCommand {
+    workspace_id: WorkspaceId,
+    review_path: HierarchyPath,
+    review_generation: u64,
+    context_digest: ContextDigest,
+    findings: Vec<BoundaryReviewFindingInput>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BoundaryChangesRequestedReceipt {
+    pub(super) review_path: HierarchyPath,
+    pub(super) review_generation: u64,
+    pub(super) review_receipt_id: String,
+    pub(super) evidence_id: String,
+    pub(super) finding_ids: Vec<String>,
+    pub(super) invalidated_action_ids: Vec<String>,
+    pub(super) reseeded_action_ids: Vec<String>,
+    pub(super) workspace_cursor: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BoundaryReviewChangesRequested {
+    command: BoundaryChangesRequestedCommand,
+    result: BoundaryChangesRequestedReceipt,
+    action: ActionRecord,
+    invalidated_action_ids: Vec<String>,
+    released_assignment_ids: Vec<AssignmentId>,
+    replacement_actions: Vec<ActionRecord>,
+    lifecycle_rewind: Option<LifecycleAdvance>,
+    review_decision: ReviewDecisionFact,
+    review_invalidations: Vec<ReviewInvalidationFact>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 enum RoleEventPayload {
     ProjectStarted {
@@ -695,6 +755,9 @@ enum RoleEventPayload {
         parent_reauthoring_review: Option<Box<ParentReauthoringReviewTransition>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         review_decision: Option<ReviewDecisionFact>,
+    },
+    BoundaryReviewChangesRequested {
+        correction: Box<BoundaryReviewChangesRequested>,
     },
     PlanningSnapshotProposed {
         project_path: HierarchyPath,
@@ -803,6 +866,9 @@ impl RoleEventPayload {
             Self::AssignmentTransitioned { .. } => {
                 MutationClassification::LifecycleAssignmentTransitioned
             }
+            Self::BoundaryReviewChangesRequested { .. } => {
+                MutationClassification::LifecycleAssignmentTransitioned
+            }
             Self::PlanningSnapshotProposed { .. } => {
                 MutationClassification::LifecyclePlanningSnapshotProposed
             }
@@ -848,6 +914,13 @@ impl RoleEventPayload {
         match self {
             Self::PlanningSnapshotReturnedWithReview { decision } => Some(&decision.command),
             Self::PlanningSnapshotAcceptedWithReview { decision } => Some(&decision.command),
+            _ => None,
+        }
+    }
+
+    fn boundary_review_command(&self) -> Option<&BoundaryChangesRequestedCommand> {
+        match self {
+            Self::BoundaryReviewChangesRequested { correction } => Some(&correction.command),
             _ => None,
         }
     }
@@ -1503,6 +1576,15 @@ async fn decode_role_events(
             {
                 return Err(LifecycleError::Corrupt(format!(
                     "structured role command and payload differ at sequence {sequence}"
+                )));
+            }
+        } else if let Some(boundary_command) = payload.boundary_review_command() {
+            if command_kind != "boundary_review_changes_requested"
+                || subject_path != boundary_command.review_path.to_string()
+                || serde_json::to_string(boundary_command)? != command_json
+            {
+                return Err(LifecycleError::Corrupt(format!(
+                    "boundary review command and payload differ at sequence {sequence}"
                 )));
             }
         } else if let Some((expected_kind, expected_subject)) = payload.issue_command_relation() {
@@ -3125,6 +3207,275 @@ impl CoordinationStore {
             )
             .await?;
         Ok((action, cursor))
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "one crate-private T03 transaction owns the complete boundary correction closure before T07 routing"
+        )
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one atomic boundary correction transaction requires complete validation, invalidation, reseed, and receipt construction"
+    )]
+    pub(super) async fn transition_boundary_review_changes_requested(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        generation: u64,
+        context_digest: &ContextDigest,
+        findings: Vec<BoundaryReviewFindingInput>,
+    ) -> Result<BoundaryChangesRequestedReceipt, LifecycleError> {
+        let command = normalize_boundary_changes_command(
+            workspace_id,
+            path,
+            generation,
+            context_digest,
+            findings,
+        )?;
+        let _writer = self.writer.lock().await;
+        let mut connection = self.database.connect()?;
+        let transaction = begin_role_event_mutation(
+            &mut connection,
+            MutationClassification::LifecycleAssignmentTransitioned,
+        )
+        .await?;
+        let attempt = async {
+            if let Some(receipt) = boundary_changes_requested_retry(&transaction, &command).await? {
+                return Ok(receipt);
+            }
+
+            let mut action =
+                action_for_request(&transaction, workspace_id, path, generation, context_digest)
+                    .await?;
+            validate_assignment_identity(&transaction, &action, generation, context_digest).await?;
+            require_action_mutation_allowed(&transaction, &action).await?;
+            if !is_boundary_review(&action) || action.state != StoredAssignmentState::CheckedOut {
+                return Err(LifecycleError::InvalidReviewDecision(
+                    "changes requested requires one checked-out boundary review".into(),
+                ));
+            }
+            validate_boundary_finding_targets(&transaction, workspace_id, &action, &command)
+                .await?;
+
+            let prerequisites = stored_action_prerequisites(&transaction, &action).await?;
+            let assignment_id = action.assignment_id.clone().ok_or_else(|| {
+                LifecycleError::Corrupt(
+                    "changes-requested boundary review has no assignment".into(),
+                )
+            })?;
+            let context = read_frozen_context(&transaction, &assignment_id).await?;
+            let basis = BoundaryReviewBasis::freeze(
+                action.target_path.to_string(),
+                action.generation,
+                prerequisites,
+                repository_basis_digest(&context.repository_basis)?.as_str(),
+            )
+            .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+            let evidence_id = Uuid::now_v7().to_string();
+            let finding_facts = command
+                .findings
+                .iter()
+                .map(|finding| {
+                    BoundaryReviewFindingFact::new(
+                        Uuid::now_v7().to_string(),
+                        finding.task_path.to_string(),
+                        finding.task_generation,
+                        finding.severity,
+                        finding.summary.clone(),
+                        finding.detail.clone(),
+                    )
+                    .map_err(|error| LifecycleError::Corrupt(error.to_string()))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let receipt_id = sha256::digest_hex(&serde_json::to_vec(&(
+                "surgeist-agent:coordination:boundary-review-changes-receipt:v1",
+                workspace_id,
+                &action.action_id,
+                &basis.basis_digest,
+                context_digest,
+                &command.findings,
+            ))?);
+            let review_decision = ReviewDecisionFact::changes_requested(
+                action.action_id.clone(),
+                basis,
+                receipt_id.clone(),
+                evidence_id.clone(),
+                finding_facts,
+            )
+            .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+
+            let mut review_invalidations = Vec::new();
+            let mut prior_invalidated_receipts = BTreeSet::new();
+            let unique_targets = command
+                .findings
+                .iter()
+                .map(|finding| (finding.task_path.clone(), finding.task_generation))
+                .collect::<BTreeSet<_>>();
+            let event_id = EventId::generate();
+            for (index, (task_path, task_generation)) in unique_targets.iter().enumerate() {
+                let changed_action_id = current_task_review_action_id(
+                    &transaction,
+                    workspace_id,
+                    &action,
+                    task_path,
+                    *task_generation,
+                )
+                .await?;
+                let closure = if changed_action_id.is_some() {
+                    review_graph_storage::derive_invalidation_receipts(
+                        &transaction,
+                        workspace_id,
+                        &task_path.to_string(),
+                        *task_generation,
+                    )
+                    .await?
+                } else {
+                    Vec::new()
+                };
+                let invalidated_receipt_ids = closure
+                    .into_iter()
+                    .filter(|receipt| prior_invalidated_receipts.insert(receipt.clone()))
+                    .collect::<Vec<_>>();
+                let reason_digest = sha256::digest_hex(&serde_json::to_vec(&(
+                    "surgeist-agent:coordination:boundary-review-correction:v1",
+                    &event_id,
+                    task_path,
+                    task_generation,
+                    &invalidated_receipt_ids,
+                ))?);
+                let invalidation_id = sha256::digest_hex(&serde_json::to_vec(&(
+                    "surgeist-agent:coordination:boundary-review-invalidation:v1",
+                    &event_id,
+                    index,
+                ))?);
+                if let Some(changed_action_id) = changed_action_id {
+                    review_invalidations.push(
+                        ReviewInvalidationFact::new(
+                            invalidation_id,
+                            task_path.to_string(),
+                            *task_generation,
+                            changed_action_id,
+                            invalidated_receipt_ids,
+                            reason_digest,
+                        )
+                        .map_err(|error| LifecycleError::Corrupt(error.to_string()))?,
+                    );
+                } else if !invalidated_receipt_ids.is_empty() {
+                    return Err(LifecycleError::Corrupt(
+                        "current task review unexpectedly has accepted review lineage".into(),
+                    ));
+                }
+            }
+
+            let mut affected_by_id = BTreeMap::new();
+            for (task_path, _) in &unique_targets {
+                for affected in
+                    recursively_dependent_actions(&transaction, workspace_id, task_path).await?
+                {
+                    affected_by_id.insert(affected.action_id.clone(), affected);
+                }
+            }
+            let affected = affected_by_id.into_values().collect::<Vec<_>>();
+            let invalidated_action_ids = affected
+                .iter()
+                .map(|affected| affected.action_id.clone())
+                .collect::<Vec<_>>();
+            if !invalidated_action_ids.contains(&action.action_id) {
+                return Err(LifecycleError::Corrupt(
+                    "boundary correction closure omits the active reviewer".into(),
+                ));
+            }
+            let affected_refs = affected.iter().collect::<Vec<_>>();
+            reject_nonterminal_operations(&transaction, &affected_refs).await?;
+            let released_assignment_ids = active_reservations(&transaction, &affected_refs).await?;
+            let replacement_actions =
+                replacement_actions_for_correction(&transaction, workspace_id, affected).await?;
+            for released in &released_assignment_ids {
+                release_git_reservation_in_transaction(
+                    &transaction,
+                    released,
+                    ReservationRelease::PlanningRevision,
+                )
+                .await?;
+            }
+
+            action.state = StoredAssignmentState::Returned;
+            let observed = project_stage(&transaction, workspace_id, &action.project_path)
+                .await?
+                .ok_or_else(|| LifecycleError::NotStarted(action.project_path.clone()))?;
+            let lifecycle_rewind = (!matches!(
+                observed,
+                LifecycleStage::Implementation | LifecycleStage::PlanningReview
+            ))
+            .then(|| LifecycleAdvance {
+                decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
+                from: observed,
+                to: LifecycleStage::Implementation,
+                basis_digest: ContextDigest::parse(sha256::digest_hex(receipt_id.as_bytes()))
+                    .expect("sha256 helper emits a context digest"),
+            });
+            let workspace_cursor = role_cursor(&transaction, workspace_id)
+                .await?
+                .checked_add(1)
+                .ok_or_else(|| LifecycleError::Corrupt("role cursor overflow".into()))?;
+            let result = BoundaryChangesRequestedReceipt {
+                review_path: action.target_path.clone(),
+                review_generation: action.generation,
+                review_receipt_id: receipt_id,
+                evidence_id,
+                finding_ids: review_decision.finding_ids.clone(),
+                invalidated_action_ids: invalidated_action_ids.clone(),
+                reseeded_action_ids: replacement_actions
+                    .iter()
+                    .map(|replacement| replacement.action_id.clone())
+                    .collect(),
+                workspace_cursor,
+            };
+            let correction = BoundaryReviewChangesRequested {
+                command: command.clone(),
+                result: result.clone(),
+                action,
+                invalidated_action_ids,
+                released_assignment_ids,
+                replacement_actions,
+                lifecycle_rewind,
+                review_decision,
+                review_invalidations,
+            };
+            let payload = RoleEventPayload::BoundaryReviewChangesRequested {
+                correction: Box::new(correction),
+            };
+            let cursor = append_role_event_with_id_in_transaction(
+                &transaction,
+                workspace_id,
+                "boundary_review_changes_requested",
+                path,
+                &command,
+                &payload,
+                &event_id,
+            )
+            .await?;
+            if cursor != result.workspace_cursor {
+                return Err(LifecycleError::Corrupt(
+                    "boundary correction receipt cursor diverges".into(),
+                ));
+            }
+            Ok(result)
+        }
+        .await;
+        match attempt {
+            Ok(result) => {
+                transaction.commit().await?;
+                Ok(result)
+            }
+            Err(error) => {
+                transaction.rollback().await?;
+                Err(error)
+            }
+        }
     }
 
     async fn transition_planning_snapshot_review(
@@ -4942,6 +5293,17 @@ async fn apply_role_payload(
                 .await?;
             }
         }
+        RoleEventPayload::BoundaryReviewChangesRequested { correction } => {
+            apply_boundary_review_changes_requested(
+                connection,
+                workspace_id,
+                correction,
+                event_id,
+                event_sequence,
+                workspace_sequence,
+            )
+            .await?;
+        }
         RoleEventPayload::PlanningSnapshotProposed {
             project_path,
             accepted_snapshot,
@@ -5235,6 +5597,53 @@ async fn apply_role_payload(
             )
             .await?;
         }
+    }
+    Ok(())
+}
+
+async fn apply_boundary_review_changes_requested(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    correction: &BoundaryReviewChangesRequested,
+    event_id: &EventId,
+    event_sequence: u64,
+    workspace_sequence: u64,
+) -> Result<(), LifecycleError> {
+    validate_boundary_correction_shape(correction)?;
+    if correction.command.workspace_id != *workspace_id
+        || correction.result.workspace_cursor != workspace_sequence
+    {
+        return Err(LifecycleError::Corrupt(
+            "boundary correction workspace authority diverges".into(),
+        ));
+    }
+    reducer::assignments_dependencies::apply_assignment_transitioned(
+        connection,
+        workspace_id,
+        reducer::assignments_dependencies::AssignmentTransitionRef {
+            action: &correction.action,
+            derived_actions: &correction.replacement_actions,
+            invalidated_action_ids: &correction.invalidated_action_ids,
+            lifecycle_advance: correction.lifecycle_rewind.as_ref(),
+        },
+        event_sequence,
+    )
+    .await?;
+    let decision = ReviewGraphMutation::new(
+        workspace_id.clone(),
+        format!("role-boundary-decision-{event_id}"),
+        ReviewGraphFact::ReviewDecision(correction.review_decision.clone()),
+    )
+    .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+    review_graph_storage::persist_in_transaction(connection, &decision).await?;
+    for (index, invalidation) in correction.review_invalidations.iter().enumerate() {
+        let mutation = ReviewGraphMutation::new(
+            workspace_id.clone(),
+            format!("role-boundary-invalidation-{event_id}-{index}"),
+            ReviewGraphFact::ReviewInvalidated(invalidation.clone()),
+        )
+        .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+        review_graph_storage::persist_in_transaction(connection, &mutation).await?;
     }
     Ok(())
 }
@@ -7460,6 +7869,330 @@ fn is_boundary_review(action: &ActionRecord) -> bool {
                 | LifecycleStage::InitiativeSprawlReview
                 | LifecycleStage::SemverClassification
         )
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the crate-private T03 boundary seam precedes its T07 transport consumer"
+    )
+)]
+fn normalize_boundary_changes_command(
+    workspace_id: &WorkspaceId,
+    review_path: &HierarchyPath,
+    review_generation: u64,
+    context_digest: &ContextDigest,
+    mut findings: Vec<BoundaryReviewFindingInput>,
+) -> Result<BoundaryChangesRequestedCommand, LifecycleError> {
+    if findings.is_empty() || findings.len() > 64 {
+        return Err(LifecycleError::InvalidReviewDecision(
+            "changes requested requires 1..=64 findings".into(),
+        ));
+    }
+    if review_generation == 0 || review_generation > i64::MAX as u64 {
+        return Err(LifecycleError::InvalidReviewDecision(
+            "review generation is outside the storage domain".into(),
+        ));
+    }
+    for finding in &findings {
+        BoundaryReviewFindingFact::new(
+            "normalization-probe",
+            finding.task_path.to_string(),
+            finding.task_generation,
+            finding.severity,
+            finding.summary.clone(),
+            finding.detail.clone(),
+        )
+        .map_err(|error| LifecycleError::InvalidReviewDecision(error.to_string()))?;
+    }
+    findings.sort_by(|left, right| {
+        (
+            &left.task_path,
+            left.task_generation,
+            left.severity,
+            &left.summary,
+            &left.detail,
+        )
+            .cmp(&(
+                &right.task_path,
+                right.task_generation,
+                right.severity,
+                &right.summary,
+                &right.detail,
+            ))
+    });
+    if findings.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(LifecycleError::InvalidReviewDecision(
+            "boundary findings contain an exact duplicate".into(),
+        ));
+    }
+    Ok(BoundaryChangesRequestedCommand {
+        workspace_id: workspace_id.clone(),
+        review_path: review_path.clone(),
+        review_generation,
+        context_digest: context_digest.clone(),
+        findings,
+    })
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the crate-private T03 boundary seam precedes its T07 transport consumer"
+    )
+)]
+async fn boundary_changes_requested_retry(
+    connection: &Connection,
+    command: &BoundaryChangesRequestedCommand,
+) -> Result<Option<BoundaryChangesRequestedReceipt>, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT workspace_sequence, command_json, payload_json
+             FROM coordination_role_events
+             WHERE workspace_id = ? AND command_kind = 'boundary_review_changes_requested'
+               AND subject_path = ?
+             ORDER BY workspace_sequence",
+            vec![
+                Value::Text(command.workspace_id.to_string()),
+                Value::Text(command.review_path.to_string()),
+            ],
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        let stored =
+            serde_json::from_str::<BoundaryChangesRequestedCommand>(&row.get::<String>(1)?)?;
+        if stored.review_generation != command.review_generation
+            || stored.context_digest != command.context_digest
+        {
+            continue;
+        }
+        if stored != *command {
+            return Err(LifecycleError::ReplayConflict);
+        }
+        let payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(2)?)?;
+        let RoleEventPayload::BoundaryReviewChangesRequested { correction } = payload else {
+            return Err(LifecycleError::Corrupt(
+                "boundary review receipt resolves to the wrong role event".into(),
+            ));
+        };
+        if correction.command != stored
+            || correction.result.workspace_cursor != from_i64(row.get::<i64>(0)?)?
+        {
+            return Err(LifecycleError::Corrupt(
+                "boundary review command and receipt diverge".into(),
+            ));
+        }
+        validate_boundary_correction_shape(&correction)?;
+        review_graph_storage::validate_read_only(connection).await?;
+        validate_boundary_correction_projection(connection, &correction).await?;
+        return Ok(Some(correction.result));
+    }
+    Ok(None)
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the crate-private T03 boundary seam precedes its T07 transport consumer"
+    )
+)]
+async fn validate_boundary_finding_targets(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    command: &BoundaryChangesRequestedCommand,
+) -> Result<(), LifecycleError> {
+    for finding in &command.findings {
+        let in_scope = if action.target_path.kind() == EntityKind::Task {
+            finding.task_path == action.target_path
+        } else {
+            finding.task_path.is_descendant_of(&action.target_path)
+        };
+        if !in_scope {
+            return Err(LifecycleError::InvalidReviewDecision(format!(
+                "finding target '{}' is outside review scope '{}'",
+                finding.task_path, action.target_path
+            )));
+        }
+        current_task_review_action_id(
+            connection,
+            workspace_id,
+            action,
+            &finding.task_path,
+            finding.task_generation,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the crate-private T03 boundary seam precedes its T07 transport consumer"
+    )
+)]
+async fn current_task_review_action_id(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    boundary_action: &ActionRecord,
+    task_path: &HierarchyPath,
+    task_generation: u64,
+) -> Result<Option<String>, LifecycleError> {
+    if boundary_action.stage == LifecycleStage::TaskReview {
+        let implementation = completed_implementation(connection, workspace_id, task_path)
+            .await?
+            .ok_or_else(|| {
+                LifecycleError::InvalidReviewDecision(format!(
+                    "finding target '{task_path}/g{task_generation}' has no current completed implementation"
+                ))
+            })?;
+        if boundary_action.target_path != *task_path
+            || boundary_action.generation != task_generation
+            || implementation.generation != task_generation
+        {
+            return Err(LifecycleError::InvalidReviewDecision(format!(
+                "finding target '{task_path}/g{task_generation}' is not the exact current task under review"
+            )));
+        }
+        return Ok(None);
+    }
+    let mut rows = connection
+        .sql_query(
+            "SELECT receipt.action_id
+             FROM coordination_review_receipt_projection receipt
+             JOIN coordination_action_projection action
+               ON action.workspace_id = receipt.workspace_id
+              AND action.action_id = receipt.action_id
+             WHERE receipt.workspace_id = ? AND receipt.review_path = ?
+               AND receipt.review_generation = ? AND receipt.disposition = 'accepted'
+               AND receipt.current = 1 AND action.lifecycle_stage = 'task_review'
+               AND action.state = 'accepted' AND action.invalidated_sequence IS NULL
+             ORDER BY receipt.receipt_id LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(task_path.to_string()),
+                Value::Integer(to_i64(task_generation)?),
+            ],
+        )
+        .await?;
+    let action_id = rows
+        .next()
+        .await?
+        .map(|row| row.get::<String>(0))
+        .transpose()?
+        .ok_or_else(|| {
+            LifecycleError::InvalidReviewDecision(format!(
+                "finding target '{task_path}/g{task_generation}' is not the exact current task review"
+            ))
+        })?;
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(format!(
+            "finding target '{task_path}/g{task_generation}' has multiple accepted receipts"
+        )));
+    }
+    Ok(Some(action_id))
+}
+
+fn validate_boundary_correction_shape(
+    correction: &BoundaryReviewChangesRequested,
+) -> Result<(), LifecycleError> {
+    if correction.command.workspace_id != correction.action.workspace_id
+        || correction.command.review_path != correction.action.target_path
+        || correction.command.review_generation != correction.action.generation
+        || correction.action.state != StoredAssignmentState::Returned
+        || correction.review_decision.disposition != ReviewDisposition::ChangesRequested
+        || correction.review_decision.action_id != correction.action.action_id
+        || correction.result.review_path != correction.action.target_path
+        || correction.result.review_generation != correction.action.generation
+        || correction.result.review_receipt_id != correction.review_decision.receipt_id
+        || correction.result.evidence_id != correction.review_decision.evidence_id
+        || correction.result.finding_ids != correction.review_decision.finding_ids
+        || correction.result.invalidated_action_ids != correction.invalidated_action_ids
+        || correction.result.reseeded_action_ids
+            != correction
+                .replacement_actions
+                .iter()
+                .map(|action| action.action_id.clone())
+                .collect::<Vec<_>>()
+        || !correction
+            .invalidated_action_ids
+            .contains(&correction.action.action_id)
+        || correction.review_decision.findings.len() != correction.command.findings.len()
+    {
+        return Err(LifecycleError::Corrupt(
+            "boundary review correction event is internally inconsistent".into(),
+        ));
+    }
+    for (authored, stored) in correction
+        .command
+        .findings
+        .iter()
+        .zip(&correction.review_decision.findings)
+    {
+        if authored.task_path.to_string() != stored.task_path
+            || authored.task_generation != stored.task_generation
+            || authored.severity != stored.severity
+            || authored.summary != stored.summary
+            || authored.detail != stored.detail
+        {
+            return Err(LifecycleError::Corrupt(
+                "boundary finding command and durable fact diverge".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the crate-private T03 boundary seam precedes its T07 transport consumer"
+    )
+)]
+async fn validate_boundary_correction_projection(
+    connection: &Connection,
+    correction: &BoundaryReviewChangesRequested,
+) -> Result<(), LifecycleError> {
+    let result_json = serde_json::to_string(
+        &ReviewGraphMutation::new(
+            correction.command.workspace_id.clone(),
+            "projection-validation",
+            ReviewGraphFact::ReviewDecision(correction.review_decision.clone()),
+        )
+        .map_err(|error| LifecycleError::Corrupt(error.to_string()))?
+        .result(),
+    )?;
+    let mut rows = connection
+        .sql_query(
+            "SELECT evidence_id, finding_ids_json, result_json
+             FROM coordination_review_receipt_projection
+             WHERE workspace_id = ? AND receipt_id = ? LIMIT 2",
+            vec![
+                Value::Text(correction.command.workspace_id.to_string()),
+                Value::Text(correction.result.review_receipt_id.clone()),
+            ],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("boundary review receipt projection is missing".into())
+    })?;
+    if row.get::<String>(0)? != correction.result.evidence_id
+        || serde_json::from_str::<Vec<String>>(&row.get::<String>(1)?)?
+            != correction.result.finding_ids
+        || row.get::<String>(2)? != result_json
+        || rows.next().await?.is_some()
+    {
+        return Err(LifecycleError::Corrupt(
+            "boundary review receipt projection diverges".into(),
+        ));
+    }
+    Ok(())
 }
 
 async fn freeze_action_prerequisites(

@@ -1532,11 +1532,23 @@ pub(super) async fn lifecycle_store_isolated(
     HierarchyPath,
     PolicyRepository,
 ) {
+    lifecycle_store_isolated_with_task_count(database_path, 1).await
+}
+
+pub(super) async fn lifecycle_store_isolated_with_task_count(
+    database_path: &Path,
+    task_count: usize,
+) -> (
+    CoordinationStore,
+    WorkspaceId,
+    HierarchyPath,
+    PolicyRepository,
+) {
     let store = CoordinationStore::open_isolated(database_path)
         .await
         .expect("file-backed coordination store");
     let (store, workspace_id, project, repository) =
-        lifecycle_unstarted_store_from(store, 1, false).await;
+        lifecycle_unstarted_store_from(store, task_count, false).await;
     store
         .start_project_lifecycle(&workspace_id, &project)
         .await
@@ -1555,7 +1567,7 @@ async fn lifecycle_store_with_task_count(
     lifecycle_store_with_task_count_and_dependencies(task_count, task_count > 1).await
 }
 
-async fn lifecycle_store_with_task_count_and_dependencies(
+pub(super) async fn lifecycle_store_with_task_count_and_dependencies(
     task_count: usize,
     has_dependency: bool,
 ) -> (
@@ -1676,7 +1688,7 @@ async fn lifecycle_unstarted_store_from(
     (store, workspace_id, project, repository)
 }
 
-async fn accept_initial_imported_planning(
+pub(super) async fn accept_initial_imported_planning(
     store: &CoordinationStore,
     workspace_id: &WorkspaceId,
     project: &HierarchyPath,

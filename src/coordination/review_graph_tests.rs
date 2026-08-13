@@ -1,12 +1,181 @@
+use super::transaction_boundary::{InterruptionPoint, MutationClassification, with_interruption};
 use super::{
     domain::WorkspaceId,
+    lifecycle::{
+        ActionRecord, BoundaryChangesRequestedReceipt, BoundaryReviewFindingInput, LifecycleError,
+        StoredActionKind,
+    },
+    path::HierarchyPath,
     review_graph::{
         ActionPrerequisitesFact, BoundaryReviewBasis, ReviewDecisionFact, ReviewDisposition,
-        ReviewGraphFact, ReviewGraphMutation, ReviewInvalidationFact,
+        ReviewFindingSeverity, ReviewGraphFact, ReviewGraphMutation, ReviewInvalidationFact,
     },
     review_graph_storage,
+    role::SubmissionOutcome,
+    role_tests::{
+        PolicyRepository, accept_initial_imported_planning, checkout_lifecycle_action,
+        lifecycle_store_isolated_with_task_count, lifecycle_store_with_task_count_and_dependencies,
+    },
     store::CoordinationStore,
+    transaction_boundary::StoreSql as _,
 };
+
+async fn submit_boundary_changes_requested(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    context: &super::domain::ContextDigest,
+    findings: Vec<BoundaryReviewFindingInput>,
+) -> Result<BoundaryChangesRequestedReceipt, LifecycleError> {
+    store
+        .transition_boundary_review_changes_requested(
+            workspace_id,
+            &action.target_path,
+            action.generation,
+            context,
+            findings,
+        )
+        .await
+}
+
+async fn accept_task(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    repository: &PolicyRepository,
+    task: &HierarchyPath,
+    index: usize,
+) -> (ActionRecord, ActionRecord) {
+    let implementation = store
+        .next_action(workspace_id, task)
+        .await
+        .expect("task implementation");
+    assert_eq!(implementation.action, StoredActionKind::Implement);
+    let implementation_context =
+        checkout_lifecycle_action(store, repository, implementation.clone(), index).await;
+    store
+        .transition_assignment(
+            workspace_id,
+            task,
+            implementation.generation,
+            &implementation_context,
+            SubmissionOutcome::Completed,
+        )
+        .await
+        .expect("implementation completion");
+    let review = store
+        .next_action(workspace_id, task)
+        .await
+        .expect("task review");
+    let review_context =
+        checkout_lifecycle_action(store, repository, review.clone(), index + 1).await;
+    store
+        .transition_assignment(
+            workspace_id,
+            task,
+            review.generation,
+            &review_context,
+            SubmissionOutcome::Completed,
+        )
+        .await
+        .expect("review completion");
+    store
+        .transition_assignment(
+            workspace_id,
+            task,
+            review.generation,
+            &review_context,
+            SubmissionOutcome::Accepted,
+        )
+        .await
+        .expect("review acceptance");
+    (implementation, review)
+}
+
+async fn lifecycle_boundary_fixture() -> (
+    CoordinationStore,
+    WorkspaceId,
+    PolicyRepository,
+    HierarchyPath,
+    ActionRecord,
+    super::domain::ContextDigest,
+    [(ActionRecord, ActionRecord); 2],
+) {
+    let (store, workspace_id, project, repository) =
+        lifecycle_store_with_task_count_and_dependencies(2, false).await;
+    accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
+    let task_one = HierarchyPath::parse("P02/I01/S01/C01/T01").expect("task one");
+    let task_two = HierarchyPath::parse("P02/I01/S01/C01/T02").expect("task two");
+    let first = accept_task(&store, &workspace_id, &repository, &task_one, 401).await;
+    let second = accept_task(&store, &workspace_id, &repository, &task_two, 403).await;
+    let cycle = HierarchyPath::parse("P02/I01/S01/C01").expect("cycle");
+    let review = store
+        .next_action(&workspace_id, &cycle)
+        .await
+        .expect("cycle review");
+    let context = checkout_lifecycle_action(&store, &repository, review.clone(), 405).await;
+    (
+        store,
+        workspace_id,
+        repository,
+        cycle,
+        review,
+        context,
+        [first, second],
+    )
+}
+
+async fn current_review_receipts(
+    store: &CoordinationStore,
+) -> Vec<(String, String, String, String)> {
+    let connection = store.database.connect().expect("receipt connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT receipt_id, review_path, disposition, finding_ids_json
+             FROM coordination_review_receipt_projection
+             WHERE current = 1 ORDER BY review_path, receipt_id",
+            Vec::<turso::Value>::new(),
+        )
+        .await
+        .expect("receipt query");
+    let mut receipts = Vec::new();
+    while let Some(row) = rows.next().await.expect("receipt row") {
+        receipts.push((
+            row.get::<String>(0).expect("receipt id"),
+            row.get::<String>(1).expect("review path"),
+            row.get::<String>(2).expect("disposition"),
+            row.get::<String>(3).expect("finding identities"),
+        ));
+    }
+    receipts
+}
+
+fn correction_finding(path: &str, generation: u64, summary: &str) -> BoundaryReviewFindingInput {
+    BoundaryReviewFindingInput {
+        task_path: HierarchyPath::parse(path).expect("finding task"),
+        task_generation: generation,
+        severity: ReviewFindingSeverity::High,
+        summary: summary.into(),
+        detail: format!("{summary} detail"),
+    }
+}
+
+async fn durable_boundary_state(store: &CoordinationStore) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "role": String::from_utf8(store.role_projection_bytes().await.expect("role bytes"))
+            .expect("role UTF-8"),
+        "assignment": String::from_utf8(
+            store.assignment_projection_bytes().await.expect("assignment bytes")
+        )
+        .expect("assignment UTF-8"),
+        "review": String::from_utf8(
+            review_graph_storage::projection_bytes(&store.database)
+                .await
+                .expect("review bytes")
+        )
+        .expect("review UTF-8"),
+    }))
+    .expect("durable boundary state")
+}
 
 fn digest(byte: u8) -> String {
     format!("sha256:{}", char::from(byte).to_string().repeat(64))
@@ -142,4 +311,526 @@ async fn changes_requested_invalidates_only_descendant_and_ancestor_closure() {
             .contains("descendant and ancestor closure"),
         "unexpected invalidation-closure error: {error}"
     );
+}
+
+#[tokio::test]
+async fn boundary_changes_requested_persists_targeted_finding_and_preserves_sibling() {
+    let (store, workspace_id, _repository, _cycle, review, context, accepted) =
+        lifecycle_boundary_fixture().await;
+    let sibling_receipt = current_review_receipts(&store)
+        .await
+        .into_iter()
+        .find(|(_, path, _, _)| path == "P02/I01/S01/C01/T02")
+        .expect("accepted sibling receipt");
+    let connection = store.database.connect().expect("closure connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT action_id, target_path, lifecycle_stage
+             FROM coordination_action_projection
+             WHERE workspace_id = ? AND invalidated_sequence IS NULL
+               AND lifecycle_stage IN (
+                   'implementation', 'task_review', 'holistic_cycle_review',
+                   'initiative_sprawl_review', 'semver_classification',
+                   'generated_planning_snapshot', 'authorized_publication'
+               )
+             ORDER BY action_id",
+            vec![turso::Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .expect("closure query");
+    let mut expected_invalidated = std::collections::BTreeSet::new();
+    let mut expected_reseeded = std::collections::BTreeSet::new();
+    while let Some(row) = rows.next().await.expect("closure row") {
+        let action_id = row.get::<String>(0).expect("closure action id");
+        let target = row.get::<String>(1).expect("closure target");
+        let stage = row.get::<String>(2).expect("closure stage");
+        if target == "P02/I01/S01/C01/T01"
+            || matches!(target.as_str(), "P02/I01/S01/C01" | "P02/I01" | "P02")
+        {
+            expected_invalidated.insert(action_id.clone());
+            if stage != "task_review" {
+                expected_reseeded.insert((target, stage));
+            }
+        }
+    }
+
+    let correction = submit_boundary_changes_requested(
+        &store,
+        &workspace_id,
+        &review,
+        &context,
+        vec![correction_finding(
+            "P02/I01/S01/C01/T01",
+            accepted[0].1.generation,
+            "targeted correction",
+        )],
+    )
+    .await
+    .expect("changes-requested boundary decision");
+    assert_eq!(
+        correction
+            .invalidated_action_ids
+            .iter()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>(),
+        expected_invalidated,
+        "the action invalidation must equal T work/review plus the containing C/I/P chain"
+    );
+    let connection = store.database.connect().expect("reseed connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT target_path, lifecycle_stage
+             FROM coordination_action_projection
+             WHERE action_id IN (SELECT value FROM json_each(?))
+             ORDER BY target_path, lifecycle_stage",
+            vec![turso::Value::Text(
+                serde_json::to_string(&correction.reseeded_action_ids).expect("reseed IDs"),
+            )],
+        )
+        .await
+        .expect("reseed query");
+    let mut observed_reseeded = std::collections::BTreeSet::new();
+    while let Some(row) = rows.next().await.expect("reseed row") {
+        observed_reseeded.insert((
+            row.get::<String>(0).expect("reseed target"),
+            row.get::<String>(1).expect("reseed stage"),
+        ));
+    }
+    assert_eq!(observed_reseeded, expected_reseeded);
+
+    let receipts = current_review_receipts(&store).await;
+    let changes = receipts
+        .iter()
+        .find(|(_, path, disposition, _)| {
+            path == "P02/I01/S01/C01" && disposition == "changes_requested"
+        })
+        .expect("durable changes-requested decision");
+    assert_ne!(changes.3, "[]", "decision must bind finding identities");
+    assert!(
+        receipts.contains(&sibling_receipt),
+        "unaffected accepted sibling identity and evidence must remain current"
+    );
+
+    let connection = store.database.connect().expect("action connection");
+    for action in [&accepted[0].0, &accepted[0].1, &review] {
+        let mut rows = connection
+            .sql_query(
+                "SELECT invalidated_sequence IS NOT NULL
+                 FROM coordination_action_projection WHERE action_id = ?",
+                vec![turso::Value::Text(action.action_id.clone())],
+            )
+            .await
+            .expect("invalidation query");
+        let invalidated = rows
+            .next()
+            .await
+            .expect("invalidation row")
+            .expect("action row")
+            .get::<i64>(0)
+            .expect("invalidation flag");
+        assert_eq!(invalidated, 1, "target work/review lineage must invalidate");
+    }
+    for action in [&accepted[1].0, &accepted[1].1] {
+        let mut rows = connection
+            .sql_query(
+                "SELECT invalidated_sequence IS NOT NULL
+                 FROM coordination_action_projection WHERE action_id = ?",
+                vec![turso::Value::Text(action.action_id.clone())],
+            )
+            .await
+            .expect("sibling query");
+        let invalidated = rows
+            .next()
+            .await
+            .expect("sibling row")
+            .expect("sibling action")
+            .get::<i64>(0)
+            .expect("sibling flag");
+        assert_eq!(
+            invalidated, 0,
+            "unaffected sibling action must remain current"
+        );
+    }
+}
+
+#[tokio::test]
+async fn boundary_changes_requested_retry_is_exact_and_changed_or_stale_is_atomic() {
+    let (store, workspace_id, _repository, _cycle, review, context, accepted) =
+        lifecycle_boundary_fixture().await;
+    let finding = correction_finding(
+        "P02/I01/S01/C01/T01",
+        accepted[0].1.generation,
+        "retry correction",
+    );
+    let first = submit_boundary_changes_requested(
+        &store,
+        &workspace_id,
+        &review,
+        &context,
+        vec![finding.clone()],
+    )
+    .await
+    .expect("first correction");
+    let state = durable_boundary_state(&store).await;
+    let exact = submit_boundary_changes_requested(
+        &store,
+        &workspace_id,
+        &review,
+        &context,
+        vec![finding.clone()],
+    )
+    .await
+    .expect("exact retry");
+    assert_eq!(exact, first, "exact retry receipt must be byte-equivalent");
+    assert_eq!(durable_boundary_state(&store).await, state);
+
+    let mut changed = finding;
+    changed.detail.push_str(" changed");
+    assert!(matches!(
+        submit_boundary_changes_requested(&store, &workspace_id, &review, &context, vec![changed],)
+            .await,
+        Err(LifecycleError::ReplayConflict)
+    ));
+    assert_eq!(durable_boundary_state(&store).await, state);
+
+    let stale = super::domain::ContextDigest::parse(digest(b'f')).expect("stale context");
+    assert!(matches!(
+        submit_boundary_changes_requested(
+            &store,
+            &workspace_id,
+            &review,
+            &stale,
+            vec![correction_finding(
+                "P02/I01/S01/C01/T01",
+                accepted[0].1.generation,
+                "stale correction",
+            )],
+        )
+        .await,
+        Err(LifecycleError::StaleContext)
+    ));
+    assert_eq!(durable_boundary_state(&store).await, state);
+}
+
+#[tokio::test]
+async fn boundary_changes_requested_before_commit_rolls_back_every_effect() {
+    let (store, workspace_id, _repository, _cycle, review, context, accepted) =
+        lifecycle_boundary_fixture().await;
+    let before = durable_boundary_state(&store).await;
+    let interrupted = with_interruption(
+        MutationClassification::LifecycleAssignmentTransitioned,
+        InterruptionPoint::BeforeCommit,
+        submit_boundary_changes_requested(
+            &store,
+            &workspace_id,
+            &review,
+            &context,
+            vec![correction_finding(
+                "P02/I01/S01/C01/T01",
+                accepted[0].1.generation,
+                "rollback correction",
+            )],
+        ),
+    )
+    .await;
+    assert!(interrupted.is_err(), "pre-commit interruption must surface");
+    assert_eq!(durable_boundary_state(&store).await, before);
+
+    submit_boundary_changes_requested(
+        &store,
+        &workspace_id,
+        &review,
+        &context,
+        vec![correction_finding(
+            "P02/I01/S01/C01/T01",
+            accepted[0].1.generation,
+            "rollback correction",
+        )],
+    )
+    .await
+    .expect("clean retry after rollback");
+}
+
+#[tokio::test]
+async fn boundary_changes_requested_full_rebuild_is_byte_equivalent() {
+    let (store, workspace_id, _repository, _cycle, review, context, accepted) =
+        lifecycle_boundary_fixture().await;
+    let receipt = submit_boundary_changes_requested(
+        &store,
+        &workspace_id,
+        &review,
+        &context,
+        vec![correction_finding(
+            "P02/I01/S01/C01/T01",
+            accepted[0].1.generation,
+            "rebuild correction",
+        )],
+    )
+    .await
+    .expect("correction before rebuild");
+    let before = durable_boundary_state(&store).await;
+    store.rebuild_projections().await.expect("full rebuild");
+    assert_eq!(durable_boundary_state(&store).await, before);
+    assert_eq!(
+        submit_boundary_changes_requested(
+            &store,
+            &workspace_id,
+            &review,
+            &context,
+            vec![correction_finding(
+                "P02/I01/S01/C01/T01",
+                accepted[0].1.generation,
+                "rebuild correction",
+            )],
+        )
+        .await
+        .expect("receipt-first retry after rebuild"),
+        receipt
+    );
+}
+
+#[tokio::test]
+async fn boundary_changes_requested_file_restart_preserves_byte_equivalent_receipt() {
+    let root = std::env::temp_dir().join(format!(
+        "surgeist-agent-boundary-restart-{}",
+        uuid::Uuid::now_v7()
+    ));
+    std::fs::create_dir_all(&root).expect("restart directory");
+    let database_path = root.join("coordination.db");
+    let (store, workspace_id, project, repository) =
+        lifecycle_store_isolated_with_task_count(&database_path, 2).await;
+    accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
+    let task_one = HierarchyPath::parse("P02/I01/S01/C01/T01").expect("task one");
+    let task_two = HierarchyPath::parse("P02/I01/S01/C01/T02").expect("task two");
+    let accepted_one = accept_task(&store, &workspace_id, &repository, &task_one, 451).await;
+    accept_task(&store, &workspace_id, &repository, &task_two, 453).await;
+    let cycle = HierarchyPath::parse("P02/I01/S01/C01").expect("cycle");
+    let review = store
+        .next_action(&workspace_id, &cycle)
+        .await
+        .expect("cycle review");
+    let context = checkout_lifecycle_action(&store, &repository, review.clone(), 455).await;
+    let finding = correction_finding(
+        "P02/I01/S01/C01/T01",
+        accepted_one.1.generation,
+        "restart correction",
+    );
+    let receipt = submit_boundary_changes_requested(
+        &store,
+        &workspace_id,
+        &review,
+        &context,
+        vec![finding.clone()],
+    )
+    .await
+    .expect("correction before restart");
+    let before = durable_boundary_state(&store).await;
+    drop(store);
+
+    let reopened = CoordinationStore::open_isolated(&database_path)
+        .await
+        .expect("reopened coordination store");
+    assert_eq!(durable_boundary_state(&reopened).await, before);
+    assert_eq!(
+        submit_boundary_changes_requested(
+            &reopened,
+            &workspace_id,
+            &review,
+            &context,
+            vec![finding],
+        )
+        .await
+        .expect("receipt-first retry after restart"),
+        receipt
+    );
+    drop(reopened);
+    drop(repository);
+    std::fs::remove_dir_all(root).expect("restart cleanup");
+}
+
+#[tokio::test]
+async fn boundary_changes_requested_rejects_corrupt_decision_finding_and_receipt() {
+    for corruption in ["decision", "finding", "receipt"] {
+        let (store, workspace_id, _repository, _cycle, review, context, accepted) =
+            lifecycle_boundary_fixture().await;
+        let finding = correction_finding(
+            "P02/I01/S01/C01/T01",
+            accepted[0].1.generation,
+            &format!("{corruption} corruption"),
+        );
+        submit_boundary_changes_requested(
+            &store,
+            &workspace_id,
+            &review,
+            &context,
+            vec![finding.clone()],
+        )
+        .await
+        .expect("correction before corruption");
+        let connection = store.database.connect().expect("corruption connection");
+        match corruption {
+            "decision" => {
+                connection
+                    .sql_execute(
+                        "UPDATE coordination_review_receipt_projection
+                         SET evidence_id = 'corrupt-evidence'
+                         WHERE disposition = 'changes_requested'",
+                        Vec::<turso::Value>::new(),
+                    )
+                    .await
+                    .expect("corrupt decision projection");
+            }
+            "finding" => {
+                connection
+                    .sql_execute_batch(
+                        "DROP TRIGGER coordination_review_graph_events_no_update;
+                         UPDATE coordination_review_graph_events
+                         SET fact_json = replace(fact_json, 'corruption detail', 'divergent detail')
+                         WHERE kind = 'review_decision';",
+                    )
+                    .await
+                    .expect("corrupt finding fact");
+            }
+            "receipt" => {
+                connection
+                    .sql_execute_batch(
+                        "DROP TRIGGER coordination_review_graph_operation_receipts_no_update;
+                         UPDATE coordination_review_graph_operation_receipts
+                         SET result_json = '{}'
+                         WHERE event_id IN (
+                             SELECT event_id FROM coordination_review_graph_events
+                             WHERE kind = 'review_decision' AND fact_json LIKE '%changes_requested%'
+                         );",
+                    )
+                    .await
+                    .expect("corrupt operation receipt");
+            }
+            _ => unreachable!(),
+        }
+        let error = submit_boundary_changes_requested(
+            &store,
+            &workspace_id,
+            &review,
+            &context,
+            vec![finding],
+        )
+        .await
+        .expect_err("corrupt persisted authority must fail closed");
+        assert!(
+            matches!(error, LifecycleError::Store(_) | LifecycleError::Corrupt(_)),
+            "unexpected {corruption} error: {error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn task_review_changes_requested_targets_the_exact_current_implementation() {
+    let (store, workspace_id, project, repository) =
+        lifecycle_store_with_task_count_and_dependencies(1, false).await;
+    accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
+    let task = HierarchyPath::parse("P02/I01/S01/C01/T01").expect("task");
+    let task_text = task.to_string();
+    let implementation = store
+        .next_action(&workspace_id, &task)
+        .await
+        .expect("implementation");
+    let implementation_context =
+        checkout_lifecycle_action(&store, &repository, implementation.clone(), 701).await;
+    store
+        .transition_assignment(
+            &workspace_id,
+            &task,
+            implementation.generation,
+            &implementation_context,
+            SubmissionOutcome::Completed,
+        )
+        .await
+        .expect("implementation completion");
+    let review = store
+        .next_action(&workspace_id, &task)
+        .await
+        .expect("task review");
+    let review_context = checkout_lifecycle_action(&store, &repository, review.clone(), 702).await;
+
+    let result = submit_boundary_changes_requested(
+        &store,
+        &workspace_id,
+        &review,
+        &review_context,
+        vec![correction_finding(
+            &task_text,
+            implementation.generation,
+            "task correction",
+        )],
+    )
+    .await
+    .expect("task correction");
+
+    assert!(
+        result
+            .invalidated_action_ids
+            .contains(&implementation.action_id)
+    );
+    assert!(result.invalidated_action_ids.contains(&review.action_id));
+    let replacement = store
+        .next_action(&workspace_id, &task)
+        .await
+        .expect("replacement implementation");
+    assert_eq!(replacement.action, StoredActionKind::Implement);
+    assert!(result.reseeded_action_ids.contains(&replacement.action_id));
+    assert!(current_review_receipts(&store).await.into_iter().any(
+        |(receipt, path, disposition, finding_ids)| {
+            receipt == result.review_receipt_id
+                && path == task_text
+                && disposition == "changes_requested"
+                && !finding_ids.is_empty()
+        }
+    ));
+}
+
+#[tokio::test]
+async fn boundary_changes_requested_keeps_independent_branch_progress_selectable() {
+    let (store, workspace_id, _repository, _cycle, review, context, accepted) =
+        lifecycle_boundary_fixture().await;
+    let sibling_receipt = current_review_receipts(&store)
+        .await
+        .into_iter()
+        .find(|(_, path, _, _)| path == "P02/I01/S01/C01/T02")
+        .expect("sibling receipt");
+    let result = submit_boundary_changes_requested(
+        &store,
+        &workspace_id,
+        &review,
+        &context,
+        vec![correction_finding(
+            "P02/I01/S01/C01/T01",
+            accepted[0].1.generation,
+            "independent correction",
+        )],
+    )
+    .await
+    .expect("targeted correction");
+    assert!(
+        current_review_receipts(&store)
+            .await
+            .contains(&sibling_receipt)
+    );
+    let replacement = store
+        .next_action(
+            &workspace_id,
+            &HierarchyPath::parse("P02/I01/S01/C01/T01").expect("target task"),
+        )
+        .await
+        .expect("targeted replacement remains selectable");
+    assert_eq!(replacement.action, StoredActionKind::Implement);
+    assert!(result.reseeded_action_ids.contains(&replacement.action_id));
+    assert!(matches!(
+        store
+            .next_action(
+                &workspace_id,
+                &HierarchyPath::parse("P02/I01/S01/C01/T02").expect("sibling task"),
+            )
+            .await,
+        Err(LifecycleError::NoEligibleAction(_))
+    ));
 }

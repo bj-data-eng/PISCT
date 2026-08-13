@@ -725,7 +725,14 @@ async fn validate_prerequisite_rows(
 fn projection_bytes_from_state(
     state: &ReducedReviewGraph,
 ) -> Result<Vec<u8>, CoordinationStoreError> {
-    let value = serde_json::to_value(state)?;
+    let mut projected = state.clone();
+    for receipt in projected.receipts.values_mut() {
+        // Authored boundary finding bodies remain append-only ledger authority.
+        // The projection deliberately carries only their immutable identities;
+        // replay validates the complete facts before comparing this reduced view.
+        receipt.fact.findings.clear();
+    }
+    let value = serde_json::to_value(projected)?;
     serde_json::to_vec(&value).map_err(CoordinationStoreError::Serialize)
 }
 
