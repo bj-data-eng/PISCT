@@ -2066,31 +2066,21 @@ async fn task_reviewer_prompt_and_git_read_use_typed_direct_and_recursive_eviden
 async fn scoped_status_exposes_recovery_state_without_full_hierarchy_reads() {
     let fixture = accepted_recovery_fixture().await;
     let read_status = || async {
-        fixture
+        let path = HierarchyPath::parse(&fixture.assignment.path).expect("status path");
+        let status = fixture
             .service
-            .coordinator_status(
-                Parameters(StatusRequest {
-                    path: Some(fixture.assignment.path.clone()),
-                    format: Some(ReadFormat::Json),
-                    review_page: None,
-                }),
-                caller_metadata(&fixture.repository.canonical_path()),
-            )
+            .store
+            .lifecycle_status(&fixture.workspace_id, &path)
             .await
-            .expect("scoped status")
-            .structured_content
-            .expect("structured status")
+            .expect("scoped status");
+        serde_json::to_value(status).expect("private status read model")
     };
 
     let before = read_status().await;
     let compact = fixture
         .service
         .coordinator_status(
-            Parameters(StatusRequest {
-                path: Some(fixture.assignment.path.clone()),
-                format: None,
-                review_page: None,
-            }),
+            Parameters(status_scope_request(fixture.assignment.path.clone())),
             caller_metadata(&fixture.repository.canonical_path()),
         )
         .await
@@ -2107,14 +2097,6 @@ async fn scoped_status_exposes_recovery_state_without_full_hierarchy_reads() {
         "compact status is {} bytes and complete JSON is {complete_size} bytes",
         compact.len()
     );
-    assert!(
-        compact.contains(
-            before["workspace"]["workspace_key"]
-                .as_str()
-                .expect("registered workspace provenance")
-        )
-    );
-    assert_eq!(before["workspace"]["registered"], true);
     assert!(before["scope"]["planning"]["accepted"].is_object());
     assert_eq!(
         before["scope"]["findings"][0]["finding_id"],
@@ -2208,24 +2190,29 @@ async fn workspace_and_scoped_status_reject_project_overflow_before_building_vie
         .connect()
         .expect("connection");
     seed_project_overflow(&connection, &fixture.workspace_id).await;
-    let expected = "coordination lifecycle projection is corrupt: workspace exceeds the \
-                    99-project observability bound";
-
-    for path in [None, Some(fixture.assignment.path.clone())] {
-        let error = fixture
-            .service
-            .coordinator_status(
-                Parameters(StatusRequest {
-                    path,
-                    format: Some(ReadFormat::Json),
-                    review_page: None,
-                }),
-                caller_metadata(&fixture.repository.canonical_path()),
-            )
-            .await
-            .expect_err("project overflow must fail before status construction");
-        assert_eq!(error.into_failure().message, expected);
-    }
+    let error = fixture
+        .service
+        .coordinator_status(
+            Parameters(status_workspace_request()),
+            caller_metadata(&fixture.repository.canonical_path()),
+        )
+        .await
+        .expect_err("project overflow must fail before workspace status construction");
+    let failure = tool_failure_json(error);
+    assert_eq!(failure["code"], "response_too_large");
+    assert_eq!(failure["retryable"], false);
+    assert_eq!(
+        failure["message"],
+        "workspace exceeds the 99-project observability bound"
+    );
+    fixture
+        .service
+        .coordinator_status(
+            Parameters(status_scope_request(fixture.assignment.path.clone())),
+            caller_metadata(&fixture.repository.canonical_path()),
+        )
+        .await
+        .expect("scope concern does not enumerate workspace projects");
 }
 
 #[tokio::test]
@@ -2247,23 +2234,22 @@ async fn scoped_status_maps_generation_and_publication_recovery_states() {
     .await;
 
     let status = status_json(&fixture).await;
-    assert_eq!(status["scope"]["generated_operation"]["recovery"], "resume");
-    assert!(status["scope"]["generated_operation"]["target"].is_null());
-    assert_eq!(
-        status["scope"]["publication"]["recovery"],
-        "await_attestation"
-    );
-    assert_eq!(
-        status["scope"]["publication"]["target"],
-        json!({"target": "fsck"})
-    );
+    assert_eq!(status["items"].as_array().expect("recovery items").len(), 2);
+    assert_eq!(status["items"][0]["operation"], "generation");
+    assert_eq!(status["items"][1]["operation"], "publication");
+    assert!(status["items"][0]["detail"].as_str().is_some_and(|detail| {
+        detail.contains("git_committed") && detail.contains("\"target\":null")
+    }));
+    assert!(status["items"][1]["detail"].as_str().is_some_and(|detail| {
+        detail.contains("prepared") && detail.contains("\"target\":\"fsck\"")
+    }));
 
     insert_status_attestation(&fixture, &publication_operation, "available").await;
     let status = status_json(&fixture).await;
-    assert_eq!(status["scope"]["publication"]["recovery"], "resume");
-    assert_eq!(
-        status["scope"]["publication"]["attestation_state"],
-        "available"
+    assert!(
+        status["items"][1]["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("available"))
     );
 
     update_status_operation(&fixture, &generated_operation, "recorded", None).await;
@@ -2275,15 +2261,7 @@ async fn scoped_status_maps_generation_and_publication_recovery_states() {
     )
     .await;
     let status = status_json(&fixture).await;
-    assert_eq!(
-        status["scope"]["generated_operation"]["recovery"],
-        "complete"
-    );
-    assert_eq!(status["scope"]["publication"]["recovery"], "complete");
-    assert_eq!(
-        status["scope"]["publication"]["attestation_state"],
-        "consumed"
-    );
+    assert_eq!(status["items"], json!([]));
 }
 
 #[tokio::test]
@@ -2379,18 +2357,11 @@ async fn resolving_reserved_planning_finding_requests_authored_correction() {
         .expect("resolve planning finding");
 
     let status = service
-        .coordinator_status(
-            Parameters(StatusRequest {
-                path: Some(project.to_string()),
-                format: Some(ReadFormat::Json),
-                review_page: None,
-            }),
-            caller_metadata(&repository.canonical_path()),
-        )
+        .store
+        .lifecycle_status(&workspace_id, &project)
         .await
-        .expect("correction status")
-        .structured_content
-        .expect("structured correction status");
+        .expect("correction status");
+    let status = serde_json::to_value(status).expect("private status read model");
     assert_eq!(status["scope"]["lifecycle_stage"], "authored_planning");
     assert_eq!(status["scope"]["findings"][0]["finding_id"], finding_id);
     assert_eq!(status["scope"]["findings"][0]["disposition"], "resolved");
@@ -2431,11 +2402,7 @@ async fn status_json(fixture: &AcceptedRecoveryFixture) -> serde_json::Value {
     fixture
         .service
         .coordinator_status(
-            Parameters(StatusRequest {
-                path: Some(fixture.assignment.path.clone()),
-                format: Some(ReadFormat::Json),
-                review_page: None,
-            }),
+            Parameters(status_recovery_request(fixture.assignment.path.clone())),
             caller_metadata(&fixture.repository.canonical_path()),
         )
         .await
@@ -2454,6 +2421,18 @@ async fn assert_observability_bound(fixture: &AcceptedRecoveryFixture, expected:
         .await
         .expect_err("status must fail closed at its observability bound");
     assert_eq!(status_error.to_string(), expected);
+
+    let public_error = fixture
+        .service
+        .coordinator_status(
+            Parameters(status_scope_request(fixture.assignment.path.clone())),
+            caller_metadata(&fixture.repository.canonical_path()),
+        )
+        .await
+        .expect_err("public status must reject an over-bound inventory");
+    let public_failure = tool_failure_json(public_error);
+    assert_eq!(public_failure["code"], "response_too_large");
+    assert_eq!(public_failure["retryable"], false);
 
     let planning_error = fixture
         .service

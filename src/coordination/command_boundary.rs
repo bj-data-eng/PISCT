@@ -24,6 +24,7 @@ use super::{
         parse_document_address, parse_path, status_error, tool_error,
     },
     path::{EntityKind, HierarchyPath, RevisionPath},
+    review_status::ReviewStatusError,
     role::{
         CoordinatorEditRequest, CoordinatorEditResult, DependencyEditInput,
         DocumentBodyContinuationInput, DocumentEditInput, DocumentReadContinuationInput,
@@ -31,13 +32,18 @@ use super::{
         DocumentReadView, DocumentSearchArchivedInput, DocumentSearchBasisInput,
         DocumentSearchInput, DocumentSearchQueryInput, DocumentSearchView, DocumentSourceInput,
         DocumentView, GitEvidenceContinuationInput, GitEvidenceReadView, GitEvidenceRequest,
-        OperationResult, ReadFormat, SectionKindInput, StatusRequest, StatusView,
+        OperationResult, ReviewPageInput, SectionKindInput, StatusRequest, StatusView,
+        control_contract::{
+            CoordinatorStatusRequest, CoordinatorStatusResult, RecoveryStatusRequest,
+            ReviewRecordsStatusRequest, ScopeStatusRequest, WorkspaceStatusRequest,
+        },
     },
     search::{
         ClosedDocumentSearchBasis, ClosedDocumentSearchRequest, DocumentSearchRequest,
         MAX_SEARCH_QUERY_BYTES, MAX_SEARCH_RESULTS,
     },
     sequence::AuthoredSequenceEdits,
+    status::{RecoveryReadError, read_recovery_status},
     store::{CoordinationStore, CoordinationStoreError},
 };
 
@@ -889,6 +895,97 @@ fn concise_search_error(error: ConciseOutputError) -> ToolError {
     })
 }
 
+fn status_concise_error(error: ConciseOutputError, path: Option<&HierarchyPath>) -> ToolError {
+    let code = if matches!(error, ConciseOutputError::ResponseTooLarge) {
+        "response_too_large"
+    } else {
+        "corrupt_ledger"
+    };
+    status_failure(code, error, false, path, None)
+}
+
+fn status_failure(
+    code: &'static str,
+    message: impl ToString,
+    retryable: bool,
+    path: Option<&HierarchyPath>,
+    recovery: Option<serde_json::Value>,
+) -> ToolError {
+    ToolError::Status(Box::new(super::mcp::StatusToolFailure {
+        code,
+        message: message.to_string(),
+        retryable,
+        path: path.map(ToString::to_string),
+        recovery,
+    }))
+}
+
+fn review_status_tool_error(error: ReviewStatusError, path: &HierarchyPath) -> ToolError {
+    match error {
+        ReviewStatusError::Backend(error) => {
+            status_failure("backend_error", error, true, Some(path), None)
+        }
+        ReviewStatusError::InvalidInput(reason) => {
+            status_failure("invalid_input", reason, false, Some(path), None)
+        }
+        ReviewStatusError::StaleReviewCursor { expected, observed } => status_failure(
+            "stale_review_cursor",
+            format!("review cursor is stale: expected {expected}, observed {observed}"),
+            true,
+            Some(path),
+            Some(serde_json::json!({
+                "concern": "review_records",
+                "path": path.to_string()
+            })),
+        ),
+        ReviewStatusError::Corrupt(reason) => {
+            status_failure("corrupt_ledger", reason, false, Some(path), None)
+        }
+    }
+}
+
+fn recovery_status_tool_error(error: RecoveryReadError, path: &HierarchyPath) -> ToolError {
+    match error {
+        RecoveryReadError::Backend(error) => {
+            status_failure("backend_error", error, true, Some(path), None)
+        }
+        RecoveryReadError::Serialize(error) => {
+            status_failure("corrupt_ledger", error, false, Some(path), None)
+        }
+        RecoveryReadError::Corrupt(error) => {
+            status_failure("corrupt_ledger", error, false, Some(path), None)
+        }
+        RecoveryReadError::InvalidInput(reason) => {
+            status_failure("invalid_input", reason, false, Some(path), None)
+        }
+        RecoveryReadError::StaleCursor { expected, observed } => status_failure(
+            "stale_recovery_cursor",
+            format!("recovery cursor is stale: expected {expected}, observed {observed}"),
+            true,
+            Some(path),
+            Some(serde_json::json!({
+                "concern": "recovery",
+                "path": path.to_string()
+            })),
+        ),
+    }
+}
+
+fn concern_status_lifecycle_error(
+    error: super::lifecycle::LifecycleError,
+    path: Option<&HierarchyPath>,
+) -> ToolError {
+    match error {
+        super::lifecycle::LifecycleError::ObservabilityBound(reason) => {
+            status_failure("response_too_large", reason, false, path, None)
+        }
+        error => match path {
+            Some(path) => status_error(error, path),
+            None => lifecycle_error(error),
+        },
+    }
+}
+
 fn document_read_error(error: CoordinationStoreError) -> ToolError {
     let (code, retryable) = match &error {
         CoordinationStoreError::DocumentReadBasisStale => ("stale_generation", true),
@@ -1716,34 +1813,111 @@ impl CoordinationCommandBoundary {
         workspace_key: &str,
         canonical_repository: Option<&str>,
         request: StatusRequest,
-    ) -> Result<StatusView, ToolError> {
-        let StatusRequest {
-            path,
-            format,
-            review_page,
-        } = request;
-        if review_page.is_some() && (path.is_none() || format != Some(ReadFormat::Json)) {
-            return Err(invalid(
-                "review_page requires a canonical path and format json",
+    ) -> Result<CoordinatorStatusResult, ToolError> {
+        let request_bytes = serde_json::to_vec(&request).map_err(tool_error)?.len();
+        if request_bytes > super::role::control_contract::MAX_PUBLIC_PAYLOAD_BYTES {
+            return Err(status_failure(
+                "request_too_large",
+                format!("status request is {request_bytes} bytes; maximum is one MiB"),
+                false,
+                None,
+                None,
             ));
         }
-        let review_page = review_page.unwrap_or_default();
-        let Some(path) = path else {
-            let canonical_repository = canonical_repository.ok_or_else(|| {
-                invalid("workspace discovery requires canonical caller repository metadata")
-            })?;
-            let provenance_key =
-                WorkspaceProvenanceKey::parse(workspace_key.to_owned()).map_err(invalid)?;
-            let canonical_repository =
-                CanonicalRepositoryRoot::normalize(canonical_repository.to_owned())
-                    .map_err(invalid)?;
-            return self
-                .store
-                .caller_workspace_status(&provenance_key, &canonical_repository)
+        match request {
+            CoordinatorStatusRequest::Workspace(WorkspaceStatusRequest { .. }) => {
+                let canonical_repository = canonical_repository.ok_or_else(|| {
+                    invalid("workspace discovery requires canonical caller repository metadata")
+                })?;
+                let provenance_key =
+                    WorkspaceProvenanceKey::parse(workspace_key.to_owned()).map_err(invalid)?;
+                let canonical_repository =
+                    CanonicalRepositoryRoot::normalize(canonical_repository.to_owned())
+                        .map_err(invalid)?;
+                let status = self
+                    .store
+                    .caller_workspace_status(&provenance_key, &canonical_repository)
+                    .await
+                    .map_err(|error| concern_status_lifecycle_error(error, None))?;
+                let concise = super::read_output::render_workspace_status(&status.workspace)
+                    .map_err(|error| status_concise_error(error, None))?;
+                Ok(CoordinatorStatusResult::Workspace(concise))
+            }
+            CoordinatorStatusRequest::Scope(ScopeStatusRequest { path, .. }) => {
+                let (workspace_id, path) = self
+                    .status_scope(workspace_key, canonical_repository, &path)
+                    .await?;
+                let scope = self
+                    .store
+                    .concern_scope_status(&workspace_id, &path)
+                    .await
+                    .map_err(|error| concern_status_lifecycle_error(error, Some(&path)))?;
+                let concise = super::read_output::render_scope_status(&scope)
+                    .map_err(|error| status_concise_error(error, Some(&path)))?;
+                Ok(CoordinatorStatusResult::Scope(concise))
+            }
+            CoordinatorStatusRequest::ReviewRecords(ReviewRecordsStatusRequest {
+                path,
+                page,
+                ..
+            }) => {
+                let (workspace_id, path) = self
+                    .status_scope(workspace_key, canonical_repository, &path)
+                    .await?;
+                let page = page.unwrap_or_default();
+                let legacy_page = ReviewPageInput {
+                    review_cursor: page.review_cursor,
+                    finding_after: page.finding_after.clone(),
+                    evidence_after: page.evidence_after.clone(),
+                    limit: page.limit,
+                };
+                let capture = super::review_status::read_review_status(
+                    &self.store.database,
+                    &workspace_id,
+                    &path,
+                    legacy_page,
+                )
                 .await
-                .map_err(lifecycle_error);
-        };
-        let path = parse_path(&path)?;
+                .map_err(|error| review_status_tool_error(error, &path))?;
+                let concise =
+                    super::read_output::render_review_status(&path.to_string(), &capture, &page)
+                        .map_err(|error| status_concise_error(error, Some(&path)))?;
+                Ok(CoordinatorStatusResult::ReviewRecords(concise))
+            }
+            CoordinatorStatusRequest::Recovery(RecoveryStatusRequest { path, page, .. }) => {
+                let (workspace_id, path) = self
+                    .status_scope(workspace_key, canonical_repository, &path)
+                    .await?;
+                let result = read_recovery_status(
+                    &self.store.database,
+                    &workspace_id,
+                    &path,
+                    page.unwrap_or_default(),
+                )
+                .await
+                .map_err(|error| recovery_status_tool_error(error, &path))?;
+                let bytes = serde_json::to_vec(&result).map_err(tool_error)?.len();
+                if bytes > super::role::control_contract::MAX_PUBLIC_PAYLOAD_BYTES {
+                    return Err(status_failure(
+                        "response_too_large",
+                        format!("recovery status result is {bytes} bytes; maximum is one MiB"),
+                        false,
+                        Some(&path),
+                        None,
+                    ));
+                }
+                Ok(CoordinatorStatusResult::Recovery(result))
+            }
+        }
+    }
+
+    async fn status_scope(
+        &self,
+        workspace_key: &str,
+        canonical_repository: Option<&str>,
+        raw_path: &str,
+    ) -> Result<(WorkspaceId, HierarchyPath), ToolError> {
+        let path = parse_path(raw_path)?;
         let runtime = match canonical_repository {
             Some(repository) => self
                 .store
@@ -1759,8 +1933,25 @@ impl CoordinationCommandBoundary {
         .ok_or_else(|| invalid("workspace is not registered"))?;
         let workspace_id = runtime.workspace_id();
         self.require_project_registered(workspace_id, &path).await?;
+        Ok((workspace_id.clone(), path))
+    }
+
+    pub(super) async fn dashboard_status(
+        &self,
+        workspace_key: &str,
+        raw_path: &str,
+    ) -> Result<StatusView, ToolError> {
+        let path = parse_path(raw_path)?;
+        let runtime = self
+            .store
+            .workspace_for_key(workspace_key)
+            .await
+            .map_err(lifecycle_error)?
+            .ok_or_else(|| invalid("workspace is not registered"))?;
+        let workspace_id = runtime.workspace_id();
+        self.require_project_registered(workspace_id, &path).await?;
         self.store
-            .lifecycle_status_with_review_page(workspace_id, &path, review_page)
+            .lifecycle_status_with_review_page(workspace_id, &path, ReviewPageInput::default())
             .await
             .map_err(|error| status_error(error, &path))
     }

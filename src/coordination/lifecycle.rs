@@ -65,14 +65,15 @@ use super::{
         validate_finding_targets_against_frozen_basis,
     },
     review_graph_storage,
-    review_status::{ReviewStatusError, read_review_status},
+    review_status::{ReviewStatusError, read_review_status_in_transaction},
     role::{
-        ActionInput, ActionStatusView, AssignmentStateInput, AssignmentView, DependencyEdgeView,
-        GitOperationKindInput, GitOperationStateInput, GitOperationStatusView, LifecycleStageInput,
-        ParentReopenStateInput, ParentReopenStatusView, PersistedGateView, PlanningReadbackView,
-        PlanningStatusView, PublicationAttestationStateInput, RecoveryStateInput,
-        RepositoryBasisView, ReservationStatusView, ReviewPageInput, RoleInput, ScopedStatusView,
-        SnapshotBasisView, StatusView, SubmissionOutcome, WorkspaceStatusView,
+        ActionInput, ActionStatusView, AssignmentStateInput, AssignmentView,
+        ConcernScopeStatusView, DependencyEdgeView, GitOperationKindInput, GitOperationStateInput,
+        GitOperationStatusView, LifecycleStageInput, ParentReopenStateInput,
+        ParentReopenStatusView, PersistedGateView, PlanningReadbackView, PlanningStatusView,
+        PublicationAttestationStateInput, RecoveryStateInput, RepositoryBasisView,
+        ReservationStatusView, ReviewPageInput, RoleInput, ScopedStatusView, SnapshotBasisView,
+        StatusView, SubmissionOutcome, WorkspaceStatusView,
     },
     store::{
         CommandResult, CoordinationStore, CoordinationStoreError, execute_in_transaction,
@@ -181,6 +182,7 @@ pub(super) enum LifecycleError {
     ParentReauthoringAssignmentActive(HierarchyPath),
     InvalidParentReauthoringCandidate(String),
     ReplayConflict,
+    ObservabilityBound(String),
     Corrupt(String),
 }
 
@@ -346,7 +348,7 @@ impl fmt::Display for LifecycleError {
             Self::ReplayConflict => {
                 formatter.write_str("role command was replayed with conflicting content")
             }
-            Self::Corrupt(reason) => {
+            Self::ObservabilityBound(reason) | Self::Corrupt(reason) => {
                 write!(
                     formatter,
                     "coordination lifecycle projection is corrupt: {reason}"
@@ -4041,9 +4043,10 @@ impl CoordinationStore {
         )
         .await?;
         let planning = planning_status_view(&planning_state);
-        let review_status = read_review_status(&self.database, workspace_id, scope, review_page)
-            .await
-            .map_err(lifecycle_review_status_error)?;
+        let review_status =
+            read_review_status_in_transaction(&transaction, workspace_id, scope, review_page)
+                .await
+                .map_err(lifecycle_review_status_error)?;
         let generated_operation =
             current_git_operation(&transaction, workspace_id, &project, "generated_plans").await?;
         let publication =
@@ -4072,6 +4075,67 @@ impl CoordinationStore {
         };
         transaction.commit().await?;
         Ok(status)
+    }
+
+    pub(super) async fn concern_scope_status(
+        &self,
+        workspace_id: &WorkspaceId,
+        scope: &HierarchyPath,
+    ) -> Result<ConcernScopeStatusView, LifecycleError> {
+        let mut connection = self.database.connect()?;
+        let transaction = super::transaction_boundary::begin_deferred_read(&mut connection).await?;
+        let project = project_of(scope);
+        require_entity_exists(&transaction, workspace_id, scope).await?;
+        let stage = project_stage(&transaction, workspace_id, &project)
+            .await?
+            .ok_or_else(|| LifecycleError::NotStarted(project.clone()))?;
+        let actions = read_actions_bounded(&transaction, workspace_id, scope).await?;
+        let mut action_views = Vec::with_capacity(actions.len());
+        let mut dependency_edges = Vec::new();
+        for action in &actions {
+            dependency_edges.extend(action.dependencies.iter().map(|dependency| {
+                DependencyEdgeView {
+                    precedent: Some(dependency.to_string()),
+                    dependent: action.target_path.to_string(),
+                }
+            }));
+            action_views.push(action_status_view(&transaction, action).await?);
+        }
+        let planning_state =
+            planning_projection_state(&transaction, workspace_id, &project).await?;
+        let reopen = parent_reopen_status_view(
+            &transaction,
+            workspace_id,
+            scope,
+            &project,
+            stage,
+            &planning_state,
+        )
+        .await?;
+        let review_status = read_review_status_in_transaction(
+            &transaction,
+            workspace_id,
+            scope,
+            ReviewPageInput::default(),
+        )
+        .await
+        .map_err(lifecycle_review_status_error)?;
+        let result = ConcernScopeStatusView {
+            scope: scope.to_string(),
+            lifecycle_stage: stage.into(),
+            reopen,
+            planning: planning_status_view(&planning_state),
+            actions: action_views,
+            dependency_edges,
+            findings: review_status.findings,
+            finding_count: review_status.finding_count,
+            findings_truncated: review_status.findings_truncated,
+            current_clean_evidence_count: review_status.current_clean_evidence_count,
+            current_changes_requested_evidence_count: review_status
+                .current_changes_requested_evidence_count,
+        };
+        transaction.commit().await?;
+        Ok(result)
     }
 
     pub(super) async fn caller_workspace_status(
@@ -8468,7 +8532,7 @@ async fn read_actions_bounded(
         action_ids.push(row.get::<String>(0)?);
     }
     if action_ids.len() > OBSERVABILITY_ACTION_LIMIT {
-        return Err(LifecycleError::Corrupt(format!(
+        return Err(LifecycleError::ObservabilityBound(format!(
             "scope exceeds the {OBSERVABILITY_ACTION_LIMIT}-action observability bound"
         )));
     }
@@ -8501,7 +8565,7 @@ async fn read_actions_bounded(
             .push(HierarchyPath::parse(&row.get::<String>(1)?)?);
     }
     if dependency_count > OBSERVABILITY_DEPENDENCY_LIMIT {
-        return Err(LifecycleError::Corrupt(format!(
+        return Err(LifecycleError::ObservabilityBound(format!(
             "scope exceeds the {OBSERVABILITY_DEPENDENCY_LIMIT}-dependency observability bound"
         )));
     }
@@ -9916,7 +9980,7 @@ async fn workspace_status_by_id(
         project_paths.push(project.get::<String>(0)?);
     }
     if project_paths.len() > OBSERVABILITY_PROJECT_LIMIT {
-        return Err(LifecycleError::Corrupt(format!(
+        return Err(LifecycleError::ObservabilityBound(format!(
             "workspace exceeds the {OBSERVABILITY_PROJECT_LIMIT}-project observability bound"
         )));
     }

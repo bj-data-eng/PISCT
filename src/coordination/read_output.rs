@@ -17,10 +17,15 @@ use super::renderer::GenerationPreview;
 use super::tool_registry::ToolHelpView;
 use super::{
     commit_message::CommitMessageValidationResult,
+    review_status::ReviewStatusCapture,
     role::{
-        AssignmentView, CoordinatorPromptResult, DocumentReadView, DocumentSearchView,
-        DocumentView, GitEvidenceReadView, GitEvidenceSetView, GitEvidenceView, PromptEnvelope,
-        ReadFormat, StatusView, VerificationBundle,
+        AssignmentView, ConcernScopeStatusView, CoordinatorPromptResult, DocumentReadView,
+        DocumentSearchView, DocumentView, GitEvidenceReadView, GitEvidenceSetView, GitEvidenceView,
+        PromptEnvelope, ReadFormat, StatusView, VerificationBundle, WorkspaceStatusView,
+        control_contract::{
+            ConciseStatusResult, CoordinatorStatusRequest, ReviewRecordsConcern,
+            ReviewRecordsPageInput, ReviewRecordsStatusRequest,
+        },
     },
 };
 
@@ -420,6 +425,312 @@ impl CompactRead for DocumentReadView {
     fn compact(&self) -> String {
         self.concise.clone()
     }
+}
+
+pub(super) fn render_workspace_status(
+    workspace: &WorkspaceStatusView,
+) -> Result<ConciseStatusResult, ConciseOutputError> {
+    let mut output = ConciseOutputBuilder::new(ResponseByteBudget::maximum());
+    let header = format!(
+        "workspace {} registered={} allocation_cursor={} projects={}\n",
+        workspace.workspace_key,
+        workspace.registered,
+        workspace
+            .cursor
+            .map_or_else(|| "-".to_owned(), |value| value.to_string()),
+        workspace.project_paths.len(),
+    );
+    if !output.try_push(&header, None)? {
+        return Err(ConciseOutputError::ResponseTooLarge);
+    }
+    for path in &workspace.project_paths {
+        if !output.try_push(&format!("{path}\n"), None)? {
+            return Err(ConciseOutputError::ResponseTooLarge);
+        }
+    }
+    ConciseStatusResult::new(output.finish())
+        .map_err(|reason| ConciseOutputError::Serialization(reason.to_owned()))
+}
+
+pub(super) fn render_scope_status(
+    scope: &ConcernScopeStatusView,
+) -> Result<ConciseStatusResult, ConciseOutputError> {
+    let mut output = ConciseOutputBuilder::new(ResponseByteBudget::maximum());
+    let mut rendered = format!(
+        "{} stage={} actions={} dependencies={} findings={}/{} findings_truncated={} clean_evidence={} changes_requested_evidence={}\n",
+        scope.scope,
+        enum_token(scope.lifecycle_stage),
+        scope.actions.len(),
+        scope.dependency_edges.len(),
+        scope.findings.len(),
+        scope.finding_count,
+        scope.findings_truncated,
+        scope.current_clean_evidence_count,
+        scope.current_changes_requested_evidence_count,
+    );
+    if let Some(reopen) = &scope.reopen {
+        let _ = writeln!(
+            rendered,
+            "reopen {} generation={} interrupted_stage={} opened_sequence={}",
+            enum_token(reopen.state),
+            reopen.generation,
+            reopen
+                .interrupted_stage
+                .map_or_else(|| "-".to_owned(), enum_token),
+            reopen
+                .opened_sequence
+                .map_or_else(|| "-".to_owned(), |value| value.to_string()),
+        );
+    } else {
+        rendered.push_str("reopen -\n");
+    }
+    append_snapshot(&mut rendered, "accepted", scope.planning.accepted.as_ref());
+    append_snapshot(
+        &mut rendered,
+        "candidate",
+        scope.planning.candidate.as_ref(),
+    );
+    let _ = writeln!(
+        rendered,
+        "planning_interrupted_stage={}",
+        scope
+            .planning
+            .interrupted_stage
+            .map_or_else(|| "-".to_owned(), enum_token)
+    );
+    if !output.try_push(&rendered, None)? {
+        return Err(ConciseOutputError::ResponseTooLarge);
+    }
+    for action in &scope.actions {
+        let mut row = format!(
+            "{} g{} {} {} {} {}",
+            action.path,
+            action.generation,
+            enum_token(action.role),
+            enum_token(action.action),
+            enum_token(action.stage),
+            enum_token(action.state),
+        );
+        if let Some(snapshot) = &action.selected_snapshot {
+            let _ = write!(
+                row,
+                " snapshot={}@{}",
+                snapshot.snapshot_id, snapshot.snapshot_digest
+            );
+        }
+        if let Some(assignment) = &action.assignment {
+            let _ = write!(row, " assignment_context={}", assignment.context_digest);
+        }
+        if let Some(reservation) = &action.reservation {
+            let _ = write!(
+                row,
+                " reservation={} worktree={}",
+                if reservation.active {
+                    "active"
+                } else {
+                    "released"
+                },
+                AsciiJsonString::new(&reservation.worktree_root),
+            );
+        }
+        if let Some(gate) = &action.persisted_gate {
+            let _ = write!(
+                row,
+                " gate={} bundle={} git={} sequence={}",
+                gate.required_gate.as_str(),
+                gate.bundle_digest,
+                gate.git_observation_digest,
+                gate.recorded_sequence,
+            );
+        }
+        row.push('\n');
+        if !output.try_push(&row, None)? {
+            return Err(ConciseOutputError::ResponseTooLarge);
+        }
+    }
+    for edge in &scope.dependency_edges {
+        let row = edge.precedent.as_ref().map_or_else(
+            || format!("{}\n", edge.dependent),
+            |precedent| format!("{precedent} -> {}\n", edge.dependent),
+        );
+        if !output.try_push(&row, None)? {
+            return Err(ConciseOutputError::ResponseTooLarge);
+        }
+    }
+    for finding in &scope.findings {
+        let row = format!(
+            "{} {} {} {} {} {}\n",
+            finding.path,
+            finding.finding_id,
+            enum_token(finding.kind),
+            enum_token(finding.severity),
+            enum_token(finding.disposition),
+            AsciiJsonString::new(&finding.summary),
+        );
+        if !output.try_push(&row, None)? {
+            return Err(ConciseOutputError::ResponseTooLarge);
+        }
+    }
+    ConciseStatusResult::new(output.finish())
+        .map_err(|reason| ConciseOutputError::Serialization(reason.to_owned()))
+}
+
+pub(super) fn render_review_status(
+    path: &str,
+    capture: &ReviewStatusCapture,
+    page: &ReviewRecordsPageInput,
+) -> Result<ConciseStatusResult, ConciseOutputError> {
+    let records = &capture.review_records;
+    let header = format!(
+        "{} review_cursor={} findings_total={} evidence_total={}\n",
+        path, records.review_cursor, records.findings.total, records.evidence.total,
+    );
+    let mut output = String::new();
+    output.push_str(&header);
+    let mut finding_after = page.finding_after.clone();
+    let mut evidence_after = page.evidence_after.clone();
+    let mut finding_index = 0_usize;
+    let mut evidence_index = 0_usize;
+    loop {
+        let candidate = if let Some(finding) = records.findings.items.get(finding_index) {
+            Some((
+                format!(
+                    "finding {} {} {} assignment={} evidence={} {} {} recorded={} state={} invalidated={} snapshot={} revision={} section={} {} {}\n",
+                    finding.path,
+                    finding.finding_id,
+                    enum_token(finding.kind),
+                    finding.assignment_id.as_deref().unwrap_or("-"),
+                    finding.evidence_id.as_deref().unwrap_or("-"),
+                    enum_token(finding.severity),
+                    enum_token(finding.disposition),
+                    finding.recorded_sequence,
+                    enum_token(finding.state),
+                    finding
+                        .invalidated_sequence
+                        .map_or_else(|| "-".to_owned(), |value| value.to_string()),
+                    finding.snapshot_id.as_deref().unwrap_or("-"),
+                    finding.revision_path.as_deref().unwrap_or("-"),
+                    finding.section_id.as_deref().unwrap_or("-"),
+                    AsciiJsonString::new(&finding.summary),
+                    AsciiJsonString::new(&finding.detail),
+                ),
+                true,
+                finding.finding_id.clone(),
+            ))
+        } else {
+            records.evidence.items.get(evidence_index).map(|evidence| {
+                (
+                    format!(
+                        "evidence {} snapshot={} {} recorded={} state={} invalidated={} findings=[{}]\n",
+                        evidence.evidence_id,
+                        evidence.snapshot_id,
+                        enum_token(evidence.disposition),
+                        evidence.recorded_sequence,
+                        enum_token(evidence.state),
+                        evidence.invalidated_sequence.map_or_else(|| "-".to_owned(), |value| value.to_string()),
+                        evidence.matching_finding_ids.join(","),
+                    ),
+                    false,
+                    evidence.evidence_id.clone(),
+                )
+            })
+        };
+        let Some((row, is_finding, identity)) = candidate else {
+            break;
+        };
+        let candidate_finding_after = if is_finding {
+            Some(identity.clone())
+        } else {
+            finding_after.clone()
+        };
+        let candidate_evidence_after = if is_finding {
+            evidence_after.clone()
+        } else {
+            Some(identity.clone())
+        };
+        let more_findings = finding_index + usize::from(is_finding) < records.findings.items.len()
+            || records.findings.next_after.is_some();
+        let more_evidence = evidence_index + usize::from(!is_finding)
+            < records.evidence.items.len()
+            || records.evidence.next_after.is_some();
+        let continuation = (more_findings || more_evidence)
+            .then(|| {
+                let request = CoordinatorStatusRequest::ReviewRecords(ReviewRecordsStatusRequest {
+                    concern: ReviewRecordsConcern::ReviewRecords,
+                    path: path.to_owned(),
+                    page: Some(ReviewRecordsPageInput {
+                        review_cursor: Some(records.review_cursor),
+                        finding_after: candidate_finding_after.clone(),
+                        evidence_after: candidate_evidence_after.clone(),
+                        limit: page.limit,
+                    }),
+                });
+                ContinuationLine::for_serializable(
+                    "coordinator_status",
+                    &request,
+                    ResponseByteBudget::maximum(),
+                )
+            })
+            .transpose()?;
+        let required = output
+            .len()
+            .checked_add(row.len())
+            .and_then(|bytes| {
+                bytes.checked_add(continuation.as_ref().map_or(0, |line| line.as_str().len()))
+            })
+            .ok_or(ConciseOutputError::ResponseTooLarge)?;
+        if !ResponseByteBudget::maximum().fits(required) {
+            if finding_index == 0 && evidence_index == 0 {
+                return Err(ConciseOutputError::ResponseTooLarge);
+            }
+            break;
+        }
+        output.push_str(&row);
+        finding_after = candidate_finding_after;
+        evidence_after = candidate_evidence_after;
+        if is_finding {
+            finding_index += 1;
+        } else {
+            evidence_index += 1;
+        }
+    }
+    let has_more = finding_index < records.findings.items.len()
+        || evidence_index < records.evidence.items.len()
+        || records.findings.next_after.is_some()
+        || records.evidence.next_after.is_some();
+    if has_more {
+        let request = CoordinatorStatusRequest::ReviewRecords(ReviewRecordsStatusRequest {
+            concern: ReviewRecordsConcern::ReviewRecords,
+            path: path.to_owned(),
+            page: Some(ReviewRecordsPageInput {
+                review_cursor: Some(records.review_cursor),
+                finding_after,
+                evidence_after,
+                limit: page.limit,
+            }),
+        });
+        let continuation = ContinuationLine::for_serializable(
+            "coordinator_status",
+            &request,
+            ResponseByteBudget::maximum(),
+        )?;
+        if !ResponseByteBudget::maximum()
+            .fits(output.len().saturating_add(continuation.as_str().len()))
+        {
+            return Err(ConciseOutputError::ResponseTooLarge);
+        }
+        output.push_str(continuation.as_str());
+    }
+    ConciseStatusResult::new(output)
+        .map_err(|reason| ConciseOutputError::Serialization(reason.to_owned()))
+}
+
+fn enum_token<T: Serialize>(value: T) -> String {
+    serde_json::to_value(value)
+        .expect("closed status enum serializes")
+        .as_str()
+        .expect("closed status enum serializes as a string")
+        .to_owned()
 }
 
 impl CompactRead for StatusView {

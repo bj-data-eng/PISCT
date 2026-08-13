@@ -444,18 +444,17 @@ async fn rollback_code_and_cursor_exhaustion_have_no_effect() {
     let code_events_before = service.store.event_count().await.expect("event count");
     let code_status_before = service
         .coordinator_status(
-            Parameters(StatusRequest {
-                path: None,
-                format: Some(ReadFormat::Json),
-                review_page: None,
-            }),
+            Parameters(status_workspace_request()),
             caller_metadata(&repository.canonical_path()),
         )
         .await
         .expect("public status before code exhaustion")
-        .structured_content
-        .expect("public status JSON before code exhaustion");
-    assert_eq!(code_status_before["workspace"]["cursor"], 2);
+        .content[0]
+        .as_text()
+        .expect("public status text before code exhaustion")
+        .text
+        .clone();
+    assert!(code_status_before.contains("allocation_cursor=2"));
     let code_exhausted = create_hierarchy_item(&service, &repository, None, "Exhausted", 2, None)
         .await
         .expect_err("project code exhaustion");
@@ -513,17 +512,16 @@ async fn rollback_code_and_cursor_exhaustion_have_no_effect() {
     );
     let code_status_after = service
         .coordinator_status(
-            Parameters(StatusRequest {
-                path: None,
-                format: Some(ReadFormat::Json),
-                review_page: None,
-            }),
+            Parameters(status_workspace_request()),
             caller_metadata(&repository.canonical_path()),
         )
         .await
         .expect("public status after code exhaustion")
-        .structured_content
-        .expect("public status JSON after code exhaustion");
+        .content[0]
+        .as_text()
+        .expect("public status text after code exhaustion")
+        .text
+        .clone();
     assert_eq!(
         code_status_after, code_status_before,
         "code exhaustion changed public state or cursor"
@@ -549,21 +547,20 @@ async fn rollback_code_and_cursor_exhaustion_have_no_effect() {
     let cursor_events_before = service.store.event_count().await.expect("event count");
     let cursor_status_before = service
         .coordinator_status(
-            Parameters(StatusRequest {
-                path: None,
-                format: Some(ReadFormat::Json),
-                review_page: None,
-            }),
+            Parameters(status_workspace_request()),
             caller_metadata(&repository.canonical_path()),
         )
         .await
         .expect("public status before cursor exhaustion")
-        .structured_content
-        .expect("public status JSON before cursor exhaustion");
-    assert_eq!(
-        cursor_status_before["workspace"]["cursor"],
+        .content[0]
+        .as_text()
+        .expect("public status text before cursor exhaustion")
+        .text
+        .clone();
+    assert!(cursor_status_before.contains(&format!(
+        "allocation_cursor={}",
         WorkspaceAllocationCursor::MAX
-    );
+    )));
     let cursor_exhausted = create_hierarchy_item(
         &service,
         &repository,
@@ -634,17 +631,16 @@ async fn rollback_code_and_cursor_exhaustion_have_no_effect() {
     );
     let cursor_status_after = service
         .coordinator_status(
-            Parameters(StatusRequest {
-                path: None,
-                format: Some(ReadFormat::Json),
-                review_page: None,
-            }),
+            Parameters(status_workspace_request()),
             caller_metadata(&repository.canonical_path()),
         )
         .await
         .expect("public status after cursor exhaustion")
-        .structured_content
-        .expect("public status JSON after cursor exhaustion");
+        .content[0]
+        .as_text()
+        .expect("public status text after cursor exhaustion")
+        .text
+        .clone();
     assert_eq!(
         cursor_status_after, cursor_status_before,
         "cursor exhaustion changed public state or cursor"
@@ -1043,49 +1039,39 @@ async fn coordinator_prompt_wraps_creation_context_and_status_cursor() {
 
     let status = service
         .coordinator_status(
-            Parameters(StatusRequest {
-                path: None,
-                format: Some(ReadFormat::Json),
-                review_page: None,
-            }),
+            Parameters(status_workspace_request()),
             caller_metadata(&repository.canonical_path()),
         )
         .await
         .expect("parentless status")
-        .structured_content
-        .expect("status JSON");
-    assert_eq!(status["workspace"]["cursor"], expected_cursor);
-    assert_eq!(status["workspace"]["workspace_key"], caller.workspace_key());
-    assert!(status["workspace"].get("workspace_id").is_none());
-    assert!(status["workspace"].get("incarnation").is_none());
+        .content[0]
+        .as_text()
+        .expect("status text")
+        .text
+        .clone();
+    assert!(status.contains(&format!("allocation_cursor={expected_cursor}")));
+    assert!(status.contains(caller.workspace_key()));
+    assert!(!status.contains("workspace_id"));
+    assert!(!status.contains("incarnation"));
 
     let unmapped = provenance_bound_test_service().await;
     let unmapped_json = unmapped
         .coordinator_status(
-            Parameters(StatusRequest {
-                path: None,
-                format: Some(ReadFormat::Json),
-                review_page: None,
-            }),
+            Parameters(status_workspace_request()),
             caller_metadata(&repository.canonical_path()),
         )
         .await
         .expect("unmapped parentless status")
-        .structured_content
-        .expect("unmapped status JSON");
-    assert_eq!(unmapped_json["workspace"]["registered"], false);
-    assert!(unmapped_json["workspace"]["cursor"].is_null());
-    assert_eq!(
-        unmapped_json["workspace"]["workspace_key"],
-        caller.workspace_key()
-    );
+        .content[0]
+        .as_text()
+        .expect("unmapped status text")
+        .text
+        .clone();
+    assert!(unmapped_json.contains("registered=false allocation_cursor=-"));
+    assert!(unmapped_json.contains(caller.workspace_key()));
     let unmapped_compact = unmapped
         .coordinator_status(
-            Parameters(StatusRequest {
-                path: None,
-                format: Some(ReadFormat::Summary),
-                review_page: None,
-            }),
+            Parameters(status_workspace_request()),
             caller_metadata(&repository.canonical_path()),
         )
         .await
@@ -1095,7 +1081,7 @@ async fn coordinator_prompt_wraps_creation_context_and_status_cursor() {
         .expect("compact status text")
         .text
         .clone();
-    assert!(unmapped_compact.contains("registered=false cursor=-"));
+    assert!(unmapped_compact.contains("registered=false allocation_cursor=-"));
     assert!(unmapped_compact.contains(caller.workspace_key()));
     assert_eq!(
         unmapped.store.event_count().await.expect("unmapped events"),

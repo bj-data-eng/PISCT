@@ -90,7 +90,10 @@ use super::{
         GenerationMode, GenerationResult, GitEvidenceRequest, ImportResult, OpenDashboardRequest,
         OperationResult, ParentReopenOperationView, PathRequest, PromptEnvelope, PromptRequest,
         PublicationPreparationView, PublicationTargetInput, PurgePreview, StatusRequest,
-        StatusView, SubmissionOutcome, VerificationBundle, VerifyRequest,
+        SubmissionOutcome, VerificationBundle, VerifyRequest,
+        control_contract::{
+            CoordinatorStatusRequest, CoordinatorStatusResult, MAX_PUBLIC_PAYLOAD_BYTES,
+        },
     },
     store::{CoordinationStore, CoordinationStoreError},
     tool_registry::{ToolHelpRequest, ToolHelpView, ToolName},
@@ -329,6 +332,17 @@ pub(super) struct IssueToolFailure {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub(super) struct StatusToolFailure {
+    pub code: &'static str,
+    pub message: String,
+    pub retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct IssueFailureGuard {
     pub expected_issue_cursor: u64,
@@ -341,6 +355,7 @@ pub(super) enum ToolError {
     Domain(ToolFailure),
     Authority(Box<AuthorityToolFailure>),
     Issue(Box<IssueToolFailure>),
+    Status(Box<StatusToolFailure>),
     Protocol(ErrorData),
 }
 
@@ -377,6 +392,14 @@ impl ToolError {
                         None,
                     )
                 }),
+            Self::Status(failure) => serde_json::to_value(failure)
+                .map(closed_structured_error)
+                .map_err(|error| {
+                    ErrorData::internal_error(
+                        format!("failed to serialize a status tool failure: {error}"),
+                        None,
+                    )
+                }),
             Self::Protocol(error) => Err(error),
         }
     }
@@ -390,6 +413,14 @@ impl ToolError {
                 message: failure.message,
                 retryable: failure.retryable,
                 path: None,
+                expected_generation: None,
+                observed_generation: None,
+            },
+            Self::Status(failure) => ToolFailure {
+                code: failure.code,
+                message: failure.message,
+                retryable: failure.retryable,
+                path: failure.path,
                 expected_generation: None,
                 observed_generation: None,
             },
@@ -1713,8 +1744,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Read non-creating caller-workspace discovery when path is omitted, or bounded lifecycle, parent-reopen, planning, assignment, finding, verification, Git, recovery, and cursor-pinned review-record state for one canonical scope; review_page requires format json.",
-        output_schema = read_output_schema::<StatusView>(),
+        description = "Read exactly one bounded concern: concise workspace registration, concise scoped coordination, concise cursor-pinned review records, or structured interrupted-operation recovery.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1727,26 +1757,63 @@ impl CoordinationService {
         Parameters(request): Parameters<StatusRequest>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, ToolError> {
+        let request_bytes = serde_json::to_vec(&request).map_err(tool_error)?.len();
+        if request_bytes > MAX_PUBLIC_PAYLOAD_BYTES {
+            return Err(ToolError::Status(Box::new(StatusToolFailure {
+                code: "request_too_large",
+                message: format!("status request is {request_bytes} bytes; maximum is one MiB"),
+                retryable: false,
+                path: None,
+                recovery: None,
+            })));
+        }
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
-        let format = request.format;
-        let status = if let Some(path) = request.path.as_deref() {
-            let path = parse_path(path)?;
-            let runtime = self.resolve_workspace_runtime(&caller, &path).await?;
-            CoordinationCommandBoundary::new(self.store.clone())
-                .status(runtime.workspace_key(), None, request)
-                .await?
-        } else {
-            CoordinationCommandBoundary::new(self.store.clone())
-                .status(
-                    caller.workspace_key(),
-                    Some(caller.repository_directory().as_str()),
-                    request,
-                )
-                .await?
+        let status = match &request {
+            CoordinatorStatusRequest::Workspace(_) => {
+                CoordinationCommandBoundary::new(self.store.clone())
+                    .status(
+                        caller.workspace_key(),
+                        Some(caller.repository_directory().as_str()),
+                        request,
+                    )
+                    .await?
+            }
+            CoordinatorStatusRequest::Scope(value) => {
+                let path = parse_path(&value.path)?;
+                let runtime = self.resolve_workspace_runtime(&caller, &path).await?;
+                CoordinationCommandBoundary::new(self.store.clone())
+                    .status(runtime.workspace_key(), None, request)
+                    .await?
+            }
+            CoordinatorStatusRequest::ReviewRecords(value) => {
+                let path = parse_path(&value.path)?;
+                let runtime = self.resolve_workspace_runtime(&caller, &path).await?;
+                CoordinationCommandBoundary::new(self.store.clone())
+                    .status(runtime.workspace_key(), None, request)
+                    .await?
+            }
+            CoordinatorStatusRequest::Recovery(value) => {
+                let path = parse_path(&value.path)?;
+                let runtime = self.resolve_workspace_runtime(&caller, &path).await?;
+                CoordinationCommandBoundary::new(self.store.clone())
+                    .status(runtime.workspace_key(), None, request)
+                    .await?
+            }
         };
-        read_response(format, &status).map_err(ToolError::Protocol)
+        match status {
+            CoordinatorStatusResult::Workspace(value)
+            | CoordinatorStatusResult::Scope(value)
+            | CoordinatorStatusResult::ReviewRecords(value) => {
+                Ok(CallToolResult::success(vec![ContentBlock::text(
+                    value.as_str().to_owned(),
+                )]))
+            }
+            CoordinatorStatusResult::Recovery(value) => {
+                closed_structured_response(&value).map_err(ToolError::Protocol)
+            }
+        }
     }
 
     #[tool(

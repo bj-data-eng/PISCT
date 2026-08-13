@@ -1140,20 +1140,18 @@ async fn full_key_collision_is_corrupt_and_display_label_is_not_authority() {
     ));
     let status = service
         .coordinator_status(
-            Parameters(StatusRequest {
-                path: None,
-                format: Some(ReadFormat::Json),
-                review_page: None,
-            }),
+            Parameters(status_workspace_request()),
             caller_metadata(&repository.canonical_path()),
         )
         .await
         .expect("workspace status")
-        .structured_content
-        .expect("structured workspace status");
-    let serialized = serde_json::to_string(&status).expect("status JSON");
-    assert_eq!(status["workspace"]["workspace_key"], caller.workspace_key());
-    assert!(!serialized.contains(caller.display_label()));
+        .content[0]
+        .as_text()
+        .expect("workspace status text")
+        .text
+        .clone();
+    assert!(status.contains(caller.workspace_key()));
+    assert!(!status.contains(caller.display_label()));
 
     let colliding_repository = SubmitRepository::new();
     colliding_repository.write_policy(include_bytes!("../../../.surgeist/checks.json"));
@@ -2042,11 +2040,7 @@ async fn coordinator_status_without_path_never_registers_the_caller_workspace() 
 
     let compact = service
         .coordinator_status(
-            Parameters(StatusRequest {
-                path: None,
-                format: None,
-                review_page: None,
-            }),
+            Parameters(status_workspace_request()),
             caller_metadata(&worktree_root),
         )
         .await
@@ -2057,25 +2051,22 @@ async fn coordinator_status_without_path_never_registers_the_caller_workspace() 
         .expect("compact workspace discovery text")
         .text
         .clone();
-    assert!(compact.contains("registered=false cursor=-"));
+    assert!(compact.contains("registered=false allocation_cursor=-"));
 
     let result = service
         .coordinator_status(
-            Parameters(StatusRequest {
-                path: None,
-                format: Some(ReadFormat::Json),
-                review_page: None,
-            }),
+            Parameters(status_workspace_request()),
             caller_metadata(&worktree_root),
         )
         .await
         .expect("workspace discovery")
-        .structured_content
-        .expect("structured workspace discovery");
-    assert_eq!(result["workspace"]["registered"], false);
-    assert_eq!(result["workspace"]["workspace_key"], caller.workspace_key());
-    assert_eq!(result["workspace"]["project_paths"], json!([]));
-    assert!(result["scope"].is_null());
+        .content[0]
+        .as_text()
+        .expect("workspace discovery text")
+        .text
+        .clone();
+    assert!(result.contains("registered=false allocation_cursor=- projects=0"));
+    assert!(result.contains(caller.workspace_key()));
     assert_eq!(
         store.event_count().await.expect("event count after read"),
         before_events

@@ -745,7 +745,7 @@ pub(super) mod control_contract {
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(untagged)]
-    pub(crate) enum CoordinatorStatusRequest {
+    pub enum CoordinatorStatusRequest {
         Workspace(WorkspaceStatusRequest),
         Scope(ScopeStatusRequest),
         ReviewRecords(ReviewRecordsStatusRequest),
@@ -781,7 +781,7 @@ pub(super) mod control_contract {
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
-    pub(crate) struct WorkspaceStatusRequest {
+    pub struct WorkspaceStatusRequest {
         pub(crate) concern: WorkspaceConcern,
     }
 
@@ -793,7 +793,7 @@ pub(super) mod control_contract {
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
-    pub(crate) struct ScopeStatusRequest {
+    pub struct ScopeStatusRequest {
         pub(crate) concern: ScopeConcern,
         pub(crate) path: String,
     }
@@ -806,7 +806,7 @@ pub(super) mod control_contract {
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
-    pub(crate) struct ReviewRecordsStatusRequest {
+    pub struct ReviewRecordsStatusRequest {
         pub(crate) concern: ReviewRecordsConcern,
         pub(crate) path: String,
         #[serde(default, deserialize_with = "deserialize_present_page")]
@@ -822,7 +822,7 @@ pub(super) mod control_contract {
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
-    pub(crate) struct RecoveryStatusRequest {
+    pub struct RecoveryStatusRequest {
         pub(crate) concern: RecoveryConcern,
         pub(crate) path: String,
         #[serde(default, deserialize_with = "deserialize_present_page")]
@@ -838,7 +838,7 @@ pub(super) mod control_contract {
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
-    pub(crate) struct ReviewRecordsPageInput {
+    pub struct ReviewRecordsPageInput {
         #[serde(deserialize_with = "deserialize_required_option")]
         #[schemars(required, range(min = 0, max = 9_223_372_036_854_775_807_u64))]
         pub(crate) review_cursor: Option<u64>,
@@ -866,7 +866,7 @@ pub(super) mod control_contract {
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
-    pub(crate) struct RecoveryPageInput {
+    pub struct RecoveryPageInput {
         #[serde(deserialize_with = "deserialize_required_option")]
         #[schemars(required, range(min = 0, max = 9_223_372_036_854_775_807_u64))]
         pub(crate) recovery_cursor: Option<u64>,
@@ -1592,9 +1592,9 @@ pub(super) mod control_contract {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
     pub(crate) struct RecoveryContinuationRequest {
-        concern: RecoveryConcern,
-        path: String,
-        page: RecoveryPageInput,
+        pub(crate) concern: RecoveryConcern,
+        pub(crate) path: String,
+        pub(crate) page: RecoveryPageInput,
     }
 
     impl RecoveryContinuationRequest {
@@ -1642,6 +1642,8 @@ pub(super) mod control_contract {
         Reconciliation { path: String, detail: String },
     }
 }
+
+pub use control_contract::CoordinatorStatusRequest as StatusRequest;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1980,15 +1982,6 @@ pub struct VerifyRequest {
     pub context_digest: String,
     pub check_ids: Option<Vec<String>>,
     pub format: Option<ReadFormat>,
-}
-
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct StatusRequest {
-    /// Optional canonical P/I/S/C/T scope. Omit for non-creating workspace discovery.
-    pub path: Option<String>,
-    pub format: Option<ReadFormat>,
-    pub review_page: Option<ReviewPageInput>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2998,6 +2991,21 @@ pub struct ScopedStatusView {
     pub git_evidence: GitEvidenceView,
     pub generated_operation: Option<GitOperationStatusView>,
     pub publication: Option<GitOperationStatusView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ConcernScopeStatusView {
+    pub(super) scope: String,
+    pub(super) lifecycle_stage: LifecycleStageInput,
+    pub(super) reopen: Option<ParentReopenStatusView>,
+    pub(super) planning: PlanningStatusView,
+    pub(super) actions: Vec<ActionStatusView>,
+    pub(super) dependency_edges: Vec<DependencyEdgeView>,
+    pub(super) findings: Vec<FindingStatusView>,
+    pub(super) finding_count: u64,
+    pub(super) findings_truncated: bool,
+    pub(super) current_clean_evidence_count: u64,
+    pub(super) current_changes_requested_evidence_count: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]

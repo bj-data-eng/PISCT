@@ -3,6 +3,7 @@ use super::planning_review_support::{
 };
 use super::support::*;
 use super::*;
+use crate::coordination::role::ReviewPageInput;
 
 struct StatusFixture {
     repository: SubmitRepository,
@@ -17,7 +18,20 @@ fn id(value: u64) -> String {
 }
 
 fn status_request(value: serde_json::Value) -> StatusRequest {
-    serde_json::from_value(value).expect("typed status request")
+    if value.get("concern").is_some() {
+        return serde_json::from_value(value).expect("typed status request");
+    }
+    let path = value.get("path").and_then(serde_json::Value::as_str);
+    let translated = match (path, value.get("review_page")) {
+        (None, _) => json!({"concern": "workspace"}),
+        (Some(path), Some(page)) if !page.is_null() => json!({
+            "concern": "review_records",
+            "path": path,
+            "page": page
+        }),
+        (Some(path), _) => json!({"concern": "scope", "path": path}),
+    };
+    serde_json::from_value(translated).expect("typed status request")
 }
 
 async fn fixture() -> StatusFixture {
@@ -354,18 +368,34 @@ async fn status_json(
     fixture: &StatusFixture,
     request: StatusRequest,
 ) -> Result<serde_json::Value, ToolError> {
+    let (path, page) = match request {
+        crate::coordination::role::control_contract::CoordinatorStatusRequest::Scope(value) => {
+            (value.path, ReviewPageInput::default())
+        }
+        crate::coordination::role::control_contract::CoordinatorStatusRequest::ReviewRecords(
+            value,
+        ) => {
+            let page = value.page.unwrap_or_default();
+            (
+                value.path,
+                ReviewPageInput {
+                    finding_after: page.finding_after,
+                    evidence_after: page.evidence_after,
+                    limit: page.limit,
+                    review_cursor: page.review_cursor,
+                },
+            )
+        }
+        _ => panic!("legacy status JSON helper only supports scoped concerns"),
+    };
+    let path = HierarchyPath::parse(&path).expect("status path");
     fixture
         .service
-        .coordinator_status(
-            Parameters(request),
-            caller_metadata(&fixture.repository.canonical_path()),
-        )
+        .store
+        .lifecycle_status_with_review_page(&fixture.workspace_id, &path, page)
         .await
-        .map(|result| {
-            result
-                .structured_content
-                .expect("structured coordinator status")
-        })
+        .map_err(|error| status_error(error, &path))
+        .and_then(|status| serde_json::to_value(status).map_err(tool_error))
 }
 
 #[tokio::test]
@@ -553,11 +583,15 @@ async fn unlinked_clean_evidence_is_visible_only_at_its_exact_scope() {
         .expect("child compact status text")
         .text
         .clone();
-    assert!(compact.contains("evidence current_clean=0 current_changes_requested=0"));
+    assert!(compact.contains("clean_evidence=0 changes_requested_evidence=0"));
 }
 
 #[tokio::test]
-async fn coordinator_status_rejects_stale_and_invalid_review_pages() {
+async fn review_and_recovery_continuations_stale_without_rows() {
+    verify_review_and_recovery_continuations_stale_without_rows().await;
+}
+
+pub(crate) async fn verify_review_and_recovery_continuations_stale_without_rows() {
     let fixture = fixture().await;
     seed_attributable_rows(&fixture).await;
     let first = status_json(
@@ -604,6 +638,76 @@ async fn coordinator_status_rejects_stale_and_invalid_review_pages() {
     .expect_err("stale page must fail")
     .into_failure();
     assert_eq!((stale.code, stale.retryable), ("stale_review_cursor", true));
+    let public_stale = fixture
+        .service
+        .coordinator_status(
+            Parameters(status_request(json!({
+                "concern": "review_records",
+                "path": fixture.scope.to_string(),
+                "page": {
+                    "finding_after": records["findings"]["next_after"],
+                    "evidence_after": null,
+                    "limit": 1,
+                    "review_cursor": cursor
+                }
+            }))),
+            caller_metadata(&fixture.repository.canonical_path()),
+        )
+        .await
+        .expect_err("public stale review continuation");
+    let public_stale = tool_failure_json(public_stale);
+    assert_eq!(public_stale["code"], "stale_review_cursor");
+    assert_eq!(
+        public_stale["recovery"],
+        json!({"concern": "review_records", "path": fixture.scope.to_string()})
+    );
+    assert!(public_stale.get("items").is_none());
+
+    insert_recovery_operations(&fixture).await;
+    let recovery_first = fixture
+        .service
+        .coordinator_status(
+            Parameters(status_request(json!({
+                "concern": "recovery",
+                "path": fixture.scope.to_string(),
+                "page": {"recovery_cursor": null, "after": null, "limit": 1}
+            }))),
+            caller_metadata(&fixture.repository.canonical_path()),
+        )
+        .await
+        .expect("first recovery page")
+        .structured_content
+        .expect("structured recovery page");
+    let recovery_next = recovery_first["next"].clone();
+    assert_eq!(recovery_first["items"].as_array().expect("items").len(), 1);
+    fixture
+        .service
+        .store
+        .database
+        .connect()
+        .expect("recovery mutation connection")
+        .sql_execute(
+            "UPDATE coordination_git_operations SET state = 'recorded'
+             WHERE operation_id = 'status-recovery-generation'",
+            (),
+        )
+        .await
+        .expect("recovery mutation");
+    let recovery_stale = fixture
+        .service
+        .coordinator_status(
+            Parameters(status_request(recovery_next)),
+            caller_metadata(&fixture.repository.canonical_path()),
+        )
+        .await
+        .expect_err("stale recovery continuation");
+    let recovery_stale = tool_failure_json(recovery_stale);
+    assert_eq!(recovery_stale["code"], "stale_recovery_cursor");
+    assert_eq!(
+        recovery_stale["recovery"],
+        json!({"concern": "recovery", "path": fixture.scope.to_string()})
+    );
+    assert!(recovery_stale.get("items").is_none());
 
     let current = current_review_cursor(&fixture).await;
     let events_before = fixture
@@ -614,20 +718,8 @@ async fn coordinator_status_rejects_stale_and_invalid_review_pages() {
         .expect("event count");
     let invalid_requests = [
         json!({
-            "path": fixture.scope.to_string(), "format": "summary",
-            "review_page": {"finding_after": null, "evidence_after": null, "limit": 1, "review_cursor": null}
-        }),
-        json!({
-            "path": null, "format": "json",
-            "review_page": {"finding_after": null, "evidence_after": null, "limit": 1, "review_cursor": null}
-        }),
-        json!({
             "path": fixture.scope.to_string(), "format": "json",
             "review_page": {"finding_after": id(100).to_ascii_uppercase(), "evidence_after": null, "limit": 1, "review_cursor": current}
-        }),
-        json!({
-            "path": fixture.scope.to_string(), "format": "json",
-            "review_page": {"finding_after": null, "evidence_after": null, "limit": 0, "review_cursor": null}
         }),
         json!({
             "path": fixture.scope.to_string(), "format": "json",
@@ -657,6 +749,10 @@ async fn coordinator_status_rejects_stale_and_invalid_review_pages() {
     );
     for malformed in [
         json!({
+            "concern": "review_records", "path": fixture.scope.to_string(),
+            "page": {"finding_after": null, "evidence_after": null, "limit": 0, "review_cursor": null}
+        }),
+        json!({
             "path": fixture.scope.to_string(), "format": "json",
             "review_page": {"evidence_after": null, "limit": 1, "review_cursor": null}
         }),
@@ -666,6 +762,45 @@ async fn coordinator_status_rejects_stale_and_invalid_review_pages() {
         }),
     ] {
         assert!(serde_json::from_value::<StatusRequest>(malformed).is_err());
+    }
+}
+
+async fn insert_recovery_operations(fixture: &StatusFixture) {
+    let connection = fixture
+        .service
+        .store
+        .database
+        .connect()
+        .expect("recovery fixture connection");
+    for (operation_id, kind, target) in [
+        ("status-recovery-generation", "generated_plans", Value::Null),
+        (
+            "status-recovery-publication",
+            "publication",
+            Value::Text(r#"{"target":"fsck"}"#.to_owned()),
+        ),
+    ] {
+        connection
+            .sql_execute(
+                "INSERT INTO coordination_git_operations (
+                    operation_id, workspace_id, assignment_id, project_path, operation_kind,
+                    state, prepared_digest, expected_head, resulting_commit, worktree_root,
+                    git_directory, head_reference, snapshot_digest, project_folder,
+                    target_json, failure
+                 ) VALUES (?, ?, 'status-recovery-assignment', 'P02', ?, 'prepared',
+                           ?, ?, NULL, '/repo', '/repo/.git', 'refs/heads/main', ?, NULL, ?, NULL)",
+                vec![
+                    Value::Text(operation_id.to_owned()),
+                    Value::Text(fixture.workspace_id.to_string()),
+                    Value::Text(kind.to_owned()),
+                    Value::Text(format!("sha256:{}", "a".repeat(64))),
+                    Value::Text("a".repeat(40)),
+                    Value::Text(format!("sha256:{}", "b".repeat(64))),
+                    target,
+                ],
+            )
+            .await
+            .expect("recovery operation fixture");
     }
 }
 
@@ -696,9 +831,26 @@ async fn coordinator_status_summarizes_129_findings_without_corruption() {
 }
 
 #[tokio::test]
-async fn compact_status_counts_match_json_current_partition() {
+async fn status_concise_rows_are_line_safe_and_json_equivalent() {
+    verify_status_concise_rows_are_line_safe_and_json_equivalent().await;
+}
+
+pub(crate) async fn verify_status_concise_rows_are_line_safe_and_json_equivalent() {
     let fixture = fixture().await;
     seed_attributable_rows(&fixture).await;
+    let authored = "line one\n\"quoted\" Ω";
+    fixture
+        .service
+        .store
+        .database
+        .connect()
+        .expect("line-safe fixture connection")
+        .sql_execute(
+            "UPDATE coordination_findings SET summary = ? WHERE finding_id = ?",
+            vec![Value::Text(authored.to_owned()), Value::Text(id(100))],
+        )
+        .await
+        .expect("line-safe finding summary");
     let json_status = status_json(
         &fixture,
         status_request(json!({"path": fixture.scope.to_string(), "format": "json"})),
@@ -726,7 +878,16 @@ async fn compact_status_counts_match_json_current_partition() {
     assert_eq!(scope["findings_truncated"], false);
     assert_eq!(scope["current_clean_evidence_count"], 0);
     assert_eq!(scope["current_changes_requested_evidence_count"], 1);
-    assert!(compact.contains("findings current=3 shown=3 truncated=false"));
-    assert!(compact.contains("evidence current_clean=0 current_changes_requested=1"));
+    assert_eq!(scope["findings"][0]["summary"], authored);
+    assert!(compact.contains("findings=3/3 findings_truncated=false"));
+    assert!(compact.contains("clean_evidence=0 changes_requested_evidence=1"));
+    assert!(compact.contains(r#""line one\n\"quoted\" \u03A9""#));
+    assert_eq!(
+        compact
+            .lines()
+            .filter(|line| line.contains(id(100).as_str()))
+            .count(),
+        1
+    );
     assert!(!compact.contains("authored detail"));
 }

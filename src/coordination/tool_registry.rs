@@ -413,11 +413,11 @@ const COORDINATOR_SUBMIT_USAGE: ToolUsage = ToolUsage::new(
     r#"{"path":"P01/I01/S01/C01/T01","generation":1,"context_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","outcome":"completed"}"#,
 );
 const COORDINATOR_STATUS_USAGE: ToolUsage = ToolUsage::new(
-    "Optional P/I/S/C/T action scope; omit path for non-creating caller-workspace discovery.",
-    "Trusted caller-workspace metadata is present; a supplied path belongs to that registered workspace.",
-    "Returns bounded current lifecycle, scoped parent-reopen, planning, assignment, gate, finding, Git, and recovery state without creating data; unscoped status exposes the live project-creation allocation cursor or null for an unmapped caller.",
-    "Omit path to diagnose registration, or correct the scope and retry; status itself is safe to repeat.",
-    r#"{}"#,
+    "Exactly one workspace, scope, review_records, or recovery concern.",
+    "Trusted caller-workspace metadata is present; scoped concerns belong to that registered workspace.",
+    "Returns one bounded concern without mutation; workspace, scope, and review records are concise-only, while recovery is structured.",
+    "Use only the complete returned continuation or fresh-first-page recovery; status itself is safe to repeat.",
+    r#"{"concern":"workspace"}"#,
 );
 const COORDINATOR_GENERATE_USAGE: ToolUsage = ToolUsage::new(
     "Project action path only: Pxx.",
@@ -763,7 +763,9 @@ mod tests {
         for name in ToolName::ALL {
             let view = CoordinationService::describe_tool(name).expect("finalized registered tool");
             assert_eq!(view.tool().name, name.as_str());
-            assert_eq!(view.tool().input_schema["additionalProperties"], false);
+            if name != ToolName::CoordinatorStatus {
+                assert_eq!(view.tool().input_schema["additionalProperties"], false);
+            }
             let example: serde_json::Value =
                 serde_json::from_str(name.usage().example).expect("one JSON object example");
             assert_example_deserializes(name, &example);

@@ -235,6 +235,16 @@ pub(super) async fn read_review_status(
     }
 }
 
+pub(super) async fn read_review_status_in_transaction(
+    transaction: &Transaction<'_>,
+    workspace_id: &WorkspaceId,
+    scope: &HierarchyPath,
+    page: ReviewPageInput,
+) -> Result<ReviewStatusCapture, ReviewStatusError> {
+    let page = NormalizedReviewPage::try_from(page)?;
+    read_in_transaction(transaction, workspace_id, scope, &page).await
+}
+
 async fn read_in_transaction(
     transaction: &Transaction<'_>,
     workspace_id: &WorkspaceId,

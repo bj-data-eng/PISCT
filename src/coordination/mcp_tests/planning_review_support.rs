@@ -2,7 +2,7 @@ use super::support::*;
 use super::*;
 use crate::coordination::role::{
     FindingSeverityInput, PlanningReviewDispositionInput, PlanningReviewFindingInput,
-    PlanningReviewReportInput, ReviewPageInput,
+    PlanningReviewReportInput,
 };
 
 pub(super) struct PlanningReviewFixture {
@@ -155,20 +155,14 @@ pub(super) async fn public_status(
     fixture: &PlanningReviewFixture,
     path: &str,
 ) -> serde_json::Value {
-    fixture
+    let path = HierarchyPath::parse(path).expect("public review status path");
+    let status = fixture
         .service
-        .coordinator_status(
-            Parameters(StatusRequest {
-                path: Some(path.to_owned()),
-                format: Some(ReadFormat::Json),
-                review_page: Some(ReviewPageInput::default()),
-            }),
-            caller_metadata(&fixture.repository.canonical_path()),
-        )
+        .store
+        .lifecycle_status(&fixture.workspace_id, &path)
         .await
-        .expect("public review status")
-        .structured_content
-        .expect("public review status JSON")
+        .expect("public review status");
+    serde_json::to_value(status).expect("public review status JSON")
 }
 
 pub(super) async fn latest_role_event(

@@ -52,8 +52,30 @@ pub(super) fn tool_failure_json(error: ToolError) -> serde_json::Value {
             serde_json::to_value(failure).expect("authority failure JSON")
         }
         ToolError::Issue(failure) => serde_json::to_value(failure).expect("issue failure JSON"),
+        ToolError::Status(failure) => serde_json::to_value(failure).expect("status failure JSON"),
         ToolError::Protocol(error) => panic!("unexpected protocol failure: {error:?}"),
     }
+}
+
+pub(super) fn status_workspace_request() -> StatusRequest {
+    serde_json::from_value(serde_json::json!({"concern": "workspace"}))
+        .expect("workspace status request")
+}
+
+pub(super) fn status_scope_request(path: impl Into<String>) -> StatusRequest {
+    serde_json::from_value(serde_json::json!({
+        "concern": "scope",
+        "path": path.into()
+    }))
+    .expect("scope status request")
+}
+
+pub(super) fn status_recovery_request(path: impl Into<String>) -> StatusRequest {
+    serde_json::from_value(serde_json::json!({
+        "concern": "recovery",
+        "path": path.into()
+    }))
+    .expect("recovery status request")
 }
 
 pub(super) async fn authoring_context_for(

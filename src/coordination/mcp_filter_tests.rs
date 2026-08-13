@@ -44,6 +44,33 @@ pub(super) mod workspace_admission {
     }
 }
 
+pub(super) mod status {
+    #[test]
+    fn coordinator_status_schema_is_one_closed_concern_union() {
+        crate::coordination::mcp::tests::status::verify_coordinator_status_schema_is_one_closed_concern_union();
+    }
+
+    #[test]
+    fn coordinator_status_rejects_obsolete_and_mixed_requests() {
+        crate::coordination::mcp::tests::status::verify_coordinator_status_rejects_obsolete_and_mixed_requests();
+    }
+
+    #[tokio::test]
+    async fn coordinator_status_rejects_oversized_request_before_authority() {
+        crate::coordination::mcp::tests::status::verify_coordinator_status_rejects_oversized_request_before_authority().await;
+    }
+
+    #[tokio::test]
+    async fn review_and_recovery_continuations_stale_without_rows() {
+        crate::coordination::mcp::tests::status_readback::verify_review_and_recovery_continuations_stale_without_rows().await;
+    }
+
+    #[tokio::test]
+    async fn status_concise_rows_are_line_safe_and_json_equivalent() {
+        crate::coordination::mcp::tests::status_readback::verify_status_concise_rows_are_line_safe_and_json_equivalent().await;
+    }
+}
+
 pub(super) mod evidence_reads {
     #[tokio::test]
     async fn git_evidence_schema_requires_one_selected_aggregation_and_closed_page() {

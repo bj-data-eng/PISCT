@@ -14,7 +14,7 @@ use super::{
     role::{
         ActionStatusView, CoordinatorEditRequest, DashboardInfo, DocumentReadRequest,
         FindingStatusView, GitEvidenceView, GitOperationStatusView, LifecycleStageInput,
-        PlanningStatusView, ScopedStatusView, StatusRequest, StatusView, WorkspaceStatusView,
+        PlanningStatusView, ScopedStatusView, StatusView, WorkspaceStatusView,
     },
     store::CoordinationStore,
 };
@@ -263,15 +263,7 @@ async fn status_route(
     };
     dashboard_status_response(
         boundary
-            .status(
-                &scope.workspace,
-                None,
-                StatusRequest {
-                    path: Some(scope.project),
-                    format: None,
-                    review_page: None,
-                },
-            )
+            .dashboard_status(&scope.workspace, &scope.project)
             .await,
     )
 }

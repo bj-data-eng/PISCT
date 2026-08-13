@@ -61,6 +61,8 @@ mod process;
 mod prompt;
 mod protocol_transport;
 mod read_output;
+#[cfg(test)]
+mod read_output_tests;
 mod renderer;
 mod request_workspace;
 #[cfg_attr(
@@ -94,6 +96,9 @@ mod sequence_replay;
 mod sequence_storage;
 mod sha256;
 mod shared_runtime;
+mod status;
+#[cfg(test)]
+mod status_tests;
 mod store;
 mod tool_registry;
 mod transaction_boundary;
