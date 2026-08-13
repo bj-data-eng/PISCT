@@ -4119,6 +4119,9 @@ impl CoordinationStore {
         super::parent_reauthoring_storage::purge_workspace(&transaction, workspace_id).await?;
         super::issue_storage::purge_workspace(&transaction, workspace_id).await?;
         super::sequence_storage::purge_workspace(&transaction, workspace_id).await?;
+        super::review_graph_storage::purge_workspace(&transaction, workspace_id)
+            .await
+            .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
         for statement in [
             "DELETE FROM coordination_create_receipts
              WHERE actor_workspace_id = ? OR target_workspace_id = ?",

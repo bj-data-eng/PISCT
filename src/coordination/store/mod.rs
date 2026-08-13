@@ -110,6 +110,9 @@ pub enum CoordinationStoreError {
     IdempotencyConflict {
         command_id: CommandId,
     },
+    ReviewGraphIdempotencyConflict {
+        request_key: String,
+    },
     DuplicateEntityPath(HierarchyPath),
     UnknownEntity(HierarchyPath),
     UnknownRevision(super::path::RevisionPath),
@@ -261,6 +264,10 @@ impl fmt::Display for CoordinationStoreError {
             Self::IdempotencyConflict { command_id } => write!(
                 formatter,
                 "command '{command_id}' was already accepted with a different payload"
+            ),
+            Self::ReviewGraphIdempotencyConflict { request_key } => write!(
+                formatter,
+                "review graph request '{request_key}' was already accepted with a different payload"
             ),
             Self::DuplicateEntityPath(path) => {
                 write!(formatter, "hierarchy path '{path}' already exists")
@@ -1984,6 +1991,7 @@ impl CoordinationStore {
             .await?;
         super::issue_storage::validate_issue_ledger_read_only(&validation_connection).await?;
         super::sequence_storage::validate_sequence_ledger_read_only(&validation_connection).await?;
+        super::review_graph_storage::validate_read_only(&validation_connection).await?;
         let mut connection = self.database.connect()?;
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
@@ -1995,6 +2003,7 @@ impl CoordinationStore {
         super::parent_reauthoring_storage::clear_for_rebuild(&transaction).await?;
         super::issue_storage::clear_for_rebuild(&transaction).await?;
         super::sequence_storage::clear_for_rebuild(&transaction).await?;
+        super::review_graph_storage::clear_for_rebuild(&transaction).await?;
         transaction
             .sql_execute_batch(
                 "DELETE FROM coordination_planning_review_report_findings;
@@ -2029,6 +2038,7 @@ impl CoordinationStore {
             .await?;
         apply_replay_events(&transaction, &events).await?;
         super::issue_storage::seed_rebuilt_workspaces(&transaction).await?;
+        super::review_graph_storage::rebuild_all(&transaction).await?;
         validate_specialized_receipts_read_only(&transaction).await?;
         super::lifecycle::apply_role_events(&transaction, role_events)
             .await

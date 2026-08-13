@@ -910,7 +910,7 @@ async fn replay_rejects_each_valid_command_and_payload_mismatch_before_mutation(
 }
 
 #[tokio::test]
-async fn schema_base_catalog_and_sequence_storage_contract_are_exact_v8() {
+async fn schema_base_catalog_sequence_and_review_graph_contract_are_exact_v8() {
     let store = CoordinationStore::open_memory_isolated()
         .await
         .expect("exact-v8 store");
@@ -923,7 +923,7 @@ async fn schema_base_catalog_and_sequence_storage_contract_are_exact_v8() {
     assert_eq!(metadata.len(), 2, "exact v8 has two metadata rows");
     let digest = catalog_digest(&connection).await;
     assert_eq!(
-        digest, "sha256:f54a5fd463dddee4036a11bc3f4d3fac8c95a5fc4ccb4972ae377307a1982d35",
+        digest, "sha256:83446b194f2a873835a2f0492aafc7583840b29d989bd7c33f9a76e93036de59",
         "compiled exact-v8 catalog digest drifted"
     );
     assert_eq!(metadata[0], ("schema_contract_digest".to_owned(), digest));
@@ -1071,6 +1071,16 @@ async fn schema_base_catalog_and_sequence_storage_contract_are_exact_v8() {
             "trigger",
             "coordination_sequence_receipts_no_update",
             "coordination_sequence_receipts",
+        ),
+        (
+            "trigger",
+            "coordination_review_graph_events_no_update",
+            "coordination_review_graph_events",
+        ),
+        (
+            "trigger",
+            "coordination_review_graph_operation_receipts_no_update",
+            "coordination_review_graph_operation_receipts",
         ),
     ] {
         assert!(

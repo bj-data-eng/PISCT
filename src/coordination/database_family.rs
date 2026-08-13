@@ -398,6 +398,9 @@ async fn classify_readable_family(database_path: &Path) -> DatabaseFamilyClassif
     {
         return DatabaseFamilyClassification::from_validation_error(error);
     }
+    if let Err(error) = super::review_graph_storage::validate_read_only(&connection).await {
+        return DatabaseFamilyClassification::from_validation_error(error);
+    }
     DatabaseFamilyClassification::new(DatabaseFamilyState::ExactV8)
 }
 
@@ -1739,10 +1742,18 @@ mod tests {
             "coordination_sequence_edge_projection",
             "coordination_sequence_candidate_projection",
             "coordination_sequence_receipts",
+            "coordination_review_graph_events",
+            "coordination_review_graph_operation_receipts",
+            "coordination_action_prerequisite_set_projection",
+            "coordination_action_prerequisite_projection",
+            "coordination_boundary_review_basis_projection",
+            "coordination_review_receipt_projection",
+            "coordination_review_invalidation_projection",
+            "coordination_cycle_materialization_projection",
         ] {
             assert!(
                 object_names.contains(required),
-                "fresh C02 catalog is missing {required}"
+                "fresh C05 catalog is missing {required}"
             );
         }
         assert!(
@@ -1750,8 +1761,10 @@ mod tests {
                 && object_names.contains("coordination_issue_activity_no_update")
                 && object_names.contains("coordination_issue_receipts_no_update")
                 && object_names.contains("coordination_sequence_events_no_update")
-                && object_names.contains("coordination_sequence_receipts_no_update"),
-            "authoritative issue and sequence rows must be immutable"
+                && object_names.contains("coordination_sequence_receipts_no_update")
+                && object_names.contains("coordination_review_graph_events_no_update")
+                && object_names.contains("coordination_review_graph_operation_receipts_no_update"),
+            "authoritative issue, sequence, and review-graph rows must be immutable"
         );
         let sequence_event_schema = query_text_rows(
             &connection,

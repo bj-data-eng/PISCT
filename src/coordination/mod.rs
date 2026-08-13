@@ -63,6 +63,22 @@ mod protocol_transport;
 mod read_output;
 mod renderer;
 mod request_workspace;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the persisted review graph precedes its lifecycle eligibility consumer in P09-C05-T03"
+    )
+)]
+mod review_graph;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the private review graph store precedes its lifecycle mutation consumer in P09-C05-T03"
+    )
+)]
+mod review_graph_storage;
 mod review_status;
 mod role;
 mod runtime;
@@ -122,6 +138,8 @@ mod parent_reauthoring_tests;
 mod planning_review_replay_tests;
 #[cfg(test)]
 mod renderer_tests;
+#[cfg(test)]
+mod review_graph_replay;
 #[cfg(test)]
 mod role_tests;
 #[cfg(test)]

@@ -56,6 +56,14 @@ fn compiler_resolves_direct_and_aliased_pragma_calls() {
     let _ = aliased_pragma_update_compile_probe;
 }
 
+#[test]
+fn review_graph_mutations_use_their_dedicated_transaction_boundary() {
+    assert_eq!(
+        super::MutationClassification::LifecycleReviewGraphMutation.procedure(),
+        super::MutationProcedure::PersistReviewGraph
+    );
+}
+
 #[tokio::test]
 async fn formatted_and_line_continuation_begin_are_rejected() {
     let database = Builder::new_local(":memory:")

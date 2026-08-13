@@ -180,13 +180,17 @@ async fn read_schema_objects(
 #[cfg(test)]
 pub(super) const TABLES: &[&str] = &[
     "coordination_action_dependencies",
+    "coordination_action_prerequisite_projection",
+    "coordination_action_prerequisite_set_projection",
     "coordination_action_projection",
     "coordination_allocation_history",
     "coordination_assignment_dependencies",
     "coordination_assignments",
     "coordination_bootstrap_packets",
+    "coordination_boundary_review_basis_projection",
     "coordination_command_receipts",
     "coordination_create_receipts",
+    "coordination_cycle_materialization_projection",
     "coordination_document_projection",
     "coordination_document_revisions",
     "coordination_document_sections",
@@ -223,6 +227,10 @@ pub(super) const TABLES: &[&str] = &[
     "coordination_publication_attestations",
     "coordination_purge_guard",
     "coordination_repository_projection",
+    "coordination_review_graph_events",
+    "coordination_review_graph_operation_receipts",
+    "coordination_review_invalidation_projection",
+    "coordination_review_receipt_projection",
     "coordination_revision_sections",
     "coordination_role_assignment_context",
     "coordination_role_events",
@@ -1764,6 +1772,246 @@ CREATE TABLE coordination_sequence_candidate_projection (
         last_event_sequence BETWEEN 1 AND 9223372036854775807
     ),
     PRIMARY KEY (workspace_id, sequence_path, generation, sequence_digest)
+);
+
+CREATE TABLE coordination_review_graph_events (
+    sequence INTEGER PRIMARY KEY CHECK (
+        sequence BETWEEN 1 AND 9223372036854775807
+    ),
+    event_id TEXT NOT NULL UNIQUE CHECK (
+        length(CAST(event_id AS BLOB)) BETWEEN 1 AND 256
+    ),
+    workspace_sequence INTEGER NOT NULL CHECK (
+        workspace_sequence BETWEEN 1 AND 9223372036854775807
+    ),
+    workspace_id TEXT NOT NULL,
+    request_key TEXT NOT NULL CHECK (
+        length(CAST(request_key AS BLOB)) BETWEEN 1 AND 256
+    ),
+    command_digest TEXT NOT NULL CHECK (
+        length(command_digest) = 71
+        AND substr(command_digest, 1, 7) = 'sha256:'
+        AND substr(command_digest, 8) NOT GLOB '*[^0-9a-f]*'
+    ),
+    command_json TEXT NOT NULL CHECK (
+        length(CAST(command_json AS BLOB)) BETWEEN 2 AND 1048576
+    ),
+    kind TEXT NOT NULL CHECK (kind IN (
+        'action_prerequisites', 'review_decision',
+        'review_invalidated', 'cycle_materialized'
+    )),
+    subject_path TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK (
+        generation BETWEEN 1 AND 9223372036854775807
+    ),
+    fact_json TEXT NOT NULL CHECK (
+        length(CAST(fact_json AS BLOB)) BETWEEN 2 AND 1048576
+    ),
+    UNIQUE (workspace_id, workspace_sequence),
+    UNIQUE (workspace_id, request_key)
+);
+CREATE INDEX coordination_review_graph_events_workspace_path
+    ON coordination_review_graph_events (
+        workspace_id, subject_path, generation, sequence
+    );
+CREATE TRIGGER coordination_review_graph_events_no_update
+BEFORE UPDATE ON coordination_review_graph_events
+BEGIN
+    SELECT RAISE(ABORT, 'coordination review graph events are append-only');
+END;
+CREATE TRIGGER coordination_review_graph_events_no_delete
+BEFORE DELETE ON coordination_review_graph_events
+WHEN NOT EXISTS (
+    SELECT 1 FROM coordination_purge_guard
+    WHERE workspace_id = OLD.workspace_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'coordination review graph events are append-only');
+END;
+
+CREATE TABLE coordination_review_graph_operation_receipts (
+    workspace_id TEXT NOT NULL,
+    request_key TEXT NOT NULL,
+    event_id TEXT NOT NULL UNIQUE,
+    event_sequence INTEGER NOT NULL CHECK (
+        event_sequence BETWEEN 1 AND 9223372036854775807
+    ),
+    workspace_sequence INTEGER NOT NULL CHECK (
+        workspace_sequence BETWEEN 1 AND 9223372036854775807
+    ),
+    command_digest TEXT NOT NULL CHECK (
+        length(command_digest) = 71
+        AND substr(command_digest, 1, 7) = 'sha256:'
+        AND substr(command_digest, 8) NOT GLOB '*[^0-9a-f]*'
+    ),
+    command_json TEXT NOT NULL CHECK (
+        length(CAST(command_json AS BLOB)) BETWEEN 2 AND 1048576
+    ),
+    result_json TEXT NOT NULL CHECK (
+        length(CAST(result_json AS BLOB)) BETWEEN 2 AND 1048576
+    ),
+    PRIMARY KEY (workspace_id, request_key)
+);
+CREATE TRIGGER coordination_review_graph_operation_receipts_no_update
+BEFORE UPDATE ON coordination_review_graph_operation_receipts
+BEGIN
+    SELECT RAISE(ABORT, 'coordination review graph operation receipts are immutable');
+END;
+CREATE TRIGGER coordination_review_graph_operation_receipts_no_delete
+BEFORE DELETE ON coordination_review_graph_operation_receipts
+WHEN NOT EXISTS (
+    SELECT 1 FROM coordination_purge_guard
+    WHERE workspace_id = OLD.workspace_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'coordination review graph operation receipts are immutable');
+END;
+
+CREATE TABLE coordination_action_prerequisite_set_projection (
+    workspace_id TEXT NOT NULL,
+    action_path TEXT NOT NULL,
+    action_generation INTEGER NOT NULL CHECK (
+        action_generation BETWEEN 1 AND 9223372036854775807
+    ),
+    action_id TEXT NOT NULL,
+    prerequisites_json TEXT NOT NULL CHECK (
+        length(CAST(prerequisites_json AS BLOB)) BETWEEN 2 AND 1048576
+    ),
+    last_event_sequence INTEGER NOT NULL CHECK (
+        last_event_sequence BETWEEN 1 AND 9223372036854775807
+    ),
+    PRIMARY KEY (workspace_id, action_path, action_generation, action_id)
+);
+
+CREATE TABLE coordination_action_prerequisite_projection (
+    workspace_id TEXT NOT NULL,
+    action_path TEXT NOT NULL,
+    action_generation INTEGER NOT NULL CHECK (
+        action_generation BETWEEN 1 AND 9223372036854775807
+    ),
+    action_id TEXT NOT NULL,
+    prerequisite_path TEXT NOT NULL,
+    prerequisite_generation INTEGER NOT NULL CHECK (
+        prerequisite_generation BETWEEN 1 AND 9223372036854775807
+    ),
+    prerequisite_receipt_id TEXT NOT NULL,
+    last_event_sequence INTEGER NOT NULL CHECK (
+        last_event_sequence BETWEEN 1 AND 9223372036854775807
+    ),
+    PRIMARY KEY (
+        workspace_id, action_path, action_generation, action_id,
+        prerequisite_path
+    )
+);
+
+CREATE TABLE coordination_boundary_review_basis_projection (
+    workspace_id TEXT NOT NULL,
+    review_path TEXT NOT NULL,
+    review_generation INTEGER NOT NULL CHECK (
+        review_generation BETWEEN 1 AND 9223372036854775807
+    ),
+    action_id TEXT NOT NULL,
+    review_level TEXT NOT NULL CHECK (
+        review_level IN ('task', 'cycle', 'initiative', 'project')
+    ),
+    basis_digest TEXT NOT NULL CHECK (
+        length(basis_digest) = 71
+        AND substr(basis_digest, 1, 7) = 'sha256:'
+        AND substr(basis_digest, 8) NOT GLOB '*[^0-9a-f]*'
+    ),
+    git_evidence_digest TEXT NOT NULL CHECK (
+        length(git_evidence_digest) = 71
+        AND substr(git_evidence_digest, 1, 7) = 'sha256:'
+        AND substr(git_evidence_digest, 8) NOT GLOB '*[^0-9a-f]*'
+    ),
+    prerequisites_json TEXT NOT NULL CHECK (
+        length(CAST(prerequisites_json AS BLOB)) BETWEEN 2 AND 1048576
+    ),
+    last_event_sequence INTEGER NOT NULL CHECK (
+        last_event_sequence BETWEEN 1 AND 9223372036854775807
+    ),
+    PRIMARY KEY (workspace_id, review_path, review_generation, action_id)
+);
+
+CREATE TABLE coordination_review_receipt_projection (
+    workspace_id TEXT NOT NULL,
+    receipt_id TEXT NOT NULL,
+    review_path TEXT NOT NULL,
+    review_generation INTEGER NOT NULL CHECK (
+        review_generation BETWEEN 1 AND 9223372036854775807
+    ),
+    action_id TEXT NOT NULL,
+    disposition TEXT NOT NULL CHECK (
+        disposition IN ('accepted', 'changes_requested')
+    ),
+    evidence_id TEXT NOT NULL,
+    finding_ids_json TEXT NOT NULL CHECK (
+        length(CAST(finding_ids_json AS BLOB)) BETWEEN 2 AND 1048576
+    ),
+    basis_digest TEXT NOT NULL,
+    result_json TEXT NOT NULL CHECK (
+        length(CAST(result_json AS BLOB)) BETWEEN 2 AND 1048576
+    ),
+    current INTEGER NOT NULL CHECK (current IN (0, 1)),
+    invalidation_id TEXT,
+    last_event_sequence INTEGER NOT NULL CHECK (
+        last_event_sequence BETWEEN 1 AND 9223372036854775807
+    ),
+    CHECK (
+        (current = 1 AND invalidation_id IS NULL)
+        OR (current = 0 AND invalidation_id IS NOT NULL)
+    ),
+    PRIMARY KEY (workspace_id, receipt_id),
+    UNIQUE (workspace_id, review_path, review_generation, action_id)
+);
+
+CREATE TABLE coordination_review_invalidation_projection (
+    workspace_id TEXT NOT NULL,
+    invalidation_id TEXT NOT NULL,
+    changed_path TEXT NOT NULL,
+    changed_generation INTEGER NOT NULL CHECK (
+        changed_generation BETWEEN 1 AND 9223372036854775807
+    ),
+    changed_action_id TEXT NOT NULL,
+    invalidated_receipt_id TEXT NOT NULL,
+    reason_digest TEXT NOT NULL CHECK (
+        length(reason_digest) = 71
+        AND substr(reason_digest, 1, 7) = 'sha256:'
+        AND substr(reason_digest, 8) NOT GLOB '*[^0-9a-f]*'
+    ),
+    last_event_sequence INTEGER NOT NULL CHECK (
+        last_event_sequence BETWEEN 1 AND 9223372036854775807
+    ),
+    PRIMARY KEY (workspace_id, invalidation_id, invalidated_receipt_id)
+);
+
+CREATE TABLE coordination_cycle_materialization_projection (
+    workspace_id TEXT NOT NULL,
+    receipt_id TEXT NOT NULL,
+    cycle_path TEXT NOT NULL,
+    cycle_generation INTEGER NOT NULL CHECK (
+        cycle_generation BETWEEN 1 AND 9223372036854775807
+    ),
+    sequence_path TEXT NOT NULL,
+    sequence_generation INTEGER NOT NULL CHECK (
+        sequence_generation BETWEEN 1 AND 9223372036854775807
+    ),
+    sequence_digest TEXT NOT NULL,
+    predecessor_publications_json TEXT NOT NULL CHECK (
+        length(CAST(predecessor_publications_json AS BLOB)) BETWEEN 2 AND 1048576
+    ),
+    availability_digest TEXT NOT NULL,
+    workspace_cursor INTEGER NOT NULL CHECK (
+        workspace_cursor BETWEEN 0 AND 9223372036854775807
+    ),
+    result_json TEXT NOT NULL CHECK (
+        length(CAST(result_json AS BLOB)) BETWEEN 2 AND 1048576
+    ),
+    last_event_sequence INTEGER NOT NULL CHECK (
+        last_event_sequence BETWEEN 1 AND 9223372036854775807
+    ),
+    PRIMARY KEY (workspace_id, receipt_id),
+    UNIQUE (workspace_id, cycle_path)
 );
 ";
 
