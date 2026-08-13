@@ -51,6 +51,141 @@ fn contains_schema_key(value: &serde_json::Value, expected: &str) -> bool {
     }
 }
 
+fn schema_evaluates(instance: &serde_json::Value, schema: &serde_json::Value) -> bool {
+    let Some(schema) = schema.as_object() else {
+        return schema.as_bool().unwrap_or(false);
+    };
+    if let Some(kind) = schema.get("type").and_then(serde_json::Value::as_str) {
+        let matches = match kind {
+            "array" => instance.is_array(),
+            "boolean" => instance.is_boolean(),
+            "integer" => instance.as_i64().is_some() || instance.as_u64().is_some(),
+            "null" => instance.is_null(),
+            "number" => instance.is_number(),
+            "object" => instance.is_object(),
+            "string" => instance.is_string(),
+            _ => false,
+        };
+        if !matches {
+            return false;
+        }
+    }
+    if schema.get("const").is_some_and(|value| value != instance)
+        || schema
+            .get("enum")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|values| !values.contains(instance))
+    {
+        return false;
+    }
+    for keyword in ["allOf"] {
+        if schema
+            .get(keyword)
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|branches| {
+                !branches
+                    .iter()
+                    .all(|branch| schema_evaluates(instance, branch))
+            })
+        {
+            return false;
+        }
+    }
+    if schema
+        .get("anyOf")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|branches| {
+            !branches
+                .iter()
+                .any(|branch| schema_evaluates(instance, branch))
+        })
+    {
+        return false;
+    }
+    if schema
+        .get("oneOf")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|branches| {
+            branches
+                .iter()
+                .filter(|branch| schema_evaluates(instance, branch))
+                .count()
+                != 1
+        })
+    {
+        return false;
+    }
+    if let Some(instance) = instance.as_object() {
+        let properties = schema
+            .get("properties")
+            .and_then(serde_json::Value::as_object);
+        if schema
+            .get("required")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|required| {
+                required.iter().any(|name| {
+                    name.as_str()
+                        .is_none_or(|name| !instance.contains_key(name))
+                })
+            })
+        {
+            return false;
+        }
+        for (name, value) in instance {
+            if let Some(property) = properties.and_then(|properties| properties.get(name)) {
+                if !schema_evaluates(value, property) {
+                    return false;
+                }
+            } else if schema.get("additionalProperties") == Some(&serde_json::Value::Bool(false)) {
+                return false;
+            }
+        }
+    }
+    if let Some(instance) = instance.as_array() {
+        if schema
+            .get("minItems")
+            .and_then(serde_json::Value::as_u64)
+            .is_some_and(|minimum| instance.len() < minimum as usize)
+            || schema
+                .get("maxItems")
+                .and_then(serde_json::Value::as_u64)
+                .is_some_and(|maximum| instance.len() > maximum as usize)
+        {
+            return false;
+        }
+        if let Some(items) = schema.get("items")
+            && !instance.iter().all(|value| schema_evaluates(value, items))
+        {
+            return false;
+        }
+    }
+    if let Some(instance) = instance.as_str()
+        && (schema
+            .get("minLength")
+            .and_then(serde_json::Value::as_u64)
+            .is_some_and(|minimum| instance.chars().count() < minimum as usize)
+            || schema
+                .get("maxLength")
+                .and_then(serde_json::Value::as_u64)
+                .is_some_and(|maximum| instance.chars().count() > maximum as usize))
+    {
+        return false;
+    }
+    if let Some(instance) = instance.as_u64()
+        && (schema
+            .get("minimum")
+            .and_then(serde_json::Value::as_u64)
+            .is_some_and(|minimum| instance < minimum)
+            || schema
+                .get("maximum")
+                .and_then(serde_json::Value::as_u64)
+                .is_some_and(|maximum| instance > maximum))
+    {
+        return false;
+    }
+    true
+}
+
 fn assert_closed_schema(value: &serde_json::Value, tool: &str) {
     match value {
         serde_json::Value::Object(object) => {
@@ -523,10 +658,66 @@ async fn create_schema_result_annotations_and_help_are_exact() {
     assert!(!contains_schema_key(&input, "$defs"));
     assert!(!contains_schema_key(&output, "$ref"));
     assert!(!contains_schema_key(&output, "$defs"));
-    assert_eq!(
-        input.get("additionalProperties"),
-        Some(&serde_json::Value::Bool(false))
-    );
+    assert!(input.get("additionalProperties").is_none());
+    let branches = input
+        .get("oneOf")
+        .or_else(|| input.get("anyOf"))
+        .and_then(serde_json::Value::as_array)
+        .expect("create request union branches");
+    assert_eq!(branches.len(), 2);
+    assert!(branches.iter().all(|branch| {
+        branch.get("type") == Some(&serde_json::json!("object"))
+            && branch.get("additionalProperties") == Some(&serde_json::json!(false))
+    }));
+    let allocate = serde_json::json!({
+        "operation": "allocate",
+        "parent": null,
+        "title": "Project",
+        "expected_workspace_cursor": 0,
+        "authorization": null
+    });
+    let materialize = serde_json::json!({
+        "operation": "materialize_cycle",
+        "path": "P09/I01/S01/C01",
+        "expected_workspace_cursor": 4,
+        "authorization": {
+            "path": "P09/I01/S01",
+            "generation": 2,
+            "context_digest": format!("sha256:{}", "1".repeat(64))
+        },
+        "sequence_path": "P09/I01/S01",
+        "sequence_generation": 2,
+        "sequence_digest": format!("sha256:{}", "1".repeat(64)),
+        "predecessor_publications": [],
+        "availability_digest": format!("sha256:{}", "2".repeat(64))
+    });
+    assert!(schema_evaluates(&allocate, &input));
+    assert!(schema_evaluates(&materialize, &input));
+    for invalid in [
+        serde_json::json!(null),
+        serde_json::json!({"operation": "allocate"}),
+        serde_json::json!({
+            "operation": "allocate",
+            "parent": null,
+            "title": "Project",
+            "expected_workspace_cursor": 0,
+            "authorization": null,
+            "unknown": true
+        }),
+        serde_json::json!({
+            "operation": "allocate",
+            "parent": null,
+            "title": "Project",
+            "expected_workspace_cursor": 0,
+            "authorization": null,
+            "availability_digest": format!("sha256:{}", "2".repeat(64))
+        }),
+    ] {
+        assert!(
+            !schema_evaluates(&invalid, &input),
+            "schema accepted {invalid}"
+        );
+    }
     let input_json = input.to_string();
     assert!(input_json.contains("materialize_cycle"));
     assert!(input_json.contains("availability_digest"));

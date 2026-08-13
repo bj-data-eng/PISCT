@@ -122,4 +122,9 @@ mod tests {
         );
         let _closed_result = std::mem::size_of::<CoordinatorCreateResult>();
     }
+
+    #[tokio::test]
+    async fn live_retry_rejects_corrupt_materialization_authority_without_mutation() {
+        crate::coordination::lifecycle::sequence_availability::tests::verify_live_retry_rejects_corrupt_materialization_authority_without_mutation().await;
+    }
 }

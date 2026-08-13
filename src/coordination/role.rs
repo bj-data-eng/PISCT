@@ -1289,13 +1289,6 @@ pub(super) mod control_contract {
                     serde_json::Value::String("object".to_owned()),
                 );
             schema
-                .as_object_mut()
-                .expect("derived create union schema is an object")
-                .insert(
-                    "additionalProperties".to_owned(),
-                    serde_json::Value::Bool(false),
-                );
-            schema
         }
     }
 

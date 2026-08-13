@@ -768,7 +768,9 @@ mod tests {
             assert_eq!(view.tool().name, name.as_str());
             if !matches!(
                 name,
-                ToolName::CoordinatorNext | ToolName::CoordinatorStatus
+                ToolName::CoordinatorCreate
+                    | ToolName::CoordinatorNext
+                    | ToolName::CoordinatorStatus
             ) {
                 assert_eq!(view.tool().input_schema["additionalProperties"], false);
             }

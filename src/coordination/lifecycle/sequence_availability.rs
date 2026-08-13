@@ -757,11 +757,31 @@ pub(in crate::coordination) mod tests {
         );
         assert_eq!(receipt.workspace_cursor, cursor.get() + 1);
         assert!(!fixture.ready_paths().await.contains(&receipt.path));
+        let second_path = fixture
+            .ready_paths()
+            .await
+            .into_iter()
+            .next()
+            .expect("independent reviewed cycle remains ready");
+        let second_cursor =
+            crate::coordination::domain::WorkspaceAllocationCursor::new(receipt.workspace_cursor)
+                .unwrap();
+        fixture
+            .reserve_materialization_identity(&actor, &second_path, second_cursor)
+            .await;
+        let second = fixture.materialization_command(&actor, second_cursor).await;
+        assert_eq!(second.path.to_string(), second_path);
+        fixture
+            .store
+            .materialize_cycle(second, actor.clone(), actor.clone())
+            .await
+            .expect("later independent materialization progress");
+
         let retry = fixture
             .store
             .materialize_cycle(command, actor.clone(), actor)
             .await
-            .expect("exact materialization retry");
+            .expect("exact historical materialization retry after later progress");
         assert_eq!(
             serde_json::to_vec(&retry).unwrap(),
             serde_json::to_vec(&receipt).unwrap()
@@ -822,6 +842,45 @@ pub(in crate::coordination) mod tests {
             .await
             .expect("recover commit before acknowledgement");
         assert_eq!(recovered.workspace_cursor, cursor.get() + 1);
+    }
+
+    pub(in crate::coordination) async fn verify_live_retry_rejects_corrupt_materialization_authority_without_mutation()
+     {
+        for corruption in [
+            "result",
+            "payload",
+            "command",
+            "entity_projection",
+            "declaration_projection",
+            "graph_receipt",
+            "graph_projection",
+            "workspace_incarnation",
+        ] {
+            let fixture = AvailabilityFixture::new(&[]).await;
+            let (actor, cursor) = fixture.install_materialization_authority().await;
+            let command = fixture.materialization_command(&actor, cursor).await;
+            fixture
+                .store
+                .materialize_cycle(command.clone(), actor.clone(), actor.clone())
+                .await
+                .expect("initial materialization");
+            fixture.corrupt_retry_authority(corruption).await;
+            let before = fixture.materialization_state(&command.path).await;
+            let error = fixture
+                .store
+                .materialize_cycle(command.clone(), actor.clone(), actor.clone())
+                .await
+                .expect_err("corrupt live materialization retry must fail closed");
+            assert!(
+                error.to_string().contains("corrupt"),
+                "{corruption} returned the wrong error: {error}"
+            );
+            assert_eq!(
+                fixture.materialization_state(&command.path).await,
+                before,
+                "{corruption} retry changed materialization state"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1328,6 +1387,53 @@ pub(in crate::coordination) mod tests {
             }
         }
 
+        async fn reserve_materialization_identity(
+            &self,
+            actor: &FrozenWorkspaceAuthority,
+            path: &str,
+            cursor: crate::coordination::domain::WorkspaceAllocationCursor,
+        ) {
+            let connection = self.store.database.connect().unwrap();
+            let mut parent_rows = connection
+                .sql_query(
+                    "SELECT entity_id FROM coordination_entity_projection
+                     WHERE workspace_id = ? AND canonical_path = ? AND kind = 'sequence'",
+                    vec![
+                        Value::Text(self.workspace_id.to_string()),
+                        Value::Text(self.sequence.to_string()),
+                    ],
+                )
+                .await
+                .unwrap();
+            let parent = parent_rows
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<String>(0)
+                .unwrap();
+            assert!(parent_rows.next().await.unwrap().is_none());
+            connection
+                .sql_execute(
+                    "INSERT INTO coordination_allocation_history (
+                        workspace_id, incarnation, owner_key, owner_entity_id, entity_id,
+                        kind, numeric_code, canonical_path, disposition, event_id, cursor
+                     ) VALUES (?, ?, ?, ?, ?, 'cycle', 2, ?, 'active', ?, ?)",
+                    vec![
+                        Value::Text(self.workspace_id.to_string()),
+                        Value::Text(actor.incarnation.to_string()),
+                        Value::Text(parent.clone()),
+                        Value::Text(parent),
+                        Value::Text(EntityId::generate().to_string()),
+                        Value::Text(path.to_owned()),
+                        Value::Text(EventId::generate().to_string()),
+                        Value::Integer(cursor.as_sql()),
+                    ],
+                )
+                .await
+                .unwrap();
+        }
+
         async fn workspace_cursor(&self) -> u64 {
             let connection = self.store.database.connect().unwrap();
             let mut rows = connection
@@ -1354,6 +1460,195 @@ pub(in crate::coordination) mod tests {
                 .await
                 .unwrap();
             u64::try_from(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap()).unwrap()
+        }
+
+        async fn materialization_state(&self, path: &HierarchyPath) -> (u64, u64, String, String) {
+            let connection = self.store.database.connect().unwrap();
+            let mut role_rows = connection
+                .sql_query(
+                    "SELECT COUNT(*) FROM coordination_role_events WHERE workspace_id = ?",
+                    vec![Value::Text(self.workspace_id.to_string())],
+                )
+                .await
+                .unwrap();
+            let role_count = u64::try_from(
+                role_rows
+                    .next()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .get::<i64>(0)
+                    .unwrap(),
+            )
+            .unwrap();
+            let mut declaration_rows = connection
+                .sql_query(
+                    "SELECT status || ':' || COALESCE(publication_basis_json, '')
+                     FROM coordination_sequence_declaration_projection
+                     WHERE workspace_id = ? AND cycle_path = ?",
+                    vec![
+                        Value::Text(self.workspace_id.to_string()),
+                        Value::Text(path.to_string()),
+                    ],
+                )
+                .await
+                .unwrap();
+            let declaration = declaration_rows
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<String>(0)
+                .unwrap();
+            let mut graph_rows = connection
+                .sql_query(
+                    "SELECT result_json FROM coordination_cycle_materialization_projection
+                     WHERE workspace_id = ? AND cycle_path = ?",
+                    vec![
+                        Value::Text(self.workspace_id.to_string()),
+                        Value::Text(path.to_string()),
+                    ],
+                )
+                .await
+                .unwrap();
+            let graph = graph_rows
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<String>(0)
+                .unwrap();
+            (
+                self.workspace_cursor().await,
+                role_count,
+                declaration,
+                graph,
+            )
+        }
+
+        async fn corrupt_retry_authority(&self, corruption: &str) {
+            let connection = self.store.database.connect().unwrap();
+            match corruption {
+                "result" => {
+                    connection
+                        .sql_execute_batch("DROP TRIGGER coordination_role_events_no_update")
+                        .await
+                        .unwrap();
+                    connection
+                        .sql_execute(
+                            "UPDATE coordination_role_events
+                             SET payload_json = json_set(
+                                 payload_json,
+                                 '$.materialization.result.availability_digest', ?
+                             )
+                             WHERE workspace_id = ? AND command_kind = 'cycle_materialized'",
+                            vec![
+                                Value::Text(digest('8')),
+                                Value::Text(self.workspace_id.to_string()),
+                            ],
+                        )
+                        .await
+                        .unwrap();
+                }
+                "payload" => {
+                    connection
+                        .sql_execute_batch("DROP TRIGGER coordination_role_events_no_update")
+                        .await
+                        .unwrap();
+                    connection
+                        .sql_execute(
+                            "UPDATE coordination_role_events
+                             SET payload_json = json_set(
+                                 payload_json,
+                                 '$.materialization.target.incarnation', ?
+                             )
+                             WHERE workspace_id = ? AND command_kind = 'cycle_materialized'",
+                            vec![
+                                Value::Text(WorkspaceIncarnationId::generate().to_string()),
+                                Value::Text(self.workspace_id.to_string()),
+                            ],
+                        )
+                        .await
+                        .unwrap();
+                }
+                "command" => {
+                    connection
+                        .sql_execute_batch("DROP TRIGGER coordination_role_events_no_update")
+                        .await
+                        .unwrap();
+                    connection
+                        .sql_execute(
+                            "UPDATE coordination_role_events SET command_json = '{}'
+                             WHERE workspace_id = ? AND command_kind = 'cycle_materialized'",
+                            vec![Value::Text(self.workspace_id.to_string())],
+                        )
+                        .await
+                        .unwrap();
+                }
+                "entity_projection" => {
+                    connection
+                        .sql_execute(
+                            "UPDATE coordination_entity_projection SET title = 'Corrupt'
+                             WHERE workspace_id = ? AND kind = 'cycle'",
+                            vec![Value::Text(self.workspace_id.to_string())],
+                        )
+                        .await
+                        .unwrap();
+                }
+                "declaration_projection" => {
+                    connection
+                        .sql_execute(
+                            "UPDATE coordination_sequence_declaration_projection
+                             SET publication_basis_json = '{}'
+                             WHERE workspace_id = ? AND status = 'materialized'",
+                            vec![Value::Text(self.workspace_id.to_string())],
+                        )
+                        .await
+                        .unwrap();
+                }
+                "graph_receipt" => {
+                    connection
+                        .sql_execute_batch(
+                            "DROP TRIGGER coordination_review_graph_operation_receipts_no_update",
+                        )
+                        .await
+                        .unwrap();
+                    connection
+                        .sql_execute(
+                            "UPDATE coordination_review_graph_operation_receipts
+                             SET result_json = '{}'
+                             WHERE workspace_id = ?",
+                            vec![Value::Text(self.workspace_id.to_string())],
+                        )
+                        .await
+                        .unwrap();
+                }
+                "graph_projection" => {
+                    connection
+                        .sql_execute(
+                            "UPDATE coordination_cycle_materialization_projection
+                             SET result_json = '{}'
+                             WHERE workspace_id = ?",
+                            vec![Value::Text(self.workspace_id.to_string())],
+                        )
+                        .await
+                        .unwrap();
+                }
+                "workspace_incarnation" => {
+                    connection
+                        .sql_execute(
+                            "UPDATE coordination_workspace_cursor SET incarnation = ?
+                             WHERE workspace_id = ?",
+                            vec![
+                                Value::Text(WorkspaceIncarnationId::generate().to_string()),
+                                Value::Text(self.workspace_id.to_string()),
+                            ],
+                        )
+                        .await
+                        .unwrap();
+                }
+                other => panic!("unknown corruption fixture {other}"),
+            }
         }
 
         async fn reauthor(&self, authored_edges: &[(&str, &str)]) {

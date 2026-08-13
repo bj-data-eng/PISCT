@@ -1283,7 +1283,21 @@ fn validate_inlined_closed_schema(
     field: &str,
 ) -> Result<(), String> {
     if schema.get("type").and_then(Value::as_str) == Some("object") {
-        if !schema.contains_key("properties") {
+        if !schema.contains_key("properties")
+            && !schema
+                .get("oneOf")
+                .or_else(|| schema.get("anyOf"))
+                .and_then(Value::as_array)
+                .is_some_and(|alternatives| {
+                    !alternatives.is_empty()
+                        && alternatives.iter().all(|alternative| {
+                            alternative.get("type").and_then(Value::as_str) == Some("object")
+                                && alternative.get("properties").is_some_and(Value::is_object)
+                                && alternative.get("additionalProperties")
+                                    == Some(&Value::Bool(false))
+                        })
+                })
+        {
             return Err(format!("{name} {field} has an open schema shape at $"));
         }
     } else {

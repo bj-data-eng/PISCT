@@ -248,6 +248,37 @@ pub(crate) async fn verify_existing_registry_results_add_only_complete_result_ty
         responses[1]["result"]["tools"].as_array().map(Vec::len),
         Some(28)
     );
+    let raw_create = responses[1]["result"]["tools"]
+        .as_array()
+        .and_then(|tools| {
+            tools
+                .iter()
+                .find(|tool| tool["name"] == "coordinator_create")
+        })
+        .expect("raw tools/list coordinator_create descriptor");
+    let compiled_create = CoordinationService::describe_tool(ToolName::CoordinatorCreate)
+        .expect("compiled coordinator_create descriptor");
+    assert_eq!(
+        raw_create["inputSchema"],
+        serde_json::Value::Object(compiled_create.tool().input_schema.as_ref().clone())
+    );
+    assert_eq!(raw_create["inputSchema"]["type"], "object");
+    assert!(
+        raw_create["inputSchema"]
+            .get("additionalProperties")
+            .is_none()
+    );
+    let create_branches = raw_create["inputSchema"]
+        .get("oneOf")
+        .or_else(|| raw_create["inputSchema"].get("anyOf"))
+        .and_then(serde_json::Value::as_array)
+        .expect("raw closed create union");
+    assert_eq!(create_branches.len(), 2);
+    assert!(
+        create_branches.iter().all(|branch| {
+            branch["type"] == "object" && branch["additionalProperties"] == false
+        })
+    );
     for response in &responses[1..] {
         assert_eq!(response["result"]["ttlMs"], 0);
         assert_eq!(response["result"]["cacheScope"], "private");

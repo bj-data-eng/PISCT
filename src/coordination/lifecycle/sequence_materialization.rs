@@ -4,7 +4,8 @@ use turso::{Connection, Value};
 use super::{
     LifecycleError, RoleEventPayload, append_role_event_with_id_in_transaction,
     sequence_availability::{
-        SequenceAvailability, SequenceMaterializationBasis, derive_sequence_availability,
+        PredecessorPublicationReceipt, SequenceAvailability, SequenceMaterializationBasis,
+        derive_sequence_availability,
     },
 };
 use crate::coordination::{
@@ -106,9 +107,12 @@ async fn exact_receipt(
     connection: &Connection,
     command: &AuthoredCycleMaterialization,
 ) -> Result<Option<CycleMaterializedReceipt>, LifecycleError> {
+    super::decode_role_events(connection).await?;
     let mut rows = connection
         .sql_query(
-            "SELECT payload_json FROM coordination_role_events
+            "SELECT sequence, event_id, workspace_sequence, workspace_id,
+                    command_digest, command_json, payload_json
+             FROM coordination_role_events
              WHERE command_kind = 'cycle_materialized' AND subject_path = ?
              ORDER BY sequence",
             vec![Value::Text(command.path.to_string())],
@@ -116,13 +120,44 @@ async fn exact_receipt(
         .await?;
     let mut receipt = None;
     while let Some(row) = rows.next().await? {
-        let payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(0)?)?;
+        let event_sequence = u64::try_from(row.get::<i64>(0)?)
+            .map_err(|_| LifecycleError::Corrupt("negative role event sequence".into()))?;
+        let event_id = EventId::parse(row.get::<String>(1)?)?;
+        let workspace_sequence = u64::try_from(row.get::<i64>(2)?)
+            .map_err(|_| LifecycleError::Corrupt("negative role workspace sequence".into()))?;
+        let workspace_id = WorkspaceId::parse(row.get::<String>(3)?)?;
+        let command_digest = row.get::<String>(4)?;
+        let command_json = row.get::<String>(5)?;
+        let payload_json = row.get::<String>(6)?;
+        let payload = serde_json::from_str::<RoleEventPayload>(&payload_json)?;
         let RoleEventPayload::CycleMaterialized { materialization } = payload else {
             return Err(LifecycleError::Corrupt(
                 "cycle materialization ledger kind has the wrong payload".into(),
             ));
         };
-        if materialization.command == *command && receipt.replace(materialization.result).is_some()
+        let canonical_command = serde_json::to_string(&materialization.command)?;
+        if canonical_command != command_json
+            || sha256::digest_hex(command_json.as_bytes()) != command_digest
+            || serde_json::to_string(&RoleEventPayload::CycleMaterialized {
+                materialization: materialization.clone(),
+            })? != payload_json
+        {
+            return Err(LifecycleError::Corrupt(
+                "cycle materialization role event is not canonical".into(),
+            ));
+        }
+        validate_materialization_event(&workspace_id, &materialization)?;
+        validate_materialization_projection(
+            connection,
+            &workspace_id,
+            &materialization,
+            &event_id,
+            event_sequence,
+            workspace_sequence,
+        )
+        .await?;
+        if materialization.command == *command
+            && receipt.replace(materialization.result.clone()).is_some()
         {
             return Err(LifecycleError::Corrupt(
                 "cycle materialization has duplicate exact receipts".into(),
@@ -130,6 +165,261 @@ async fn exact_receipt(
         }
     }
     Ok(receipt)
+}
+
+fn canonical_materialization_receipt(
+    event: &CycleMaterializedEvent,
+) -> Result<CycleMaterializedReceipt, LifecycleError> {
+    Ok(CycleMaterializedReceipt {
+        operation: CycleMaterializedOperation::CycleMaterialized,
+        kind: CycleMaterializedKind::Cycle,
+        path: event.command.path.to_string(),
+        generation: 1,
+        workspace_cursor: event
+            .command
+            .expected_workspace_cursor
+            .checked_next()?
+            .get(),
+        actor_workspace: event.actor.provenance_key.clone(),
+        target_workspace: event.target.provenance_key.clone(),
+        sequence_path: event.command.sequence_path.to_string(),
+        sequence_generation: event.command.sequence_generation,
+        sequence_digest: event.command.sequence_digest.clone(),
+        predecessor_publications: event.command.predecessor_publications.clone(),
+        availability_digest: event.command.availability_digest.clone(),
+    })
+}
+
+fn validate_materialization_event(
+    workspace_id: &WorkspaceId,
+    event: &CycleMaterializedEvent,
+) -> Result<(), LifecycleError> {
+    validate_command_shape(&event.command)?;
+    if &event.target.workspace_id != workspace_id
+        || event.actor.provenance_key != event.command.actor_workspace
+        || event.result != canonical_materialization_receipt(event)?
+    {
+        return Err(LifecycleError::Corrupt(
+            "cycle materialization event envelope is inconsistent".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn validate_materialization_projection(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    event: &CycleMaterializedEvent,
+    event_id: &EventId,
+    event_sequence: u64,
+    workspace_sequence: u64,
+) -> Result<(), LifecycleError> {
+    let command = &event.command;
+    let mut runtime_rows = connection
+        .sql_query(
+            "SELECT incarnation, provenance_key, canonical_repository
+             FROM coordination_workspace_runtime WHERE workspace_id = ? LIMIT 2",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await?;
+    let runtime = runtime_rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("materialization workspace runtime is missing".into())
+    })?;
+    if runtime.get::<String>(0)? != event.target.incarnation.to_string()
+        || runtime.get::<String>(1)? != event.target.provenance_key.to_string()
+        || runtime.get::<String>(2)? != event.target.canonical_repository.as_str()
+        || runtime_rows.next().await?.is_some()
+    {
+        return Err(LifecycleError::Corrupt(
+            "materialization workspace authority diverges".into(),
+        ));
+    }
+    let (incarnation, cursor) = current_cursor(connection, workspace_id).await?;
+    if incarnation != event.target.incarnation || cursor.get() < event.result.workspace_cursor {
+        return Err(LifecycleError::Corrupt(
+            "materialization cursor or incarnation diverges".into(),
+        ));
+    }
+
+    let mut entity_rows = connection
+        .sql_query(
+            "SELECT entity.parent_entity_id, entity.canonical_path, entity.title,
+                    entity.archived, entity.last_sequence, document.document_id,
+                    document.generation, document.title, document.last_sequence
+             FROM coordination_entity_projection entity
+             LEFT JOIN coordination_document_projection document
+               ON document.workspace_id = entity.workspace_id
+              AND document.entity_id = entity.entity_id
+             WHERE entity.workspace_id = ? AND entity.entity_id = ?
+               AND entity.kind = 'cycle' LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(event.entity_id.to_string()),
+            ],
+        )
+        .await?;
+    let entity = entity_rows
+        .next()
+        .await?
+        .ok_or_else(|| LifecycleError::Corrupt("materialized cycle entity is missing".into()))?;
+    if entity.get::<Option<String>>(0)?.as_deref() != Some(&event.parent_entity_id.to_string())
+        || entity.get::<String>(1)? != command.path.to_string()
+        || entity.get::<String>(2)? != event.title.as_str()
+        || entity.get::<i64>(3)? != 0
+        || u64::try_from(entity.get::<i64>(4)?).ok() != Some(event_sequence)
+        || entity.get::<Option<String>>(5)?.as_deref() != Some(&event.document_id.to_string())
+        || entity.get::<Option<i64>>(6)? != Some(0)
+        || entity.get::<Option<String>>(7)?.as_deref() != Some(event.title.as_str())
+        || entity
+            .get::<Option<i64>>(8)?
+            .and_then(|value| u64::try_from(value).ok())
+            != Some(event_sequence)
+        || entity_rows.next().await?.is_some()
+    {
+        return Err(LifecycleError::Corrupt(
+            "materialized cycle entity or document diverges".into(),
+        ));
+    }
+
+    let mut allocation_rows = connection
+        .sql_query(
+            "SELECT owner_entity_id, entity_id, kind, disposition, cursor
+             FROM coordination_allocation_history
+             WHERE workspace_id = ? AND incarnation = ? AND canonical_path = ? LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(event.target.incarnation.to_string()),
+                Value::Text(command.path.to_string()),
+            ],
+        )
+        .await?;
+    let allocation = allocation_rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("materialized cycle allocation is missing".into())
+    })?;
+    if allocation.get::<Option<String>>(0)?.as_deref() != Some(&event.parent_entity_id.to_string())
+        || allocation.get::<String>(1)? != event.entity_id.to_string()
+        || allocation.get::<String>(2)? != "cycle"
+        || allocation.get::<String>(3)? != "active"
+        || allocation.get::<i64>(4)? != command.expected_workspace_cursor.as_sql()
+        || allocation_rows.next().await?.is_some()
+    {
+        return Err(LifecycleError::Corrupt(
+            "materialized cycle allocation identity diverges".into(),
+        ));
+    }
+
+    let mut declaration_rows = connection
+        .sql_query(
+            "SELECT declaration_json, status, sequence_generation, sequence_digest,
+                    materialized_cycle_generation, publication_basis_json,
+                    last_event_sequence
+             FROM coordination_sequence_declaration_projection
+             WHERE workspace_id = ? AND sequence_path = ? AND cycle_path = ? LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(command.sequence_path.to_string()),
+                Value::Text(command.path.to_string()),
+            ],
+        )
+        .await?;
+    let declaration = declaration_rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("materialized sequence declaration is missing".into())
+    })?;
+    let declaration_json = declaration.get::<String>(0)?;
+    let stored_declaration = serde_json::from_str::<
+        crate::coordination::sequence::StoredSequenceDeclaration,
+    >(&declaration_json)?;
+    let basis = SequenceMaterializationBasis {
+        sequence_path: command.sequence_path.to_string(),
+        sequence_generation: command.sequence_generation,
+        sequence_digest: command.sequence_digest.clone(),
+        predecessor_publications: command
+            .predecessor_publications
+            .iter()
+            .map(|receipt| PredecessorPublicationReceipt {
+                cycle_path: receipt.cycle_path.clone(),
+                cycle_generation: receipt.cycle_generation,
+                publication_receipt_id: receipt.publication_receipt_id.clone(),
+                remote: receipt.remote.clone(),
+                remote_main_commit: receipt.remote_main_commit.clone(),
+            })
+            .collect(),
+        availability_digest: command.availability_digest.clone(),
+    };
+    let basis_json = serde_json::to_string(&basis)?;
+    if serde_json::to_string(&stored_declaration)? != declaration_json
+        || stored_declaration.path != command.path.to_string()
+        || stored_declaration.title != event.title.as_str()
+        || declaration.get::<String>(1)? != "materialized"
+        || u64::try_from(declaration.get::<i64>(2)?).ok() != Some(command.sequence_generation)
+        || declaration.get::<String>(3)? != command.sequence_digest
+        || declaration.get::<Option<i64>>(4)? != Some(1)
+        || declaration.get::<Option<String>>(5)?.as_deref() != Some(basis_json.as_str())
+        || u64::try_from(declaration.get::<i64>(6)?).ok() != Some(event_sequence)
+        || declaration_rows.next().await?.is_some()
+    {
+        return Err(LifecycleError::Corrupt(
+            "materialized sequence declaration or consumption basis diverges".into(),
+        ));
+    }
+
+    let predecessors = command
+        .predecessor_publications
+        .iter()
+        .map(|receipt| {
+            MaterializationPredecessor::new(
+                receipt.cycle_path.clone(),
+                receipt.cycle_generation,
+                receipt.publication_receipt_id.clone(),
+                receipt.remote.clone(),
+                receipt.remote_main_commit.clone(),
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+    let fact = CycleMaterializationFact::new(
+        event_id.to_string(),
+        command.path.to_string(),
+        1,
+        command.sequence_path.to_string(),
+        command.sequence_generation,
+        command.sequence_digest.clone(),
+        predecessors,
+        command.availability_digest.clone(),
+        event.result.workspace_cursor,
+    )
+    .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+    let mutation = ReviewGraphMutation::new(
+        workspace_id.clone(),
+        sha256::digest_hex(serde_json::to_string(command)?.as_bytes()),
+        ReviewGraphFact::CycleMaterialized(fact),
+    )
+    .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+    review_graph_storage::validate_exact_receipt_read_only(connection, &mutation).await?;
+
+    let mut metadata_rows = connection
+        .sql_query(
+            "SELECT last_workspace_sequence, last_event_sequence
+             FROM coordination_role_projection_metadata WHERE workspace_id = ? LIMIT 2",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await?;
+    let metadata = metadata_rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("materialization role projection metadata is missing".into())
+    })?;
+    if u64::try_from(metadata.get::<i64>(0)?)
+        .ok()
+        .is_none_or(|value| value < workspace_sequence)
+        || u64::try_from(metadata.get::<i64>(1)?)
+            .ok()
+            .is_none_or(|value| value < event_sequence)
+        || metadata_rows.next().await?.is_some()
+    {
+        return Err(LifecycleError::Corrupt(
+            "materialization role projection metadata diverges".into(),
+        ));
+    }
+    Ok(())
 }
 
 async fn materialize_in_transaction(
@@ -365,29 +655,7 @@ pub(in crate::coordination) async fn apply_cycle_materialized(
     event_sequence: u64,
 ) -> Result<(), LifecycleError> {
     let command = &event.command;
-    validate_command_shape(command)?;
-    let expected_result = CycleMaterializedReceipt {
-        operation: CycleMaterializedOperation::CycleMaterialized,
-        kind: CycleMaterializedKind::Cycle,
-        path: command.path.to_string(),
-        generation: 1,
-        workspace_cursor: command.expected_workspace_cursor.checked_next()?.get(),
-        actor_workspace: event.actor.provenance_key.clone(),
-        target_workspace: event.target.provenance_key.clone(),
-        sequence_path: command.sequence_path.to_string(),
-        sequence_generation: command.sequence_generation,
-        sequence_digest: command.sequence_digest.clone(),
-        predecessor_publications: command.predecessor_publications.clone(),
-        availability_digest: command.availability_digest.clone(),
-    };
-    if &event.target.workspace_id != workspace_id
-        || event.actor.provenance_key != command.actor_workspace
-        || event.result != expected_result
-    {
-        return Err(LifecycleError::Corrupt(
-            "cycle materialization event envelope is inconsistent".into(),
-        ));
-    }
+    validate_materialization_event(workspace_id, event)?;
     let availability = current_exact_availability(connection, workspace_id, command).await?;
     if event.title.as_str() != availability.declaration.title {
         return Err(LifecycleError::Corrupt(
