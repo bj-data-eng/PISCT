@@ -5,7 +5,7 @@
 - Owning repository: `surgeist-agent`
 - Status: `draft`
 - Cycle base: `4ad37c5b1067d5e2ce530326991b0ed6f2fcf9d3`
-- Reviewed specification: `plans/specs/p09-agent-usable-coordination-tools.md` at `9fdffbf7046c4fe4bf05e7ed17e72d4d49527aa8`, normalized SHA-256 `d84683b85cf8b676acc8a3d757beaa73606af89324198bd53c56731207fcfbf4d`.
+- Reviewed specification: `plans/specs/p09-agent-usable-coordination-tools.md` at `9fdffbf7046c4fe4bf05e7ed17e72d4d49527aa8`, normalized SHA-256 `d84683b85cf8b676acc8a3d757beaa73606af89324198bd53c56731207fcfb7d`.
 - Specification sections: P09-S01 goals 5/6; applicable P09-S04 bounds and authority; P09-S06.4/S06.5; P09-S09.1/S09.3 and sequence constraints in P09-S09.2; applicable P09-S10.2-S10.4; P09-S12 clauses 7-12.
 - Reviewed sequence: `plans/sequences/p09-agent-usable-coordination-tools.md` at `ff302f566d9f9cf2441b51d16504553773e84c57`, normalized SHA-256 `7ad695363890cdf0b2c5342cefee1687a92b58ae9b5ce4ea1d337273b237fbf4`.
 - Sequence entry: P09-C06, Direct PISCT reuse and selective ancestor reconciliation.
