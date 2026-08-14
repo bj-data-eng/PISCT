@@ -407,6 +407,10 @@ async fn classify_readable_family(database_path: &Path) -> DatabaseFamilyClassif
 pub(super) async fn validate_relational_ledger_read_only(
     connection: &Connection,
 ) -> Result<(), CoordinationStoreError> {
+    super::lifecycle::sequence_materialization::validate_relational_materialization_ledger_read_only(
+        connection,
+    )
+    .await?;
     match replay_invariants_hold(connection).await {
         Ok(true) => Ok(()),
         Ok(false) => Err(CoordinationStoreError::CorruptLedger {
@@ -530,8 +534,17 @@ async fn replay_invariants_hold(connection: &Connection) -> Result<bool, TursoEr
            ON sequence_event.event_id = cursor.last_event_id
           AND sequence_event.workspace_id = cursor.workspace_id
           AND json_extract(sequence_event.fact_json, '$.workspace_cursor') = cursor.cursor
+         LEFT JOIN coordination_role_events materialization_event
+           ON materialization_event.event_id = cursor.last_event_id
+          AND materialization_event.workspace_id = cursor.workspace_id
+          AND materialization_event.command_kind = 'cycle_materialized'
+          AND json_extract(
+                materialization_event.payload_json,
+                '$.materialization.result.workspace_cursor'
+              ) = cursor.cursor
          WHERE runtime.workspace_id IS NULL
-            OR (event.event_id IS NULL AND sequence_event.event_id IS NULL)
+            OR (event.event_id IS NULL AND sequence_event.event_id IS NULL
+                AND materialization_event.event_id IS NULL)
             OR cursor.cursor <> (
                 SELECT MAX(candidate_cursor)
                 FROM (
@@ -543,6 +556,14 @@ async fn replay_invariants_hold(connection: &Connection) -> Result<bool, TursoEr
                     SELECT json_extract(sequence.fact_json, '$.workspace_cursor')
                     FROM coordination_sequence_events sequence
                     WHERE sequence.workspace_id = cursor.workspace_id
+                    UNION ALL
+                    SELECT json_extract(
+                               materialization.payload_json,
+                               '$.materialization.result.workspace_cursor'
+                           )
+                    FROM coordination_role_events materialization
+                    WHERE materialization.workspace_id = cursor.workspace_id
+                      AND materialization.command_kind = 'cycle_materialized'
                 )
             )
          LIMIT 1",
@@ -556,6 +577,15 @@ async fn replay_invariants_hold(connection: &Connection) -> Result<bool, TursoEr
                    WHERE sequence.workspace_id = event.workspace_id
                      AND json_extract(sequence.fact_json, '$.workspace_cursor')
                          <= event.allocation_cursor
+               ), 0) + COALESCE((
+                   SELECT COUNT(*)
+                   FROM coordination_role_events materialization
+                   WHERE materialization.workspace_id = event.workspace_id
+                     AND materialization.command_kind = 'cycle_materialized'
+                     AND json_extract(
+                           materialization.payload_json,
+                           '$.materialization.result.workspace_cursor'
+                         ) <= event.allocation_cursor
                ), 0)
                FROM coordination_events preceding
                WHERE preceding.workspace_id = event.workspace_id
@@ -588,7 +618,25 @@ async fn replay_invariants_hold(connection: &Connection) -> Result<bool, TursoEr
          )
          WHERE (event.event_id IS NULL AND sequence_event.event_id IS NULL)
             OR (event.event_id IS NOT NULL AND entity.entity_id IS NULL)
-            OR (sequence_event.event_id IS NOT NULL AND entity.entity_id IS NOT NULL)
+            OR (
+                sequence_event.event_id IS NOT NULL
+                AND entity.entity_id IS NOT NULL
+                AND NOT EXISTS (
+                    SELECT 1
+                    FROM coordination_role_events materialization
+                    WHERE materialization.workspace_id = history.workspace_id
+                      AND materialization.command_kind = 'cycle_materialized'
+                      AND materialization.subject_path = history.canonical_path
+                      AND json_extract(
+                            materialization.payload_json,
+                            '$.materialization.target.incarnation'
+                          ) = history.incarnation
+                      AND json_extract(
+                            materialization.payload_json,
+                            '$.materialization.entity_id'
+                          ) = history.entity_id
+                )
+            )
          LIMIT 1",
         "SELECT 1
          FROM coordination_create_receipts receipt
@@ -769,12 +817,19 @@ mod tests {
     use super::super::{
         bootstrap::NormalizedBootstrapImport,
         bootstrap_tests::{canonical_projects, child_entry, project_entry, strict_packet},
+        command_boundary::{CoordinationCommandBoundary, PublishDocumentRevision},
         domain::{
-            CanonicalRepositoryRoot, CommandId, EntityId, NormalizedCommand, Title,
-            WorkspaceAllocationCursor, WorkspaceDisplayLabel, WorkspaceProvenanceKey,
+            AssignmentId, CanonicalRepositoryRoot, CommandId, EntityId, GitOperationId,
+            NormalizedCommand, PlanningSnapshotId, Title, WorkspaceAllocationCursor,
+            WorkspaceDisplayLabel, WorkspaceProvenanceKey,
         },
+        git_publication::{PublicationTarget, RemoteName},
+        lifecycle::sequence_materialization::AuthoredCycleMaterialization,
         path::HierarchyPath,
-        role::SequenceEditInput,
+        role::{
+            CoordinatorCreateReference, SequenceEditInput,
+            control_contract::PredecessorPublicationInput,
+        },
         runtime::{CoordinationRuntimeConfig, DEFAULT_DASHBOARD_ADDRESS},
         schema::{CANONICAL_SCHEMA_IDENTITY, SchemaObject},
         sequence::AuthoredSequenceEdits,
@@ -1529,6 +1584,276 @@ mod tests {
         store
     }
 
+    async fn materialization_command(
+        store: &CoordinationStore,
+        workspace: &super::super::domain::WorkspaceId,
+        sequence: &HierarchyPath,
+        actor: &super::super::domain::FrozenWorkspaceAuthority,
+    ) -> AuthoredCycleMaterialization {
+        let cursor =
+            WorkspaceAllocationCursor::new(store.workspace_cursor(workspace).await.unwrap())
+                .unwrap();
+        let available = store
+            .sequence_availability(workspace, sequence)
+            .await
+            .unwrap()
+            .into_iter()
+            .next()
+            .expect("one ready reviewed cycle");
+        AuthoredCycleMaterialization {
+            actor_workspace: actor.provenance_key.clone(),
+            path: HierarchyPath::parse(&available.declaration.path).unwrap(),
+            expected_workspace_cursor: cursor,
+            authorization: CoordinatorCreateReference {
+                path: available.sequence_path.clone(),
+                generation: available.sequence_generation,
+                context_digest: available.sequence_digest.clone(),
+            },
+            sequence_path: sequence.clone(),
+            sequence_generation: available.sequence_generation,
+            sequence_digest: available.sequence_digest,
+            predecessor_publications: available
+                .predecessor_publications
+                .into_iter()
+                .map(|receipt| PredecessorPublicationInput {
+                    cycle_path: receipt.cycle_path,
+                    cycle_generation: receipt.cycle_generation,
+                    publication_receipt_id: receipt.publication_receipt_id,
+                    remote: receipt.remote,
+                    remote_main_commit: receipt.remote_main_commit,
+                })
+                .collect(),
+            availability_digest: available.availability_digest,
+        }
+    }
+
+    async fn create_materialized_dependency_ledger(
+        path: &Path,
+    ) -> (
+        CoordinationStore,
+        super::super::domain::WorkspaceId,
+        AuthoredCycleMaterialization,
+        super::super::domain::FrozenWorkspaceAuthority,
+    ) {
+        let store = CoordinationStore::open_isolated(path)
+            .await
+            .expect("file-backed materialization store");
+        let sequence = HierarchyPath::parse("P01/I01/S01").unwrap();
+        let repository =
+            CanonicalRepositoryRoot::normalize("/workspace/materialization-reopen").unwrap();
+        let provenance = WorkspaceProvenanceKey::for_repository(&repository);
+        let workspace = store
+            .import_test_packet(
+                strict_packet(
+                    "P01",
+                    vec![
+                        project_entry("P01"),
+                        child_entry("P01/I01", "Materialization initiative"),
+                        child_entry("P01/I01/S01", "Materialization sequence"),
+                    ],
+                    Vec::new(),
+                ),
+                repository,
+            )
+            .await
+            .unwrap();
+        let cursor = store.workspace_cursor(&workspace).await.unwrap();
+        let operations = vec![
+            serde_json::from_value::<SequenceEditInput>(json!({
+                "operation": "declare_cycle",
+                "title": "Predecessor",
+                "outcome": "Published predecessor",
+                "repository": "surgeist-agent",
+                "specification_sections": ["P09-S09.2"],
+                "entry_conditions": ["Reviewed sequence"],
+                "exit_evidence": ["Published candidate"],
+                "handoff": "Dependent"
+            }))
+            .unwrap(),
+            serde_json::from_value::<SequenceEditInput>(json!({
+                "operation": "declare_cycle",
+                "title": "Dependent",
+                "outcome": "Dependent cycle",
+                "repository": "surgeist-agent",
+                "specification_sections": ["P09-S09.2"],
+                "entry_conditions": ["Published predecessor"],
+                "exit_evidence": ["Materialized candidate"],
+                "handoff": "Complete"
+            }))
+            .unwrap(),
+            serde_json::from_value::<SequenceEditInput>(json!({
+                "operation": "add_predecessor",
+                "cycle_path": "P01/I01/S01/C02",
+                "depends_on": "P01/I01/S01/C01"
+            }))
+            .unwrap(),
+        ];
+        let edits = AuthoredSequenceEdits::new(operations)
+            .unwrap()
+            .normalize(&sequence)
+            .unwrap();
+        store
+            .edit_sequence(
+                &workspace,
+                &sequence,
+                0,
+                Some(cursor),
+                edits,
+                None,
+                Vec::new(),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        CoordinationCommandBoundary::new(store.clone())
+            .publish_revision_in_workspace(
+                &workspace,
+                PublishDocumentRevision::new(sequence.to_string(), 1),
+            )
+            .await
+            .unwrap();
+        let connection = store.database.connect().unwrap();
+        connection
+            .sql_execute(
+                "UPDATE coordination_sequence_candidate_projection
+                 SET review_status = 'accepted'
+                 WHERE workspace_id = ? AND sequence_path = ?",
+                vec![
+                    Value::Text(workspace.to_string()),
+                    Value::Text(sequence.to_string()),
+                ],
+            )
+            .await
+            .unwrap();
+        drop(connection);
+        let actor = store
+            .workspace_for_provenance(&provenance)
+            .await
+            .unwrap()
+            .unwrap()
+            .frozen_authority();
+        let predecessor = materialization_command(&store, &workspace, &sequence, &actor).await;
+        store
+            .materialize_cycle(predecessor, actor.clone(), actor.clone())
+            .await
+            .unwrap();
+
+        CoordinationCommandBoundary::new(store.clone())
+            .publish_revision_in_workspace(
+                &workspace,
+                PublishDocumentRevision::new("P01/I01/S01/C01".into(), 0),
+            )
+            .await
+            .unwrap();
+        let connection = store.database.connect().unwrap();
+        let mut revision_rows = connection
+            .sql_query(
+                "SELECT revision_id FROM coordination_document_revisions
+                 WHERE workspace_id = ? AND entity_path = 'P01/I01/S01/C01'
+                 ORDER BY revision_number DESC LIMIT 1",
+                vec![Value::Text(workspace.to_string())],
+            )
+            .await
+            .unwrap();
+        let revision_id = revision_rows
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap();
+        let operation_id = GitOperationId::generate().to_string();
+        let snapshot_id = PlanningSnapshotId::generate().to_string();
+        let snapshot_digest = super::super::sha256::digest_hex(b"materialization-snapshot");
+        let prepared_digest = super::super::sha256::digest_hex(b"materialization-prepared");
+        let attestation_digest = super::super::sha256::digest_hex(b"materialization-attestation");
+        let target_json = serde_json::to_string(
+            &PublicationTarget::push(RemoteName::new("origin").unwrap(), "refs/heads/main")
+                .unwrap(),
+        )
+        .unwrap();
+        connection
+            .sql_execute(
+                "INSERT INTO coordination_planning_snapshots (
+                    snapshot_id, workspace_id, scope_path, content_digest, published_sequence
+                 ) VALUES (?, ?, 'P01', ?, 1)",
+                vec![
+                    Value::Text(snapshot_id.clone()),
+                    Value::Text(workspace.to_string()),
+                    Value::Text(snapshot_digest.clone()),
+                ],
+            )
+            .await
+            .unwrap();
+        connection
+            .sql_execute(
+                "INSERT INTO coordination_snapshot_revisions (
+                    snapshot_id, revision_id, entity_path
+                 ) VALUES (?, ?, 'P01/I01/S01/C01')",
+                vec![Value::Text(snapshot_id), Value::Text(revision_id)],
+            )
+            .await
+            .unwrap();
+        connection
+            .sql_execute(
+                "INSERT INTO coordination_git_operations (
+                    operation_id, workspace_id, assignment_id, project_path,
+                    operation_kind, state, prepared_digest, expected_head,
+                    resulting_commit, worktree_root, git_directory, head_reference,
+                    snapshot_digest, project_folder, target_json, external_before, failure
+                 ) VALUES (?, ?, ?, 'P01', 'publication', 'recorded', ?, ?, ?,
+                           '/repo', '/repo/.git', 'refs/heads/main', ?, NULL, ?, NULL, NULL)",
+                vec![
+                    Value::Text(operation_id.clone()),
+                    Value::Text(workspace.to_string()),
+                    Value::Text(AssignmentId::generate().to_string()),
+                    Value::Text(prepared_digest.clone()),
+                    Value::Text("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
+                    Value::Text("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
+                    Value::Text(snapshot_digest.clone()),
+                    Value::Text(target_json.clone()),
+                ],
+            )
+            .await
+            .unwrap();
+        connection
+            .sql_execute(
+                "INSERT INTO coordination_publication_attestations (
+                    attestation_digest, operation_id, project_path, publication_kind,
+                    target_json, snapshot_digest, expected_head,
+                    prepared_operation_digest, state
+                 ) VALUES (?, ?, 'P01', 'push', ?, ?, ?, ?, 'consumed')",
+                vec![
+                    Value::Text(attestation_digest),
+                    Value::Text(operation_id.clone()),
+                    Value::Text(target_json),
+                    Value::Text(snapshot_digest),
+                    Value::Text("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
+                    Value::Text(prepared_digest),
+                ],
+            )
+            .await
+            .unwrap();
+        super::super::git_journal::append_checkpoint(
+            &connection,
+            &operation_id,
+            &workspace,
+            &HierarchyPath::parse("P01/I01/S01/C01").unwrap(),
+            "publication_recorded",
+        )
+        .await
+        .unwrap();
+        drop(connection);
+
+        let dependent = materialization_command(&store, &workspace, &sequence, &actor).await;
+        assert_eq!(dependent.path.to_string(), "P01/I01/S01/C02");
+        store
+            .materialize_cycle(dependent.clone(), actor.clone(), actor.clone())
+            .await
+            .unwrap();
+        (store, workspace, dependent, actor)
+    }
+
     async fn sequence_receipt_event_sequence(store: &CoordinationStore) -> u64 {
         let connection = store.database.connect().expect("receipt read connection");
         let mut rows = connection
@@ -1547,6 +1872,260 @@ mod tests {
                 .expect("sequence event number"),
         )
         .expect("nonnegative sequence event number")
+    }
+
+    #[tokio::test]
+    async fn materialized_predecessor_and_dependent_reopen_as_exact_v8() {
+        let root = TestRoot::new("p09-c05-t07-materialization-reopen");
+        let database = root.database();
+        let (store, workspace, dependent, actor) =
+            create_materialized_dependency_ledger(&database).await;
+        drop(store);
+
+        let reopened = CoordinationStore::open_isolated(&database)
+            .await
+            .expect("materialized predecessor and dependent reopen as exact v8");
+        let connection = reopened.database.connect().unwrap();
+        let mut rows = connection
+            .sql_query(
+                "SELECT cursor FROM coordination_workspace_cursor WHERE workspace_id = ?",
+                vec![Value::Text(workspace.to_string())],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
+            5
+        );
+        drop(rows);
+        drop(connection);
+        let retry = reopened
+            .materialize_cycle(dependent, actor.clone(), actor)
+            .await
+            .expect("exact dependent retry survives reopen");
+        assert_eq!(retry.workspace_cursor, 5);
+        drop(reopened);
+    }
+
+    async fn replace_role_event_column(
+        store: &CoordinationStore,
+        update: &str,
+        values: Vec<Value>,
+    ) {
+        let connection = store.database.connect().unwrap();
+        let mut rows = connection
+            .sql_query(
+                "SELECT sql FROM sqlite_schema
+                 WHERE type = 'trigger' AND name = 'coordination_role_events_no_update'",
+                Vec::<Value>::new(),
+            )
+            .await
+            .unwrap();
+        let trigger = rows
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap();
+        drop(rows);
+        connection
+            .sql_execute_batch("DROP TRIGGER coordination_role_events_no_update")
+            .await
+            .unwrap();
+        connection.sql_execute(update, values).await.unwrap();
+        connection.sql_execute_batch(&trigger).await.unwrap();
+    }
+
+    async fn corrupt_materialization_ledger(
+        store: &CoordinationStore,
+        workspace: &super::super::domain::WorkspaceId,
+        corruption: &str,
+    ) {
+        let connection = store.database.connect().unwrap();
+        match corruption {
+            "missing_role_event" => {
+                connection
+                    .sql_execute(
+                        "INSERT INTO coordination_purge_guard (workspace_id) VALUES (?)",
+                        vec![Value::Text(workspace.to_string())],
+                    )
+                    .await
+                    .unwrap();
+                connection
+                    .sql_execute(
+                        "DELETE FROM coordination_role_events
+                         WHERE workspace_id = ? AND subject_path = 'P01/I01/S01/C02'",
+                        vec![Value::Text(workspace.to_string())],
+                    )
+                    .await
+                    .unwrap();
+                connection
+                    .sql_execute(
+                        "DELETE FROM coordination_purge_guard WHERE workspace_id = ?",
+                        vec![Value::Text(workspace.to_string())],
+                    )
+                    .await
+                    .unwrap();
+            }
+            "duplicate_role_event" => {
+                let mut rows = connection
+                    .sql_query(
+                        "SELECT historical_allocation_cursor,
+                                historical_allocation_source,
+                                historical_allocation_event_sequence,
+                                command_json, payload_json
+                         FROM coordination_role_events
+                         WHERE workspace_id = ? AND subject_path = 'P01/I01/S01/C02'",
+                        vec![Value::Text(workspace.to_string())],
+                    )
+                    .await
+                    .unwrap();
+                let row = rows.next().await.unwrap().unwrap();
+                let mut command =
+                    serde_json::from_str::<JsonValue>(&row.get::<String>(3).unwrap()).unwrap();
+                let mut payload =
+                    serde_json::from_str::<JsonValue>(&row.get::<String>(4).unwrap()).unwrap();
+                command["expected_workspace_cursor"] = json!(99);
+                payload["materialization"]["command"]["expected_workspace_cursor"] = json!(99);
+                payload["materialization"]["result"]["workspace_cursor"] = json!(100);
+                let command_json = serde_json::to_string(&command).unwrap();
+                let payload_json = serde_json::to_string(&payload).unwrap();
+                connection
+                    .sql_execute(
+                        "INSERT INTO coordination_role_events (
+                            sequence, event_id, workspace_sequence, workspace_id,
+                            historical_allocation_cursor, historical_allocation_source,
+                            historical_allocation_event_sequence, command_digest,
+                            command_kind, subject_path, command_json, payload_json
+                         ) VALUES (
+                            (SELECT MAX(sequence) + 1 FROM coordination_role_events), ?,
+                            (SELECT MAX(workspace_sequence) + 1 FROM coordination_role_events
+                             WHERE workspace_id = ?), ?, ?, ?, ?, ?, 'cycle_materialized',
+                            'P01/I01/S01/C02', ?, ?
+                         )",
+                        vec![
+                            Value::Text(Uuid::now_v7().to_string()),
+                            Value::Text(workspace.to_string()),
+                            Value::Text(workspace.to_string()),
+                            Value::Integer(row.get::<i64>(0).unwrap()),
+                            Value::Text(row.get::<String>(1).unwrap()),
+                            Value::Integer(row.get::<i64>(2).unwrap()),
+                            Value::Text(super::super::sha256::digest_hex(command_json.as_bytes())),
+                            Value::Text(command_json),
+                            Value::Text(payload_json),
+                        ],
+                    )
+                    .await
+                    .unwrap();
+            }
+            "divergent_role_event" => {
+                drop(connection);
+                replace_role_event_column(
+                    store,
+                    "UPDATE coordination_role_events
+                     SET payload_json = json_set(
+                         payload_json, '$.materialization.entity_id', ?
+                     ) WHERE workspace_id = ? AND subject_path = 'P01/I01/S01/C02'",
+                    vec![
+                        Value::Text(EntityId::generate().to_string()),
+                        Value::Text(workspace.to_string()),
+                    ],
+                )
+                .await;
+            }
+            "causal_source" => {
+                drop(connection);
+                replace_role_event_column(
+                    store,
+                    "UPDATE coordination_role_events
+                     SET historical_allocation_source = 'core'
+                     WHERE workspace_id = ? AND subject_path = 'P01/I01/S01/C02'",
+                    vec![Value::Text(workspace.to_string())],
+                )
+                .await;
+            }
+            "cursor" => {
+                connection
+                    .sql_execute(
+                        "UPDATE coordination_workspace_cursor SET cursor = cursor - 1
+                         WHERE workspace_id = ?",
+                        vec![Value::Text(workspace.to_string())],
+                    )
+                    .await
+                    .unwrap();
+            }
+            "entity" => {
+                connection
+                    .sql_execute(
+                        "UPDATE coordination_entity_projection SET title = 'Divergent cycle'
+                         WHERE workspace_id = ? AND canonical_path = 'P01/I01/S01/C02'",
+                        vec![Value::Text(workspace.to_string())],
+                    )
+                    .await
+                    .unwrap();
+            }
+            "reservation" => {
+                connection
+                    .sql_execute_batch("DROP TRIGGER coordination_allocation_history_no_delete")
+                    .await
+                    .unwrap();
+                connection
+                    .sql_execute(
+                        "DELETE FROM coordination_allocation_history
+                         WHERE workspace_id = ? AND canonical_path = 'P01/I01/S01/C02'",
+                        vec![Value::Text(workspace.to_string())],
+                    )
+                    .await
+                    .unwrap();
+                connection
+                    .sql_execute_batch(
+                        "CREATE TRIGGER coordination_allocation_history_no_delete
+                         BEFORE DELETE ON coordination_allocation_history
+                         WHEN NOT EXISTS (SELECT 1 FROM coordination_purge_guard)
+                         BEGIN
+                             SELECT RAISE(ABORT, 'coordination allocation history is immutable');
+                         END;",
+                    )
+                    .await
+                    .unwrap();
+            }
+            other => panic!("unknown materialization corruption {other}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn materialization_corruption_fails_before_open_without_mutation() {
+        for corruption in [
+            "missing_role_event",
+            "duplicate_role_event",
+            "divergent_role_event",
+            "causal_source",
+            "cursor",
+            "entity",
+            "reservation",
+        ] {
+            let root = TestRoot::new(&format!("p09-c05-t07-{corruption}"));
+            let database = root.database();
+            let (store, workspace, _, _) = create_materialized_dependency_ledger(&database).await;
+            corrupt_materialization_ledger(&store, &workspace, corruption).await;
+            drop(store);
+            let before = tree_snapshot(&root.path);
+
+            let error = match CoordinationStore::open_isolated(&database).await {
+                Ok(_) => panic!("{corruption} must fail before store publication"),
+                Err(error) => error,
+            };
+            assert!(
+                matches!(error, CoordinationStoreError::CorruptLedger { .. }),
+                "{corruption} returned {error}"
+            );
+            assert_eq!(
+                tree_snapshot(&root.path),
+                before,
+                "{corruption} rejection mutated the database family"
+            );
+        }
     }
 
     async fn sequence_receipt_result_json(store: &CoordinationStore) -> String {

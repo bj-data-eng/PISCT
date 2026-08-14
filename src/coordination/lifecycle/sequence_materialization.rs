@@ -246,6 +246,71 @@ pub(super) async fn validate_historical_materialization_authority(
     .await
 }
 
+pub(in crate::coordination) async fn validate_relational_materialization_ledger_read_only(
+    connection: &Connection,
+) -> Result<(), crate::coordination::store::CoordinationStoreError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT sequence, workspace_id, subject_path, payload_json,
+                    historical_allocation_cursor, historical_allocation_source,
+                    historical_allocation_event_sequence
+             FROM coordination_role_events
+             WHERE command_kind = 'cycle_materialized'
+             ORDER BY sequence",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        let sequence = u64::try_from(row.get::<i64>(0)?).unwrap_or(0);
+        let validation = async {
+            let workspace_id = WorkspaceId::parse(row.get::<String>(1)?)?;
+            let cycle_path = HierarchyPath::parse(&row.get::<String>(2)?)?;
+            let payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(3)?)?;
+            let RoleEventPayload::CycleMaterialized { materialization } = payload else {
+                return Err(LifecycleError::Corrupt(
+                    "cycle materialization ledger kind has the wrong payload".into(),
+                ));
+            };
+            let cached_cursor = WorkspaceAllocationCursor::from_sql(row.get::<i64>(4)?)?;
+            let source = super::HistoricalAllocationSource::parse(&row.get::<String>(5)?)?;
+            let allocation_event_sequence = super::from_i64(row.get::<i64>(6)?)?;
+            let authority = super::derive_historical_allocation_authority(
+                connection,
+                &workspace_id,
+                sequence,
+                source,
+                allocation_event_sequence,
+            )
+            .await?;
+            if cached_cursor != authority.cursor()
+                || materialization.command.expected_workspace_cursor != authority.cursor()
+            {
+                return Err(LifecycleError::Corrupt(
+                    "cycle materialization causal allocation authority diverges".into(),
+                ));
+            }
+            validate_historical_materialization_authority(
+                connection,
+                &workspace_id,
+                &cycle_path,
+                materialization.result.generation,
+                &materialization_basis(&materialization.command),
+            )
+            .await
+        }
+        .await;
+        if let Err(error) = validation {
+            return Err(
+                crate::coordination::store::CoordinationStoreError::CorruptLedger {
+                    sequence,
+                    reason: error.to_string(),
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
 fn canonical_materialization_receipt(
     event: &CycleMaterializedEvent,
 ) -> Result<CycleMaterializedReceipt, LifecycleError> {
@@ -533,7 +598,7 @@ async fn validate_historical_materialization_projection(
 
     let mut allocation_rows = connection
         .sql_query(
-            "SELECT owner_entity_id, entity_id, kind, disposition, cursor
+            "SELECT owner_entity_id, entity_id, kind, numeric_code, disposition
              FROM coordination_allocation_history
              WHERE workspace_id = ? AND incarnation = ? AND canonical_path = ? LIMIT 2",
             vec![
@@ -549,15 +614,14 @@ async fn validate_historical_materialization_projection(
     if allocation.get::<Option<String>>(0)?.as_deref() != Some(&event.parent_entity_id.to_string())
         || allocation.get::<String>(1)? != event.entity_id.to_string()
         || allocation.get::<String>(2)? != "cycle"
-        || allocation.get::<String>(3)? != "active"
-        || allocation.get::<i64>(4)? != command.expected_workspace_cursor.as_sql()
+        || allocation.get::<i64>(3)? != i64::from(command.path.numeric_code().get())
+        || allocation.get::<String>(4)? != "active"
         || allocation_rows.next().await?.is_some()
     {
         return Err(LifecycleError::Corrupt(
             "materialized cycle allocation identity diverges".into(),
         ));
     }
-
     let mut declaration_rows = connection
         .sql_query(
             "SELECT declaration_json, status, sequence_generation, sequence_digest,

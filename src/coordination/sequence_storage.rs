@@ -170,7 +170,9 @@ pub(super) async fn validate_sequence_ledger_read_only(
         .map_err(as_corrupt)?;
     let state = reduce_events(&events).map_err(as_corrupt)?;
     let expected = projection_bytes_from_state(&state).map_err(as_corrupt)?;
-    let actual = projection_bytes(connection).await.map_err(as_corrupt)?;
+    let actual = projection_bytes_for_authority(connection, None)
+        .await
+        .map_err(as_corrupt)?;
     if expected != actual {
         return Err(corrupt(0, "sequence authority and projection differ"));
     }
@@ -187,7 +189,8 @@ pub(super) async fn validated_current_graph(
     let events = read_sequence_events(connection, workspace_id, sequence_path).await?;
     let state = reduce_events(&events)?;
     let expected = projection_bytes_from_state(&state)?;
-    let actual = projection_bytes_for_sequence(connection, workspace_id, sequence_path).await?;
+    let actual =
+        projection_bytes_for_authority(connection, Some((workspace_id, sequence_path))).await?;
     if expected != actual {
         return Err(LifecycleError::Corrupt(
             "sequence authority and projection differ".into(),
@@ -1206,6 +1209,7 @@ fn projection_bytes_from_state(state: &ReducedSequenceState) -> Result<Vec<u8>, 
     .map_err(LifecycleError::Serialize)
 }
 
+#[cfg(test)]
 async fn projection_bytes(connection: &Connection) -> Result<Vec<u8>, LifecycleError> {
     projection_bytes_scoped(connection, None).await
 }
@@ -1218,9 +1222,24 @@ async fn projection_bytes_for_sequence(
     projection_bytes_scoped(connection, Some((workspace_id, sequence_path))).await
 }
 
+async fn projection_bytes_for_authority(
+    connection: &Connection,
+    scope: Option<(&WorkspaceId, &HierarchyPath)>,
+) -> Result<Vec<u8>, LifecycleError> {
+    projection_bytes_scoped_with_materialization_normalization(connection, scope, true).await
+}
+
 async fn projection_bytes_scoped(
     connection: &Connection,
     scope: Option<(&WorkspaceId, &HierarchyPath)>,
+) -> Result<Vec<u8>, LifecycleError> {
+    projection_bytes_scoped_with_materialization_normalization(connection, scope, false).await
+}
+
+async fn projection_bytes_scoped_with_materialization_normalization(
+    connection: &Connection,
+    scope: Option<(&WorkspaceId, &HierarchyPath)>,
+    normalize_materializations: bool,
 ) -> Result<Vec<u8>, LifecycleError> {
     let mut graphs = Vec::new();
     let (sql, values) = projection_query(
@@ -1243,15 +1262,33 @@ async fn projection_bytes_scoped(
         }));
     }
     let mut declarations = Vec::new();
-    let (sql, values) = projection_query(
+    let declaration_query = if normalize_materializations {
+        "SELECT declaration.workspace_id, declaration.sequence_path,
+                declaration.cycle_path, declaration.declaration_json,
+                CASE declaration.status WHEN 'materialized' THEN 'declared'
+                     ELSE declaration.status END,
+                declaration.sequence_generation, declaration.sequence_digest,
+                CASE declaration.status WHEN 'materialized' THEN NULL
+                     ELSE declaration.materialized_cycle_generation END,
+                CASE declaration.status WHEN 'materialized' THEN NULL
+                     ELSE declaration.publication_basis_json END,
+                CASE declaration.status WHEN 'materialized' THEN (
+                    SELECT event.sequence FROM coordination_sequence_events event
+                    WHERE event.workspace_id = declaration.workspace_id
+                      AND event.sequence_path = declaration.sequence_path
+                      AND event.generation = declaration.sequence_generation
+                      AND event.sequence_digest = declaration.sequence_digest
+                    LIMIT 1
+                ) ELSE declaration.last_event_sequence END
+         FROM coordination_sequence_declaration_projection declaration"
+    } else {
         "SELECT workspace_id, sequence_path, cycle_path, declaration_json,
                 status, sequence_generation, sequence_digest,
                 materialized_cycle_generation, publication_basis_json,
                 last_event_sequence
-         FROM coordination_sequence_declaration_projection",
-        "workspace_id, cycle_path",
-        scope,
-    );
+         FROM coordination_sequence_declaration_projection"
+    };
+    let (sql, values) = projection_query(declaration_query, "workspace_id, cycle_path", scope);
     let mut rows = connection.sql_query(&sql, values).await?;
     while let Some(row) = rows.next().await? {
         declarations.push(serde_json::json!({
