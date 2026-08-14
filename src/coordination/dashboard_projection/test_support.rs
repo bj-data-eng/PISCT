@@ -98,6 +98,7 @@ struct ProjectionQueryRecorder {
     revisions: Cell<usize>,
     assignments: Cell<usize>,
     dependencies: Cell<usize>,
+    review_receipts: Cell<usize>,
     findings: Cell<usize>,
     issue_validation: Cell<usize>,
     issue_totals: Cell<usize>,
@@ -108,6 +109,7 @@ struct ProjectionQueryRecorder {
     generation: Cell<usize>,
     lifecycle_stage: Cell<usize>,
     reopen: Cell<usize>,
+    cycle_declarations: Cell<usize>,
     payload_queries: Cell<usize>,
 }
 
@@ -119,6 +121,7 @@ impl ProjectionQueryRecorder {
             ProjectionQueryKind::Revisions => Some(&self.revisions),
             ProjectionQueryKind::Assignments => Some(&self.assignments),
             ProjectionQueryKind::AssignmentDependencies => Some(&self.dependencies),
+            ProjectionQueryKind::ReviewReceipts => Some(&self.review_receipts),
             ProjectionQueryKind::Findings => Some(&self.findings),
             ProjectionQueryKind::IssueValidation => Some(&self.issue_validation),
             ProjectionQueryKind::IssueTotals => Some(&self.issue_totals),
@@ -129,6 +132,7 @@ impl ProjectionQueryRecorder {
             ProjectionQueryKind::Generation => Some(&self.generation),
             ProjectionQueryKind::LifecycleStage => Some(&self.lifecycle_stage),
             ProjectionQueryKind::Reopen => Some(&self.reopen),
+            ProjectionQueryKind::CycleDeclarations => Some(&self.cycle_declarations),
         };
         if let Some(category) = category {
             category.set(category.get() + 1);
@@ -143,6 +147,7 @@ pub(super) struct RecordedProjectionQueries {
     pub(super) revisions: usize,
     pub(super) assignments: usize,
     pub(super) dependencies: usize,
+    pub(super) review_receipts: usize,
     pub(super) findings: usize,
     pub(super) issue_validation: usize,
     pub(super) issue_totals: usize,
@@ -153,6 +158,7 @@ pub(super) struct RecordedProjectionQueries {
     pub(super) generation: usize,
     pub(super) lifecycle_stage: usize,
     pub(super) reopen: usize,
+    pub(super) cycle_declarations: usize,
     pub(super) payload_queries: usize,
 }
 
@@ -180,6 +186,7 @@ where
                 revisions: recorder.revisions.get(),
                 assignments: recorder.assignments.get(),
                 dependencies: recorder.dependencies.get(),
+                review_receipts: recorder.review_receipts.get(),
                 findings: recorder.findings.get(),
                 issue_validation: recorder.issue_validation.get(),
                 issue_totals: recorder.issue_totals.get(),
@@ -190,6 +197,7 @@ where
                 generation: recorder.generation.get(),
                 lifecycle_stage: recorder.lifecycle_stage.get(),
                 reopen: recorder.reopen.get(),
+                cycle_declarations: recorder.cycle_declarations.get(),
                 payload_queries: recorder.payload_queries.get(),
             });
             (output, counts)

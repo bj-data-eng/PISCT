@@ -8,8 +8,9 @@ use super::test_support::{SnapshotCheckpoint, SnapshotTestControl, record_projec
 use super::{
     DashboardSnapshotError, ProjectionBudget, dashboard_u64, dashboard_workspace_key,
     model::{
-        DashboardAssignment, DashboardEntity, DashboardFinding, DashboardGeneration, DashboardGit,
-        DashboardIssue, DashboardProject, DashboardReopen, DashboardSnapshot, DashboardWorkspace,
+        DashboardAssignment, DashboardCycleDeclaration, DashboardEntity, DashboardFinding,
+        DashboardGeneration, DashboardGit, DashboardIssue, DashboardProject, DashboardReopen,
+        DashboardSnapshot, DashboardWorkspace,
     },
 };
 use crate::coordination::{
@@ -83,6 +84,10 @@ pub(super) const REVISIONS_TOTAL: SnapshotLimit = SnapshotLimit::new("revisions 
 pub(super) const ASSIGNMENTS_PER_PROJECT: SnapshotLimit =
     SnapshotLimit::new("assignments per project", 2_048);
 pub(super) const ASSIGNMENTS_TOTAL: SnapshotLimit = SnapshotLimit::new("assignments total", 4_096);
+pub(super) const CYCLE_DECLARATIONS_PER_PROJECT: SnapshotLimit =
+    SnapshotLimit::new("reviewed cycle declarations per project", 256);
+pub(super) const CYCLE_DECLARATIONS_TOTAL: SnapshotLimit =
+    SnapshotLimit::new("reviewed cycle declarations total", 1_024);
 pub(super) const DEPENDENCIES_PER_ASSIGNMENT: SnapshotLimit =
     SnapshotLimit::new("dependencies per assignment", 64);
 pub(super) const DEPENDENCIES_TOTAL: SnapshotLimit =
@@ -113,6 +118,7 @@ pub(super) enum ProjectionQueryKind {
     Revisions,
     Assignments,
     AssignmentDependencies,
+    ReviewReceipts,
     Findings,
     IssueValidation,
     IssueTotals,
@@ -123,6 +129,7 @@ pub(super) enum ProjectionQueryKind {
     Generation,
     LifecycleStage,
     Reopen,
+    CycleDeclarations,
 }
 
 pub(super) struct ProjectionQueries<'connection> {
@@ -180,6 +187,8 @@ struct SelectedProject {
 #[derive(Default)]
 struct ProjectPayload {
     lifecycle_stage: Option<String>,
+    accepted_reviews: BTreeMap<String, u64>,
+    cycle_declarations: Vec<DashboardCycleDeclaration>,
     entities: Vec<DashboardEntity>,
     assignments: Vec<DashboardAssignment>,
     findings: Vec<DashboardFinding>,
@@ -234,6 +243,7 @@ impl Selection {
                     title: selected.title,
                     repository_root: selected.repository_root,
                     lifecycle_stage: payload.lifecycle_stage,
+                    cycle_declarations: payload.cycle_declarations,
                     entities: payload.entities,
                     assignments: payload.assignments,
                     findings: payload.findings,
@@ -529,12 +539,15 @@ pub(super) async fn load_snapshot(
         field_budget,
     )
     .await?;
+    load_current_review_receipts(&queries, &selection, &mut payloads, budget).await?;
     load_findings(&queries, &selection, &mut payloads, budget, field_budget).await?;
     load_issues(&queries, &selection, &mut payloads, budget, field_budget).await?;
     load_verification(&queries, &selection, &mut payloads, budget, field_budget).await?;
     load_git(&queries, &selection, &mut payloads, budget, field_budget).await?;
     load_generation(&queries, &selection, &mut payloads, budget, field_budget).await?;
     load_lifecycle_stages(&queries, &selection, &mut payloads, budget, field_budget).await?;
+    derive_central_loop_facts(&mut payloads, field_budget)?;
+    load_cycle_declarations(&queries, &selection, &mut payloads, budget, field_budget).await?;
     load_reopen_states(&queries, &selection, &mut payloads, budget, field_budget).await?;
     #[cfg(test)]
     if let Some(control) = control.as_mut() {
@@ -779,15 +792,16 @@ async fn load_assignments(
         , assignment_candidates AS (
             SELECT project.workspace_id, project.project_path, project.project_ordinal,
                    action.action_id, action.target_path, action.generation, action.role,
-                   action.action_kind, action.lifecycle_stage, action.state,
+                   action.action_kind, action.lifecycle_stage, action.state, action.precedence,
                    ROW_NUMBER() OVER (
                        PARTITION BY project.workspace_id, project.project_path
                        ORDER BY action.target_path, action.generation DESC
                    ) AS collection_row
             FROM selected_projects project
             JOIN coordination_action_projection action
-              ON action.workspace_id = project.workspace_id
+             ON action.workspace_id = project.workspace_id
              AND action.project_path = project.project_path
+             AND action.invalidated_sequence IS NULL
         )
         SELECT * FROM assignment_candidates
         WHERE collection_row <= {per_project_plus_one}
@@ -804,7 +818,7 @@ async fn load_assignments(
     let mut total = 0;
     while let Some(row) = rows.next().await? {
         budget.check()?;
-        let rank = positive_ordinal(row.get::<i64>(10)?, "assignment collection row")?;
+        let rank = positive_ordinal(row.get::<i64>(11)?, "assignment collection row")?;
         if rank > ASSIGNMENTS_PER_PROJECT.maximum {
             return Err(ASSIGNMENTS_PER_PROJECT.exceeded());
         }
@@ -837,6 +851,11 @@ async fn load_assignments(
                 stage: row.get::<String>(8)?,
                 state: row.get::<String>(9)?,
                 dependencies: Vec::new(),
+                eligible: false,
+                review_level: None,
+                precedence: u32::try_from(row.get::<i64>(10)?).map_err(|_| {
+                    corrupt("dashboard assignment precedence is outside the positive u32 range")
+                })?,
             },
         });
         total += 1;
@@ -893,6 +912,7 @@ async fn load_dependencies(
             JOIN coordination_action_projection action
               ON action.workspace_id = project.workspace_id
              AND action.project_path = project.project_path
+             AND action.invalidated_sequence IS NULL
         ), selected_assignments AS MATERIALIZED (
             SELECT * FROM assignment_candidates
             WHERE assignment_row <= {assignments_per_project}
@@ -1001,6 +1021,81 @@ async fn load_dependencies(
         payloads[candidate.project_index].assignments[candidate.assignment_index]
             .dependencies
             .push(candidate.path);
+    }
+    Ok(())
+}
+
+async fn load_current_review_receipts(
+    queries: &ProjectionQueries<'_>,
+    selection: &Selection,
+    payloads: &mut [ProjectPayload],
+    budget: &ProjectionBudget,
+) -> Result<(), DashboardSnapshotError> {
+    let sql = format!(
+        r#"{}
+        , review_candidates AS (
+            SELECT project.workspace_id, project.project_path, project.project_ordinal,
+                   receipt.review_path, receipt.review_generation,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY project.workspace_id, project.project_path
+                       ORDER BY receipt.review_path, receipt.review_generation
+                   ) AS collection_row
+            FROM selected_projects project
+            JOIN coordination_review_receipt_projection receipt
+              ON receipt.workspace_id = project.workspace_id
+             AND receipt.disposition = 'accepted'
+             AND receipt.current = 1
+             AND (
+                    receipt.review_path = project.project_path
+                    OR receipt.review_path LIKE project.project_path || '/%'
+                 )
+            JOIN coordination_action_projection action
+              ON action.workspace_id = receipt.workspace_id
+             AND action.target_path = receipt.review_path
+             AND action.generation = receipt.review_generation
+             AND action.action_kind = 'review'
+             AND action.state = 'accepted'
+             AND action.invalidated_sequence IS NULL
+        )
+        SELECT * FROM review_candidates
+        WHERE collection_row <= {per_project_plus_one}
+        ORDER BY project_ordinal, collection_row
+        LIMIT {total_plus_one}"#,
+        payload_cte(),
+        per_project_plus_one = ASSIGNMENTS_PER_PROJECT.maximum + 1,
+        total_plus_one = ASSIGNMENTS_TOTAL.maximum + 1,
+    );
+    let mut rows = queries
+        .query(ProjectionQueryKind::ReviewReceipts, &sql, Vec::new())
+        .await?;
+    let mut total = 0_usize;
+    while let Some(row) = rows.next().await? {
+        budget.check()?;
+        let rank = positive_ordinal(row.get::<i64>(5)?, "current review receipt row")?;
+        if rank > ASSIGNMENTS_PER_PROJECT.maximum {
+            return Err(ASSIGNMENTS_PER_PROJECT.exceeded());
+        }
+        if total == ASSIGNMENTS_TOTAL.maximum {
+            return Err(ASSIGNMENTS_TOTAL.exceeded());
+        }
+        let project_index = selection.project_index(
+            row.get::<String>(0)?,
+            row.get::<String>(1)?,
+            row.get::<i64>(2)?,
+        )?;
+        let path = row.get::<String>(3)?;
+        parse_dashboard_path(&path, "current review receipts", "review path")?;
+        let generation = dashboard_u64(row.get::<i64>(4)?, "current review generation")?;
+        if payloads[project_index]
+            .accepted_reviews
+            .insert(path, generation)
+            .is_some()
+        {
+            return Err(corrupt(
+                "dashboard selected multiple current accepted receipts for one review path",
+            ));
+        }
+        total += 1;
     }
     Ok(())
 }
@@ -1883,6 +1978,230 @@ async fn load_lifecycle_stages(
     }
     for payload in payloads.iter() {
         field_budget.charge_optional(payload.lifecycle_stage.as_deref())?;
+    }
+    Ok(())
+}
+
+fn action_stage_is_current(project_stage: &str, action_stage: &str) -> bool {
+    project_stage == action_stage
+        || (project_stage == "implementation"
+            && matches!(
+                action_stage,
+                "task_review"
+                    | "holistic_cycle_review"
+                    | "initiative_sprawl_review"
+                    | "semver_classification"
+            ))
+}
+
+fn current_review_level(path: &str) -> Result<&'static str, DashboardSnapshotError> {
+    match parse_dashboard_path(path, "current reviews", "target path")?.kind() {
+        EntityKind::Task => Ok("task"),
+        EntityKind::Cycle => Ok("cycle"),
+        EntityKind::Initiative => Ok("initiative"),
+        EntityKind::Project => Ok("project"),
+        EntityKind::Sequence => Err(corrupt(
+            "dashboard current review action targets a sequence",
+        )),
+    }
+}
+
+fn derive_central_loop_facts(
+    payloads: &mut [ProjectPayload],
+    field_budget: &mut FieldByteBudget,
+) -> Result<(), DashboardSnapshotError> {
+    for payload in payloads {
+        let Some(project_stage) = payload.lifecycle_stage.as_deref() else {
+            continue;
+        };
+        let mut derived = Vec::with_capacity(payload.assignments.len());
+        for assignment in &payload.assignments {
+            let stage_is_current = action_stage_is_current(project_stage, &assignment.stage);
+            let review_level = if assignment.action == "review" && stage_is_current {
+                let level = current_review_level(&assignment.path)?.to_owned();
+                field_budget.charge(&level)?;
+                Some(level)
+            } else {
+                None
+            };
+
+            let selectable_state = assignment.state == "pending"
+                || (assignment.state == "returned" && assignment.stage != "reauthoring");
+            let precedence_satisfied = matches!(assignment.action.as_str(), "implement" | "review")
+                || payload.assignments.iter().all(|candidate| {
+                    candidate.precedence >= assignment.precedence || candidate.state == "accepted"
+                });
+            let dependency_receipts_current = if matches!(
+                assignment.action.as_str(),
+                "implement" | "review" | "generate" | "publish"
+            ) {
+                assignment.dependencies.iter().all(|dependency| {
+                    payload
+                        .accepted_reviews
+                        .get(dependency.as_str())
+                        .is_some_and(|generation| {
+                            payload.assignments.iter().any(|candidate| {
+                                candidate.path == *dependency
+                                    && candidate.action == "review"
+                                    && candidate.state == "accepted"
+                                    && candidate.generation == *generation
+                            })
+                        })
+                })
+            } else {
+                true
+            };
+            derived.push((
+                stage_is_current
+                    && selectable_state
+                    && precedence_satisfied
+                    && dependency_receipts_current,
+                review_level,
+            ));
+        }
+        for (assignment, (eligible, review_level)) in payload.assignments.iter_mut().zip(derived) {
+            assignment.eligible = eligible;
+            assignment.review_level = review_level;
+        }
+    }
+    Ok(())
+}
+
+struct CycleDeclarationCandidate {
+    project_index: usize,
+    order: HierarchyPath,
+    declaration: DashboardCycleDeclaration,
+}
+
+async fn load_cycle_declarations(
+    queries: &ProjectionQueries<'_>,
+    selection: &Selection,
+    payloads: &mut [ProjectPayload],
+    budget: &ProjectionBudget,
+    field_budget: &mut FieldByteBudget,
+) -> Result<(), DashboardSnapshotError> {
+    let sql = format!(
+        r#"{}
+        , declaration_candidates AS (
+            SELECT project.workspace_id, project.project_path, project.project_ordinal,
+                   candidate.sequence_path, candidate.generation,
+                   declaration.cycle_path, declaration.status,
+                   declaration.materialized_cycle_generation,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY project.workspace_id, project.project_path
+                       ORDER BY candidate.sequence_path,
+                                json_extract(reviewed.value, '$.path')
+                   ) AS collection_row
+            FROM selected_projects project
+            JOIN coordination_sequence_candidate_projection candidate
+              ON candidate.workspace_id = project.workspace_id
+             AND candidate.review_status = 'accepted'
+             AND candidate.sequence_path LIKE project.project_path || '/%'
+            JOIN json_each(candidate.candidate_json, '$.declarations') reviewed
+            LEFT JOIN coordination_sequence_declaration_projection declaration
+              ON declaration.workspace_id = candidate.workspace_id
+             AND declaration.sequence_path = candidate.sequence_path
+             AND declaration.sequence_generation = candidate.generation
+             AND declaration.sequence_digest = candidate.sequence_digest
+             AND declaration.cycle_path = json_extract(reviewed.value, '$.path')
+             AND json(declaration.declaration_json) = json(reviewed.value)
+        )
+        SELECT * FROM declaration_candidates
+        WHERE collection_row <= {per_project_plus_one}
+        ORDER BY project_ordinal, collection_row
+        LIMIT {total_plus_one}"#,
+        payload_cte(),
+        per_project_plus_one = CYCLE_DECLARATIONS_PER_PROJECT.maximum + 1,
+        total_plus_one = CYCLE_DECLARATIONS_TOTAL.maximum + 1,
+    );
+    let mut rows = queries
+        .query(ProjectionQueryKind::CycleDeclarations, &sql, Vec::new())
+        .await?;
+    let mut candidates = Vec::new();
+    let mut total = 0_usize;
+    while let Some(row) = rows.next().await? {
+        budget.check()?;
+        let rank = positive_ordinal(row.get::<i64>(8)?, "cycle declaration collection row")?;
+        if rank > CYCLE_DECLARATIONS_PER_PROJECT.maximum {
+            return Err(CYCLE_DECLARATIONS_PER_PROJECT.exceeded());
+        }
+        if total == CYCLE_DECLARATIONS_TOTAL.maximum {
+            return Err(CYCLE_DECLARATIONS_TOTAL.exceeded());
+        }
+        let project_index = selection.project_index(
+            row.get::<String>(0)?,
+            row.get::<String>(1)?,
+            row.get::<i64>(2)?,
+        )?;
+        let sequence_path = row.get::<String>(3)?;
+        let sequence = parse_dashboard_path(
+            &sequence_path,
+            "reviewed cycle declarations",
+            "sequence path",
+        )?;
+        if sequence.kind() != EntityKind::Sequence {
+            return Err(corrupt(
+                "dashboard reviewed declaration candidate is not a sequence",
+            ));
+        }
+        let cycle_path = row.get::<Option<String>>(5)?.ok_or_else(|| {
+            corrupt("dashboard accepted sequence candidate has no exact declaration projection")
+        })?;
+        let order = parse_dashboard_path(&cycle_path, "reviewed cycle declarations", "cycle path")?;
+        if order.kind() != EntityKind::Cycle || order.parent().as_ref() != Some(&sequence) {
+            return Err(corrupt(
+                "dashboard reviewed cycle declaration has the wrong sequence parent",
+            ));
+        }
+        let status = row.get::<Option<String>>(6)?.ok_or_else(|| {
+            corrupt("dashboard accepted sequence declaration has no current status")
+        })?;
+        let cycle_generation = row
+            .get::<Option<i64>>(7)?
+            .map(|value| dashboard_u64(value, "materialized cycle generation"))
+            .transpose()?;
+        let materialized = match (status.as_str(), cycle_generation) {
+            ("declared", None) => false,
+            ("materialized", Some(_)) => true,
+            _ => {
+                return Err(corrupt(
+                    "dashboard reviewed cycle declaration status is inconsistent",
+                ));
+            }
+        };
+        candidates.push(CycleDeclarationCandidate {
+            project_index,
+            order,
+            declaration: DashboardCycleDeclaration {
+                path: cycle_path,
+                sequence_path,
+                sequence_generation: dashboard_u64(
+                    row.get::<i64>(4)?,
+                    "reviewed sequence generation",
+                )?,
+                materialized,
+                cycle_generation,
+            },
+        });
+        total += 1;
+    }
+    candidates.sort_by(|left, right| {
+        left.project_index
+            .cmp(&right.project_index)
+            .then_with(|| left.order.cmp(&right.order))
+    });
+    let mut seen = BTreeSet::new();
+    for candidate in candidates {
+        if !seen.insert((candidate.project_index, candidate.order.clone())) {
+            return Err(corrupt(
+                "dashboard selected a duplicate reviewed cycle declaration",
+            ));
+        }
+        field_budget.charge(&candidate.declaration.path)?;
+        field_budget.charge(&candidate.declaration.sequence_path)?;
+        payloads[candidate.project_index]
+            .cycle_declarations
+            .push(candidate.declaration);
     }
     Ok(())
 }

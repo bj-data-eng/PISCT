@@ -642,7 +642,42 @@
       }
 
       function renderReview() {
+        const facts = routing.centralLoopPresentation(state.project);
+        const wrapper = el("div");
+        const reviews = el("div", "surface tool-list");
+        const reviewToolbar = el("div", "toolbar");
+        reviewToolbar.append(el("strong", "", "Current review state"));
+        reviewToolbar.append(el("span", "spacer"), badge(facts.reviews.length + " current"));
+        reviews.append(reviewToolbar);
+        if (!facts.reviews.length) reviews.append(el("div", "empty-inline", "No current task, cycle, initiative, or project review."));
+        facts.reviews.forEach((review) => {
+          const item = el("div", "search-result");
+          item.append(el("strong", "mono", review.path));
+          item.append(el("div", "code", review.level + " review · generation " + review.generation));
+          item.append(badge(statusLabel(review.state).label, statusLabel(review.state).variant));
+          reviews.append(item);
+        });
+        wrapper.append(reviews);
+
+        const declarations = el("div", "surface tool-list");
+        declarations.style.marginTop = "14px";
+        const declarationToolbar = el("div", "toolbar");
+        declarationToolbar.append(el("strong", "", "Reviewed cycle declarations"));
+        declarationToolbar.append(el("span", "spacer"), badge(facts.cycleDeclarations.length + " current"));
+        declarations.append(declarationToolbar);
+        if (!facts.cycleDeclarations.length) declarations.append(el("div", "empty-inline", "No current reviewed cycle declarations."));
+        facts.cycleDeclarations.forEach((declaration) => {
+          const item = el("div", "search-result");
+          item.append(el("strong", "mono", declaration.path));
+          item.append(el("div", "code", declaration.sequencePath + " · sequence generation " + declaration.sequenceGeneration));
+          item.append(badge(declaration.statusLabel, declaration.statusVariant));
+          if (declaration.cycleGeneration !== null) item.append(badge("Cycle generation " + declaration.cycleGeneration));
+          declarations.append(item);
+        });
+        wrapper.append(declarations);
+
         const shell = el("div", "surface tool-list");
+        shell.style.marginTop = "14px";
         if (!state.project.findings.length) shell.append(el("div", "empty-inline", "No planning or implementation findings."));
         state.project.findings.forEach((finding) => {
           const item = el("details"); const summary = el("summary");
@@ -652,7 +687,8 @@
           if (finding.section_id) body.append(el("div", "code", "Section " + finding.section_id));
           item.append(summary, body); shell.append(item);
         });
-        return shell;
+        wrapper.append(shell);
+        return wrapper;
       }
 
       function renderIssues() {
@@ -724,8 +760,29 @@
       }
 
       function renderAssignments() {
+        const facts = routing.centralLoopPresentation(state.project);
+        const wrapper = el("div");
+        const eligible = el("div", "surface");
+        const eligibleToolbar = el("div", "toolbar");
+        eligibleToolbar.append(el("strong", "", "Eligible actions"));
+        eligibleToolbar.append(el("span", "spacer"), badge(facts.eligibleActions.length + " current"));
+        eligible.append(eligibleToolbar);
+        if (!facts.eligibleActions.length) eligible.append(el("div", "empty-inline", "No current dependency-eligible action."));
+        facts.eligibleActions.forEach((action) => {
+          const row = el("div", "search-result");
+          row.append(el("strong", "mono", action.path));
+          row.append(el("div", "code", action.role + " / " + action.action + " · generation " + action.generation));
+          row.append(badge(statusLabel(action.state).label, statusLabel(action.state).variant));
+          eligible.append(row);
+        });
+        wrapper.append(eligible);
         const shell = el("div", "surface");
-        if (!state.project.assignments.length) return stateView("No assignments", "Coordinator checkout creates a frozen prompt, dependencies, and Git basis.");
+        shell.style.marginTop = "14px";
+        if (!state.project.assignments.length) {
+          shell.append(el("div", "empty-inline", "Coordinator checkout creates a frozen prompt, dependencies, and Git basis."));
+          wrapper.append(shell);
+          return wrapper;
+        }
         const table = el("table", "data-table");
         const head = el("tr"); ["Path","Role / action","State","Dependencies","Prompt"].forEach((name) => head.append(el("th", "", name)));
         const thead = el("thead"); thead.append(head); table.append(thead);
@@ -738,7 +795,7 @@
           row.append(el("td", "", assignment.state === "checked_out" ? "Frozen and digest-bound" : "Available after checkout"));
           body.append(row);
         });
-        table.append(body); shell.append(table); return shell;
+        table.append(body); shell.append(table); wrapper.append(shell); return wrapper;
       }
 
       function renderVerification() {

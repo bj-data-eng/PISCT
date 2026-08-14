@@ -121,6 +121,7 @@ pub(in crate::coordination) struct DashboardProject {
     pub title: String,
     pub repository_root: String,
     pub lifecycle_stage: Option<String>,
+    pub cycle_declarations: Vec<DashboardCycleDeclaration>,
     pub entities: Vec<DashboardEntity>,
     pub assignments: Vec<DashboardAssignment>,
     pub findings: Vec<DashboardFinding>,
@@ -164,6 +165,21 @@ pub(in crate::coordination) struct DashboardAssignment {
     pub stage: String,
     pub state: String,
     pub dependencies: Vec<String>,
+    pub eligible: bool,
+    pub review_level: Option<String>,
+    #[serde(skip)]
+    pub precedence: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(in crate::coordination) struct DashboardCycleDeclaration {
+    pub path: String,
+    pub sequence_path: String,
+    #[serde(serialize_with = "serialize_u64_decimal")]
+    pub sequence_generation: u64,
+    pub materialized: bool,
+    #[serde(serialize_with = "serialize_optional_u64_decimal")]
+    pub cycle_generation: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -252,6 +268,7 @@ mod tests {
             title: "Project".to_owned(),
             repository_root: "/workspace/project".to_owned(),
             lifecycle_stage: Some("reauthoring".to_owned()),
+            cycle_declarations: Vec::new(),
             entities: vec![DashboardEntity {
                 path: "P01".to_owned(),
                 parent_path: None,

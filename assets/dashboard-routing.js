@@ -122,7 +122,52 @@
     };
   }
 
+  function centralLoopPresentation(project) {
+    var assignments = project && Array.isArray(project.assignments)
+      ? project.assignments
+      : [];
+    var eligibleActions = assignments.filter(function (assignment) {
+      return assignment.eligible === true;
+    }).map(function (assignment) {
+      return {
+        path: assignment.path,
+        generation: assignment.generation,
+        role: assignment.role,
+        action: assignment.action,
+        state: assignment.state
+      };
+    });
+    var reviews = assignments.filter(function (assignment) {
+      return typeof assignment.review_level === "string";
+    }).map(function (assignment) {
+      return {
+        path: assignment.path,
+        generation: assignment.generation,
+        level: assignment.review_level,
+        state: assignment.state
+      };
+    });
+    var cycleDeclarations = project && Array.isArray(project.cycle_declarations)
+      ? project.cycle_declarations.map(function (declaration) {
+        return {
+          path: declaration.path,
+          sequencePath: declaration.sequence_path,
+          sequenceGeneration: declaration.sequence_generation,
+          statusLabel: declaration.materialized ? "Materialized" : "Awaiting materialization",
+          statusVariant: declaration.materialized ? "accepted" : "pending",
+          cycleGeneration: declaration.cycle_generation
+        };
+      })
+      : [];
+    return {
+      eligibleActions: eligibleActions,
+      reviews: reviews,
+      cycleDeclarations: cycleDeclarations
+    };
+  }
+
   return {
+    centralLoopPresentation: centralLoopPresentation,
     issueCountPresentation: issueCountPresentation,
     issueLayout: issueLayout,
     issueRowsForSelection: issueRowsForSelection,

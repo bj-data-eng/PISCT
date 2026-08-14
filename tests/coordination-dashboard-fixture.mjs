@@ -303,6 +303,13 @@ async function main() {
     assert.equal(body.workspaces[0].title, "surgeist-agent");
     const project = body.workspaces[0].projects[0];
     assert.equal(project.path, "P01");
+    assert.ok(project.assignments.every((assignment) =>
+      typeof assignment.eligible === "boolean"));
+    assert.ok(project.assignments.every((assignment) =>
+      assignment.review_level === null || typeof assignment.review_level === "string"));
+    assert.deepEqual(project.cycle_declarations, []);
+    assert.equal(JSON.stringify(project.assignments).includes("checkout_request"), false);
+    assert.equal(JSON.stringify(project.cycle_declarations).includes("materialize_request"), false);
     assert.equal(project.issue_total, "1");
     assert.equal(project.issues_truncated, false);
     assert.equal(project.issues.length, 1);

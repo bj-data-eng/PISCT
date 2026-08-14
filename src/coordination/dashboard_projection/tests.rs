@@ -120,6 +120,239 @@ async fn ordinary_fixture_preserves_dashboard_json_meaning_after_extraction() {
 }
 
 #[tokio::test]
+async fn dashboard_projects_current_eligible_review_and_materialization_facts_read_only() {
+    let store = empty_store_with_projects(1).await;
+    let connection = store.database.connect().expect("fixture connection");
+    let first_declaration = serde_json::json!({
+        "path": "P01/I01/S01/C01",
+        "title": "Awaiting materialization",
+        "outcome": "First outcome",
+        "repository": "surgeist-agent",
+        "specification_sections": ["P09-S04"],
+        "entry_conditions": ["reviewed"],
+        "exit_evidence": ["materialized"],
+        "handoff": "none"
+    });
+    let second_declaration = serde_json::json!({
+        "path": "P01/I01/S01/C02",
+        "title": "Already materialized",
+        "outcome": "Second outcome",
+        "repository": "surgeist-agent",
+        "specification_sections": ["P09-S04"],
+        "entry_conditions": ["reviewed"],
+        "exit_evidence": ["materialized"],
+        "handoff": "none"
+    });
+    let candidate = serde_json::json!({
+        "sequence_path": "P01/I01/S01",
+        "generation": 3,
+        "revision_path": "P01/I01/S01/V03",
+        "sequence_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "declarations": [first_declaration, second_declaration],
+        "edges": [],
+        "markdown": "reviewed sequence"
+    });
+    connection
+        .sql_execute(
+            "INSERT INTO coordination_action_projection (
+                 action_id, workspace_id, project_path, target_path, generation, role,
+                 action_kind, lifecycle_stage, state, precedence, assignment_id,
+                 planning_snapshot_id, planning_snapshot_digest, invalidated_sequence,
+                 last_sequence
+             ) VALUES (
+                 'dashboard-current-review', 'workspace-0000', 'P01',
+                 'P01/I01/S01/C01/T01', 4, 'reviewer', 'review', 'task_review',
+                 'pending', 1, NULL, NULL, NULL, NULL, 7
+             )",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("current review action fixture");
+    connection
+        .sql_execute(
+            "INSERT INTO coordination_sequence_candidate_projection (
+                 workspace_id, sequence_path, generation, revision_id, sequence_digest,
+                 candidate_json, review_status, last_event_sequence
+             ) VALUES (
+                 'workspace-0000', 'P01/I01/S01', 3, 'sequence-revision',
+                 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                 ?, 'accepted', 8
+             )",
+            vec![Value::Text(candidate.to_string())],
+        )
+        .await
+        .expect("accepted sequence candidate fixture");
+    for (declaration, status, cycle_generation, publication_basis) in [
+        (&first_declaration, "declared", None, None),
+        (
+            &second_declaration,
+            "materialized",
+            Some(Value::Integer(1)),
+            Some(Value::Text("{}".to_owned())),
+        ),
+    ] {
+        connection
+            .sql_execute(
+                "INSERT INTO coordination_sequence_declaration_projection (
+                     workspace_id, sequence_path, cycle_path, declaration_json, status,
+                     sequence_generation, sequence_digest, materialized_cycle_generation,
+                     publication_basis_json, last_event_sequence
+                 ) VALUES (
+                     'workspace-0000', 'P01/I01/S01', ?, ?, ?, 3,
+                     'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                     ?, ?, 8
+                 )",
+                vec![
+                    Value::Text(declaration["path"].as_str().unwrap().to_owned()),
+                    Value::Text(declaration.to_string()),
+                    Value::Text(status.to_owned()),
+                    cycle_generation.unwrap_or(Value::Null),
+                    publication_basis.unwrap_or(Value::Null),
+                ],
+            )
+            .await
+            .expect("reviewed declaration fixture");
+    }
+    let mut before_rows = connection
+        .sql_query(
+            "SELECT COUNT(*),
+                    SUM(CASE WHEN status = 'materialized' THEN 1 ELSE 0 END)
+             FROM coordination_sequence_declaration_projection",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("declaration census before projection");
+    let before_row = before_rows
+        .next()
+        .await
+        .expect("declaration census row")
+        .expect("declaration census value");
+    let before = (
+        before_row.get::<i64>(0).expect("declaration count"),
+        before_row.get::<i64>(1).expect("materialized count"),
+    );
+
+    let projected = serde_json::to_value(expect_snapshot(&store).await).expect("dashboard JSON");
+    let project = &projected["workspaces"][0]["projects"][0];
+
+    assert_eq!(project["assignments"][0]["eligible"], true);
+    assert_eq!(project["assignments"][0]["review_level"], "task");
+    assert_eq!(project["assignments"][0]["path"], "P01/I01/S01/C01/T01");
+    assert_eq!(project["assignments"][0]["generation"], 4);
+    assert_eq!(project["assignments"][0]["state"], "pending");
+    assert_eq!(
+        project["cycle_declarations"],
+        serde_json::json!([
+            {
+                "path": "P01/I01/S01/C01",
+                "sequence_path": "P01/I01/S01",
+                "sequence_generation": "3",
+                "materialized": false,
+                "cycle_generation": null
+            },
+            {
+                "path": "P01/I01/S01/C02",
+                "sequence_path": "P01/I01/S01",
+                "sequence_generation": "3",
+                "materialized": true,
+                "cycle_generation": "1"
+            }
+        ])
+    );
+    let mut after_rows = connection
+        .sql_query(
+            "SELECT COUNT(*),
+                    SUM(CASE WHEN status = 'materialized' THEN 1 ELSE 0 END)
+             FROM coordination_sequence_declaration_projection",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("declaration census after projection");
+    let after_row = after_rows
+        .next()
+        .await
+        .expect("declaration census row")
+        .expect("declaration census value");
+    let after = (
+        after_row.get::<i64>(0).expect("declaration count"),
+        after_row.get::<i64>(1).expect("materialized count"),
+    );
+    assert_eq!(
+        before, after,
+        "dashboard projection must not write declaration state"
+    );
+}
+
+#[tokio::test]
+async fn dashboard_reviewed_cycle_declarations_fail_at_first_excess_row() {
+    let store = empty_store_with_projects(1).await;
+    let connection = store.database.connect().expect("fixture connection");
+    let mut declarations = Vec::new();
+    for number in 1..=257 {
+        let declaration = serde_json::json!({
+            "path": format!("P01/I01/S01/C{number:02}"),
+            "title": format!("Cycle {number}"),
+            "outcome": "Bounded dashboard projection",
+            "repository": "surgeist-agent",
+            "specification_sections": ["P09-S04"],
+            "entry_conditions": ["reviewed"],
+            "exit_evidence": ["materialized"],
+            "handoff": "none"
+        });
+        connection
+            .sql_execute(
+                "INSERT INTO coordination_sequence_declaration_projection (
+                     workspace_id, sequence_path, cycle_path, declaration_json, status,
+                     sequence_generation, sequence_digest, materialized_cycle_generation,
+                     publication_basis_json, last_event_sequence
+                 ) VALUES (
+                     'workspace-0000', 'P01/I01/S01', ?, ?, 'declared', 1,
+                     'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                     NULL, NULL, 1
+                 )",
+                vec![
+                    Value::Text(declaration["path"].as_str().unwrap().to_owned()),
+                    Value::Text(declaration.to_string()),
+                ],
+            )
+            .await
+            .expect("reviewed declaration bound fixture");
+        declarations.push(declaration);
+    }
+    let candidate = serde_json::json!({
+        "sequence_path": "P01/I01/S01",
+        "generation": 1,
+        "revision_path": "P01/I01/S01/V01",
+        "sequence_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "declarations": declarations,
+        "edges": [],
+        "markdown": "oversized reviewed sequence"
+    });
+    connection
+        .sql_execute(
+            "INSERT INTO coordination_sequence_candidate_projection (
+                 workspace_id, sequence_path, generation, revision_id, sequence_digest,
+                 candidate_json, review_status, last_event_sequence
+             ) VALUES (
+                 'workspace-0000', 'P01/I01/S01', 1, 'sequence-revision',
+                 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                 ?, 'accepted', 1
+             )",
+            vec![Value::Text(candidate.to_string())],
+        )
+        .await
+        .expect("accepted sequence bound fixture");
+
+    assert!(matches!(
+        non_expiring_snapshot(&store).await,
+        Err(DashboardSnapshotError::SnapshotLimitExceeded {
+            collection: "reviewed cycle declarations per project",
+            limit: 256,
+        })
+    ));
+}
+
+#[tokio::test]
 async fn dashboard_issue_projection_orders_bounds_and_separates_findings() {
     let store = empty_store_with_projects(11).await;
     insert_linked_assignments(&store, 0, 1).await;
@@ -819,6 +1052,7 @@ async fn selected_project_payload_query_count_is_fixed_at_maximum_population() {
             revisions: 1,
             assignments: 1,
             dependencies: 1,
+            review_receipts: 1,
             findings: 1,
             issue_validation: 2,
             issue_totals: 1,
@@ -829,7 +1063,8 @@ async fn selected_project_payload_query_count_is_fixed_at_maximum_population() {
             generation: 1,
             lifecycle_stage: 1,
             reopen: 1,
-            payload_queries: 15,
+            cycle_declarations: 1,
+            payload_queries: 17,
         }
     );
     assert_eq!(one_queries, maximum_queries);

@@ -202,3 +202,38 @@ test("presents selected-item reopen state explicitly and without an action", () 
     active: true
   });
 });
+
+test("presents bounded current central-loop facts without mutation affordances", () => {
+  const facts = routing.centralLoopPresentation({
+    assignments: [{
+      path: "P01/I01/S01/C01/T01", generation: "4", role: "reviewer",
+      action: "review", state: "pending", eligible: true, review_level: "task"
+    }],
+    cycle_declarations: [{
+      path: "P01/I01/S01/C01", sequence_path: "P01/I01/S01",
+      sequence_generation: "3", materialized: false, cycle_generation: null
+    }, {
+      path: "P01/I01/S01/C02", sequence_path: "P01/I01/S01",
+      sequence_generation: "3", materialized: true, cycle_generation: "1"
+    }]
+  });
+
+  assert.deepEqual(facts.eligibleActions, [{
+    path: "P01/I01/S01/C01/T01", generation: "4", role: "reviewer",
+    action: "review", state: "pending"
+  }]);
+  assert.deepEqual(facts.reviews, [{
+    path: "P01/I01/S01/C01/T01", generation: "4", level: "task", state: "pending"
+  }]);
+  assert.deepEqual(facts.cycleDeclarations, [{
+    path: "P01/I01/S01/C01", sequencePath: "P01/I01/S01",
+    sequenceGeneration: "3", statusLabel: "Awaiting materialization", statusVariant: "pending",
+    cycleGeneration: null
+  }, {
+    path: "P01/I01/S01/C02", sequencePath: "P01/I01/S01",
+    sequenceGeneration: "3", statusLabel: "Materialized", statusVariant: "accepted",
+    cycleGeneration: "1"
+  }]);
+  assert.equal(JSON.stringify(facts).includes("checkout_request"), false);
+  assert.equal(JSON.stringify(facts).includes("materialize_request"), false);
+});
