@@ -1999,6 +1999,10 @@ impl CoordinationStore {
             MutationClassification::RebuildProjections,
         )
         .await?;
+        super::lifecycle::sequence_materialization::validate_rebuild_materialization_ledger_read_only(
+            &transaction,
+        )
+        .await?;
         super::transaction_boundary::enter_projection_rebuild_guard(&transaction).await?;
         super::parent_reauthoring_storage::clear_for_rebuild(&transaction).await?;
         super::issue_storage::clear_for_rebuild(&transaction).await?;

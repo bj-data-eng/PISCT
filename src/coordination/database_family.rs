@@ -1937,6 +1937,54 @@ mod tests {
         connection.sql_execute_batch(&trigger).await.unwrap();
     }
 
+    async fn database_census(store: &CoordinationStore) -> Vec<u8> {
+        let connection = store.database.connect().expect("census connection");
+        let mut table_rows = connection
+            .sql_query(
+                "SELECT name FROM sqlite_schema
+                 WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+                 ORDER BY name",
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("census table query");
+        let mut tables = Vec::new();
+        while let Some(row) = table_rows.next().await.expect("census table row") {
+            tables.push(row.get::<String>(0).expect("census table name"));
+        }
+        drop(table_rows);
+
+        let mut census = Vec::new();
+        for table in tables {
+            let query = format!("SELECT * FROM {table} ORDER BY rowid");
+            let mut rows = connection
+                .sql_query(&query, Vec::<Value>::new())
+                .await
+                .expect("census row query");
+            let mut table_census = Vec::new();
+            while let Some(row) = rows.next().await.expect("census row") {
+                table_census.push(
+                    (0..row.column_count())
+                        .map(
+                            |column| match row.get_value(column).expect("census value") {
+                                Value::Null => JsonValue::Null,
+                                Value::Integer(value) => value.into(),
+                                Value::Real(value) => serde_json::Number::from_f64(value)
+                                    .map_or(JsonValue::Null, JsonValue::Number),
+                                Value::Text(value) => value.into(),
+                                Value::Blob(value) => {
+                                    value.into_iter().map(JsonValue::from).collect()
+                                }
+                            },
+                        )
+                        .collect::<Vec<_>>(),
+                );
+            }
+            census.push((table, table_census));
+        }
+        serde_json::to_vec(&census).expect("canonical database census")
+    }
+
     async fn corrupt_materialization_ledger(
         store: &CoordinationStore,
         workspace: &super::super::domain::WorkspaceId,
@@ -2045,6 +2093,29 @@ mod tests {
                 )
                 .await;
             }
+            "causal_sequence" => {
+                drop(connection);
+                replace_role_event_column(
+                    store,
+                    "UPDATE coordination_role_events
+                     SET historical_allocation_event_sequence =
+                         historical_allocation_event_sequence + 1
+                     WHERE workspace_id = ? AND subject_path = 'P01/I01/S01/C02'",
+                    vec![Value::Text(workspace.to_string())],
+                )
+                .await;
+            }
+            "causal_cursor" => {
+                drop(connection);
+                replace_role_event_column(
+                    store,
+                    "UPDATE coordination_role_events
+                     SET historical_allocation_cursor = historical_allocation_cursor - 1
+                     WHERE workspace_id = ? AND subject_path = 'P01/I01/S01/C02'",
+                    vec![Value::Text(workspace.to_string())],
+                )
+                .await;
+            }
             "cursor" => {
                 connection
                     .sql_execute(
@@ -2091,6 +2162,48 @@ mod tests {
                     .unwrap();
             }
             other => panic!("unknown materialization corruption {other}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn materialization_causal_corruption_rejects_rebuild_and_startup_without_mutation() {
+        for corruption in ["causal_source", "causal_sequence", "causal_cursor"] {
+            let root = TestRoot::new(&format!("p09-c05-t07-rebuild-{corruption}"));
+            let database = root.database();
+            let (store, workspace, _, _) = create_materialized_dependency_ledger(&database).await;
+            corrupt_materialization_ledger(&store, &workspace, corruption).await;
+            let before_rebuild = database_census(&store).await;
+
+            let rebuild_error = store
+                .rebuild_projections()
+                .await
+                .expect_err("causal corruption must reject rebuild");
+            assert!(
+                matches!(rebuild_error, CoordinationStoreError::CorruptLedger { .. }),
+                "{corruption} rebuild returned {rebuild_error}"
+            );
+            assert_eq!(
+                database_census(&store).await,
+                before_rebuild,
+                "{corruption} rebuild mutated the database before rejection"
+            );
+            drop(store);
+            let before_startup = tree_snapshot(&root.path);
+
+            let startup_error = match CoordinationStore::open_isolated(&database).await {
+                Ok(_) => panic!("{corruption} must fail before store publication"),
+                Err(error) => error,
+            };
+            assert_eq!(
+                startup_error.to_string(),
+                rebuild_error.to_string(),
+                "{corruption} startup and rebuild validation diverged"
+            );
+            assert_eq!(
+                tree_snapshot(&root.path),
+                before_startup,
+                "{corruption} startup rejection mutated the database family"
+            );
         }
     }
 

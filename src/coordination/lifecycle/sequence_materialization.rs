@@ -178,6 +178,32 @@ pub(super) async fn validate_historical_materialization_authority(
     cycle_generation: u64,
     expected_basis: &SequenceMaterializationBasis,
 ) -> Result<(), LifecycleError> {
+    validate_historical_materialization_authority_with_scope(
+        connection,
+        workspace_id,
+        cycle_path,
+        cycle_generation,
+        expected_basis,
+        MaterializationValidationScope::LedgerAndProjection,
+    )
+    .await
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MaterializationValidationScope {
+    #[cfg(test)]
+    LedgerOnly,
+    LedgerAndProjection,
+}
+
+async fn validate_historical_materialization_authority_with_scope(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    cycle_path: &HierarchyPath,
+    cycle_generation: u64,
+    expected_basis: &SequenceMaterializationBasis,
+    scope: MaterializationValidationScope,
+) -> Result<(), LifecycleError> {
     super::decode_role_events(connection).await?;
     let mut rows = connection
         .sql_query(
@@ -235,19 +261,44 @@ pub(super) async fn validate_historical_materialization_authority(
         ));
     }
     validate_materialization_event(workspace_id, &materialization)?;
-    validate_historical_materialization_projection(
-        connection,
-        workspace_id,
-        &materialization,
-        &event_id,
-        event_sequence,
-        workspace_sequence,
-    )
-    .await
+    if scope == MaterializationValidationScope::LedgerAndProjection {
+        validate_historical_materialization_projection(
+            connection,
+            workspace_id,
+            &materialization,
+            &event_id,
+            event_sequence,
+            workspace_sequence,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 pub(in crate::coordination) async fn validate_relational_materialization_ledger_read_only(
     connection: &Connection,
+) -> Result<(), crate::coordination::store::CoordinationStoreError> {
+    validate_materialization_ledger_read_only(
+        connection,
+        MaterializationValidationScope::LedgerAndProjection,
+    )
+    .await
+}
+
+#[cfg(test)]
+pub(in crate::coordination) async fn validate_rebuild_materialization_ledger_read_only(
+    connection: &Connection,
+) -> Result<(), crate::coordination::store::CoordinationStoreError> {
+    validate_materialization_ledger_read_only(
+        connection,
+        MaterializationValidationScope::LedgerOnly,
+    )
+    .await
+}
+
+async fn validate_materialization_ledger_read_only(
+    connection: &Connection,
+    scope: MaterializationValidationScope,
 ) -> Result<(), crate::coordination::store::CoordinationStoreError> {
     let mut rows = connection
         .sql_query(
@@ -289,12 +340,13 @@ pub(in crate::coordination) async fn validate_relational_materialization_ledger_
                     "cycle materialization causal allocation authority diverges".into(),
                 ));
             }
-            validate_historical_materialization_authority(
+            validate_historical_materialization_authority_with_scope(
                 connection,
                 &workspace_id,
                 &cycle_path,
                 materialization.result.generation,
                 &materialization_basis(&materialization.command),
+                scope,
             )
             .await
         }
