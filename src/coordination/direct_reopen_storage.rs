@@ -1,5 +1,7 @@
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
-use turso::{Builder, Connection, Value};
+use turso::{Connection, Value};
 
 use super::{
     domain::{EventId, WorkspaceId, WorkspaceIncarnationId, WorkspaceProvenanceKey},
@@ -7,7 +9,6 @@ use super::{
     role::direct_reopen_contract::{
         DirectReopenOperation, ReconciliationState, ReseededActionState,
     },
-    schema::install_current_schema,
     sha256,
     store::CoordinationStoreError,
     transaction_boundary::StoreSql as _,
@@ -52,39 +53,80 @@ pub(super) async fn exact_receipt(
     let command_digest = lookup.digest()?;
     let mut rows = connection
         .sql_query(
-            "SELECT sequence, workspace_id, command_json, command_digest,
-                    subject_path, payload_json
-             FROM coordination_role_events
-             WHERE command_kind = 'direct_reopened' AND command_digest = ?
+            "SELECT event_sequence, event_id, workspace_id
+             FROM coordination_direct_reopen_receipt_projection
+             WHERE actor_workspace = ? AND target_workspace = ?
+               AND target_incarnation = ? AND command_digest = ?
              LIMIT 2",
-            vec![Value::Text(command_digest.clone())],
+            vec![
+                Value::Text(lookup.actor_workspace.to_string()),
+                Value::Text(lookup.target_workspace.to_string()),
+                Value::Text(lookup.target_incarnation.to_string()),
+                Value::Text(command_digest.clone()),
+            ],
         )
         .await?;
     let Some(row) = rows.next().await? else {
         return Ok(None);
     };
     let sequence = from_i64(row.get::<i64>(0)?, 0)?;
-    if rows.next().await?.is_some()
-        || row.get::<String>(2)? != command_json
-        || row.get::<String>(3)? != command_digest
+    let event_id = row.get::<String>(1)?;
+    let workspace_id = row.get::<String>(2)?;
+    if rows.next().await?.is_some() {
+        return Err(corrupt(
+            sequence,
+            "direct reopen retry identity is ambiguous or divergent",
+        ));
+    }
+    let mut authority = connection
+        .sql_query(
+            "SELECT command_json, command_digest, subject_path, payload_json
+             FROM coordination_role_events
+             WHERE sequence = ? AND event_id = ? AND workspace_id = ?
+               AND command_kind = 'direct_reopened'
+             LIMIT 2",
+            vec![
+                Value::Integer(to_i64(sequence)?),
+                Value::Text(event_id),
+                Value::Text(workspace_id.clone()),
+            ],
+        )
+        .await?;
+    let authority_row = authority.next().await?.ok_or_else(|| {
+        corrupt(
+            sequence,
+            "direct reopen receipt projection has no authoritative ledger event",
+        )
+    })?;
+    if authority.next().await?.is_some()
+        || authority_row.get::<String>(0)? != command_json
+        || authority_row.get::<String>(1)? != command_digest
     {
         return Err(corrupt(
             sequence,
             "direct reopen retry identity is ambiguous or divergent",
         ));
     }
-    let envelope = serde_json::from_str::<DirectReopenEnvelope>(&row.get::<String>(5)?)
-        .map_err(|error| corrupt(sequence, format!("invalid direct reopen event: {error}")))?;
+    let envelope =
+        serde_json::from_str::<DirectReopenEnvelope>(&authority_row.get::<String>(3)?)
+            .map_err(|error| corrupt(sequence, format!("invalid direct reopen event: {error}")))?;
     let DirectReopenEnvelope::DirectReopened { receipt } = envelope;
     validate_receipt(&receipt, sequence)?;
     if DirectReopenReceiptLookup::for_receipt(&receipt) != *lookup
-        || row.get::<String>(4)? != receipt.result().path
+        || authority_row.get::<String>(2)? != receipt.result().path
     {
         return Err(corrupt(
             sequence,
             "direct reopen historical receipt basis differs from its lookup",
         ));
     }
+    validate_historical_closure_authority(
+        connection,
+        &WorkspaceId::parse(workspace_id)?,
+        &receipt,
+        sequence,
+    )
+    .await?;
     validate_read_only(connection).await?;
     Ok(Some(*receipt))
 }
@@ -131,7 +173,7 @@ pub(super) async fn apply(
                 Value::Text(receipt.actor_workspace().to_string()),
                 Value::Text(receipt.target_workspace().to_string()),
                 Value::Text(receipt.workspace_incarnation().to_string()),
-                Value::Text(receipt.command().command_digest().to_owned()),
+                Value::Text(DirectReopenReceiptLookup::for_receipt(receipt).digest()?),
                 Value::Text(command_json.clone()),
                 Value::Text(receipt.result_digest().to_owned()),
                 Value::Text(result_json.clone()),
@@ -291,25 +333,252 @@ pub(super) async fn validate_read_only(
     connection: &Connection,
 ) -> Result<(), CoordinationStoreError> {
     let events = read_events(connection).await?;
-    let scratch = Builder::new_local(":memory:").build().await?;
-    let scratch_connection = scratch.connect()?;
-    install_current_schema(&scratch_connection).await?;
-    copy_workspace_authority(connection, &scratch_connection).await?;
     for event in &events {
-        apply(
-            &scratch_connection,
-            &event.workspace_id,
-            &event.receipt,
-            &event.event_id,
-            event.sequence,
-            event.workspace_sequence,
+        validate_event_projection(connection, event).await?;
+    }
+    let projected = scalar_u64(
+        connection,
+        "SELECT COUNT(*) FROM coordination_direct_reopen_receipt_projection",
+        Vec::new(),
+    )
+    .await?;
+    if projected
+        != u64::try_from(events.len())
+            .map_err(|_| corrupt(0, "direct reopen authority event count exceeds u64"))?
+    {
+        return Err(corrupt(0, "direct reopen authority and projection differ"));
+    }
+    Ok(())
+}
+
+async fn validate_event_projection(
+    connection: &Connection,
+    event: &DirectReopenLedgerEvent,
+) -> Result<(), CoordinationStoreError> {
+    let command_json = serde_json::to_string(event.receipt.command())?;
+    let result_json = serde_json::to_string(event.receipt.result())?;
+    validate_existing_receipt_projection(
+        connection,
+        &event.workspace_id,
+        &event.receipt,
+        &event.event_id,
+        event.sequence,
+        event.workspace_sequence,
+        &command_json,
+        &result_json,
+    )
+    .await?;
+    let workspace = Value::Text(event.workspace_id.to_string());
+    let receipt_id = Value::Text(event.receipt.receipt_id().to_owned());
+    for (table, expected) in [
+        (
+            "coordination_direct_reopen_document_projection",
+            event.receipt.result().opened_reconciliation.len() + 1,
+        ),
+        (
+            "coordination_direct_reopen_review_projection",
+            event.receipt.result().invalidated_reviews.len(),
+        ),
+        (
+            "coordination_direct_reopen_action_projection",
+            event.receipt.result().reseeded_actions.len(),
+        ),
+        (
+            "coordination_direct_reopen_action_prerequisite_projection",
+            event
+                .receipt
+                .result()
+                .reseeded_actions
+                .iter()
+                .map(|row| row.waits_for.len())
+                .sum(),
+        ),
+        ("coordination_direct_reopen_currentness_projection", 1),
+    ] {
+        let count = scalar_u64(
+            connection,
+            &format!(
+                "SELECT COUNT(*) FROM {table}
+                 WHERE workspace_id = ? AND {} = ?",
+                if table == "coordination_direct_reopen_document_projection" {
+                    "receipt_id"
+                } else {
+                    "reopen_receipt_id"
+                }
+            ),
+            vec![workspace.clone(), receipt_id.clone()],
         )
         .await?;
+        if count
+            != u64::try_from(expected)
+                .map_err(|_| corrupt(event.sequence, "direct reopen projection count overflow"))?
+        {
+            return Err(corrupt(
+                event.sequence,
+                "direct reopen authority and projection differ",
+            ));
+        }
     }
-    let expected = projection_bytes(&scratch_connection).await?;
-    let actual = projection_bytes(connection).await?;
-    if expected != actual {
-        return Err(corrupt(0, "direct reopen authority and projection differ"));
+    let selected_count = scalar_u64(
+        connection,
+        "SELECT COUNT(*) FROM coordination_direct_reopen_document_projection
+         WHERE workspace_id = ? AND receipt_id = ? AND ordinal = 0
+           AND path = ? AND from_generation = ? AND document_generation = ?
+           AND state = 'authoring' AND last_event_sequence = ?",
+        vec![
+            workspace.clone(),
+            receipt_id.clone(),
+            Value::Text(event.receipt.result().path.clone()),
+            Value::Integer(to_i64(event.receipt.result().from_generation)?),
+            Value::Integer(to_i64(event.receipt.result().to_generation)?),
+            Value::Integer(to_i64(event.sequence)?),
+        ],
+    )
+    .await?;
+    if selected_count != 1 {
+        return Err(corrupt(
+            event.sequence,
+            "direct reopen authority and projection differ",
+        ));
+    }
+    for (index, row) in event
+        .receipt
+        .result()
+        .opened_reconciliation
+        .iter()
+        .enumerate()
+    {
+        let count = scalar_u64(
+            connection,
+            "SELECT COUNT(*) FROM coordination_direct_reopen_document_projection
+             WHERE workspace_id = ? AND receipt_id = ? AND ordinal = ?
+               AND path = ? AND from_generation IS NULL AND document_generation = ?
+               AND state = 'open_reconciliation' AND last_event_sequence = ?",
+            vec![
+                workspace.clone(),
+                receipt_id.clone(),
+                Value::Integer(to_i64(ordinal(index))?),
+                Value::Text(row.path.clone()),
+                Value::Integer(to_i64(row.document_generation)?),
+                Value::Integer(to_i64(event.sequence)?),
+            ],
+        )
+        .await?;
+        if count != 1 {
+            return Err(corrupt(
+                event.sequence,
+                "direct reopen authority and projection differ",
+            ));
+        }
+    }
+    for (index, row) in event
+        .receipt
+        .result()
+        .invalidated_reviews
+        .iter()
+        .enumerate()
+    {
+        let count = scalar_u64(
+            connection,
+            "SELECT COUNT(*) FROM coordination_direct_reopen_review_projection
+             WHERE workspace_id = ? AND reopen_receipt_id = ? AND ordinal = ?
+               AND path = ? AND action_generation = ? AND action_id = ?
+               AND review_receipt_id IS ? AND prior_state = ?
+               AND currentness = 'invalidated' AND last_event_sequence = ?",
+            vec![
+                workspace.clone(),
+                receipt_id.clone(),
+                Value::Integer(to_i64(ordinal(index))?),
+                Value::Text(row.path.clone()),
+                Value::Integer(to_i64(row.action_generation)?),
+                Value::Text(row.action_id.clone()),
+                row.receipt_id.clone().map_or(Value::Null, Value::Text),
+                Value::Text(enum_text(&row.prior_state)?),
+                Value::Integer(to_i64(event.sequence)?),
+            ],
+        )
+        .await?;
+        if count != 1 {
+            return Err(corrupt(
+                event.sequence,
+                "direct reopen authority and projection differ",
+            ));
+        }
+    }
+    for (index, row) in event.receipt.result().reseeded_actions.iter().enumerate() {
+        let action_ordinal = ordinal(index);
+        let count = scalar_u64(
+            connection,
+            "SELECT COUNT(*) FROM coordination_direct_reopen_action_projection
+             WHERE workspace_id = ? AND reopen_receipt_id = ? AND ordinal = ?
+               AND path = ? AND action_generation = ? AND action_id = ?
+               AND state = 'pending' AND last_event_sequence = ?",
+            vec![
+                workspace.clone(),
+                receipt_id.clone(),
+                Value::Integer(to_i64(action_ordinal)?),
+                Value::Text(row.path.clone()),
+                Value::Integer(to_i64(row.action_generation)?),
+                Value::Text(row.action_id.clone()),
+                Value::Integer(to_i64(event.sequence)?),
+            ],
+        )
+        .await?;
+        if count != 1 {
+            return Err(corrupt(
+                event.sequence,
+                "direct reopen authority and projection differ",
+            ));
+        }
+        for (prerequisite_index, prerequisite) in row.waits_for.iter().enumerate() {
+            let count = scalar_u64(
+                connection,
+                "SELECT COUNT(*) FROM coordination_direct_reopen_action_prerequisite_projection
+                 WHERE workspace_id = ? AND reopen_receipt_id = ? AND action_ordinal = ?
+                   AND prerequisite_ordinal = ? AND prerequisite_receipt_id = ?",
+                vec![
+                    workspace.clone(),
+                    receipt_id.clone(),
+                    Value::Integer(to_i64(action_ordinal)?),
+                    Value::Integer(to_i64(ordinal(prerequisite_index))?),
+                    Value::Text(prerequisite.clone()),
+                ],
+            )
+            .await?;
+            if count != 1 {
+                return Err(corrupt(
+                    event.sequence,
+                    "direct reopen authority and projection differ",
+                ));
+            }
+        }
+    }
+    let currentness = scalar_u64(
+        connection,
+        "SELECT COUNT(*) FROM coordination_direct_reopen_currentness_projection
+         WHERE workspace_id = ? AND reopen_receipt_id = ? AND project_path = ?
+           AND selected_path = ? AND from_generation = ? AND to_generation = ?
+           AND selected_document_currentness = 'current'
+           AND affected_review_currentness = 'invalidated'
+           AND retained_sibling_currentness = 'current'
+           AND project_generation_currentness = 'invalidated'
+           AND publication_currentness = 'invalidated' AND last_event_sequence = ?",
+        vec![
+            workspace,
+            receipt_id,
+            Value::Text(event.receipt.result().project_path.clone()),
+            Value::Text(event.receipt.result().path.clone()),
+            Value::Integer(to_i64(event.receipt.result().from_generation)?),
+            Value::Integer(to_i64(event.receipt.result().to_generation)?),
+            Value::Integer(to_i64(event.sequence)?),
+        ],
+    )
+    .await?;
+    if currentness != 1 {
+        return Err(corrupt(
+            event.sequence,
+            "direct reopen authority and projection differ",
+        ));
     }
     Ok(())
 }
@@ -378,6 +647,8 @@ async fn read_events(
                 "direct reopen event command and receipt authority differ",
             ));
         }
+        validate_historical_closure_authority(connection, &workspace_id, &receipt, sequence)
+            .await?;
         events.push(DirectReopenLedgerEvent {
             sequence,
             event_id,
@@ -387,6 +658,440 @@ async fn read_events(
         });
     }
     Ok(events)
+}
+
+pub(super) async fn validate_for_append(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    receipt: &StoredReopenReceipt,
+) -> Result<(), CoordinationStoreError> {
+    let next_sequence = scalar_u64(
+        connection,
+        "SELECT COALESCE(MAX(sequence), 0) + 1 FROM coordination_role_events",
+        Vec::new(),
+    )
+    .await?;
+    validate_receipt(receipt, next_sequence)?;
+    validate_current_authority(connection, workspace_id, receipt, next_sequence).await?;
+    validate_historical_closure_authority(connection, workspace_id, receipt, next_sequence).await
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct HistoricalActionBasis {
+    path: String,
+    generation: u64,
+    action_id: String,
+    state: String,
+    lifecycle_stage: String,
+    action_kind: String,
+    receipt_id: Option<String>,
+    waits_for: Vec<String>,
+}
+
+async fn validate_historical_closure_authority(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    receipt: &StoredReopenReceipt,
+    event_sequence: u64,
+) -> Result<(), CoordinationStoreError> {
+    validate_current_authority(connection, workspace_id, receipt, event_sequence).await?;
+    validate_historical_workspace_cursor(connection, workspace_id, receipt, event_sequence).await?;
+    validate_historical_document_generations(connection, workspace_id, receipt, event_sequence)
+        .await?;
+
+    let expected_actions = historical_affected_actions(connection, workspace_id, receipt).await?;
+    if expected_actions.len() != receipt.result().invalidated_reviews.len()
+        || expected_actions.len() != receipt.result().reseeded_actions.len()
+    {
+        return Err(corrupt(
+            event_sequence,
+            "direct reopen historical closure authority has missing or extra actions",
+        ));
+    }
+
+    let mut observed_invalidated = receipt
+        .result()
+        .invalidated_reviews
+        .iter()
+        .map(|row| {
+            Ok((
+                row.path.clone(),
+                row.action_generation,
+                row.action_id.clone(),
+                enum_text(&row.prior_state)?,
+                row.receipt_id.clone(),
+            ))
+        })
+        .collect::<Result<Vec<_>, CoordinationStoreError>>()?;
+    observed_invalidated.sort();
+    let mut expected_invalidated = expected_actions
+        .iter()
+        .map(|action| {
+            (
+                action.path.clone(),
+                action.generation,
+                action.action_id.clone(),
+                action.state.clone(),
+                action.receipt_id.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    expected_invalidated.sort();
+    if observed_invalidated != expected_invalidated {
+        return Err(corrupt(
+            event_sequence,
+            "direct reopen historical closure authority differs from invalidated actions",
+        ));
+    }
+
+    let mut expected_reseeded = expected_actions
+        .iter()
+        .map(|action| {
+            Ok((
+                action.path.clone(),
+                action.generation.checked_add(1).ok_or_else(|| {
+                    corrupt(event_sequence, "direct reopen action generation overflow")
+                })?,
+                action.waits_for.clone(),
+            ))
+        })
+        .collect::<Result<Vec<_>, CoordinationStoreError>>()?;
+    expected_reseeded.sort();
+    let mut observed_reseeded = receipt
+        .result()
+        .reseeded_actions
+        .iter()
+        .map(|row| {
+            (
+                row.path.clone(),
+                row.action_generation,
+                row.waits_for.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    observed_reseeded.sort();
+    if observed_reseeded != expected_reseeded {
+        return Err(corrupt(
+            event_sequence,
+            "direct reopen historical closure authority differs from reseeded prerequisites",
+        ));
+    }
+    for row in &receipt.result().reseeded_actions {
+        let collisions = scalar_u64(
+            connection,
+            "SELECT (
+                 SELECT COUNT(*) FROM coordination_action_projection WHERE action_id = ?
+             ) + (
+                 SELECT COUNT(*) FROM coordination_direct_reopen_action_projection
+                 WHERE action_id = ? AND reopen_receipt_id <> ?
+             )",
+            vec![
+                Value::Text(row.action_id.clone()),
+                Value::Text(row.action_id.clone()),
+                Value::Text(receipt.receipt_id().to_owned()),
+            ],
+        )
+        .await?;
+        if collisions != 0 {
+            return Err(corrupt(
+                event_sequence,
+                format!(
+                    "direct reopen reseeded action identity '{}' collides with historical authority ({collisions})",
+                    row.action_id
+                ),
+            ));
+        }
+    }
+
+    validate_project_generation_publication_basis(
+        connection,
+        workspace_id,
+        receipt,
+        &expected_actions,
+        event_sequence,
+    )
+    .await?;
+    validate_retained_siblings(connection, workspace_id, receipt, event_sequence).await
+}
+
+async fn validate_historical_workspace_cursor(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    receipt: &StoredReopenReceipt,
+    sequence: u64,
+) -> Result<(), CoordinationStoreError> {
+    let mut historical = connection
+        .sql_query(
+            "SELECT historical_allocation_cursor
+             FROM coordination_role_events
+             WHERE sequence = ? AND workspace_id = ?
+               AND command_kind = 'direct_reopened'
+             LIMIT 2",
+            vec![
+                Value::Integer(to_i64(sequence)?),
+                Value::Text(workspace_id.to_string()),
+            ],
+        )
+        .await?;
+    let cursor = if let Some(row) = historical.next().await? {
+        let cursor = from_i64(row.get::<i64>(0)?, sequence)?;
+        if historical.next().await?.is_some() {
+            return Err(corrupt(
+                sequence,
+                "direct reopen historical allocation authority is ambiguous",
+            ));
+        }
+        cursor
+    } else {
+        scalar_u64(
+            connection,
+            "SELECT cursor FROM coordination_workspace_cursor WHERE workspace_id = ?",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await?
+    };
+    if cursor != receipt.result().workspace_cursor {
+        return Err(corrupt(
+            sequence,
+            "direct reopen historical closure authority has a stale workspace cursor",
+        ));
+    }
+    Ok(())
+}
+
+async fn validate_historical_document_generations(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    receipt: &StoredReopenReceipt,
+    sequence: u64,
+) -> Result<(), CoordinationStoreError> {
+    let mut documents = receipt
+        .result()
+        .opened_reconciliation
+        .iter()
+        .map(|row| (row.path.clone(), row.document_generation))
+        .collect::<Vec<_>>();
+    documents.push((
+        receipt.result().path.clone(),
+        receipt.result().from_generation,
+    ));
+    for (path, generation) in documents {
+        let document_count = scalar_u64(
+            connection,
+            "SELECT COUNT(*)
+             FROM coordination_document_projection AS document
+             JOIN coordination_entity_projection AS entity
+               ON entity.entity_id = document.entity_id
+              AND entity.workspace_id = document.workspace_id
+             WHERE document.workspace_id = ? AND entity.canonical_path = ?
+               AND entity.archived = 0",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(path.clone()),
+            ],
+        )
+        .await?;
+        if document_count != 1 {
+            return Err(corrupt(
+                sequence,
+                "direct reopen historical closure authority has a missing document",
+            ));
+        }
+        let review_generation = scalar_u64(
+            connection,
+            "SELECT COALESCE(MAX(review_generation), 0)
+             FROM coordination_review_receipt_projection
+             WHERE workspace_id = ? AND review_path = ?
+               AND disposition = 'accepted' AND current = 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(path.clone()),
+            ],
+        )
+        .await?;
+        let accepted_generation = if review_generation == 0 {
+            scalar_u64(
+                connection,
+                "SELECT COALESCE(MAX(generation), 0)
+                 FROM coordination_sequence_candidate_projection
+                 WHERE workspace_id = ? AND sequence_path = ?
+                   AND review_status = 'accepted'",
+                vec![Value::Text(workspace_id.to_string()), Value::Text(path)],
+            )
+            .await?
+        } else {
+            review_generation
+        };
+        if accepted_generation != generation {
+            return Err(corrupt(
+                sequence,
+                "direct reopen historical closure authority has a substituted document generation",
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn historical_affected_actions(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    receipt: &StoredReopenReceipt,
+) -> Result<Vec<HistoricalActionBasis>, CoordinationStoreError> {
+    let paths = receipt
+        .result()
+        .invalidated_reviews
+        .iter()
+        .map(|row| row.path.clone())
+        .collect::<BTreeSet<_>>();
+    let mut rows = connection
+        .sql_query(
+            "SELECT action.target_path, action.generation, action.action_id,
+                    action.state, action.lifecycle_stage, action.action_kind,
+                    receipt.receipt_id
+             FROM coordination_action_projection AS action
+             LEFT JOIN coordination_review_receipt_projection AS receipt
+               ON receipt.workspace_id = action.workspace_id
+              AND receipt.action_id = action.action_id
+              AND receipt.disposition = 'accepted' AND receipt.current = 1
+             WHERE action.workspace_id = ? AND action.invalidated_sequence IS NULL
+               AND action.lifecycle_stage IN (
+                   'implementation', 'task_review', 'holistic_cycle_review',
+                   'initiative_sprawl_review', 'semver_classification',
+                   'generated_planning_snapshot', 'authorized_publication'
+               )
+             ORDER BY action.target_path, action.generation, action.action_id",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await?;
+    let mut actions = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let path = row.get::<String>(0)?;
+        if !paths.contains(&path) {
+            continue;
+        }
+        let action_id = row.get::<String>(2)?;
+        let generation = from_i64(row.get::<i64>(1)?, 0)?;
+        let mut prerequisites = connection
+            .sql_query(
+                "SELECT prerequisite_receipt_id
+                 FROM coordination_action_prerequisite_projection
+                 WHERE workspace_id = ? AND action_path = ?
+                   AND action_generation = ? AND action_id = ?
+                 ORDER BY prerequisite_receipt_id",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(path.clone()),
+                    Value::Integer(to_i64(generation)?),
+                    Value::Text(action_id.clone()),
+                ],
+            )
+            .await?;
+        let mut waits_for = Vec::new();
+        while let Some(prerequisite) = prerequisites.next().await? {
+            waits_for.push(prerequisite.get::<String>(0)?);
+        }
+        actions.push(HistoricalActionBasis {
+            path,
+            generation,
+            action_id,
+            state: row.get::<String>(3)?,
+            lifecycle_stage: row.get::<String>(4)?,
+            action_kind: row.get::<String>(5)?,
+            receipt_id: row.get::<Option<String>>(6)?,
+            waits_for,
+        });
+    }
+    Ok(actions)
+}
+
+async fn validate_project_generation_publication_basis(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    receipt: &StoredReopenReceipt,
+    actions: &[HistoricalActionBasis],
+    sequence: u64,
+) -> Result<(), CoordinationStoreError> {
+    for (stage, kind) in [
+        ("generated_planning_snapshot", "generate"),
+        ("authorized_publication", "publish"),
+    ] {
+        let matching = actions
+            .iter()
+            .filter(|action| {
+                action.path == receipt.result().project_path
+                    && action.lifecycle_stage == stage
+                    && action.action_kind == kind
+                    && action.state == "accepted"
+            })
+            .count();
+        if matching != 1 {
+            return Err(corrupt(
+                sequence,
+                "direct reopen historical closure authority lacks exact project generation/publication authority",
+            ));
+        }
+    }
+    let git_basis_count = scalar_u64(
+        connection,
+        "SELECT COUNT(*)
+         FROM coordination_boundary_review_basis_projection AS basis
+         JOIN coordination_review_receipt_projection AS receipt
+           ON receipt.workspace_id = basis.workspace_id
+          AND receipt.review_path = basis.review_path
+          AND receipt.review_generation = basis.review_generation
+          AND receipt.action_id = basis.action_id
+         WHERE basis.workspace_id = ? AND basis.review_path = ?
+           AND receipt.disposition = 'accepted' AND receipt.current = 1
+           AND length(basis.git_evidence_digest) = 71",
+        vec![
+            Value::Text(workspace_id.to_string()),
+            Value::Text(receipt.result().project_path.clone()),
+        ],
+    )
+    .await?;
+    if git_basis_count != 1 {
+        return Err(corrupt(
+            sequence,
+            "direct reopen historical closure authority lacks exact Git/publication basis",
+        ));
+    }
+    Ok(())
+}
+
+async fn validate_retained_siblings(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    receipt: &StoredReopenReceipt,
+    sequence: u64,
+) -> Result<(), CoordinationStoreError> {
+    let paths = receipt
+        .result()
+        .invalidated_reviews
+        .iter()
+        .map(|row| row.path.clone())
+        .collect::<BTreeSet<_>>();
+    let mut rows = connection
+        .sql_query(
+            "SELECT review_path FROM coordination_review_receipt_projection
+             WHERE workspace_id = ? AND disposition = 'accepted' AND current = 1",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await?;
+    let mut retained = 0_u64;
+    while let Some(row) = rows.next().await? {
+        if !paths.contains(&row.get::<String>(0)?) {
+            retained = retained
+                .checked_add(1)
+                .ok_or_else(|| corrupt(sequence, "retained sibling count overflow"))?;
+        }
+    }
+    if retained != receipt.result().retained_sibling_receipt_count {
+        return Err(corrupt(
+            sequence,
+            "direct reopen historical closure authority has a substituted retained-sibling count",
+        ));
+    }
+    Ok(())
 }
 
 async fn validate_current_authority(
@@ -491,7 +1196,7 @@ async fn validate_existing_receipt_projection(
         || row.get::<String>(0)? != receipt.actor_workspace().to_string()
         || row.get::<String>(1)? != receipt.target_workspace().to_string()
         || row.get::<String>(2)? != receipt.workspace_incarnation().to_string()
-        || row.get::<String>(3)? != receipt.command().command_digest()
+        || row.get::<String>(3)? != DirectReopenReceiptLookup::for_receipt(receipt).digest()?
         || row.get::<String>(4)? != command_json
         || row.get::<String>(5)? != receipt.result_digest()
         || row.get::<String>(6)? != result_json
@@ -509,37 +1214,7 @@ async fn validate_existing_receipt_projection(
     Ok(())
 }
 
-async fn copy_workspace_authority(
-    source: &Connection,
-    target: &Connection,
-) -> Result<(), CoordinationStoreError> {
-    let mut rows = source
-        .sql_query(
-            "SELECT workspace_id, provenance_key, incarnation, canonical_repository,
-                    display_label FROM coordination_workspace_runtime ORDER BY workspace_id",
-            Vec::<Value>::new(),
-        )
-        .await?;
-    while let Some(row) = rows.next().await? {
-        target
-            .sql_execute(
-                "INSERT INTO coordination_workspace_runtime (
-                    workspace_id, provenance_key, incarnation, canonical_repository,
-                    display_label
-                 ) VALUES (?, ?, ?, ?, ?)",
-                vec![
-                    Value::Text(row.get::<String>(0)?),
-                    Value::Text(row.get::<String>(1)?),
-                    Value::Text(row.get::<String>(2)?),
-                    Value::Text(row.get::<String>(3)?),
-                    Value::Text(row.get::<String>(4)?),
-                ],
-            )
-            .await?;
-    }
-    Ok(())
-}
-
+#[cfg(test)]
 pub(super) async fn projection_bytes(
     connection: &Connection,
 ) -> Result<Vec<u8>, CoordinationStoreError> {
@@ -560,6 +1235,7 @@ pub(super) async fn projection_bytes(
     Ok(serde_json::to_vec(&tables)?)
 }
 
+#[cfg(test)]
 fn projection_query(table: &str) -> &'static str {
     match table {
         "coordination_direct_reopen_receipt_projection" => {
@@ -638,6 +1314,7 @@ fn projection_tables_in_dependency_order() -> &'static [&'static str] {
     ]
 }
 
+#[cfg(test)]
 fn projection_tables_in_canonical_order() -> &'static [&'static str] {
     &[
         "coordination_direct_reopen_receipt_projection",

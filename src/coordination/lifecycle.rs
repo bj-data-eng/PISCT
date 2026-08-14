@@ -4441,6 +4441,8 @@ impl CoordinationStore {
             transaction.commit().await?;
             return Ok(existing);
         }
+        super::direct_reopen_storage::validate_for_append(&transaction, workspace_id, &receipt)
+            .await?;
         let path = receipt.command().path().clone();
         let payload = RoleEventPayload::DirectReopened {
             receipt: Box::new(receipt.clone()),
