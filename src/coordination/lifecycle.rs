@@ -82,8 +82,11 @@ use super::{
         ReservationStatusView, ReviewPageInput, RoleInput, ScopedStatusView, SnapshotBasisView,
         StatusView, SubmissionOutcome, WorkspaceStatusView,
         control_contract::{
-            AssignmentSummaryView, CheckoutDisposition, CheckoutResultAuthority,
-            CoordinatorNextResult, MAX_ASSIGNMENT_EXCERPT_BYTES,
+            AssignmentStateView, AssignmentSummaryView, CheckoutDisposition,
+            CheckoutResultAuthority, CoordinatorNextResult, InvalidatedReviewView,
+            MAX_ASSIGNMENT_EXCERPT_BYTES, PendingState, ReseededActionView,
+            ReviewReceiptDisposition, ReviewReceiptKind, ReviewReceiptView, SubmissionDisposition,
+            SubmissionReceipt, SubmittedOperation,
         },
     },
     store::{
@@ -183,6 +186,10 @@ pub(super) enum LifecycleError {
         observed: usize,
     },
     MaterializationResponseTooLarge {
+        maximum: usize,
+        observed: usize,
+    },
+    SubmissionResponseTooLarge {
         maximum: usize,
         observed: usize,
     },
@@ -340,6 +347,10 @@ impl fmt::Display for LifecycleError {
             Self::MaterializationResponseTooLarge { maximum, observed } => write!(
                 formatter,
                 "complete materialization receipt is {observed} bytes; the maximum is {maximum}"
+            ),
+            Self::SubmissionResponseTooLarge { maximum, observed } => write!(
+                formatter,
+                "complete submission receipt is {observed} bytes; the maximum is {maximum}"
             ),
             Self::IssueReferenceBackend(reason) => {
                 write!(formatter, "issue reference validation failed: {reason}")
@@ -765,6 +776,8 @@ pub(super) struct BoundaryChangesRequestedReceipt {
     pub(super) invalidated_action_ids: Vec<String>,
     pub(super) reseeded_action_ids: Vec<String>,
     pub(super) workspace_cursor: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) complete_result: Option<Box<SubmissionReceipt>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4007,65 +4020,6 @@ impl CoordinationStore {
         Ok((action, context))
     }
 
-    pub(super) async fn planning_review_effects(
-        &self,
-        workspace_id: &WorkspaceId,
-        evidence_id: &str,
-    ) -> Result<(Vec<String>, Vec<String>), LifecycleError> {
-        let connection = self.database.connect()?;
-        let mut rows = connection
-            .sql_query(
-                "SELECT payload_json FROM coordination_role_events
-                 WHERE workspace_id = ?
-                   AND command_kind IN (
-                       'planning_snapshot_returned_with_review',
-                       'planning_snapshot_accepted_with_review'
-                   )
-                 ORDER BY workspace_sequence",
-                vec![Value::Text(workspace_id.to_string())],
-            )
-            .await?;
-        let mut matched = None;
-        while let Some(row) = rows.next().await? {
-            let payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(0)?)?;
-            let effects = match payload {
-                RoleEventPayload::PlanningSnapshotReturnedWithReview { decision }
-                    if decision.result.review_report.evidence_id == evidence_id =>
-                {
-                    let reseeded = decision
-                        .replacement_author
-                        .iter()
-                        .map(|action| action.action_id.clone())
-                        .collect();
-                    Some((decision.discarded_action_ids, reseeded))
-                }
-                RoleEventPayload::PlanningSnapshotAcceptedWithReview { decision }
-                    if decision.result.review_report.evidence_id == evidence_id =>
-                {
-                    Some((
-                        decision.invalidated_action_ids,
-                        decision
-                            .replacement_actions
-                            .iter()
-                            .map(|action| action.action_id.clone())
-                            .collect(),
-                    ))
-                }
-                _ => None,
-            };
-            if let Some(effects) = effects
-                && matched.replace(effects).is_some()
-            {
-                return Err(LifecycleError::Corrupt(
-                    "planning review evidence resolves to multiple decisions".into(),
-                ));
-            }
-        }
-        matched.ok_or_else(|| {
-            LifecycleError::Corrupt("planning review evidence has no durable decision".into())
-        })
-    }
-
     pub(super) async fn current_action_for_request(
         &self,
         workspace_id: &WorkspaceId,
@@ -4351,10 +4305,7 @@ impl CoordinationStore {
         Ok((action, cursor))
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one atomic boundary correction transaction requires complete validation, invalidation, reseed, and receipt construction"
-    )]
+    #[cfg(test)]
     pub(super) async fn transition_boundary_review_changes_requested(
         &self,
         workspace_id: &WorkspaceId,
@@ -4362,6 +4313,51 @@ impl CoordinationStore {
         generation: u64,
         context_digest: &ContextDigest,
         findings: Vec<BoundaryReviewFindingInput>,
+    ) -> Result<BoundaryChangesRequestedReceipt, LifecycleError> {
+        self.transition_boundary_review_changes_requested_inner(
+            workspace_id,
+            path,
+            generation,
+            context_digest,
+            findings,
+            usize::MAX,
+        )
+        .await
+    }
+
+    pub(super) async fn transition_boundary_review_changes_requested_closed(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        generation: u64,
+        context_digest: &ContextDigest,
+        findings: Vec<BoundaryReviewFindingInput>,
+        max_response_bytes: usize,
+    ) -> Result<SubmissionReceipt, LifecycleError> {
+        self.transition_boundary_review_changes_requested_inner(
+            workspace_id,
+            path,
+            generation,
+            context_digest,
+            findings,
+            max_response_bytes,
+        )
+        .await?
+        .complete_result
+        .ok_or_else(|| {
+            LifecycleError::Corrupt("boundary submission has no complete receipt".into())
+        })
+        .map(|receipt| *receipt)
+    }
+
+    async fn transition_boundary_review_changes_requested_inner(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        generation: u64,
+        context_digest: &ContextDigest,
+        findings: Vec<BoundaryReviewFindingInput>,
+        max_response_bytes: usize,
     ) -> Result<BoundaryChangesRequestedReceipt, LifecycleError> {
         let command = normalize_boundary_changes_command(
             workspace_id,
@@ -4573,8 +4569,9 @@ impl CoordinationStore {
                     .map(|replacement| replacement.action_id.clone())
                     .collect(),
                 workspace_cursor,
+                complete_result: None,
             };
-            let correction = BoundaryReviewChangesRequested {
+            let mut correction = BoundaryReviewChangesRequested {
                 command: command.clone(),
                 result: result.clone(),
                 action,
@@ -4585,8 +4582,12 @@ impl CoordinationStore {
                 review_decision,
                 review_invalidations,
             };
+            let complete =
+                boundary_submission_receipt(&transaction, workspace_id, &correction).await?;
+            preflight_submission_receipt(&complete, max_response_bytes)?;
+            correction.result.complete_result = Some(Box::new(complete));
             let payload = RoleEventPayload::BoundaryReviewChangesRequested {
-                correction: Box::new(correction),
+                correction: Box::new(correction.clone()),
             };
             let cursor = append_role_event_with_id_in_transaction(
                 &transaction,
@@ -4603,7 +4604,7 @@ impl CoordinationStore {
                     "boundary correction receipt cursor diverges".into(),
                 ));
             }
-            Ok(result)
+            Ok(correction.result)
         }
         .await;
         match attempt {
@@ -6675,6 +6676,134 @@ async fn append_role_event_with_id_in_transaction<C: Serialize>(
         )
         .await?;
     Ok(workspace_sequence)
+}
+
+fn preflight_submission_receipt(
+    receipt: &SubmissionReceipt,
+    maximum: usize,
+) -> Result<(), LifecycleError> {
+    let observed = serde_json::to_vec(receipt)?.len();
+    if observed > maximum {
+        return Err(LifecycleError::SubmissionResponseTooLarge { maximum, observed });
+    }
+    Ok(())
+}
+
+fn stored_assignment_state(value: &str) -> Result<StoredAssignmentState, LifecycleError> {
+    match value {
+        "pending" => Ok(StoredAssignmentState::Pending),
+        "checked_out" => Ok(StoredAssignmentState::CheckedOut),
+        "blocked" => Ok(StoredAssignmentState::Blocked),
+        "completed" => Ok(StoredAssignmentState::Completed),
+        "accepted" => Ok(StoredAssignmentState::Accepted),
+        "returned" => Ok(StoredAssignmentState::Returned),
+        _ => Err(LifecycleError::Corrupt(
+            "stored assignment state is invalid".into(),
+        )),
+    }
+}
+
+async fn submission_action_rows_in_transaction(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action_ids: &[String],
+    active_action_id: Option<&str>,
+) -> Result<Vec<InvalidatedReviewView>, LifecycleError> {
+    let mut output = Vec::with_capacity(action_ids.len());
+    for action_id in action_ids {
+        let mut rows = connection
+            .sql_query(
+                "SELECT target_path, generation, state FROM coordination_action_projection
+                 WHERE workspace_id = ? AND action_id = ? LIMIT 2",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(action_id.clone()),
+                ],
+            )
+            .await?;
+        let row = rows.next().await?.ok_or_else(|| {
+            LifecycleError::Corrupt("invalidated action receipt row is missing".into())
+        })?;
+        if rows.next().await?.is_some() {
+            return Err(LifecycleError::Corrupt(
+                "invalidated action receipt row is ambiguous".into(),
+            ));
+        }
+        let state = if active_action_id == Some(action_id.as_str()) {
+            AssignmentStateInput::CheckedOut
+        } else {
+            stored_assignment_state(&row.get::<String>(2)?)?.into()
+        };
+        output.push(InvalidatedReviewView {
+            path: row.get::<String>(0)?,
+            action_generation: from_i64(row.get::<i64>(1)?)?,
+            action_id: action_id.clone(),
+            receipt_id: review_receipt_for_action_in_transaction(
+                connection,
+                workspace_id,
+                action_id,
+            )
+            .await?,
+            prior_state: state,
+        });
+    }
+    output.sort_by(|left, right| {
+        HierarchyPath::parse(&left.path)
+            .expect("stored action path was validated")
+            .cmp(&HierarchyPath::parse(&right.path).expect("stored action path was validated"))
+            .then_with(|| left.action_generation.cmp(&right.action_generation))
+            .then_with(|| left.action_id.cmp(&right.action_id))
+    });
+    Ok(output)
+}
+
+async fn review_receipt_for_action_in_transaction(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action_id: &str,
+) -> Result<Option<String>, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT receipt_id FROM coordination_review_receipt_projection
+             WHERE workspace_id = ? AND action_id = ? ORDER BY last_event_sequence DESC LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(action_id.to_owned()),
+            ],
+        )
+        .await?;
+    let receipt = rows
+        .next()
+        .await?
+        .map(|row| row.get::<String>(0))
+        .transpose()?;
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "action has multiple review receipts".into(),
+        ));
+    }
+    Ok(receipt)
+}
+
+fn reseeded_action_rows_from_actions(actions: &[ActionRecord]) -> Vec<ReseededActionView> {
+    let mut output = actions
+        .iter()
+        .map(|action| ReseededActionView {
+            path: action.target_path.to_string(),
+            action_generation: action.generation,
+            action_id: action.action_id.clone(),
+            state: PendingState::Pending,
+            waits_for: Vec::new(),
+        })
+        .collect::<Vec<_>>();
+    output.sort_by(|left, right| {
+        HierarchyPath::parse(&left.path)
+            .expect("stored action path was validated")
+            .cmp(&HierarchyPath::parse(&right.path).expect("stored action path was validated"))
+            .then_with(|| left.action_generation.cmp(&right.action_generation))
+            .then_with(|| left.action_id.cmp(&right.action_id))
+    });
+    output
 }
 
 async fn apply_role_payload(
@@ -9483,6 +9612,65 @@ async fn boundary_changes_requested_retry(
         return Ok(Some(correction.result));
     }
     Ok(None)
+}
+
+async fn boundary_submission_receipt(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    correction: &BoundaryReviewChangesRequested,
+) -> Result<SubmissionReceipt, LifecycleError> {
+    let invalidated = submission_action_rows_in_transaction(
+        connection,
+        workspace_id,
+        &correction.invalidated_action_ids,
+        Some(&correction.action.action_id),
+    )
+    .await?;
+    let reseeded = reseeded_action_rows_from_actions(&correction.replacement_actions);
+    let review_receipt = ReviewReceiptView {
+        kind: ReviewReceiptKind::Boundary,
+        disposition: ReviewReceiptDisposition::ChangesRequested,
+        frozen_basis_digest: correction.review_decision.basis.basis_digest.clone(),
+        evidence_id: correction.review_decision.evidence_id.clone(),
+        finding_ids: correction.review_decision.finding_ids.clone(),
+        finding_targets: correction
+            .review_decision
+            .findings
+            .iter()
+            .map(|finding| format!("{}/g{}", finding.task_path, finding.task_generation))
+            .collect(),
+        invalidated: invalidated.clone(),
+        reseeded: reseeded.clone(),
+    };
+    Ok(SubmissionReceipt {
+        operation: SubmittedOperation::Submitted,
+        path: correction.action.target_path.to_string(),
+        generation: correction.action.generation,
+        assignment_id: correction
+            .action
+            .assignment_id
+            .as_ref()
+            .ok_or_else(|| LifecycleError::Corrupt("boundary review has no assignment".into()))?
+            .to_string(),
+        outcome: SubmissionDisposition::ChangesRequested,
+        before: AssignmentStateView {
+            role: correction.action.role.into(),
+            action: correction.action.action.into(),
+            stage: correction.action.stage.into(),
+            state: AssignmentStateInput::CheckedOut,
+        },
+        after: AssignmentStateView {
+            role: correction.action.role.into(),
+            action: correction.action.action.into(),
+            stage: correction.action.stage.into(),
+            state: AssignmentStateInput::Returned,
+        },
+        workspace_cursor: correction.result.workspace_cursor,
+        review_receipt: Some(review_receipt),
+        invalidated,
+        reseeded,
+        prompt_request: None,
+    })
 }
 
 async fn validate_boundary_finding_targets(

@@ -127,7 +127,7 @@ async fn accept_boundary(
     (review, context)
 }
 
-async fn lifecycle_boundary_fixture() -> (
+pub(super) async fn lifecycle_boundary_fixture() -> (
     CoordinationStore,
     WorkspaceId,
     PolicyRepository,

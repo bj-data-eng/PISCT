@@ -1622,7 +1622,7 @@ pub(super) mod control_contract {
         pub(crate) detail: String,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
     pub(crate) struct SubmissionReceipt {
         pub(crate) operation: SubmittedOperation,
@@ -1645,13 +1645,13 @@ pub(super) mod control_contract {
         pub(crate) prompt_request: Option<PromptRequestGuard>,
     }
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(rename_all = "snake_case")]
     pub(crate) enum SubmittedOperation {
         Submitted,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
     pub(crate) struct AssignmentStateView {
         pub(crate) role: RoleInput,
@@ -1669,7 +1669,7 @@ pub(super) mod control_contract {
         pub(crate) context_digest: String,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
     pub(crate) struct ReviewReceiptView {
         pub(crate) kind: ReviewReceiptKind,
@@ -1682,21 +1682,21 @@ pub(super) mod control_contract {
         pub(crate) reseeded: Vec<ReseededActionView>,
     }
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(rename_all = "snake_case")]
     pub(crate) enum ReviewReceiptKind {
         Planning,
         Boundary,
     }
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(rename_all = "snake_case")]
     pub(crate) enum ReviewReceiptDisposition {
         Clean,
         ChangesRequested,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
     pub(crate) struct InvalidatedReviewView {
         pub(crate) path: String,
@@ -1708,7 +1708,7 @@ pub(super) mod control_contract {
         pub(crate) prior_state: AssignmentStateInput,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
     pub(crate) struct ReseededActionView {
         pub(crate) path: String,
@@ -1719,7 +1719,7 @@ pub(super) mod control_contract {
         pub(crate) waits_for: Vec<String>,
     }
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(rename_all = "snake_case")]
     pub(crate) enum PendingState {
         Pending,

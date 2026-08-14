@@ -1,7 +1,400 @@
 use super::planning_review_support::{complete_planning_review, planning_review_fixture};
-use super::support::caller_workspace;
+use super::support::{caller_workspace, tool_failure_json};
 use super::*;
 use crate::coordination::role::control_contract::CoordinatorSubmitRequest;
+use crate::coordination::{
+    mcp::{CoordinationServiceConfig, DashboardInfo},
+    review_graph_storage,
+    review_graph_tests::lifecycle_boundary_fixture,
+    role_tests::PolicyRepository,
+};
+
+#[derive(Debug, PartialEq, Eq)]
+struct SubmissionAtomicState {
+    role: Vec<u8>,
+    assignments: Vec<u8>,
+    reviews: Vec<u8>,
+    cursor: i64,
+    reservations: Vec<(String, Option<String>)>,
+}
+
+async fn submission_atomic_state(
+    service: &CoordinationService,
+    workspace_id: &WorkspaceId,
+) -> SubmissionAtomicState {
+    let connection = service.store.database.connect().expect("state connection");
+    let mut cursor = connection
+        .sql_query(
+            "SELECT COALESCE(MAX(workspace_sequence), 0) FROM coordination_role_events
+             WHERE workspace_id = ?",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .expect("cursor query");
+    let mut reservations = connection
+        .sql_query(
+            "SELECT canonical_root, active_assignment_id FROM coordination_git_worktrees
+             WHERE workspace_id = ? ORDER BY canonical_root",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .expect("reservation query");
+    let mut reservation_rows = Vec::new();
+    while let Some(row) = reservations.next().await.expect("reservation row") {
+        reservation_rows.push((
+            row.get::<String>(0).expect("reservation root"),
+            row.get::<Option<String>>(1).expect("reservation owner"),
+        ));
+    }
+    SubmissionAtomicState {
+        role: service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role state"),
+        assignments: service
+            .store
+            .assignment_projection_bytes()
+            .await
+            .expect("assignment state"),
+        reviews: review_graph_storage::projection_bytes(&service.store.database)
+            .await
+            .expect("review state"),
+        cursor: cursor
+            .next()
+            .await
+            .expect("cursor row")
+            .expect("cursor value")
+            .get::<i64>(0)
+            .expect("cursor integer"),
+        reservations: reservation_rows,
+    }
+}
+
+fn planning_changes_request(
+    fixture: &super::planning_review_support::PlanningReviewFixture,
+    finding_count: usize,
+) -> CoordinatorSubmitRequest {
+    let findings = fixture
+        .targets
+        .iter()
+        .take(finding_count)
+        .enumerate()
+        .map(|(index, (revision_path, section_id))| {
+            serde_json::json!({
+                "revision_path": revision_path,
+                "section_id": section_id,
+                "severity": "high",
+                "summary": format!("Atomic planning finding {index}"),
+                "detail": format!("Planning correction {index} must commit only with its complete receipt.")
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::from_value(serde_json::json!({
+        "path": fixture.assignment.path,
+        "generation": fixture.assignment.generation,
+        "context_digest": fixture.assignment.context_digest,
+        "outcome": {
+            "disposition": "changes_requested",
+            "report": {
+                "kind": "planning",
+                "disposition": "changes_requested",
+                "findings": findings
+            }
+        }
+    }))
+    .expect("planning changes request")
+}
+
+async fn planning_receipt_size(section_count: usize, finding_count: usize) -> usize {
+    let fixture =
+        super::planning_review_support::planning_review_fixture_with_sections(section_count).await;
+    let caller = caller_workspace(&fixture.repository.canonical_path()).await;
+    let receipt = fixture
+        .service
+        .submit_closed(planning_changes_request(&fixture, finding_count), &caller)
+        .await
+        .expect("planning calibration receipt");
+    serde_json::to_vec(&receipt)
+        .expect("planning receipt bytes")
+        .len()
+}
+
+fn planning_accepted_request(
+    fixture: &super::planning_review_support::PlanningReviewFixture,
+) -> CoordinatorSubmitRequest {
+    serde_json::from_value(serde_json::json!({
+        "path": fixture.assignment.path,
+        "generation": fixture.assignment.generation,
+        "context_digest": fixture.assignment.context_digest,
+        "outcome": {
+            "disposition": "accepted",
+            "report": {"kind": "planning", "disposition": "clean"}
+        }
+    }))
+    .expect("planning accepted request")
+}
+
+async fn planning_accepted_receipt_size() -> usize {
+    let fixture = planning_review_fixture().await;
+    complete_planning_review(&fixture).await;
+    let caller = caller_workspace(&fixture.repository.canonical_path()).await;
+    let receipt = fixture
+        .service
+        .submit_closed(planning_accepted_request(&fixture), &caller)
+        .await
+        .expect("planning accepted calibration receipt");
+    serde_json::to_vec(&receipt)
+        .expect("planning accepted receipt bytes")
+        .len()
+}
+
+async fn boundary_fixture() -> (
+    CoordinationService,
+    WorkspaceId,
+    PolicyRepository,
+    AssignmentView,
+    [(String, u64); 2],
+) {
+    let (store, workspace_id, repository, _cycle, review, _context, tasks) =
+        lifecycle_boundary_fixture().await;
+    let checked_out_review = store
+        .next_action(&workspace_id, &review.target_path)
+        .await
+        .expect("checked-out boundary review");
+    let assignment = store
+        .assignment_view_for_action(&checked_out_review)
+        .await
+        .expect("boundary assignment");
+    let targets =
+        tasks.map(|(_, task_review)| (task_review.target_path.to_string(), task_review.generation));
+    let service = CoordinationService::from_store(
+        store,
+        CoordinationServiceConfig {
+            dashboard: DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/dashboard".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        },
+    )
+    .expect("boundary service");
+    (service, workspace_id, repository, assignment, targets)
+}
+
+fn boundary_changes_request(
+    assignment: &AssignmentView,
+    targets: &[(String, u64)],
+) -> CoordinatorSubmitRequest {
+    let findings = targets
+        .iter()
+        .map(|target| {
+            serde_json::json!({
+                "task_path": target.0,
+                "task_generation": target.1,
+                "severity": "high",
+                "summary": "Atomic boundary finding",
+                "detail": "Boundary invalidation and reseed commit only with the complete receipt."
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::from_value(serde_json::json!({
+        "path": assignment.path,
+        "generation": assignment.generation,
+        "context_digest": assignment.context_digest,
+        "outcome": {
+            "disposition": "changes_requested",
+            "report": {
+                "kind": "boundary",
+                "disposition": "changes_requested",
+                "findings": findings
+            }
+        }
+    }))
+    .expect("boundary changes request")
+}
+
+async fn boundary_receipt_size(finding_count: usize) -> usize {
+    let (service, _workspace_id, repository, assignment, targets) = boundary_fixture().await;
+    let caller =
+        caller_workspace(&repository.path().canonicalize().expect("boundary worktree")).await;
+    let receipt = service
+        .submit_closed(
+            boundary_changes_request(&assignment, &targets[..finding_count]),
+            &caller,
+        )
+        .await
+        .expect("boundary calibration receipt");
+    serde_json::to_vec(&receipt)
+        .expect("boundary receipt bytes")
+        .len()
+}
+
+#[tokio::test]
+async fn planning_changes_requested_response_overflow_rolls_back_and_smaller_retry_commits() {
+    let small_size = planning_receipt_size(1, 1).await;
+    let large_size = planning_receipt_size(64, 64).await;
+    assert!(large_size > small_size, "planning receipt calibration");
+    let limit = small_size + (large_size - small_size) / 2;
+
+    let fixture = super::planning_review_support::planning_review_fixture_with_sections(64).await;
+    let caller = caller_workspace(&fixture.repository.canonical_path()).await;
+    let before = submission_atomic_state(&fixture.service, &fixture.workspace_id).await;
+    let error = fixture
+        .service
+        .submit_closed_with_max_response_bytes(
+            planning_changes_request(&fixture, 64),
+            &caller,
+            limit,
+        )
+        .await
+        .expect_err("oversized planning receipt");
+    assert_eq!(tool_failure_json(error)["code"], "response_too_large");
+    assert_eq!(
+        submission_atomic_state(&fixture.service, &fixture.workspace_id,).await,
+        before
+    );
+    fixture
+        .service
+        .store
+        .rebuild_projections()
+        .await
+        .expect("rebuild after planning overflow");
+    assert_eq!(
+        submission_atomic_state(&fixture.service, &fixture.workspace_id,).await,
+        before
+    );
+
+    let request = planning_changes_request(&fixture, 1);
+    let committed = fixture
+        .service
+        .submit_closed_with_max_response_bytes(request.clone(), &caller, limit)
+        .await
+        .expect("smaller planning retry");
+    fixture
+        .service
+        .store
+        .rebuild_projections()
+        .await
+        .expect("rebuild committed planning receipt");
+    let retry = fixture
+        .service
+        .submit_closed_with_max_response_bytes(request, &caller, limit)
+        .await
+        .expect("planning commit-before-ack retry");
+    assert_eq!(
+        serde_json::to_vec(&retry).unwrap(),
+        serde_json::to_vec(&committed).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn planning_accepted_response_overflow_rolls_back_before_clean_retry_commits() {
+    let limit = planning_accepted_receipt_size()
+        .await
+        .checked_sub(1)
+        .expect("accepted receipt is nonempty");
+    let fixture = planning_review_fixture().await;
+    complete_planning_review(&fixture).await;
+    let caller = caller_workspace(&fixture.repository.canonical_path()).await;
+    let before = submission_atomic_state(&fixture.service, &fixture.workspace_id).await;
+    let request = planning_accepted_request(&fixture);
+    let error = fixture
+        .service
+        .submit_closed_with_max_response_bytes(request.clone(), &caller, limit)
+        .await
+        .expect_err("oversized accepted planning receipt");
+    assert_eq!(tool_failure_json(error)["code"], "response_too_large");
+    assert_eq!(
+        submission_atomic_state(&fixture.service, &fixture.workspace_id,).await,
+        before
+    );
+    fixture
+        .service
+        .store
+        .rebuild_projections()
+        .await
+        .expect("rebuild after accepted overflow");
+    assert_eq!(
+        submission_atomic_state(&fixture.service, &fixture.workspace_id,).await,
+        before
+    );
+
+    let committed = fixture
+        .service
+        .submit_closed(request.clone(), &caller)
+        .await
+        .expect("accepted clean retry");
+    fixture
+        .service
+        .store
+        .rebuild_projections()
+        .await
+        .expect("rebuild committed accepted receipt");
+    let retry = fixture
+        .service
+        .submit_closed(request, &caller)
+        .await
+        .expect("accepted commit-before-ack retry");
+    assert_eq!(
+        serde_json::to_vec(&retry).unwrap(),
+        serde_json::to_vec(&committed).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn boundary_changes_requested_response_overflow_rolls_back_and_smaller_retry_commits() {
+    let small_size = boundary_receipt_size(1).await;
+    let large_size = boundary_receipt_size(2).await;
+    assert!(large_size > small_size, "boundary receipt calibration");
+    let limit = small_size + (large_size - small_size) / 2;
+
+    let (service, workspace_id, repository, assignment, targets) = boundary_fixture().await;
+    let before = submission_atomic_state(&service, &workspace_id).await;
+    let caller =
+        caller_workspace(&repository.path().canonicalize().expect("boundary worktree")).await;
+    let error = service
+        .submit_closed_with_max_response_bytes(
+            boundary_changes_request(&assignment, &targets),
+            &caller,
+            limit,
+        )
+        .await
+        .expect_err("oversized boundary receipt");
+    assert_eq!(tool_failure_json(error)["code"], "response_too_large");
+    assert_eq!(
+        submission_atomic_state(&service, &workspace_id).await,
+        before
+    );
+    service
+        .store
+        .rebuild_projections()
+        .await
+        .expect("rebuild after boundary overflow");
+    assert_eq!(
+        submission_atomic_state(&service, &workspace_id).await,
+        before
+    );
+
+    let request = boundary_changes_request(&assignment, &targets[..1]);
+    let committed = service
+        .submit_closed_with_max_response_bytes(request.clone(), &caller, limit)
+        .await
+        .expect("smaller boundary retry");
+    service
+        .store
+        .rebuild_projections()
+        .await
+        .expect("rebuild committed boundary receipt");
+    let retry = service
+        .submit_closed_with_max_response_bytes(request, &caller, limit)
+        .await
+        .expect("boundary commit-before-ack retry");
+    assert_eq!(
+        serde_json::to_vec(&retry).unwrap(),
+        serde_json::to_vec(&committed).unwrap()
+    );
+}
 
 #[tokio::test]
 pub(crate) async fn submission_receipt_is_complete_retryable_and_scope_exact() {

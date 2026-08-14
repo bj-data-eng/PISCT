@@ -69,6 +69,8 @@ pub(in crate::coordination::lifecycle) struct StoredPlanningReviewResult {
     pub(in crate::coordination::lifecycle) context_digest: Option<String>,
     pub(in crate::coordination::lifecycle) detail: String,
     pub(in crate::coordination::lifecycle) review_report: PlanningReviewReceiptView,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::coordination::lifecycle) complete_result: Option<Box<SubmissionReceipt>>,
 }
 
 impl StoredPlanningReviewResult {
@@ -157,7 +159,7 @@ pub(in crate::coordination::lifecycle) fn request_digest(
 
 enum ReceiptLookup {
     Missing,
-    Exact(StoredPlanningReviewResult),
+    Exact(Box<StoredPlanningReviewResult>),
     Conflict,
 }
 
@@ -261,7 +263,7 @@ async fn lookup_receipt(
         ));
     }
     Ok(if stored_command.request_digest == requested_digest {
-        ReceiptLookup::Exact(result)
+        ReceiptLookup::Exact(Box::new(result))
     } else {
         ReceiptLookup::Conflict
     })
@@ -304,6 +306,90 @@ async fn public_result(
         context_digest: Some(context_digest.as_str().to_owned()),
         detail: receipt.disposition().to_string(),
         review_report: receipt.to_view(),
+        complete_result: None,
+    })
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the complete planning receipt binds its transition and ordered effects"
+)]
+async fn planning_submission_receipt(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    bindings: &PlanningReviewBindings,
+    result: &StoredPlanningReviewResult,
+    invalidated_action_ids: &[String],
+    reseeded_actions: &[ActionRecord],
+    outcome: SubmissionDisposition,
+) -> Result<SubmissionReceipt, LifecycleError> {
+    let invalidated = submission_action_rows_in_transaction(
+        connection,
+        workspace_id,
+        invalidated_action_ids,
+        Some(&action.action_id),
+    )
+    .await?;
+    let reseeded = reseeded_action_rows_from_actions(reseeded_actions);
+    let disposition = match outcome {
+        SubmissionDisposition::Accepted => ReviewReceiptDisposition::Clean,
+        SubmissionDisposition::ChangesRequested => ReviewReceiptDisposition::ChangesRequested,
+        SubmissionDisposition::Blocked
+        | SubmissionDisposition::ReturnedAssignment
+        | SubmissionDisposition::Completed => {
+            return Err(LifecycleError::Corrupt(
+                "planning decision has a non-review disposition".into(),
+            ));
+        }
+    };
+    let review_receipt = ReviewReceiptView {
+        kind: ReviewReceiptKind::Planning,
+        disposition,
+        frozen_basis_digest: bindings.snapshot_digest.as_str().to_owned(),
+        evidence_id: result.review_report.evidence_id.clone(),
+        finding_ids: result.review_report.finding_ids.clone(),
+        finding_targets: bindings
+            .findings
+            .iter()
+            .map(|finding| format!("{}#{}", finding.revision_path, finding.section_id.as_str()))
+            .collect(),
+        invalidated: invalidated.clone(),
+        reseeded: reseeded.clone(),
+    };
+    Ok(SubmissionReceipt {
+        operation: SubmittedOperation::Submitted,
+        path: action.target_path.to_string(),
+        generation: action.generation,
+        assignment_id: action
+            .assignment_id
+            .as_ref()
+            .ok_or_else(|| LifecycleError::Corrupt("planning review has no assignment".into()))?
+            .to_string(),
+        outcome,
+        before: AssignmentStateView {
+            role: action.role.into(),
+            action: action.action.into(),
+            stage: action.stage.into(),
+            state: AssignmentStateInput::CheckedOut,
+        },
+        after: AssignmentStateView {
+            role: action.role.into(),
+            action: action.action.into(),
+            stage: action.stage.into(),
+            state: match outcome {
+                SubmissionDisposition::Accepted => AssignmentStateInput::Accepted,
+                SubmissionDisposition::ChangesRequested => AssignmentStateInput::Returned,
+                SubmissionDisposition::Blocked
+                | SubmissionDisposition::ReturnedAssignment
+                | SubmissionDisposition::Completed => unreachable!(),
+            },
+        },
+        workspace_cursor: result.workspace_cursor,
+        review_receipt: Some(review_receipt),
+        invalidated,
+        reseeded,
+        prompt_request: None,
     })
 }
 
@@ -350,6 +436,64 @@ impl CoordinationStore {
         outcome: SubmissionOutcome,
         report: NormalizedPlanningReviewReport,
     ) -> Result<OperationResult, LifecycleError> {
+        self.transition_structured_planning_review_inner(
+            workspace_id,
+            path,
+            generation,
+            context_digest,
+            outcome,
+            report,
+            usize::MAX,
+        )
+        .await
+        .map(|result| result.to_public())
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one atomic planning submission binds its retry identity and response limit"
+    )]
+    pub(in crate::coordination) async fn transition_structured_planning_review_closed(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        generation: u64,
+        context_digest: &ContextDigest,
+        outcome: SubmissionOutcome,
+        report: NormalizedPlanningReviewReport,
+        max_response_bytes: usize,
+    ) -> Result<SubmissionReceipt, LifecycleError> {
+        self.transition_structured_planning_review_inner(
+            workspace_id,
+            path,
+            generation,
+            context_digest,
+            outcome,
+            report,
+            max_response_bytes,
+        )
+        .await?
+        .complete_result
+        .ok_or_else(|| {
+            LifecycleError::Corrupt("planning submission has no complete receipt".into())
+        })
+        .map(|receipt| *receipt)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one atomic planning decision binds its retry identity and response limit"
+    )]
+    async fn transition_structured_planning_review_inner(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        generation: u64,
+        context_digest: &ContextDigest,
+        outcome: SubmissionOutcome,
+        report: NormalizedPlanningReviewReport,
+        max_response_bytes: usize,
+    ) -> Result<StoredPlanningReviewResult, LifecycleError> {
         let compatible = matches!(
             (outcome, report.disposition()),
             (
@@ -404,7 +548,7 @@ impl CoordinationStore {
             )
             .await?
             {
-                ReceiptLookup::Exact(result) => return Ok(result),
+                ReceiptLookup::Exact(result) => return Ok(*result),
                 ReceiptLookup::Conflict => return Err(LifecycleError::ReplayConflict),
                 ReceiptLookup::Missing => {}
             }
@@ -579,7 +723,7 @@ impl CoordinationStore {
                     let result =
                         public_result(&transaction, workspace_id, path, context_digest, receipt)
                             .await?;
-                    let decision = PlanningSnapshotReturnedWithReview {
+                    let mut decision = PlanningSnapshotReturnedWithReview {
                         command,
                         bindings,
                         result: result.clone(),
@@ -604,9 +748,27 @@ impl CoordinationStore {
                         ReservationRelease::CheckIn,
                     )
                     .await?;
+                    let replacement_actions = decision
+                        .replacement_author
+                        .iter()
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    let complete = planning_submission_receipt(
+                        &transaction,
+                        workspace_id,
+                        &decision.action,
+                        &decision.bindings,
+                        &decision.result,
+                        &decision.discarded_action_ids,
+                        &replacement_actions,
+                        SubmissionDisposition::ChangesRequested,
+                    )
+                    .await?;
+                    preflight_submission_receipt(&complete, max_response_bytes)?;
+                    decision.result.complete_result = Some(Box::new(complete));
                     let event_command = decision.command.clone();
                     let payload = RoleEventPayload::PlanningSnapshotReturnedWithReview {
-                        decision: Box::new(decision),
+                        decision: Box::new(decision.clone()),
                     };
                     append_role_event_in_transaction(
                         &transaction,
@@ -617,7 +779,7 @@ impl CoordinationStore {
                         &payload,
                     )
                     .await?;
-                    Ok(result)
+                    Ok(decision.result)
                 }
                 SubmissionOutcome::Accepted => {
                     let reconciliation = match planning_state.accepted.as_ref() {
@@ -707,7 +869,7 @@ impl CoordinationStore {
                     let result =
                         public_result(&transaction, workspace_id, path, context_digest, receipt)
                             .await?;
-                    let decision = PlanningSnapshotAcceptedWithReview {
+                    let mut decision = PlanningSnapshotAcceptedWithReview {
                         command,
                         bindings,
                         result: result.clone(),
@@ -740,9 +902,22 @@ impl CoordinationStore {
                         )
                         .await?;
                     }
+                    let complete = planning_submission_receipt(
+                        &transaction,
+                        workspace_id,
+                        &decision.action,
+                        &decision.bindings,
+                        &decision.result,
+                        &decision.invalidated_action_ids,
+                        &decision.replacement_actions,
+                        SubmissionDisposition::Accepted,
+                    )
+                    .await?;
+                    preflight_submission_receipt(&complete, max_response_bytes)?;
+                    decision.result.complete_result = Some(Box::new(complete));
                     let event_command = decision.command.clone();
                     let payload = RoleEventPayload::PlanningSnapshotAcceptedWithReview {
-                        decision: Box::new(decision),
+                        decision: Box::new(decision.clone()),
                     };
                     append_role_event_in_transaction(
                         &transaction,
@@ -753,7 +928,7 @@ impl CoordinationStore {
                         &payload,
                     )
                     .await?;
-                    Ok(result)
+                    Ok(decision.result)
                 }
                 SubmissionOutcome::Blocked | SubmissionOutcome::Completed => unreachable!(),
             }
@@ -762,7 +937,7 @@ impl CoordinationStore {
         match attempt {
             Ok(result) => {
                 transaction.commit().await?;
-                Ok(result.to_public())
+                Ok(result)
             }
             Err(error) => {
                 transaction.rollback().await?;

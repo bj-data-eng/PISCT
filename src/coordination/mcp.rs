@@ -3175,14 +3175,20 @@ impl CoordinationService {
             .map_err(tool_error)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the closed submit adapter validates one tagged union and preserves the established lifecycle side effects"
-    )]
     async fn submit_closed(
         &self,
         request: FinalCoordinatorSubmitRequest,
         caller: &CallerWorkspace,
+    ) -> Result<SubmissionReceipt, ToolError> {
+        self.submit_closed_with_max_response_bytes(request, caller, MAX_PUBLIC_PAYLOAD_BYTES)
+            .await
+    }
+
+    async fn submit_closed_with_max_response_bytes(
+        &self,
+        request: FinalCoordinatorSubmitRequest,
+        caller: &CallerWorkspace,
+        max_response_bytes: usize,
     ) -> Result<SubmissionReceipt, ToolError> {
         let FinalCoordinatorSubmitRequest {
             path,
@@ -3198,6 +3204,7 @@ impl CoordinationService {
         if let SubmissionOutcomeInput::ChangesRequested(value) = &outcome
             && let ChangesRequestedReviewReportInput::Planning(report) = &value.report
         {
+            let _planning_transition = self.store.planning_transition_guard().await;
             let legacy_report = super::role::PlanningReviewReportInput {
                 disposition: super::role::PlanningReviewDispositionInput::ChangesRequested,
                 findings: report
@@ -3213,155 +3220,105 @@ impl CoordinationService {
                     })
                     .collect(),
             };
-            let legacy = self
-                .submit(
-                    CoordinatorSubmitRequest {
-                        path: path.to_string(),
-                        generation,
-                        context_digest: context_digest.clone(),
-                        outcome: SubmissionOutcome::Returned,
-                        summary: None,
-                        review_report: Some(legacy_report),
-                    },
-                    caller,
-                )
-                .await?;
-            let (action, frozen) = self
+            let (_, frozen) = self
                 .store
                 .assignment_history_for_request(&workspace_id, &path, generation, &context)
                 .await
-                .map_err(tool_error)?;
+                .map_err(lifecycle_error)?;
             require_same_worktree(&frozen, caller)?;
-            let assignment_id = action
-                .assignment_id
-                .as_ref()
-                .ok_or_else(|| invalid("submission assignment has no frozen identity"))?
-                .to_string();
-            let report = legacy
-                .review_report
-                .as_ref()
-                .ok_or_else(|| invalid("planning review retry has no durable receipt"))?;
-            let mut review_receipt =
-                planning_review_receipt(&self.store, &workspace_id, report, &frozen).await?;
-            let (invalidated_ids, reseeded_ids) = self
-                .store
-                .planning_review_effects(&workspace_id, &report.evidence_id)
-                .await
-                .map_err(tool_error)?;
-            let invalidated = submission_action_rows(
-                &self.store,
-                &workspace_id,
-                &invalidated_ids,
-                Some(&action.action_id),
+            let report = NormalizedPlanningReviewReport::for_submission(
+                LifecycleStage::PlanningReview,
+                SubmissionOutcome::Returned,
+                None,
+                Some(legacy_report),
             )
-            .await?;
-            let reseeded = reseeded_action_rows(&self.store, &workspace_id, &reseeded_ids).await?;
-            review_receipt.invalidated.clone_from(&invalidated);
-            review_receipt.reseeded.clone_from(&reseeded);
-            let receipt = SubmissionReceipt {
-                operation: SubmittedOperation::Submitted,
-                path: path.to_string(),
-                generation,
-                assignment_id,
-                outcome: SubmissionDisposition::ChangesRequested,
-                before: AssignmentStateView {
-                    role: action.role.into(),
-                    action: action.action.into(),
-                    stage: action.stage.into(),
-                    state: AssignmentStateInput::CheckedOut,
-                },
-                after: AssignmentStateView {
-                    role: action.role.into(),
-                    action: action.action.into(),
-                    stage: action.stage.into(),
-                    state: AssignmentStateInput::Returned,
-                },
-                workspace_cursor: legacy.workspace_cursor,
-                review_receipt: Some(review_receipt),
-                invalidated,
-                reseeded,
-                prompt_request: None,
-            };
-            preflight_control_result(&receipt, &path)?;
-            return Ok(receipt);
+            .map_err(invalid)?
+            .ok_or_else(|| invalid("planning review decision has no normalized report"))?;
+            return self
+                .store
+                .transition_structured_planning_review_closed(
+                    &workspace_id,
+                    &path,
+                    generation,
+                    &context,
+                    SubmissionOutcome::Returned,
+                    report,
+                    max_response_bytes,
+                )
+                .await
+                .map_err(|error| submission_transition_error(error, &path));
         }
         if let SubmissionOutcomeInput::Accepted(value) = &outcome
             && matches!(value.report, CleanReviewReportInput::Planning(_))
         {
-            let legacy = self
-                .submit(
-                    CoordinatorSubmitRequest {
-                        path: path.to_string(),
-                        generation,
-                        context_digest: context_digest.clone(),
-                        outcome: SubmissionOutcome::Accepted,
-                        summary: None,
-                        review_report: Some(super::role::PlanningReviewReportInput {
-                            disposition: super::role::PlanningReviewDispositionInput::Clean,
-                            findings: Vec::new(),
-                        }),
-                    },
-                    caller,
+            let _planning_transition = self.store.planning_transition_guard().await;
+            let (_, frozen) = self
+                .store
+                .assignment_history_for_request(&workspace_id, &path, generation, &context)
+                .await
+                .map_err(lifecycle_error)?;
+            require_same_worktree(&frozen, caller)?;
+            let report = NormalizedPlanningReviewReport::for_submission(
+                LifecycleStage::PlanningReview,
+                SubmissionOutcome::Accepted,
+                None,
+                Some(super::role::PlanningReviewReportInput {
+                    disposition: super::role::PlanningReviewDispositionInput::Clean,
+                    findings: Vec::new(),
+                }),
+            )
+            .map_err(invalid)?
+            .ok_or_else(|| invalid("planning review decision has no normalized report"))?;
+            return self
+                .store
+                .transition_structured_planning_review_closed(
+                    &workspace_id,
+                    &path,
+                    generation,
+                    &context,
+                    SubmissionOutcome::Accepted,
+                    report,
+                    max_response_bytes,
                 )
-                .await?;
+                .await
+                .map_err(|error| submission_transition_error(error, &path));
+        }
+        if let SubmissionOutcomeInput::ChangesRequested(value) = &outcome
+            && let ChangesRequestedReviewReportInput::Boundary(report) = &value.report
+        {
+            let _planning_transition = self.store.planning_transition_guard().await;
             let (action, frozen) = self
                 .store
                 .assignment_history_for_request(&workspace_id, &path, generation, &context)
                 .await
-                .map_err(tool_error)?;
+                .map_err(lifecycle_error)?;
             require_same_worktree(&frozen, caller)?;
-            let assignment_id = action
-                .assignment_id
-                .as_ref()
-                .ok_or_else(|| invalid("submission assignment has no frozen identity"))?
-                .to_string();
-            let report = legacy
-                .review_report
-                .as_ref()
-                .ok_or_else(|| invalid("planning review retry has no durable receipt"))?;
-            let mut review_receipt =
-                planning_review_receipt(&self.store, &workspace_id, report, &frozen).await?;
-            let (invalidated_ids, reseeded_ids) = self
+            let is_boundary_review = action.role == CoordinationRole::Reviewer
+                && action.action == StoredActionKind::Review
+                && matches!(
+                    action.stage,
+                    LifecycleStage::TaskReview
+                        | LifecycleStage::HolisticCycleReview
+                        | LifecycleStage::InitiativeSprawlReview
+                        | LifecycleStage::SemverClassification
+                );
+            if !is_boundary_review {
+                return Err(invalid(
+                    "review report kind does not match the frozen review boundary",
+                ));
+            }
+            return self
                 .store
-                .planning_review_effects(&workspace_id, &report.evidence_id)
+                .transition_boundary_review_changes_requested_closed(
+                    &workspace_id,
+                    &path,
+                    generation,
+                    &context,
+                    boundary_findings(report.clone())?,
+                    max_response_bytes,
+                )
                 .await
-                .map_err(tool_error)?;
-            let invalidated = submission_action_rows(
-                &self.store,
-                &workspace_id,
-                &invalidated_ids,
-                Some(&action.action_id),
-            )
-            .await?;
-            let reseeded = reseeded_action_rows(&self.store, &workspace_id, &reseeded_ids).await?;
-            review_receipt.invalidated.clone_from(&invalidated);
-            review_receipt.reseeded.clone_from(&reseeded);
-            let receipt = SubmissionReceipt {
-                operation: SubmittedOperation::Submitted,
-                path: path.to_string(),
-                generation,
-                assignment_id,
-                outcome: SubmissionDisposition::Accepted,
-                before: AssignmentStateView {
-                    role: action.role.into(),
-                    action: action.action.into(),
-                    stage: action.stage.into(),
-                    state: AssignmentStateInput::CheckedOut,
-                },
-                after: AssignmentStateView {
-                    role: action.role.into(),
-                    action: action.action.into(),
-                    stage: action.stage.into(),
-                    state: AssignmentStateInput::Accepted,
-                },
-                workspace_cursor: legacy.workspace_cursor,
-                review_receipt: Some(review_receipt),
-                invalidated,
-                reseeded,
-                prompt_request: None,
-            };
-            preflight_control_result(&receipt, &path)?;
-            return Ok(receipt);
+                .map_err(|error| submission_transition_error(error, &path));
         }
         let validated = validate_frozen_assignment(
             &self.store,
@@ -3394,8 +3351,8 @@ impl CoordinationService {
         let planning_review = action.stage == LifecycleStage::PlanningReview;
 
         let mut review_receipt = None;
-        let mut invalidated_ids = Vec::new();
-        let mut reseeded_ids = Vec::new();
+        let invalidated_ids = Vec::new();
+        let reseeded_ids = Vec::new();
         let (legacy_outcome, summary, report, disposition) = match outcome {
             SubmissionOutcomeInput::Blocked(value) => (
                 SubmissionOutcome::Blocked,
@@ -3454,95 +3411,9 @@ impl CoordinationService {
                     SubmissionDisposition::Accepted,
                 )
             }
-            SubmissionOutcomeInput::ChangesRequested(value) => match value.report {
-                ChangesRequestedReviewReportInput::Planning(report) if planning_review => {
-                    let findings = report
-                        .findings
-                        .into_iter()
-                        .map(|finding| super::role::PlanningReviewFindingInput {
-                            revision_path: finding.revision_path,
-                            section_id: finding.section_id,
-                            severity: finding.severity,
-                            summary: finding.summary,
-                            detail: finding.detail,
-                        })
-                        .collect();
-                    (
-                        SubmissionOutcome::Returned,
-                        None,
-                        Some(super::role::PlanningReviewReportInput {
-                            disposition:
-                                super::role::PlanningReviewDispositionInput::ChangesRequested,
-                            findings,
-                        }),
-                        SubmissionDisposition::ChangesRequested,
-                    )
-                }
-                ChangesRequestedReviewReportInput::Boundary(report)
-                    if is_review && !planning_review =>
-                {
-                    let findings = boundary_findings(report)?;
-                    let result = self
-                        .store
-                        .transition_boundary_review_changes_requested(
-                            &workspace_id,
-                            &path,
-                            generation,
-                            &context,
-                            findings,
-                        )
-                        .await
-                        .map_err(tool_error)?;
-                    invalidated_ids = result.invalidated_action_ids;
-                    reseeded_ids = result.reseeded_action_ids;
-                    review_receipt = Some(
-                        boundary_review_receipt(
-                            &self.store,
-                            &workspace_id,
-                            &result.review_receipt_id,
-                            &invalidated_ids,
-                            &reseeded_ids,
-                        )
-                        .await?,
-                    );
-                    let invalidated = submission_action_rows(
-                        &self.store,
-                        &workspace_id,
-                        &invalidated_ids,
-                        Some(&action.action_id),
-                    )
-                    .await?;
-                    let reseeded =
-                        reseeded_action_rows(&self.store, &workspace_id, &reseeded_ids).await?;
-                    let receipt = SubmissionReceipt {
-                        operation: SubmittedOperation::Submitted,
-                        path: path.to_string(),
-                        generation,
-                        assignment_id,
-                        outcome: SubmissionDisposition::ChangesRequested,
-                        before,
-                        after: AssignmentStateView {
-                            role: action.role.into(),
-                            action: action.action.into(),
-                            stage: action.stage.into(),
-                            state: AssignmentStateInput::Returned,
-                        },
-                        workspace_cursor: result.workspace_cursor,
-                        review_receipt,
-                        invalidated,
-                        reseeded,
-                        prompt_request: None,
-                    };
-                    preflight_control_result(&receipt, &path)?;
-                    return Ok(receipt);
-                }
-                ChangesRequestedReviewReportInput::Planning(_)
-                | ChangesRequestedReviewReportInput::Boundary(_) => {
-                    return Err(invalid(
-                        "review report kind does not match the frozen review boundary",
-                    ));
-                }
-            },
+            SubmissionOutcomeInput::ChangesRequested(_) => {
+                unreachable!("closed changes-requested submissions return before legacy routing")
+            }
         };
 
         let legacy = self
@@ -3617,7 +3488,7 @@ impl CoordinationService {
             reseeded: Vec::new(),
             prompt_request: None,
         };
-        preflight_control_result(&receipt, &path)?;
+        preflight_control_result_with_limit(&receipt, &path, max_response_bytes)?;
         Ok(receipt)
     }
 
@@ -5349,8 +5220,16 @@ fn preflight_control_result<T: Serialize>(
     result: &T,
     path: &HierarchyPath,
 ) -> Result<(), ToolError> {
+    preflight_control_result_with_limit(result, path, MAX_PUBLIC_PAYLOAD_BYTES)
+}
+
+fn preflight_control_result_with_limit<T: Serialize>(
+    result: &T,
+    path: &HierarchyPath,
+    max_response_bytes: usize,
+) -> Result<(), ToolError> {
     let bytes = serde_json::to_vec(result).map_err(tool_error)?;
-    if bytes.len() > MAX_PUBLIC_PAYLOAD_BYTES {
+    if bytes.len() > max_response_bytes {
         return Err(control_failure(
             "response_too_large",
             "complete structured control result exceeds one MiB",
@@ -6230,6 +6109,15 @@ fn planning_review_submission_error(error: LifecycleError) -> ToolError {
             (None, None),
         ),
         error => lifecycle_error(error),
+    }
+}
+
+fn submission_transition_error(error: LifecycleError, path: &HierarchyPath) -> ToolError {
+    match error {
+        LifecycleError::SubmissionResponseTooLarge { .. } => {
+            control_failure("response_too_large", error, false, Some(path), None)
+        }
+        error => planning_review_submission_error(error),
     }
 }
 
