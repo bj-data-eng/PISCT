@@ -20,10 +20,13 @@ pub(super) use reducer::planning_review::{
 };
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
     path::Path,
 };
+
+#[cfg(test)]
+use std::cell::Cell;
 
 use serde::{Deserialize, Serialize};
 use turso::{Connection, Error as TursoError, Value};
@@ -2480,6 +2483,220 @@ pub(super) struct RoleLedgerEvent {
 }
 
 #[cfg(test)]
+thread_local! {
+    static CAUSAL_ALLOCATION_AUTHORITY_QUERY_COUNT: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_causal_allocation_authority_query_for_test() {
+    CAUSAL_ALLOCATION_AUTHORITY_QUERY_COUNT.set(
+        CAUSAL_ALLOCATION_AUTHORITY_QUERY_COUNT
+            .get()
+            .checked_add(1)
+            .expect("causal authority query count overflow"),
+    );
+}
+
+#[cfg(test)]
+pub(super) fn reset_causal_allocation_authority_query_count_for_test() {
+    CAUSAL_ALLOCATION_AUTHORITY_QUERY_COUNT.set(0);
+}
+
+#[cfg(test)]
+pub(super) fn causal_allocation_authority_query_count_for_test() -> usize {
+    CAUSAL_ALLOCATION_AUTHORITY_QUERY_COUNT.get()
+}
+
+const BATCHED_CAUSAL_ALLOCATION_AUTHORITY_SQL: &str =
+    "SELECT role.sequence, role.workspace_id, role.event_id,
+            role.historical_allocation_cursor, role.historical_allocation_source,
+            role.historical_allocation_event_sequence,
+            core.event_id, core.incarnation, core.allocation_cursor,
+            sequence_event.event_id,
+            json_extract(sequence_event.fact_json, '$.workspace_cursor'),
+            runtime.incarnation, materialization.payload_json,
+            COUNT(history.cursor), MAX(history.cursor)
+     FROM coordination_role_events AS role
+     LEFT JOIN coordination_workspace_runtime AS runtime
+       ON runtime.workspace_id = role.workspace_id
+     LEFT JOIN coordination_events AS core
+       ON role.historical_allocation_source = 'core'
+      AND core.sequence = role.historical_allocation_event_sequence
+      AND core.workspace_id = role.workspace_id
+      AND core.incarnation = runtime.incarnation
+      AND core.allocation_cursor IS NOT NULL
+     LEFT JOIN coordination_sequence_events AS sequence_event
+       ON role.historical_allocation_source = 'sequence'
+      AND sequence_event.sequence = role.historical_allocation_event_sequence
+      AND sequence_event.workspace_id = role.workspace_id
+      AND sequence_event.kind = 'edited'
+      AND json_array_length(sequence_event.fact_json, '$.allocated_paths') > 0
+     LEFT JOIN coordination_role_events AS materialization
+       ON role.historical_allocation_source = 'materialization'
+      AND materialization.sequence = role.historical_allocation_event_sequence
+      AND materialization.workspace_id = role.workspace_id
+      AND materialization.command_kind = 'cycle_materialized'
+     LEFT JOIN coordination_allocation_history AS history
+       ON role.historical_allocation_source IN ('core', 'sequence')
+      AND history.workspace_id = role.workspace_id
+      AND history.incarnation = CASE role.historical_allocation_source
+            WHEN 'core' THEN core.incarnation
+            WHEN 'sequence' THEN runtime.incarnation
+          END
+      AND history.event_id = CASE role.historical_allocation_source
+            WHEN 'core' THEN core.event_id
+            WHEN 'sequence' THEN sequence_event.event_id
+          END
+     WHERE role.command_kind IN (
+         'assignment_submitted',
+         'planning_snapshot_returned_with_review',
+         'planning_snapshot_accepted_with_review',
+         'boundary_review_accepted'
+     )
+     GROUP BY role.sequence, role.workspace_id, role.event_id,
+              role.historical_allocation_cursor, role.historical_allocation_source,
+              role.historical_allocation_event_sequence,
+              core.event_id, core.incarnation, core.allocation_cursor,
+              sequence_event.event_id,
+              json_extract(sequence_event.fact_json, '$.workspace_cursor'),
+              runtime.incarnation, materialization.payload_json
+     ORDER BY role.sequence";
+
+async fn load_causal_allocation_authorities(
+    connection: &Connection,
+) -> Result<
+    (
+        HashMap<(WorkspaceId, EventId), WorkspaceAllocationCursor>,
+        usize,
+    ),
+    LifecycleError,
+> {
+    #[cfg(test)]
+    record_causal_allocation_authority_query_for_test();
+    let mut rows = connection
+        .sql_query(BATCHED_CAUSAL_ALLOCATION_AUTHORITY_SQL, Vec::<Value>::new())
+        .await?;
+    let mut authorities = HashMap::new();
+    let mut row_count = 0_usize;
+    while let Some(row) = rows.next().await? {
+        row_count = row_count
+            .checked_add(1)
+            .ok_or_else(|| LifecycleError::Corrupt("role event count overflow".into()))?;
+        let role_event_sequence = from_i64(row.get::<i64>(0)?)?;
+        let workspace_id = WorkspaceId::parse(row.get::<String>(1)?)?;
+        let role_event_id = EventId::parse(row.get::<String>(2)?)?;
+        let cached_cursor = WorkspaceAllocationCursor::from_sql(row.get::<i64>(3)?)?;
+        let source = HistoricalAllocationSource::parse(&row.get::<String>(4)?)?;
+        let allocation_event_sequence = from_i64(row.get::<i64>(5)?)?;
+        let history_count = from_i64(row.get::<i64>(13)?)?;
+        let history_maximum = row
+            .get::<Option<i64>>(14)?
+            .map(WorkspaceAllocationCursor::from_sql)
+            .transpose()?;
+        let derived_cursor = match source {
+            HistoricalAllocationSource::Core => {
+                let event_id = row.get::<Option<String>>(6)?.ok_or_else(|| {
+                    LifecycleError::Corrupt(
+                        "historical core allocation event authority is missing".into(),
+                    )
+                })?;
+                let _incarnation = row.get::<Option<String>>(7)?.ok_or_else(|| {
+                    LifecycleError::Corrupt(
+                        "historical core allocation event authority is missing".into(),
+                    )
+                })?;
+                let cursor = row
+                    .get::<Option<i64>>(8)?
+                    .map(WorkspaceAllocationCursor::from_sql)
+                    .transpose()?
+                    .ok_or_else(|| {
+                        LifecycleError::Corrupt(
+                            "historical core allocation event authority is missing".into(),
+                        )
+                    })?;
+                validate_allocation_history_cursor(
+                    &event_id,
+                    history_count,
+                    history_maximum,
+                    cursor,
+                )?;
+                cursor
+            }
+            HistoricalAllocationSource::Sequence => {
+                if allocation_event_sequence > role_event_sequence {
+                    return Err(LifecycleError::Corrupt(
+                        "historical sequence allocation occurs after its role event".into(),
+                    ));
+                }
+                let event_id = row.get::<Option<String>>(9)?.ok_or_else(|| {
+                    LifecycleError::Corrupt(
+                        "historical sequence allocation event authority is missing".into(),
+                    )
+                })?;
+                let cursor = row
+                    .get::<Option<i64>>(10)?
+                    .map(WorkspaceAllocationCursor::from_sql)
+                    .transpose()?
+                    .ok_or_else(|| {
+                        LifecycleError::Corrupt(
+                            "historical sequence allocation event authority is missing".into(),
+                        )
+                    })?;
+                let _incarnation = row.get::<Option<String>>(11)?.ok_or_else(|| {
+                    LifecycleError::Corrupt(
+                        "historical sequence allocation event authority is missing".into(),
+                    )
+                })?;
+                validate_allocation_history_cursor(
+                    &event_id,
+                    history_count,
+                    history_maximum,
+                    cursor,
+                )?;
+                cursor
+            }
+            HistoricalAllocationSource::Materialization => {
+                if allocation_event_sequence >= role_event_sequence {
+                    return Err(LifecycleError::Corrupt(
+                        "historical materialization allocation does not precede its role event"
+                            .into(),
+                    ));
+                }
+                let payload_json = row.get::<Option<String>>(12)?.ok_or_else(|| {
+                    LifecycleError::Corrupt(
+                        "historical materialization allocation authority is missing".into(),
+                    )
+                })?;
+                let payload = serde_json::from_str::<RoleEventPayload>(&payload_json)?;
+                let RoleEventPayload::CycleMaterialized { materialization } = payload else {
+                    return Err(LifecycleError::Corrupt(
+                        "historical materialization allocation authority has the wrong payload"
+                            .into(),
+                    ));
+                };
+                WorkspaceAllocationCursor::new(materialization.workspace_cursor())?
+            }
+        };
+        if cached_cursor != derived_cursor {
+            return Err(LifecycleError::Corrupt(format!(
+                "historical allocation cursor cache {} differs from causal authority {}",
+                cached_cursor.get(),
+                derived_cursor.get()
+            )));
+        }
+        if authorities
+            .insert((workspace_id, role_event_id), derived_cursor)
+            .is_some()
+        {
+            return Err(LifecycleError::Corrupt(
+                "role event has duplicate historical allocation cursor authority".into(),
+            ));
+        }
+    }
+    Ok((authorities, row_count))
+}
+
+#[cfg(test)]
 pub(super) async fn read_role_events(
     database: &Database,
 ) -> Result<Vec<RoleLedgerEvent>, LifecycleError> {
@@ -2490,6 +2707,8 @@ pub(super) async fn read_role_events(
 async fn decode_role_events(
     connection: &Connection,
 ) -> Result<Vec<RoleLedgerEvent>, LifecycleError> {
+    let (causal_allocation_authorities, authority_row_count) =
+        load_causal_allocation_authorities(connection).await?;
     let mut rows = connection
         .sql_query(
             "SELECT role.sequence, role.event_id, role.workspace_sequence, role.workspace_id,
@@ -2529,32 +2748,52 @@ async fn decode_role_events(
             RoleEventPayload::AssignmentSubmitted { submission } => {
                 require_exact_historical_workspace_cursor(
                     submission.complete_result.validate()?.workspace_cursor,
-                    historical_workspace_allocation_cursor(connection, &workspace_id, &event_id)
-                        .await?
+                    causal_allocation_authorities
+                        .get(&(workspace_id.clone(), event_id.clone()))
+                        .ok_or_else(|| {
+                            LifecycleError::Corrupt(
+                                "role event has no historical allocation cursor authority".into(),
+                            )
+                        })?
                         .get(),
                 )?;
             }
             RoleEventPayload::PlanningSnapshotReturnedWithReview { decision } => {
                 require_exact_historical_workspace_cursor(
                     decision.result.workspace_cursor,
-                    historical_workspace_allocation_cursor(connection, &workspace_id, &event_id)
-                        .await?
+                    causal_allocation_authorities
+                        .get(&(workspace_id.clone(), event_id.clone()))
+                        .ok_or_else(|| {
+                            LifecycleError::Corrupt(
+                                "role event has no historical allocation cursor authority".into(),
+                            )
+                        })?
                         .get(),
                 )?;
             }
             RoleEventPayload::PlanningSnapshotAcceptedWithReview { decision } => {
                 require_exact_historical_workspace_cursor(
                     decision.result.workspace_cursor,
-                    historical_workspace_allocation_cursor(connection, &workspace_id, &event_id)
-                        .await?
+                    causal_allocation_authorities
+                        .get(&(workspace_id.clone(), event_id.clone()))
+                        .ok_or_else(|| {
+                            LifecycleError::Corrupt(
+                                "role event has no historical allocation cursor authority".into(),
+                            )
+                        })?
                         .get(),
                 )?;
             }
             RoleEventPayload::BoundaryReviewAccepted { decision } => {
                 require_exact_historical_workspace_cursor(
                     decision.complete_result.validate()?.workspace_cursor,
-                    historical_workspace_allocation_cursor(connection, &workspace_id, &event_id)
-                        .await?
+                    causal_allocation_authorities
+                        .get(&(workspace_id.clone(), event_id.clone()))
+                        .ok_or_else(|| {
+                            LifecycleError::Corrupt(
+                                "role event has no historical allocation cursor authority".into(),
+                            )
+                        })?
                         .get(),
                 )?;
             }
@@ -2721,6 +2960,11 @@ async fn decode_role_events(
             payload,
         });
         collect_role_payload_actions(&payload_json, &mut authoritative_actions)?;
+    }
+    if authority_row_count > events.len() {
+        return Err(LifecycleError::Corrupt(
+            "causal allocation authority rows exceed role event count".into(),
+        ));
     }
     Ok(events)
 }
@@ -7985,6 +8229,9 @@ async fn validate_dependency_projection(
     workspace_id: &WorkspaceId,
     current: &BTreeMap<String, &ActionRecord>,
 ) -> Result<(), LifecycleError> {
+    if current.is_empty() {
+        return Ok(());
+    }
     let wanted = current.keys().cloned().collect::<BTreeSet<_>>();
     let mut authoritative = BTreeMap::<String, BTreeSet<HierarchyPath>>::new();
     for event in decode_role_events(connection).await? {
@@ -14048,6 +14295,8 @@ async fn allocation_history_cursor_for_event(
     event_id: &str,
     expected: WorkspaceAllocationCursor,
 ) -> Result<(), LifecycleError> {
+    #[cfg(test)]
+    record_causal_allocation_authority_query_for_test();
     let mut rows = connection
         .sql_query(
             "SELECT COUNT(*), MAX(cursor)
@@ -14068,10 +14317,21 @@ async fn allocation_history_cursor_for_event(
         .get::<Option<i64>>(1)?
         .map(WorkspaceAllocationCursor::from_sql)
         .transpose()?;
-    if (count == 0 && expected.get() != 0)
-        || (count != 0 && maximum != Some(expected))
-        || rows.next().await?.is_some()
-    {
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "allocation history query returned multiple aggregate rows".into(),
+        ));
+    }
+    validate_allocation_history_cursor(event_id, count, maximum, expected)
+}
+
+fn validate_allocation_history_cursor(
+    event_id: &str,
+    count: u64,
+    maximum: Option<WorkspaceAllocationCursor>,
+    expected: WorkspaceAllocationCursor,
+) -> Result<(), LifecycleError> {
+    if (count == 0 && expected.get() != 0) || (count != 0 && maximum != Some(expected)) {
         return Err(LifecycleError::Corrupt(format!(
             "allocation event '{event_id}' does not reconcile with cursor {}",
             expected.get()
@@ -14087,6 +14347,8 @@ async fn derive_historical_allocation_authority(
     source: HistoricalAllocationSource,
     allocation_event_sequence: u64,
 ) -> Result<HistoricalAllocationAuthority, LifecycleError> {
+    #[cfg(test)]
+    record_causal_allocation_authority_query_for_test();
     let sequence_value = Value::Integer(to_i64(allocation_event_sequence)?);
     let workspace_value = Value::Text(workspace_id.to_string());
     let cursor = match source {
@@ -14310,6 +14572,8 @@ async fn historical_workspace_allocation_cursor(
     workspace_id: &WorkspaceId,
     role_event_id: &EventId,
 ) -> Result<WorkspaceAllocationCursor, LifecycleError> {
+    #[cfg(test)]
+    record_causal_allocation_authority_query_for_test();
     let mut rows = connection
         .sql_query(
             "SELECT sequence, historical_allocation_cursor,

@@ -3,9 +3,10 @@ use super::{
     domain::{ContextDigest, WorkspaceId},
     lifecycle::{
         PlanningReviewReducerCheckpoint, StoredAssignmentState, SubmissionReceiptTestCorruption,
+        causal_allocation_authority_query_count_for_test,
         corrupt_latest_structured_review_result_for_test,
-        corrupt_latest_submission_receipt_for_test, planning_review_retry_key,
-        with_planning_review_checkpoint,
+        corrupt_latest_submission_receipt_for_test, planning_review_retry_key, read_role_events,
+        reset_causal_allocation_authority_query_count_for_test, with_planning_review_checkpoint,
     },
     path::HierarchyPath,
     planning_review::NormalizedPlanningReviewReport,
@@ -50,6 +51,60 @@ fn clean_report() -> NormalizedPlanningReviewReport {
     )
     .expect("valid clean report")
     .expect("present clean report")
+}
+
+#[tokio::test]
+async fn role_event_decode_batches_causal_allocation_authority_queries() {
+    let (store, workspace_id, project, repository) = lifecycle_store().await;
+    let action = store.next_action(&workspace_id, &project).await.unwrap();
+    let context = checkout_lifecycle_action(&store, &repository, action.clone(), 719).await;
+    store
+        .transition_assignment(
+            &workspace_id,
+            &project,
+            action.generation,
+            &context,
+            SubmissionOutcome::Completed,
+        )
+        .await
+        .unwrap();
+    store
+        .transition_structured_planning_review(
+            &workspace_id,
+            &project,
+            action.generation,
+            &context,
+            SubmissionOutcome::Accepted,
+            clean_report(),
+        )
+        .await
+        .unwrap();
+    let connection = store.database.connect().expect("receipt count connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT COUNT(*) FROM coordination_role_events
+             WHERE command_kind IN (
+                 'assignment_submitted',
+                 'planning_snapshot_returned_with_review',
+                 'planning_snapshot_accepted_with_review',
+                 'boundary_review_accepted'
+             )",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("receipt count query");
+    let receipt_count = rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap();
+    assert!(receipt_count > 0, "fixture must contain a receipt event");
+
+    reset_causal_allocation_authority_query_count_for_test();
+    read_role_events(&store.database)
+        .await
+        .expect("valid role ledger");
+    assert_eq!(
+        causal_allocation_authority_query_count_for_test(),
+        1,
+        "one set-based causal authority query must validate any receipt-event count"
+    );
 }
 
 async fn changes_requested_report(
