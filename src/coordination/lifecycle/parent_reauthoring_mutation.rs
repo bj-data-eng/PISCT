@@ -5,8 +5,7 @@ use super::{
     ParentReauthoringReturn, RoleEventPayload, SnapshotBasis, StoredActionKind,
     StoredAssignmentState, WorkspaceId, action_for_request, append_role_event_in_transaction,
     apply_role_payload, next_action_generation, planning_projection_state, project_stage,
-    read_actions_bounded, role_cursor, scalar_u64, to_i64, workspace_allocation_cursor,
-    workspace_runtime_by_id,
+    read_actions_bounded, role_cursor, scalar_u64, to_i64, workspace_runtime_by_id,
 };
 use crate::coordination::{
     domain::{
@@ -644,9 +643,13 @@ async fn append_opened(
     )
     .await?;
     let event_id = EventId::generate();
-    let historical_allocation_cursor = workspace_allocation_cursor(connection, workspace_id)
-        .await?
-        .get();
+    let historical_allocation = super::current_historical_allocation_authority(
+        connection,
+        workspace_id,
+        event_sequence,
+        None,
+    )
+    .await?;
     let payload = RoleEventPayload::ParentReauthoringOpened {
         opening: Box::new(opening.clone()),
     };
@@ -654,15 +657,18 @@ async fn append_opened(
         .sql_execute(
             "INSERT INTO coordination_role_events (
                 sequence, event_id, workspace_sequence, workspace_id,
-                historical_allocation_cursor, command_digest, command_kind,
+                historical_allocation_cursor, historical_allocation_source,
+                historical_allocation_event_sequence, command_digest, command_kind,
                 subject_path, command_json, payload_json
-             ) VALUES (?, ?, ?, ?, ?, ?, 'parent_reauthoring_opened', ?, ?, ?)",
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'parent_reauthoring_opened', ?, ?, ?)",
             vec![
                 Value::Integer(to_i64(event_sequence)?),
                 Value::Text(event_id.to_string()),
                 Value::Integer(to_i64(workspace_sequence)?),
                 Value::Text(workspace_id.to_string()),
-                Value::Integer(to_i64(historical_allocation_cursor)?),
+                Value::Integer(historical_allocation.cursor().as_sql()),
+                Value::Text(historical_allocation.source().to_owned()),
+                Value::Integer(to_i64(historical_allocation.event_sequence())?),
                 Value::Text(command_digest),
                 Value::Text(opening.command.scope().parent().to_string()),
                 Value::Text(command_json),

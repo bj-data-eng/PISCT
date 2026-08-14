@@ -528,7 +528,9 @@ async fn structured_review_retry_uses_causal_cursor_when_later_event_id_sorts_fi
     );
     let mut receipt_rows = connection
         .sql_query(
-            "SELECT command_digest FROM coordination_role_events
+            "SELECT command_digest, historical_allocation_source,
+                    historical_allocation_event_sequence
+             FROM coordination_role_events
              WHERE workspace_id = ?
                AND command_kind = 'planning_snapshot_accepted_with_review'
              ORDER BY sequence DESC LIMIT 1",
@@ -543,11 +545,39 @@ async fn structured_review_retry_uses_causal_cursor_when_later_event_id_sorts_fi
         .unwrap()
         .get::<String>(0)
         .unwrap();
+    let mut receipt_authority = connection
+        .sql_query(
+            "SELECT historical_allocation_source, historical_allocation_event_sequence
+             FROM coordination_role_events
+             WHERE workspace_id = ? AND command_digest = ? LIMIT 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(receipt_digest.clone()),
+            ],
+        )
+        .await
+        .expect("receipt allocation authority query");
+    let receipt_authority = receipt_authority.next().await.unwrap().unwrap();
+    assert_eq!(receipt_authority.get::<String>(0).unwrap(), "core");
+    let allocation_sequence = receipt_authority.get::<i64>(1).unwrap();
+    let mut allocation_event = connection
+        .sql_query(
+            "SELECT event_id, incarnation FROM coordination_events
+             WHERE sequence = ? AND workspace_id = ?",
+            vec![
+                Value::Integer(allocation_sequence),
+                Value::Text(workspace_id.to_string()),
+            ],
+        )
+        .await
+        .expect("causal allocation event query");
+    let allocation_event = allocation_event.next().await.unwrap().unwrap();
+    let allocation_event_id = allocation_event.get::<String>(0).unwrap();
+    let allocation_incarnation = allocation_event.get::<String>(1).unwrap();
     let mut plan_rows = connection
         .sql_query(
             "EXPLAIN QUERY PLAN
-             SELECT role.command_kind, role.payload_json,
-                    role.historical_allocation_cursor
+             SELECT role.event_id, role.command_kind, role.payload_json
              FROM coordination_role_events AS role
              WHERE role.workspace_id = ? AND role.command_digest = ?
              LIMIT 2",
@@ -574,6 +604,30 @@ async fn structured_review_retry_uses_causal_cursor_when_later_event_id_sorts_fi
         plan.iter()
             .all(|step| !step.contains("coordination_allocation_history")),
         "receipt lookup still scans allocation history: {plan:?}"
+    );
+    let mut allocation_plan_rows = connection
+        .sql_query(
+            "EXPLAIN QUERY PLAN
+             SELECT COUNT(*), MAX(cursor)
+             FROM coordination_allocation_history
+             WHERE workspace_id = ? AND incarnation = ? AND event_id = ?",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(allocation_incarnation),
+                Value::Text(allocation_event_id),
+            ],
+        )
+        .await
+        .expect("allocation authority query plan");
+    let mut allocation_plan = Vec::new();
+    while let Some(row) = allocation_plan_rows.next().await.unwrap() {
+        allocation_plan.push(row.get::<String>(3).unwrap());
+    }
+    assert!(
+        allocation_plan
+            .iter()
+            .any(|step| step.contains("coordination_allocation_event_cursor")),
+        "allocation authority lookup did not use its causal index: {allocation_plan:?}"
     );
     connection
         .sql_execute_batch(

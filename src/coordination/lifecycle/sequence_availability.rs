@@ -1770,6 +1770,7 @@ pub(in crate::coordination) mod tests {
                 CanonicalRepositoryRoot::normalize("/tmp/surgeist-materialization").unwrap();
             let provenance = WorkspaceProvenanceKey::for_repository(&repository);
             let cursor = crate::coordination::domain::WorkspaceAllocationCursor::new(4).unwrap();
+            let allocation_event_id = EventId::generate();
             connection
                 .sql_execute(
                     "INSERT INTO coordination_workspace_runtime (
@@ -1786,6 +1787,26 @@ pub(in crate::coordination) mod tests {
                 .unwrap();
             connection
                 .sql_execute(
+                    "INSERT INTO coordination_events (
+                        sequence, event_id, workspace_sequence, workspace_id, incarnation,
+                        allocation_cursor, command_id, kind, subject_path,
+                        command_json, payload_json
+                     ) VALUES (
+                        (SELECT COALESCE(MAX(sequence), 0) + 1 FROM coordination_events),
+                        ?, 1, ?, ?, ?, ?, 'bootstrap_imported', NULL, '{}', '{}'
+                     )",
+                    vec![
+                        Value::Text(allocation_event_id.to_string()),
+                        Value::Text(self.workspace_id.to_string()),
+                        Value::Text(incarnation.to_string()),
+                        Value::Integer(cursor.as_sql()),
+                        Value::Text(EventId::generate().to_string()),
+                    ],
+                )
+                .await
+                .unwrap();
+            connection
+                .sql_execute(
                     "INSERT INTO coordination_workspace_cursor (
                         workspace_id, incarnation, cursor, last_event_id
                      ) VALUES (?, ?, ?, ?)",
@@ -1793,7 +1814,7 @@ pub(in crate::coordination) mod tests {
                         Value::Text(self.workspace_id.to_string()),
                         Value::Text(incarnation.to_string()),
                         Value::Integer(cursor.as_sql()),
-                        Value::Text(EventId::generate().to_string()),
+                        Value::Text(allocation_event_id.to_string()),
                     ],
                 )
                 .await
@@ -1836,6 +1857,23 @@ pub(in crate::coordination) mod tests {
                     .await
                     .unwrap();
             }
+            connection
+                .sql_execute(
+                    "INSERT INTO coordination_allocation_history (
+                        workspace_id, incarnation, owner_key, owner_entity_id, entity_id,
+                        kind, numeric_code, canonical_path, disposition, event_id, cursor
+                     ) VALUES (?, ?, 'workspace', NULL, ?, 'project', 9, 'P09',
+                        'active', ?, ?)",
+                    vec![
+                        Value::Text(self.workspace_id.to_string()),
+                        Value::Text(incarnation.to_string()),
+                        Value::Text(project.to_string()),
+                        Value::Text(allocation_event_id.to_string()),
+                        Value::Integer(cursor.as_sql()),
+                    ],
+                )
+                .await
+                .unwrap();
             connection
                 .sql_execute(
                     "INSERT INTO coordination_project_repository_projection (
@@ -2466,7 +2504,9 @@ pub(in crate::coordination) mod tests {
                 "duplicate_event" => {
                     let mut rows = connection
                         .sql_query(
-                            "SELECT command_json, payload_json
+                            "SELECT command_json, payload_json,
+                                    historical_allocation_source,
+                                    historical_allocation_event_sequence
                              FROM coordination_role_events
                              WHERE workspace_id = ? AND command_kind = 'cycle_materialized'",
                             vec![Value::Text(self.workspace_id.to_string())],
@@ -2480,6 +2520,8 @@ pub(in crate::coordination) mod tests {
                     let mut payload =
                         serde_json::from_str::<serde_json::Value>(&row.get::<String>(1).unwrap())
                             .unwrap();
+                    let allocation_source = row.get::<String>(2).unwrap();
+                    let allocation_sequence = row.get::<i64>(3).unwrap();
                     command["expected_workspace_cursor"] = serde_json::json!(99);
                     payload["materialization"]["command"]["expected_workspace_cursor"] =
                         serde_json::json!(99);
@@ -2493,7 +2535,8 @@ pub(in crate::coordination) mod tests {
                         .sql_execute(
                             "INSERT INTO coordination_role_events (
                                 sequence, event_id, workspace_sequence, workspace_id,
-                                historical_allocation_cursor, command_digest,
+                                historical_allocation_cursor, historical_allocation_source,
+                                historical_allocation_event_sequence, command_digest,
                                 command_kind, subject_path,
                                 command_json, payload_json
                              ) VALUES (
@@ -2502,13 +2545,15 @@ pub(in crate::coordination) mod tests {
                                   WHERE workspace_id = ?), ?,
                                 (SELECT cursor FROM coordination_workspace_cursor
                                   WHERE workspace_id = ?),
-                                ?, 'cycle_materialized', ?, ?, ?
+                                ?, ?, ?, 'cycle_materialized', ?, ?, ?
                              )",
                             vec![
                                 Value::Text(EventId::generate().to_string()),
                                 Value::Text(self.workspace_id.to_string()),
                                 Value::Text(self.workspace_id.to_string()),
                                 Value::Text(self.workspace_id.to_string()),
+                                Value::Text(allocation_source),
+                                Value::Integer(allocation_sequence),
                                 Value::Text(command_digest),
                                 Value::Text(self.cycle("C01")),
                                 Value::Text(command_json),

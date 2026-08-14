@@ -178,8 +178,7 @@ async fn lookup_receipt(
     };
     let mut rows = connection
         .sql_query(
-            "SELECT role.command_kind, role.payload_json,
-                    role.historical_allocation_cursor
+            "SELECT role.event_id, role.command_kind, role.payload_json
              FROM coordination_role_events AS role
              WHERE role.workspace_id = ? AND role.command_digest = ?
              LIMIT 2",
@@ -192,9 +191,9 @@ async fn lookup_receipt(
     let Some(row) = rows.next().await? else {
         return Ok(ReceiptLookup::Missing);
     };
-    let command_kind = row.get::<String>(0)?;
-    let payload_json = row.get::<String>(1)?;
-    let historical_workspace_cursor = from_i64(row.get::<i64>(2)?)?;
+    let event_id = EventId::parse(row.get::<String>(0)?)?;
+    let command_kind = row.get::<String>(1)?;
+    let payload_json = row.get::<String>(2)?;
     if rows.next().await?.is_some() {
         return Err(LifecycleError::Corrupt(
             "planning-review retry key resolves to more than one role event".into(),
@@ -336,7 +335,9 @@ async fn lookup_receipt(
     }
     require_exact_historical_workspace_cursor(
         result.workspace_cursor,
-        historical_workspace_cursor,
+        historical_workspace_allocation_cursor(connection, workspace_id, &event_id)
+            .await?
+            .get(),
     )?;
     Ok(if stored_command.request_digest == requested_digest {
         ReceiptLookup::Exact(Box::new(result))

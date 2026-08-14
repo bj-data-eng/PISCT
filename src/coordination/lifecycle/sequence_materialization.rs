@@ -60,6 +60,12 @@ pub(in crate::coordination) struct CycleMaterializedEvent {
     result: CycleMaterializedReceipt,
 }
 
+impl CycleMaterializedEvent {
+    pub(super) const fn workspace_cursor(&self) -> u64 {
+        self.result.workspace_cursor
+    }
+}
+
 impl CoordinationStore {
     pub(in crate::coordination) async fn materialize_cycle(
         &self,

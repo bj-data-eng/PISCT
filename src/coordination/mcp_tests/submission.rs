@@ -561,7 +561,8 @@ async fn review_retry_lookup_is_exact_indexed_and_history_bounded() {
         .expect("history connection");
     let mut selected = connection
         .sql_query(
-            "SELECT sequence, workspace_sequence, command_digest
+            "SELECT sequence, workspace_sequence, command_digest,
+                    historical_allocation_source, historical_allocation_event_sequence
              FROM coordination_role_events
              WHERE workspace_id = ?
                AND command_kind = 'planning_snapshot_returned_with_review'
@@ -578,6 +579,8 @@ async fn review_retry_lookup_is_exact_indexed_and_history_bounded() {
     let selected_sequence = selected.get::<i64>(0).expect("selected sequence");
     let selected_workspace_sequence = selected.get::<i64>(1).expect("selected workspace sequence");
     let selected_digest = selected.get::<String>(2).expect("selected digest");
+    let selected_allocation_source = selected.get::<String>(3).expect("allocation source");
+    let selected_allocation_sequence = selected.get::<i64>(4).expect("allocation sequence");
     for index in 1_i64..=512 {
         let command_json = serde_json::to_string(&serde_json::json!({
             "irrelevant": index
@@ -587,17 +590,20 @@ async fn review_retry_lookup_is_exact_indexed_and_history_bounded() {
             .sql_execute(
                 "INSERT INTO coordination_role_events (
                     sequence, event_id, workspace_sequence, workspace_id,
-                    historical_allocation_cursor, command_digest, command_kind,
+                    historical_allocation_cursor, historical_allocation_source,
+                    historical_allocation_event_sequence, command_digest, command_kind,
                     subject_path, command_json, payload_json
                  ) VALUES (?, ?, ?, ?,
                     (SELECT cursor FROM coordination_workspace_cursor WHERE workspace_id = ?),
-                    ?, 'irrelevant_history', ?, ?, '{}')",
+                    ?, ?, ?, 'irrelevant_history', ?, ?, '{}')",
                 vec![
                     Value::Integer(selected_sequence + index),
                     Value::Text(uuid::Uuid::now_v7().to_string()),
                     Value::Integer(selected_workspace_sequence + index),
                     Value::Text(fixture.workspace_id.to_string()),
                     Value::Text(fixture.workspace_id.to_string()),
+                    Value::Text(selected_allocation_source.clone()),
+                    Value::Integer(selected_allocation_sequence),
                     Value::Text(crate::coordination::sha256::digest_hex(
                         command_json.as_bytes(),
                     )),
@@ -622,17 +628,20 @@ async fn review_retry_lookup_is_exact_indexed_and_history_bounded() {
         .sql_execute(
             "INSERT INTO coordination_role_events (
                 sequence, event_id, workspace_sequence, workspace_id,
-                historical_allocation_cursor, command_digest, command_kind,
+                historical_allocation_cursor, historical_allocation_source,
+                historical_allocation_event_sequence, command_digest, command_kind,
                 subject_path, command_json, payload_json
              ) VALUES (?, ?, ?, ?,
                 (SELECT cursor FROM coordination_workspace_cursor WHERE workspace_id = ?),
-                ?, 'collision', ?, '{}', '{}')",
+                ?, ?, ?, 'collision', ?, '{}', '{}')",
             vec![
                 Value::Integer(selected_sequence + 513),
                 Value::Text(uuid::Uuid::now_v7().to_string()),
                 Value::Integer(selected_workspace_sequence + 513),
                 Value::Text(fixture.workspace_id.to_string()),
                 Value::Text(fixture.workspace_id.to_string()),
+                Value::Text(selected_allocation_source),
+                Value::Integer(selected_allocation_sequence),
                 Value::Text(selected_digest),
                 Value::Text(fixture.assignment.path.clone()),
             ],
@@ -680,7 +689,9 @@ async fn review_retry_lookup_is_exact_indexed_and_history_bounded() {
         let connection = service.store.database.connect().expect("boundary history");
         let mut selected = connection
             .sql_query(
-                "SELECT sequence, workspace_sequence FROM coordination_role_events
+                "SELECT sequence, workspace_sequence, historical_allocation_source,
+                        historical_allocation_event_sequence
+                 FROM coordination_role_events
                  WHERE workspace_id = ? AND command_kind = ? ORDER BY sequence DESC LIMIT 1",
                 vec![
                     Value::Text(workspace_id.to_string()),
@@ -703,6 +714,12 @@ async fn review_retry_lookup_is_exact_indexed_and_history_bounded() {
             .expect("boundary receipt");
         let sequence = selected.get::<i64>(0).expect("boundary sequence");
         let workspace_sequence = selected.get::<i64>(1).expect("boundary workspace sequence");
+        let allocation_source = selected
+            .get::<String>(2)
+            .expect("boundary allocation source");
+        let allocation_sequence = selected
+            .get::<i64>(3)
+            .expect("boundary allocation sequence");
         for index in 1_i64..=256 {
             let command_json = serde_json::to_string(&serde_json::json!({
                 "irrelevant_boundary": index
@@ -712,17 +729,20 @@ async fn review_retry_lookup_is_exact_indexed_and_history_bounded() {
                 .sql_execute(
                     "INSERT INTO coordination_role_events (
                         sequence, event_id, workspace_sequence, workspace_id,
-                        historical_allocation_cursor, command_digest, command_kind,
+                        historical_allocation_cursor, historical_allocation_source,
+                        historical_allocation_event_sequence, command_digest, command_kind,
                         subject_path, command_json, payload_json
                      ) VALUES (?, ?, ?, ?,
                         (SELECT cursor FROM coordination_workspace_cursor WHERE workspace_id = ?),
-                        ?, 'irrelevant_boundary_history', ?, ?, '{}')",
+                        ?, ?, ?, 'irrelevant_boundary_history', ?, ?, '{}')",
                     vec![
                         Value::Integer(sequence + index),
                         Value::Text(uuid::Uuid::now_v7().to_string()),
                         Value::Integer(workspace_sequence + index),
                         Value::Text(workspace_id.to_string()),
                         Value::Text(workspace_id.to_string()),
+                        Value::Text(allocation_source.clone()),
+                        Value::Integer(allocation_sequence),
                         Value::Text(crate::coordination::sha256::digest_hex(
                             command_json.as_bytes(),
                         )),

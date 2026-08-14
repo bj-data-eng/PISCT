@@ -103,21 +103,33 @@ async fn append_role_event_payload(
     let workspace_sequence = row.get::<i64>(1).expect("next workspace role sequence");
     let payload_json = serde_json::to_string(&payload).expect("role payload JSON");
     let command_digest = super::super::super::sha256::digest_hex(payload_json.as_bytes());
+    let allocation =
+        crate::coordination::lifecycle::current_historical_allocation_authority_for_test(
+            &connection,
+            workspace_id,
+            u64::try_from(sequence).expect("role event sequence domain"),
+        )
+        .await
+        .expect("historical allocation authority");
     connection
         .sql_execute(
             "INSERT INTO coordination_role_events (
                 sequence, event_id, workspace_sequence, workspace_id,
-                historical_allocation_cursor, command_digest, command_kind,
+                historical_allocation_cursor, historical_allocation_source,
+                historical_allocation_event_sequence, command_digest, command_kind,
                 subject_path, command_json, payload_json
-             ) VALUES (?, ?, ?, ?,
-                (SELECT cursor FROM coordination_workspace_cursor WHERE workspace_id = ?),
-                ?, ?, ?, ?, ?)",
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             vec![
                 Value::Integer(sequence),
                 Value::Text(uuid::Uuid::now_v7().to_string()),
                 Value::Integer(workspace_sequence),
                 Value::Text(workspace_id.to_string()),
-                Value::Text(workspace_id.to_string()),
+                Value::Integer(allocation.cursor().as_sql()),
+                Value::Text(allocation.source().to_owned()),
+                Value::Integer(
+                    i64::try_from(allocation.event_sequence())
+                        .expect("allocation event sequence domain"),
+                ),
                 Value::Text(command_digest),
                 Value::Text(command_kind.to_owned()),
                 Value::Text(subject.to_string()),

@@ -375,6 +375,10 @@ CREATE INDEX coordination_allocation_next
     ON coordination_allocation_history (
         workspace_id, incarnation, owner_key, kind, numeric_code DESC
     );
+CREATE INDEX coordination_allocation_event_cursor
+    ON coordination_allocation_history (
+        workspace_id, incarnation, event_id, cursor DESC
+    );
 CREATE TRIGGER coordination_allocation_history_no_update
 BEFORE UPDATE ON coordination_allocation_history
 BEGIN
@@ -1040,6 +1044,12 @@ CREATE TABLE coordination_role_events (
     workspace_id TEXT NOT NULL,
     historical_allocation_cursor INTEGER NOT NULL CHECK (
         historical_allocation_cursor BETWEEN 0 AND 9223372036854775807
+    ),
+    historical_allocation_source TEXT NOT NULL CHECK (
+        historical_allocation_source IN ('core', 'sequence', 'materialization')
+    ),
+    historical_allocation_event_sequence INTEGER NOT NULL CHECK (
+        historical_allocation_event_sequence BETWEEN 1 AND 9223372036854775807
     ),
     command_digest TEXT NOT NULL,
     command_kind TEXT NOT NULL,

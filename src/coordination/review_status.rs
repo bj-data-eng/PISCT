@@ -1465,9 +1465,10 @@ mod tests {
             .sql_execute(
                 "INSERT INTO coordination_role_events (
                     sequence, event_id, workspace_sequence, workspace_id,
-                    historical_allocation_cursor, command_digest, command_kind,
+                    historical_allocation_cursor, historical_allocation_source,
+                    historical_allocation_event_sequence, command_digest, command_kind,
                     subject_path, command_json, payload_json
-                 ) VALUES (6, ?, 6, ?, 0, 'sha256:provenance-test',
+                 ) VALUES (6, ?, 6, ?, 0, 'core', 1, 'sha256:provenance-test',
                     'planning_snapshot_accepted_with_review', 'P01', '{}', '{}')",
                 vec![
                     Value::Text(id(9_000)),

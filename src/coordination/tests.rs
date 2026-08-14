@@ -923,7 +923,7 @@ async fn schema_base_catalog_sequence_and_review_graph_contract_are_exact_v8() {
     assert_eq!(metadata.len(), 2, "exact v8 has two metadata rows");
     let digest = catalog_digest(&connection).await;
     assert_eq!(
-        digest, "sha256:8ea373f722bec0606098f119c684b9c5aca17ba7565f3cfbbfcaf0bc5a921922",
+        digest, "sha256:17d9c371e8f6e8dbe0750bb18088c3312de7f9eb2823d8ece833e0c08f7d6306",
         "compiled exact-v8 catalog digest drifted"
     );
     assert_eq!(metadata[0], ("schema_contract_digest".to_owned(), digest));
@@ -942,6 +942,11 @@ async fn schema_base_catalog_sequence_and_review_graph_contract_are_exact_v8() {
         .map(|(object_type, name, table, _)| (object_type.as_str(), name.as_str(), table.as_str()))
         .collect::<Vec<_>>();
     for expected in [
+        (
+            "index",
+            "coordination_allocation_event_cursor",
+            "coordination_allocation_history",
+        ),
         (
             "index",
             "coordination_allocation_next",
@@ -1096,6 +1101,13 @@ async fn schema_base_catalog_sequence_and_review_graph_contract_are_exact_v8() {
     assert!(event_sql.contains("AND allocation_cursor IS NOT NULL"));
     assert!(!event_sql.contains("workspace_created"));
     assert!(!event_sql.contains("project_registered"));
+    let role_event_sql = &catalog
+        .iter()
+        .find(|(_, name, _, _)| name == "coordination_role_events")
+        .expect("role event table catalog entry")
+        .3;
+    assert!(role_event_sql.contains("historical_allocation_source"));
+    assert!(role_event_sql.contains("historical_allocation_event_sequence"));
     let entity_sql = &catalog
         .iter()
         .find(|(_, name, _, _)| name == "coordination_entity_projection")
