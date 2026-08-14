@@ -1,185 +1,62 @@
-use std::{collections::BTreeSet, env, ffi::OsStr, fmt, str::FromStr};
+use std::{env, ffi::OsStr, fmt};
 
-use super::{
-    generated_lifecycle_coverage::{
-        GeneratedCoverageAudit, ObservedLifecycleReceipt, ReceiptObservationError,
-    },
-    generated_lifecycle_covering::{GeneratedCovering, derive_generated_covering},
-    generated_lifecycle_model::FrozenSeed,
-    generated_lifecycle_observation::ReceiptMismatch,
-    generated_lifecycle_receipt::{ExecutedLifecycleReceipt, GeneratedReceiptSelection},
-    generated_lifecycle_templates::{GeneratedTemplates, generated_templates},
-    scenario_runner::run_validated_scenario_for_generated_receipt,
-};
+use serde_json::{Value, json};
+
+use super::{Action, LifecycleScenario};
 
 pub(super) const GENERATED_SCENARIO_ID: &str = "generated-lifecycle-model";
+pub(super) const GENERATED_SEED: &str = "5040342d47454e31";
 const SEED_VARIABLE: &str = "SURGEIST_CONFORMANCE_GENERATED_SEED";
 const PREFIX_VARIABLE: &str = "SURGEIST_CONFORMANCE_GENERATED_PREFIX";
+const CASE_COUNT: usize = GENERATED_CASES.len();
+const RERUN: &str = "SURGEIST_CONFORMANCE_SCENARIO=generated-lifecycle-model \
+cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum GeneratedFilter {
-    All,
-    Prefix(usize),
+struct GeneratedCase {
+    id: &'static str,
+    legacy_behavior: &'static str,
+    current_invariant: &'static str,
+    run: fn() -> Result<(), String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum FilterError {
-    Partial,
-    NonUnicodeSeed,
-    NonUnicodePrefix,
-    UnknownSeed,
-    Zero,
-    Signed,
-    Padded,
-    Malformed,
-    Overflow,
-    OverBound { maximum: usize },
-}
-
-impl fmt::Display for FilterError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Partial => write!(
-                formatter,
-                "{SEED_VARIABLE} and {PREFIX_VARIABLE} must be both absent or both present"
-            ),
-            Self::NonUnicodeSeed => write!(formatter, "{SEED_VARIABLE} is not valid Unicode"),
-            Self::NonUnicodePrefix => {
-                write!(formatter, "{PREFIX_VARIABLE} is not valid Unicode")
-            }
-            Self::UnknownSeed => write!(
-                formatter,
-                "{SEED_VARIABLE} must equal {}",
-                FrozenSeed::from_compatibility().as_str()
-            ),
-            Self::Zero => write!(formatter, "{PREFIX_VARIABLE} must be positive"),
-            Self::Signed => write!(formatter, "{PREFIX_VARIABLE} must be unsigned"),
-            Self::Padded => write!(formatter, "{PREFIX_VARIABLE} must not be zero-padded"),
-            Self::Malformed => write!(
-                formatter,
-                "{PREFIX_VARIABLE} must contain only canonical decimal digits"
-            ),
-            Self::Overflow => write!(formatter, "{PREFIX_VARIABLE} overflows usize"),
-            Self::OverBound { maximum } => write!(
-                formatter,
-                "{PREFIX_VARIABLE} exceeds selected-case bound {maximum}"
-            ),
-        }
-    }
-}
-
-pub(super) fn parse_filter(
-    seed: Option<&OsStr>,
-    prefix: Option<&OsStr>,
-    maximum: usize,
-) -> Result<GeneratedFilter, FilterError> {
-    let (seed, prefix) = match (seed, prefix) {
-        (None, None) => return Ok(GeneratedFilter::All),
-        (Some(seed), Some(prefix)) => (seed, prefix),
-        _ => return Err(FilterError::Partial),
-    };
-    let seed = seed.to_str().ok_or(FilterError::NonUnicodeSeed)?;
-    let prefix = prefix.to_str().ok_or(FilterError::NonUnicodePrefix)?;
-    FrozenSeed::from_str(seed).map_err(|_| FilterError::UnknownSeed)?;
-    let bytes = prefix.as_bytes();
-    if bytes.is_empty() {
-        return Err(FilterError::Malformed);
-    }
-    if matches!(bytes[0], b'+' | b'-') {
-        return Err(FilterError::Signed);
-    }
-    if bytes[0] == b'0' {
-        return if bytes.len() == 1 {
-            Err(FilterError::Zero)
-        } else {
-            Err(FilterError::Padded)
-        };
-    }
-    if !bytes.iter().all(u8::is_ascii_digit) {
-        return Err(FilterError::Malformed);
-    }
-    let parsed = prefix.parse::<usize>().map_err(|_| FilterError::Overflow)?;
-    if parsed > maximum {
-        return Err(FilterError::OverBound { maximum });
-    }
-    Ok(GeneratedFilter::Prefix(parsed))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ExecutionMode {
-    Normal,
-    Minimization,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ReceiptFailure {
-    case_ordinal: usize,
-    case: String,
-    step: String,
-    mismatch: ReceiptMismatch,
-}
-
-impl ReceiptFailure {
-    pub(super) fn new(
-        case_ordinal: usize,
-        case: impl Into<String>,
-        step: impl Into<String>,
-        mismatch: ReceiptMismatch,
-    ) -> Self {
-        Self {
-            case_ordinal,
-            case: case.into(),
-            step: step.into(),
-            mismatch,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct PrefixEvidence {
-    requested_prefix: usize,
-    executed_cases: usize,
-    process_starts: usize,
-    receipt_count: usize,
-    fixture_roots: Vec<String>,
-    failure: Option<ReceiptFailure>,
-}
-
-impl PrefixEvidence {
-    pub(super) fn passing(
-        executed_cases: usize,
-        process_starts: usize,
-        receipt_count: usize,
-        fixture_roots: Vec<String>,
-    ) -> Self {
-        Self {
-            requested_prefix: executed_cases,
-            executed_cases,
-            process_starts,
-            receipt_count,
-            fixture_roots,
-            failure: None,
-        }
-    }
-
-    pub(super) fn failing(
-        executed_cases: usize,
-        process_starts: usize,
-        receipt_count: usize,
-        fixture_roots: Vec<String>,
-        failure: ReceiptFailure,
-        requested_prefix: usize,
-    ) -> Self {
-        Self {
-            requested_prefix,
-            executed_cases,
-            process_starts,
-            receipt_count,
-            fixture_roots,
-            failure: Some(failure),
-        }
-    }
-}
+const GENERATED_CASES: [GeneratedCase; 6] = [
+    GeneratedCase {
+        id: "fresh-authoring-return",
+        legacy_behavior: "fresh lifecycle",
+        current_invariant: "allocated P author checkout returns through the public submission flow",
+        run: run_fresh_authoring_return,
+    },
+    GeneratedCase {
+        id: "imported-planning-candidate",
+        legacy_behavior: "imported candidate",
+        current_invariant: "strict manifest v2 import starts one exact frozen planning review",
+        run: run_imported_planning_candidate,
+    },
+    GeneratedCase {
+        id: "reservation-return-reseed",
+        legacy_behavior: "reservation and return",
+        current_invariant: "returned worker checkout is reseeded with a new guarded assignment",
+        run: run_reservation_return_reseed,
+    },
+    GeneratedCase {
+        id: "structured-review-correction",
+        legacy_behavior: "correction and invalidation",
+        current_invariant: "changes-requested planning review records real v8 evidence and reseeding",
+        run: run_structured_review_correction,
+    },
+    GeneratedCase {
+        id: "selectable-reviewed-closure",
+        legacy_behavior: "post-holistic publication",
+        current_invariant: "two independent task branches close through real task and ancestor reviews",
+        run: run_selectable_reviewed_closure,
+    },
+    GeneratedCase {
+        id: "reviewed-sequence-authority",
+        legacy_behavior: "cross-workspace authority",
+        current_invariant: "direct and follower sequence operations preserve one public authority",
+        run: run_reviewed_sequence_authority,
+    },
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct GeneratedRunSuccess {
@@ -193,52 +70,54 @@ impl GeneratedRunSuccess {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct FailureDiagnostic {
-    original_length: usize,
-    minimal_prefix: usize,
-    evaluations: usize,
-    predecessor_passed: bool,
-    failure: ReceiptFailure,
-}
-
-impl fmt::Display for FailureDiagnostic {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "seed={} original_length={} minimal_prefix={} failing_case={} failing_step={} \
-receipt_mismatch={:?} predecessor_passed={} evaluations={} rerun={}",
-            FrozenSeed::from_compatibility().as_str(),
-            self.original_length,
-            self.minimal_prefix,
-            self.failure.case,
-            self.failure.step,
-            self.failure.mismatch,
-            self.predecessor_passed,
-            self.evaluations,
-            rerun_command(self.minimal_prefix),
-        )
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum GeneratedRunError {
-    Filter(FilterError),
-    Executor(String),
-    Evidence(String),
-    ReceiptMismatch(FailureDiagnostic),
+    PartialFilter,
+    NonUnicodeSeed,
+    NonUnicodePrefix,
+    UnknownSeed,
+    InvalidPrefix,
+    PrefixOverBound,
+    Case {
+        ordinal: usize,
+        id: &'static str,
+        legacy_behavior: &'static str,
+        current_invariant: &'static str,
+        detail: String,
+    },
 }
 
 impl fmt::Display for GeneratedRunError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Filter(error) => write!(formatter, "generated filter rejected: {error}"),
-            Self::Executor(error) => {
-                write!(formatter, "generated prefix execution failed: {error}")
+            Self::PartialFilter => write!(
+                formatter,
+                "{SEED_VARIABLE} and {PREFIX_VARIABLE} must be both absent or both present"
+            ),
+            Self::NonUnicodeSeed => write!(formatter, "{SEED_VARIABLE} is not valid Unicode"),
+            Self::NonUnicodePrefix => {
+                write!(formatter, "{PREFIX_VARIABLE} is not valid Unicode")
             }
-            Self::Evidence(error) => {
-                write!(formatter, "generated execution evidence rejected: {error}")
-            }
-            Self::ReceiptMismatch(diagnostic) => diagnostic.fmt(formatter),
+            Self::UnknownSeed => write!(formatter, "{SEED_VARIABLE} must equal {GENERATED_SEED}"),
+            Self::InvalidPrefix => write!(
+                formatter,
+                "{PREFIX_VARIABLE} must be canonical positive decimal"
+            ),
+            Self::PrefixOverBound => write!(
+                formatter,
+                "{PREFIX_VARIABLE} exceeds current v8 generated-case bound {CASE_COUNT}"
+            ),
+            Self::Case {
+                ordinal,
+                id,
+                legacy_behavior,
+                current_invariant,
+                detail,
+            } => write!(
+                formatter,
+                "generated v8 case {ordinal}/{CASE_COUNT} {id} failed; legacy_behavior={legacy_behavior:?} \
+current_invariant={current_invariant:?}; {detail}; rerun={}",
+                rerun_command(*ordinal)
+            ),
         }
     }
 }
@@ -246,285 +125,293 @@ impl fmt::Display for GeneratedRunError {
 pub(super) fn rerun_command(prefix: usize) -> String {
     format!(
         "SURGEIST_CONFORMANCE_SCENARIO={GENERATED_SCENARIO_ID} \
-{SEED_VARIABLE}={} {PREFIX_VARIABLE}={prefix} \
-cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture",
-        FrozenSeed::from_compatibility().as_str(),
+{SEED_VARIABLE}={GENERATED_SEED} {PREFIX_VARIABLE}={prefix} \
+cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture"
     )
-}
-
-pub(super) fn execute_with<F>(
-    selected_count: usize,
-    minimization_evaluation_bound: usize,
-    seed: Option<&OsStr>,
-    prefix: Option<&OsStr>,
-    mut executor: F,
-) -> Result<GeneratedRunSuccess, GeneratedRunError>
-where
-    F: FnMut(usize, ExecutionMode) -> Result<PrefixEvidence, String>,
-{
-    let filter = parse_filter(seed, prefix, selected_count).map_err(GeneratedRunError::Filter)?;
-    let requested = match filter {
-        GeneratedFilter::All => selected_count,
-        GeneratedFilter::Prefix(prefix) => prefix,
-    };
-    if requested == 0 || requested > minimization_evaluation_bound {
-        return Err(GeneratedRunError::Evidence(format!(
-            "requested prefix {requested} exceeds derived minimization evaluation bound \
-{minimization_evaluation_bound}"
-        )));
-    }
-    let mut observed_fixtures = BTreeSet::new();
-    let initial =
-        executor(requested, ExecutionMode::Normal).map_err(GeneratedRunError::Executor)?;
-    let failure = validate_evidence(initial, requested, &mut observed_fixtures)?;
-    let Some(_) = failure else {
-        return Ok(GeneratedRunSuccess {
-            executed_cases: requested,
-        });
-    };
-
-    let mut predecessor_passed = false;
-    for evaluation in 1..=requested {
-        if evaluation > minimization_evaluation_bound {
-            return Err(GeneratedRunError::Evidence(format!(
-                "minimization exceeded derived evaluation bound {minimization_evaluation_bound}"
-            )));
-        }
-        let evidence = executor(evaluation, ExecutionMode::Minimization)
-            .map_err(GeneratedRunError::Executor)?;
-        match validate_evidence(evidence, evaluation, &mut observed_fixtures)? {
-            None => predecessor_passed = true,
-            Some(failure) => {
-                if failure.case_ordinal != evaluation {
-                    return Err(GeneratedRunError::Evidence(format!(
-                        "prefix {evaluation} reported nonminimal failing case {}",
-                        failure.case_ordinal
-                    )));
-                }
-                if evaluation > 1 && !predecessor_passed {
-                    return Err(GeneratedRunError::Evidence(format!(
-                        "prefix {evaluation} omitted passing predecessor {}",
-                        evaluation - 1
-                    )));
-                }
-                return Err(GeneratedRunError::ReceiptMismatch(FailureDiagnostic {
-                    original_length: requested,
-                    minimal_prefix: evaluation,
-                    evaluations: evaluation,
-                    predecessor_passed: evaluation > 1,
-                    failure,
-                }));
-            }
-        }
-    }
-    Err(GeneratedRunError::Evidence(
-        "original receipt mismatch did not reproduce in fresh ordered prefixes".to_owned(),
-    ))
-}
-
-fn validate_evidence(
-    evidence: PrefixEvidence,
-    requested: usize,
-    observed_fixtures: &mut BTreeSet<String>,
-) -> Result<Option<ReceiptFailure>, GeneratedRunError> {
-    if evidence.requested_prefix != requested {
-        return Err(GeneratedRunError::Evidence(format!(
-            "executor reported prefix {} for requested prefix {requested}",
-            evidence.requested_prefix
-        )));
-    }
-    if evidence.executed_cases == 0 || evidence.executed_cases > requested {
-        return Err(GeneratedRunError::Evidence(format!(
-            "requested prefix {requested} executed invalid case count {}",
-            evidence.executed_cases
-        )));
-    }
-    if evidence.process_starts != evidence.executed_cases {
-        return Err(GeneratedRunError::Evidence(format!(
-            "executed {} cases through {} production processes",
-            evidence.executed_cases, evidence.process_starts
-        )));
-    }
-    if evidence.receipt_count != evidence.executed_cases {
-        return Err(GeneratedRunError::Evidence(format!(
-            "executed {} cases produced {} receipts",
-            evidence.executed_cases, evidence.receipt_count
-        )));
-    }
-    if evidence.fixture_roots.len() != evidence.executed_cases {
-        return Err(GeneratedRunError::Evidence(format!(
-            "executed {} cases used {} fixtures",
-            evidence.executed_cases,
-            evidence.fixture_roots.len()
-        )));
-    }
-    for fixture in evidence.fixture_roots {
-        if fixture.is_empty() || !observed_fixtures.insert(fixture) {
-            return Err(GeneratedRunError::Evidence(
-                "every case and minimization rerun must use one globally fresh fixture".to_owned(),
-            ));
-        }
-    }
-    match evidence.failure {
-        None if evidence.executed_cases != requested => Err(GeneratedRunError::Evidence(format!(
-            "passing prefix {requested} stopped after {} cases",
-            evidence.executed_cases
-        ))),
-        None => Ok(None),
-        Some(failure)
-            if failure.case_ordinal == evidence.executed_cases
-                && !failure.case.is_empty()
-                && !failure.step.is_empty() =>
-        {
-            Ok(Some(failure))
-        }
-        Some(_) => Err(GeneratedRunError::Evidence(
-            "receipt mismatch is not bound to the last executed case and step".to_owned(),
-        )),
-    }
 }
 
 pub(super) fn run_from_environment() -> Result<GeneratedRunSuccess, GeneratedRunError> {
-    run_with_observer(
+    let prefix = selected_prefix(
         env::var_os(SEED_VARIABLE).as_deref(),
         env::var_os(PREFIX_VARIABLE).as_deref(),
-        |receipt| receipt,
-    )
+    )?;
+    for (index, case) in GENERATED_CASES.iter().take(prefix).enumerate() {
+        (case.run)().map_err(|detail| GeneratedRunError::Case {
+            ordinal: index + 1,
+            id: case.id,
+            legacy_behavior: case.legacy_behavior,
+            current_invariant: case.current_invariant,
+            detail,
+        })?;
+        eprintln!(
+            "GENERATED_V8_CASE ordinal={} id={} legacy_behavior={:?} current_invariant={:?}",
+            index + 1,
+            case.id,
+            case.legacy_behavior,
+            case.current_invariant
+        );
+    }
+    Ok(GeneratedRunSuccess {
+        executed_cases: prefix,
+    })
 }
 
-fn run_with_observer<F>(
+fn selected_prefix(
     seed: Option<&OsStr>,
     prefix: Option<&OsStr>,
-    mut observe: F,
-) -> Result<GeneratedRunSuccess, GeneratedRunError>
-where
-    F: FnMut(ExecutedLifecycleReceipt) -> ExecutedLifecycleReceipt,
-{
-    let covering = derive_generated_covering()
-        .map_err(|error| GeneratedRunError::Evidence(format!("covering: {error:?}")))?;
-    let templates = generated_templates()
-        .map_err(|error| GeneratedRunError::Evidence(format!("templates: {error:?}")))?;
-    let selected_count = covering.selected().len();
-    execute_with(
-        selected_count,
-        covering.bounds().minimization_evaluation_bound(),
-        seed,
-        prefix,
-        |requested, mode| {
-            execute_production_prefix(&covering, &templates, requested, mode, &mut observe)
-                .map(|execution| execution.evidence)
-        },
-    )
+) -> Result<usize, GeneratedRunError> {
+    let (seed, prefix) = match (seed, prefix) {
+        (None, None) => return Ok(CASE_COUNT),
+        (Some(seed), Some(prefix)) => (seed, prefix),
+        _ => return Err(GeneratedRunError::PartialFilter),
+    };
+    let seed = seed.to_str().ok_or(GeneratedRunError::NonUnicodeSeed)?;
+    let prefix = prefix.to_str().ok_or(GeneratedRunError::NonUnicodePrefix)?;
+    if seed != GENERATED_SEED {
+        return Err(GeneratedRunError::UnknownSeed);
+    }
+    if prefix.is_empty()
+        || prefix.starts_with(['+', '-', '0'])
+        || !prefix.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Err(GeneratedRunError::InvalidPrefix);
+    }
+    let prefix = prefix
+        .parse::<usize>()
+        .map_err(|_| GeneratedRunError::InvalidPrefix)?;
+    if prefix > CASE_COUNT {
+        return Err(GeneratedRunError::PrefixOverBound);
+    }
+    Ok(prefix)
 }
 
-struct ProductionPrefixExecution {
-    evidence: PrefixEvidence,
+fn run_fresh_authoring_return() -> Result<(), String> {
+    let mut scenario = LifecycleScenario::new("generated-v8-fresh-authoring", RERUN)?;
+    let author = scenario.start("P01", "Generated V8 Lifecycle")?;
+    require_action(
+        &scenario,
+        &author,
+        "P01",
+        "coordinator",
+        "author",
+        "authored_planning",
+    )?;
+    let prompt = scenario.call("coordinator_prompt", guard(&author))?;
+    require_complete_prompt(&scenario, &prompt, "role=coordinator action=author")?;
+    let returned = scenario.submit(&author, "returned")?;
+    require_complete_submission(&scenario, &returned, "returned_assignment")?;
+    scenario.finish()
 }
 
-fn execute_production_prefix<F>(
-    covering: &GeneratedCovering,
-    templates: &GeneratedTemplates,
-    requested: usize,
-    _mode: ExecutionMode,
-    observe: &mut F,
-) -> Result<ProductionPrefixExecution, String>
-where
-    F: FnMut(ExecutedLifecycleReceipt) -> ExecutedLifecycleReceipt,
-{
-    let mut fixture_roots = Vec::with_capacity(requested);
-    let mut observed_receipts = Vec::with_capacity(requested);
-    for (index, selected) in covering.selected().iter().take(requested).enumerate() {
-        let case_ordinal = index + 1;
-        let case = selected.case();
-        let template = templates
-            .families()
-            .iter()
-            .find(|template| template.family() == case.prefix().family())
-            .ok_or_else(|| format!("selected case {case_ordinal} has no template family"))?;
-        let prefix_index = case
-            .prefix()
-            .ordinal()
-            .checked_sub(1)
-            .ok_or_else(|| format!("selected case {case_ordinal} has zero template ordinal"))?;
-        let scenario = template
-            .prefixes()
-            .get(prefix_index)
-            .ok_or_else(|| format!("selected case {case_ordinal} has no validated prefix"))?;
-        let capability = template
-            .capabilities()
-            .get(prefix_index)
-            .ok_or_else(|| format!("selected case {case_ordinal} has no capability"))?;
-        if scenario.document().id() != case.prefix().id() {
-            return Err(format!(
-                "selected case {case_ordinal} prefix identity diverged from validated schema-v1"
-            ));
-        }
-        let selection = GeneratedReceiptSelection::for_capability(
-            covering.seed(),
-            case_ordinal,
-            template.family(),
-            scenario.document().id(),
-            capability,
-        );
-        let report =
-            run_validated_scenario_for_generated_receipt(scenario, selection).map_err(|error| {
-                format!(
-                    "selected case {case_ordinal} family={} prefix={} step={}: {error}",
-                    template.family().as_str(),
-                    scenario.document().id(),
-                    capability.call_id(),
-                )
-            })?;
-        fixture_roots.push(report.fixture_root().to_string_lossy().into_owned());
-        let [receipt] = report.generated_lifecycle_receipts() else {
-            return Err(format!(
-                "selected case {case_ordinal} emitted {} receipts",
-                report.generated_lifecycle_receipts().len()
-            ));
-        };
-        let observed = observe(receipt.clone());
-        match ObservedLifecycleReceipt::after_cleanup(
-            case_ordinal,
-            observed.observation_projection().clone(),
-            case,
-            report.process_live_after_cleanup(),
-            report.fixture_root(),
-        ) {
-            Ok(receipt) => observed_receipts.push(receipt),
-            Err(ReceiptObservationError::Semantic(mismatch)) => {
-                return Ok(ProductionPrefixExecution {
-                    evidence: PrefixEvidence::failing(
-                        case_ordinal,
-                        case_ordinal,
-                        case_ordinal,
-                        fixture_roots,
-                        ReceiptFailure::new(
-                            case_ordinal,
-                            case.prefix().id(),
-                            capability.call_id(),
-                            mismatch,
-                        ),
-                        requested,
-                    ),
-                });
-            }
-            Err(ReceiptObservationError::CleanupOpen) => {
-                return Err(format!(
-                    "selected case {case_ordinal} did not close process and fixture cleanup"
-                ));
-            }
-        }
+fn run_imported_planning_candidate() -> Result<(), String> {
+    let mut scenario = LifecycleScenario::new("generated-v8-imported-candidate", RERUN)?;
+    install_and_start(&mut scenario)?;
+    let first = scenario.call(
+        "coordinator_next",
+        json!({"mode": "inspect", "scope": "P01"}),
+    )?;
+    let second = scenario.call(
+        "coordinator_next",
+        json!({"mode": "inspect", "scope": "P01"}),
+    )?;
+    require_exact_json_mirror(&scenario, &first)?;
+    if first != second
+        || first
+            .pointer("/structuredContent/scope_action/path")
+            .and_then(Value::as_str)
+            != Some("P01")
+        || first
+            .pointer("/structuredContent/scope_action/role")
+            .and_then(Value::as_str)
+            != Some("reviewer")
+    {
+        return Err(scenario.decorate(format!(
+            "imported planning inspection was not exact and read-only: {first}"
+        )));
     }
-    let audit = GeneratedCoverageAudit::from_observed(observed_receipts)
-        .map_err(|error| format!("generated coverage inventory: {error:?}"))?;
-    if requested == covering.selected().len() {
-        let report = audit
-            .clone()
-            .close()
-            .map_err(|error| format!("generated coverage closure: {error:?}"))?;
-        eprint!("{}", String::from_utf8_lossy(report.report_bytes()));
+    scenario.finish()
+}
+
+fn run_reservation_return_reseed() -> Result<(), String> {
+    let mut scenario = LifecycleScenario::new("generated-v8-reservation-return", RERUN)?;
+    let worker = accept_imported_planning(&mut scenario)?;
+    let returned = scenario.submit(&worker, "returned")?;
+    require_complete_submission(&scenario, &returned, "returned_assignment")?;
+    let replacement = scenario.next("P01")?;
+    require_action(
+        &scenario,
+        &replacement,
+        "P01/I01/S01/C01/T01",
+        "worker",
+        "implement",
+        "implementation",
+    )?;
+    if replacement.generation != worker.generation + 1
+        || replacement.context_digest == worker.context_digest
+    {
+        return Err(scenario.decorate(format!(
+            "returned reservation did not create a fresh guarded assignment: {replacement:?}"
+        )));
     }
-    Ok(ProductionPrefixExecution {
-        evidence: PrefixEvidence::passing(requested, requested, requested, fixture_roots),
+    scenario.finish()
+}
+
+fn run_structured_review_correction() -> Result<(), String> {
+    super::structured_planning_review_transport::run()
+}
+
+fn run_selectable_reviewed_closure() -> Result<(), String> {
+    super::selectable_multilevel_review_transport::run()
+}
+
+fn run_reviewed_sequence_authority() -> Result<(), String> {
+    super::reviewed_sequence_transport::run()
+}
+
+fn install_and_start(scenario: &mut LifecycleScenario) -> Result<(), String> {
+    scenario.install_strict_import_packet()?;
+    let workspace = scenario.call("coordinator_status", json!({"concern": "workspace"}))?;
+    let text = workspace
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate("workspace status omitted concise text"))?;
+    if !text.contains("registered=false allocation_cursor=- projects=0") {
+        return Err(scenario.decorate(format!("unexpected fresh workspace status: {workspace}")));
+    }
+    let imported = scenario.call(
+        "admin_import",
+        json!({
+            "project_folder": "plans/P01-imported-fixture",
+            "expected_workspace_cursor": 0
+        }),
+    )?;
+    require_exact_json_mirror(scenario, &imported)?;
+    if imported
+        .pointer("/structuredContent/project_path")
+        .and_then(Value::as_str)
+        != Some("P01")
+        || imported
+            .pointer("/structuredContent/packet_digest")
+            .and_then(Value::as_str)
+            != Some("sha256:77a10937090b0130abfc5fa870eeddf831fabb3ae29f447df74072d4f6712f6c")
+        || imported
+            .pointer("/structuredContent/document_count")
+            .and_then(Value::as_u64)
+            != Some(6)
+        || imported
+            .pointer("/structuredContent/retired_allocation_count")
+            .and_then(Value::as_u64)
+            != Some(0)
+        || imported
+            .pointer("/structuredContent/workspace_cursor")
+            .and_then(Value::as_u64)
+            != Some(1)
+    {
+        return Err(scenario.decorate(format!(
+            "import receipt did not match the exact v8 packet: {imported}"
+        )));
+    }
+    let started = scenario.call("coordinator_start", json!({"path": "P01"}))?;
+    require_exact_json_mirror(scenario, &started)
+}
+
+fn accept_imported_planning(scenario: &mut LifecycleScenario) -> Result<Action, String> {
+    install_and_start(scenario)?;
+    let review = scenario.next("P01")?;
+    require_action(
+        scenario,
+        &review,
+        "P01",
+        "reviewer",
+        "review",
+        "planning_review",
+    )?;
+    scenario.call("reviewer_prompt", guard(&review))?;
+    scenario.call("reviewer_verify", guard(&review))?;
+    let accepted = scenario.submit(&review, "accepted")?;
+    require_complete_submission(scenario, &accepted, "accepted")?;
+    scenario.next("P01")
+}
+
+fn guard(action: &Action) -> Value {
+    json!({
+        "path": action.path,
+        "generation": action.generation,
+        "context_digest": action.context_digest
     })
+}
+
+fn require_action(
+    scenario: &LifecycleScenario,
+    action: &Action,
+    path: &str,
+    role: &str,
+    operation: &str,
+    stage: &str,
+) -> Result<(), String> {
+    if action.path != path
+        || action.role != role
+        || action.action != operation
+        || action.stage != stage
+    {
+        return Err(scenario.decorate(format!("unexpected generated v8 action: {action:?}")));
+    }
+    Ok(())
+}
+
+fn require_complete_prompt(
+    scenario: &LifecycleScenario,
+    result: &Value,
+    marker: &str,
+) -> Result<(), String> {
+    if result.get("resultType").and_then(Value::as_str) != Some("complete")
+        || result.get("structuredContent").is_some()
+        || result
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .is_none_or(|text| !text.contains(marker))
+    {
+        return Err(scenario.decorate(format!("prompt did not match v8 concise form: {result}")));
+    }
+    Ok(())
+}
+
+fn require_complete_submission(
+    scenario: &LifecycleScenario,
+    result: &Value,
+    outcome: &str,
+) -> Result<(), String> {
+    if result.get("resultType").and_then(Value::as_str) != Some("complete")
+        || result
+            .get("content")
+            .and_then(Value::as_array)
+            .is_none_or(|content| !content.is_empty())
+        || result
+            .pointer("/structuredContent/operation")
+            .and_then(Value::as_str)
+            != Some("submitted")
+        || result
+            .pointer("/structuredContent/outcome")
+            .and_then(Value::as_str)
+            != Some(outcome)
+    {
+        return Err(scenario.decorate(format!("submission did not match v8 receipt: {result}")));
+    }
+    Ok(())
+}
+
+fn require_exact_json_mirror(scenario: &LifecycleScenario, result: &Value) -> Result<(), String> {
+    let text = result
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate(format!("result omitted JSON text: {result}")))?;
+    let parsed = serde_json::from_str::<Value>(text)
+        .map_err(|error| scenario.decorate(format!("result text is not JSON: {error}")))?;
+    if result.get("resultType").and_then(Value::as_str) != Some("complete")
+        || result.get("isError").and_then(Value::as_bool) != Some(false)
+        || result.get("structuredContent") != Some(&parsed)
+    {
+        return Err(scenario.decorate(format!("result is not one exact v8 JSON mirror: {result}")));
+    }
+    Ok(())
 }

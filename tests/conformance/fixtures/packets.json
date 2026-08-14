@@ -7,8 +7,8 @@
       "import_authority": {
         "project_folder": "plans/P01-imported-fixture",
         "project_path": "P01",
-        "packet_digest": "sha256:aedbe790364b0d37979310ef0d74889cbd2720f8452d473a4f29c7f41896174c",
-        "document_count": 5,
+        "packet_digest": "sha256:77a10937090b0130abfc5fa870eeddf831fabb3ae29f447df74072d4f6712f6c",
+        "document_count": 6,
         "retired_allocation_count": 0
       }
     },

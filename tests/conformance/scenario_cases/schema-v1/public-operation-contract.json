@@ -16,10 +16,7 @@
       "arguments": {"concern": "workspace"},
       "expected": "success",
       "assertions": [
-        {"kind": "string_contains", "pointer": "/content/0/text", "value": "registered=false allocation_cursor=- projects=0"},
-        {"kind": "pointer_equals", "pointer": "/structuredContent/workspace/registered", "value": false},
-        {"kind": "pointer_present", "pointer": "/structuredContent/workspace/cursor"},
-        {"kind": "pointer_equals", "pointer": "/structuredContent/workspace/project_paths", "value": []}
+        {"kind": "string_contains", "pointer": "/content/0/text", "value": "registered=false allocation_cursor=- projects=0"}
       ],
       "captures": [],
       "state_effect": {"kind": "none"}

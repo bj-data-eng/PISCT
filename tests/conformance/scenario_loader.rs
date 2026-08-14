@@ -8,7 +8,7 @@ use std::{
 use serde::Deserialize;
 
 use super::{
-    lifecycle_oracle::ImportFixtureAuthority,
+    fixture_authority::ImportFixtureAuthority,
     scenario_model::{ScenarioDocument, ValidatedScenario, validate_scenario},
 };
 

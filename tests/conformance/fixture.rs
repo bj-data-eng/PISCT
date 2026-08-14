@@ -32,7 +32,7 @@ const CHECK_POLICY: &str = r#"{
 }"#;
 const STRICT_IMPORT_MANIFEST: &str =
     include_str!("fixtures/repositories/canonical/plans/P01-imported-fixture/manifest.json");
-const STRICT_IMPORT_DOCUMENTS: [(&str, &str); 5] = [
+const STRICT_IMPORT_DOCUMENTS: [(&str, &str); 6] = [
     (
         "P01-imported-fixture-directive.md",
         include_str!(
@@ -61,6 +61,12 @@ const STRICT_IMPORT_DOCUMENTS: [(&str, &str); 5] = [
         "tasks/P01-I01-S01-C01-T01-fixture-task.md",
         include_str!(
             "fixtures/repositories/canonical/plans/P01-imported-fixture/tasks/P01-I01-S01-C01-T01-fixture-task.md"
+        ),
+    ),
+    (
+        "tasks/P01-I01-S01-C01-T02-fixture-task.md",
+        include_str!(
+            "fixtures/repositories/canonical/plans/P01-imported-fixture/tasks/P01-I01-S01-C01-T02-fixture-task.md"
         ),
     ),
 ];

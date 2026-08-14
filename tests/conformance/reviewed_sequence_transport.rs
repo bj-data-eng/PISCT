@@ -175,7 +175,6 @@ pub(super) fn run() -> Result<(), String> {
         ],
     )?;
     scenario.submit(&author, "completed")?;
-    scenario.submit(&author, "accepted")?;
 
     let review = scenario.next("P01")?;
     require_action(&scenario, &review, "reviewer", "review", "planning_review")?;
@@ -191,7 +190,6 @@ pub(super) fn run() -> Result<(), String> {
         restarted,
         "restarted immutable sequence candidate",
     )?;
-    scenario.submit(&review, "completed")?;
     scenario.submit(&review, "accepted")?;
 
     let availability = scenario.call(

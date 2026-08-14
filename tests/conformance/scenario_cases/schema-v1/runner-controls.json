@@ -39,14 +39,13 @@
       "kind": "mcp_call",
       "client": "primary",
       "tool": "coordinator_status",
-      "arguments": {
-        "format": "json"
-      },
+      "arguments": {"concern": "workspace"},
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/workspace"
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "registered=false allocation_cursor=- projects=0"
         }
       ],
       "captures": [
@@ -156,6 +155,7 @@
       "client": "primary",
       "tool": "coordinator_create",
       "arguments": {
+        "operation": "allocate",
         "parent": null,
         "title": "Runner Project",
         "expected_workspace_cursor": 0,
@@ -190,6 +190,7 @@
       "client": "primary",
       "tool": "coordinator_create",
       "arguments": {
+        "operation": "allocate",
         "parent": null,
         "title": "Rejected Project",
         "expected_workspace_cursor": 0,
@@ -218,6 +219,7 @@
       "client": "primary",
       "tool": "coordinator_create",
       "arguments": {
+        "operation": "allocate",
         "parent": null,
         "title": "Runner Project Two",
         "expected_workspace_cursor": 1,
@@ -235,9 +237,7 @@
       "state_effect": {
         "kind": "readback",
         "tool": "coordinator_status",
-        "arguments": {
-          "format": "json"
-        }
+        "arguments": {"concern": "workspace"}
       }
     },
     {
@@ -250,9 +250,7 @@
           "id": "parallel-primary",
           "client": "primary",
           "tool": "coordinator_status",
-          "arguments": {
-            "format": "json"
-          },
+          "arguments": {"concern": "workspace"},
           "expected": "success",
           "assertions": [],
           "captures": [
@@ -270,9 +268,7 @@
           "id": "parallel-secondary",
           "client": "secondary-client",
           "tool": "coordinator_status",
-          "arguments": {
-            "format": "json"
-          },
+          "arguments": {"concern": "workspace"},
           "expected": "success",
           "assertions": [],
           "captures": [
@@ -297,9 +293,7 @@
       "kind": "readback",
       "client": "primary",
       "tool": "coordinator_status",
-      "arguments": {
-        "format": "json"
-      },
+      "arguments": {"concern": "workspace"},
       "expected": "success",
       "assertions": [
         {
@@ -327,9 +321,7 @@
       "kind": "readback",
       "client": "primary",
       "tool": "coordinator_status",
-      "arguments": {
-        "format": "json"
-      },
+      "arguments": {"concern": "workspace"},
       "expected": "success",
       "assertions": [
         {
@@ -357,9 +349,7 @@
       "kind": "mcp_call",
       "client": "primary",
       "tool": "coordinator_status",
-      "arguments": {
-        "format": "json"
-      },
+      "arguments": {"concern": "workspace"},
       "expected": "process_exit",
       "assertions": [],
       "captures": [],
@@ -376,9 +366,7 @@
       "kind": "readback",
       "client": "primary",
       "tool": "coordinator_status",
-      "arguments": {
-        "format": "json"
-      },
+      "arguments": {"concern": "workspace"},
       "expected": "success",
       "assertions": [
         {

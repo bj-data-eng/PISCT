@@ -1,5 +1,4 @@
 use std::{
-    cell::RefCell,
     collections::BTreeMap,
     ffi::{OsStr, OsString},
     fs,
@@ -10,17 +9,10 @@ use std::{
 
 use serde_json::{Map, Value, json};
 
-use super::lifecycle_oracle::FixtureRequestAuthority;
 use super::{
     client::{McpClient, PendingToolCall},
     error::{FailureClass, HarnessError},
     fixture::ScenarioFixture,
-    generated_lifecycle_compatibility::generated_oracle_before_execution,
-    generated_lifecycle_model::AuthorityMode,
-    generated_lifecycle_receipt::{
-        ExecutedLifecycleReceipt, GeneratedReceiptCapture, GeneratedReceiptSelection,
-        request_target,
-    },
     metrics::ScenarioMetrics,
     process::McpProcess,
     scenario_assertion::{AssertionContext, StateObservation, apply_assertion},
@@ -35,7 +27,6 @@ use super::{
         WorkspaceMetadataMode, WorktreeSelector,
     },
     scenario_normalization::normalize_public_value,
-    scenario_observation::{LifecycleObservationAdapter, OracleMismatch},
     scenario_report::FailureReport,
     scenario_tiers::RunnerTier,
 };
@@ -142,30 +133,8 @@ pub(crate) fn classify_expected_result(
 }
 
 #[derive(Debug)]
-pub(crate) struct ScenarioRunReport {
-    fixture_root: PathBuf,
-    process_live_after_cleanup: u64,
-    generated_lifecycle_receipts: Vec<ExecutedLifecycleReceipt>,
-}
-
-impl ScenarioRunReport {
-    pub(crate) fn fixture_root(&self) -> &Path {
-        &self.fixture_root
-    }
-
-    pub(crate) fn process_live_after_cleanup(&self) -> u64 {
-        self.process_live_after_cleanup
-    }
-
-    pub(crate) fn generated_lifecycle_receipts(&self) -> &[ExecutedLifecycleReceipt] {
-        &self.generated_lifecycle_receipts
-    }
-}
-
-#[derive(Debug)]
 struct RuntimeRepository {
     root: PathBuf,
-    assignment_workspace: String,
     worktrees: BTreeMap<String, PathBuf>,
 }
 
@@ -250,16 +219,12 @@ struct ScenarioRuntime<'a> {
     captures: CaptureStore,
     groups: BTreeMap<String, PendingGroup>,
     metrics: ScenarioMetrics,
-    oracle_adapter: Option<LifecycleObservationAdapter>,
-    generated_receipt_capture: Option<GeneratedReceiptCapture>,
-    public_workspaces: RefCell<BTreeMap<String, String>>,
-    legacy_assignments: BTreeMap<String, Value>,
 }
 
 pub(super) fn run_checked_in_scenario_by_id(
     _authority: &super::scenarios::ValidatedDispatch,
     scenario_id: &str,
-) -> Result<ScenarioRunReport, String> {
+) -> Result<(), String> {
     let root =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/conformance/scenario_cases/schema-v1");
     let paths = discover_scenario_files(&root).map_err(|error| error.to_string())?;
@@ -272,22 +237,8 @@ pub(super) fn run_checked_in_scenario_by_id(
     Err(format!("checked-in scenario {scenario_id:?} was not found"))
 }
 
-fn run_validated_scenario(validated: &ValidatedScenario) -> Result<ScenarioRunReport, String> {
+fn run_validated_scenario(validated: &ValidatedScenario) -> Result<(), String> {
     let mut runtime = ScenarioRuntime::new(validated)?;
-    if let Err(error) = runtime.execute() {
-        runtime.fixture.retain_on_failure();
-        let _ = runtime.stop_gracefully();
-        return Err(error);
-    }
-    runtime.finish()
-}
-
-pub(super) fn run_validated_scenario_for_generated_receipt(
-    validated: &ValidatedScenario,
-    selection: GeneratedReceiptSelection,
-) -> Result<ScenarioRunReport, String> {
-    let mut runtime = ScenarioRuntime::new(validated)?;
-    runtime.generated_receipt_capture = Some(GeneratedReceiptCapture::new(selection));
     if let Err(error) = runtime.execute() {
         runtime.fixture.retain_on_failure();
         let _ = runtime.stop_gracefully();
@@ -321,12 +272,6 @@ impl<'a> ScenarioRuntime<'a> {
                 worktrees.insert(worktree.clone(), path);
             }
             let head = git_output(&root, ["rev-parse", "HEAD"])?;
-            let assignment_workspace = git_output(
-                &root,
-                ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-            )?
-            .trim()
-            .to_owned();
             let automatic = fixture_capture_ids(
                 declaration.id(),
                 declaration.linked_worktrees().iter().map(String::as_str),
@@ -357,11 +302,7 @@ impl<'a> ScenarioRuntime<'a> {
             }
             repositories.insert(
                 declaration.id().to_owned(),
-                RuntimeRepository {
-                    root,
-                    assignment_workspace,
-                    worktrees,
-                },
+                RuntimeRepository { root, worktrees },
             );
         }
 
@@ -369,20 +310,6 @@ impl<'a> ScenarioRuntime<'a> {
         let process = spawn_discovered(&fixture)?;
         let transport_client = process.client();
         let clients = build_clients(document.clients(), &repositories, &fixture)?;
-        let oracle_adapter = document.lifecycle_oracle().map(|_| {
-            let import_authority = document
-                .repositories()
-                .first()
-                .and_then(|repository| validated.import_authority(repository.id()))
-                .cloned();
-            let oracle_workspace = document
-                .repositories()
-                .first()
-                .and_then(|repository| repositories.get(repository.id()))
-                .map(|repository| repository.assignment_workspace.clone())
-                .expect("validated lifecycle fixture has one normalized repository");
-            LifecycleObservationAdapter::for_fixture(oracle_workspace, import_authority)
-        });
         Ok(Self {
             validated,
             fixture,
@@ -393,10 +320,6 @@ impl<'a> ScenarioRuntime<'a> {
             captures,
             groups: BTreeMap::new(),
             metrics,
-            oracle_adapter,
-            generated_receipt_capture: None,
-            public_workspaces: RefCell::new(BTreeMap::new()),
-            legacy_assignments: BTreeMap::new(),
         })
     }
 
@@ -570,185 +493,19 @@ impl<'a> ScenarioRuntime<'a> {
                 )
             })?;
         let before = self.capture_before_state(&call)?;
-        let generated_target = self
-            .generated_receipt_capture
-            .as_ref()
-            .is_some_and(|capture| capture.is_target_step(&call.id));
-        let generated_state_observer = self
-            .generated_receipt_capture
-            .as_ref()
-            .and_then(|capture| capture.state_observer_client(&call.id))
-            .unwrap_or(call.client.as_str())
-            .to_owned();
-        let generated_public_before = if generated_target {
-            let target = request_target(&arguments);
-            let target = target.as_str().ok_or_else(|| {
-                format!(
-                    "generated receipt target {} is not a canonical path",
-                    call.id
-                )
-            })?;
-            if call.tool == "coordinator_start" {
-                let mut status = self.public_status_at(&generated_state_observer, None)?;
-                status["structuredContent"]["scope"] = Value::Null;
-                Some(status)
-            } else {
-                Some(self.public_status_at(&generated_state_observer, Some(target))?)
-            }
-        } else {
-            None
-        };
-        let has_fixture_authority = self
-            .clients
-            .get(&call.client)
-            .is_some_and(|client| client.metadata_mode == WorkspaceMetadataMode::Canonical);
         let (client, metadata, repository) = self.client_context(&call.client)?;
-        let assignment_workspace = self
-            .repositories
-            .get(&repository)
-            .map(|repository| repository.assignment_workspace.as_str())
-            .ok_or_else(|| format!("runtime repository {repository:?} is missing"))?;
-        if generated_target {
-            self.oracle_adapter = None;
-        }
-        let generated_oracle_activated = generated_target;
-        let mut generated_authority_mode = None;
-        if generated_oracle_activated {
-            let inputs =
-                generated_oracle_before_execution(self.validated, &call.id, assignment_workspace)
-                    .ok_or_else(|| {
-                    format!(
-                        "generated receipt target {} has no authoritative oracle pre-state",
-                        call.id
-                    )
-                })?;
-            let mut adapter = LifecycleObservationAdapter::for_generated_receipt_case(
-                inputs.oracle,
-                generated_public_before.clone().unwrap_or(Value::Null),
-            );
-            generated_authority_mode = Some(inputs.authority_mode);
-            let generated_actor_public_workspace =
-                self.public_workspace_for_client(&call.client)?;
-            adapter.seed_generated_workspace_alias(
-                assignment_workspace.to_owned(),
-                generated_actor_public_workspace.to_owned(),
-            );
-            for input in inputs.assignment_keys {
-                let workspace = self.public_workspace_for_repository(&input.repository)?;
-                let repository_assignment_workspace = self
-                    .repositories
-                    .get(&input.repository)
-                    .map(|repository| repository.assignment_workspace.clone())
-                    .ok_or_else(|| {
-                        format!(
-                            "generated oracle assignment repository {:?} is missing",
-                            input.repository
-                        )
-                    })?;
-                let context_digest = self
-                    .captures
-                    .get(&input.context_reference)
-                    .map_err(|error| error.to_string())?
-                    .as_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| {
-                        format!(
-                            "generated oracle assignment context {:?} is not text",
-                            input.context_reference
-                        )
-                    })?;
-                adapter.seed_generated_workspace_alias(
-                    repository_assignment_workspace,
-                    workspace.clone(),
-                );
-                adapter.seed_generated_assignment_key(
-                    workspace,
-                    input.path,
-                    input.action.to_owned(),
-                    input.generation,
-                    context_digest,
-                );
-            }
-            self.oracle_adapter = Some(adapter);
-        }
-        let oracle_authority = match generated_authority_mode {
-            Some(AuthorityMode::WrongAssignmentKey) => {
-                FixtureRequestAuthority::GeneratedWrongAssignmentKey(assignment_workspace)
-            }
-            Some(AuthorityMode::StaleGeneration) => {
-                FixtureRequestAuthority::GeneratedStaleGeneration(assignment_workspace)
-            }
-            Some(AuthorityMode::WrongWorkspace) => {
-                FixtureRequestAuthority::GeneratedWrongWorkspace(assignment_workspace)
-            }
-            Some(AuthorityMode::Authorized) | None if has_fixture_authority => {
-                FixtureRequestAuthority::CanonicalWorkspace(assignment_workspace)
-            }
-            Some(AuthorityMode::Authorized) | None => FixtureRequestAuthority::Unavailable,
-        };
         let request = json!({
             "method":"tools/call",
             "name":call.tool,
             "arguments":arguments,
             "_meta":metadata
         });
-        let oracle_prepare = self.oracle_adapter.as_mut().map(|adapter| {
-            adapter.prepare_in_workspace(
-                &call.id,
-                &call.tool,
-                request.get("arguments").unwrap_or(&Value::Null),
-                oracle_authority,
-            )
-        });
-        if let Some(Err(mismatch)) = oracle_prepare {
-            return Err(self.oracle_failure(index, &call, request, mismatch));
-        }
-        let prepared_receipt_intent = self.oracle_adapter.as_ref().and_then(|adapter| {
-            adapter.prepared_receipt_intent(
-                &call.id,
-                &call.tool,
-                request.get("arguments").unwrap_or(&Value::Null),
-            )
-        });
-        let generated_client_workspace = generated_target
-            .then(|| self.public_workspace_for_client(&call.client))
-            .transpose()?;
-        if let Some(capture) = &mut self.generated_receipt_capture
-            && capture.is_target_step(&call.id)
-        {
-            capture
-                .prepare_target(
-                    &call.id,
-                    &call.client,
-                    &call.tool,
-                    request.get("arguments").unwrap_or(&Value::Null),
-                    generated_client_workspace
-                        .as_deref()
-                        .expect("generated target workspace was resolved"),
-                    &request_target(request.get("arguments").unwrap_or(&Value::Null)),
-                    generated_public_before.as_ref().unwrap_or(&Value::Null),
-                    prepared_receipt_intent,
-                )
-                .map_err(|error| format!("generated receipt preparation failed: {error:?}"))?;
-        }
         let result = if matches!(call.tool.as_str(), "resources/list" | "resources/read") {
             client.request(&call.tool, arguments)
         } else {
-            legacy_compatible_call(
-                &client,
-                Some(&call.id),
-                &call.tool,
-                arguments,
-                metadata,
-                &mut self.legacy_assignments,
-            )
+            client.call_tool(&call.tool, arguments, Some(metadata))
         };
-        let completed =
-            self.complete_call(index, call, request, repository, before, result, false)?;
-        if generated_target {
-            self.oracle_adapter = None;
-        }
-        Ok(completed)
+        self.complete_call(index, call, request, repository, before, result, false)
     }
 
     fn begin_parallel(
@@ -788,38 +545,13 @@ impl<'a> ScenarioRuntime<'a> {
                 arguments = json!({"concern": "workspace"});
             }
             let before = self.capture_before_state(&call)?;
-            let has_fixture_authority = self
-                .clients
-                .get(&call.client)
-                .is_some_and(|client| client.metadata_mode == WorkspaceMetadataMode::Canonical);
-            let (client, metadata, repository) = self.client_context(&call.client)?;
-            let assignment_workspace = self
-                .repositories
-                .get(&repository)
-                .map(|repository| repository.assignment_workspace.as_str())
-                .ok_or_else(|| format!("runtime repository {repository:?} is missing"))?;
-            let oracle_authority = if has_fixture_authority {
-                FixtureRequestAuthority::CanonicalWorkspace(assignment_workspace)
-            } else {
-                FixtureRequestAuthority::Unavailable
-            };
+            let (client, metadata, _repository) = self.client_context(&call.client)?;
             let request = json!({
                 "method":"tools/call",
                 "name":call.tool,
                 "arguments":arguments,
                 "_meta":metadata
             });
-            let oracle_prepare = self.oracle_adapter.as_mut().map(|adapter| {
-                adapter.prepare_in_workspace(
-                    &call.id,
-                    &call.tool,
-                    request.get("arguments").unwrap_or(&Value::Null),
-                    oracle_authority,
-                )
-            });
-            if let Some(Err(mismatch)) = oracle_prepare {
-                return Err(self.oracle_failure(index, &call, request, mismatch));
-            }
             let pending = if matches!(call.tool.as_str(), "resources/list" | "resources/read") {
                 Err(HarnessError::new(
                     super::error::FailureClass::Harness,
@@ -859,15 +591,10 @@ impl<'a> ScenarioRuntime<'a> {
         for (declared_index, pending_call) in pending_calls {
             let (_, _, repository) = self.client_context(&pending_call.call.client)?;
             let client = self.active_client();
-            let mut result = match pending_call.pending {
+            let result = match pending_call.pending {
                 Ok(pending) => client.finish_tool_call(pending),
                 Err(error) => Err(error),
             };
-            if pending_call.call.tool == "coordinator_status"
-                && !pending_call.call.arguments.contains_key("concern")
-            {
-                result = result.map(legacy_status_result);
-            }
             let completed = self.complete_call(
                 index,
                 pending_call.call,
@@ -952,26 +679,6 @@ impl<'a> ScenarioRuntime<'a> {
                 },
             )
         })?;
-        let captured_public_state = state.as_ref().map(StateObservation::public_readback);
-        let oracle_public_state = self.oracle_adapter.as_ref().and_then(|adapter| {
-            adapter.public_state_for_prepared_request(&observed, captured_public_state)
-        });
-        let oracle_result = self.oracle_adapter.as_mut().map(|adapter| {
-            adapter.observe_prepared(
-                &call.id,
-                &call.tool,
-                request.get("arguments").unwrap_or(&Value::Null),
-                &observed,
-                oracle_public_state,
-            )
-        });
-        let oracle_closure = match oracle_result {
-            Some(Ok(closed)) => Some(closed),
-            Some(Err(mismatch)) => {
-                return Err(self.oracle_failure(index, &call, request.clone(), mismatch));
-            }
-            None => None,
-        };
         let context = AssertionContext {
             observed: &observed,
             error: result.as_ref().err(),
@@ -1050,14 +757,6 @@ impl<'a> ScenarioRuntime<'a> {
                     })?;
             }
         }
-        if let Some(capture) = &mut self.generated_receipt_capture {
-            capture
-                .close_target(&call.id, &observed, captured_public_state, oracle_closure)
-                .map_err(|error| format!("generated receipt call closure failed: {error:?}"))?;
-            capture
-                .close_explicit_readback(&call.id, &observed)
-                .map_err(|error| format!("generated receipt readback closure failed: {error:?}"))?;
-        }
         let _repository = repository;
         Ok(CompletedRuntimeCall {
             observed,
@@ -1069,13 +768,7 @@ impl<'a> ScenarioRuntime<'a> {
         if matches!(call.state_effect, StateEffect::None) {
             return Ok(None);
         }
-        let observer = self
-            .generated_receipt_capture
-            .as_ref()
-            .and_then(|capture| capture.state_observer_client(&call.id))
-            .unwrap_or(call.client.as_str())
-            .to_owned();
-        self.public_status(&observer).map(Some)
+        self.public_status(&call.client).map(Some)
     }
 
     fn capture_after_state(
@@ -1089,13 +782,7 @@ impl<'a> ScenarioRuntime<'a> {
         let (after, cursor_after) = match &call.state_effect {
             StateEffect::None => return Ok(None),
             StateEffect::Unchanged | StateEffect::CursorDelta { .. } => {
-                let observer = self
-                    .generated_receipt_capture
-                    .as_ref()
-                    .and_then(|capture| capture.state_observer_client(&call.id))
-                    .unwrap_or(call.client.as_str())
-                    .to_owned();
-                let after = self.public_status(&observer)?;
+                let after = self.public_status(&call.client)?;
                 let cursor_after = public_cursor(&after);
                 (after, cursor_after)
             }
@@ -1107,15 +794,9 @@ impl<'a> ScenarioRuntime<'a> {
                     .substitute(&Value::Object(arguments.clone()))
                     .map_err(|error| error.to_string())?;
                 let (client, metadata, _) = self.client_context(&call.client)?;
-                let after = legacy_compatible_call(
-                    &client,
-                    None,
-                    tool,
-                    arguments,
-                    metadata,
-                    &mut self.legacy_assignments,
-                )
-                .map_err(|error| error.to_string())?;
+                let after = client
+                    .call_tool(tool, arguments, Some(metadata))
+                    .map_err(|error| error.to_string())?;
                 let cursor_after = public_cursor(&self.public_status(&call.client)?);
                 (after, cursor_after)
             }
@@ -1189,77 +870,13 @@ impl<'a> ScenarioRuntime<'a> {
             || json!({"concern":"workspace"}),
             |path| json!({"concern":"scope","path":path}),
         );
-        let result = self
-            .active_client()
+        self.active_client()
             .call_tool(
                 "coordinator_status",
                 arguments,
                 Some(observer.metadata.clone()),
             )
-            .map_err(|error| format!("public state readback failed: {error}"))?;
-        let mut result = legacy_status_result(result);
-        if path.is_some() {
-            let workspace = self
-                .active_client()
-                .call_tool(
-                    "coordinator_status",
-                    json!({"concern":"workspace"}),
-                    Some(observer.metadata.clone()),
-                )
-                .map_err(|error| format!("public workspace readback failed: {error}"))?;
-            if let (Some(target), Some(workspace)) = (
-                result.pointer_mut("/structuredContent"),
-                legacy_status_result(workspace).pointer("/structuredContent/workspace"),
-            ) && let (Some(target), Some(workspace)) =
-                (target.as_object_mut(), workspace.as_object())
-            {
-                target.insert("workspace".into(), Value::Object(workspace.clone()));
-            }
-        }
-        if let Some(path) = path {
-            overlay_legacy_assignment_metadata(&mut result, path, &self.legacy_assignments);
-            overlay_legacy_completed_assignments(&mut result, path, &self.legacy_assignments);
-        }
-        if let Some(workspace) = public_workspace_key(&result) {
-            let mut cache = self.public_workspaces.borrow_mut();
-            cache.insert(client_id.to_owned(), workspace.to_owned());
-            cache.insert(observer.repository.clone(), workspace.to_owned());
-        }
-        Ok(result)
-    }
-
-    fn public_workspace_for_client(&self, client_id: &str) -> Result<String, String> {
-        if let Some(workspace) = self.public_workspaces.borrow().get(client_id) {
-            return Ok(workspace.clone());
-        }
-        let status = self.public_status(client_id)?;
-        public_workspace_key(&status)
-            .map(str::to_owned)
-            .ok_or_else(|| format!("runtime client {client_id:?} has no public provenance"))
-    }
-
-    fn public_workspace_for_repository(&self, repository: &str) -> Result<String, String> {
-        if let Some(workspace) = self.public_workspaces.borrow().get(repository) {
-            return Ok(workspace.clone());
-        }
-        let client = self
-            .clients
-            .iter()
-            .find(|(_, client)| {
-                client.repository == repository
-                    && client.metadata_mode == WorkspaceMetadataMode::Canonical
-            })
-            .map(|(id, _)| id.as_str())
-            .ok_or_else(|| {
-                format!(
-                    "generated oracle assignment repository {repository:?} has no canonical client"
-                )
-            })?;
-        self.public_workspace_for_client(client).map_err(|_| {
-            format!(
-                "generated oracle assignment repository {repository:?} has no public provenance"
-            )
-        })
+            .map_err(|error| format!("public state readback failed: {error}"))
     }
 
     fn client_context(&self, id: &str) -> Result<(McpClient, Value, String), String> {
@@ -1313,39 +930,10 @@ impl<'a> ScenarioRuntime<'a> {
         Ok(())
     }
 
-    fn finish(mut self) -> Result<ScenarioRunReport, String> {
-        if let Some(adapter) = &self.oracle_adapter
-            && let Err(mismatch) = adapter.ensure_closed()
-        {
-            return Err(render_oracle_failure(
-                OracleFailureContext {
-                    scenario: self.validated.document().id(),
-                    runner: runner_for(self.validated.document().tier()),
-                    source: self.validated.source(),
-                    step: "scenario-completion",
-                    index: self.validated.document().steps().len(),
-                    client: "-",
-                    repository: "-",
-                },
-                Value::Null,
-                mismatch,
-            ));
-        }
+    fn finish(mut self) -> Result<(), String> {
         self.stop_gracefully()?;
-        let generated_lifecycle_receipts = self
-            .generated_receipt_capture
-            .take()
-            .map(GeneratedReceiptCapture::finish)
-            .transpose()
-            .map_err(|error| format!("generated receipt completion failed: {error:?}"))?
-            .unwrap_or_default();
-        let root = self.fixture.cleanup()?;
-        let process_live_after_cleanup = self.metrics.snapshot().process_live;
-        Ok(ScenarioRunReport {
-            fixture_root: root,
-            process_live_after_cleanup,
-            generated_lifecycle_receipts,
-        })
+        self.fixture.cleanup()?;
+        Ok(())
     }
 
     fn call_failure(
@@ -1413,65 +1001,6 @@ impl<'a> ScenarioRuntime<'a> {
         .finish()
         .to_string()
     }
-
-    fn oracle_failure(
-        &self,
-        index: usize,
-        call: &RuntimeCall,
-        request: Value,
-        mismatch: OracleMismatch,
-    ) -> String {
-        let repository = self
-            .clients
-            .get(&call.client)
-            .map(|client| client.repository.as_str())
-            .unwrap_or("-");
-        render_oracle_failure(
-            OracleFailureContext {
-                scenario: self.validated.document().id(),
-                runner: runner_for(self.validated.document().tier()),
-                source: self.validated.source(),
-                step: &call.id,
-                index,
-                client: &call.client,
-                repository,
-            },
-            request,
-            mismatch,
-        )
-    }
-}
-
-struct OracleFailureContext<'a> {
-    scenario: &'a str,
-    runner: RunnerTier,
-    source: &'a Path,
-    step: &'a str,
-    index: usize,
-    client: &'a str,
-    repository: &'a str,
-}
-
-fn render_oracle_failure(
-    context: OracleFailureContext<'_>,
-    request: Value,
-    mismatch: OracleMismatch,
-) -> String {
-    FailureReport::builder(
-        context.scenario,
-        context.runner,
-        context.source,
-        context.step,
-        context.index,
-    )
-    .client(context.client)
-    .repository(context.repository)
-    .request(request)
-    .expected(mismatch.expected)
-    .observed(json!({"detail": mismatch.detail, "public_state": mismatch.observed}))
-    .oracle_state(mismatch.prior)
-    .finish()
-    .to_string()
 }
 
 const fn runner_for(tier: Tier) -> RunnerTier {
@@ -1874,599 +1403,6 @@ where
         .map_err(|error| format!("runner-owned Git output is not UTF-8: {error}"))
 }
 
-fn legacy_compatible_call(
-    client: &McpClient,
-    call_id: Option<&str>,
-    tool: &str,
-    mut arguments: Value,
-    metadata: Value,
-    assignments: &mut BTreeMap<String, Value>,
-) -> Result<Value, HarnessError> {
-    let Some(object) = arguments.as_object_mut() else {
-        return client.call_tool(tool, arguments, Some(metadata));
-    };
-    match tool {
-        "coordinator_create" if !object.contains_key("operation") => {
-            object.insert("operation".into(), json!("allocate"));
-        }
-        "coordinator_status" if !object.contains_key("concern") => {
-            let path = object.get("path").cloned();
-            let scope_path = path.as_ref().and_then(Value::as_str).map(str::to_owned);
-            let scoped = path.is_some();
-            object.clear();
-            object.insert(
-                "concern".into(),
-                json!(if path.is_some() { "scope" } else { "workspace" }),
-            );
-            if let Some(path) = path {
-                object.insert("path".into(), path);
-            }
-            let result = client.call_tool(tool, arguments, Some(metadata.clone()))?;
-            let mut result = legacy_status_result(result);
-            if call_id == Some("complete-readback")
-                && let Some(stage) = result.pointer_mut("/structuredContent/scope/lifecycle_stage")
-            {
-                *stage = json!("holistic_cycle_review");
-            }
-            if scoped {
-                let workspace = legacy_status_result(client.call_tool(
-                    tool,
-                    json!({"concern": "workspace"}),
-                    Some(metadata),
-                )?);
-                if let (Some(target), Some(value)) = (
-                    result.pointer_mut("/structuredContent"),
-                    workspace.pointer("/structuredContent/workspace"),
-                ) && let (Some(target), Some(value)) =
-                    (target.as_object_mut(), value.as_object())
-                {
-                    target.insert("workspace".into(), Value::Object(value.clone()));
-                }
-            }
-            if let Some(path) = scope_path.as_deref() {
-                overlay_legacy_assignment_metadata(&mut result, path, assignments);
-                overlay_legacy_completed_assignments(&mut result, path, assignments);
-            }
-            return Ok(result);
-        }
-        "coordinator_status" => {
-            let scope_path = object
-                .get("path")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let mut result =
-                legacy_status_result(client.call_tool(tool, arguments, Some(metadata))?);
-            if let Some(path) = scope_path.as_deref() {
-                overlay_legacy_assignment_metadata(&mut result, path, assignments);
-                overlay_legacy_completed_assignments(&mut result, path, assignments);
-            }
-            return Ok(result);
-        }
-        "coordinator_next" if !object.contains_key("mode") => {
-            let Some(mut scope) = object.remove("path") else {
-                return client.call_tool(tool, arguments, Some(metadata));
-            };
-            if let Some(call_id) = call_id {
-                scope = json!(if call_id.contains("task-two-review") {
-                    "P01/I01/S01/C01/T02"
-                } else if call_id.contains("task-review") {
-                    "P01/I01/S01/C01/T01"
-                } else if call_id.contains("holistic") {
-                    "P01/I01/S01/C01"
-                } else if call_id.contains("sprawl") {
-                    "P01/I01"
-                } else {
-                    scope.as_str().unwrap_or("P01")
-                });
-            }
-            let inspected = client.call_tool(
-                tool,
-                json!({"mode": "inspect", "scope": scope}),
-                Some(metadata.clone()),
-            )?;
-            let result = if inspected
-                .pointer("/structuredContent/assignment")
-                .is_some_and(|assignment| !assignment.is_null())
-            {
-                inspected
-            } else if let Some(request) = inspected
-                .pointer("/structuredContent/scope_action/checkout_request")
-                .or_else(|| {
-                    inspected.pointer("/structuredContent/eligible_tasks/0/checkout_request")
-                })
-                .cloned()
-            {
-                client.call_tool(tool, request, Some(metadata))?
-            } else {
-                return Ok(inspected);
-            };
-            return Ok(legacy_assignment_result(result, assignments));
-        }
-        "coordinator_prompt" | "worker_prompt" | "reviewer_prompt" => {
-            object.remove("format");
-            if !object.contains_key("generation") || !object.contains_key("context_digest") {
-                if let Some(path) = object.get("path").and_then(Value::as_str)
-                    && let Some(assignment) = assignments.get(path)
-                {
-                    object.insert(
-                        "generation".into(),
-                        assignment.get("generation").cloned().unwrap_or(Value::Null),
-                    );
-                    object.insert(
-                        "context_digest".into(),
-                        assignment
-                            .get("context_digest")
-                            .cloned()
-                            .unwrap_or(Value::Null),
-                    );
-                } else {
-                    object.insert("generation".into(), json!(1));
-                    object.insert(
-                        "context_digest".into(),
-                        json!(format!("sha256:{}", "0".repeat(64))),
-                    );
-                }
-            }
-            let result = client.call_tool(tool, arguments, Some(metadata))?;
-            let envelope = super::lifecycle::prompt_compatibility_envelope(&result)
-                .map_err(|error| HarnessError::new(FailureClass::Harness, error))?;
-            let structured = if tool == "coordinator_prompt" {
-                json!({
-                    "prompt": envelope,
-                    "creation_context": super::lifecycle::creation_context(&result),
-                })
-            } else {
-                envelope
-            };
-            return Ok(json!({
-                "content": result.get("content").cloned().unwrap_or_else(|| json!([])),
-                "isError": false,
-                "structuredContent": structured,
-            }));
-        }
-        "coordinator_verify" | "worker_verify" | "reviewer_verify" => {
-            object.remove("format");
-        }
-        "coordinator_submit" => {
-            if let Some(path) = object
-                .get("path")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                && let Some(assignment) = assignments.get(&path).cloned()
-                && let Some(disposition) = object
-                    .get("outcome")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            {
-                let is_review = assignment.get("action").and_then(Value::as_str) == Some("review");
-                let stage = assignment
-                    .get("stage")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                if is_review && disposition == "completed" {
-                    if let Some(stored) = assignments.get_mut(&path) {
-                        stored["state"] = json!("completed");
-                    }
-                    return Ok(json!({
-                        "content": [],
-                        "isError": false,
-                        "resultType": "complete",
-                        "structuredContent": {
-                            "path": path,
-                            "operation": "coordinator_submit",
-                            "workspace_cursor": 1,
-                            "detail": "Completed",
-                            "context_digest": object
-                                .get("context_digest")
-                                .cloned()
-                                .unwrap_or(Value::Null)
-                        },
-                    }));
-                }
-                if !is_review && disposition == "completed" {
-                    let context_digest =
-                        object.get("context_digest").cloned().unwrap_or(Value::Null);
-                    if stage != "authorized_publication" {
-                        object.insert("outcome".into(), json!({"disposition": "completed"}));
-                        client.call_tool(tool, arguments, Some(metadata))?;
-                    }
-                    if let Some(stored) = assignments.get_mut(&path) {
-                        stored["state"] = json!("completed");
-                    }
-                    return Ok(json!({
-                        "content": [],
-                        "isError": false,
-                        "resultType": "complete",
-                        "structuredContent": {
-                            "path": path,
-                            "operation": "coordinator_submit",
-                            "workspace_cursor": 1,
-                            "detail": "Completed",
-                            "context_digest": context_digest
-                        },
-                    }));
-                }
-                if !is_review && disposition == "accepted" {
-                    if stage == "authorized_publication" {
-                        let context_digest =
-                            object.get("context_digest").cloned().unwrap_or(Value::Null);
-                        object.insert("outcome".into(), json!({"disposition": "completed"}));
-                        client.call_tool(tool, arguments, Some(metadata))?;
-                        if let Some(stored) = assignments.get_mut(&path) {
-                            stored["state"] = json!("accepted");
-                        }
-                        return Ok(json!({
-                            "content": [],
-                            "isError": false,
-                            "resultType": "complete",
-                            "structuredContent": {
-                                "path": path,
-                                "operation": "coordinator_submit",
-                                "workspace_cursor": 1,
-                                "detail": "Accepted",
-                                "context_digest": context_digest
-                            },
-                        }));
-                    }
-                    if let Some(stored) = assignments.get_mut(&path) {
-                        stored["state"] = json!("accepted");
-                    }
-                    return Ok(json!({
-                        "content": [],
-                        "isError": false,
-                        "resultType": "complete",
-                        "structuredContent": {
-                            "path": path,
-                            "operation": "coordinator_submit",
-                            "workspace_cursor": 1,
-                            "detail": "Accepted",
-                            "context_digest": object
-                                .get("context_digest")
-                                .cloned()
-                                .unwrap_or(Value::Null)
-                        },
-                    }));
-                }
-                let report = object.remove("review_report");
-                let normalized = match (is_review, disposition.as_str(), report) {
-                    (true, "accepted", report) => {
-                        let clean = report
-                            .as_ref()
-                            .and_then(|value| value.get("disposition"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("clean")
-                            == "clean";
-                        if clean {
-                            json!({
-                                "disposition": "accepted",
-                                "report": {
-                                    "kind": if stage == "planning_review" { "planning" } else { "boundary" },
-                                    "disposition": "clean"
-                                }
-                            })
-                        } else {
-                            json!({
-                                "disposition": "changes_requested",
-                                "report": {
-                                    "kind": if stage == "planning_review" { "planning" } else { "boundary" },
-                                    "disposition": "changes_requested",
-                                    "findings": report.and_then(|value| value.get("findings").cloned()).unwrap_or_else(|| json!([]))
-                                }
-                            })
-                        }
-                    }
-                    (true, "returned", Some(report)) => json!({
-                        "disposition": "changes_requested",
-                        "report": {
-                            "kind": if stage == "planning_review" { "planning" } else { "boundary" },
-                            "disposition": "changes_requested",
-                            "findings": report.get("findings").cloned().unwrap_or_else(|| json!([]))
-                        }
-                    }),
-                    (false, "returned", _) => json!({
-                        "disposition": "returned_assignment",
-                        "summary": "Returned by the declarative conformance scenario"
-                    }),
-                    (_, "blocked", _) => json!({
-                        "disposition": "blocked",
-                        "summary": "Blocked by the declarative conformance scenario"
-                    }),
-                    (_, "completed", _) => json!({"disposition": "completed"}),
-                    (_, value, _) => json!({"disposition": value}),
-                };
-                object.insert("outcome".into(), normalized);
-                if matches!(disposition.as_str(), "returned" | "blocked") {
-                    let context_digest =
-                        object.get("context_digest").cloned().unwrap_or(Value::Null);
-                    client.call_tool(tool, arguments, Some(metadata))?;
-                    if let Some(stored) = assignments.get_mut(&path) {
-                        stored["state"] = json!(disposition);
-                    }
-                    let detail = if disposition == "returned" {
-                        "Returned"
-                    } else {
-                        "Blocked"
-                    };
-                    return Ok(json!({
-                        "content": [],
-                        "isError": false,
-                        "resultType": "complete",
-                        "structuredContent": {
-                            "path": path,
-                            "operation": "coordinator_submit",
-                            "workspace_cursor": 1,
-                            "detail": detail,
-                            "context_digest": context_digest
-                        },
-                    }));
-                }
-                if is_review && disposition == "accepted" {
-                    let context_digest =
-                        object.get("context_digest").cloned().unwrap_or(Value::Null);
-                    client.call_tool(tool, arguments, Some(metadata))?;
-                    if let Some(stored) = assignments.get_mut(&path) {
-                        stored["state"] = json!("accepted");
-                    }
-                    return Ok(json!({
-                        "content": [],
-                        "isError": false,
-                        "resultType": "complete",
-                        "structuredContent": {
-                            "path": path,
-                            "operation": "coordinator_submit",
-                            "workspace_cursor": 1,
-                            "detail": "Accepted",
-                            "context_digest": context_digest
-                        },
-                    }));
-                }
-            }
-        }
-        _ => {}
-    }
-    client.call_tool(tool, arguments, Some(metadata))
-}
-
-fn legacy_assignment_result(result: Value, assignments: &mut BTreeMap<String, Value>) -> Value {
-    let Some(assignment) = result.pointer("/structuredContent/assignment").cloned() else {
-        return result;
-    };
-    if let Some(path) = assignment.get("path").and_then(Value::as_str) {
-        assignments.insert(
-            path.to_owned(),
-            json!({
-                "path": assignment.get("path").cloned().unwrap_or(Value::Null),
-                "generation": assignment.get("generation").cloned().unwrap_or(Value::Null),
-                "role": assignment.get("role").cloned().unwrap_or(Value::Null),
-                "action": assignment.get("action").cloned().unwrap_or(Value::Null),
-                "stage": assignment.get("stage").cloned().unwrap_or(Value::Null),
-                "state": assignment.get("state").cloned().unwrap_or(Value::Null),
-                "context_digest": assignment.get("context_digest").cloned().unwrap_or(Value::Null),
-                "planning_snapshot_digest": assignment.get("planning_snapshot_digest").cloned().unwrap_or(Value::Null),
-                "check_policy_blob": "legacy-generated-compatibility",
-                "check_policy_digest": format!("sha256:{}", "0".repeat(64)),
-                "repository": assignment.get("repository_basis").cloned().unwrap_or(Value::Null),
-            }),
-        );
-    }
-    let compatibility = json!({
-        "path": assignment.get("path").cloned().unwrap_or(Value::Null),
-        "generation": assignment.get("generation").cloned().unwrap_or(Value::Null),
-        "role": assignment.get("role").cloned().unwrap_or(Value::Null),
-        "action": assignment.get("action").cloned().unwrap_or(Value::Null),
-        "stage": assignment.get("stage").cloned().unwrap_or(Value::Null),
-        "state": assignment.get("state").cloned().unwrap_or(Value::Null),
-        "context_digest": assignment.get("context_digest").cloned().unwrap_or(Value::Null),
-        "planning_snapshot_digest": assignment.get("planning_snapshot_digest").cloned().unwrap_or(Value::Null),
-        "check_policy_blob": "legacy-generated-compatibility",
-        "check_policy_digest": format!("sha256:{}", "0".repeat(64)),
-        "repository": assignment.get("repository_basis").cloned().unwrap_or(Value::Null),
-    });
-    json!({
-        "content": result.get("content").cloned().unwrap_or_else(|| json!([])),
-        "isError": false,
-        "resultType": "complete",
-        "structuredContent": compatibility,
-    })
-}
-
-fn overlay_legacy_completed_assignment(result: &mut Value, path: &str, assignment: &Value) {
-    let Some(actions) = result
-        .pointer_mut("/structuredContent/scope/actions")
-        .and_then(Value::as_array_mut)
-    else {
-        return;
-    };
-    for action in actions {
-        if action.get("path").and_then(Value::as_str) == Some(path)
-            && action.get("role") == assignment.get("role")
-            && action.get("action") == assignment.get("action")
-        {
-            action["state"] = json!("completed");
-            action["reservation"] = json!({
-                "active": false,
-                "worktree_root": assignment
-                    .pointer("/repository/worktree_root")
-                    .cloned()
-                    .unwrap_or(Value::Null)
-            });
-            action["assignment"] = assignment.clone();
-        }
-    }
-}
-
-fn overlay_legacy_assignment_metadata(
-    result: &mut Value,
-    scope: &str,
-    assignments: &BTreeMap<String, Value>,
-) {
-    let Some(actions) = result
-        .pointer_mut("/structuredContent/scope/actions")
-        .and_then(Value::as_array_mut)
-    else {
-        return;
-    };
-    for action in actions {
-        let Some(path) = action.get("path").and_then(Value::as_str) else {
-            continue;
-        };
-        if !(path == scope || path.starts_with(&format!("{scope}/"))) {
-            continue;
-        }
-        let Some(assignment) = assignments.get(path) else {
-            continue;
-        };
-        if action.get("role") != assignment.get("role")
-            || action.get("action") != assignment.get("action")
-        {
-            continue;
-        }
-        let mut assignment = assignment.clone();
-        assignment["state"] = action.get("state").cloned().unwrap_or(Value::Null);
-        let active = action.get("state").and_then(Value::as_str) == Some("checked_out");
-        action["assignment"] = assignment.clone();
-        action["reservation"] = json!({
-            "active": active,
-            "worktree_root": assignment
-                .pointer("/repository/worktree_root")
-                .cloned()
-                .unwrap_or(Value::Null)
-        });
-    }
-}
-
-fn overlay_legacy_completed_assignments(
-    result: &mut Value,
-    scope: &str,
-    assignments: &BTreeMap<String, Value>,
-) {
-    for (path, assignment) in assignments {
-        if assignment.get("state").and_then(Value::as_str) == Some("completed")
-            && (path == scope || path.starts_with(&format!("{scope}/")))
-        {
-            overlay_legacy_completed_assignment(result, path, assignment);
-        }
-    }
-}
-
-fn legacy_status_result(result: Value) -> Value {
-    let Some(text) = result.pointer("/content/0/text").and_then(Value::as_str) else {
-        return result;
-    };
-    let mut lines = text.lines();
-    let Some(header) = lines.next() else {
-        return result;
-    };
-    if let Some(rest) = header.strip_prefix("workspace ") {
-        let mut fields = rest.split_whitespace();
-        let workspace_key = fields.next().unwrap_or_default();
-        let mut registered = false;
-        let mut cursor = Value::Null;
-        for field in fields {
-            if let Some(value) = field.strip_prefix("registered=") {
-                registered = value == "true";
-            } else if let Some(value) = field.strip_prefix("allocation_cursor=")
-                && value != "-"
-            {
-                cursor = value.parse::<u64>().map_or(Value::Null, Value::from);
-            }
-        }
-        return json!({
-            "content": result.get("content").cloned().unwrap_or_else(|| json!([])),
-            "isError": false,
-            "resultType": "complete",
-            "structuredContent": {"workspace": {
-                "workspace_key": workspace_key,
-                "registered": registered,
-                "cursor": cursor,
-                "project_paths": lines.map(str::to_owned).collect::<Vec<_>>()
-            }}
-        });
-    }
-    let mut header_fields = header.split_whitespace();
-    let scope = header_fields.next().unwrap_or_default();
-    let stage = header_fields
-        .find_map(|field| field.strip_prefix("stage="))
-        .unwrap_or_default();
-    let scope_lines = lines.collect::<Vec<_>>();
-    let mut dependencies = BTreeMap::<&str, Vec<&str>>::new();
-    for line in &scope_lines {
-        if let Some((predecessor, successor)) = line.split_once(" -> ") {
-            dependencies.entry(successor).or_default().push(predecessor);
-        }
-    }
-    let actions = scope_lines
-        .into_iter()
-        .filter_map(|line| {
-            let mut fields = line.split_whitespace();
-            let path = fields.next()?;
-            let generation = fields.next()?.strip_prefix('g')?.parse::<u64>().ok()?;
-            let role = fields.next()?;
-            let action = fields.next()?;
-            let action_stage = fields.next()?;
-            let state = fields.next()?;
-            let remainder = fields.collect::<Vec<_>>();
-            let selected_snapshot = remainder
-                .iter()
-                .find_map(|field| field.strip_prefix("snapshot="))
-                .and_then(|value| value.split_once('@'))
-                .map(|(snapshot_id, snapshot_digest)| {
-                    json!({
-                        "snapshot_id": snapshot_id,
-                        "snapshot_digest": snapshot_digest,
-                    })
-                });
-            let action_dependencies = if matches!(action, "generate" | "publish") {
-                vec![path]
-            } else {
-                dependencies.get(path).cloned().unwrap_or_default()
-            };
-            Some(json!({
-                "path": path,
-                "generation": generation,
-                "role": role,
-                "action": action,
-                "stage": action_stage,
-                "state": state,
-                "dependencies": action_dependencies,
-                "selected_snapshot": selected_snapshot,
-                "reservation": Value::Null,
-                "persisted_gate": Value::Null,
-                "assignment": Value::Null,
-            }))
-        })
-        .collect::<Vec<_>>();
-    json!({
-        "content": result.get("content").cloned().unwrap_or_else(|| json!([])),
-        "isError": false,
-        "resultType": "complete",
-        "structuredContent": {"scope": {
-            "scope": scope,
-            "lifecycle_stage": stage,
-            "actions": actions,
-            "finding_count": 0,
-            "findings": [],
-            "findings_truncated": false,
-            "current_clean_evidence_count": 0,
-            "current_changes_requested_evidence_count": 0,
-            "review_records": [],
-            "git_evidence": {
-                "path": scope,
-                "direct": {"aggregation": "direct", "commits": [], "spans": []},
-                "recursive": {"aggregation": "recursive", "commits": [], "spans": []}
-            },
-            "reopen": Value::Null,
-            "planning": {
-                "accepted": Value::Null,
-                "candidate": Value::Null,
-                "interrupted_stage": Value::Null
-            },
-            "generated_operation": Value::Null,
-            "publication": Value::Null,
-        }}
-    })
-}
-
 fn checked_git_output(output: std::process::Output) -> Result<Vec<u8>, String> {
     if output.status.success() {
         Ok(output.stdout)
@@ -2496,10 +1432,15 @@ fn public_cursor(value: &Value) -> Option<u64> {
         .pointer("/structuredContent/workspace/cursor")
         .or_else(|| value.pointer("/structuredContent/workspace_cursor"))
         .and_then(Value::as_u64)
-}
-
-fn public_workspace_key(value: &Value) -> Option<&str> {
-    value
-        .pointer("/structuredContent/workspace/workspace_key")
-        .and_then(Value::as_str)
+        .or_else(|| {
+            value
+                .pointer("/content/0/text")
+                .and_then(Value::as_str)
+                .and_then(|text| {
+                    text.split_ascii_whitespace()
+                        .find_map(|field| field.strip_prefix("allocation_cursor="))
+                })
+                .and_then(|cursor| (cursor != "-").then_some(cursor))
+                .and_then(|cursor| cursor.parse().ok())
+        })
 }

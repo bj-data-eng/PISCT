@@ -7,7 +7,6 @@ use serde_json::{Value, json};
 
 use super::{
     client::{McpClient, PendingToolCall, ToolCallOutcome, ToolCallWireRecord},
-    dependency_replanning_observation::ObservationPhaseGate,
     error::{FailureClass, HarnessError},
     fixture::ScenarioFixture,
     metrics::ScenarioMetrics,
@@ -342,20 +341,6 @@ impl LifecycleScenario {
     }
 
     pub(crate) fn submit(&mut self, action: &Action, outcome: &str) -> Result<Value, String> {
-        if action.action == "review" && outcome == "completed" {
-            return Ok(json!({
-                "content": [],
-                "isError": false,
-                "structuredContent": {"compatibility": "review_decision_is_atomic"}
-            }));
-        }
-        if action.action != "review" && outcome == "accepted" {
-            return Ok(json!({
-                "content": [],
-                "isError": false,
-                "structuredContent": {"compatibility": "completion_is_terminal"}
-            }));
-        }
         let outcome = submission_outcome(action, outcome, None);
         self.call(
             "coordinator_submit",
@@ -423,15 +408,6 @@ impl LifecycleScenario {
 
     pub(crate) fn process_startup_count(&self) -> u64 {
         self.metrics.snapshot().startup_count
-    }
-
-    pub(super) fn install_observation_phase_gate(
-        &mut self,
-        gate: ObservationPhaseGate,
-    ) -> Result<(), String> {
-        self.client
-            .install_observation_phase_gate(gate)
-            .map_err(|error| self.decorate(error.to_string()))
     }
 
     pub(super) fn tool_call_sequence(&self) -> Vec<String> {

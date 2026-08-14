@@ -25,7 +25,7 @@
       "kind": "mcp_call",
       "client": "missing-turn",
       "tool": "coordinator_create",
-      "arguments": {"parent": null, "title": "Unavailable", "expected_workspace_cursor": 0, "authorization": null},
+      "arguments": {"operation": "allocate", "parent": null, "title": "Unavailable", "expected_workspace_cursor": 0, "authorization": null},
       "expected": "tool_error",
       "assertions": [
         {"kind": "tool_error", "code": "workspace_unavailable", "retryable": true},
@@ -39,7 +39,7 @@
       "kind": "mcp_call",
       "client": "ambiguous",
       "tool": "coordinator_create",
-      "arguments": {"parent": null, "title": "Ambiguous", "expected_workspace_cursor": 0, "authorization": null},
+      "arguments": {"operation": "allocate", "parent": null, "title": "Ambiguous", "expected_workspace_cursor": 0, "authorization": null},
       "expected": "tool_error",
       "assertions": [
         {"kind": "tool_error", "code": "workspace_ambiguous", "retryable": true},
@@ -53,7 +53,7 @@
       "kind": "mcp_call",
       "client": "malformed",
       "tool": "coordinator_create",
-      "arguments": {"parent": null, "title": "Untrusted", "expected_workspace_cursor": 0, "authorization": null},
+      "arguments": {"operation": "allocate", "parent": null, "title": "Untrusted", "expected_workspace_cursor": 0, "authorization": null},
       "expected": "tool_error",
       "assertions": [
         {"kind": "tool_error", "code": "workspace_untrusted", "retryable": false},
@@ -67,7 +67,7 @@
       "kind": "mcp_call",
       "client": "missing-worktree",
       "tool": "coordinator_create",
-      "arguments": {"parent": null, "title": "Backend", "expected_workspace_cursor": 0, "authorization": null},
+      "arguments": {"operation": "allocate", "parent": null, "title": "Backend", "expected_workspace_cursor": 0, "authorization": null},
       "expected": "tool_error",
       "assertions": [
         {"kind": "tool_error", "code": "backend_error", "retryable": true},
@@ -81,7 +81,7 @@
       "kind": "mcp_call",
       "client": "primary",
       "tool": "coordinator_create",
-      "arguments": {"parent": null, "title": "Stale Workspace", "expected_workspace_cursor": 1, "authorization": null},
+      "arguments": {"operation": "allocate", "parent": null, "title": "Stale Workspace", "expected_workspace_cursor": 1, "authorization": null},
       "expected": "tool_error",
       "assertions": [
         {"kind": "tool_error", "code": "stale_workspace", "retryable": true},
@@ -109,7 +109,7 @@
       "kind": "mcp_call",
       "client": "primary",
       "tool": "coordinator_create",
-      "arguments": {"parent": "not-a-path", "title": "Invalid", "expected_workspace_cursor": 0, "authorization": null},
+      "arguments": {"operation": "allocate", "parent": "not-a-path", "title": "Invalid", "expected_workspace_cursor": 0, "authorization": null},
       "expected": "tool_error",
       "assertions": [
         {"kind": "tool_error", "code": "invalid_input", "retryable": false},
@@ -134,7 +134,7 @@
       "kind": "mcp_call",
       "client": "primary",
       "tool": "coordinator_create",
-      "arguments": {"parent": null, "title": "Error Evidence", "expected_workspace_cursor": 0, "authorization": null},
+      "arguments": {"operation": "allocate", "parent": null, "title": "Error Evidence", "expected_workspace_cursor": 0, "authorization": null},
       "expected": "success",
       "assertions": [
         {"kind": "pointer_equals", "pointer": "/structuredContent/path", "value": "P01"},
@@ -148,7 +148,7 @@
       "kind": "mcp_call",
       "client": "primary",
       "tool": "coordinator_create",
-      "arguments": {"parent": null, "title": "Stale Generation", "expected_workspace_cursor": 0, "authorization": null},
+      "arguments": {"operation": "allocate", "parent": null, "title": "Stale Generation", "expected_workspace_cursor": 0, "authorization": null},
       "expected": "tool_error",
       "assertions": [
         {"kind": "tool_error", "code": "stale_generation", "retryable": true, "generation": 1},
@@ -166,29 +166,37 @@
       "expected": "success",
       "assertions": [{"kind": "pointer_present", "pointer": "/structuredContent"}],
       "captures": [],
-      "state_effect": {"kind": "readback", "tool": "coordinator_status", "arguments": {"path": "P01", "format": "json"}}
+      "state_effect": {"kind": "readback", "tool": "coordinator_status", "arguments": {"concern": "scope", "path": "P01"}}
     },
     {
       "id": "reserve-author",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "coordinator_next",
-      "arguments": {"path": "P01"},
+      "arguments": {"mode": "inspect", "scope": "P01"},
       "expected": "success",
-      "assertions": [{"kind": "pointer_present", "pointer": "/structuredContent"}],
-      "captures": [],
-      "state_effect": {"kind": "readback", "tool": "coordinator_status", "arguments": {"path": "P01", "format": "json"}}
+      "assertions": [
+        {"kind": "pointer_equals", "pointer": "/structuredContent/checkout/disposition", "value": "inspected"},
+        {"kind": "pointer_equals", "pointer": "/structuredContent/scope_action/action", "value": "author"}
+      ],
+      "captures": [
+        {"id": "author-checkout-request", "pointer": "/structuredContent/scope_action/checkout_request"}
+      ],
+      "state_effect": {"kind": "unchanged"}
     },
     {
-      "id": "capture-authorization",
+      "id": "checkout-author",
       "kind": "mcp_call",
       "client": "primary",
-      "tool": "coordinator_prompt",
-      "arguments": {"path": "P01", "format": "json"},
+      "tool": "coordinator_next",
+      "arguments": {"$ref": "author-checkout-request"},
       "expected": "success",
-      "assertions": [{"kind": "pointer_present", "pointer": "/structuredContent/creation_context/authorization"}],
-      "captures": [{"id": "p01-authorization", "pointer": "/structuredContent/creation_context/authorization"}],
-      "state_effect": {"kind": "none"}
+      "assertions": [{"kind": "pointer_equals", "pointer": "/structuredContent/assignment/action", "value": "author"}],
+      "captures": [
+        {"id": "p01-generation", "pointer": "/structuredContent/assignment/generation"},
+        {"id": "p01-context-digest", "pointer": "/structuredContent/assignment/context_digest"}
+      ],
+      "state_effect": {"kind": "readback", "tool": "coordinator_status", "arguments": {"concern": "scope", "path": "P01"}}
     },
     {
       "id": "coordination-rejected",
@@ -196,10 +204,15 @@
       "client": "primary",
       "tool": "coordinator_create",
       "arguments": {
+        "operation": "allocate",
         "parent": "P01/I99",
         "title": "Unknown Parent",
         "expected_workspace_cursor": 1,
-        "authorization": {"$ref": "p01-authorization"}
+        "authorization": {
+          "path": "P01",
+          "generation": {"$ref": "p01-generation"},
+          "context_digest": {"$ref": "p01-context-digest"}
+        }
       },
       "expected": "tool_error",
       "assertions": [
@@ -214,7 +227,7 @@
       "kind": "mcp_call",
       "client": "primary",
       "tool": "coordinator_create",
-      "arguments": {"parent": null, "title": "Second Project", "expected_workspace_cursor": 1, "authorization": null},
+      "arguments": {"operation": "allocate", "parent": null, "title": "Second Project", "expected_workspace_cursor": 1, "authorization": null},
       "expected": "success",
       "assertions": [
         {"kind": "pointer_equals", "pointer": "/structuredContent/path", "value": "P02"},

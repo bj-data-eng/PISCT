@@ -3029,7 +3029,12 @@ async fn decode_role_events_in_transaction(
             }
         }
         if command_kind != "checkout_receipt_recorded" {
-            historical_affordance_cursors.insert(workspace_id.clone(), workspace_sequence);
+            let cursor = historical_affordance_cursors
+                .entry(workspace_id.clone())
+                .or_default();
+            *cursor = cursor.checked_add(1).ok_or_else(|| {
+                LifecycleError::Corrupt("historical checkout affordance cursor overflow".into())
+            })?;
         }
         update_historical_review_receipts(&payload, &mut current_review_receipts);
         events.push(RoleLedgerEvent {
@@ -14447,7 +14452,7 @@ async fn checkout_affordance_cursor(
 ) -> Result<u64, LifecycleError> {
     scalar_u64(
         connection,
-        "SELECT COALESCE(MAX(workspace_sequence), 0)
+        "SELECT COUNT(*)
          FROM coordination_role_events
          WHERE workspace_id = ? AND command_kind <> 'checkout_receipt_recorded'",
         vec![Value::Text(workspace_id.to_string())],

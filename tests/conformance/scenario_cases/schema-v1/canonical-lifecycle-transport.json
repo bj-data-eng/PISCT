@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "id": "canonical-lifecycle-oracle",
+  "id": "canonical-lifecycle-transport",
   "summary": "Prove the canonical strict-import lifecycle entry, concern reads, and exact selectable planning-review affordance with the current closed transport.",
   "tier": "fast",
   "platform": "any",
@@ -29,10 +29,7 @@
       "arguments": {"concern": "workspace"},
       "expected": "success",
       "assertions": [
-        {"kind": "string_contains", "pointer": "/content/0/text", "value": "registered=false allocation_cursor=- projects=0"},
-        {"kind": "pointer_equals", "pointer": "/structuredContent/workspace/registered", "value": false},
-        {"kind": "pointer_present", "pointer": "/structuredContent/workspace/cursor"},
-        {"kind": "pointer_equals", "pointer": "/structuredContent/workspace/project_paths", "value": []}
+        {"kind": "string_contains", "pointer": "/content/0/text", "value": "registered=false allocation_cursor=- projects=0"}
       ],
       "captures": [],
       "state_effect": {"kind": "none"}
@@ -58,10 +55,7 @@
         "arguments": {"concern": "workspace"},
         "assertions": [
           {"kind": "string_contains", "pointer": "/content/0/text", "value": "registered=true allocation_cursor=1 projects=1"},
-          {"kind": "string_ends_with", "pointer": "/content/0/text", "value": "P01\n"},
-          {"kind": "pointer_equals", "pointer": "/structuredContent/workspace/registered", "value": true},
-          {"kind": "pointer_equals", "pointer": "/structuredContent/workspace/cursor", "value": 1},
-          {"kind": "pointer_equals", "pointer": "/structuredContent/workspace/project_paths", "value": ["P01"]}
+          {"kind": "string_ends_with", "pointer": "/content/0/text", "value": "P01\n"}
         ]
       }
     },
@@ -83,9 +77,7 @@
         "arguments": {"concern": "scope", "path": "P01"},
         "assertions": [
           {"kind": "string_starts_with", "pointer": "/content/0/text", "value": "P01 stage=planning_review actions=1"},
-          {"kind": "string_contains", "pointer": "/content/0/text", "value": "P01 g1 reviewer review planning_review pending"},
-          {"kind": "pointer_equals", "pointer": "/structuredContent/scope/scope", "value": "P01"},
-          {"kind": "pointer_equals", "pointer": "/structuredContent/scope/lifecycle_stage", "value": "planning_review"}
+          {"kind": "string_contains", "pointer": "/content/0/text", "value": "P01 g1 reviewer review planning_review pending"}
         ]
       }
     },

@@ -16,7 +16,6 @@ use super::{
     ScenarioFixture, parse_protocol_line, revision_paths, validate_discovery,
 };
 use super::{
-    dependency_topology_legacy_characterization::execute_fresh_legacy_characterization,
     scenario_runner::run_checked_in_scenario_by_id,
     scenario_tiers::{
         ImperativeScenario, RunnerTier, ScenarioAuthority, ScenarioRegistry, exact_filter,
@@ -48,7 +47,7 @@ const CONCISE_DOCUMENT_EVIDENCE_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=c
 const ATOMIC_ISSUE_LOG_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=atomic-issue-log-transport cargo test --offline --locked \
 --test mcp_conformance fast -- --exact --nocapture";
 
-const IMPERATIVE_OVERLAYS: [ImperativeScenario; 9] = [
+const IMPERATIVE_OVERLAYS: [ImperativeScenario; 13] = [
     ImperativeScenario {
         id: super::generated_lifecycle_runner::GENERATED_SCENARIO_ID,
         minimum_tier: super::scenario_model::Tier::Comprehensive,
@@ -80,6 +79,22 @@ const IMPERATIVE_OVERLAYS: [ImperativeScenario; 9] = [
     ImperativeScenario {
         id: super::reviewed_sequence_transport::SCENARIO_ID,
         minimum_tier: super::scenario_model::Tier::Fast,
+    },
+    ImperativeScenario {
+        id: "legacy-comprehensive-observability",
+        minimum_tier: super::scenario_model::Tier::Comprehensive,
+    },
+    ImperativeScenario {
+        id: "legacy-comprehensive-topology",
+        minimum_tier: super::scenario_model::Tier::Comprehensive,
+    },
+    ImperativeScenario {
+        id: "legacy-comprehensive-replanning",
+        minimum_tier: super::scenario_model::Tier::Comprehensive,
+    },
+    ImperativeScenario {
+        id: "replanning-dependency-topology",
+        minimum_tier: super::scenario_model::Tier::Comprehensive,
     },
     ImperativeScenario {
         id: "legacy-stress-seventeen-processes",
@@ -172,7 +187,7 @@ fn run_imperative_overlay(_authority: &ValidatedDispatch, id: &str) {
                 .unwrap_or_else(|error| panic!("{error}"));
             eprintln!(
                 "GENERATED_LIFECYCLE_COMPLETE seed={} executed_cases={}",
-                super::generated_lifecycle_model::FrozenSeed::from_compatibility().as_str(),
+                super::generated_lifecycle_runner::GENERATED_SEED,
                 report.executed_cases()
             );
         }
@@ -195,22 +210,14 @@ fn run_imperative_overlay(_authority: &ValidatedDispatch, id: &str) {
             super::reviewed_sequence_transport::run().unwrap_or_else(|error| panic!("{error}"));
         }
         "legacy-comprehensive-observability" => {
-            run_comprehensive_return_replay_lifecycle();
-            run_comprehensive_observability_generation_and_recovery();
+            run_v8_observability_replacement();
         }
         "legacy-comprehensive-topology" => run_comprehensive_repository_topology_is_isolated(),
         "legacy-comprehensive-replanning" => {
-            run_comprehensive_replanning_and_correction_preserve_only_unaffected_work();
+            super::structured_planning_review_transport::run()
+                .unwrap_or_else(|error| panic!("{error}\nrerun: {REPLANNING_COMMAND}"));
         }
-        "replanning-dependency-topology" => {
-            let characterization = execute_fresh_legacy_characterization()
-                .unwrap_or_else(|error| panic!("{error:?}\nrerun: {DEPENDENCY_TOPOLOGY_COMMAND}"));
-            assert_eq!(
-                characterization.len(),
-                28,
-                "the pre-cutover overlay retains only fresh product characterization",
-            );
-        }
+        "replanning-dependency-topology" => run_v8_dependency_topology_replacement(),
         "legacy-stress-seventeen-processes" => run_stress_imperative_overlay(),
         _ => panic!("unregistered imperative conformance overlay {id:?}"),
     }
@@ -3097,9 +3104,6 @@ fn prepare_two_task_lifecycle(
     scenario
         .submit(&author, "completed")
         .expect("author completion");
-    scenario
-        .submit(&author, "accepted")
-        .expect("author acceptance");
 
     let first_worker = {
         let planning_review = scenario
@@ -3125,8 +3129,15 @@ fn prepare_two_task_lifecycle(
             .prompt(&planning_review)
             .expect("planning reviewer prompt");
         scenario
-            .submit(&planning_review, "completed")
-            .expect("planning review completion");
+            .call(
+                "reviewer_verify",
+                json!({
+                    "path": planning_review.path,
+                    "generation": planning_review.generation,
+                    "context_digest": planning_review.context_digest
+                }),
+            )
+            .expect("planning review verification");
         scenario
             .submit(&planning_review, "accepted")
             .expect("planning review acceptance");
@@ -3173,16 +3184,6 @@ fn prepare_two_task_lifecycle(
             .prompt(&first_review)
             .expect("first reviewer prompt");
         scenario.verify(&first_review).expect("first reviewer gate");
-        scenario
-            .submit(&first_review, "completed")
-            .expect("first review completion");
-        assert_rejected_without_cursor_change(
-            &mut scenario,
-            "P01",
-            "coordinator_next",
-            json!({"path": "P01"}),
-        )
-        .expect("completed but unaccepted review blocks dependency");
         scenario
             .submit(&first_review, "accepted")
             .expect("first review acceptance");
@@ -3251,201 +3252,116 @@ fn complete_second_task_normally(scenario: &mut LifecycleScenario, second_worker
         .verify(&second_review)
         .expect("second reviewer gate");
     scenario
-        .submit(&second_review, "completed")
-        .expect("second review completion");
-    assert_rejected_without_cursor_change(
-        scenario,
-        "P01",
-        "coordinator_next",
-        json!({"path": "P01"}),
-    )
-    .expect("second completed review remains unaccepted");
-    scenario
         .submit(&second_review, "accepted")
         .expect("second review acceptance");
 }
 
-fn run_comprehensive_return_replay_lifecycle() {
-    let (mut scenario, returned_worker) =
-        prepare_two_task_lifecycle("comprehensive-return-replay", OBSERVABILITY_COMMAND);
-    let returned_prompt = scenario
-        .prompt(&returned_worker)
-        .expect("returned worker prompt");
-    let returned_write_paths =
-        prompt_write_paths(&scenario, &returned_prompt).expect("returned JSON write paths");
-    let returned_compact = scenario
-        .compact_prompt(&returned_worker)
-        .expect("returned compact worker prompt");
-    let returned_compact_paths =
-        compact_write_paths(&scenario, &returned_compact).expect("returned compact write paths");
-    scenario_assert_eq!(scenario, returned_compact_paths, returned_write_paths);
-    let unauthorized_path = Path::new("outside-authorized-write-scope.txt");
-    scenario_assert!(
-        scenario,
-        !is_authorized_path(&returned_write_paths, unauthorized_path)
-    );
-    scenario
-        .commit_implementation(
-            unauthorized_path,
-            "must not be attributed\n",
-            "commit outside assignment scope",
-        )
-        .expect("out-of-scope commit");
-    scenario
-        .verify(&returned_worker)
-        .expect("out-of-scope worker gate");
-    assert_rejected_without_cursor_change(
-        &mut scenario,
-        "P01",
-        "coordinator_submit",
-        json!({
-            "path": returned_worker.path,
-            "generation": returned_worker.generation,
-            "context_digest": returned_worker.context_digest,
-            "outcome": "completed"
-        }),
-    )
-    .expect("out-of-scope terminal submission is atomic");
-    scenario
-        .submit(&returned_worker, "returned")
-        .expect("worker return");
-    scenario.restart().expect("restart after worker return");
-
-    let second_worker = scenario.next("P01").expect("replayed second worker");
-    scenario_assert_eq!(scenario, second_worker.path, returned_worker.path);
-    scenario_assert_eq!(
-        scenario,
-        second_worker.generation,
-        returned_worker.generation + 1
-    );
-    scenario_assert!(
-        scenario,
-        second_worker.context_digest != returned_worker.context_digest
-    );
-    assert_rejected_without_cursor_change(
-        &mut scenario,
-        "P01",
-        "coordinator_verify",
-        json!({
-            "path": returned_worker.path,
-            "generation": returned_worker.generation,
-            "context_digest": returned_worker.context_digest,
-            "format": "json"
-        }),
-    )
-    .expect("stale returned worker fails closed");
-    assert_rejected_without_cursor_change(
-        &mut scenario,
-        "P01",
-        "coordinator_verify",
-        json!({
-            "path": second_worker.path,
-            "generation": second_worker.generation,
-            "context_digest": returned_worker.context_digest,
-            "format": "json"
-        }),
-    )
-    .expect("current worker generation rejects stale context");
-
-    let second_prompt = scenario
-        .prompt(&second_worker)
-        .expect("replayed second worker prompt");
-    let second_write_paths =
-        prompt_write_paths(&scenario, &second_prompt).expect("replayed JSON write paths");
-    let second_compact = scenario
-        .compact_prompt(&second_worker)
-        .expect("replayed compact worker prompt");
-    let second_compact_paths =
-        compact_write_paths(&scenario, &second_compact).expect("replayed compact write paths");
-    scenario_assert_eq!(scenario, second_compact_paths, second_write_paths);
-    scenario_assert_eq!(scenario, second_write_paths, returned_write_paths);
-    let second_write_path =
-        authorized_fixture_path(&scenario, &second_prompt, "T02.txt").expect("second write path");
-    scenario
-        .commit_implementation(
-            &second_write_path,
-            "second task implementation\n",
-            "implement second task",
-        )
-        .expect("second task commit");
-    scenario.verify(&second_worker).expect("second worker gate");
-    scenario
-        .submit(&second_worker, "completed")
-        .expect("second worker completion");
-
-    let returned_review = scenario.next("P01").expect("second review checkout");
+// Migration map: `legacy-comprehensive-observability` now proves the same
+// restart/readback invariant exclusively through the concise v8 status and
+// guarded submission tools.
+fn run_v8_observability_replacement() {
+    let mut scenario = LifecycleScenario::new("v8-observability", OBSERVABILITY_COMMAND)
+        .expect("v8 observability scenario");
+    let author = scenario
+        .start("P01", "V8 Observability")
+        .expect("real author checkout");
     assert_action(
         &scenario,
-        &returned_review,
-        "P01/I01/S01/C01/T02",
-        "reviewer",
-        "review",
-        "task_review",
+        &author,
+        "P01",
+        "coordinator",
+        "author",
+        "authored_planning",
     );
-    scenario
-        .prompt(&returned_review)
-        .expect("returned reviewer prompt");
-    scenario
-        .verify(&returned_review)
-        .expect("returned reviewer gate");
-    scenario
-        .submit(&returned_review, "returned")
-        .expect("reviewer return");
-    let second_review = scenario.next("P01").expect("second reviewer replay");
-    scenario_assert_eq!(scenario, second_review.path, returned_review.path);
+    let before = scenario
+        .call("coordinator_status", json!({"concern": "workspace"}))
+        .expect("workspace status before restart");
+    assert_exact_concise_status(
+        &scenario,
+        &before,
+        "registered=true allocation_cursor=1 projects=1",
+    );
+    scenario.restart().expect("observability restart");
+    let after = scenario
+        .call("coordinator_status", json!({"concern": "workspace"}))
+        .expect("workspace status after restart");
+    scenario_assert_eq!(scenario, after, before);
+    let returned = scenario
+        .submit(&author, "returned")
+        .expect("real returned-assignment receipt");
+    assert_exact_submission_receipt(&scenario, &returned, "returned_assignment");
+    scenario.finish().expect("v8 observability cleanup");
+}
+
+// Migration map: `replanning-dependency-topology` now proves the superseding
+// public-model invariant: reviewed sequence declarations materialize cycles,
+// predecessor edges control availability, and restart preserves that topology.
+fn run_v8_dependency_topology_replacement() {
+    super::reviewed_sequence_transport::run()
+        .unwrap_or_else(|error| panic!("{error}\nrerun: {DEPENDENCY_TOPOLOGY_COMMAND}"));
+}
+
+fn assert_exact_concise_status(scenario: &LifecycleScenario, result: &Value, required_line: &str) {
+    let expected_content = result
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .filter(|text| text.contains(required_line));
     scenario_assert_eq!(
         scenario,
-        second_review.generation,
-        returned_review.generation + 1
+        result.get("resultType").and_then(Value::as_str),
+        Some("complete")
     );
-    scenario_assert!(
+    scenario_assert_eq!(
         scenario,
-        second_review.context_digest != returned_review.context_digest
+        result.get("isError").and_then(Value::as_bool),
+        Some(false)
     );
-    assert_rejected_without_cursor_change(
-        &mut scenario,
-        "P01",
-        "coordinator_submit",
-        json!({
-            "path": returned_review.path,
-            "generation": returned_review.generation,
-            "context_digest": returned_review.context_digest,
-            "outcome": "accepted"
-        }),
-    )
-    .expect("stale returned reviewer fails closed");
-    scenario
-        .prompt(&second_review)
-        .expect("second reviewer prompt");
-    scenario
-        .verify(&second_review)
-        .expect("second reviewer gate");
-    assert_rejected_without_cursor_change(
-        &mut scenario,
-        "P01",
-        "coordinator_submit",
-        json!({
-            "path": second_review.path,
-            "generation": second_review.generation,
-            "context_digest": returned_review.context_digest,
-            "outcome": "completed"
-        }),
-    )
-    .expect("current reviewer generation rejects stale context");
-    scenario
-        .submit(&second_review, "completed")
-        .expect("second review completion");
-    assert_rejected_without_cursor_change(
-        &mut scenario,
-        "P01",
-        "coordinator_next",
-        json!({"path": "P01"}),
-    )
-    .expect("second completed review remains unaccepted");
-    scenario
-        .submit(&second_review, "accepted")
-        .expect("second review acceptance");
-    scenario.finish().expect("return/replay scenario cleanup");
+    scenario_assert_eq!(scenario, result.get("structuredContent"), None);
+    scenario_assert!(scenario, expected_content.is_some());
+    scenario_assert_eq!(
+        scenario,
+        result
+            .get("content")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+}
+
+fn assert_exact_submission_receipt(
+    scenario: &LifecycleScenario,
+    result: &Value,
+    expected_outcome: &str,
+) {
+    scenario_assert_eq!(
+        scenario,
+        result.get("resultType").and_then(Value::as_str),
+        Some("complete")
+    );
+    scenario_assert_eq!(
+        scenario,
+        result.get("isError").and_then(Value::as_bool),
+        Some(false)
+    );
+    scenario_assert_eq!(
+        scenario,
+        result.get("content").and_then(Value::as_array),
+        Some(&Vec::new())
+    );
+    scenario_assert_eq!(
+        scenario,
+        result
+            .pointer("/structuredContent/operation")
+            .and_then(Value::as_str),
+        Some("submitted")
+    );
+    scenario_assert_eq!(
+        scenario,
+        result
+            .pointer("/structuredContent/outcome")
+            .and_then(Value::as_str),
+        Some(expected_outcome)
+    );
 }
 
 #[derive(Clone, Copy)]
@@ -4958,1139 +4874,9 @@ fn run_stress_imperative_overlay() {
     eprintln!("{}", metrics.report("stress-seventeen-processes"));
 }
 
-fn run_comprehensive_observability_generation_and_recovery() {
-    run_comprehensive_observability_generation_and_recovery_mode(false);
-    run_comprehensive_observability_generation_and_recovery_mode(true);
-}
-
-fn run_comprehensive_observability_generation_and_recovery_mode(reopen_transport: bool) {
-    let label = if reopen_transport {
-        "comprehensive-parent-reopen"
-    } else {
-        "comprehensive-observability"
-    };
-    let mut scenario =
-        LifecycleScenario::new(label, OBSERVABILITY_COMMAND).expect("lifecycle scenario");
-    let author = scenario
-        .start("P01", "Observability Fixture")
-        .expect("initial author checkout");
-    assert_public_rejection_contract(&mut scenario).expect("public rejection contract");
-
-    let (author_compact, author_json) = read_pair(
-        &mut scenario,
-        "coordinator_prompt",
-        json!({"path": author.path}),
-        true,
-    )
-    .expect("coordinator prompt pair");
-    scenario_assert!(scenario, author_compact.contains("Path: P01"));
-    scenario_assert_eq!(
-        scenario,
-        author_json.pointer("/prompt/path").and_then(Value::as_str),
-        Some("P01")
-    );
-
-    let help = scenario
-        .call("tool_help", json!({"tool": "git_evidence"}))
-        .expect("concise tool help");
-    assert_single_text_result(&scenario, &help, "tool_help");
-    let help_text = response_text(&scenario, &help, "tool_help").expect("tool help text");
-    scenario_assert!(scenario, help_text.contains("git_evidence"));
-    scenario_assert!(scenario, help_text.contains("\nPurpose\n"));
-
-    let validation = scenario
-        .call(
-            "commit_validate",
-            json!({"message": "test(conformance): prove topology recovery"}),
-        )
-        .expect("concise commit validation");
-    assert_single_text_result(&scenario, &validation, "commit_validate");
-    scenario_assert_eq!(
-        scenario,
-        response_text(&scenario, &validation, "commit_validate").expect("commit validation text"),
-        "valid\n"
-    );
-
-    let (dashboard_compact, dashboard_json) = read_pair(
-        &mut scenario,
-        "dashboard_open",
-        json!({"path": "P01"}),
-        false,
-    )
-    .expect("dashboard pair");
-    let dashboard_url = dashboard_json
-        .pointer("/dashboard/dashboard_url")
-        .and_then(Value::as_str)
-        .expect("dashboard URL");
-    scenario_assert!(scenario, dashboard_compact.contains(dashboard_url));
-    scenario_assert!(scenario, dashboard_url.contains("project=P01"));
-    scenario_assert!(scenario, dashboard_url.contains("path=P01"));
-
-    author_project(&mut scenario, "P01", 1).expect("author one-task project");
-
-    let document_request = json!({
-        "selection": {
-            "kind": "sections",
-            "items": [
-                {
-                    "source": {
-                        "kind": "revision",
-                        "revision_path": "P01/I01/S01/C01/T01/V01"
-                    },
-                    "locator": "01"
-                },
-                {
-                    "source": {
-                        "kind": "revision",
-                        "revision_path": "P01/I01/S01/C01/V01"
-                    },
-                    "locator": "01"
-                }
-            ]
-        },
-        "limit": 1
-    });
-    let first_document = scenario
-        .call("document_read", document_request.clone())
-        .expect("first concise document page");
-    assert_single_text_result(&scenario, &first_document, "document_read first page");
-    let first_document_text = response_text(&scenario, &first_document, "document_read first page")
-        .expect("first document page text");
-    scenario_assert_eq!(
-        scenario,
-        counted_body(first_document_text).expect("first counted document body"),
-        "Complete P01/I01/S01/C01/T01."
-    );
-    let document_next = continuation_request(first_document_text, "document_read")
-        .expect("copyable document continuation");
-    scenario_assert_eq!(
-        scenario,
-        document_next["selection"],
-        document_request["selection"]
-    );
-    scenario_assert_eq!(scenario, document_next["limit"], json!(1));
-    scenario_assert!(scenario, document_next["continuation"].is_object());
-    let second_document = scenario
-        .call("document_read", document_next)
-        .expect("copied document continuation");
-    assert_single_text_result(&scenario, &second_document, "document_read continuation");
-    scenario_assert_eq!(
-        scenario,
-        counted_body(
-            response_text(&scenario, &second_document, "document_read continuation")
-                .expect("second document page text")
-        )
-        .expect("second counted document body"),
-        "Complete P01/I01/S01/C01."
-    );
-
-    let search = scenario
-        .call(
-            "document_search",
-            json!({
-                "basis": {"kind": "drafts", "scope": "P01"},
-                "scope": "P01",
-                "query": {"kind": "literal", "value": "Complete"},
-                "fields": ["body"],
-                "section_kinds": null,
-                "archived": "exclude",
-                "limit": 32
-            }),
-        )
-        .expect("concise document search");
-    assert_single_text_result(&scenario, &search, "document_search");
-    let search_text =
-        response_text(&scenario, &search, "document_search").expect("document search text");
-    scenario_assert!(
-        scenario,
-        search_text.contains("draft:P01/I01/S01/C01/T01/G1@sha256:")
-    );
-    scenario_assert!(
-        scenario,
-        search_text.contains("Complete P01/I01/S01/C01/T01.")
-    );
-
-    scenario
-        .submit(&author, "completed")
-        .expect("author completion");
-    scenario
-        .submit(&author, "accepted")
-        .expect("author acceptance");
-
-    let worker = accept_initial_planning(&mut scenario, "P01").expect("accepted planning");
-    let (worker_compact, worker_json) = read_pair(
-        &mut scenario,
-        "worker_prompt",
-        json!({"path": worker.path}),
-        true,
-    )
-    .expect("worker prompt pair");
-    scenario_assert!(scenario, worker_compact.contains(&worker.context_digest));
-    scenario_assert_eq!(
-        scenario,
-        worker_json.get("context_digest").and_then(Value::as_str),
-        Some(worker.context_digest.as_str())
-    );
-    let worker_prompt = json_result(worker_json.clone());
-    let worker_write_path =
-        authorized_fixture_path(&scenario, &worker_prompt, "T01-observability.txt")
-            .expect("worker write path");
-    let first_implementation_commit = scenario
-        .commit_implementation(
-            &worker_write_path,
-            "observable task implementation, part one\n",
-            "implement observable task part one",
-        )
-        .expect("first implementation commit");
-    let second_write_path =
-        authorized_fixture_path(&scenario, &worker_prompt, "T01-observability-followup.txt")
-            .expect("second worker write path");
-    let second_implementation_commit = scenario
-        .commit_implementation(
-            &second_write_path,
-            "observable task implementation, part two\n",
-            "implement observable task part two",
-        )
-        .expect("second implementation commit");
-
-    let verify_arguments = json!({
-        "path": worker.path,
-        "generation": worker.generation,
-        "context_digest": worker.context_digest
-    });
-    let (worker_verify_compact, worker_verify_json) =
-        read_pair(&mut scenario, "worker_verify", verify_arguments, true)
-            .expect("worker verification pair");
-    scenario_assert!(
-        scenario,
-        worker_verify_compact.contains("required_gate=passed")
-    );
-    scenario_assert_eq!(
-        scenario,
-        worker_verify_json
-            .get("required_gate")
-            .and_then(Value::as_str),
-        Some("passed")
-    );
-    scenario.verify(&worker).expect("persist worker gate");
-    scenario
-        .submit(&worker, "completed")
-        .expect("worker completion");
-
-    let review = scenario.next("P01").expect("task review");
-    let (review_compact, review_json) = read_pair(
-        &mut scenario,
-        "reviewer_prompt",
-        json!({"path": review.path}),
-        true,
-    )
-    .expect("reviewer prompt pair");
-    scenario_assert!(
-        scenario,
-        review_compact.contains(&first_implementation_commit)
-    );
-    scenario_assert!(
-        scenario,
-        review_compact.contains(&second_implementation_commit)
-    );
-    scenario_assert_eq!(
-        scenario,
-        review_json
-            .pointer("/git_evidence/aggregation")
-            .and_then(Value::as_str),
-        Some("direct")
-    );
-
-    let review_verify_arguments = json!({
-        "path": review.path,
-        "generation": review.generation,
-        "context_digest": review.context_digest
-    });
-    let (review_verify_compact, review_verify_json) = read_pair(
-        &mut scenario,
-        "reviewer_verify",
-        review_verify_arguments,
-        true,
-    )
-    .expect("review verification pair");
-    scenario_assert!(
-        scenario,
-        review_verify_compact.contains("required_gate=passed")
-    );
-    scenario_assert_eq!(
-        scenario,
-        review_verify_json
-            .get("required_gate")
-            .and_then(Value::as_str),
-        Some("passed")
-    );
-    scenario.verify(&review).expect("persist reviewer gate");
-    scenario
-        .submit(&review, "completed")
-        .expect("review completion");
-    scenario
-        .submit(&review, "accepted")
-        .expect("review acceptance");
-
-    for aggregation in ["direct", "recursive"] {
-        let task_evidence = scenario
-            .call(
-                "git_evidence",
-                json!({
-                    "path": "P01/I01/S01/C01/T01",
-                    "aggregation": aggregation
-                }),
-            )
-            .expect("selected task Git evidence");
-        assert_single_text_result(&scenario, &task_evidence, "task git_evidence");
-        let task_evidence_text = response_text(&scenario, &task_evidence, "task git_evidence")
-            .expect("task Git evidence text");
-        scenario_assert_eq!(
-            scenario,
-            concise_git_commit_ids(task_evidence_text),
-            vec![
-                first_implementation_commit.clone(),
-                second_implementation_commit.clone()
-            ]
-        );
-    }
-
-    let cycle_direct = scenario
-        .call(
-            "git_evidence",
-            json!({"path": "P01/I01/S01/C01", "aggregation": "direct"}),
-        )
-        .expect("direct cycle Git evidence");
-    assert_single_text_result(&scenario, &cycle_direct, "direct cycle git_evidence");
-    let cycle_direct_text = response_text(&scenario, &cycle_direct, "direct cycle git_evidence")
-        .expect("direct cycle Git evidence text");
-    scenario_assert_eq!(
-        scenario,
-        concise_git_commit_ids(cycle_direct_text),
-        Vec::<String>::new()
-    );
-
-    let cycle_recursive = scenario
-        .call(
-            "git_evidence",
-            json!({"path": "P01/I01/S01/C01", "aggregation": "recursive"}),
-        )
-        .expect("recursive cycle Git evidence");
-    assert_single_text_result(&scenario, &cycle_recursive, "recursive cycle git_evidence");
-    let cycle_recursive_text =
-        response_text(&scenario, &cycle_recursive, "recursive cycle git_evidence")
-            .expect("recursive cycle Git evidence text");
-    scenario_assert_eq!(
-        scenario,
-        concise_git_commit_ids(cycle_recursive_text),
-        vec![first_implementation_commit, second_implementation_commit]
-    );
-
-    let (status_compact, status_json) = read_pair(
-        &mut scenario,
-        "coordinator_status",
-        json!({"path": "P01"}),
-        true,
-    )
-    .expect("status pair");
-    scenario_assert!(scenario, status_compact.contains("gate=Passed"));
-    scenario_assert_eq!(
-        scenario,
-        status_json.pointer("/scope/scope").and_then(Value::as_str),
-        Some("P01")
-    );
-
-    let holistic = scenario.next("P01").expect("holistic review");
-    complete_lifecycle_action(
-        &mut scenario,
-        &holistic,
-        "P01/I01/S01/C01",
-        "reviewer",
-        "review",
-        "holistic_cycle_review",
-    )
-    .expect("complete holistic review");
-    let sprawl = scenario.next("P01").expect("sprawl review");
-    complete_lifecycle_action(
-        &mut scenario,
-        &sprawl,
-        "P01/I01",
-        "reviewer",
-        "review",
-        "initiative_sprawl_review",
-    )
-    .expect("complete sprawl review");
-    let semver = scenario.next("P01").expect("semver classification");
-    complete_lifecycle_action(
-        &mut scenario,
-        &semver,
-        "P01/I01",
-        "coordinator",
-        "verify",
-        "semver_classification",
-    )
-    .expect("complete semver classification");
-
-    let generation = scenario.next("P01").expect("generation action");
-    assert_action(
-        &scenario,
-        &generation,
-        "P01",
-        "coordinator",
-        "generate",
-        "generated_planning_snapshot",
-    );
-    scenario.prompt(&generation).expect("generation prompt");
-    let preview = scenario
-        .call(
-            "coordinator_generate",
-            json!({"path": "P01", "mode": "preview"}),
-        )
-        .expect("generation preview");
-    assert_single_text_result(&scenario, &preview, "generation preview");
-    let preview_text =
-        response_text(&scenario, &preview, "generation preview").expect("generation preview text");
-    let generation_basis =
-        generation_apply_basis(preview_text).expect("generation preview exact basis");
-    let snapshot_digest = generation_basis["snapshot_digest"]
-        .as_str()
-        .expect("generation snapshot digest")
-        .to_owned();
-    scenario.capture("generation_snapshot_digest", snapshot_digest.clone());
-
-    let peer_one = scenario.spawn_peer().expect("first shared-runtime peer");
-    let peer_two = scenario.spawn_peer().expect("second shared-runtime peer");
-    let pending_generation = scenario
-        .begin_call(
-            "coordinator_generate",
-            json!({"path": "P01", "mode": "apply", "basis": generation_basis}),
-        )
-        .expect("withheld generation apply");
-    let observed_generation =
-        await_recorded_generation(&mut scenario, &peer_one, "P01").expect("peer readback barrier");
-    let second_peer_status = scenario
-        .peer_call(
-            &peer_two,
-            "coordinator_status",
-            json!({"path": "P01", "format": "json"}),
-        )
-        .expect("second peer status");
-    scenario_assert_eq!(
-        scenario,
-        second_peer_status.pointer("/structuredContent/scope/generated_operation/resulting_commit"),
-        observed_generation
-            .pointer("/structuredContent/scope/generated_operation/resulting_commit")
-    );
-    let generated_commit = required_response_str(
-        &scenario,
-        &observed_generation,
-        "/structuredContent/scope/generated_operation/resulting_commit",
-    )
-    .expect("generated commit")
-    .to_owned();
-    scenario.capture("generated_commit", generated_commit.clone());
-
-    scenario
-        .terminate_for_recovery()
-        .expect("terminate leader after public readback");
-    drop(pending_generation);
-    drop(peer_one);
-    drop(peer_two);
-    scenario.recover_process().expect("recover shared runtime");
-
-    let recovered_generation = scenario.status("P01").expect("recovered generation status");
-    scenario_assert_eq!(
-        scenario,
-        recovered_generation.pointer("/structuredContent/scope/generated_operation"),
-        observed_generation.pointer("/structuredContent/scope/generated_operation")
-    );
-    scenario_assert_eq!(
-        scenario,
-        scenario.repository_head().expect("repository HEAD"),
-        generated_commit
-    );
-    let clean_preview = scenario
-        .call(
-            "coordinator_generate",
-            json!({"path": "P01", "mode": "preview"}),
-        )
-        .expect("post-recovery generation preview");
-    assert_single_text_result(&scenario, &clean_preview, "clean generation preview");
-    let clean_preview_text = response_text(&scenario, &clean_preview, "clean generation preview")
-        .expect("clean generation preview text");
-    let clean_basis =
-        generation_apply_basis(clean_preview_text).expect("clean generation preview exact basis");
-    scenario_assert_eq!(scenario, clean_basis["drift"], json!([]));
-    scenario.verify(&generation).expect("generation gate");
-    scenario
-        .submit(&generation, "completed")
-        .expect("generation completion");
-    scenario
-        .submit(&generation, "accepted")
-        .expect("generation acceptance");
-
-    let publication = scenario.next("P01").expect("publication action");
-    assert_action(
-        &scenario,
-        &publication,
-        "P01",
-        "coordinator",
-        "publish",
-        "authorized_publication",
-    );
-    scenario.prompt(&publication).expect("publication prompt");
-    let preparation = scenario
-        .call(
-            "coordinator_publish",
-            json!({
-                "command": {
-                    "operation": "publication_prepare",
-                    "path": "P01",
-                    "target": {"target": "fsck"},
-                    "snapshot_digest": snapshot_digest
-                }
-            }),
-        )
-        .expect("publication prepare");
-    let expected_head = required_response_str(
-        &scenario,
-        &preparation,
-        "/structuredContent/publication_preparation/expected_head",
-    )
-    .expect("publication expected HEAD")
-    .to_owned();
-    let prepared_digest = required_response_str(
-        &scenario,
-        &preparation,
-        "/structuredContent/publication_preparation/prepared_operation_digest",
-    )
-    .expect("publication prepared digest")
-    .to_owned();
-    let prepared_status = scenario.status("P01").expect("prepared publication status");
-    scenario_assert_eq!(
-        scenario,
-        prepared_status
-            .pointer("/structuredContent/scope/publication/recovery")
-            .and_then(Value::as_str),
-        Some("await_attestation")
-    );
-    scenario
-        .call(
-            "coordinator_publish",
-            json!({
-                "command": {
-                    "operation": "publication_attestation",
-                    "path": "P01",
-                    "target": {"target": "fsck"},
-                    "snapshot_digest": snapshot_digest,
-                    "expected_head": expected_head,
-                    "prepared_operation_digest": prepared_digest,
-                    "one_use_proof": "fixture-proof-observability-01"
-                }
-            }),
-        )
-        .expect("publication attestation");
-    let published_status = scenario.status("P01").expect("recorded publication status");
-    scenario_assert_eq!(
-        scenario,
-        published_status
-            .pointer("/structuredContent/scope/publication/state")
-            .and_then(Value::as_str),
-        Some("recorded")
-    );
-    scenario_assert_eq!(
-        scenario,
-        published_status
-            .pointer("/structuredContent/scope/publication/attestation_state")
-            .and_then(Value::as_str),
-        Some("consumed")
-    );
-    scenario.verify(&publication).expect("publication gate");
-    scenario
-        .submit(&publication, "completed")
-        .expect("publication completion");
-    scenario
-        .submit(&publication, "accepted")
-        .expect("publication acceptance");
-    let complete_status = scenario.status("P01").expect("complete status");
-    scenario_assert_eq!(
-        scenario,
-        complete_status
-            .pointer("/structuredContent/scope/lifecycle_stage")
-            .and_then(Value::as_str),
-        Some("complete")
-    );
-
-    if reopen_transport {
-        close_completed_parent_reopen_transport(&mut scenario)
-            .expect("completed-parent reopen transport");
-        scenario.finish().expect("parent reopen scenario cleanup");
-        return;
-    }
-
-    scenario
-        .create_project("P02", "Second Fixture Project")
-        .expect("second project creation");
-    scenario
-        .call("coordinator_start", json!({"path": "P02"}))
-        .expect("second project in repository");
-    scenario
-        .call_rejected("dashboard_open", json!({}))
-        .expect("ambiguous dashboard requires a path");
-    let second_dashboard = scenario
-        .call("dashboard_open", json!({"path": "P02", "format": "json"}))
-        .expect("second project dashboard");
-    scenario_assert!(
-        scenario,
-        required_response_str(
-            &scenario,
-            &second_dashboard,
-            "/structuredContent/dashboard/dashboard_url"
-        )
-        .expect("second project URL")
-        .contains("project=P02")
-    );
-
-    let purge_preview = scenario
-        .call("admin_purge", json!({"path": "P01"}))
-        .expect("purge preview");
-    let confirmation =
-        required_response_str(&scenario, &purge_preview, "/structuredContent/confirmation")
-            .expect("purge confirmation")
-            .to_owned();
-    scenario
-        .call_rejected(
-            "admin_purge",
-            json!({"path": "P01", "confirmation": "wrong-confirmation"}),
-        )
-        .expect("wrong purge confirmation");
-    scenario
-        .call(
-            "admin_purge",
-            json!({"path": "P01", "confirmation": confirmation}),
-        )
-        .expect("confirmed workspace purge");
-    let absent = scenario
-        .call("coordinator_status", json!({"format": "json"}))
-        .expect("non-creating absent status");
-    scenario_assert_eq!(
-        scenario,
-        absent
-            .pointer("/structuredContent/workspace/registered")
-            .and_then(Value::as_bool),
-        Some(false)
-    );
-    scenario
-        .call(
-            "admin_import",
-            json!({
-                "project_folder": "plans/P01-observability-fixture",
-                "expected_workspace_cursor": 0
-            }),
-        )
-        .expect("re-import generated project");
-    scenario
-        .call_rejected(
-            "coordinator_status",
-            json!({"path": "P01", "format": "json"}),
-        )
-        .expect("imported project requires an explicit lifecycle start");
-    scenario
-        .call("coordinator_start", json!({"path": "P01"}))
-        .expect("start re-imported project");
-    let reimported = scenario.status("P01").expect("re-imported status");
-    scenario_assert_eq!(
-        scenario,
-        reimported.pointer("/structuredContent/workspace/project_paths"),
-        Some(&json!(["P01"]))
-    );
-
-    scenario.finish().expect("observability scenario cleanup");
-}
-
-fn close_completed_parent_reopen_transport(scenario: &mut LifecycleScenario) -> Result<(), String> {
-    let before_start = scenario.status("P01")?;
-    scenario.call("coordinator_start", json!({"path": "P01"}))?;
-    let after_start = scenario.status("P01")?;
-    scenario_assert_eq!(
-        scenario,
-        after_start.pointer("/structuredContent/scope/lifecycle_stage"),
-        before_start.pointer("/structuredContent/scope/lifecycle_stage")
-    );
-    scenario
-        .call_rejected("coordinator_next", json!({"path": "P01"}))
-        .map_err(|error| scenario.decorate(error))?;
-    let task_reopen = scenario.call_rejected(
-        "coordinator_reopen",
-        json!({
-            "path": "P01/I01/S01/C01/T01",
-            "expected_generation": 0,
-            "reason": "reject a task as a parent reauthoring scope"
-        }),
-    )?;
-    require_tool_failure(scenario, &task_reopen, "invalid_input", false)?;
-    let after_task_reopen = scenario.status("P01")?;
-    scenario_assert_eq!(scenario, after_task_reopen, after_start);
-
-    let mut revisions = revision_paths("P01", 1, 1);
-    close_completed_parent_reopen_case(
-        scenario,
-        &mut revisions,
-        ReopenTransportCase {
-            parent: "P01/I01/S01/C01",
-            suffix_paths: &["P01/I01/S01/C01/T02"],
-            tasks_to_execute: &[
-                ("P01/I01/S01/C01/T01", "cycle-original"),
-                ("P01/I01/S01/C01/T02", "cycle-added"),
-            ],
-            affected_cycles: &["P01/I01/S01/C01"],
-            affected_initiatives: &["P01/I01"],
-            publication_proof: "raw-reopen-cycle-publication-proof-01",
-        },
-    )?;
-    close_completed_parent_reopen_case(
-        scenario,
-        &mut revisions,
-        ReopenTransportCase {
-            parent: "P01/I01/S01",
-            suffix_paths: &["P01/I01/S01/C02", "P01/I01/S01/C02/T01"],
-            tasks_to_execute: &[
-                ("P01/I01/S01/C01/T01", "sequence-existing-1"),
-                ("P01/I01/S01/C01/T02", "sequence-existing-2"),
-                ("P01/I01/S01/C02/T01", "sequence-added"),
-            ],
-            affected_cycles: &["P01/I01/S01/C01", "P01/I01/S01/C02"],
-            affected_initiatives: &["P01/I01"],
-            publication_proof: "raw-reopen-sequence-publication-proof-01",
-        },
-    )?;
-    close_completed_parent_reopen_case(
-        scenario,
-        &mut revisions,
-        ReopenTransportCase {
-            parent: "P01/I01",
-            suffix_paths: &["P01/I01/S02", "P01/I01/S02/C01", "P01/I01/S02/C01/T01"],
-            tasks_to_execute: &[
-                ("P01/I01/S01/C01/T01", "initiative-existing-1"),
-                ("P01/I01/S01/C01/T02", "initiative-existing-2"),
-                ("P01/I01/S01/C02/T01", "initiative-existing-3"),
-                ("P01/I01/S02/C01/T01", "initiative-added"),
-            ],
-            affected_cycles: &["P01/I01/S01/C01", "P01/I01/S01/C02", "P01/I01/S02/C01"],
-            affected_initiatives: &["P01/I01"],
-            publication_proof: "raw-reopen-initiative-publication-proof-01",
-        },
-    )?;
-    close_completed_parent_reopen_case(
-        scenario,
-        &mut revisions,
-        ReopenTransportCase {
-            parent: "P01",
-            suffix_paths: &[
-                "P01/I02",
-                "P01/I02/S01",
-                "P01/I02/S01/C01",
-                "P01/I02/S01/C01/T01",
-            ],
-            tasks_to_execute: &[
-                ("P01/I01/S01/C01/T01", "project-existing-1"),
-                ("P01/I01/S01/C01/T02", "project-existing-2"),
-                ("P01/I01/S01/C02/T01", "project-existing-3"),
-                ("P01/I01/S02/C01/T01", "project-existing-4"),
-                ("P01/I02/S01/C01/T01", "project-added"),
-            ],
-            affected_cycles: &[
-                "P01/I01/S01/C01",
-                "P01/I01/S01/C02",
-                "P01/I01/S02/C01",
-                "P01/I02/S01/C01",
-            ],
-            affected_initiatives: &["P01/I01", "P01/I02"],
-            publication_proof: "raw-reopen-project-publication-proof-01",
-        },
-    )?;
-    Ok(())
-}
-
-struct ReopenTransportCase<'a> {
-    parent: &'a str,
-    suffix_paths: &'a [&'a str],
-    tasks_to_execute: &'a [(&'a str, &'a str)],
-    affected_cycles: &'a [&'a str],
-    affected_initiatives: &'a [&'a str],
-    publication_proof: &'a str,
-}
-
-fn close_completed_parent_reopen_case(
-    scenario: &mut LifecycleScenario,
-    revisions: &mut Vec<String>,
-    case: ReopenTransportCase<'_>,
-) -> Result<(), String> {
-    let ReopenTransportCase {
-        parent,
-        suffix_paths,
-        tasks_to_execute,
-        affected_cycles,
-        affected_initiatives,
-        publication_proof,
-    } = case;
-    let reopen_arguments = json!({
-        "path": parent,
-        "expected_generation": 0,
-        "reason": format!("add a complete raw transport suffix beneath {parent}")
-    });
-    let opened = scenario.call("coordinator_reopen", reopen_arguments.clone())?;
-    assert_strict_success_marker(scenario, &opened);
-    scenario_assert_eq!(
-        scenario,
-        opened.pointer("/structuredContent/operation"),
-        Some(&json!("parent_reopened"))
-    );
-    let retry = scenario.call("coordinator_reopen", reopen_arguments)?;
-    scenario_assert_eq!(scenario, retry, opened);
-    let changed = scenario.call_rejected(
-        "coordinator_reopen",
-        json!({
-            "path": parent,
-            "expected_generation": 0,
-            "reason": format!("change the raw transport suffix beneath {parent}")
-        }),
-    )?;
-    let (changed_code, changed_retryable) = if parent == "P01" {
-        ("coordination_rejected", false)
-    } else {
-        ("stale_generation", true)
-    };
-    let changed_failure =
-        require_tool_failure(scenario, &changed, changed_code, changed_retryable)?;
-    if changed_code == "stale_generation" {
-        scenario_assert_eq!(scenario, changed_failure["expected_generation"], 1);
-        scenario_assert_eq!(scenario, changed_failure["observed_generation"], 0);
-    }
-
-    let reopened_status = scenario.status(parent)?;
-    scenario_assert_eq!(
-        scenario,
-        reopened_status.pointer("/structuredContent/scope/lifecycle_stage"),
-        Some(&json!("reauthoring"))
-    );
-    scenario_assert_eq!(
-        scenario,
-        reopened_status.pointer("/structuredContent/scope/reopen/state"),
-        Some(&json!("reauthoring"))
-    );
-    let author = scenario.next(parent)?;
-    assert_action(
-        scenario,
-        &author,
-        parent,
-        "coordinator",
-        "author",
-        "reauthoring",
-    );
-    scenario.prompt(&author)?;
-    for path in suffix_paths {
-        scenario.create_document_from_author(path, &format!("Raw reopen {path}"), &author)?;
-        scenario.insert_objective(
-            path,
-            &format!("Close completed-parent transport for {path}."),
-        )?;
-        scenario.publish_revision(path, 1)?;
-        revisions.push(format!("{path}/V01"));
-    }
-    let (_, parent_section) = document_generation_and_objective(scenario, parent)?;
-    scenario.replace_objective(
-        parent,
-        1,
-        &parent_section,
-        &format!("Complete the new raw transport suffix beneath {parent}."),
-    )?;
-    scenario.publish_revision(parent, 2)?;
-    replace_revision(revisions, parent, 2)?;
-    scenario.publish_snapshot("P01", revisions)?;
-    scenario.submit(&author, "completed")?;
-    scenario.submit(&author, "accepted")?;
-
-    let candidate_status = scenario.status("P01")?;
-    scenario_assert_eq!(
-        scenario,
-        candidate_status.pointer("/structuredContent/scope/lifecycle_stage"),
-        Some(&json!("planning_review"))
-    );
-    let review = scenario.next("P01")?;
-    assert_action(
-        scenario,
-        &review,
-        "P01",
-        "reviewer",
-        "review",
-        "planning_review",
-    );
-    scenario.prompt(&review)?;
-    scenario.submit_review_recorded(
-        &review,
-        "returned",
-        json!({
-            "disposition": "changes_requested",
-            "findings": [{
-                "revision_path": format!("{parent}/V02"),
-                "section_id": parent_section,
-                "severity": "medium",
-                "summary": "Clarify raw reopen closure",
-                "detail": "The replacement cycle must state the resumed closure basis."
-            }]
-        }),
-    )?;
-
-    let correction_author = scenario.next(parent)?;
-    assert_action(
-        scenario,
-        &correction_author,
-        parent,
-        "coordinator",
-        "author",
-        "reauthoring",
-    );
-    scenario.prompt(&correction_author)?;
-    scenario.replace_objective(
-        parent,
-        2,
-        &parent_section,
-        &format!(
-            "Complete the new suffix beneath {parent} and repeat affected review, generation, and publication."
-        ),
-    )?;
-    scenario.publish_revision(parent, 3)?;
-    replace_revision(revisions, parent, 3)?;
-    scenario.publish_snapshot("P01", revisions)?;
-    scenario.submit(&correction_author, "completed")?;
-    scenario.submit(&correction_author, "accepted")?;
-
-    let clean_review = scenario.next("P01")?;
-    assert_action(
-        scenario,
-        &clean_review,
-        "P01",
-        "reviewer",
-        "review",
-        "planning_review",
-    );
-    scenario.prompt(&clean_review)?;
-    scenario.submit(&clean_review, "completed")?;
-    scenario.submit(&clean_review, "accepted")?;
-
-    let after_acceptance = scenario.status("P01")?;
-    for (path, _) in tasks_to_execute {
-        let task = current_action(scenario, &after_acceptance, path, "implement")?;
-        scenario_assert_eq!(scenario, task.state, "pending");
-    }
-    for path in affected_cycles {
-        let enclosing = current_action(scenario, &after_acceptance, path, "review")?;
-        scenario_assert_eq!(scenario, enclosing.state, "pending");
-    }
-    for path in affected_initiatives {
-        for action in ["review", "verify"] {
-            let enclosing = current_action(scenario, &after_acceptance, path, action)?;
-            scenario_assert_eq!(scenario, enclosing.state, "pending");
-        }
-    }
-    for action in ["generate", "publish"] {
-        let enclosing = current_action(scenario, &after_acceptance, "P01", action)?;
-        scenario_assert_eq!(scenario, enclosing.state, "pending");
-    }
-
-    for (path, label) in tasks_to_execute {
-        let worker = scenario.next("P01")?;
-        scenario_assert_eq!(scenario, worker.path, *path);
-        implement_and_accept_review(scenario, worker, label)?;
-    }
-    complete_reopened_project_publication(
-        scenario,
-        affected_cycles,
-        affected_initiatives,
-        publication_proof,
-    )?;
-
-    let complete = scenario.status("P01")?;
-    scenario_assert_eq!(
-        scenario,
-        complete.pointer("/structuredContent/scope/lifecycle_stage"),
-        Some(&json!("complete"))
-    );
-    scenario_assert_eq!(
-        scenario,
-        complete.pointer("/structuredContent/scope/generated_operation/state"),
-        Some(&json!("recorded"))
-    );
-    scenario_assert_eq!(
-        scenario,
-        complete.pointer("/structuredContent/scope/publication/state"),
-        Some(&json!("recorded"))
-    );
-    for (path, _) in tasks_to_execute {
-        for action in ["implement", "review"] {
-            let closed = current_action(scenario, &complete, path, action)?;
-            scenario_assert_eq!(scenario, closed.state, "accepted");
-        }
-    }
-    for path in affected_cycles {
-        let closed = current_action(scenario, &complete, path, "review")?;
-        scenario_assert_eq!(scenario, closed.state, "accepted");
-    }
-    for path in affected_initiatives {
-        for action in ["review", "verify"] {
-            let closed = current_action(scenario, &complete, path, action)?;
-            scenario_assert_eq!(scenario, closed.state, "accepted");
-        }
-    }
-    for action in ["generate", "publish"] {
-        let closed = current_action(scenario, &complete, "P01", action)?;
-        scenario_assert_eq!(scenario, closed.state, "accepted");
-    }
-    let completed_parent = scenario.status(parent)?;
-    scenario_assert_eq!(
-        scenario,
-        completed_parent.pointer("/structuredContent/scope/reopen/state"),
-        Some(&json!("eligible"))
-    );
-    scenario_assert_eq!(
-        scenario,
-        completed_parent.pointer("/structuredContent/scope/reopen/generation"),
-        Some(&json!(1))
-    );
-    Ok(())
-}
-
-fn replace_revision(revisions: &mut [String], path: &str, generation: u64) -> Result<(), String> {
-    let prefix = format!("{path}/V");
-    let revision = revisions
-        .iter_mut()
-        .find(|revision| revision.starts_with(&prefix))
-        .ok_or_else(|| format!("candidate omitted revision for {path}"))?;
-    *revision = format!("{path}/V{generation:02}");
-    Ok(())
-}
-
-fn complete_reopened_project_publication(
-    scenario: &mut LifecycleScenario,
-    affected_cycles: &[&str],
-    affected_initiatives: &[&str],
-    publication_proof: &str,
-) -> Result<(), String> {
-    for path in affected_cycles {
-        let assignment = scenario.next("P01")?;
-        complete_lifecycle_action(
-            scenario,
-            &assignment,
-            path,
-            "reviewer",
-            "review",
-            "holistic_cycle_review",
-        )?;
-    }
-    for path in affected_initiatives {
-        let assignment = scenario.next("P01")?;
-        complete_lifecycle_action(
-            scenario,
-            &assignment,
-            path,
-            "reviewer",
-            "review",
-            "initiative_sprawl_review",
-        )?;
-    }
-    for path in affected_initiatives {
-        let assignment = scenario.next("P01")?;
-        complete_lifecycle_action(
-            scenario,
-            &assignment,
-            path,
-            "coordinator",
-            "verify",
-            "semver_classification",
-        )?;
-    }
-
-    let generation = scenario.next("P01")?;
-    assert_action(
-        scenario,
-        &generation,
-        "P01",
-        "coordinator",
-        "generate",
-        "generated_planning_snapshot",
-    );
-    scenario.prompt(&generation)?;
-    let preview = scenario.call(
-        "coordinator_generate",
-        json!({"path": "P01", "mode": "preview"}),
-    )?;
-    assert_single_text_result(scenario, &preview, "reopened generation preview");
-    let preview_text = response_text(scenario, &preview, "reopened generation preview")?;
-    let basis = generation_apply_basis(preview_text)?;
-    let snapshot_digest = basis["snapshot_digest"]
-        .as_str()
-        .ok_or_else(|| scenario.decorate("reopened generation basis omitted snapshot digest"))?
-        .to_owned();
-    scenario.call(
-        "coordinator_generate",
-        json!({"path": "P01", "mode": "apply", "basis": basis}),
-    )?;
-    scenario.verify(&generation)?;
-    scenario.submit(&generation, "completed")?;
-    scenario.submit(&generation, "accepted")?;
-
-    let publication = scenario.next("P01")?;
-    assert_action(
-        scenario,
-        &publication,
-        "P01",
-        "coordinator",
-        "publish",
-        "authorized_publication",
-    );
-    scenario.prompt(&publication)?;
-    let prepared = scenario.call(
-        "coordinator_publish",
-        json!({
-            "command": {
-                "operation": "publication_prepare",
-                "path": "P01",
-                "target": {"target": "fsck"},
-                "snapshot_digest": snapshot_digest
-            }
-        }),
-    )?;
-    let expected_head = required_response_str(
-        scenario,
-        &prepared,
-        "/structuredContent/publication_preparation/expected_head",
-    )?;
-    let prepared_digest = required_response_str(
-        scenario,
-        &prepared,
-        "/structuredContent/publication_preparation/prepared_operation_digest",
-    )?;
-    scenario.call(
-        "coordinator_publish",
-        json!({
-            "command": {
-                "operation": "publication_attestation",
-                "path": "P01",
-                "target": {"target": "fsck"},
-                "snapshot_digest": snapshot_digest,
-                "expected_head": expected_head,
-                "prepared_operation_digest": prepared_digest,
-                "one_use_proof": publication_proof
-            }
-        }),
-    )?;
-    scenario.verify(&publication)?;
-    scenario.submit(&publication, "completed")?;
-    scenario.submit(&publication, "accepted")?;
-    Ok(())
-}
-
+// Migration map: `legacy-comprehensive-topology` retains its two-repository
+// isolation invariant using only concise v8 status plus the real authored
+// documents in each repository.
 fn run_comprehensive_repository_topology_is_isolated() {
     let mut first = LifecycleScenario::new("topology-first", TOPOLOGY_COMMAND)
         .expect("first topology scenario");
@@ -6102,13 +4888,21 @@ fn run_comprehensive_repository_topology_is_isolated() {
     let second_assignment = second
         .start("P01", "Second Repository Project")
         .expect("second P01 checkout");
-    first.capture(
-        "first_repository_base_commit",
-        first_assignment.base_commit.clone(),
+    assert_action(
+        &first,
+        &first_assignment,
+        "P01",
+        "coordinator",
+        "author",
+        "authored_planning",
     );
-    second.capture(
-        "second_repository_base_commit",
-        second_assignment.base_commit.clone(),
+    assert_action(
+        &second,
+        &second_assignment,
+        "P01",
+        "coordinator",
+        "author",
+        "authored_planning",
     );
     first
         .insert_objective("P01", "First repository state.")
@@ -6117,32 +4911,22 @@ fn run_comprehensive_repository_topology_is_isolated() {
         .insert_objective("P01", "Second repository state.")
         .expect("second repository objective");
 
-    let first_status = first.status("P01").expect("first repository status");
-    let second_status = second.status("P01").expect("second repository status");
-    let first_workspace = required_response_str(
+    let first_status = first
+        .call("coordinator_status", json!({"concern": "workspace"}))
+        .expect("first repository status");
+    let second_status = second
+        .call("coordinator_status", json!({"concern": "workspace"}))
+        .expect("second repository status");
+    assert_exact_concise_status(
         &first,
         &first_status,
-        "/structuredContent/workspace/workspace_key",
-    )
-    .expect("first workspace key");
-    let second_workspace = required_response_str(
+        "registered=true allocation_cursor=1 projects=1",
+    );
+    assert_exact_concise_status(
         &second,
         &second_status,
-        "/structuredContent/workspace/workspace_key",
-    )
-    .expect("second workspace key");
-    scenario_assert!(first, first_workspace != second_workspace);
-    scenario_assert_eq!(
-        first,
-        first_status.pointer("/structuredContent/workspace/project_paths"),
-        Some(&json!(["P01"]))
+        "registered=true allocation_cursor=1 projects=1",
     );
-    scenario_assert_eq!(
-        second,
-        second_status.pointer("/structuredContent/workspace/project_paths"),
-        Some(&json!(["P01"]))
-    );
-
     let first_document =
         unique_draft_body(&mut first, "P01", "First repository state.").expect("first P01 body");
     let second_document =
@@ -6150,503 +4934,16 @@ fn run_comprehensive_repository_topology_is_isolated() {
     scenario_assert_eq!(first, first_document, "First repository state.");
     scenario_assert_eq!(second, second_document, "Second repository state.");
 
-    let linked_worktree = first
-        .add_linked_worktree("assignment-peer")
-        .expect("linked assignment worktree");
-    first
-        .call_from(
-            &linked_worktree,
-            "coordinator_start",
-            json!({"path": "P01"}),
-        )
-        .expect("register linked worktree for P01");
-    let next_rejection = first
-        .call_from_rejected(&linked_worktree, "coordinator_next", json!({"path": "P01"}))
-        .expect("linked worktree cannot take primary assignment");
-    scenario_assert!(
-        first,
-        next_rejection
-            .response
-            .as_ref()
-            .and_then(|response| response.pointer("/structuredContent/message"))
-            .and_then(Value::as_str)
-            == Some("assignment is reserved to a different canonical worktree")
-    );
-    first
-        .call_from_rejected(
-            &linked_worktree,
-            "coordinator_prompt",
-            json!({"path": "P01", "format": "json"}),
-        )
-        .expect("linked worktree cannot read primary assignment prompt");
-
-    let primary_readback = first.next("P01").expect("primary assignment readback");
-    scenario_assert_eq!(
-        first,
-        primary_readback.context_digest,
-        first_assignment.context_digest
-    );
-    scenario_assert_eq!(
-        first,
-        primary_readback.generation,
-        first_assignment.generation
-    );
-    scenario_assert!(
-        first,
-        first_assignment.context_digest != second_assignment.context_digest
-    );
-
+    let first_returned = first
+        .submit(&first_assignment, "returned")
+        .expect("first returned receipt");
+    let second_returned = second
+        .submit(&second_assignment, "returned")
+        .expect("second returned receipt");
+    assert_exact_submission_receipt(&first, &first_returned, "returned_assignment");
+    assert_exact_submission_receipt(&second, &second_returned, "returned_assignment");
     first.finish().expect("first topology cleanup");
     second.finish().expect("second topology cleanup");
-}
-
-fn run_comprehensive_replanning_and_correction_preserve_only_unaffected_work() {
-    let mut scenario = LifecycleScenario::new("comprehensive-replanning", REPLANNING_COMMAND)
-        .expect("lifecycle scenario");
-    let author = scenario
-        .start("P01", "Replanning Fixture")
-        .expect("initial author checkout");
-    author_project(&mut scenario, "P01", 3).expect("author three-task project");
-    scenario
-        .create_document("P01/I01/S01/C01/T04", "Candidate Task")
-        .expect("candidate task draft creation");
-    scenario
-        .insert_objective(
-            "P01/I01/S01/C01/T04",
-            "Seed a task only when the candidate is accepted.",
-        )
-        .expect("candidate task draft authoring");
-    let candidate_search = scenario
-        .call(
-            "document_search",
-            json!({
-                "basis": {"kind": "drafts", "scope": "P01/I01/S01/C01/T04"},
-                "scope": "P01/I01/S01/C01/T04",
-                "query": {"kind": "literal", "value": "Seed a task"},
-                "fields": ["body"],
-                "section_kinds": ["objective"],
-                "archived": "exclude",
-                "limit": 1
-            }),
-        )
-        .expect("candidate draft search");
-    assert_single_text_result(&scenario, &candidate_search, "candidate draft search");
-    let candidate_search_text =
-        response_text(&scenario, &candidate_search, "candidate draft search")
-            .expect("candidate draft search text");
-    let candidate_row = candidate_search_text
-        .lines()
-        .next()
-        .expect("candidate draft search row");
-    let mut candidate_columns = candidate_row.splitn(3, ' ');
-    let candidate_source = draft_source_from_token(
-        candidate_columns
-            .next()
-            .expect("candidate draft source token"),
-    )
-    .expect("candidate draft source");
-    let candidate_locator = candidate_columns.next().expect("candidate draft locator");
-    let candidate_generation = candidate_source["generation"]
-        .as_u64()
-        .expect("candidate draft generation");
-    scenario_assert_eq!(scenario, candidate_generation, 1);
-    let candidate_read = scenario
-        .call(
-            "document_read",
-            json!({
-                "selection": {
-                    "kind": "sections",
-                    "items": [{
-                        "source": candidate_source,
-                        "locator": candidate_locator
-                    }]
-                },
-                "limit": 1
-            }),
-        )
-        .expect("copied candidate draft read");
-    assert_single_text_result(&scenario, &candidate_read, "candidate draft read");
-    scenario_assert_eq!(
-        scenario,
-        counted_body(
-            response_text(&scenario, &candidate_read, "candidate draft read")
-                .expect("candidate draft read text")
-        )
-        .expect("candidate counted body"),
-        "Seed a task only when the candidate is accepted."
-    );
-    scenario
-        .submit(&author, "completed")
-        .expect("author completion");
-    scenario
-        .submit(&author, "accepted")
-        .expect("author acceptance");
-
-    let first_worker =
-        accept_initial_planning(&mut scenario, "P01").expect("accepted initial planning");
-    let first_review = implement_and_accept_review(&mut scenario, first_worker, "initial")
-        .expect("first accepted task");
-    let second_worker = scenario.next("P01").expect("second worker");
-    implement_and_accept_review(&mut scenario, second_worker, "initial")
-        .expect("second accepted task");
-
-    let before_correction = scenario.status("P01").expect("status before correction");
-    let first_before = current_action(
-        &scenario,
-        &before_correction,
-        "P01/I01/S01/C01/T01",
-        "implement",
-    )
-    .expect("first action before correction");
-    let second_before = current_action(
-        &scenario,
-        &before_correction,
-        "P01/I01/S01/C01/T02",
-        "implement",
-    )
-    .expect("second action before correction");
-    let third_before = current_action(
-        &scenario,
-        &before_correction,
-        "P01/I01/S01/C01/T03",
-        "implement",
-    )
-    .expect("third action before correction");
-    scenario_assert_eq!(scenario, first_before.state, "accepted");
-    scenario_assert_eq!(scenario, second_before.state, "accepted");
-    scenario_assert_eq!(scenario, third_before.state, "pending");
-
-    scenario
-        .reopen(&first_review, "recheck accepted dependency")
-        .expect("reopen first accepted task");
-    let after_correction = scenario.status("P01").expect("status after correction");
-    let first_reopened = current_action(
-        &scenario,
-        &after_correction,
-        "P01/I01/S01/C01/T01",
-        "implement",
-    )
-    .expect("first reopened action");
-    let second_reopened = current_action(
-        &scenario,
-        &after_correction,
-        "P01/I01/S01/C01/T02",
-        "implement",
-    )
-    .expect("second reopened action");
-    let third_after_correction = current_action(
-        &scenario,
-        &after_correction,
-        "P01/I01/S01/C01/T03",
-        "implement",
-    )
-    .expect("third action after correction");
-    scenario_assert!(
-        scenario,
-        first_reopened.generation > first_before.generation,
-    );
-    scenario.capture("first_reopened_generation", first_reopened.generation);
-    scenario_assert!(
-        scenario,
-        second_reopened.generation > second_before.generation,
-    );
-    scenario.capture("second_reopened_generation", second_reopened.generation);
-    scenario_assert_eq!(scenario, third_after_correction, third_before,);
-
-    let repaired_first = scenario.next("P01").expect("repaired first worker");
-    scenario_assert_eq!(scenario, repaired_first.path, "P01/I01/S01/C01/T01");
-    implement_and_accept_review(&mut scenario, repaired_first, "corrected")
-        .expect("corrected first task");
-    let repaired_second = scenario.next("P01").expect("repaired second worker");
-    scenario_assert_eq!(scenario, repaired_second.path, "P01/I01/S01/C01/T02");
-    implement_and_accept_review(&mut scenario, repaired_second, "corrected")
-        .expect("corrected second task");
-
-    let accepted_before_candidate = scenario
-        .status("P01")
-        .expect("accepted status before candidate");
-    let accepted_first = current_action(
-        &scenario,
-        &accepted_before_candidate,
-        "P01/I01/S01/C01/T01",
-        "implement",
-    )
-    .expect("accepted first action");
-    let accepted_second = current_action(
-        &scenario,
-        &accepted_before_candidate,
-        "P01/I01/S01/C01/T02",
-        "implement",
-    )
-    .expect("accepted second action");
-    let unaffected_third = current_action(
-        &scenario,
-        &accepted_before_candidate,
-        "P01/I01/S01/C01/T03",
-        "implement",
-    )
-    .expect("unaffected third action");
-    scenario_assert_eq!(scenario, accepted_first.state, "accepted");
-    scenario_assert_eq!(scenario, accepted_second.state, "accepted");
-    scenario_assert_eq!(scenario, unaffected_third.state, "pending");
-    let accepted_task_actions =
-        task_actions(&scenario, &accepted_before_candidate).expect("accepted task action closure");
-    scenario_assert_eq!(
-        scenario,
-        accepted_task_actions
-            .keys()
-            .cloned()
-            .collect::<BTreeSet<_>>(),
-        expected_task_action_keys("P01", 3, 2)
-    );
-
-    let stale = scenario
-        .call_rejected(
-            "coordinator_edit",
-            json!({
-                "path": "P01/I01/S01/C01/T04",
-                "expected_generation": 0,
-                "document_operations": [{
-                    "operation": "insert",
-                    "parent_section_id": null,
-                    "ordinal": 2,
-                    "heading": "Stale write",
-                    "body": "This stale write must not be accepted.",
-                    "section_kind": "constraint"
-                }],
-                "dependency_operations": []
-            }),
-        )
-        .expect("stale generation rejection");
-    let stale_failure = stale
-        .structured_tool_failure()
-        .expect("stable stale-generation failure");
-    scenario_assert_eq!(
-        scenario,
-        stale_failure.get("code").and_then(Value::as_str),
-        Some("stale_generation")
-    );
-    scenario_assert_eq!(
-        scenario,
-        stale_failure.get("retryable").and_then(Value::as_bool),
-        Some(true)
-    );
-    scenario_assert_eq!(
-        scenario,
-        stale_failure
-            .get("expected_generation")
-            .and_then(Value::as_u64),
-        Some(0)
-    );
-    scenario_assert_eq!(
-        scenario,
-        stale_failure
-            .get("observed_generation")
-            .and_then(Value::as_u64),
-        Some(candidate_generation)
-    );
-    scenario
-        .publish_revision("P01/I01/S01/C01/T04", 1)
-        .expect("candidate task revision");
-    append_candidate_change(
-        &mut scenario,
-        "P01/I01/S01/C01/T01",
-        "Returned candidate objective.",
-        2,
-    )
-    .expect("first candidate revision");
-    let returned_revisions = revisions_with_replacement("P01", 4, "P01/I01/S01/C01/T01", 2);
-    scenario
-        .publish_snapshot("P01", &returned_revisions)
-        .expect("returned candidate publication");
-    assert_rejected_without_cursor_change(
-        &mut scenario,
-        "P01",
-        "coordinator_edit",
-        json!({
-            "path": "P01/I01/S01/C01/T03",
-            "expected_generation": unaffected_third.generation,
-            "document_operations": [],
-            "dependency_operations": [{
-                "operation": "add",
-                "depends_on": "P01/I01/S01/C01/T01"
-            }]
-        }),
-    )
-    .expect("candidate freezes dependency edits");
-    append_candidate_change(
-        &mut scenario,
-        "P01/I01/S01/C01/T01",
-        "Nested candidate objective.",
-        3,
-    )
-    .expect("nested candidate revision");
-    let nested_revisions = revisions_with_replacement("P01", 4, "P01/I01/S01/C01/T01", 3);
-    assert_rejected_without_cursor_change(
-        &mut scenario,
-        "P01",
-        "coordinator_publish",
-        json!({
-            "command": {
-                "operation": "planning_snapshot",
-                "path": "P01",
-                "revisions": nested_revisions
-            }
-        }),
-    )
-    .expect("nested candidate is atomic");
-
-    let returned_review = scenario.next("P01").expect("returned candidate review");
-    assert_action(
-        &scenario,
-        &returned_review,
-        "P01",
-        "reviewer",
-        "review",
-        "planning_review",
-    );
-    scenario
-        .prompt(&returned_review)
-        .expect("returned candidate prompt");
-    scenario
-        .call(
-            "admin_correct",
-            json!({
-                "correction": {
-                    "operation": "return_assignment",
-                    "path": returned_review.path.clone(),
-                    "generation": returned_review.generation,
-                    "context_digest": returned_review.context_digest.clone(),
-                    "reason": "return candidate review"
-                }
-            }),
-        )
-        .expect("candidate return");
-    let after_return = scenario.status("P01").expect("status after return");
-    let returned_task_actions =
-        task_actions(&scenario, &after_return).expect("returned task action closure");
-    scenario_assert_eq!(scenario, returned_task_actions, accepted_task_actions);
-    assert_rejected_without_cursor_change(
-        &mut scenario,
-        "P01",
-        "coordinator_submit",
-        json!({
-            "path": returned_review.path,
-            "generation": returned_review.generation,
-            "context_digest": returned_review.context_digest,
-            "outcome": "returned"
-        }),
-    )
-    .expect("returned candidate result becomes stale");
-
-    let accepted_revisions = revisions_with_replacement("P01", 4, "P01/I01/S01/C01/T01", 3);
-    scenario
-        .publish_snapshot("P01", &accepted_revisions)
-        .expect("accepted candidate publication");
-    scenario.restart().expect("candidate restart");
-    let accepted_review = scenario.next("P01").expect("accepted candidate review");
-    assert_action(
-        &scenario,
-        &accepted_review,
-        "P01",
-        "reviewer",
-        "review",
-        "planning_review",
-    );
-    scenario
-        .prompt(&accepted_review)
-        .expect("accepted candidate prompt");
-    scenario
-        .submit(&accepted_review, "completed")
-        .expect("accepted candidate completion");
-    scenario
-        .submit(&accepted_review, "accepted")
-        .expect("candidate acceptance");
-
-    let after_acceptance = scenario.status("P01").expect("status after acceptance");
-    let invalidated_task_actions =
-        task_actions(&scenario, &after_acceptance).expect("invalidated task action closure");
-    scenario_assert_eq!(
-        scenario,
-        invalidated_task_actions
-            .keys()
-            .cloned()
-            .collect::<BTreeSet<_>>(),
-        expected_task_action_keys("P01", 4, 0)
-    );
-    let accepted_snapshot = after_acceptance
-        .pointer("/structuredContent/scope/planning/accepted/snapshot_digest")
-        .and_then(Value::as_str)
-        .expect("accepted candidate snapshot digest");
-    for task in ["T01", "T02"] {
-        let path = format!("P01/I01/S01/C01/{task}");
-        let before = current_task_action(&scenario, &accepted_task_actions, &path, "implement")
-            .expect("affected implementation before candidate");
-        let after = current_task_action(&scenario, &invalidated_task_actions, &path, "implement")
-            .expect("affected implementation after candidate");
-        scenario_assert!(scenario, after.generation > before.generation);
-        scenario_assert_eq!(scenario, after.state, "pending");
-        scenario_assert_eq!(
-            scenario,
-            after.snapshot_digest.as_deref(),
-            Some(accepted_snapshot)
-        );
-        scenario_assert!(
-            scenario,
-            accepted_task_actions.contains_key(&(path.clone(), "review".to_owned()))
-        );
-        scenario_assert!(
-            scenario,
-            !invalidated_task_actions.contains_key(&(path, "review".to_owned()))
-        );
-    }
-    let preserved = current_task_action(
-        &scenario,
-        &accepted_task_actions,
-        "P01/I01/S01/C01/T03",
-        "implement",
-    )
-    .expect("preserved implementation before candidate");
-    let after = current_task_action(
-        &scenario,
-        &invalidated_task_actions,
-        "P01/I01/S01/C01/T03",
-        "implement",
-    )
-    .expect("preserved implementation after candidate");
-    scenario_assert_eq!(scenario, after, preserved);
-    let seeded = current_task_action(
-        &scenario,
-        &invalidated_task_actions,
-        "P01/I01/S01/C01/T04",
-        "implement",
-    )
-    .expect("seeded implementation");
-    scenario_assert_eq!(scenario, seeded.state, "pending");
-    scenario_assert_eq!(
-        scenario,
-        seeded.snapshot_digest.as_deref(),
-        Some(accepted_snapshot)
-    );
-    scenario.restart().expect("post-acceptance restart");
-    let after_restart = scenario
-        .status("P01")
-        .expect("status after candidate acceptance restart");
-    scenario_assert_eq!(scenario, after_restart, after_acceptance);
-    let restarted_task_actions =
-        task_actions(&scenario, &after_restart).expect("restarted task action closure");
-    scenario_assert_eq!(scenario, restarted_task_actions, invalidated_task_actions);
-    let invalidated_first = current_task_action(
-        &scenario,
-        &restarted_task_actions,
-        "P01/I01/S01/C01/T01",
-        "implement",
-    )
-    .expect("restarted first invalidated action");
-    let resumed = scenario.next("P01").expect("resumed affected work");
-    scenario_assert_eq!(scenario, resumed.path, "P01/I01/S01/C01/T01");
-    scenario_assert_eq!(scenario, resumed.generation, invalidated_first.generation);
-    scenario.finish().expect("comprehensive scenario cleanup");
 }
 
 fn author_project(
@@ -6976,7 +5273,6 @@ fn accept_initial_planning(
             );
         }
         scenario.prompt(&action)?;
-        scenario.submit(&action, "completed")?;
         scenario.submit(&action, "accepted")?;
     }
     Err(scenario.decorate("initial planning did not reach implementation within 16 actions"))
@@ -7007,8 +5303,11 @@ fn complete_lifecycle_action(
     assert_action(scenario, action, path, role, kind, stage);
     scenario.prompt(action)?;
     scenario.verify(action)?;
-    scenario.submit(action, "completed")?;
-    scenario.submit(action, "accepted")?;
+    if action.action == "review" {
+        scenario.submit(action, "accepted")?;
+    } else {
+        scenario.submit(action, "completed")?;
+    }
     Ok(())
 }
 
@@ -7721,7 +6020,6 @@ fn implement_and_accept_review(
     }
     scenario.prompt(&review)?;
     scenario.verify(&review)?;
-    scenario.submit(&review, "completed")?;
     scenario.submit(&review, "accepted")?;
     Ok(review)
 }

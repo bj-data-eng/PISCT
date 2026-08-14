@@ -19,13 +19,29 @@ pub(super) fn run() -> Result<(), String> {
         &workspace,
         "registered=false allocation_cursor=- projects=0",
     )?;
-    scenario.call(
+    let imported = scenario.call(
         "admin_import",
         json!({
             "project_folder": "plans/P01-imported-fixture",
             "expected_workspace_cursor": 0
         }),
     )?;
+    require_exact_json_mirror(&scenario, &imported)?;
+    require_pointer(
+        &scenario,
+        &imported,
+        "/structuredContent/packet_digest",
+        "sha256:77a10937090b0130abfc5fa870eeddf831fabb3ae29f447df74072d4f6712f6c",
+    )?;
+    if imported
+        .pointer("/structuredContent/document_count")
+        .and_then(Value::as_u64)
+        != Some(6)
+    {
+        return Err(scenario.decorate(format!(
+            "selectable import did not contain both exact task documents: {imported}"
+        )));
+    }
     scenario.call("coordinator_start", json!({"path": "P01"}))?;
 
     let inspection = scenario.call(
@@ -112,27 +128,145 @@ pub(super) fn run() -> Result<(), String> {
         return Err(scenario.decorate("exact accepted-review retry changed its durable receipt"));
     }
 
-    let worker = scenario.next("P01")?;
+    let first_task_inspection = scenario.call(
+        "coordinator_next",
+        json!({"mode": "inspect", "scope": "P01"}),
+    )?;
+    let repeated_task_inspection = scenario.call(
+        "coordinator_next",
+        json!({"mode": "inspect", "scope": "P01"}),
+    )?;
+    if first_task_inspection != repeated_task_inspection {
+        return Err(scenario.decorate("repeated task inspection changed the read-only inventory"));
+    }
+    let eligible_tasks = first_task_inspection
+        .pointer("/structuredContent/eligible_tasks")
+        .and_then(Value::as_array)
+        .ok_or_else(|| scenario.decorate("task inspection omitted eligible_tasks"))?;
+    let task_paths = eligible_tasks
+        .iter()
+        .map(|task| task.get("path").and_then(Value::as_str))
+        .collect::<Vec<_>>();
+    if task_paths != [Some("P01/I01/S01/C01/T01"), Some("P01/I01/S01/C01/T02")] {
+        return Err(scenario.decorate(format!(
+            "task inspection did not return both independent actions: {first_task_inspection}"
+        )));
+    }
+    let first_checkout = eligible_tasks[0]
+        .get("checkout_request")
+        .cloned()
+        .ok_or_else(|| scenario.decorate("first task omitted its checkout request"))?;
+    let first_reserved = scenario.call("coordinator_next", first_checkout.clone())?;
+    require_exact_json_mirror(&scenario, &first_reserved)?;
+    require_pointer(
+        &scenario,
+        &first_reserved,
+        "/structuredContent/checkout/disposition",
+        "reserved",
+    )?;
+    let first_retry = scenario.call("coordinator_next", first_checkout)?;
+    if first_retry != first_reserved {
+        return Err(scenario.decorate("first exact checkout retry changed its reserved receipt"));
+    }
+    let worker =
+        super::Action::from_result(&first_reserved).map_err(|error| scenario.decorate(error))?;
     require_action(&scenario, &worker, "worker", "implement", "implementation")?;
     scenario.prompt(&worker)?;
-    scenario.commit_implementation(
+    let first_commit = scenario.commit_implementation(
         Path::new("src/selectable_transport_fixture.rs"),
         "pub fn selectable_transport_fixture() {}\n",
-        "test(conformance): implement imported task",
+        "test(conformance): implement first imported task",
     )?;
-    scenario.call(
-        "worker_verify",
-        json!({
-            "path": worker.path,
-            "generation": worker.generation,
-            "context_digest": worker.context_digest
-        }),
+
+    let second_worktree = scenario.add_linked_worktree("second-independent-task")?;
+    let second_inspection = scenario.call_from(
+        &second_worktree,
+        "coordinator_next",
+        json!({"mode": "inspect", "scope": "P01"}),
     )?;
-    scenario.verify(&worker)?;
-    scenario.submit(&worker, "completed")?;
+    require_exact_json_mirror(&scenario, &second_inspection)?;
+    require_pointer(
+        &scenario,
+        &second_inspection,
+        "/structuredContent/assignment/path",
+        "P01/I01/S01/C01/T01",
+    )?;
+    let second_tasks = second_inspection
+        .pointer("/structuredContent/eligible_tasks")
+        .and_then(Value::as_array)
+        .ok_or_else(|| scenario.decorate("second worktree inspection omitted eligible_tasks"))?;
+    if second_tasks.len() != 1
+        || second_tasks[0].get("path").and_then(Value::as_str) != Some("P01/I01/S01/C01/T02")
+    {
+        return Err(scenario.decorate(format!(
+            "second worktree did not retain the independent second task: {second_inspection}"
+        )));
+    }
+    let second_checkout = second_tasks[0]
+        .get("checkout_request")
+        .cloned()
+        .ok_or_else(|| scenario.decorate("second task omitted its checkout request"))?;
+    let second_reserved = scenario.call_from(
+        &second_worktree,
+        "coordinator_next",
+        second_checkout.clone(),
+    )?;
+    require_exact_json_mirror(&scenario, &second_reserved)?;
+    require_pointer(
+        &scenario,
+        &second_reserved,
+        "/structuredContent/checkout/disposition",
+        "reserved",
+    )?;
+    let second_retry = scenario.call_from(&second_worktree, "coordinator_next", second_checkout)?;
+    if second_retry != second_reserved {
+        return Err(scenario.decorate("second exact checkout retry changed its reserved receipt"));
+    }
+    let second_worker =
+        super::Action::from_result(&second_reserved).map_err(|error| scenario.decorate(error))?;
+    require_action(
+        &scenario,
+        &second_worker,
+        "worker",
+        "implement",
+        "implementation",
+    )?;
+    if second_worker.base_commit != first_commit {
+        return Err(scenario.decorate(format!(
+            "second independent checkout did not serialize after the first task commit: {second_reserved}"
+        )));
+    }
+    let second_prompt = scenario.call_from(
+        &second_worktree,
+        "worker_prompt",
+        action_guard(&second_worker),
+    )?;
+    require_concise(
+        &scenario,
+        &second_prompt,
+        "role=worker action=implement stage=implementation",
+    )?;
+    scenario.commit_implementation_from(
+        &second_worktree,
+        Path::new("src/selectable_transport_fixture_second.rs"),
+        "pub fn selectable_transport_fixture_second() {}\n",
+        "test(conformance): implement second imported task",
+    )?;
+
+    verify_and_complete_worker(&mut scenario, None, &worker)?;
+    verify_and_complete_worker(&mut scenario, Some(&second_worktree), &second_worker)?;
+
+    let first_review = checkout_task_from(&mut scenario, None, "P01/I01/S01/C01/T01", "review")?;
+    let second_review = checkout_task_from(
+        &mut scenario,
+        Some(&second_worktree),
+        "P01/I01/S01/C01/T02",
+        "review",
+    )?;
+    accept_review_from(&mut scenario, None, &first_review)?;
+    accept_review_from(&mut scenario, Some(&second_worktree), &second_review)?;
 
     for (scope, role, operation, expected_stage) in [
-        ("P01/I01/S01/C01/T01", "reviewer", "review", "task_review"),
         (
             "P01/I01/S01/C01",
             "reviewer",
@@ -142,19 +276,26 @@ pub(super) fn run() -> Result<(), String> {
         ("P01/I01", "reviewer", "review", "initiative_sprawl_review"),
         ("P01", "reviewer", "review", "semver_classification"),
     ] {
-        let boundary = scenario.next(scope)?;
+        let boundary = checkout_scope_from(&mut scenario, &second_worktree, scope)?;
         require_action(&scenario, &boundary, role, operation, expected_stage)?;
-        scenario.prompt(&boundary)?;
-        scenario.call(
-            "reviewer_verify",
-            json!({
-                "path": boundary.path,
-                "generation": boundary.generation,
-                "context_digest": boundary.context_digest
-            }),
+        let prompt =
+            scenario.call_from(&second_worktree, "reviewer_prompt", action_guard(&boundary))?;
+        require_concise(
+            &scenario,
+            &prompt,
+            &format!("role={role} action={operation} stage={expected_stage}"),
         )?;
-        scenario.verify(&boundary)?;
-        scenario.submit(&boundary, "accepted")?;
+        scenario.call_from(&second_worktree, "reviewer_verify", action_guard(&boundary))?;
+        scenario.call_from(
+            &second_worktree,
+            "coordinator_verify",
+            action_guard(&boundary),
+        )?;
+        scenario.call_from(
+            &second_worktree,
+            "coordinator_submit",
+            accepted_review_request(&boundary),
+        )?;
     }
 
     for (arguments, marker) in [
@@ -182,8 +323,7 @@ pub(super) fn run() -> Result<(), String> {
         return Err(scenario.decorate("recovery concern violated its structured-only contract"));
     }
 
-    scenario.finish()?;
-    super::reviewed_sequence_transport::run()
+    scenario.finish()
 }
 
 fn require_action(
@@ -224,4 +364,185 @@ fn require_pointer(
         return Err(scenario.decorate(format!("{pointer} did not equal {expected:?}: {result}")));
     }
     Ok(())
+}
+
+fn action_guard(action: &super::Action) -> Value {
+    json!({
+        "path": action.path,
+        "generation": action.generation,
+        "context_digest": action.context_digest
+    })
+}
+
+fn accepted_review_request(action: &super::Action) -> Value {
+    json!({
+        "path": action.path,
+        "generation": action.generation,
+        "context_digest": action.context_digest,
+        "outcome": {
+            "disposition": "accepted",
+            "report": {
+                "kind": if action.stage == "planning_review" { "planning" } else { "boundary" },
+                "disposition": "clean"
+            }
+        }
+    })
+}
+
+fn require_exact_json_mirror(scenario: &LifecycleScenario, result: &Value) -> Result<(), String> {
+    if result.get("resultType").and_then(Value::as_str) != Some("complete")
+        || result.get("isError").and_then(Value::as_bool) != Some(false)
+    {
+        return Err(scenario.decorate(format!(
+            "result omitted the complete success envelope: {result}"
+        )));
+    }
+    let content = result
+        .get("content")
+        .and_then(Value::as_array)
+        .filter(|content| content.len() == 1)
+        .ok_or_else(|| {
+            scenario.decorate(format!(
+                "result omitted its single JSON text item: {result}"
+            ))
+        })?;
+    let text = content[0]
+        .get("text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            scenario.decorate(format!("result JSON text item is malformed: {result}"))
+        })?;
+    let parsed: Value = serde_json::from_str(text).map_err(|error| {
+        scenario.decorate(format!("result text was not JSON: {error}: {result}"))
+    })?;
+    if result.get("structuredContent") != Some(&parsed) {
+        return Err(scenario.decorate(format!(
+            "result text and structured content diverged: {result}"
+        )));
+    }
+    Ok(())
+}
+
+fn verify_and_complete_worker(
+    scenario: &mut LifecycleScenario,
+    worktree: Option<&Path>,
+    action: &super::Action,
+) -> Result<(), String> {
+    let call = |scenario: &mut LifecycleScenario, tool: &str, arguments: Value| {
+        if let Some(worktree) = worktree {
+            scenario.call_from(worktree, tool, arguments)
+        } else {
+            scenario.call(tool, arguments)
+        }
+    };
+    call(scenario, "worker_verify", action_guard(action))?;
+    call(scenario, "coordinator_verify", action_guard(action))?;
+    call(
+        scenario,
+        "coordinator_submit",
+        json!({
+            "path": action.path,
+            "generation": action.generation,
+            "context_digest": action.context_digest,
+            "outcome": {"disposition": "completed"}
+        }),
+    )?;
+    Ok(())
+}
+
+fn checkout_task_from(
+    scenario: &mut LifecycleScenario,
+    worktree: Option<&Path>,
+    path: &str,
+    action: &str,
+) -> Result<super::Action, String> {
+    let inspect = if let Some(worktree) = worktree {
+        scenario.call_from(
+            worktree,
+            "coordinator_next",
+            json!({"mode": "inspect", "scope": "P01"}),
+        )?
+    } else {
+        scenario.call(
+            "coordinator_next",
+            json!({"mode": "inspect", "scope": "P01"}),
+        )?
+    };
+    require_exact_json_mirror(scenario, &inspect)?;
+    let request = inspect
+        .pointer("/structuredContent/eligible_tasks")
+        .and_then(Value::as_array)
+        .and_then(|tasks| {
+            tasks.iter().find(|task| {
+                task.get("path").and_then(Value::as_str) == Some(path)
+                    && task.get("action").and_then(Value::as_str) == Some(action)
+            })
+        })
+        .and_then(|task| task.get("checkout_request"))
+        .cloned()
+        .ok_or_else(|| {
+            scenario.decorate(format!("inspection omitted {path} {action}: {inspect}"))
+        })?;
+    let reserved = if let Some(worktree) = worktree {
+        scenario.call_from(worktree, "coordinator_next", request)?
+    } else {
+        scenario.call("coordinator_next", request)?
+    };
+    require_exact_json_mirror(scenario, &reserved)?;
+    require_pointer(
+        scenario,
+        &reserved,
+        "/structuredContent/checkout/disposition",
+        "reserved",
+    )?;
+    super::Action::from_result(&reserved).map_err(|error| scenario.decorate(error))
+}
+
+fn accept_review_from(
+    scenario: &mut LifecycleScenario,
+    worktree: Option<&Path>,
+    action: &super::Action,
+) -> Result<(), String> {
+    require_action(scenario, action, "reviewer", "review", "task_review")?;
+    let call = |scenario: &mut LifecycleScenario, tool: &str, arguments: Value| {
+        if let Some(worktree) = worktree {
+            scenario.call_from(worktree, tool, arguments)
+        } else {
+            scenario.call(tool, arguments)
+        }
+    };
+    let prompt = call(scenario, "reviewer_prompt", action_guard(action))?;
+    require_concise(
+        scenario,
+        &prompt,
+        "role=reviewer action=review stage=task_review",
+    )?;
+    call(scenario, "reviewer_verify", action_guard(action))?;
+    call(scenario, "coordinator_verify", action_guard(action))?;
+    call(
+        scenario,
+        "coordinator_submit",
+        accepted_review_request(action),
+    )?;
+    Ok(())
+}
+
+fn checkout_scope_from(
+    scenario: &mut LifecycleScenario,
+    worktree: &Path,
+    scope: &str,
+) -> Result<super::Action, String> {
+    let inspect = scenario.call_from(
+        worktree,
+        "coordinator_next",
+        json!({"mode": "inspect", "scope": scope}),
+    )?;
+    require_exact_json_mirror(scenario, &inspect)?;
+    let request = inspect
+        .pointer("/structuredContent/scope_action/checkout_request")
+        .cloned()
+        .ok_or_else(|| scenario.decorate(format!("scope inspection omitted action: {inspect}")))?;
+    let reserved = scenario.call_from(worktree, "coordinator_next", request)?;
+    require_exact_json_mirror(scenario, &reserved)?;
+    super::Action::from_result(&reserved).map_err(|error| scenario.decorate(error))
 }

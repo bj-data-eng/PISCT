@@ -28,25 +28,19 @@
       "kind": "mcp_call",
       "client": "primary",
       "tool": "coordinator_status",
-      "arguments": {
-        "format": "json"
-      },
+      "arguments": {"concern": "workspace"},
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        },
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/workspace/registered",
-          "value": false
+          "kind": "string_contains",
+          "pointer": "/content/0/text",
+          "value": "registered=false allocation_cursor=- projects=0"
         }
       ],
       "captures": [
         {
           "id": "status",
-          "pointer": "/structuredContent"
+          "pointer": "/content/0/text"
         }
       ],
       "state_effect": {

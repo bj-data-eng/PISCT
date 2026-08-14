@@ -14,7 +14,6 @@ use std::{
 use serde_json::{Value, json};
 
 use super::{
-    dependency_replanning_observation::{ObservationAdmissionError, ObservationPhaseGate},
     error::{Diagnostics, FailureClass, HarnessError},
     metrics::ScenarioMetrics,
     protocol::{
@@ -38,7 +37,6 @@ struct ClientState {
     metrics: ScenarioMetrics,
     spawned_at: Instant,
     startup_recorded: AtomicBool,
-    observation_phase_gate: Mutex<Option<ObservationPhaseGate>>,
     tool_call_sequence: Mutex<Vec<String>>,
 }
 
@@ -86,32 +84,6 @@ impl ToolCallWireRecord {
 }
 
 impl McpClient {
-    pub(super) fn install_observation_phase_gate(
-        &self,
-        gate: ObservationPhaseGate,
-    ) -> Result<(), HarnessError> {
-        if self.state.metrics.snapshot().tool_call_count != 0 {
-            return Err(self.error(
-                FailureClass::Harness,
-                "observation phase gate must be installed before the first tool call",
-            ));
-        }
-        let mut installed = self.state.observation_phase_gate.lock().map_err(|_| {
-            self.error(
-                FailureClass::Harness,
-                "observation phase gate slot is poisoned and cannot accept installation",
-            )
-        })?;
-        if installed.is_some() {
-            return Err(self.error(
-                FailureClass::Harness,
-                "observation phase gate was already installed",
-            ));
-        }
-        *installed = Some(gate);
-        Ok(())
-    }
-
     pub(super) fn tool_call_sequence(&self) -> Vec<String> {
         self.state
             .tool_call_sequence
@@ -284,12 +256,6 @@ impl McpClient {
                 .expect("tool params object")
                 .insert("_meta".into(), metadata);
         }
-        let observation_gate = self.observation_phase_gate()?;
-        if let Some(gate) = observation_gate {
-            return gate
-                .with_pending_admission(|| self.begin_admitted_tool_call(name, arguments, params))
-                .map_err(|error| self.observation_admission_error(error))?;
-        }
         self.begin_admitted_tool_call(name, arguments, params)
     }
 
@@ -455,32 +421,6 @@ impl McpClient {
         Ok(())
     }
 
-    fn observation_phase_gate(&self) -> Result<Option<ObservationPhaseGate>, HarnessError> {
-        self.state
-            .observation_phase_gate
-            .lock()
-            .map(|gate| gate.clone())
-            .map_err(|_| {
-                self.error(
-                    FailureClass::Harness,
-                    "observation phase gate slot is poisoned; tools/call requires Pending",
-                )
-            })
-    }
-
-    fn observation_admission_error(&self, error: ObservationAdmissionError) -> HarnessError {
-        let detail = match error {
-            ObservationAdmissionError::NotPending(phase) => {
-                format!("topology observation closure is {phase:?}; tools/call requires Pending")
-            }
-            ObservationAdmissionError::Poisoned => {
-                "topology observation closure gate is poisoned; tools/call requires Pending"
-                    .to_owned()
-            }
-        };
-        self.error(FailureClass::Harness, detail)
-    }
-
     fn terminal_error(&self) -> Option<HarnessError> {
         self.state
             .terminal_error
@@ -534,7 +474,6 @@ pub(super) fn start_client_transport(
         metrics,
         spawned_at,
         startup_recorded: AtomicBool::new(false),
-        observation_phase_gate: Mutex::new(None),
         tool_call_sequence: Mutex::new(Vec::new()),
     });
     let stdout_thread = spawn_stdout_reader(
