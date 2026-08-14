@@ -179,7 +179,7 @@ pub(super) fn run() -> Result<(), String> {
     let review = scenario.next("P01")?;
     require_action(&scenario, &review, "reviewer", "review", "planning_review")?;
     let prompt = scenario.prompt(&review)?;
-    let frozen = sequence_candidate(&scenario, &prompt)?.clone();
+    let frozen = sequence_candidate(&scenario, &prompt)?;
     validate_frozen_candidate(&scenario, &frozen, &revised_digest)?;
     scenario.restart()?;
     let restarted_prompt = scenario.prompt(&review)?;
@@ -187,7 +187,7 @@ pub(super) fn run() -> Result<(), String> {
     require_equal(
         &scenario,
         &frozen,
-        restarted,
+        &restarted,
         "restarted immutable sequence candidate",
     )?;
     scenario.submit(&review, "accepted")?;
@@ -390,38 +390,71 @@ fn require_tool_failure(
     Ok(())
 }
 
-fn sequence_candidate<'a>(
+#[derive(Debug, PartialEq, Eq)]
+struct ConciseSequenceCandidate {
+    sequence_path: String,
+    generation: u64,
+    revision_path: String,
+    sequence_digest: String,
+    markdown: String,
+}
+
+fn sequence_candidate(
     scenario: &LifecycleScenario,
-    prompt: &'a Value,
-) -> Result<&'a Value, String> {
-    let candidates = prompt
-        .pointer("/structuredContent/sequence_candidates")
-        .and_then(Value::as_array)
-        .ok_or_else(|| scenario.decorate("reviewer prompt omitted sequence_candidates"))?;
-    if candidates.len() != 1 {
+    prompt: &Value,
+) -> Result<ConciseSequenceCandidate, String> {
+    if prompt.get("structuredContent").is_some() {
+        return Err(scenario.decorate("reviewer prompt fabricated structured content"));
+    }
+    let text = prompt
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate("reviewer prompt omitted concise text"))?;
+    let candidates = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("sequence "))
+        .collect::<Vec<_>>();
+    let [candidate] = candidates.as_slice() else {
         return Err(scenario.decorate(format!(
             "reviewer prompt expected one sequence candidate: {candidates:?}"
         )));
-    }
-    Ok(&candidates[0])
+    };
+    let mut fields = candidate.splitn(5, ' ');
+    let sequence_path = fields.next().unwrap_or_default();
+    let generation = fields
+        .next()
+        .and_then(|value| value.strip_prefix('g'))
+        .and_then(|value| value.parse::<u64>().ok())
+        .ok_or_else(|| scenario.decorate("sequence line omitted canonical generation"))?;
+    let revision_path = fields.next().unwrap_or_default();
+    let sequence_digest = fields.next().unwrap_or_default();
+    let markdown = fields
+        .next()
+        .ok_or_else(|| scenario.decorate("sequence line omitted markdown"))?;
+    let markdown = serde_json::from_str::<String>(markdown)
+        .map_err(|error| scenario.decorate(format!("sequence markdown is not JSON: {error}")))?;
+    Ok(ConciseSequenceCandidate {
+        sequence_path: sequence_path.to_owned(),
+        generation,
+        revision_path: revision_path.to_owned(),
+        sequence_digest: sequence_digest.to_owned(),
+        markdown,
+    })
 }
 
 fn validate_frozen_candidate(
     scenario: &LifecycleScenario,
-    candidate: &Value,
+    candidate: &ConciseSequenceCandidate,
     expected_digest: &str,
 ) -> Result<(), String> {
-    if candidate.get("sequence_path").and_then(Value::as_str) != Some("P01/I01/S01")
-        || candidate.get("generation").and_then(Value::as_u64) != Some(3)
-        || candidate.get("revision_path").and_then(Value::as_str) != Some("P01/I01/S01/V01")
-        || candidate.get("sequence_digest").and_then(Value::as_str) != Some(expected_digest)
+    if candidate.sequence_path != "P01/I01/S01"
+        || candidate.generation != 3
+        || candidate.revision_path != "P01/I01/S01/V01"
+        || candidate.sequence_digest != expected_digest
     {
-        return Err(scenario.decorate(format!("frozen sequence identity drifted: {candidate}")));
+        return Err(scenario.decorate(format!("frozen sequence identity drifted: {candidate:?}")));
     }
-    let markdown = candidate
-        .get("markdown")
-        .and_then(Value::as_str)
-        .ok_or_else(|| scenario.decorate("frozen candidate omitted markdown"))?;
+    let markdown = candidate.markdown.as_str();
     let first = markdown
         .find("`P01/I01/S01/C02`")
         .ok_or_else(|| scenario.decorate("render omitted C02"))?;
@@ -462,15 +495,18 @@ fn required_string(
         .ok_or_else(|| scenario.decorate(format!("missing string {field}: {value}")))
 }
 
-fn require_equal(
+fn require_equal<T>(
     scenario: &LifecycleScenario,
-    left: &Value,
-    right: &Value,
+    left: &T,
+    right: &T,
     label: &str,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    T: PartialEq + std::fmt::Debug,
+{
     if left != right {
         return Err(scenario.decorate(format!(
-            "{label} changed observable state: before={left}, after={right}"
+            "{label} changed observable state: before={left:?}, after={right:?}"
         )));
     }
     Ok(())

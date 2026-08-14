@@ -288,19 +288,24 @@ fn objective_section(
     prompt: &Value,
     revision: &str,
 ) -> Result<String, String> {
-    prompt
-        .pointer("/structuredContent/relevant_sections")
-        .and_then(Value::as_array)
-        .and_then(|sections| {
-            sections.iter().find(|section| {
-                section.get("revision_path").and_then(Value::as_str) == Some(revision)
-                    && section.get("kind").and_then(Value::as_str) == Some("objective")
-            })
-        })
-        .and_then(|section| section.get("section_id"))
+    if prompt.get("structuredContent").is_some() {
+        return Err(scenario.decorate("reviewer prompt fabricated structured content"));
+    }
+    let text = prompt
+        .pointer("/content/0/text")
         .and_then(Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| scenario.decorate(format!("revision {revision} omitted objective section")))
+        .ok_or_else(|| scenario.decorate("reviewer prompt omitted concise text"))?;
+    text.lines()
+        .filter_map(|line| line.strip_prefix("evidence "))
+        .find_map(|line| {
+            let mut fields = line.splitn(6, ' ');
+            let observed_revision = fields.next()?;
+            let _number = fields.next()?;
+            let kind = fields.next()?;
+            let section_id = fields.next()?;
+            (observed_revision == revision && kind == "objective").then(|| section_id.to_owned())
+        })
+        .ok_or_else(|| scenario.decorate(format!("revision {revision} omitted objective evidence")))
 }
 
 fn authored_finding(oracle: &FindingOracle, summary: &str, detail: &str) -> Value {

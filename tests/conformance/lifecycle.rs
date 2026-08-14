@@ -243,34 +243,8 @@ impl LifecycleScenario {
     pub(crate) fn prompt(&mut self, action: &Action) -> Result<Value, String> {
         let tool = self.prompt_tool(action)?;
         let result = self.call(tool, prompt_guard(action))?;
-        let envelope =
-            prompt_compatibility_envelope(&result).map_err(|error| self.decorate(error))?;
-        let prompt_path = required_str(&envelope, "/path").map_err(|error| self.decorate(error))?;
-        let return_generation = required_u64(&envelope, "/return_contract/exact_generation")
-            .map_err(|error| self.decorate(error))?;
-        let context_digest =
-            required_str(&envelope, "/context_digest").map_err(|error| self.decorate(error))?;
-        let return_context_digest =
-            required_str(&envelope, "/return_contract/exact_context_digest")
-                .map_err(|error| self.decorate(error))?;
-        if prompt_path != action.path
-            || return_generation != action.generation
-            || context_digest != action.context_digest
-            || return_context_digest != action.context_digest
-        {
-            return Err(self.decorate(format!(
-                "prompt envelope does not match checkout: {envelope}"
-            )));
-        }
-        Ok(json!({
-            "content": result.get("content").cloned().unwrap_or_else(|| json!([])),
-            "isError": false,
-            "structuredContent": if action.role == "coordinator" {
-                json!({"prompt": envelope, "creation_context": creation_context(&result)})
-            } else {
-                envelope
-            }
-        }))
+        validate_concise_prompt(&result, action).map_err(|error| self.decorate(error))?;
+        Ok(result)
     }
 
     pub(crate) fn prompt_recorded(
@@ -280,39 +254,16 @@ impl LifecycleScenario {
         let tool = self.prompt_tool(action)?;
         let record = self.call_recorded(tool, prompt_guard(action))?;
         let result = recorded_success(&record).map_err(|error| self.decorate(error))?;
-        let envelope =
-            prompt_compatibility_envelope(result).map_err(|error| self.decorate(error))?;
-        let prompt_path = required_str(&envelope, "/path").map_err(|error| self.decorate(error))?;
-        let return_generation = required_u64(&envelope, "/return_contract/exact_generation")
-            .map_err(|error| self.decorate(error))?;
-        let context_digest =
-            required_str(&envelope, "/context_digest").map_err(|error| self.decorate(error))?;
-        let return_context_digest =
-            required_str(&envelope, "/return_contract/exact_context_digest")
-                .map_err(|error| self.decorate(error))?;
-        if prompt_path != action.path
-            || return_generation != action.generation
-            || context_digest != action.context_digest
-            || return_context_digest != action.context_digest
-        {
-            return Err(self.decorate(format!(
-                "prompt envelope does not match checkout: {envelope}"
-            )));
-        }
+        validate_concise_prompt(result, action).map_err(|error| self.decorate(error))?;
         Ok(record)
     }
 
     pub(crate) fn compact_prompt(&mut self, action: &Action) -> Result<String, String> {
-        let tool = self.prompt_tool(action)?;
-        let result = self.call(tool, prompt_guard(action))?;
-        if result.get("structuredContent").is_some() {
-            return Err(self.decorate("compact prompt unexpectedly returned structured content"));
-        }
-        result
-            .pointer("/content/0/text")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| self.decorate(format!("compact prompt has no text content: {result}")))
+        self.prompt(action).and_then(|result| {
+            concise_text(&result)
+                .map(str::to_owned)
+                .map_err(|error| self.decorate(error))
+        })
     }
 
     pub(crate) fn verify(&mut self, action: &Action) -> Result<Value, String> {
@@ -731,29 +682,23 @@ impl LifecycleScenario {
             .rsplit_once('/')
             .ok_or_else(|| self.decorate(format!("child path has no parent: {path}")))?;
         let prompt_action = self.next(prompt_path)?;
-        let prompt = self.call("coordinator_prompt", prompt_guard(&prompt_action))?;
-        let creation = creation_context(&prompt)
-            .as_object()
-            .cloned()
-            .ok_or_else(|| self.decorate("coordinator prompt has no creation context"))?;
-        let authorization = creation
-            .get("authorization")
-            .cloned()
-            .ok_or_else(|| self.decorate("creation context has no authorization"))?;
-        let cursor = creation
+        let prompt = self.prompt(&prompt_action)?;
+        let mut request = prompt_operation(&prompt, "coordinator_create")?;
+        let cursor = request
             .get("expected_workspace_cursor")
             .and_then(Value::as_u64)
-            .ok_or_else(|| self.decorate("creation context has no target cursor"))?;
-        let result = self.call(
-            "coordinator_create",
-            json!({
-                "operation": "allocate",
-                "parent": parent,
-                "title": title,
-                "expected_workspace_cursor": cursor,
-                "authorization": authorization
-            }),
-        )?;
+            .ok_or_else(|| self.decorate("coordinator_create operation omitted target cursor"))?;
+        let request_object = request
+            .as_object_mut()
+            .ok_or_else(|| self.decorate("coordinator_create prompt operation is not an object"))?;
+        if request_object.get("operation").and_then(Value::as_str) != Some("allocate") {
+            return Err(self.decorate(format!(
+                "coordinator_create prompt operation is not allocation: {request}"
+            )));
+        }
+        request_object.insert("parent".into(), Value::String(parent.to_owned()));
+        request_object.insert("title".into(), Value::String(title.to_owned()));
+        let result = self.call("coordinator_create", request)?;
         let allocated = required_str(&result, "/structuredContent/path")
             .map_err(|error| self.decorate(error))?;
         if allocated != path {
@@ -1561,121 +1506,91 @@ fn concise_text(result: &Value) -> Result<&str, String> {
         .ok_or_else(|| format!("concise result omitted text: {result}"))
 }
 
-pub(super) fn creation_context(result: &Value) -> Value {
-    concise_text(result)
-        .ok()
-        .and_then(|text| {
-            text.lines()
-                .find_map(|line| line.strip_prefix("coordinator_create "))
-        })
-        .and_then(|request| serde_json::from_str::<Value>(request).ok())
-        .map(|request| {
-            json!({
-                "authorization": request.get("authorization").cloned().unwrap_or(Value::Null),
-                "expected_workspace_cursor": request.get("expected_workspace_cursor").cloned().unwrap_or(Value::Null),
-                "target_workspace": Value::Null,
-            })
-        })
-        .unwrap_or(Value::Null)
+pub(super) fn prompt_operation(result: &Value, tool: &str) -> Result<Value, String> {
+    let text = concise_text(result)?;
+    let prefix = format!("{tool} ");
+    let request = text
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .ok_or_else(|| format!("concise prompt omitted {tool} operation"))?;
+    serde_json::from_str(request)
+        .map_err(|error| format!("concise prompt {tool} operation is invalid JSON: {error}"))
 }
 
-pub(super) fn prompt_compatibility_envelope(result: &Value) -> Result<Value, String> {
+fn validate_concise_prompt(result: &Value, action: &Action) -> Result<(), String> {
+    if result.get("resultType").and_then(Value::as_str) != Some("complete")
+        || result.get("isError").and_then(Value::as_bool) != Some(false)
+        || result.get("structuredContent").is_some()
+    {
+        return Err(format!(
+            "prompt is not one concise MCP success result: {result}"
+        ));
+    }
     let text = concise_text(result)?;
     let mut lines = text.lines();
-    let header = lines
-        .next()
-        .ok_or_else(|| "concise prompt omitted header".to_owned())?;
-    let mut header = header.split_whitespace();
-    let path = header
-        .next()
-        .ok_or_else(|| "concise prompt omitted path".to_owned())?;
-    let generation = header
-        .next()
-        .and_then(|token| token.strip_prefix('g'))
-        .ok_or_else(|| "concise prompt omitted generation".to_owned())?
-        .parse::<u64>()
-        .map_err(|error| format!("concise prompt generation is invalid: {error}"))?;
-    let context_digest = header
-        .next()
-        .ok_or_else(|| "concise prompt omitted context digest".to_owned())?;
-    let role_line = lines
-        .next()
-        .ok_or_else(|| "concise prompt omitted role line".to_owned())?;
-    let mut role = None;
-    let mut action = None;
-    let mut stage = None;
-    for token in role_line.split_whitespace() {
-        if let Some(value) = token.strip_prefix("role=") {
-            role = Some(value);
-        } else if let Some(value) = token.strip_prefix("action=") {
-            action = Some(value);
-        } else if let Some(value) = token.strip_prefix("stage=") {
-            stage = Some(value);
-        }
+    let expected_header = format!(
+        "{} g{} {}",
+        action.path, action.generation, action.context_digest
+    );
+    if lines.next() != Some(expected_header.as_str()) {
+        return Err(format!(
+            "concise prompt header does not match checkout: {text}"
+        ));
     }
-    let mut sections = Vec::new();
-    let mut candidates = Vec::new();
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("evidence ") {
-            let mut fields = rest.splitn(6, ' ');
-            let revision_path = fields.next().unwrap_or_default();
-            let number = fields.next().unwrap_or_default();
-            let kind = fields.next().unwrap_or_default();
-            let section_id = fields.next().unwrap_or_default();
-            let heading_and_body = fields.next().unwrap_or_default().to_owned()
-                + " "
-                + fields.next().unwrap_or_default();
-            let values = serde_json::Deserializer::from_str(&heading_and_body)
-                .into_iter::<String>()
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| format!("concise prompt evidence strings are invalid: {error}"))?;
-            if values.len() == 2 {
-                sections.push(json!({
-                    "document_path": revision_path.rsplit_once('/').map_or(revision_path, |pair| pair.0),
-                    "revision_path": revision_path,
-                    "section_id": section_id,
-                    "number": number,
-                    "kind": kind,
-                    "heading": values[0],
-                    "body": values[1],
-                }));
-            }
-        } else if let Some(rest) = line.strip_prefix("sequence ") {
-            let mut fields = rest.splitn(5, ' ');
-            let sequence_path = fields.next().unwrap_or_default();
-            let sequence_generation = fields
-                .next()
-                .and_then(|token| token.strip_prefix('g'))
-                .and_then(|token| token.parse::<u64>().ok())
-                .unwrap_or(0);
-            let revision_path = fields.next().unwrap_or_default();
-            let sequence_digest = fields.next().unwrap_or_default();
-            let markdown = fields
-                .next()
-                .and_then(|value| serde_json::from_str::<String>(value).ok())
-                .unwrap_or_default();
-            candidates.push(json!({
-                "sequence_path": sequence_path,
-                "generation": sequence_generation,
-                "revision_path": revision_path,
-                "sequence_digest": sequence_digest,
-                "markdown": markdown,
-            }));
-        }
+    let expected_role = format!(
+        "role={} action={} stage={}",
+        action.role, action.action, action.stage
+    );
+    if lines.next() != Some(expected_role.as_str()) {
+        return Err(format!(
+            "concise prompt role line does not match checkout: {text}"
+        ));
     }
-    Ok(json!({
-        "path": path,
-        "role": role.unwrap_or_default(),
-        "action": action.unwrap_or_default(),
-        "stage": stage.unwrap_or_default(),
-        "context_digest": context_digest,
-        "relevant_sections": sections,
-        "sequence_candidates": candidates,
-        "return_contract": {
-            "exact_generation": generation,
-            "exact_context_digest": context_digest,
-        }
-    }))
+    let verify_tool = match action.role.as_str() {
+        "coordinator" => "coordinator_verify",
+        "worker" => "worker_verify",
+        "reviewer" => "reviewer_verify",
+        role => return Err(format!("unknown prompt role {role}")),
+    };
+    let verify = prompt_operation(result, verify_tool)?;
+    let submit = prompt_operation(result, "coordinator_submit")?;
+    let guard = prompt_guard(action);
+    if verify != guard || submit != guard {
+        return Err(format!(
+            "concise prompt operations do not preserve exact guard: {text}"
+        ));
+    }
+    for line in text.lines().filter(|line| line.starts_with("evidence ")) {
+        validate_evidence_line(line)?;
+    }
+    Ok(())
+}
+
+fn validate_evidence_line(line: &str) -> Result<(), String> {
+    let rest = line
+        .strip_prefix("evidence ")
+        .ok_or_else(|| "prompt evidence line omitted prefix".to_owned())?;
+    let mut fields = rest.splitn(5, ' ');
+    let revision = fields.next().unwrap_or_default();
+    let number = fields.next().unwrap_or_default();
+    let kind = fields.next().unwrap_or_default();
+    let section = fields.next().unwrap_or_default();
+    let strings = fields.next().unwrap_or_default();
+    if revision.is_empty() || number.is_empty() || kind.is_empty() || section.is_empty() {
+        return Err(format!(
+            "prompt evidence line omitted canonical fields: {line}"
+        ));
+    }
+    let values = serde_json::Deserializer::from_str(strings)
+        .into_iter::<String>()
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("prompt evidence strings are invalid: {error}"))?;
+    if values.len() != 2 {
+        return Err(format!(
+            "prompt evidence line does not contain heading and body: {line}"
+        ));
+    }
+    Ok(())
 }
 
 fn required_str<'a>(value: &'a Value, pointer: &str) -> Result<&'a str, String> {

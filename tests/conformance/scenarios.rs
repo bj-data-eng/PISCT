@@ -3008,7 +3008,7 @@ fn run_fast_non_allocation_public_cursor_stability() {
     );
     let worker_prompt = scenario.prompt(&worker).expect("worker prompt");
     let write_path =
-        authorized_fixture_path(&scenario, &worker_prompt, "cursor.txt").expect("write path");
+        fixture_path_from_prompt(&scenario, &worker_prompt, "cursor.txt").expect("write path");
     scenario
         .commit_implementation(
             &write_path,
@@ -3156,7 +3156,7 @@ fn prepare_two_task_lifecycle(
     };
     let first_prompt = scenario.prompt(&first_worker).expect("first worker prompt");
     let first_write_path =
-        authorized_fixture_path(&scenario, &first_prompt, "T01.txt").expect("first write path");
+        fixture_path_from_prompt(&scenario, &first_prompt, "T01.txt").expect("first write path");
     let first_commit = scenario
         .commit_implementation(
             &first_write_path,
@@ -3214,16 +3214,18 @@ fn complete_second_task_normally(scenario: &mut LifecycleScenario, second_worker
     let second_prompt = scenario
         .prompt(second_worker)
         .expect("second worker prompt");
-    let second_write_paths =
-        prompt_write_paths(scenario, &second_prompt).expect("second JSON write paths");
     let second_compact = scenario
         .compact_prompt(second_worker)
         .expect("second compact worker prompt");
-    let second_compact_paths =
-        compact_write_paths(scenario, &second_compact).expect("second compact write paths");
-    scenario_assert_eq!(scenario, second_compact_paths, second_write_paths);
+    scenario_assert_eq!(
+        scenario,
+        second_prompt
+            .pointer("/content/0/text")
+            .and_then(Value::as_str),
+        Some(second_compact.as_str())
+    );
     let second_write_path =
-        authorized_fixture_path(scenario, &second_prompt, "T02.txt").expect("second write path");
+        fixture_path_from_prompt(scenario, &second_prompt, "T02.txt").expect("second write path");
     scenario
         .commit_implementation(
             &second_write_path,
@@ -3431,10 +3433,8 @@ fn run_checked_out_local_binding_case(case: CheckedOutLocalBindingCase) -> Vec<S
     let local_prompt = scenario
         .prompt(&local_action)
         .expect("pre-existing local coordinator prompt");
-    let local_creation = local_prompt
-        .pointer("/structuredContent/creation_context")
-        .and_then(Value::as_object)
-        .expect("local creation context");
+    let local_creation = super::lifecycle::prompt_operation(&local_prompt, "coordinator_create")
+        .expect("local coordinator_create operation");
     let local_authorization = local_creation
         .get("authorization")
         .cloned()
@@ -4475,10 +4475,8 @@ fn run_fast_authorized_cross_workspace_actor_target() {
     let prompt = scenario
         .prompt(&author)
         .expect("cross-workspace coordinator prompt");
-    let creation = prompt
-        .pointer("/structuredContent/creation_context")
-        .and_then(Value::as_object)
-        .expect("cross-workspace creation context");
+    let creation = super::lifecycle::prompt_operation(&prompt, "coordinator_create")
+        .expect("cross-workspace coordinator_create operation");
     scenario_assert_eq!(
         scenario,
         creation.get("target_workspace").and_then(Value::as_str),
@@ -5931,60 +5929,39 @@ fn assert_purge_allocation_cursor(
     assert_status_workspace_cursor(scenario, scope, expected)
 }
 
-fn authorized_fixture_path(
+fn fixture_path_from_prompt(
     scenario: &LifecycleScenario,
     prompt: &Value,
     file_name: &str,
 ) -> Result<PathBuf, String> {
-    let paths = prompt_write_paths(scenario, prompt)?;
-    let root = paths
-        .iter()
-        .find(|path| path.as_str() == "tests")
-        .ok_or_else(|| scenario.decorate("fixture prompt does not authorize tests"))?;
-    Ok(Path::new(root).join("conformance-fixture").join(file_name))
-}
-
-fn prompt_write_paths(scenario: &LifecycleScenario, prompt: &Value) -> Result<Vec<String>, String> {
-    let paths = prompt
-        .pointer("/structuredContent/repository_basis/authorized_write_paths")
-        .and_then(Value::as_array)
-        .ok_or_else(|| scenario.decorate("prompt omitted authorized write paths"))?;
-    let paths = paths
-        .iter()
-        .map(|path| {
-            path.as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| scenario.decorate("prompt write path is not text"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    if paths.is_empty() {
-        return Err(scenario.decorate("prompt authorized write path list is empty"));
+    if prompt.get("structuredContent").is_some() {
+        return Err(scenario.decorate("worker prompt fabricated structured content"));
     }
-    Ok(paths)
-}
-
-fn compact_write_paths(scenario: &LifecycleScenario, prompt: &str) -> Result<Vec<String>, String> {
-    let mut lines = prompt.lines();
-    lines
-        .find(|line| *line == "Authorized write paths")
-        .ok_or_else(|| scenario.decorate("compact prompt omitted authorized write paths"))?;
-    let paths = lines
-        .map_while(|line| line.strip_prefix("- ").map(str::to_owned))
-        .collect::<Vec<_>>();
-    if paths.is_empty() {
-        return Err(scenario.decorate("compact prompt authorized write path list is empty"));
+    let text = prompt
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate("worker prompt omitted concise text"))?;
+    let repository = text
+        .lines()
+        .find_map(|line| line.strip_prefix("repository "))
+        .ok_or_else(|| scenario.decorate("worker prompt omitted repository evidence"))?;
+    let mut fields = repository.splitn(4, ' ');
+    let base_commit = fields.next().unwrap_or_default();
+    let base_tree = fields.next().unwrap_or_default();
+    let status_digest = fields.next().unwrap_or_default();
+    let worktree = fields.next().unwrap_or_default();
+    if base_commit.len() != 40
+        || base_tree.len() != 40
+        || !status_digest.starts_with("sha256:")
+        || serde_json::from_str::<String>(worktree).is_err()
+    {
+        return Err(scenario.decorate(format!(
+            "worker prompt repository evidence is malformed: {repository}"
+        )));
     }
-    Ok(paths)
-}
-
-fn is_authorized_path(roots: &[String], path: &Path) -> bool {
-    let candidate = path.to_string_lossy();
-    roots.iter().any(|root| {
-        candidate == root.as_str()
-            || candidate
-                .strip_prefix(root)
-                .is_some_and(|suffix| suffix.starts_with('/'))
-    })
+    Ok(Path::new("tests")
+        .join("conformance-fixture")
+        .join(file_name))
 }
 
 fn implement_and_accept_review(
@@ -6000,7 +5977,7 @@ fn implement_and_accept_review(
         worker.path.rsplit('/').next().ok_or_else(|| {
             scenario.decorate(format!("worker path has no task: {}", worker.path))
         })?;
-    let path = authorized_fixture_path(scenario, &prompt, &format!("{task}-{attempt}.txt"))?;
+    let path = fixture_path_from_prompt(scenario, &prompt, &format!("{task}-{attempt}.txt"))?;
     scenario.commit_implementation(
         &path,
         &format!("{} {attempt}\n", worker.path),
