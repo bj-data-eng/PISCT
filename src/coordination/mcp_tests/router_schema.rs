@@ -243,6 +243,107 @@ fn sequence_operation_schema_is_closed_bounded_and_exact() {
     verify_sequence_operation_schema_is_closed_bounded_and_exact();
 }
 
+#[test]
+fn direct_reopen_schema_is_closed_bounded_and_exact() {
+    verify_direct_reopen_schema_is_closed_bounded_and_exact();
+}
+
+pub(crate) fn verify_direct_reopen_schema_is_closed_bounded_and_exact() {
+    use crate::coordination::role::direct_reopen_contract::{
+        CoordinatorReopenRequest, CoordinatorReopenResult,
+    };
+
+    fn assert_every_object_is_closed(schema: &serde_json::Value, name: &str) {
+        match schema {
+            serde_json::Value::Object(object) => {
+                if object.contains_key("properties") {
+                    assert_eq!(
+                        object.get("additionalProperties"),
+                        Some(&serde_json::Value::Bool(false)),
+                        "{name} contains an open object: {schema}"
+                    );
+                }
+                for nested in object.values() {
+                    assert_every_object_is_closed(nested, name);
+                }
+            }
+            serde_json::Value::Array(values) => {
+                for nested in values {
+                    assert_every_object_is_closed(nested, name);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let input = serde_json::Value::Object(
+        rmcp::handler::server::tool::schema_for_input::<CoordinatorReopenRequest>()
+            .expect("direct reopen input schema")
+            .as_ref()
+            .clone(),
+    );
+    let output = serde_json::Value::Object(
+        rmcp::handler::server::tool::schema_for_output::<CoordinatorReopenResult>()
+            .as_ref()
+            .clone(),
+    );
+    assert_eq!(
+        object_property_names(&input),
+        BTreeSet::from(["expected_generation", "path", "reason"])
+    );
+    assert_eq!(
+        required_property_names(&input),
+        object_property_names(&input)
+    );
+    assert_eq!(input["additionalProperties"], false);
+    assert_eq!(input["properties"]["expected_generation"]["minimum"], 1);
+    assert_eq!(
+        input["properties"]["expected_generation"]["maximum"],
+        i64::MAX
+    );
+    assert_eq!(input["properties"]["reason"]["minLength"], 1);
+    assert_eq!(input["properties"]["reason"]["maxLength"], 2_048);
+
+    assert_eq!(
+        object_property_names(&output),
+        BTreeSet::from([
+            "from_generation",
+            "invalidated_reviews",
+            "kind",
+            "opened_reconciliation",
+            "operation",
+            "path",
+            "project_path",
+            "reseeded_actions",
+            "retained_sibling_receipt_count",
+            "to_generation",
+            "workspace_cursor",
+        ])
+    );
+    assert_eq!(
+        required_property_names(&output),
+        object_property_names(&output)
+    );
+    assert_eq!(output["additionalProperties"], false);
+    for collection in [
+        "opened_reconciliation",
+        "invalidated_reviews",
+        "reseeded_actions",
+    ] {
+        assert_eq!(output["properties"][collection]["maxItems"], 4_096);
+    }
+    assert_eq!(output["properties"]["from_generation"]["minimum"], 1);
+    assert_eq!(output["properties"]["to_generation"]["minimum"], 1);
+    assert!(contains_string_enum(
+        &output,
+        &BTreeSet::from(["project", "initiative", "sequence", "cycle", "task"])
+    ));
+    assert!(contains_string_enum(&output, &BTreeSet::from(["reopened"])));
+    assert_closed_schema(&input, "direct reopen input");
+    assert_every_object_is_closed(&input, "direct reopen input");
+    assert_every_object_is_closed(&output, "direct reopen output");
+}
+
 pub(crate) fn verify_sequence_operation_schema_is_closed_bounded_and_exact() {
     use crate::coordination::role::SequenceEditInput;
 

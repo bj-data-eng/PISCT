@@ -671,6 +671,139 @@ pub mod issue_contract {
     }
 }
 
+/// Direct P/I/S/C/T reopen wire contracts. Authored requests are normalized
+/// into the private `reopen_contracts` owner before any lifecycle mutation.
+#[expect(
+    dead_code,
+    reason = "direct reopen wire contracts precede their route and persistence consumers in later C06 tasks"
+)]
+pub(super) mod direct_reopen_contract {
+    use schemars::JsonSchema;
+    use serde::{Deserialize, Serialize};
+
+    use super::{AssignmentStateInput, deserialize_public_cursor, deserialize_public_positive};
+
+    pub(crate) const MAX_REOPEN_REASON_BYTES: usize = 2_048;
+    pub(crate) const MAX_REOPEN_CLOSURE_ROWS: usize = 4_096;
+    pub(crate) const MAX_REOPEN_PAYLOAD_BYTES: usize = 1_048_576;
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct CoordinatorReopenRequest {
+        pub(crate) path: String,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) expected_generation: u64,
+        #[schemars(length(min = 1, max = 2_048))]
+        pub(crate) reason: String,
+    }
+
+    #[derive(
+        Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+    )]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum DirectReopenKind {
+        Project,
+        Initiative,
+        Sequence,
+        Cycle,
+        Task,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum DirectReopenOperation {
+        Reopened,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum ReconciliationState {
+        OpenReconciliation,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum ReseededActionState {
+        Pending,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct OpenedReconciliationView {
+        pub(crate) path: String,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) document_generation: u64,
+        pub(crate) state: ReconciliationState,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct InvalidatedReviewView {
+        pub(crate) path: String,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) action_generation: u64,
+        pub(crate) action_id: String,
+        #[schemars(required)]
+        pub(crate) receipt_id: Option<String>,
+        pub(crate) prior_state: AssignmentStateInput,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct ReseededActionView {
+        pub(crate) path: String,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) action_generation: u64,
+        pub(crate) action_id: String,
+        pub(crate) state: ReseededActionState,
+        #[schemars(length(max = 4_096))]
+        pub(crate) waits_for: Vec<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct CoordinatorReopenResult {
+        pub(crate) operation: DirectReopenOperation,
+        pub(crate) path: String,
+        pub(crate) kind: DirectReopenKind,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) from_generation: u64,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) to_generation: u64,
+        pub(crate) project_path: String,
+        #[serde(deserialize_with = "deserialize_public_cursor")]
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) workspace_cursor: u64,
+        #[schemars(length(max = 4_096))]
+        pub(crate) opened_reconciliation: Vec<OpenedReconciliationView>,
+        #[schemars(length(max = 4_096))]
+        pub(crate) invalidated_reviews: Vec<InvalidatedReviewView>,
+        #[schemars(length(max = 4_096))]
+        pub(crate) reseeded_actions: Vec<ReseededActionView>,
+        #[serde(deserialize_with = "deserialize_public_cursor")]
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) retained_sibling_receipt_count: u64,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum ReopenFailureCode {
+        InvalidInput,
+        StaleGeneration,
+        ReopenUnavailable,
+        RequestTooLarge,
+        ResponseTooLarge,
+        BackendError,
+        CorruptLedger,
+    }
+}
+
 /// Final P09 central-loop wire contracts. These authored request and receipt
 /// shapes are intentionally separate from the private normalized, frozen, and
 /// affordance models in `control_contracts`; later routing tasks consume them

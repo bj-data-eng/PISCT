@@ -68,6 +68,11 @@ mod read_output;
 #[cfg(test)]
 mod read_output_tests;
 mod renderer;
+#[expect(
+    dead_code,
+    reason = "direct reopen contracts precede their lifecycle, persistence, and route consumers in later C06 tasks"
+)]
+mod reopen_contracts;
 mod request_workspace;
 #[cfg_attr(
     not(test),
