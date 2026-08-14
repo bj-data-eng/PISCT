@@ -12,7 +12,7 @@ use crate::coordination::{
         StoredSequenceDeclaration, StoredSequenceEdge,
     },
     store::CoordinationStore,
-    transaction_boundary::StoreSql as _,
+    transaction_boundary::{StoreSql as _, begin_deferred_read},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,8 +67,10 @@ impl CoordinationStore {
         if sequence_path.kind() != EntityKind::Sequence {
             return Err(LifecycleError::UnknownScope(sequence_path.clone()));
         }
-        let connection = self.database.connect()?;
-        derive_sequence_availability(&connection, workspace_id, sequence_path).await
+        let mut connection = self.database.connect()?;
+        let transaction = begin_deferred_read(&mut connection).await?;
+        let result = derive_sequence_availability(&transaction, workspace_id, sequence_path).await;
+        super::finish_deferred_role_read(transaction, result).await
     }
 
     pub(in crate::coordination) async fn sequence_availability_for_scope(
@@ -76,8 +78,11 @@ impl CoordinationStore {
         workspace_id: &crate::coordination::domain::WorkspaceId,
         scope: &HierarchyPath,
     ) -> Result<Vec<SequenceAvailability>, LifecycleError> {
-        let connection = self.database.connect()?;
-        derive_sequence_availability_for_scope(&connection, workspace_id, scope).await
+        let mut connection = self.database.connect()?;
+        let transaction = begin_deferred_read(&mut connection).await?;
+        let result =
+            derive_sequence_availability_for_scope(&transaction, workspace_id, scope).await;
+        super::finish_deferred_role_read(transaction, result).await
     }
 }
 

@@ -105,7 +105,7 @@ async fn exact_receipt(
     actor: &FrozenWorkspaceAuthority,
     target: &FrozenWorkspaceAuthority,
 ) -> Result<Option<CycleMaterializedReceipt>, LifecycleError> {
-    super::decode_role_events(connection).await?;
+    super::decode_role_events_in_transaction(connection).await?;
     let mut rows = connection
         .sql_query(
             "SELECT sequence, event_id, workspace_sequence, workspace_id,
@@ -204,7 +204,7 @@ async fn validate_historical_materialization_authority_with_scope(
     expected_basis: &SequenceMaterializationBasis,
     scope: MaterializationValidationScope,
 ) -> Result<(), LifecycleError> {
-    super::decode_role_events(connection).await?;
+    super::decode_role_events_in_transaction(connection).await?;
     let mut rows = connection
         .sql_query(
             "SELECT sequence, event_id, workspace_sequence, workspace_id,

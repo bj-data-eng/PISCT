@@ -28,12 +28,18 @@ use std::{
 #[cfg(test)]
 use std::cell::Cell;
 
+#[cfg(test)]
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 use turso::{Connection, Error as TursoError, Value};
 use uuid::Uuid;
 
 #[cfg(test)]
 use turso::Database;
+
+#[cfg(test)]
+use tokio::sync::Notify;
 
 use super::sha256;
 
@@ -96,7 +102,9 @@ use super::{
         CommandResult, CoordinationStore, CoordinationStoreError, execute_in_transaction,
         published_snapshot_for_result,
     },
-    transaction_boundary::{MutationClassification, MutationProcedure, MutationTransaction},
+    transaction_boundary::{
+        MutationClassification, MutationProcedure, MutationTransaction, begin_deferred_read,
+    },
 };
 
 const OBSERVABILITY_ACTION_LIMIT: usize = 256;
@@ -1885,7 +1893,7 @@ pub(super) async fn validate_parent_reauthoring_ledger_read_only(
 async fn validate_parent_reauthoring_opened_events_read_only(
     source: &Connection,
 ) -> Result<(), CoordinationStoreError> {
-    let events = decode_role_events(source)
+    let events = decode_role_events_in_transaction(source)
         .await
         .map_err(|error| parent_reauthoring_ledger_corrupt(0, error))?;
     let mut opened = 0_u64;
@@ -2507,6 +2515,59 @@ pub(super) fn causal_allocation_authority_query_count_for_test() -> usize {
     CAUSAL_ALLOCATION_AUTHORITY_QUERY_COUNT.get()
 }
 
+#[cfg(test)]
+#[derive(Clone)]
+pub(super) struct RoleLedgerReadCheckpoint {
+    reached: Arc<Notify>,
+    resume: Arc<Notify>,
+}
+
+#[cfg(test)]
+impl RoleLedgerReadCheckpoint {
+    pub(super) fn new() -> Self {
+        Self {
+            reached: Arc::new(Notify::new()),
+            resume: Arc::new(Notify::new()),
+        }
+    }
+
+    pub(super) async fn reached(&self) {
+        self.reached.notified().await;
+    }
+
+    pub(super) fn resume(&self) {
+        self.resume.notify_one();
+    }
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    static ROLE_LEDGER_READ_CHECKPOINT: RoleLedgerReadCheckpoint;
+}
+
+#[cfg(test)]
+pub(super) async fn with_role_ledger_read_checkpoint<F>(
+    checkpoint: RoleLedgerReadCheckpoint,
+    future: F,
+) -> F::Output
+where
+    F: std::future::Future,
+{
+    ROLE_LEDGER_READ_CHECKPOINT.scope(checkpoint, future).await
+}
+
+#[cfg(test)]
+async fn pause_after_causal_authority_query_for_test() {
+    let checkpoint = ROLE_LEDGER_READ_CHECKPOINT.try_with(Clone::clone).ok();
+    if let Some(checkpoint) = checkpoint {
+        checkpoint.reached.notify_one();
+        checkpoint.resume.notified().await;
+    }
+}
+
+#[cfg(not(test))]
+async fn pause_after_causal_authority_query_for_test() {}
+
 const BATCHED_CAUSAL_ALLOCATION_AUTHORITY_SQL: &str =
     "SELECT role.sequence, role.workspace_id, role.event_id,
             role.historical_allocation_cursor, role.historical_allocation_source,
@@ -2693,6 +2754,7 @@ async fn load_causal_allocation_authorities(
             ));
         }
     }
+    pause_after_causal_authority_query_for_test().await;
     Ok((authorities, row_count))
 }
 
@@ -2700,11 +2762,29 @@ async fn load_causal_allocation_authorities(
 pub(super) async fn read_role_events(
     database: &Database,
 ) -> Result<Vec<RoleLedgerEvent>, LifecycleError> {
-    let connection = database.connect()?;
-    decode_role_events(&connection).await
+    let mut connection = database.connect()?;
+    let transaction = begin_deferred_read(&mut connection).await?;
+    let result = decode_role_events_in_transaction(&transaction).await;
+    finish_deferred_role_read(transaction, result).await
 }
 
-async fn decode_role_events(
+async fn finish_deferred_role_read<T>(
+    transaction: turso::transaction::Transaction<'_>,
+    result: Result<T, LifecycleError>,
+) -> Result<T, LifecycleError> {
+    match result {
+        Ok(value) => {
+            transaction.commit().await?;
+            Ok(value)
+        }
+        Err(error) => {
+            transaction.rollback().await?;
+            Err(error)
+        }
+    }
+}
+
+async fn decode_role_events_in_transaction(
     connection: &Connection,
 ) -> Result<Vec<RoleLedgerEvent>, LifecycleError> {
     let (causal_allocation_authorities, authority_row_count) =
@@ -4696,60 +4776,65 @@ impl CoordinationStore {
         workspace_id: &WorkspaceId,
         scope: &HierarchyPath,
     ) -> Result<ActionRecord, LifecycleError> {
-        let connection = self.database.connect()?;
-        let project = project_of(scope);
-        let stage = project_stage(&connection, workspace_id, &project)
-            .await?
-            .ok_or_else(|| LifecycleError::NotStarted(project.clone()))?;
-        let current =
-            current_validated_dependency_state(&connection, workspace_id, &project).await?;
-        let accepted_reviews =
-            current_accepted_review_generations(&connection, workspace_id, &project).await?;
-        let mut actions = current
-            .actions
-            .iter()
-            .filter(|action| {
-                action.target_path == *scope || action.target_path.is_descendant_of(scope)
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        if let Some(existing) = actions
-            .iter()
-            .filter(|action| {
-                action_is_current_for_project_stage(stage, action.stage)
-                    && matches!(
-                        action.state,
-                        StoredAssignmentState::CheckedOut | StoredAssignmentState::Blocked
-                    )
-            })
-            .min_by(|left, right| action_order(left, right))
-        {
-            return Ok(existing.clone());
-        }
-        actions.retain(|action| {
-            action_is_current_for_project_stage(stage, action.stage)
-                && (action.state == StoredAssignmentState::Pending
-                    || (action.state == StoredAssignmentState::Returned
-                        && action.stage != LifecycleStage::Reauthoring))
-        });
-        actions.sort_by(action_order);
-        for action in actions {
-            let precedence_satisfied =
-                matches!(
-                    action.action,
-                    StoredActionKind::Implement | StoredActionKind::Review
-                ) || lower_precedence_satisfied(&connection, workspace_id, &action).await?;
-            if precedence_satisfied
-                && current.dependencies.is_action_eligible(
-                    &action,
-                    &current.actions,
-                    &accepted_reviews,
-                )
+        let mut connection = self.database.connect()?;
+        let transaction = begin_deferred_read(&mut connection).await?;
+        let result = async {
+            let project = project_of(scope);
+            let stage = project_stage(&transaction, workspace_id, &project)
+                .await?
+                .ok_or_else(|| LifecycleError::NotStarted(project.clone()))?;
+            let current =
+                current_validated_dependency_state(&transaction, workspace_id, &project).await?;
+            let accepted_reviews =
+                current_accepted_review_generations(&transaction, workspace_id, &project).await?;
+            let mut actions = current
+                .actions
+                .iter()
+                .filter(|action| {
+                    action.target_path == *scope || action.target_path.is_descendant_of(scope)
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            if let Some(existing) = actions
+                .iter()
+                .filter(|action| {
+                    action_is_current_for_project_stage(stage, action.stage)
+                        && matches!(
+                            action.state,
+                            StoredAssignmentState::CheckedOut | StoredAssignmentState::Blocked
+                        )
+                })
+                .min_by(|left, right| action_order(left, right))
             {
-                return Ok(action);
+                return Ok(existing.clone());
             }
+            actions.retain(|action| {
+                action_is_current_for_project_stage(stage, action.stage)
+                    && (action.state == StoredAssignmentState::Pending
+                        || (action.state == StoredAssignmentState::Returned
+                            && action.stage != LifecycleStage::Reauthoring))
+            });
+            actions.sort_by(action_order);
+            for action in actions {
+                let precedence_satisfied =
+                    matches!(
+                        action.action,
+                        StoredActionKind::Implement | StoredActionKind::Review
+                    ) || lower_precedence_satisfied(&transaction, workspace_id, &action).await?;
+                if precedence_satisfied
+                    && current.dependencies.is_action_eligible(
+                        &action,
+                        &current.actions,
+                        &accepted_reviews,
+                    )
+                {
+                    return Ok(action);
+                }
+            }
+            Err(LifecycleError::NoEligibleAction(scope.clone()))
         }
-        Err(LifecycleError::NoEligibleAction(scope.clone()))
+        .await;
+        finish_deferred_role_read(transaction, result).await
     }
 
     pub(super) async fn checkout_receipt(
@@ -4757,53 +4842,58 @@ impl CoordinationStore {
         request: &CheckoutReceiptRequest,
     ) -> Result<Option<CoordinatorNextResult>, LifecycleError> {
         let request_key = request.request_key()?;
-        let connection = self.database.connect()?;
-        decode_role_events(&connection).await?;
-        let mut rows = connection
-            .sql_query(
-                "SELECT command_kind, subject_path, command_json, command_digest, payload_json
+        let mut connection = self.database.connect()?;
+        let transaction = begin_deferred_read(&mut connection).await?;
+        let result = async {
+            decode_role_events_in_transaction(&transaction).await?;
+            let mut rows = transaction
+                .sql_query(
+                    "SELECT command_kind, subject_path, command_json, command_digest, payload_json
                  FROM coordination_role_events
                  WHERE workspace_id = ? AND command_kind = 'checkout_receipt_recorded'
                    AND json_extract(payload_json, '$.receipt.request_key') = ?
                  LIMIT 2",
-                vec![
-                    Value::Text(request.workspace_id().to_string()),
-                    Value::Text(request_key),
-                ],
-            )
-            .await?;
-        let Some(row) = rows.next().await? else {
-            return Ok(None);
-        };
-        let command_kind = row.get::<String>(0)?;
-        let subject_path = row.get::<String>(1)?;
-        let command_json = row.get::<String>(2)?;
-        let command_digest = row.get::<String>(3)?;
-        let payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(4)?)?;
-        let RoleEventPayload::CheckoutReceiptRecorded { receipt } = payload else {
-            return Err(LifecycleError::Corrupt(
-                "checkout receipt query resolved a different role event".into(),
-            ));
-        };
-        if rows.next().await?.is_some() {
-            return Err(LifecycleError::Corrupt(
-                "checkout request has more than one immutable receipt".into(),
-            ));
+                    vec![
+                        Value::Text(request.workspace_id().to_string()),
+                        Value::Text(request_key),
+                    ],
+                )
+                .await?;
+            let Some(row) = rows.next().await? else {
+                return Ok(None);
+            };
+            let command_kind = row.get::<String>(0)?;
+            let subject_path = row.get::<String>(1)?;
+            let command_json = row.get::<String>(2)?;
+            let command_digest = row.get::<String>(3)?;
+            let payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(4)?)?;
+            let RoleEventPayload::CheckoutReceiptRecorded { receipt } = payload else {
+                return Err(LifecycleError::Corrupt(
+                    "checkout receipt query resolved a different role event".into(),
+                ));
+            };
+            if rows.next().await?.is_some() {
+                return Err(LifecycleError::Corrupt(
+                    "checkout request has more than one immutable receipt".into(),
+                ));
+            }
+            if receipt.request != *request {
+                return Err(LifecycleError::ReplayConflict);
+            }
+            let command = receipt.command();
+            if command_kind != "checkout_receipt_recorded"
+                || subject_path != request.scope().to_string()
+                || serde_json::to_string(&command)? != command_json
+                || sha256::digest_hex(command_json.as_bytes()) != command_digest
+            {
+                return Err(LifecycleError::Corrupt(
+                    "checkout receipt command, digest, and payload disagree".into(),
+                ));
+            }
+            receipt.validate().map(Some)
         }
-        if receipt.request != *request {
-            return Err(LifecycleError::ReplayConflict);
-        }
-        let command = receipt.command();
-        if command_kind != "checkout_receipt_recorded"
-            || subject_path != request.scope().to_string()
-            || serde_json::to_string(&command)? != command_json
-            || sha256::digest_hex(command_json.as_bytes()) != command_digest
-        {
-            return Err(LifecycleError::Corrupt(
-                "checkout receipt command, digest, and payload disagree".into(),
-            ));
-        }
-        receipt.validate().map(Some)
+        .await;
+        finish_deferred_role_read(transaction, result).await
     }
 
     pub(super) async fn commit_checkout(
@@ -7127,52 +7217,57 @@ impl CoordinationStore {
         workspace_id: &WorkspaceId,
         scope: &HierarchyPath,
     ) -> Result<PlanningReadbackView, LifecycleError> {
-        let connection = self.database.connect()?;
-        let project = project_of(scope);
-        let planning_state = if project_stage(&connection, workspace_id, &project)
-            .await?
-            .is_some()
-        {
-            planning_projection_state(&connection, workspace_id, &project).await?
-        } else {
-            PlanningProjectionState {
-                accepted: None,
-                candidate: None,
-                interrupted_stage: None,
-                candidate_origin: None,
-                resume_stage: None,
+        let mut connection = self.database.connect()?;
+        let transaction = begin_deferred_read(&mut connection).await?;
+        let result = async {
+            let project = project_of(scope);
+            let planning_state = if project_stage(&transaction, workspace_id, &project)
+                .await?
+                .is_some()
+            {
+                planning_projection_state(&transaction, workspace_id, &project).await?
+            } else {
+                PlanningProjectionState {
+                    accepted: None,
+                    candidate: None,
+                    interrupted_stage: None,
+                    candidate_origin: None,
+                    resume_stage: None,
+                }
+            };
+            let current =
+                current_validated_dependency_state(&transaction, workspace_id, &project).await?;
+            let actions = current
+                .actions
+                .iter()
+                .filter(|action| {
+                    action.target_path == *scope || action.target_path.is_descendant_of(scope)
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            let selected_action = actions
+                .iter()
+                .filter(|action| action.target_path == *scope)
+                .max_by_key(|action| (action.generation, action.precedence));
+            let selected_snapshot = match selected_action {
+                Some(action) => action_snapshot_view(action)?,
+                None => None,
             }
-        };
-        let current =
-            current_validated_dependency_state(&connection, workspace_id, &project).await?;
-        let actions = current
-            .actions
-            .iter()
-            .filter(|action| {
-                action.target_path == *scope || action.target_path.is_descendant_of(scope)
+            .or_else(|| {
+                planning_state
+                    .candidate
+                    .as_ref()
+                    .or(planning_state.accepted.as_ref())
+                    .map(snapshot_basis_view)
+            });
+            Ok(PlanningReadbackView {
+                selected_snapshot,
+                planning: planning_status_view(&planning_state),
+                dependencies: current.dependencies.display_rows(scope),
             })
-            .cloned()
-            .collect::<Vec<_>>();
-        let selected_action = actions
-            .iter()
-            .filter(|action| action.target_path == *scope)
-            .max_by_key(|action| (action.generation, action.precedence));
-        let selected_snapshot = match selected_action {
-            Some(action) => action_snapshot_view(action)?,
-            None => None,
         }
-        .or_else(|| {
-            planning_state
-                .candidate
-                .as_ref()
-                .or(planning_state.accepted.as_ref())
-                .map(snapshot_basis_view)
-        });
-        Ok(PlanningReadbackView {
-            selected_snapshot,
-            planning: planning_status_view(&planning_state),
-            dependencies: current.dependencies.display_rows(scope),
-        })
+        .await;
+        finish_deferred_role_read(transaction, result).await
     }
 
     pub(super) async fn assignment_view_for_action(
@@ -8234,7 +8329,7 @@ async fn validate_dependency_projection(
     }
     let wanted = current.keys().cloned().collect::<BTreeSet<_>>();
     let mut authoritative = BTreeMap::<String, BTreeSet<HierarchyPath>>::new();
-    for event in decode_role_events(connection).await? {
+    for event in decode_role_events_in_transaction(connection).await? {
         if event.workspace_id != *workspace_id {
             continue;
         }

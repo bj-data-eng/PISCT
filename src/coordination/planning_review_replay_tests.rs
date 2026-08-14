@@ -2,11 +2,12 @@ use super::{
     bootstrap_tests::canonical_project,
     domain::{ContextDigest, WorkspaceId},
     lifecycle::{
-        PlanningReviewReducerCheckpoint, StoredAssignmentState, SubmissionReceiptTestCorruption,
-        causal_allocation_authority_query_count_for_test,
+        PlanningReviewReducerCheckpoint, RoleLedgerReadCheckpoint, StoredAssignmentState,
+        SubmissionReceiptTestCorruption, causal_allocation_authority_query_count_for_test,
         corrupt_latest_structured_review_result_for_test,
         corrupt_latest_submission_receipt_for_test, planning_review_retry_key, read_role_events,
         reset_causal_allocation_authority_query_count_for_test, with_planning_review_checkpoint,
+        with_role_ledger_read_checkpoint,
     },
     path::HierarchyPath,
     planning_review::NormalizedPlanningReviewReport,
@@ -22,6 +23,8 @@ use super::{
     transaction_boundary::StoreSql as _,
 };
 use turso::Value;
+
+use tokio::time::{Duration, timeout};
 
 #[test]
 fn structured_review_retry_key_uses_exact_domain_framing() {
@@ -105,6 +108,191 @@ async fn role_event_decode_batches_causal_allocation_authority_queries() {
         1,
         "one set-based causal authority query must validate any receipt-event count"
     );
+}
+
+#[tokio::test]
+async fn role_event_read_keeps_causal_authority_and_receipt_event_in_one_snapshot() {
+    let (store, workspace_id, project, repository) = lifecycle_store().await;
+    let action = store.next_action(&workspace_id, &project).await.unwrap();
+    let context = checkout_lifecycle_action(&store, &repository, action.clone(), 720).await;
+    store
+        .transition_assignment(
+            &workspace_id,
+            &project,
+            action.generation,
+            &context,
+            SubmissionOutcome::Completed,
+        )
+        .await
+        .expect("planning review assignment completes before its decision");
+    let before = read_role_events(&store.database)
+        .await
+        .expect("pre-write role ledger")
+        .len();
+    let checkpoint = RoleLedgerReadCheckpoint::new();
+    let reader_checkpoint = checkpoint.clone();
+    let reader_database = store.database.clone();
+    let reader = tokio::spawn(async move {
+        with_role_ledger_read_checkpoint(reader_checkpoint, read_role_events(&reader_database))
+            .await
+    });
+    timeout(Duration::from_secs(5), checkpoint.reached())
+        .await
+        .expect("reader reached the causal-authority checkpoint");
+
+    store
+        .transition_structured_planning_review(
+            &workspace_id,
+            &project,
+            action.generation,
+            &context,
+            SubmissionOutcome::Accepted,
+            clean_report(),
+        )
+        .await
+        .expect("atomic receipt writer commits during the read");
+    checkpoint.resume();
+
+    let snapshot = timeout(Duration::from_secs(5), reader)
+        .await
+        .expect("snapshot reader completed")
+        .expect("snapshot reader task")
+        .expect("coherent pre-write role ledger");
+    assert_eq!(
+        snapshot.len(),
+        before,
+        "the in-flight reader must retain its pre-write snapshot"
+    );
+    assert_eq!(
+        read_role_events(&store.database)
+            .await
+            .expect("post-write role ledger")
+            .len(),
+        before + 1,
+        "the next read must observe the newly committed valid receipt event"
+    );
+}
+
+#[tokio::test]
+async fn cancelled_role_event_snapshot_releases_writer_without_lock_leakage() {
+    let (store, workspace_id, project, repository) = lifecycle_store().await;
+    let action = store.next_action(&workspace_id, &project).await.unwrap();
+    let context = checkout_lifecycle_action(&store, &repository, action.clone(), 721).await;
+    store
+        .transition_assignment(
+            &workspace_id,
+            &project,
+            action.generation,
+            &context,
+            SubmissionOutcome::Completed,
+        )
+        .await
+        .expect("planning review assignment completes before cancellation");
+
+    let checkpoint = RoleLedgerReadCheckpoint::new();
+    let reader_checkpoint = checkpoint.clone();
+    let reader_database = store.database.clone();
+    let reader = tokio::spawn(async move {
+        with_role_ledger_read_checkpoint(reader_checkpoint, read_role_events(&reader_database))
+            .await
+    });
+    timeout(Duration::from_secs(5), checkpoint.reached())
+        .await
+        .expect("reader reached the cancellation checkpoint");
+    reader.abort();
+    assert!(
+        reader
+            .await
+            .expect_err("reader cancellation")
+            .is_cancelled(),
+        "the paused reader must be cancelled"
+    );
+
+    timeout(
+        Duration::from_secs(5),
+        store.transition_structured_planning_review(
+            &workspace_id,
+            &project,
+            action.generation,
+            &context,
+            SubmissionOutcome::Accepted,
+            clean_report(),
+        ),
+    )
+    .await
+    .expect("writer was not blocked by the cancelled read snapshot")
+    .expect("atomic writer commits after reader cancellation");
+    read_role_events(&store.database)
+        .await
+        .expect("post-cancellation role ledger is valid");
+}
+
+#[tokio::test]
+async fn failed_role_event_snapshot_rolls_back_and_releases_writer() {
+    let (store, _workspace_id, _project, _repository) = lifecycle_store().await;
+    let connection = store.database.connect().expect("corruption connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT sequence, command_digest FROM coordination_role_events
+             ORDER BY sequence DESC LIMIT 1",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("latest role event query");
+    let row = rows.next().await.unwrap().expect("latest role event");
+    let sequence = row.get::<i64>(0).expect("latest sequence");
+    let original_digest = row.get::<String>(1).expect("original digest");
+    let mut trigger_rows = connection
+        .sql_query(
+            "SELECT sql FROM sqlite_schema
+             WHERE type = 'trigger' AND name = 'coordination_role_events_no_update'",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("append-only trigger query");
+    let trigger_sql = trigger_rows
+        .next()
+        .await
+        .unwrap()
+        .expect("append-only trigger")
+        .get::<String>(0)
+        .expect("append-only trigger SQL");
+    connection
+        .sql_execute_batch("DROP TRIGGER coordination_role_events_no_update;")
+        .await
+        .expect("open test-only corruption boundary");
+    connection
+        .sql_execute(
+            "UPDATE coordination_role_events SET command_digest = ? WHERE sequence = ?",
+            vec![
+                Value::Text("corrupt-digest".into()),
+                Value::Integer(sequence),
+            ],
+        )
+        .await
+        .expect("install role event corruption");
+
+    assert!(
+        read_role_events(&store.database).await.is_err(),
+        "corrupt role ledger must fail its snapshot read"
+    );
+    timeout(
+        Duration::from_secs(5),
+        connection.sql_execute(
+            "UPDATE coordination_role_events SET command_digest = ? WHERE sequence = ?",
+            vec![Value::Text(original_digest), Value::Integer(sequence)],
+        ),
+    )
+    .await
+    .expect("rollback failure leaked a read lock")
+    .expect("restore role event digest");
+    connection
+        .sql_execute_batch(trigger_sql)
+        .await
+        .expect("restore append-only trigger");
+    read_role_events(&store.database)
+        .await
+        .expect("restored role ledger is valid");
 }
 
 async fn changes_requested_report(

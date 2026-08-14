@@ -1986,12 +1986,27 @@ impl CoordinationStore {
                 sequence: 0,
                 reason: error.to_string(),
             })?;
-        let validation_connection = self.database.connect()?;
-        super::lifecycle::validate_parent_reauthoring_rebuild_read_only(&validation_connection)
+        let mut validation_connection = self.database.connect()?;
+        let validation_transaction =
+            super::transaction_boundary::begin_deferred_read(&mut validation_connection).await?;
+        let validation = async {
+            super::lifecycle::validate_parent_reauthoring_rebuild_read_only(
+                &validation_transaction,
+            )
             .await?;
-        super::issue_storage::validate_issue_ledger_read_only(&validation_connection).await?;
-        super::sequence_storage::validate_sequence_ledger_read_only(&validation_connection).await?;
-        super::review_graph_storage::validate_read_only(&validation_connection).await?;
+            super::issue_storage::validate_issue_ledger_read_only(&validation_transaction).await?;
+            super::sequence_storage::validate_sequence_ledger_read_only(&validation_transaction)
+                .await?;
+            super::review_graph_storage::validate_read_only(&validation_transaction).await
+        }
+        .await;
+        match validation {
+            Ok(()) => validation_transaction.commit().await?,
+            Err(error) => {
+                validation_transaction.rollback().await?;
+                return Err(error);
+            }
+        }
         let mut connection = self.database.connect()?;
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,

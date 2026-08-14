@@ -1,4 +1,4 @@
-use super::transaction_boundary::StoreSql as _;
+use super::transaction_boundary::{StoreSql as _, begin_deferred_read};
 
 use std::{
     fmt, fs,
@@ -328,7 +328,7 @@ async fn classify_readable_family(database_path: &Path) -> DatabaseFamilyClassif
             return DatabaseFamilyClassification::new(classify_open_error(&error));
         }
     };
-    let connection = match database.connect() {
+    let mut connection = match database.connect() {
         Ok(connection) => connection,
         Err(error) => {
             return DatabaseFamilyClassification::new(classify_open_error(&error));
@@ -375,33 +375,38 @@ async fn classify_readable_family(database_path: &Path) -> DatabaseFamilyClassif
         );
     }
 
-    if let Err(error) = validate_relational_ledger_read_only(&connection).await {
-        return DatabaseFamilyClassification::from_validation_error(error);
+    let transaction = match begin_deferred_read(&mut connection).await {
+        Ok(transaction) => transaction,
+        Err(_) => {
+            return DatabaseFamilyClassification::new(DatabaseFamilyState::FamilyUnavailable);
+        }
+    };
+    let validation = validate_readable_family_data(&transaction).await;
+    match validation {
+        Ok(()) => match transaction.commit().await {
+            Ok(()) => DatabaseFamilyClassification::new(DatabaseFamilyState::ExactV8),
+            Err(_) => DatabaseFamilyClassification::new(DatabaseFamilyState::FamilyUnavailable),
+        },
+        Err(error) => {
+            if transaction.rollback().await.is_err() {
+                DatabaseFamilyClassification::new(DatabaseFamilyState::FamilyUnavailable)
+            } else {
+                DatabaseFamilyClassification::from_validation_error(error)
+            }
+        }
     }
+}
 
-    if let Err(error) = validate_core_ledger_read_only(&connection).await {
-        return DatabaseFamilyClassification::from_validation_error(error);
-    }
-    if let Err(error) = validate_specialized_receipts_read_only(&connection).await {
-        return DatabaseFamilyClassification::from_validation_error(error);
-    }
-    if let Err(error) =
-        super::lifecycle::validate_parent_reauthoring_ledger_read_only(&connection).await
-    {
-        return DatabaseFamilyClassification::from_validation_error(error);
-    }
-    if let Err(error) = super::issue_storage::validate_issue_ledger_read_only(&connection).await {
-        return DatabaseFamilyClassification::from_validation_error(error);
-    }
-    if let Err(error) =
-        super::sequence_storage::validate_sequence_ledger_read_only(&connection).await
-    {
-        return DatabaseFamilyClassification::from_validation_error(error);
-    }
-    if let Err(error) = super::review_graph_storage::validate_read_only(&connection).await {
-        return DatabaseFamilyClassification::from_validation_error(error);
-    }
-    DatabaseFamilyClassification::new(DatabaseFamilyState::ExactV8)
+async fn validate_readable_family_data(
+    connection: &Connection,
+) -> Result<(), CoordinationStoreError> {
+    validate_relational_ledger_read_only(connection).await?;
+    validate_core_ledger_read_only(connection).await?;
+    validate_specialized_receipts_read_only(connection).await?;
+    super::lifecycle::validate_parent_reauthoring_ledger_read_only(connection).await?;
+    super::issue_storage::validate_issue_ledger_read_only(connection).await?;
+    super::sequence_storage::validate_sequence_ledger_read_only(connection).await?;
+    super::review_graph_storage::validate_read_only(connection).await
 }
 
 pub(super) async fn validate_relational_ledger_read_only(
