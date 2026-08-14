@@ -201,6 +201,7 @@ async fn validate_common(
     }
     let receipt = NormalizedPlanningReviewReceipt::try_from(result.review_report.clone())
         .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+    result.complete_result.validate()?;
     let expected_disposition = report.disposition();
     if receipt.snapshot_id() != &candidate.id
         || receipt.disposition() != expected_disposition
@@ -213,6 +214,7 @@ async fn validate_common(
             != workspace_allocation_cursor(connection, workspace_id)
                 .await?
                 .get()
+        || command.result_digest != result.complete_result.result_digest
     {
         return Err(LifecycleError::Corrupt(
             "authored planning-review result disagrees with its command or receipt".into(),
@@ -491,19 +493,8 @@ pub(in crate::coordination::lifecycle) async fn apply_accepted_with_review(
     decision: &PlanningSnapshotAcceptedWithReview,
     event_sequence: u64,
 ) -> Result<(), LifecycleError> {
-    validate_accepted_with_review(connection, workspace_id, decision).await?;
+    let validated = validate_accepted_decision(connection, workspace_id, decision).await?;
     let accepted = accepted_ref(decision);
-    let validated = validate_common(
-        connection,
-        workspace_id,
-        &decision.command,
-        &decision.bindings,
-        &decision.result,
-        &decision.action,
-        &decision.candidate_snapshot,
-        SubmissionOutcome::Accepted,
-    )
-    .await?;
     insert_report(
         connection,
         workspace_id,
@@ -557,6 +548,16 @@ pub(in crate::coordination::lifecycle) async fn validate_accepted_with_review(
     workspace_id: &WorkspaceId,
     decision: &PlanningSnapshotAcceptedWithReview,
 ) -> Result<(), LifecycleError> {
+    validate_accepted_decision(connection, workspace_id, decision)
+        .await
+        .map(drop)
+}
+
+async fn validate_accepted_decision(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    decision: &PlanningSnapshotAcceptedWithReview,
+) -> Result<ValidatedReview, LifecycleError> {
     let accepted = PlanningSnapshotAcceptanceRef {
         action: &decision.action,
         prior_accepted_snapshot: decision.prior_accepted_snapshot.as_ref(),
@@ -606,7 +607,7 @@ pub(in crate::coordination::lifecycle) async fn validate_accepted_with_review(
             ));
         }
     }
-    Ok(())
+    Ok(validated)
 }
 
 #[cfg(test)]

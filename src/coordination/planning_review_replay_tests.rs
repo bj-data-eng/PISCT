@@ -1,8 +1,9 @@
 use super::{
     domain::{ContextDigest, WorkspaceId},
     lifecycle::{
-        PlanningReviewReducerCheckpoint, StoredAssignmentState,
-        corrupt_latest_structured_review_result_for_test, planning_review_retry_key,
+        PlanningReviewReducerCheckpoint, StoredAssignmentState, SubmissionReceiptTestCorruption,
+        corrupt_latest_structured_review_result_for_test,
+        corrupt_latest_submission_receipt_for_test, planning_review_retry_key,
         with_planning_review_checkpoint,
     },
     path::HierarchyPath,
@@ -14,7 +15,7 @@ use super::{
     },
     role_tests::{
         checkout_lifecycle_action, checkout_lifecycle_action_with_git, lifecycle_store,
-        reserve_lifecycle_git_assignment,
+        lifecycle_store_isolated, reserve_lifecycle_git_assignment,
     },
     transaction_boundary::StoreSql as _,
 };
@@ -410,6 +411,147 @@ async fn structured_review_rebuild_validates_receipt_links_and_bindings() {
             .expect("projection after rejected rebuild"),
         before_failed_rebuild
     );
+}
+
+#[tokio::test]
+async fn planning_canonical_submission_receipt_corruption_fails_live_restart_and_rebuild() {
+    for (outcome, command_kind, corruption) in [
+        (
+            SubmissionOutcome::Accepted,
+            "planning_snapshot_accepted_with_review",
+            SubmissionReceiptTestCorruption::NestedReceipt,
+        ),
+        (
+            SubmissionOutcome::Returned,
+            "planning_snapshot_returned_with_review",
+            SubmissionReceiptTestCorruption::CanonicalSubstitution,
+        ),
+    ] {
+        let (store, workspace_id, project, repository) = lifecycle_store().await;
+        let action = store.next_action(&workspace_id, &project).await.unwrap();
+        let context = checkout_lifecycle_action(&store, &repository, action.clone(), 713).await;
+        let report = if outcome == SubmissionOutcome::Accepted {
+            store
+                .transition_assignment(
+                    &workspace_id,
+                    &project,
+                    action.generation,
+                    &context,
+                    SubmissionOutcome::Completed,
+                )
+                .await
+                .unwrap();
+            clean_report()
+        } else {
+            let (_, frozen) = store
+                .current_action_for_request(&workspace_id, &project, action.generation, &context)
+                .await
+                .unwrap();
+            reserve_lifecycle_git_assignment(&store, &repository, &action, &frozen).await;
+            changes_requested_report(
+                &store,
+                action.planning_snapshot_id.as_ref().unwrap(),
+                "Canonical receipt corruption",
+            )
+            .await
+        };
+        store
+            .transition_structured_planning_review(
+                &workspace_id,
+                &project,
+                action.generation,
+                &context,
+                outcome,
+                report.clone(),
+            )
+            .await
+            .unwrap();
+        corrupt_latest_submission_receipt_for_test(&store.database, command_kind, corruption)
+            .await
+            .unwrap();
+        let before = store.role_projection_bytes().await.unwrap();
+        assert!(
+            store
+                .transition_structured_planning_review(
+                    &workspace_id,
+                    &project,
+                    action.generation,
+                    &context,
+                    outcome,
+                    report,
+                )
+                .await
+                .is_err(),
+            "live retry admitted {outcome:?} receipt corruption"
+        );
+        assert_eq!(store.role_projection_bytes().await.unwrap(), before);
+        assert!(store.rebuild_projections().await.is_err());
+        assert_eq!(store.role_projection_bytes().await.unwrap(), before);
+    }
+
+    let root = std::env::temp_dir().join(format!(
+        "surgeist-agent-planning-receipt-startup-{}",
+        uuid::Uuid::now_v7()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let database = root.join("coordination.db");
+    let (store, workspace_id, project, repository) = lifecycle_store_isolated(&database).await;
+    let action = store.next_action(&workspace_id, &project).await.unwrap();
+    let context = checkout_lifecycle_action(&store, &repository, action.clone(), 714).await;
+    store
+        .transition_assignment(
+            &workspace_id,
+            &project,
+            action.generation,
+            &context,
+            SubmissionOutcome::Completed,
+        )
+        .await
+        .unwrap();
+    let committed = store
+        .transition_structured_planning_review(
+            &workspace_id,
+            &project,
+            action.generation,
+            &context,
+            SubmissionOutcome::Accepted,
+            clean_report(),
+        )
+        .await
+        .unwrap();
+    drop(store);
+    let store = super::store::CoordinationStore::open_isolated(&database)
+        .await
+        .expect("valid planning submission receipt restarts");
+    let restarted_retry = store
+        .transition_structured_planning_review(
+            &workspace_id,
+            &project,
+            action.generation,
+            &context,
+            SubmissionOutcome::Accepted,
+            clean_report(),
+        )
+        .await
+        .expect("planning receipt retry after restart");
+    assert_eq!(
+        serde_json::to_vec(&restarted_retry).unwrap(),
+        serde_json::to_vec(&committed).unwrap()
+    );
+    corrupt_latest_submission_receipt_for_test(
+        &store.database,
+        "planning_snapshot_accepted_with_review",
+        SubmissionReceiptTestCorruption::CanonicalSubstitution,
+    )
+    .await
+    .unwrap();
+    drop(store);
+    assert!(
+        super::store::CoordinationStore::open_isolated(&database)
+            .await
+            .is_err()
+    );
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]

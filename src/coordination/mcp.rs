@@ -3234,19 +3234,17 @@ impl CoordinationService {
             )
             .map_err(invalid)?
             .ok_or_else(|| invalid("planning review decision has no normalized report"))?;
-            return self
-                .store
-                .transition_structured_planning_review_closed(
-                    &workspace_id,
-                    &path,
-                    generation,
-                    &context,
-                    SubmissionOutcome::Returned,
-                    report,
-                    max_response_bytes,
-                )
-                .await
-                .map_err(|error| submission_transition_error(error, &path));
+            return Box::pin(self.store.transition_structured_planning_review_closed(
+                &workspace_id,
+                &path,
+                generation,
+                &context,
+                SubmissionOutcome::Returned,
+                report,
+                max_response_bytes,
+            ))
+            .await
+            .map_err(|error| submission_transition_error(error, &path));
         }
         if let SubmissionOutcomeInput::Accepted(value) = &outcome
             && matches!(value.report, CleanReviewReportInput::Planning(_))
@@ -3269,19 +3267,17 @@ impl CoordinationService {
             )
             .map_err(invalid)?
             .ok_or_else(|| invalid("planning review decision has no normalized report"))?;
-            return self
-                .store
-                .transition_structured_planning_review_closed(
-                    &workspace_id,
-                    &path,
-                    generation,
-                    &context,
-                    SubmissionOutcome::Accepted,
-                    report,
-                    max_response_bytes,
-                )
-                .await
-                .map_err(|error| submission_transition_error(error, &path));
+            return Box::pin(self.store.transition_structured_planning_review_closed(
+                &workspace_id,
+                &path,
+                generation,
+                &context,
+                SubmissionOutcome::Accepted,
+                report,
+                max_response_bytes,
+            ))
+            .await
+            .map_err(|error| submission_transition_error(error, &path));
         }
         if let SubmissionOutcomeInput::ChangesRequested(value) = &outcome
             && let ChangesRequestedReviewReportInput::Boundary(report) = &value.report
@@ -3307,18 +3303,53 @@ impl CoordinationService {
                     "review report kind does not match the frozen review boundary",
                 ));
             }
-            return self
+            return Box::pin(
+                self.store
+                    .transition_boundary_review_changes_requested_closed(
+                        &workspace_id,
+                        &path,
+                        generation,
+                        &context,
+                        boundary_findings(report.clone())?,
+                        max_response_bytes,
+                    ),
+            )
+            .await
+            .map_err(|error| submission_transition_error(error, &path));
+        }
+        if let SubmissionOutcomeInput::Accepted(value) = &outcome
+            && matches!(value.report, CleanReviewReportInput::Boundary(_))
+        {
+            let _planning_transition = self.store.planning_transition_guard().await;
+            let (action, frozen) = self
                 .store
-                .transition_boundary_review_changes_requested_closed(
-                    &workspace_id,
-                    &path,
-                    generation,
-                    &context,
-                    boundary_findings(report.clone())?,
-                    max_response_bytes,
-                )
+                .assignment_history_for_request(&workspace_id, &path, generation, &context)
                 .await
-                .map_err(|error| submission_transition_error(error, &path));
+                .map_err(lifecycle_error)?;
+            require_same_worktree(&frozen, caller)?;
+            let is_boundary_review = action.role == CoordinationRole::Reviewer
+                && action.action == StoredActionKind::Review
+                && matches!(
+                    action.stage,
+                    LifecycleStage::TaskReview
+                        | LifecycleStage::HolisticCycleReview
+                        | LifecycleStage::InitiativeSprawlReview
+                        | LifecycleStage::SemverClassification
+                );
+            if !is_boundary_review {
+                return Err(invalid(
+                    "review report kind does not match the frozen review boundary",
+                ));
+            }
+            return Box::pin(self.store.transition_boundary_review_accepted_closed(
+                &workspace_id,
+                &path,
+                generation,
+                &context,
+                max_response_bytes,
+            ))
+            .await
+            .map_err(|error| submission_transition_error(error, &path));
         }
         let validated = validate_frozen_assignment(
             &self.store,

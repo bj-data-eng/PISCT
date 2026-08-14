@@ -757,12 +757,57 @@ pub(super) struct BoundaryReviewFindingInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct CanonicalSubmissionReceipt {
+    pub(super) result_json: String,
+    pub(super) result_digest: String,
+}
+
+impl CanonicalSubmissionReceipt {
+    fn new(result: &SubmissionReceipt) -> Result<Self, LifecycleError> {
+        let result_json = serde_json::to_string(result)?;
+        Ok(Self {
+            result_digest: sha256::digest_hex(result_json.as_bytes()),
+            result_json,
+        })
+    }
+
+    pub(in crate::coordination::lifecycle) fn validate(
+        &self,
+    ) -> Result<SubmissionReceipt, LifecycleError> {
+        let result = serde_json::from_str::<SubmissionReceipt>(&self.result_json)?;
+        if serde_json::to_string(&result)? != self.result_json
+            || sha256::digest_hex(self.result_json.as_bytes()) != self.result_digest
+        {
+            return Err(LifecycleError::Corrupt(
+                "submission receipt bytes or semantic digest are not canonical".into(),
+            ));
+        }
+        Ok(result)
+    }
+
+    pub(in crate::coordination::lifecycle) fn require_exact(
+        &self,
+        expected: &SubmissionReceipt,
+    ) -> Result<(), LifecycleError> {
+        let stored = self.validate()?;
+        if &stored != expected || serde_json::to_string(expected)? != self.result_json {
+            return Err(LifecycleError::Corrupt(
+                "canonical submission receipt differs from reconstructed authority".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct BoundaryChangesRequestedCommand {
     workspace_id: WorkspaceId,
     review_path: HierarchyPath,
     review_generation: u64,
     context_digest: ContextDigest,
     findings: Vec<BoundaryReviewFindingInput>,
+    result_digest: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -776,8 +821,7 @@ pub(super) struct BoundaryChangesRequestedReceipt {
     pub(super) invalidated_action_ids: Vec<String>,
     pub(super) reseeded_action_ids: Vec<String>,
     pub(super) workspace_cursor: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) complete_result: Option<Box<SubmissionReceipt>>,
+    pub(super) complete_result: CanonicalSubmissionReceipt,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -792,6 +836,27 @@ struct BoundaryReviewChangesRequested {
     lifecycle_rewind: Option<LifecycleAdvance>,
     review_decision: ReviewDecisionFact,
     review_invalidations: Vec<ReviewInvalidationFact>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BoundaryAcceptedCommand {
+    workspace_id: WorkspaceId,
+    review_path: HierarchyPath,
+    review_generation: u64,
+    context_digest: ContextDigest,
+    result_digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BoundaryReviewAccepted {
+    command: BoundaryAcceptedCommand,
+    complete_result: CanonicalSubmissionReceipt,
+    action: ActionRecord,
+    derived_actions: Vec<ActionRecord>,
+    lifecycle_advance: Option<LifecycleAdvance>,
+    review_decision: ReviewDecisionFact,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1365,6 +1430,9 @@ enum RoleEventPayload {
     BoundaryReviewChangesRequested {
         correction: Box<BoundaryReviewChangesRequested>,
     },
+    BoundaryReviewAccepted {
+        decision: Box<BoundaryReviewAccepted>,
+    },
     PlanningSnapshotProposed {
         project_path: HierarchyPath,
         accepted_snapshot: Option<SnapshotBasis>,
@@ -1481,6 +1549,9 @@ impl RoleEventPayload {
             Self::BoundaryReviewChangesRequested { .. } => {
                 MutationClassification::LifecycleAssignmentTransitioned
             }
+            Self::BoundaryReviewAccepted { .. } => {
+                MutationClassification::LifecycleAssignmentTransitioned
+            }
             Self::PlanningSnapshotProposed { .. } => {
                 MutationClassification::LifecyclePlanningSnapshotProposed
             }
@@ -1534,10 +1605,21 @@ impl RoleEventPayload {
         }
     }
 
-    fn boundary_review_command(&self) -> Option<&BoundaryChangesRequestedCommand> {
+    fn boundary_review_command(
+        &self,
+    ) -> Result<Option<(&'static str, &HierarchyPath, String)>, serde_json::Error> {
         match self {
-            Self::BoundaryReviewChangesRequested { correction } => Some(&correction.command),
-            _ => None,
+            Self::BoundaryReviewChangesRequested { correction } => Ok(Some((
+                "boundary_review_changes_requested",
+                &correction.command.review_path,
+                serde_json::to_string(&correction.command)?,
+            ))),
+            Self::BoundaryReviewAccepted { decision } => Ok(Some((
+                "boundary_review_accepted",
+                &decision.command.review_path,
+                serde_json::to_string(&decision.command)?,
+            ))),
+            _ => Ok(None),
         }
     }
 
@@ -2182,6 +2264,7 @@ async fn decode_role_events(
     let mut events = Vec::new();
     let mut sequences = StrictRoleSequenceValidator::new();
     let mut authoritative_actions = Vec::<ActionRecord>::new();
+    let mut current_review_receipts = BTreeMap::<String, String>::new();
     let mut checkout_assignments = BTreeMap::<AssignmentId, HistoricalCheckoutAssignment>::new();
     let mut historical_affordance_cursors = BTreeMap::<WorkspaceId, u64>::new();
     while let Some(row) = rows.next().await? {
@@ -2203,6 +2286,12 @@ async fn decode_role_events(
         }
         let payload_json = row.get::<String>(8)?;
         let payload = serde_json::from_str::<RoleEventPayload>(&payload_json)?;
+        validate_historical_submission_receipt(
+            &payload,
+            workspace_sequence,
+            &authoritative_actions,
+            &current_review_receipts,
+        )?;
         if let RoleEventPayload::CheckoutReceiptRecorded { receipt } = &payload {
             receipt.validate()?;
             if !authoritative_actions.contains(&receipt.selected_action)
@@ -2234,10 +2323,12 @@ async fn decode_role_events(
                     "structured role command and payload differ at sequence {sequence}"
                 )));
             }
-        } else if let Some(boundary_command) = payload.boundary_review_command() {
-            if command_kind != "boundary_review_changes_requested"
-                || subject_path != boundary_command.review_path.to_string()
-                || serde_json::to_string(boundary_command)? != command_json
+        } else if let Some((expected_kind, expected_path, expected_command)) =
+            payload.boundary_review_command()?
+        {
+            if command_kind != expected_kind
+                || subject_path != expected_path.to_string()
+                || expected_command != command_json
             {
                 return Err(LifecycleError::Corrupt(format!(
                     "boundary review command and payload differ at sequence {sequence}"
@@ -2351,6 +2442,7 @@ async fn decode_role_events(
         if command_kind != "checkout_receipt_recorded" {
             historical_affordance_cursors.insert(workspace_id.clone(), workspace_sequence);
         }
+        update_historical_review_receipts(&payload, &mut current_review_receipts);
         events.push(RoleLedgerEvent {
             sequence,
             event_id,
@@ -2361,6 +2453,380 @@ async fn decode_role_events(
         collect_role_payload_actions(&payload_json, &mut authoritative_actions)?;
     }
     Ok(events)
+}
+
+async fn validate_submission_receipts_read_only(
+    connection: &Connection,
+) -> Result<(), LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT sequence, workspace_sequence, command_kind, subject_path,
+                    command_json, command_digest, payload_json
+             FROM coordination_role_events ORDER BY sequence",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    let mut authoritative_actions = Vec::<ActionRecord>::new();
+    let mut current_review_receipts = BTreeMap::<String, String>::new();
+    while let Some(row) = rows.next().await? {
+        let sequence = from_i64(row.get::<i64>(0)?)?;
+        let workspace_sequence = from_i64(row.get::<i64>(1)?)?;
+        let command_kind = row.get::<String>(2)?;
+        let subject_path = row.get::<String>(3)?;
+        let command_json = row.get::<String>(4)?;
+        let command_digest = row.get::<String>(5)?;
+        if sha256::digest_hex(command_json.as_bytes()) != command_digest {
+            return Err(LifecycleError::Corrupt(format!(
+                "role command digest mismatch at sequence {sequence}"
+            )));
+        }
+        let payload_json = row.get::<String>(6)?;
+        let payload = serde_json::from_str::<RoleEventPayload>(&payload_json)?;
+        validate_historical_submission_receipt(
+            &payload,
+            workspace_sequence,
+            &authoritative_actions,
+            &current_review_receipts,
+        )?;
+        if let Some(authored_command) = payload.authored_planning_review_command() {
+            if !matches!(
+                command_kind.as_str(),
+                "planning_snapshot_returned_with_review" | "planning_snapshot_accepted_with_review"
+            ) || serde_json::to_string(authored_command)? != command_json
+            {
+                return Err(LifecycleError::Corrupt(format!(
+                    "structured role command and payload differ at sequence {sequence}"
+                )));
+            }
+        } else if let Some((expected_kind, expected_path, expected_command)) =
+            payload.boundary_review_command()?
+            && (command_kind != expected_kind
+                || subject_path != expected_path.to_string()
+                || expected_command != command_json)
+        {
+            return Err(LifecycleError::Corrupt(format!(
+                "boundary review command and payload differ at sequence {sequence}"
+            )));
+        }
+        update_historical_review_receipts(&payload, &mut current_review_receipts);
+        collect_role_payload_actions(&payload_json, &mut authoritative_actions)?;
+    }
+    Ok(())
+}
+
+fn latest_historical_action<'a>(
+    actions: &'a [ActionRecord],
+    action_id: &str,
+) -> Result<&'a ActionRecord, LifecycleError> {
+    actions
+        .iter()
+        .rev()
+        .find(|action| action.action_id == action_id)
+        .ok_or_else(|| {
+            LifecycleError::Corrupt(format!(
+                "submission receipt action '{action_id}' has no prior ledger authority"
+            ))
+        })
+}
+
+fn historical_invalidated_rows(
+    action_ids: &[String],
+    active_action_id: Option<&str>,
+    actions: &[ActionRecord],
+    receipts: &BTreeMap<String, String>,
+) -> Result<Vec<InvalidatedReviewView>, LifecycleError> {
+    let mut rows = action_ids
+        .iter()
+        .map(|action_id| {
+            let action = latest_historical_action(actions, action_id)?;
+            Ok(InvalidatedReviewView {
+                path: action.target_path.to_string(),
+                action_generation: action.generation,
+                action_id: action_id.clone(),
+                receipt_id: receipts.get(action_id).cloned(),
+                prior_state: if active_action_id == Some(action_id.as_str()) {
+                    AssignmentStateInput::CheckedOut
+                } else {
+                    action.state.into()
+                },
+            })
+        })
+        .collect::<Result<Vec<_>, LifecycleError>>()?;
+    rows.sort_by(|left, right| {
+        HierarchyPath::parse(&left.path)
+            .expect("historical action path was validated")
+            .cmp(&HierarchyPath::parse(&right.path).expect("historical action path was validated"))
+            .then_with(|| left.action_generation.cmp(&right.action_generation))
+            .then_with(|| left.action_id.cmp(&right.action_id))
+    });
+    Ok(rows)
+}
+
+fn require_historical_receipt(
+    artifact: &CanonicalSubmissionReceipt,
+    expected: SubmissionReceipt,
+) -> Result<(), LifecycleError> {
+    artifact.require_exact(&expected)
+}
+
+fn validate_historical_submission_receipt(
+    payload: &RoleEventPayload,
+    workspace_sequence: u64,
+    actions: &[ActionRecord],
+    receipts: &BTreeMap<String, String>,
+) -> Result<(), LifecycleError> {
+    match payload {
+        RoleEventPayload::PlanningSnapshotReturnedWithReview { decision } => {
+            let invalidated = historical_invalidated_rows(
+                &decision.discarded_action_ids,
+                Some(&decision.action.action_id),
+                actions,
+                receipts,
+            )?;
+            let reseeded = reseeded_action_rows_from_actions(
+                &decision
+                    .replacement_author
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            );
+            let review = ReviewReceiptView {
+                kind: ReviewReceiptKind::Planning,
+                disposition: ReviewReceiptDisposition::ChangesRequested,
+                frozen_basis_digest: decision.bindings.snapshot_digest.as_str().to_owned(),
+                evidence_id: decision.result.review_report.evidence_id.clone(),
+                finding_ids: decision.result.review_report.finding_ids.clone(),
+                finding_targets: decision
+                    .bindings
+                    .findings
+                    .iter()
+                    .map(|finding| {
+                        format!("{}#{}", finding.revision_path, finding.section_id.as_str())
+                    })
+                    .collect(),
+                invalidated: invalidated.clone(),
+                reseeded: reseeded.clone(),
+            };
+            let expected = submission_receipt_from_action(
+                &decision.action,
+                SubmissionDisposition::ChangesRequested,
+                AssignmentStateInput::CheckedOut,
+                AssignmentStateInput::Returned,
+                decision.result.workspace_cursor,
+                review,
+                invalidated,
+                reseeded,
+            )?;
+            require_historical_receipt(&decision.result.complete_result, expected)?;
+            if decision.command.result_digest != decision.result.complete_result.result_digest {
+                return Err(LifecycleError::Corrupt(
+                    "planning return command does not bind canonical receipt bytes".into(),
+                ));
+            }
+        }
+        RoleEventPayload::PlanningSnapshotAcceptedWithReview { decision } => {
+            let invalidated = historical_invalidated_rows(
+                &decision.invalidated_action_ids,
+                Some(&decision.action.action_id),
+                actions,
+                receipts,
+            )?;
+            let reseeded = reseeded_action_rows_from_actions(&decision.replacement_actions);
+            let review = ReviewReceiptView {
+                kind: ReviewReceiptKind::Planning,
+                disposition: ReviewReceiptDisposition::Clean,
+                frozen_basis_digest: decision.bindings.snapshot_digest.as_str().to_owned(),
+                evidence_id: decision.result.review_report.evidence_id.clone(),
+                finding_ids: decision.result.review_report.finding_ids.clone(),
+                finding_targets: decision
+                    .bindings
+                    .findings
+                    .iter()
+                    .map(|finding| {
+                        format!("{}#{}", finding.revision_path, finding.section_id.as_str())
+                    })
+                    .collect(),
+                invalidated: invalidated.clone(),
+                reseeded: reseeded.clone(),
+            };
+            let expected = submission_receipt_from_action(
+                &decision.action,
+                SubmissionDisposition::Accepted,
+                AssignmentStateInput::CheckedOut,
+                AssignmentStateInput::Accepted,
+                decision.result.workspace_cursor,
+                review,
+                invalidated,
+                reseeded,
+            )?;
+            require_historical_receipt(&decision.result.complete_result, expected).map_err(|_| {
+                LifecycleError::Corrupt(
+                    "planning promotion does not match its derived reconciliation or canonical submission receipt"
+                        .into(),
+                )
+            })?;
+            if decision.command.result_digest != decision.result.complete_result.result_digest {
+                return Err(LifecycleError::Corrupt(
+                    "planning acceptance command does not bind canonical receipt bytes".into(),
+                ));
+            }
+        }
+        RoleEventPayload::BoundaryReviewChangesRequested { correction } => {
+            let invalidated = historical_invalidated_rows(
+                &correction.invalidated_action_ids,
+                Some(&correction.action.action_id),
+                actions,
+                receipts,
+            )?;
+            let reseeded = reseeded_action_rows_from_actions(&correction.replacement_actions);
+            let review = ReviewReceiptView {
+                kind: ReviewReceiptKind::Boundary,
+                disposition: ReviewReceiptDisposition::ChangesRequested,
+                frozen_basis_digest: correction.review_decision.basis.basis_digest.clone(),
+                evidence_id: correction.review_decision.evidence_id.clone(),
+                finding_ids: correction.review_decision.finding_ids.clone(),
+                finding_targets: correction
+                    .review_decision
+                    .findings
+                    .iter()
+                    .map(|finding| format!("{}/g{}", finding.task_path, finding.task_generation))
+                    .collect(),
+                invalidated: invalidated.clone(),
+                reseeded: reseeded.clone(),
+            };
+            let expected = submission_receipt_from_action(
+                &correction.action,
+                SubmissionDisposition::ChangesRequested,
+                AssignmentStateInput::CheckedOut,
+                AssignmentStateInput::Returned,
+                workspace_sequence,
+                review,
+                invalidated,
+                reseeded,
+            )?;
+            require_historical_receipt(&correction.result.complete_result, expected)?;
+            if correction.command.result_digest != correction.result.complete_result.result_digest {
+                return Err(LifecycleError::Corrupt(
+                    "boundary changes command does not bind canonical receipt bytes".into(),
+                ));
+            }
+        }
+        RoleEventPayload::BoundaryReviewAccepted { decision } => {
+            let prior = latest_historical_action(actions, &decision.action.action_id)?;
+            let expected = boundary_accepted_submission_receipt(
+                prior,
+                &decision.action,
+                &decision.review_decision,
+                decision.complete_result.validate()?.workspace_cursor,
+            )?;
+            require_historical_receipt(&decision.complete_result, expected)?;
+            if decision.command.result_digest != decision.complete_result.result_digest {
+                return Err(LifecycleError::Corrupt(
+                    "boundary acceptance command does not bind canonical receipt bytes".into(),
+                ));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "canonical receipt reconstruction binds one action, transition, cursor, review, and ordered effects"
+)]
+fn submission_receipt_from_action(
+    action: &ActionRecord,
+    outcome: SubmissionDisposition,
+    before: AssignmentStateInput,
+    after: AssignmentStateInput,
+    workspace_cursor: u64,
+    review_receipt: ReviewReceiptView,
+    invalidated: Vec<InvalidatedReviewView>,
+    reseeded: Vec<ReseededActionView>,
+) -> Result<SubmissionReceipt, LifecycleError> {
+    Ok(SubmissionReceipt {
+        operation: SubmittedOperation::Submitted,
+        path: action.target_path.to_string(),
+        generation: action.generation,
+        assignment_id: action
+            .assignment_id
+            .as_ref()
+            .ok_or_else(|| LifecycleError::Corrupt("review receipt has no assignment".into()))?
+            .to_string(),
+        outcome,
+        before: AssignmentStateView {
+            role: action.role.into(),
+            action: action.action.into(),
+            stage: action.stage.into(),
+            state: before,
+        },
+        after: AssignmentStateView {
+            role: action.role.into(),
+            action: action.action.into(),
+            stage: action.stage.into(),
+            state: after,
+        },
+        workspace_cursor,
+        review_receipt: Some(review_receipt),
+        invalidated,
+        reseeded,
+        prompt_request: None,
+    })
+}
+
+fn update_historical_review_receipts(
+    payload: &RoleEventPayload,
+    receipts: &mut BTreeMap<String, String>,
+) {
+    let invalidated = match payload {
+        RoleEventPayload::AssignmentCheckedOut { action, .. } => {
+            receipts.remove(&action.action_id);
+            return;
+        }
+        RoleEventPayload::AssignmentTransitioned {
+            invalidated_action_ids,
+            review_decision,
+            ..
+        } => {
+            if let Some(decision) = review_decision {
+                receipts.insert(decision.action_id.clone(), decision.receipt_id.clone());
+            }
+            invalidated_action_ids.as_slice()
+        }
+        RoleEventPayload::BoundaryReviewChangesRequested { correction } => {
+            for action_id in &correction.invalidated_action_ids {
+                receipts.remove(action_id);
+            }
+            receipts.insert(
+                correction.review_decision.action_id.clone(),
+                correction.review_decision.receipt_id.clone(),
+            );
+            return;
+        }
+        RoleEventPayload::BoundaryReviewAccepted { decision } => {
+            receipts.insert(
+                decision.review_decision.action_id.clone(),
+                decision.review_decision.receipt_id.clone(),
+            );
+            return;
+        }
+        RoleEventPayload::PlanningSnapshotAcceptedWithReview { decision } => {
+            decision.invalidated_action_ids.as_slice()
+        }
+        RoleEventPayload::PlanningSnapshotAccepted {
+            invalidated_action_ids,
+            ..
+        }
+        | RoleEventPayload::AcceptedReopened {
+            invalidated_action_ids,
+            ..
+        } => invalidated_action_ids.as_slice(),
+        _ => &[],
+    };
+    for action_id in invalidated {
+        receipts.remove(action_id);
+    }
 }
 
 fn collect_role_payload_actions(
@@ -2578,6 +3044,135 @@ pub(super) async fn corrupt_latest_structured_review_result_for_test(
                 Value::Text(payload_json),
                 Value::Text(command_digest),
                 Value::Integer(to_i64(sequence)?),
+            ],
+        )
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy)]
+pub(super) enum SubmissionReceiptTestCorruption {
+    NestedReceipt,
+    CanonicalSubstitution,
+    OrderedRows,
+    RowOmission,
+}
+
+#[cfg(test)]
+pub(super) async fn corrupt_latest_submission_receipt_for_test(
+    database: &Database,
+    command_kind: &str,
+    corruption: SubmissionReceiptTestCorruption,
+) -> Result<(), LifecycleError> {
+    let connection = database.connect()?;
+    let mut rows = connection
+        .sql_query(
+            "SELECT sequence, payload_json FROM coordination_role_events
+             WHERE command_kind = ? ORDER BY sequence DESC LIMIT 1",
+            vec![Value::Text(command_kind.to_owned())],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("test fixture has no submission receipt to corrupt".into())
+    })?;
+    let sequence = row.get::<i64>(0)?;
+    let mut payload = serde_json::from_str::<serde_json::Value>(&row.get::<String>(1)?)?;
+    let (artifact_path, command_path) = match command_kind {
+        "planning_snapshot_returned_with_review" | "planning_snapshot_accepted_with_review" => (
+            ["decision", "result", "complete_result"].as_slice(),
+            ["decision", "command"].as_slice(),
+        ),
+        "boundary_review_changes_requested" => (
+            ["correction", "result", "complete_result"].as_slice(),
+            ["correction", "command"].as_slice(),
+        ),
+        "boundary_review_accepted" => (
+            ["decision", "complete_result"].as_slice(),
+            ["decision", "command"].as_slice(),
+        ),
+        _ => {
+            return Err(LifecycleError::Corrupt(
+                "test corruption selected a non-submission event".into(),
+            ));
+        }
+    };
+    let mut artifact = &mut payload;
+    for segment in artifact_path {
+        artifact = artifact.get_mut(*segment).ok_or_else(|| {
+            LifecycleError::Corrupt("test submission artifact path is missing".into())
+        })?;
+    }
+    let result_json = artifact
+        .get("result_json")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| LifecycleError::Corrupt("test submission result JSON is missing".into()))?;
+    let mut receipt = serde_json::from_str::<serde_json::Value>(result_json)?;
+    match corruption {
+        SubmissionReceiptTestCorruption::NestedReceipt => {
+            receipt["review_receipt"]["frozen_basis_digest"] =
+                serde_json::json!(format!("sha256:{}", "e".repeat(64)));
+        }
+        SubmissionReceiptTestCorruption::CanonicalSubstitution => {
+            receipt["assignment_id"] = serde_json::json!(Uuid::now_v7().to_string());
+        }
+        SubmissionReceiptTestCorruption::OrderedRows => {
+            let rows = receipt["invalidated"].as_array_mut().ok_or_else(|| {
+                LifecycleError::Corrupt("test receipt has no invalidated rows".into())
+            })?;
+            if rows.len() < 2 {
+                return Err(LifecycleError::Corrupt(
+                    "test receipt has too few rows to reorder".into(),
+                ));
+            }
+            rows.reverse();
+            receipt["review_receipt"]["invalidated"] = serde_json::Value::Array(rows.clone());
+        }
+        SubmissionReceiptTestCorruption::RowOmission => {
+            let rows = receipt["invalidated"].as_array_mut().ok_or_else(|| {
+                LifecycleError::Corrupt("test receipt has no invalidated rows".into())
+            })?;
+            rows.pop()
+                .ok_or_else(|| LifecycleError::Corrupt("test receipt has no row to omit".into()))?;
+            receipt["review_receipt"]["invalidated"] = serde_json::Value::Array(rows.clone());
+        }
+    }
+    let result = serde_json::from_value::<SubmissionReceipt>(receipt)?;
+    let result_json = serde_json::to_string(&result)?;
+    let result_digest = sha256::digest_hex(result_json.as_bytes());
+    artifact["result_json"] = serde_json::Value::String(result_json);
+    artifact["result_digest"] = serde_json::Value::String(result_digest.clone());
+    let mut command = &mut payload;
+    for segment in command_path {
+        command = command.get_mut(*segment).ok_or_else(|| {
+            LifecycleError::Corrupt("test submission command path is missing".into())
+        })?;
+    }
+    command["result_digest"] = serde_json::Value::String(result_digest);
+    let payload = serde_json::from_value::<RoleEventPayload>(payload)?;
+    let command_json = if let Some(command) = payload.authored_planning_review_command() {
+        serde_json::to_string(command)?
+    } else if let Some((_, _, command)) = payload.boundary_review_command()? {
+        command
+    } else {
+        return Err(LifecycleError::Corrupt(
+            "test submission command relation is missing".into(),
+        ));
+    };
+    let payload_json = serde_json::to_string(&payload)?;
+    let command_digest = sha256::digest_hex(command_json.as_bytes());
+    connection
+        .sql_execute_batch("DROP TRIGGER coordination_role_events_no_update;")
+        .await?;
+    connection
+        .sql_execute(
+            "UPDATE coordination_role_events
+             SET command_json = ?, command_digest = ?, payload_json = ? WHERE sequence = ?",
+            vec![
+                Value::Text(command_json),
+                Value::Text(command_digest),
+                Value::Text(payload_json),
+                Value::Integer(sequence),
             ],
         )
         .await?;
@@ -4344,10 +4939,115 @@ impl CoordinationStore {
         )
         .await?
         .complete_result
-        .ok_or_else(|| {
-            LifecycleError::Corrupt("boundary submission has no complete receipt".into())
-        })
-        .map(|receipt| *receipt)
+        .validate()
+    }
+
+    pub(super) async fn transition_boundary_review_accepted_closed(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        generation: u64,
+        context_digest: &ContextDigest,
+        max_response_bytes: usize,
+    ) -> Result<SubmissionReceipt, LifecycleError> {
+        let mut command = BoundaryAcceptedCommand {
+            workspace_id: workspace_id.clone(),
+            review_path: path.clone(),
+            review_generation: generation,
+            context_digest: context_digest.clone(),
+            result_digest: String::new(),
+        };
+        let _writer = self.writer.lock().await;
+        let mut connection = self.database.connect()?;
+        let transaction = begin_role_event_mutation(
+            &mut connection,
+            MutationClassification::LifecycleAssignmentTransitioned,
+        )
+        .await?;
+        let attempt = async {
+            if let Some(receipt) = boundary_accepted_retry(&transaction, &command).await? {
+                preflight_submission_receipt(&receipt, max_response_bytes)?;
+                return Ok(receipt);
+            }
+            let mut action =
+                action_for_request(&transaction, workspace_id, path, generation, context_digest)
+                    .await?;
+            validate_assignment_identity(&transaction, &action, generation, context_digest).await?;
+            require_action_mutation_allowed(&transaction, &action).await?;
+            if !is_boundary_review(&action) || action.state != StoredAssignmentState::Completed {
+                return Err(LifecycleError::InvalidReviewDecision(
+                    "accepted requires one completed boundary review".into(),
+                ));
+            }
+            let assignment_id = action.assignment_id.as_ref().ok_or_else(|| {
+                LifecycleError::Corrupt("accepted boundary review has no assignment".into())
+            })?;
+            let frozen = read_frozen_context(&transaction, assignment_id).await?;
+            self.require_terminal_verification_gate(&action, &frozen)
+                .await?;
+            let prior_action = action.clone();
+            action.state = StoredAssignmentState::Accepted;
+            let review_decision =
+                freeze_accepted_review_decision(&transaction, workspace_id, &action).await?;
+            let mut derived_actions = Vec::new();
+            if action.target_path.kind() == EntityKind::Task
+                && let Some(mut implementation) =
+                    completed_implementation(&transaction, workspace_id, path).await?
+            {
+                implementation.state = StoredAssignmentState::Accepted;
+                derived_actions.push(implementation);
+            }
+            let lifecycle_advance =
+                lifecycle_advance_after(&transaction, &action, &derived_actions, context_digest)
+                    .await?;
+            let workspace_cursor = workspace_allocation_cursor(&transaction, workspace_id)
+                .await?
+                .get();
+            let complete = boundary_accepted_submission_receipt(
+                &prior_action,
+                &action,
+                &review_decision,
+                workspace_cursor,
+            )?;
+            preflight_submission_receipt(&complete, max_response_bytes)?;
+            let complete_result = CanonicalSubmissionReceipt::new(&complete)?;
+            command
+                .result_digest
+                .clone_from(&complete_result.result_digest);
+            let decision = BoundaryReviewAccepted {
+                command: command.clone(),
+                complete_result,
+                action,
+                derived_actions,
+                lifecycle_advance,
+                review_decision,
+            };
+            validate_boundary_accepted_authority(&transaction, workspace_id, &decision).await?;
+            let payload = RoleEventPayload::BoundaryReviewAccepted {
+                decision: Box::new(decision),
+            };
+            append_role_event_in_transaction(
+                &transaction,
+                workspace_id,
+                "boundary_review_accepted",
+                path,
+                &command,
+                &payload,
+            )
+            .await?;
+            Ok(complete)
+        }
+        .await;
+        match attempt {
+            Ok(result) => {
+                transaction.commit().await?;
+                Ok(result)
+            }
+            Err(error) => {
+                transaction.rollback().await?;
+                Err(error)
+            }
+        }
     }
 
     async fn transition_boundary_review_changes_requested_inner(
@@ -4359,7 +5059,7 @@ impl CoordinationStore {
         findings: Vec<BoundaryReviewFindingInput>,
         max_response_bytes: usize,
     ) -> Result<BoundaryChangesRequestedReceipt, LifecycleError> {
-        let command = normalize_boundary_changes_command(
+        let mut command = normalize_boundary_changes_command(
             workspace_id,
             path,
             generation,
@@ -4569,7 +5269,10 @@ impl CoordinationStore {
                     .map(|replacement| replacement.action_id.clone())
                     .collect(),
                 workspace_cursor,
-                complete_result: None,
+                complete_result: CanonicalSubmissionReceipt {
+                    result_json: String::new(),
+                    result_digest: String::new(),
+                },
             };
             let mut correction = BoundaryReviewChangesRequested {
                 command: command.clone(),
@@ -4585,7 +5288,14 @@ impl CoordinationStore {
             let complete =
                 boundary_submission_receipt(&transaction, workspace_id, &correction).await?;
             preflight_submission_receipt(&complete, max_response_bytes)?;
-            correction.result.complete_result = Some(Box::new(complete));
+            correction.result.complete_result = CanonicalSubmissionReceipt::new(&complete)?;
+            correction
+                .command
+                .result_digest
+                .clone_from(&correction.result.complete_result.result_digest);
+            command
+                .result_digest
+                .clone_from(&correction.result.complete_result.result_digest);
             let payload = RoleEventPayload::BoundaryReviewChangesRequested {
                 correction: Box::new(correction.clone()),
             };
@@ -6627,6 +7337,7 @@ async fn append_role_event_with_id_in_transaction<C: Serialize>(
         Vec::new(),
     )
     .await?;
+    let payload_json = serde_json::to_string(payload)?;
     connection
         .sql_execute(
             "INSERT INTO coordination_role_events (
@@ -6642,7 +7353,7 @@ async fn append_role_event_with_id_in_transaction<C: Serialize>(
                 Value::Text(command_kind.to_owned()),
                 Value::Text(subject.to_string()),
                 Value::Text(command_json),
-                Value::Text(serde_json::to_string(payload)?),
+                Value::Text(payload_json),
             ],
         )
         .await?;
@@ -6921,6 +7632,17 @@ async fn apply_role_payload(
                 connection,
                 workspace_id,
                 correction,
+                event_id,
+                event_sequence,
+                workspace_sequence,
+            )
+            .await?;
+        }
+        RoleEventPayload::BoundaryReviewAccepted { decision } => {
+            apply_boundary_review_accepted(
+                connection,
+                workspace_id,
+                decision,
                 event_id,
                 event_sequence,
                 workspace_sequence,
@@ -7248,6 +7970,7 @@ async fn apply_boundary_review_changes_requested(
     validate_boundary_correction_shape(correction)?;
     if correction.command.workspace_id != *workspace_id
         || correction.result.workspace_cursor != workspace_sequence
+        || correction.command.result_digest != correction.result.complete_result.result_digest
     {
         return Err(LifecycleError::Corrupt(
             "boundary correction workspace authority diverges".into(),
@@ -7281,6 +8004,37 @@ async fn apply_boundary_review_changes_requested(
         .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
         review_graph_storage::persist_in_transaction(connection, &mutation).await?;
     }
+    Ok(())
+}
+
+async fn apply_boundary_review_accepted(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    decision: &BoundaryReviewAccepted,
+    event_id: &EventId,
+    event_sequence: u64,
+    _workspace_sequence: u64,
+) -> Result<(), LifecycleError> {
+    validate_boundary_accepted_authority(connection, workspace_id, decision).await?;
+    reducer::assignments_dependencies::apply_assignment_transitioned(
+        connection,
+        workspace_id,
+        reducer::assignments_dependencies::AssignmentTransitionRef {
+            action: &decision.action,
+            derived_actions: &decision.derived_actions,
+            invalidated_action_ids: &[],
+            lifecycle_advance: decision.lifecycle_advance.as_ref(),
+        },
+        event_sequence,
+    )
+    .await?;
+    let mutation = ReviewGraphMutation::new(
+        workspace_id.clone(),
+        format!("role-boundary-accepted-{event_id}"),
+        ReviewGraphFact::ReviewDecision(decision.review_decision.clone()),
+    )
+    .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+    review_graph_storage::persist_in_transaction(connection, &mutation).await?;
     Ok(())
 }
 
@@ -9562,6 +10316,7 @@ fn normalize_boundary_changes_command(
         review_generation,
         context_digest: context_digest.clone(),
         findings,
+        result_digest: String::new(),
     })
 }
 
@@ -9569,11 +10324,14 @@ async fn boundary_changes_requested_retry(
     connection: &Connection,
     command: &BoundaryChangesRequestedCommand,
 ) -> Result<Option<BoundaryChangesRequestedReceipt>, LifecycleError> {
+    validate_submission_receipts_read_only(connection).await?;
     let mut rows = connection
         .sql_query(
-            "SELECT workspace_sequence, command_json, payload_json
+            "SELECT workspace_sequence, command_kind, command_json, payload_json
              FROM coordination_role_events
-             WHERE workspace_id = ? AND command_kind = 'boundary_review_changes_requested'
+             WHERE workspace_id = ?
+               AND command_kind IN ('boundary_review_changes_requested',
+                                    'boundary_review_accepted')
                AND subject_path = ?
              ORDER BY workspace_sequence",
             vec![
@@ -9583,17 +10341,32 @@ async fn boundary_changes_requested_retry(
         )
         .await?;
     while let Some(row) = rows.next().await? {
+        let command_kind = row.get::<String>(1)?;
+        if command_kind == "boundary_review_accepted" {
+            let stored = serde_json::from_str::<BoundaryAcceptedCommand>(&row.get::<String>(2)?)?;
+            if stored.review_generation == command.review_generation
+                && stored.context_digest == command.context_digest
+            {
+                return Err(LifecycleError::ReplayConflict);
+            }
+            continue;
+        }
         let stored =
-            serde_json::from_str::<BoundaryChangesRequestedCommand>(&row.get::<String>(1)?)?;
+            serde_json::from_str::<BoundaryChangesRequestedCommand>(&row.get::<String>(2)?)?;
         if stored.review_generation != command.review_generation
             || stored.context_digest != command.context_digest
         {
             continue;
         }
-        if stored != *command {
+        if stored.workspace_id != command.workspace_id
+            || stored.review_path != command.review_path
+            || stored.review_generation != command.review_generation
+            || stored.context_digest != command.context_digest
+            || stored.findings != command.findings
+        {
             return Err(LifecycleError::ReplayConflict);
         }
-        let payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(2)?)?;
+        let payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(3)?)?;
         let RoleEventPayload::BoundaryReviewChangesRequested { correction } = payload else {
             return Err(LifecycleError::Corrupt(
                 "boundary review receipt resolves to the wrong role event".into(),
@@ -9601,6 +10374,7 @@ async fn boundary_changes_requested_retry(
         };
         if correction.command != stored
             || correction.result.workspace_cursor != from_i64(row.get::<i64>(0)?)?
+            || correction.command.result_digest != correction.result.complete_result.result_digest
         {
             return Err(LifecycleError::Corrupt(
                 "boundary review command and receipt diverge".into(),
@@ -9671,6 +10445,200 @@ async fn boundary_submission_receipt(
         reseeded,
         prompt_request: None,
     })
+}
+
+fn boundary_accepted_submission_receipt(
+    prior_action: &ActionRecord,
+    accepted_action: &ActionRecord,
+    decision: &ReviewDecisionFact,
+    workspace_cursor: u64,
+) -> Result<SubmissionReceipt, LifecycleError> {
+    if prior_action.action_id != accepted_action.action_id
+        || prior_action.assignment_id != accepted_action.assignment_id
+        || prior_action.state != StoredAssignmentState::Completed
+        || accepted_action.state != StoredAssignmentState::Accepted
+        || decision.action_id != accepted_action.action_id
+        || decision.disposition != ReviewDisposition::Accepted
+        || !decision.findings.is_empty()
+        || !decision.finding_ids.is_empty()
+    {
+        return Err(LifecycleError::Corrupt(
+            "accepted boundary receipt authority is inconsistent".into(),
+        ));
+    }
+    let review_receipt = ReviewReceiptView {
+        kind: ReviewReceiptKind::Boundary,
+        disposition: ReviewReceiptDisposition::Clean,
+        frozen_basis_digest: decision.basis.basis_digest.clone(),
+        evidence_id: decision.evidence_id.clone(),
+        finding_ids: Vec::new(),
+        finding_targets: Vec::new(),
+        invalidated: Vec::new(),
+        reseeded: Vec::new(),
+    };
+    Ok(SubmissionReceipt {
+        operation: SubmittedOperation::Submitted,
+        path: accepted_action.target_path.to_string(),
+        generation: accepted_action.generation,
+        assignment_id: accepted_action
+            .assignment_id
+            .as_ref()
+            .ok_or_else(|| LifecycleError::Corrupt("boundary review has no assignment".into()))?
+            .to_string(),
+        outcome: SubmissionDisposition::Accepted,
+        before: AssignmentStateView {
+            role: prior_action.role.into(),
+            action: prior_action.action.into(),
+            stage: prior_action.stage.into(),
+            state: AssignmentStateInput::Completed,
+        },
+        after: AssignmentStateView {
+            role: accepted_action.role.into(),
+            action: accepted_action.action.into(),
+            stage: accepted_action.stage.into(),
+            state: AssignmentStateInput::Accepted,
+        },
+        workspace_cursor,
+        review_receipt: Some(review_receipt),
+        invalidated: Vec::new(),
+        reseeded: Vec::new(),
+        prompt_request: None,
+    })
+}
+
+async fn validate_boundary_accepted_authority(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    decision: &BoundaryReviewAccepted,
+) -> Result<SubmissionReceipt, LifecycleError> {
+    if decision.command.workspace_id != *workspace_id
+        || decision.command.review_path != decision.action.target_path
+        || decision.command.review_generation != decision.action.generation
+        || decision.command.result_digest != decision.complete_result.result_digest
+        || !is_boundary_review(&decision.action)
+        || decision.action.state != StoredAssignmentState::Accepted
+    {
+        return Err(LifecycleError::Corrupt(
+            "accepted boundary event command and action disagree".into(),
+        ));
+    }
+    let prior = action_for_request(
+        connection,
+        workspace_id,
+        &decision.command.review_path,
+        decision.command.review_generation,
+        &decision.command.context_digest,
+    )
+    .await?;
+    let mut expected_action = prior.clone();
+    expected_action.state = StoredAssignmentState::Accepted;
+    if prior.state != StoredAssignmentState::Completed || expected_action != decision.action {
+        return Err(LifecycleError::Corrupt(
+            "accepted boundary event differs from the prior assignment".into(),
+        ));
+    }
+    let expected_decision =
+        freeze_accepted_review_decision(connection, workspace_id, &decision.action).await?;
+    if expected_decision != decision.review_decision {
+        return Err(LifecycleError::Corrupt(
+            "accepted boundary review differs from frozen review and Git authority".into(),
+        ));
+    }
+    let mut expected_derived = Vec::new();
+    if decision.action.target_path.kind() == EntityKind::Task
+        && let Some(mut implementation) =
+            completed_implementation(connection, workspace_id, &decision.action.target_path).await?
+    {
+        implementation.state = StoredAssignmentState::Accepted;
+        expected_derived.push(implementation);
+    }
+    if expected_derived != decision.derived_actions {
+        return Err(LifecycleError::Corrupt(
+            "accepted boundary derived actions differ from prior projection".into(),
+        ));
+    }
+    let expected_advance = lifecycle_advance_after(
+        connection,
+        &decision.action,
+        &decision.derived_actions,
+        &decision.command.context_digest,
+    )
+    .await?;
+    if expected_advance != decision.lifecycle_advance {
+        return Err(LifecycleError::Corrupt(
+            "accepted boundary lifecycle transition differs from prior projection".into(),
+        ));
+    }
+    let workspace_cursor = workspace_allocation_cursor(connection, workspace_id)
+        .await?
+        .get();
+    let expected = boundary_accepted_submission_receipt(
+        &prior,
+        &decision.action,
+        &decision.review_decision,
+        workspace_cursor,
+    )?;
+    decision.complete_result.require_exact(&expected)?;
+    Ok(expected)
+}
+
+async fn boundary_accepted_retry(
+    connection: &Connection,
+    command: &BoundaryAcceptedCommand,
+) -> Result<Option<SubmissionReceipt>, LifecycleError> {
+    validate_submission_receipts_read_only(connection).await?;
+    let mut rows = connection
+        .sql_query(
+            "SELECT command_kind, command_json, payload_json
+             FROM coordination_role_events
+             WHERE workspace_id = ? AND subject_path = ?
+               AND command_kind IN ('boundary_review_accepted',
+                                    'boundary_review_changes_requested')
+             ORDER BY workspace_sequence",
+            vec![
+                Value::Text(command.workspace_id.to_string()),
+                Value::Text(command.review_path.to_string()),
+            ],
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        let kind = row.get::<String>(0)?;
+        if kind == "boundary_review_changes_requested" {
+            let stored =
+                serde_json::from_str::<BoundaryChangesRequestedCommand>(&row.get::<String>(1)?)?;
+            if stored.review_generation == command.review_generation
+                && stored.context_digest == command.context_digest
+            {
+                return Err(LifecycleError::ReplayConflict);
+            }
+            continue;
+        }
+        let stored = serde_json::from_str::<BoundaryAcceptedCommand>(&row.get::<String>(1)?)?;
+        if stored.review_generation != command.review_generation
+            || stored.context_digest != command.context_digest
+        {
+            continue;
+        }
+        if stored.workspace_id != command.workspace_id || stored.review_path != command.review_path
+        {
+            return Err(LifecycleError::ReplayConflict);
+        }
+        let payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(2)?)?;
+        let RoleEventPayload::BoundaryReviewAccepted { decision } = payload else {
+            return Err(LifecycleError::Corrupt(
+                "accepted boundary retry resolves to a different event".into(),
+            ));
+        };
+        if decision.command != stored
+            || decision.command.result_digest != decision.complete_result.result_digest
+        {
+            return Err(LifecycleError::Corrupt(
+                "accepted boundary command and canonical receipt disagree".into(),
+            ));
+        }
+        return decision.complete_result.validate().map(Some);
+    }
+    Ok(None)
 }
 
 async fn validate_boundary_finding_targets(

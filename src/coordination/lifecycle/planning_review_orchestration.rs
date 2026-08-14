@@ -26,6 +26,7 @@ pub(in crate::coordination::lifecycle) struct AuthoredPlanningReviewCommand {
     pub(in crate::coordination::lifecycle) outcome: SubmissionOutcome,
     pub(in crate::coordination::lifecycle) summary: Option<String>,
     pub(in crate::coordination::lifecycle) review_report: PlanningReviewReportInput,
+    pub(in crate::coordination::lifecycle) result_digest: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,8 +70,7 @@ pub(in crate::coordination::lifecycle) struct StoredPlanningReviewResult {
     pub(in crate::coordination::lifecycle) context_digest: Option<String>,
     pub(in crate::coordination::lifecycle) detail: String,
     pub(in crate::coordination::lifecycle) review_report: PlanningReviewReceiptView,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(in crate::coordination::lifecycle) complete_result: Option<Box<SubmissionReceipt>>,
+    pub(in crate::coordination::lifecycle) complete_result: CanonicalSubmissionReceipt,
 }
 
 impl StoredPlanningReviewResult {
@@ -170,6 +170,7 @@ async fn lookup_receipt(
     retry_key: &str,
     requested_digest: &str,
 ) -> Result<ReceiptLookup, LifecycleError> {
+    super::validate_submission_receipts_read_only(connection).await?;
     let mut rows = connection
         .sql_query(
             "SELECT command_kind, payload_json
@@ -238,10 +239,12 @@ async fn lookup_receipt(
     .ok_or_else(|| LifecycleError::Corrupt("stored planning-review retry has no report".into()))?;
     let receipt = NormalizedPlanningReviewReceipt::try_from(result.review_report.clone())
         .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+    result.complete_result.validate()?;
     if stored_command.outcome != expected_outcome
         || stored_command.review_report != normalized_report.to_input()
         || stored_command.request_digest
             != request_digest(&normalized_report, stored_command.outcome)?
+        || stored_command.result_digest != result.complete_result.result_digest
         || stored_command.path != *path
         || stored_command.generation != bindings.generation
         || stored_command.context_digest != bindings.context_digest
@@ -286,6 +289,7 @@ fn normalized_command(
         outcome,
         summary: None,
         review_report: report.to_input(),
+        result_digest: String::new(),
     })
 }
 
@@ -306,7 +310,10 @@ async fn public_result(
         context_digest: Some(context_digest.as_str().to_owned()),
         detail: receipt.disposition().to_string(),
         review_report: receipt.to_view(),
-        complete_result: None,
+        complete_result: CanonicalSubmissionReceipt {
+            result_json: String::new(),
+            result_digest: String::new(),
+        },
     })
 }
 
@@ -314,7 +321,7 @@ async fn public_result(
     clippy::too_many_arguments,
     reason = "the complete planning receipt binds its transition and ordered effects"
 )]
-async fn planning_submission_receipt(
+pub(in crate::coordination::lifecycle) async fn planning_submission_receipt(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     action: &ActionRecord,
@@ -474,10 +481,7 @@ impl CoordinationStore {
         )
         .await?
         .complete_result
-        .ok_or_else(|| {
-            LifecycleError::Corrupt("planning submission has no complete receipt".into())
-        })
-        .map(|receipt| *receipt)
+        .validate()
     }
 
     #[expect(
@@ -736,18 +740,6 @@ impl CoordinationStore {
                         lifecycle_resume,
                         parent_reauthoring: parent_reauthoring.map(Box::new),
                     };
-                    reducer::planning_review::validate_returned_with_review(
-                        &transaction,
-                        workspace_id,
-                        &decision,
-                    )
-                    .await?;
-                    release_git_reservation_in_transaction(
-                        &transaction,
-                        &assignment_id,
-                        ReservationRelease::CheckIn,
-                    )
-                    .await?;
                     let replacement_actions = decision
                         .replacement_author
                         .iter()
@@ -765,7 +757,23 @@ impl CoordinationStore {
                     )
                     .await?;
                     preflight_submission_receipt(&complete, max_response_bytes)?;
-                    decision.result.complete_result = Some(Box::new(complete));
+                    decision.result.complete_result = CanonicalSubmissionReceipt::new(&complete)?;
+                    decision
+                        .command
+                        .result_digest
+                        .clone_from(&decision.result.complete_result.result_digest);
+                    reducer::planning_review::validate_returned_with_review(
+                        &transaction,
+                        workspace_id,
+                        &decision,
+                    )
+                    .await?;
+                    release_git_reservation_in_transaction(
+                        &transaction,
+                        &assignment_id,
+                        ReservationRelease::CheckIn,
+                    )
+                    .await?;
                     let event_command = decision.command.clone();
                     let payload = RoleEventPayload::PlanningSnapshotReturnedWithReview {
                         decision: Box::new(decision.clone()),
@@ -888,6 +896,23 @@ impl CoordinationStore {
                         lifecycle_advance,
                         parent_reauthoring: parent_reconciliation,
                     };
+                    let complete = planning_submission_receipt(
+                        &transaction,
+                        workspace_id,
+                        &decision.action,
+                        &decision.bindings,
+                        &decision.result,
+                        &decision.invalidated_action_ids,
+                        &decision.replacement_actions,
+                        SubmissionDisposition::Accepted,
+                    )
+                    .await?;
+                    preflight_submission_receipt(&complete, max_response_bytes)?;
+                    decision.result.complete_result = CanonicalSubmissionReceipt::new(&complete)?;
+                    decision
+                        .command
+                        .result_digest
+                        .clone_from(&decision.result.complete_result.result_digest);
                     reducer::planning_review::validate_accepted_with_review(
                         &transaction,
                         workspace_id,
@@ -902,19 +927,6 @@ impl CoordinationStore {
                         )
                         .await?;
                     }
-                    let complete = planning_submission_receipt(
-                        &transaction,
-                        workspace_id,
-                        &decision.action,
-                        &decision.bindings,
-                        &decision.result,
-                        &decision.invalidated_action_ids,
-                        &decision.replacement_actions,
-                        SubmissionDisposition::Accepted,
-                    )
-                    .await?;
-                    preflight_submission_receipt(&complete, max_response_bytes)?;
-                    decision.result.complete_result = Some(Box::new(complete));
                     let event_command = decision.command.clone();
                     let payload = RoleEventPayload::PlanningSnapshotAcceptedWithReview {
                         decision: Box::new(decision.clone()),

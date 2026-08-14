@@ -3,9 +3,10 @@ use super::support::{caller_workspace, tool_failure_json};
 use super::*;
 use crate::coordination::role::control_contract::CoordinatorSubmitRequest;
 use crate::coordination::{
+    lifecycle::{SubmissionReceiptTestCorruption, corrupt_latest_submission_receipt_for_test},
     mcp::{CoordinationServiceConfig, DashboardInfo},
     review_graph_storage,
-    review_graph_tests::lifecycle_boundary_fixture,
+    review_graph_tests::{lifecycle_boundary_fixture, lifecycle_boundary_fixture_isolated},
     role_tests::PolicyRepository,
 };
 
@@ -214,6 +215,51 @@ fn boundary_changes_request(
     .expect("boundary changes request")
 }
 
+fn boundary_accepted_request(assignment: &AssignmentView) -> CoordinatorSubmitRequest {
+    serde_json::from_value(serde_json::json!({
+        "path": assignment.path,
+        "generation": assignment.generation,
+        "context_digest": assignment.context_digest,
+        "outcome": {
+            "disposition": "accepted",
+            "report": {"kind": "boundary", "disposition": "clean"}
+        }
+    }))
+    .expect("boundary accepted request")
+}
+
+async fn complete_boundary_review(
+    service: &CoordinationService,
+    workspace_id: &WorkspaceId,
+    assignment: &AssignmentView,
+) {
+    service
+        .store
+        .transition_assignment(
+            workspace_id,
+            &HierarchyPath::parse(&assignment.path).expect("boundary path"),
+            assignment.generation,
+            &ContextDigest::parse(&assignment.context_digest).expect("boundary context"),
+            SubmissionOutcome::Completed,
+        )
+        .await
+        .expect("boundary review completion");
+}
+
+async fn boundary_accepted_receipt_size() -> usize {
+    let (service, workspace_id, repository, assignment, _) = boundary_fixture().await;
+    complete_boundary_review(&service, &workspace_id, &assignment).await;
+    let caller =
+        caller_workspace(&repository.path().canonicalize().expect("boundary worktree")).await;
+    let receipt = service
+        .submit_closed(boundary_accepted_request(&assignment), &caller)
+        .await
+        .expect("boundary accepted calibration receipt");
+    serde_json::to_vec(&receipt)
+        .expect("boundary accepted receipt bytes")
+        .len()
+}
+
 async fn boundary_receipt_size(finding_count: usize) -> usize {
     let (service, _workspace_id, repository, assignment, targets) = boundary_fixture().await;
     let caller =
@@ -394,6 +440,175 @@ async fn boundary_changes_requested_response_overflow_rolls_back_and_smaller_ret
         serde_json::to_vec(&retry).unwrap(),
         serde_json::to_vec(&committed).unwrap()
     );
+}
+
+#[tokio::test]
+async fn boundary_accepted_response_overflow_rolls_back_before_clean_retry_commits() {
+    let limit = boundary_accepted_receipt_size()
+        .await
+        .checked_sub(1)
+        .expect("accepted boundary receipt is nonempty");
+    let (service, workspace_id, repository, assignment, _) = boundary_fixture().await;
+    complete_boundary_review(&service, &workspace_id, &assignment).await;
+    let before = submission_atomic_state(&service, &workspace_id).await;
+    let caller =
+        caller_workspace(&repository.path().canonicalize().expect("boundary worktree")).await;
+    let request = boundary_accepted_request(&assignment);
+    let error = service
+        .submit_closed_with_max_response_bytes(request.clone(), &caller, limit)
+        .await
+        .expect_err("oversized accepted boundary receipt");
+    assert_eq!(tool_failure_json(error)["code"], "response_too_large");
+    assert_eq!(
+        submission_atomic_state(&service, &workspace_id).await,
+        before
+    );
+    service
+        .store
+        .rebuild_projections()
+        .await
+        .expect("rebuild after accepted boundary overflow");
+    assert_eq!(
+        submission_atomic_state(&service, &workspace_id).await,
+        before
+    );
+
+    let committed = service
+        .submit_closed(request.clone(), &caller)
+        .await
+        .expect("accepted boundary retry");
+    service
+        .store
+        .rebuild_projections()
+        .await
+        .expect("rebuild committed accepted boundary receipt");
+    let retry = service
+        .submit_closed(request, &caller)
+        .await
+        .expect("accepted boundary commit-before-ack retry");
+    assert_eq!(
+        serde_json::to_vec(&retry).unwrap(),
+        serde_json::to_vec(&committed).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn boundary_canonical_submission_receipt_corruption_fails_live_restart_and_rebuild() {
+    for corruption in [
+        SubmissionReceiptTestCorruption::OrderedRows,
+        SubmissionReceiptTestCorruption::RowOmission,
+    ] {
+        let (service, workspace_id, repository, assignment, targets) = boundary_fixture().await;
+        let caller =
+            caller_workspace(&repository.path().canonicalize().expect("boundary worktree")).await;
+        let request = boundary_changes_request(&assignment, &targets);
+        service
+            .submit_closed(request.clone(), &caller)
+            .await
+            .expect("boundary changes decision");
+        corrupt_latest_submission_receipt_for_test(
+            &service.store.database,
+            "boundary_review_changes_requested",
+            corruption,
+        )
+        .await
+        .expect("canonical boundary receipt corruption");
+        let before = submission_atomic_state(&service, &workspace_id).await;
+        assert!(service.submit_closed(request, &caller).await.is_err());
+        assert_eq!(
+            submission_atomic_state(&service, &workspace_id).await,
+            before
+        );
+        assert!(service.store.rebuild_projections().await.is_err());
+        assert_eq!(
+            submission_atomic_state(&service, &workspace_id).await,
+            before
+        );
+    }
+
+    let root = std::env::temp_dir().join(format!(
+        "surgeist-agent-boundary-receipt-startup-{}",
+        uuid::Uuid::now_v7()
+    ));
+    std::fs::create_dir_all(&root).expect("boundary receipt directory");
+    let database = root.join("coordination.db");
+    let (store, workspace_id, repository, _cycle, review, _context, _tasks) =
+        lifecycle_boundary_fixture_isolated(&database).await;
+    let checked_out_review = store
+        .next_action(&workspace_id, &review.target_path)
+        .await
+        .expect("checked-out boundary review");
+    let assignment = store
+        .assignment_view_for_action(&checked_out_review)
+        .await
+        .expect("boundary assignment");
+    let service = CoordinationService::from_store(
+        store,
+        CoordinationServiceConfig {
+            dashboard: DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/dashboard".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        },
+    )
+    .expect("boundary service");
+    complete_boundary_review(&service, &workspace_id, &assignment).await;
+    let caller =
+        caller_workspace(&repository.path().canonicalize().expect("boundary worktree")).await;
+    let request = boundary_accepted_request(&assignment);
+    let committed = service
+        .submit_closed(request.clone(), &caller)
+        .await
+        .expect("accepted boundary decision");
+    drop(service);
+    let restarted_store = crate::coordination::store::CoordinationStore::open_isolated(&database)
+        .await
+        .expect("valid accepted boundary receipt restarts");
+    let service = CoordinationService::from_store(
+        restarted_store,
+        CoordinationServiceConfig {
+            dashboard: DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/dashboard".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        },
+    )
+    .expect("restarted boundary service");
+    let restarted_retry = service
+        .submit_closed(request.clone(), &caller)
+        .await
+        .expect("accepted boundary retry after restart");
+    assert_eq!(
+        serde_json::to_vec(&restarted_retry).unwrap(),
+        serde_json::to_vec(&committed).unwrap()
+    );
+    corrupt_latest_submission_receipt_for_test(
+        &service.store.database,
+        "boundary_review_accepted",
+        SubmissionReceiptTestCorruption::CanonicalSubstitution,
+    )
+    .await
+    .expect("accepted boundary receipt corruption");
+    let before = submission_atomic_state(&service, &workspace_id).await;
+    assert!(service.submit_closed(request, &caller).await.is_err());
+    assert_eq!(
+        submission_atomic_state(&service, &workspace_id).await,
+        before
+    );
+    assert!(service.store.rebuild_projections().await.is_err());
+    assert_eq!(
+        submission_atomic_state(&service, &workspace_id).await,
+        before
+    );
+    drop(service);
+    assert!(
+        crate::coordination::store::CoordinationStore::open_isolated(&database)
+            .await
+            .is_err()
+    );
+    std::fs::remove_dir_all(root).expect("remove boundary receipt directory");
 }
 
 #[tokio::test]
