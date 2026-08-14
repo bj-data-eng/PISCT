@@ -170,15 +170,18 @@ async fn lookup_receipt(
     retry_key: &str,
     requested_digest: &str,
 ) -> Result<ReceiptLookup, LifecycleError> {
-    super::validate_submission_receipts_read_only(connection).await?;
     let mut rows = connection
         .sql_query(
-            "SELECT command_kind, payload_json
-             FROM coordination_role_events
-             WHERE workspace_id = ? AND subject_path = ?
-               AND command_kind IN (?, ?)
-               AND json_extract(command_json, '$.retry_key') = ?
-             ORDER BY sequence LIMIT 2",
+            "SELECT role.command_kind, role.payload_json,
+                    (SELECT COALESCE(MAX(cursor), 0)
+                     FROM coordination_allocation_history AS allocation
+                     WHERE allocation.workspace_id = role.workspace_id
+                       AND allocation.event_id < role.event_id)
+             FROM coordination_role_events AS role
+             WHERE role.workspace_id = ? AND role.subject_path = ?
+               AND role.command_kind IN (?, ?)
+               AND json_extract(role.command_json, '$.retry_key') = ?
+             ORDER BY role.sequence LIMIT 2",
             vec![
                 Value::Text(workspace_id.to_string()),
                 Value::Text(path.to_string()),
@@ -192,12 +195,16 @@ async fn lookup_receipt(
         return Ok(ReceiptLookup::Missing);
     };
     let command_kind = row.get::<String>(0)?;
-    let payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(1)?)?;
+    let payload_json = row.get::<String>(1)?;
+    let historical_workspace_cursor = from_i64(row.get::<i64>(2)?)?;
     if rows.next().await?.is_some() {
         return Err(LifecycleError::Corrupt(
             "planning-review retry key resolves to more than one role event".into(),
         ));
     }
+    drop(rows);
+    super::validate_submission_receipts_read_only(connection).await?;
+    let payload = serde_json::from_str::<RoleEventPayload>(&payload_json)?;
     let (stored_command, bindings, result, expected_outcome) =
         match (command_kind.as_str(), payload) {
             (
@@ -256,15 +263,15 @@ async fn lookup_receipt(
         || result.operation != "coordinator_submit"
         || result.context_digest.as_deref() != Some(stored_command.context_digest.as_str())
         || result.detail != normalized_report.disposition().to_string()
-        || result.workspace_cursor
-            != workspace_allocation_cursor(connection, workspace_id)
-                .await?
-                .get()
     {
         return Err(LifecycleError::Corrupt(
             "stored planning-review retry receipt is internally inconsistent".into(),
         ));
     }
+    require_exact_historical_workspace_cursor(
+        result.workspace_cursor,
+        historical_workspace_cursor,
+    )?;
     Ok(if stored_command.request_digest == requested_digest {
         ReceiptLookup::Exact(Box::new(result))
     } else {

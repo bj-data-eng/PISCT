@@ -498,14 +498,67 @@ async fn boundary_canonical_submission_receipt_corruption_fails_live_restart_and
         SubmissionReceiptTestCorruption::OrderedRows,
         SubmissionReceiptTestCorruption::RowOmission,
     ] {
-        let (service, workspace_id, repository, assignment, targets) = boundary_fixture().await;
+        let root = std::env::temp_dir().join(format!(
+            "surgeist-agent-boundary-row-restart-{}",
+            uuid::Uuid::now_v7()
+        ));
+        std::fs::create_dir_all(&root).expect("boundary row directory");
+        let database = root.join("coordination.db");
+        let (store, workspace_id, repository, _cycle, review, _context, tasks) =
+            lifecycle_boundary_fixture_isolated(&database).await;
+        let checked_out_review = store
+            .next_action(&workspace_id, &review.target_path)
+            .await
+            .expect("checked-out boundary review");
+        let assignment = store
+            .assignment_view_for_action(&checked_out_review)
+            .await
+            .expect("boundary assignment");
+        let targets = tasks
+            .map(|(_, task_review)| (task_review.target_path.to_string(), task_review.generation));
+        let service = CoordinationService::from_store(
+            store,
+            CoordinationServiceConfig {
+                dashboard: DashboardInfo {
+                    dashboard_url: "http://127.0.0.1:1/dashboard".into(),
+                    binding: "127.0.0.1:1".into(),
+                    local_only: true,
+                },
+            },
+        )
+        .expect("boundary service");
         let caller =
             caller_workspace(&repository.path().canonicalize().expect("boundary worktree")).await;
         let request = boundary_changes_request(&assignment, &targets);
-        service
+        let committed = service
             .submit_closed(request.clone(), &caller)
             .await
             .expect("boundary changes decision");
+        drop(service);
+        let restarted = crate::coordination::store::CoordinationStore::open_isolated(&database)
+            .await
+            .expect("valid boundary row receipt restarts");
+        let service = CoordinationService::from_store(
+            restarted,
+            CoordinationServiceConfig {
+                dashboard: DashboardInfo {
+                    dashboard_url: "http://127.0.0.1:1/dashboard".into(),
+                    binding: "127.0.0.1:1".into(),
+                    local_only: true,
+                },
+            },
+        )
+        .expect("restarted boundary service");
+        assert_eq!(
+            serde_json::to_vec(
+                &service
+                    .submit_closed(request.clone(), &caller)
+                    .await
+                    .expect("boundary row retry after restart")
+            )
+            .unwrap(),
+            serde_json::to_vec(&committed).unwrap()
+        );
         corrupt_latest_submission_receipt_for_test(
             &service.store.database,
             "boundary_review_changes_requested",
@@ -524,6 +577,13 @@ async fn boundary_canonical_submission_receipt_corruption_fails_live_restart_and
             submission_atomic_state(&service, &workspace_id).await,
             before
         );
+        drop(service);
+        assert!(
+            crate::coordination::store::CoordinationStore::open_isolated(&database)
+                .await
+                .is_err()
+        );
+        std::fs::remove_dir_all(root).expect("remove boundary row directory");
     }
 
     let root = std::env::temp_dir().join(format!(
@@ -587,7 +647,7 @@ async fn boundary_canonical_submission_receipt_corruption_fails_live_restart_and
     corrupt_latest_submission_receipt_for_test(
         &service.store.database,
         "boundary_review_accepted",
-        SubmissionReceiptTestCorruption::CanonicalSubstitution,
+        SubmissionReceiptTestCorruption::CoherentReviewDecisionSubstitution,
     )
     .await
     .expect("accepted boundary receipt corruption");

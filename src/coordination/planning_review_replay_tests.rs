@@ -1,4 +1,5 @@
 use super::{
+    bootstrap_tests::canonical_project,
     domain::{ContextDigest, WorkspaceId},
     lifecycle::{
         PlanningReviewReducerCheckpoint, StoredAssignmentState, SubmissionReceiptTestCorruption,
@@ -341,6 +342,198 @@ async fn structured_review_retry_recovers_exact_receipt_before_state_validation(
         super::lifecycle::LifecycleError::ReplayConflict
     ));
     assert_eq!(report_row_counts(&returned_store).await, returned_counts);
+}
+
+#[tokio::test]
+async fn structured_review_retry_uses_the_historical_allocation_cursor_after_later_allocation() {
+    for outcome in [SubmissionOutcome::Accepted, SubmissionOutcome::Returned] {
+        let root = std::env::temp_dir().join(format!(
+            "surgeist-agent-planning-historical-cursor-{}",
+            uuid::Uuid::now_v7()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let database = root.join("coordination.db");
+        let (store, workspace_id, project, repository) = lifecycle_store_isolated(&database).await;
+        let action = store.next_action(&workspace_id, &project).await.unwrap();
+        let context = checkout_lifecycle_action(&store, &repository, action.clone(), 715).await;
+        let report = if outcome == SubmissionOutcome::Accepted {
+            store
+                .transition_assignment(
+                    &workspace_id,
+                    &project,
+                    action.generation,
+                    &context,
+                    SubmissionOutcome::Completed,
+                )
+                .await
+                .unwrap();
+            clean_report()
+        } else {
+            let (_, frozen) = store
+                .current_action_for_request(&workspace_id, &project, action.generation, &context)
+                .await
+                .unwrap();
+            reserve_lifecycle_git_assignment(&store, &repository, &action, &frozen).await;
+            changes_requested_report(
+                &store,
+                action.planning_snapshot_id.as_ref().unwrap(),
+                "Historical allocation retry",
+            )
+            .await
+        };
+        let committed = store
+            .transition_structured_planning_review(
+                &workspace_id,
+                &project,
+                action.generation,
+                &context,
+                outcome,
+                report.clone(),
+            )
+            .await
+            .unwrap();
+        let committed_bytes = serde_json::to_vec(&committed).unwrap();
+        let historical_cursor = committed.workspace_cursor;
+        let canonical_repository = repository.path().join(".git").canonicalize().unwrap();
+        canonical_project(
+            &store,
+            canonical_repository.to_str().unwrap(),
+            "Later unrelated project",
+            historical_cursor,
+        )
+        .await;
+        assert_eq!(
+            store.workspace_cursor(&workspace_id).await.unwrap(),
+            historical_cursor + 1
+        );
+
+        let live_retry = store
+            .transition_structured_planning_review(
+                &workspace_id,
+                &project,
+                action.generation,
+                &context,
+                outcome,
+                report.clone(),
+            )
+            .await
+            .expect("historical retry after later allocation");
+        assert_eq!(serde_json::to_vec(&live_retry).unwrap(), committed_bytes);
+        drop(store);
+        let store = super::store::CoordinationStore::open_isolated(&database)
+            .await
+            .expect("historical cursor receipt restarts");
+        let restarted_retry = store
+            .transition_structured_planning_review(
+                &workspace_id,
+                &project,
+                action.generation,
+                &context,
+                outcome,
+                report.clone(),
+            )
+            .await
+            .expect("historical retry after restart");
+        assert_eq!(
+            serde_json::to_vec(&restarted_retry).unwrap(),
+            committed_bytes
+        );
+        store
+            .rebuild_projections()
+            .await
+            .expect("historical cursor rebuild");
+        let replayed_retry = store
+            .transition_structured_planning_review(
+                &workspace_id,
+                &project,
+                action.generation,
+                &context,
+                outcome,
+                report,
+            )
+            .await
+            .expect("historical retry after rebuild");
+        assert_eq!(
+            serde_json::to_vec(&replayed_retry).unwrap(),
+            committed_bytes
+        );
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn structured_review_retry_rejects_a_coherent_nonhistorical_cursor_without_mutation() {
+    let root = std::env::temp_dir().join(format!(
+        "surgeist-agent-planning-wrong-historical-cursor-{}",
+        uuid::Uuid::now_v7()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let database = root.join("coordination.db");
+    let (store, workspace_id, project, repository) = lifecycle_store_isolated(&database).await;
+    let action = store.next_action(&workspace_id, &project).await.unwrap();
+    let context = checkout_lifecycle_action(&store, &repository, action.clone(), 716).await;
+    store
+        .transition_assignment(
+            &workspace_id,
+            &project,
+            action.generation,
+            &context,
+            SubmissionOutcome::Completed,
+        )
+        .await
+        .unwrap();
+    store
+        .transition_structured_planning_review(
+            &workspace_id,
+            &project,
+            action.generation,
+            &context,
+            SubmissionOutcome::Accepted,
+            clean_report(),
+        )
+        .await
+        .unwrap();
+    let historical_cursor = store.workspace_cursor(&workspace_id).await.unwrap();
+    let canonical_repository = repository.path().join(".git").canonicalize().unwrap();
+    canonical_project(
+        &store,
+        canonical_repository.to_str().unwrap(),
+        "Later cursor authority",
+        historical_cursor,
+    )
+    .await;
+    corrupt_latest_submission_receipt_for_test(
+        &store.database,
+        "planning_snapshot_accepted_with_review",
+        SubmissionReceiptTestCorruption::HistoricalCursorSubstitution,
+    )
+    .await
+    .unwrap();
+    let before = store.role_projection_bytes().await.unwrap();
+    assert!(
+        store
+            .transition_structured_planning_review(
+                &workspace_id,
+                &project,
+                action.generation,
+                &context,
+                SubmissionOutcome::Accepted,
+                clean_report(),
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(store.role_projection_bytes().await.unwrap(), before);
+    assert!(store.rebuild_projections().await.is_err());
+    assert_eq!(store.role_projection_bytes().await.unwrap(), before);
+    drop(store);
+    assert!(
+        super::store::CoordinationStore::open_isolated(&database)
+            .await
+            .is_err()
+    );
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]

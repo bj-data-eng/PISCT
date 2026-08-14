@@ -1157,6 +1157,7 @@ struct HistoricalCheckoutAssignment {
     action: ActionRecord,
     context: FrozenAssignmentContext,
     authority: FrozenCoordinatorAuthority,
+    review_prerequisites: Option<ActionPrerequisitesFact>,
 }
 
 async fn validate_checkout_receipt_persisted_authority(
@@ -2255,9 +2256,14 @@ async fn decode_role_events(
 ) -> Result<Vec<RoleLedgerEvent>, LifecycleError> {
     let mut rows = connection
         .sql_query(
-            "SELECT sequence, event_id, workspace_sequence, workspace_id, command_kind,
-                    subject_path, command_json, command_digest, payload_json
-             FROM coordination_role_events ORDER BY sequence",
+            "SELECT role.sequence, role.event_id, role.workspace_sequence, role.workspace_id,
+                    role.command_kind, role.subject_path, role.command_json, role.command_digest,
+                    role.payload_json,
+                    (SELECT COALESCE(MAX(cursor), 0)
+                     FROM coordination_allocation_history AS allocation
+                     WHERE allocation.workspace_id = role.workspace_id
+                       AND allocation.event_id < role.event_id)
+             FROM coordination_role_events AS role ORDER BY role.sequence",
             Vec::<Value>::new(),
         )
         .await?;
@@ -2286,11 +2292,35 @@ async fn decode_role_events(
         }
         let payload_json = row.get::<String>(8)?;
         let payload = serde_json::from_str::<RoleEventPayload>(&payload_json)?;
+        let historical_workspace_cursor = from_i64(row.get::<i64>(9)?)?;
+        match &payload {
+            RoleEventPayload::PlanningSnapshotReturnedWithReview { decision } => {
+                require_exact_historical_workspace_cursor(
+                    decision.result.workspace_cursor,
+                    historical_workspace_cursor,
+                )?;
+            }
+            RoleEventPayload::PlanningSnapshotAcceptedWithReview { decision } => {
+                require_exact_historical_workspace_cursor(
+                    decision.result.workspace_cursor,
+                    historical_workspace_cursor,
+                )?;
+            }
+            RoleEventPayload::BoundaryReviewAccepted { decision } => {
+                require_exact_historical_workspace_cursor(
+                    decision.complete_result.validate()?.workspace_cursor,
+                    historical_workspace_cursor,
+                )?;
+            }
+            _ => {}
+        }
         validate_historical_submission_receipt(
             &payload,
+            &workspace_id,
             workspace_sequence,
             &authoritative_actions,
             &current_review_receipts,
+            &checkout_assignments,
         )?;
         if let RoleEventPayload::CheckoutReceiptRecorded { receipt } = &payload {
             receipt.validate()?;
@@ -2416,7 +2446,7 @@ async fn decode_role_events(
             action,
             context,
             authority,
-            ..
+            review_prerequisites,
         } = &payload
         {
             validate_static_assignment_authority(action, context, authority)?;
@@ -2429,6 +2459,7 @@ async fn decode_role_events(
                 action: action.clone(),
                 context: context.as_ref().clone(),
                 authority: authority.as_ref().clone(),
+                review_prerequisites: review_prerequisites.clone(),
             };
             if checkout_assignments
                 .insert(assignment_id, historical)
@@ -2458,60 +2489,10 @@ async fn decode_role_events(
 async fn validate_submission_receipts_read_only(
     connection: &Connection,
 ) -> Result<(), LifecycleError> {
-    let mut rows = connection
-        .sql_query(
-            "SELECT sequence, workspace_sequence, command_kind, subject_path,
-                    command_json, command_digest, payload_json
-             FROM coordination_role_events ORDER BY sequence",
-            Vec::<Value>::new(),
-        )
-        .await?;
-    let mut authoritative_actions = Vec::<ActionRecord>::new();
-    let mut current_review_receipts = BTreeMap::<String, String>::new();
-    while let Some(row) = rows.next().await? {
-        let sequence = from_i64(row.get::<i64>(0)?)?;
-        let workspace_sequence = from_i64(row.get::<i64>(1)?)?;
-        let command_kind = row.get::<String>(2)?;
-        let subject_path = row.get::<String>(3)?;
-        let command_json = row.get::<String>(4)?;
-        let command_digest = row.get::<String>(5)?;
-        if sha256::digest_hex(command_json.as_bytes()) != command_digest {
-            return Err(LifecycleError::Corrupt(format!(
-                "role command digest mismatch at sequence {sequence}"
-            )));
-        }
-        let payload_json = row.get::<String>(6)?;
-        let payload = serde_json::from_str::<RoleEventPayload>(&payload_json)?;
-        validate_historical_submission_receipt(
-            &payload,
-            workspace_sequence,
-            &authoritative_actions,
-            &current_review_receipts,
-        )?;
-        if let Some(authored_command) = payload.authored_planning_review_command() {
-            if !matches!(
-                command_kind.as_str(),
-                "planning_snapshot_returned_with_review" | "planning_snapshot_accepted_with_review"
-            ) || serde_json::to_string(authored_command)? != command_json
-            {
-                return Err(LifecycleError::Corrupt(format!(
-                    "structured role command and payload differ at sequence {sequence}"
-                )));
-            }
-        } else if let Some((expected_kind, expected_path, expected_command)) =
-            payload.boundary_review_command()?
-            && (command_kind != expected_kind
-                || subject_path != expected_path.to_string()
-                || expected_command != command_json)
-        {
-            return Err(LifecycleError::Corrupt(format!(
-                "boundary review command and payload differ at sequence {sequence}"
-            )));
-        }
-        update_historical_review_receipts(&payload, &mut current_review_receipts);
-        collect_role_payload_actions(&payload_json, &mut authoritative_actions)?;
-    }
-    Ok(())
+    Box::pin(review_graph_storage::validate_read_only(connection))
+        .await
+        .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+    Box::pin(decode_role_events(connection)).await.map(drop)
 }
 
 fn latest_historical_action<'a>(
@@ -2569,11 +2550,202 @@ fn require_historical_receipt(
     artifact.require_exact(&expected)
 }
 
-fn validate_historical_submission_receipt(
-    payload: &RoleEventPayload,
+fn validate_historical_boundary_changes_requested(
+    correction: &BoundaryReviewChangesRequested,
     workspace_sequence: u64,
     actions: &[ActionRecord],
     receipts: &BTreeMap<String, String>,
+    checkout_assignments: &BTreeMap<AssignmentId, HistoricalCheckoutAssignment>,
+) -> Result<(), LifecycleError> {
+    let assignment_id = correction.action.assignment_id.as_ref().ok_or_else(|| {
+        LifecycleError::Corrupt("returned boundary action has no assignment".into())
+    })?;
+    let checkout = checkout_assignments.get(assignment_id).ok_or_else(|| {
+        LifecycleError::Corrupt(
+            "returned boundary action has no historical checkout authority".into(),
+        )
+    })?;
+    let prerequisites = checkout.review_prerequisites.as_ref().ok_or_else(|| {
+        LifecycleError::Corrupt(
+            "returned boundary action has no frozen historical prerequisites".into(),
+        )
+    })?;
+    let git_evidence_digest = repository_basis_digest(&checkout.context.repository_basis)?;
+    let expected_basis = BoundaryReviewBasis::freeze(
+        correction.action.target_path.to_string(),
+        correction.action.generation,
+        prerequisites.prerequisites.clone(),
+        git_evidence_digest.as_str(),
+    )
+    .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+    let mut expected_action = checkout.action.clone();
+    expected_action.state = StoredAssignmentState::Returned;
+    if prerequisites.path != correction.action.target_path.to_string()
+        || prerequisites.action_generation != correction.action.generation
+        || prerequisites.action_id != correction.action.action_id
+        || correction.review_decision.basis != expected_basis
+        || correction.action != expected_action
+    {
+        return Err(LifecycleError::Corrupt(
+            "returned boundary decision differs from frozen historical authority".into(),
+        ));
+    }
+    let invalidated = historical_invalidated_rows(
+        &correction.invalidated_action_ids,
+        Some(&correction.action.action_id),
+        actions,
+        receipts,
+    )?;
+    let reseeded = reseeded_action_rows_from_actions(&correction.replacement_actions);
+    let review = ReviewReceiptView {
+        kind: ReviewReceiptKind::Boundary,
+        disposition: ReviewReceiptDisposition::ChangesRequested,
+        frozen_basis_digest: correction.review_decision.basis.basis_digest.clone(),
+        evidence_id: correction.review_decision.evidence_id.clone(),
+        finding_ids: correction.review_decision.finding_ids.clone(),
+        finding_targets: correction
+            .review_decision
+            .findings
+            .iter()
+            .map(|finding| format!("{}/g{}", finding.task_path, finding.task_generation))
+            .collect(),
+        invalidated: invalidated.clone(),
+        reseeded: reseeded.clone(),
+    };
+    let expected = submission_receipt_from_action(
+        &correction.action,
+        SubmissionDisposition::ChangesRequested,
+        AssignmentStateInput::CheckedOut,
+        AssignmentStateInput::Returned,
+        workspace_sequence,
+        review,
+        invalidated,
+        reseeded,
+    )?;
+    require_historical_receipt(&correction.result.complete_result, expected)?;
+    if correction.command.result_digest != correction.result.complete_result.result_digest {
+        return Err(LifecycleError::Corrupt(
+            "boundary changes command does not bind canonical receipt bytes".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_historical_boundary_accepted(
+    decision: &BoundaryReviewAccepted,
+    workspace_id: &WorkspaceId,
+    actions: &[ActionRecord],
+    checkout_assignments: &BTreeMap<AssignmentId, HistoricalCheckoutAssignment>,
+) -> Result<(), LifecycleError> {
+    let prior = latest_historical_action(actions, &decision.action.action_id)?;
+    let assignment_id = decision.action.assignment_id.as_ref().ok_or_else(|| {
+        LifecycleError::Corrupt("accepted boundary action has no assignment".into())
+    })?;
+    let checkout = checkout_assignments.get(assignment_id).ok_or_else(|| {
+        LifecycleError::Corrupt(
+            "accepted boundary action has no historical checkout authority".into(),
+        )
+    })?;
+    if checkout.action.action_id != decision.action.action_id
+        || checkout.action.state != StoredAssignmentState::CheckedOut
+        || prior.state != StoredAssignmentState::Completed
+    {
+        return Err(LifecycleError::Corrupt(
+            "accepted boundary action diverges from its historical checkout and completion".into(),
+        ));
+    }
+    let prerequisites = checkout.review_prerequisites.as_ref().ok_or_else(|| {
+        LifecycleError::Corrupt(
+            "accepted boundary action has no frozen historical prerequisites".into(),
+        )
+    })?;
+    if prerequisites.path != decision.action.target_path.to_string()
+        || prerequisites.action_generation != decision.action.generation
+        || prerequisites.action_id != decision.action.action_id
+    {
+        return Err(LifecycleError::Corrupt(
+            "accepted boundary prerequisites identify a different review action".into(),
+        ));
+    }
+    let git_evidence_digest = repository_basis_digest(&checkout.context.repository_basis)?;
+    let basis = BoundaryReviewBasis::freeze(
+        decision.action.target_path.to_string(),
+        decision.action.generation,
+        prerequisites.prerequisites.clone(),
+        git_evidence_digest.as_str(),
+    )
+    .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+    let receipt_id = sha256::digest_hex(&serde_json::to_vec(&(
+        "surgeist-agent:coordination:boundary-review-receipt:v1",
+        workspace_id,
+        &decision.action.action_id,
+        &basis.basis_digest,
+        &checkout.context.context_digest,
+    ))?);
+    let expected_decision = ReviewDecisionFact::new(
+        decision.action.action_id.clone(),
+        basis,
+        ReviewDisposition::Accepted,
+        receipt_id,
+        checkout.context.context_digest.as_str(),
+        Vec::new(),
+    )
+    .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+    let mut expected_action = prior.clone();
+    expected_action.state = StoredAssignmentState::Accepted;
+    if expected_action != decision.action || expected_decision != decision.review_decision {
+        return Err(LifecycleError::Corrupt(
+            "accepted boundary decision differs from frozen historical authority".into(),
+        ));
+    }
+    let mut expected_derived = Vec::new();
+    if decision.action.target_path.kind() == EntityKind::Task {
+        let implementation = actions
+            .iter()
+            .rev()
+            .find(|action| {
+                action.workspace_id == *workspace_id
+                    && action.target_path == decision.action.target_path
+                    && action.generation == decision.action.generation
+                    && action.action == StoredActionKind::Implement
+                    && action.state == StoredAssignmentState::Completed
+            })
+            .ok_or_else(|| {
+                LifecycleError::Corrupt(
+                    "accepted task review has no historical completed implementation".into(),
+                )
+            })?;
+        let mut accepted_implementation = implementation.clone();
+        accepted_implementation.state = StoredAssignmentState::Accepted;
+        expected_derived.push(accepted_implementation);
+    }
+    if expected_derived != decision.derived_actions || decision.lifecycle_advance.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "accepted boundary effects differ from historical action authority".into(),
+        ));
+    }
+    let expected = boundary_accepted_submission_receipt(
+        prior,
+        &decision.action,
+        &decision.review_decision,
+        decision.complete_result.validate()?.workspace_cursor,
+    )?;
+    require_historical_receipt(&decision.complete_result, expected)?;
+    if decision.command.result_digest != decision.complete_result.result_digest {
+        return Err(LifecycleError::Corrupt(
+            "boundary acceptance command does not bind canonical receipt bytes".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_historical_submission_receipt(
+    payload: &RoleEventPayload,
+    workspace_id: &WorkspaceId,
+    workspace_sequence: u64,
+    actions: &[ActionRecord],
+    receipts: &BTreeMap<String, String>,
+    checkout_assignments: &BTreeMap<AssignmentId, HistoricalCheckoutAssignment>,
 ) -> Result<(), LifecycleError> {
     match payload {
         RoleEventPayload::PlanningSnapshotReturnedWithReview { decision } => {
@@ -2672,59 +2844,21 @@ fn validate_historical_submission_receipt(
             }
         }
         RoleEventPayload::BoundaryReviewChangesRequested { correction } => {
-            let invalidated = historical_invalidated_rows(
-                &correction.invalidated_action_ids,
-                Some(&correction.action.action_id),
+            validate_historical_boundary_changes_requested(
+                correction,
+                workspace_sequence,
                 actions,
                 receipts,
+                checkout_assignments,
             )?;
-            let reseeded = reseeded_action_rows_from_actions(&correction.replacement_actions);
-            let review = ReviewReceiptView {
-                kind: ReviewReceiptKind::Boundary,
-                disposition: ReviewReceiptDisposition::ChangesRequested,
-                frozen_basis_digest: correction.review_decision.basis.basis_digest.clone(),
-                evidence_id: correction.review_decision.evidence_id.clone(),
-                finding_ids: correction.review_decision.finding_ids.clone(),
-                finding_targets: correction
-                    .review_decision
-                    .findings
-                    .iter()
-                    .map(|finding| format!("{}/g{}", finding.task_path, finding.task_generation))
-                    .collect(),
-                invalidated: invalidated.clone(),
-                reseeded: reseeded.clone(),
-            };
-            let expected = submission_receipt_from_action(
-                &correction.action,
-                SubmissionDisposition::ChangesRequested,
-                AssignmentStateInput::CheckedOut,
-                AssignmentStateInput::Returned,
-                workspace_sequence,
-                review,
-                invalidated,
-                reseeded,
-            )?;
-            require_historical_receipt(&correction.result.complete_result, expected)?;
-            if correction.command.result_digest != correction.result.complete_result.result_digest {
-                return Err(LifecycleError::Corrupt(
-                    "boundary changes command does not bind canonical receipt bytes".into(),
-                ));
-            }
         }
         RoleEventPayload::BoundaryReviewAccepted { decision } => {
-            let prior = latest_historical_action(actions, &decision.action.action_id)?;
-            let expected = boundary_accepted_submission_receipt(
-                prior,
-                &decision.action,
-                &decision.review_decision,
-                decision.complete_result.validate()?.workspace_cursor,
+            validate_historical_boundary_accepted(
+                decision,
+                workspace_id,
+                actions,
+                checkout_assignments,
             )?;
-            require_historical_receipt(&decision.complete_result, expected)?;
-            if decision.command.result_digest != decision.complete_result.result_digest {
-                return Err(LifecycleError::Corrupt(
-                    "boundary acceptance command does not bind canonical receipt bytes".into(),
-                ));
-            }
         }
         _ => {}
     }
@@ -3051,10 +3185,12 @@ pub(super) async fn corrupt_latest_structured_review_result_for_test(
 }
 
 #[cfg(test)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SubmissionReceiptTestCorruption {
     NestedReceipt,
     CanonicalSubstitution,
+    CoherentReviewDecisionSubstitution,
+    HistoricalCursorSubstitution,
     OrderedRows,
     RowOmission,
 }
@@ -3108,13 +3244,35 @@ pub(super) async fn corrupt_latest_submission_receipt_for_test(
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| LifecycleError::Corrupt("test submission result JSON is missing".into()))?;
     let mut receipt = serde_json::from_str::<serde_json::Value>(result_json)?;
-    match corruption {
+    let coherent_evidence_id = match corruption {
         SubmissionReceiptTestCorruption::NestedReceipt => {
             receipt["review_receipt"]["frozen_basis_digest"] =
                 serde_json::json!(format!("sha256:{}", "e".repeat(64)));
+            None
         }
         SubmissionReceiptTestCorruption::CanonicalSubstitution => {
             receipt["assignment_id"] = serde_json::json!(Uuid::now_v7().to_string());
+            None
+        }
+        SubmissionReceiptTestCorruption::CoherentReviewDecisionSubstitution => {
+            if command_kind != "boundary_review_accepted" {
+                return Err(LifecycleError::Corrupt(
+                    "coherent review substitution requires an accepted boundary receipt".into(),
+                ));
+            }
+            let evidence_id = format!("coherent-substitution-{}", Uuid::now_v7());
+            receipt["review_receipt"]["evidence_id"] =
+                serde_json::Value::String(evidence_id.clone());
+            Some(evidence_id)
+        }
+        SubmissionReceiptTestCorruption::HistoricalCursorSubstitution => {
+            let cursor = receipt["workspace_cursor"].as_u64().ok_or_else(|| {
+                LifecycleError::Corrupt("test receipt has no workspace cursor".into())
+            })?;
+            receipt["workspace_cursor"] = serde_json::json!(cursor.checked_add(1).ok_or_else(
+                || LifecycleError::Corrupt("test receipt workspace cursor overflow".into()),
+            )?);
+            None
         }
         SubmissionReceiptTestCorruption::OrderedRows => {
             let rows = receipt["invalidated"].as_array_mut().ok_or_else(|| {
@@ -3127,6 +3285,7 @@ pub(super) async fn corrupt_latest_submission_receipt_for_test(
             }
             rows.reverse();
             receipt["review_receipt"]["invalidated"] = serde_json::Value::Array(rows.clone());
+            None
         }
         SubmissionReceiptTestCorruption::RowOmission => {
             let rows = receipt["invalidated"].as_array_mut().ok_or_else(|| {
@@ -3135,8 +3294,9 @@ pub(super) async fn corrupt_latest_submission_receipt_for_test(
             rows.pop()
                 .ok_or_else(|| LifecycleError::Corrupt("test receipt has no row to omit".into()))?;
             receipt["review_receipt"]["invalidated"] = serde_json::Value::Array(rows.clone());
+            None
         }
-    }
+    };
     let result = serde_json::from_value::<SubmissionReceipt>(receipt)?;
     let result_json = serde_json::to_string(&result)?;
     let result_digest = sha256::digest_hex(result_json.as_bytes());
@@ -3149,6 +3309,24 @@ pub(super) async fn corrupt_latest_submission_receipt_for_test(
         })?;
     }
     command["result_digest"] = serde_json::Value::String(result_digest);
+    if let Some(evidence_id) = coherent_evidence_id {
+        payload["decision"]["review_decision"]["evidence_id"] =
+            serde_json::Value::String(evidence_id);
+    }
+    if corruption == SubmissionReceiptTestCorruption::HistoricalCursorSubstitution {
+        let substituted_cursor = result.workspace_cursor;
+        match command_kind {
+            "planning_snapshot_returned_with_review" | "planning_snapshot_accepted_with_review" => {
+                payload["decision"]["result"]["workspace_cursor"] =
+                    serde_json::json!(substituted_cursor);
+            }
+            _ => {
+                return Err(LifecycleError::Corrupt(
+                    "historical cursor substitution requires a planning receipt".into(),
+                ));
+            }
+        }
+    }
     let payload = serde_json::from_value::<RoleEventPayload>(payload)?;
     let command_json = if let Some(command) = payload.authored_planning_review_command() {
         serde_json::to_string(command)?
@@ -7740,6 +7918,13 @@ async fn apply_role_payload(
             .await?;
         }
         RoleEventPayload::PlanningSnapshotReturnedWithReview { decision } => {
+            require_historical_workspace_cursor(
+                connection,
+                workspace_id,
+                event_id,
+                decision.result.workspace_cursor,
+            )
+            .await?;
             reducer::planning_review::apply_returned_with_review(
                 connection,
                 workspace_id,
@@ -7749,6 +7934,13 @@ async fn apply_role_payload(
             .await?;
         }
         RoleEventPayload::PlanningSnapshotAcceptedWithReview { decision } => {
+            require_historical_workspace_cursor(
+                connection,
+                workspace_id,
+                event_id,
+                decision.result.workspace_cursor,
+            )
+            .await?;
             reducer::planning_review::apply_accepted_with_review(
                 connection,
                 workspace_id,
@@ -12914,6 +13106,49 @@ async fn workspace_allocation_cursor(
         .await?
         .ok_or_else(|| LifecycleError::Corrupt("workspace allocation cursor is missing".into()))?;
     WorkspaceAllocationCursor::from_sql(row.get::<i64>(0)?).map_err(LifecycleError::Model)
+}
+
+async fn historical_workspace_allocation_cursor(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    role_event_id: &EventId,
+) -> Result<WorkspaceAllocationCursor, LifecycleError> {
+    let cursor = scalar_u64(
+        connection,
+        "SELECT COALESCE(MAX(cursor), 0)
+         FROM coordination_allocation_history
+         WHERE workspace_id = ? AND event_id < ?",
+        vec![
+            Value::Text(workspace_id.to_string()),
+            Value::Text(role_event_id.to_string()),
+        ],
+    )
+    .await?;
+    WorkspaceAllocationCursor::new(cursor).map_err(LifecycleError::Model)
+}
+
+async fn require_historical_workspace_cursor(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    role_event_id: &EventId,
+    observed: u64,
+) -> Result<(), LifecycleError> {
+    let expected = historical_workspace_allocation_cursor(connection, workspace_id, role_event_id)
+        .await?
+        .get();
+    require_exact_historical_workspace_cursor(observed, expected)
+}
+
+fn require_exact_historical_workspace_cursor(
+    observed: u64,
+    expected: u64,
+) -> Result<(), LifecycleError> {
+    if observed != expected {
+        return Err(LifecycleError::Corrupt(format!(
+            "submission receipt workspace cursor {observed} differs from historical cursor {expected}"
+        )));
+    }
+    Ok(())
 }
 
 fn empty_context_digest() -> ContextDigest {

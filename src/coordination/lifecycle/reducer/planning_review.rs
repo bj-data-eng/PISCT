@@ -10,7 +10,7 @@ use super::super::{
         PlanningSnapshotAcceptedWithReview, PlanningSnapshotReturnedWithReview,
         StoredPlanningReviewResult, planning_review_retry_key, request_digest,
     },
-    to_i64, workspace_allocation_cursor,
+    to_i64,
 };
 use crate::coordination::{
     domain::{DocumentRevisionId, FindingId, FindingSeverity, SectionId},
@@ -210,10 +210,6 @@ async fn validate_common(
         || result.operation != "coordinator_submit"
         || result.context_digest.as_deref() != Some(command.context_digest.as_str())
         || result.detail != expected_disposition.to_string()
-        || result.workspace_cursor
-            != workspace_allocation_cursor(connection, workspace_id)
-                .await?
-                .get()
         || command.result_digest != result.complete_result.result_digest
     {
         return Err(LifecycleError::Corrupt(
