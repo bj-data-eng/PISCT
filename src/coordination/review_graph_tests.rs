@@ -957,7 +957,7 @@ async fn boundary_changes_requested_retry_is_exact_and_changed_or_stale_is_atomi
     assert!(matches!(
         submit_boundary_changes_requested(&store, &workspace_id, &review, &context, vec![changed],)
             .await,
-        Err(LifecycleError::ReplayConflict)
+        Err(LifecycleError::StaleContext)
     ));
     assert_eq!(durable_boundary_state(&store).await, state);
 

@@ -228,6 +228,27 @@ fn boundary_accepted_request(assignment: &AssignmentView) -> CoordinatorSubmitRe
     .expect("boundary accepted request")
 }
 
+fn simple_submission_request(
+    assignment: &AssignmentView,
+    disposition: &str,
+) -> CoordinatorSubmitRequest {
+    let outcome = match disposition {
+        "blocked" | "returned_assignment" => serde_json::json!({
+            "disposition": disposition,
+            "summary": format!("Atomic {disposition} submission")
+        }),
+        "completed" => serde_json::json!({"disposition": disposition}),
+        _ => panic!("unsupported simple submission disposition"),
+    };
+    serde_json::from_value(serde_json::json!({
+        "path": assignment.path,
+        "generation": assignment.generation,
+        "context_digest": assignment.context_digest,
+        "outcome": outcome
+    }))
+    .expect("simple submission request")
+}
+
 async fn complete_boundary_review(
     service: &CoordinationService,
     workspace_id: &WorkspaceId,
@@ -274,6 +295,442 @@ async fn boundary_receipt_size(finding_count: usize) -> usize {
     serde_json::to_vec(&receipt)
         .expect("boundary receipt bytes")
         .len()
+}
+
+#[tokio::test]
+async fn simple_submission_response_overflow_rolls_back_every_variant() {
+    for disposition in ["blocked", "returned_assignment", "completed"] {
+        let policy = super::support::required_git_policy(
+            &["unselected-control-check"],
+            &["coordinator"],
+            &["authored_planning"],
+        );
+        let (repository, service, workspace_id, _project, assignment) =
+            super::support::stale_submit_fixture_with_policy(&policy).await;
+        if disposition == "completed" {
+            repository.commit_source_change();
+        }
+        let caller = caller_workspace(&repository.canonical_path()).await;
+        let before = submission_atomic_state(&service, &workspace_id).await;
+        let error = service
+            .submit_closed_with_max_response_bytes(
+                simple_submission_request(&assignment, disposition),
+                &caller,
+                0,
+            )
+            .await
+            .expect_err("oversized simple submission receipt");
+        assert_eq!(tool_failure_json(error)["code"], "response_too_large");
+        assert_eq!(
+            submission_atomic_state(&service, &workspace_id).await,
+            before,
+            "{disposition} mutated before receipt preflight"
+        );
+        service
+            .store
+            .rebuild_projections()
+            .await
+            .expect("rebuild after simple submission overflow");
+        assert_eq!(
+            submission_atomic_state(&service, &workspace_id).await,
+            before,
+            "{disposition} overflow survived rebuild"
+        );
+    }
+}
+
+#[tokio::test]
+async fn simple_submission_exact_retry_survives_later_progress_and_rebuild() {
+    for disposition in ["blocked", "returned_assignment", "completed"] {
+        let policy = super::support::required_git_policy(
+            &["unselected-control-check"],
+            &["coordinator"],
+            &["authored_planning"],
+        );
+        let (repository, service, workspace_id, project, assignment) =
+            super::support::stale_submit_fixture_with_policy(&policy).await;
+        if disposition == "completed" {
+            repository.commit_source_change();
+        }
+        let caller = caller_workspace(&repository.canonical_path()).await;
+        let request = simple_submission_request(&assignment, disposition);
+        let committed = service
+            .submit_closed(request.clone(), &caller)
+            .await
+            .expect("simple submission commit");
+        let path = HierarchyPath::parse(&assignment.path).expect("assignment path");
+        let context = ContextDigest::parse(&assignment.context_digest).expect("assignment context");
+        match disposition {
+            "blocked" => {
+                service
+                    .store
+                    .transition_assignment(
+                        &workspace_id,
+                        &path,
+                        assignment.generation,
+                        &context,
+                        SubmissionOutcome::Returned,
+                    )
+                    .await
+                    .expect("later blocked-assignment progress");
+            }
+            "returned_assignment" => {
+                let returned = service
+                    .store
+                    .next_action(&workspace_id, &path)
+                    .await
+                    .expect("returned action");
+                service
+                    .store
+                    .retry_returned(&returned)
+                    .await
+                    .expect("later returned-assignment progress");
+            }
+            "completed" => {
+                let review = service
+                    .store
+                    .next_action(&workspace_id, &project)
+                    .await
+                    .expect("later review action");
+                service
+                    .checkout_action(review, &caller)
+                    .await
+                    .expect("later review checkout");
+            }
+            _ => unreachable!(),
+        }
+        service
+            .store
+            .rebuild_projections()
+            .await
+            .expect("rebuild after later progress");
+        let retry = service
+            .submit_closed(request, &caller)
+            .await
+            .expect("exact retry after later progress and rebuild");
+        assert_eq!(
+            serde_json::to_vec(&retry).unwrap(),
+            serde_json::to_vec(&committed).unwrap(),
+            "{disposition} retry bytes changed"
+        );
+    }
+}
+
+#[tokio::test]
+async fn simple_submission_corrupt_receipt_fails_closed() {
+    let policy = super::support::required_git_policy(
+        &["unselected-control-check"],
+        &["coordinator"],
+        &["authored_planning"],
+    );
+    let (repository, service, workspace_id, _project, assignment) =
+        super::support::stale_submit_fixture_with_policy(&policy).await;
+    let caller = caller_workspace(&repository.canonical_path()).await;
+    let request = simple_submission_request(&assignment, "blocked");
+    service
+        .submit_closed(request.clone(), &caller)
+        .await
+        .expect("blocked submission");
+    corrupt_latest_submission_receipt_for_test(
+        &service.store.database,
+        "assignment_submitted",
+        SubmissionReceiptTestCorruption::CanonicalSubstitution,
+    )
+    .await
+    .expect("corrupt simple submission receipt");
+    let before = submission_atomic_state(&service, &workspace_id).await;
+    assert!(service.submit_closed(request, &caller).await.is_err());
+    assert_eq!(
+        submission_atomic_state(&service, &workspace_id).await,
+        before
+    );
+    assert!(service.store.rebuild_projections().await.is_err());
+    assert_eq!(
+        submission_atomic_state(&service, &workspace_id).await,
+        before
+    );
+}
+
+#[tokio::test]
+async fn simple_submission_exact_retry_survives_restart() {
+    let root = std::env::temp_dir().join(format!(
+        "surgeist-agent-simple-submission-restart-{}",
+        uuid::Uuid::now_v7()
+    ));
+    std::fs::create_dir_all(&root).expect("restart directory");
+    let database = root.join("coordination.db");
+    let policy = super::support::required_git_policy(
+        &["unselected-control-check"],
+        &["coordinator"],
+        &["authored_planning"],
+    );
+    let repository = super::support::SubmitRepository::new();
+    repository.write_policy(&policy);
+    repository.commit_all("accepted policy");
+    let store = crate::coordination::store::CoordinationStore::open_isolated(&database)
+        .await
+        .expect("isolated store");
+    let service = CoordinationService::from_store(
+        store,
+        CoordinationServiceConfig {
+            dashboard: DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/dashboard".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        },
+    )
+    .expect("isolated service");
+    let project = HierarchyPath::parse("P02").expect("project");
+    let caller = caller_workspace(&repository.canonical_path()).await;
+    let workspace_id = service
+        .create_test_project(&caller)
+        .await
+        .expect("workspace");
+    super::workspace_admission::import_submit_project_with_entries(
+        &service,
+        &workspace_id,
+        &project,
+        super::support::bootstrap_entries(),
+        &caller,
+    )
+    .await;
+    service
+        .store
+        .start_project_lifecycle(&workspace_id, &project)
+        .await
+        .expect("lifecycle");
+    super::support::accept_planning_actions(&service, &workspace_id, &project, &caller).await;
+    let worker = service
+        .store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("worker action");
+    let assignment = service
+        .checkout_action(worker, &caller)
+        .await
+        .expect("worker checkout");
+    let request = simple_submission_request(&assignment, "blocked");
+    let committed = service
+        .submit_closed(request.clone(), &caller)
+        .await
+        .expect("blocked submission");
+    drop(service);
+
+    let restarted = crate::coordination::store::CoordinationStore::open_isolated(&database)
+        .await
+        .expect("restart with valid receipt");
+    let restarted = CoordinationService::from_store(
+        restarted,
+        CoordinationServiceConfig {
+            dashboard: DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/dashboard".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        },
+    )
+    .expect("restarted service");
+    let retry = restarted
+        .submit_closed(request, &caller)
+        .await
+        .expect("retry after restart");
+    assert_eq!(
+        serde_json::to_vec(&retry).unwrap(),
+        serde_json::to_vec(&committed).unwrap()
+    );
+    drop(restarted);
+    std::fs::remove_dir_all(root).expect("remove restart directory");
+}
+
+#[tokio::test]
+async fn review_retry_lookup_is_exact_indexed_and_history_bounded() {
+    let fixture = planning_review_fixture().await;
+    let caller = caller_workspace(&fixture.repository.canonical_path()).await;
+    let request = planning_changes_request(&fixture, 1);
+    let committed = fixture
+        .service
+        .submit_closed(request.clone(), &caller)
+        .await
+        .expect("planning decision");
+    let connection = fixture
+        .service
+        .store
+        .database
+        .connect()
+        .expect("history connection");
+    let mut selected = connection
+        .sql_query(
+            "SELECT sequence, workspace_sequence, command_digest
+             FROM coordination_role_events
+             WHERE workspace_id = ?
+               AND command_kind = 'planning_snapshot_returned_with_review'
+             ORDER BY sequence DESC LIMIT 1",
+            vec![Value::Text(fixture.workspace_id.to_string())],
+        )
+        .await
+        .expect("selected retry row");
+    let selected = selected
+        .next()
+        .await
+        .expect("selected row")
+        .expect("selected receipt");
+    let selected_sequence = selected.get::<i64>(0).expect("selected sequence");
+    let selected_workspace_sequence = selected.get::<i64>(1).expect("selected workspace sequence");
+    let selected_digest = selected.get::<String>(2).expect("selected digest");
+    for index in 1_i64..=512 {
+        let command_json = serde_json::to_string(&serde_json::json!({
+            "irrelevant": index
+        }))
+        .unwrap();
+        connection
+            .sql_execute(
+                "INSERT INTO coordination_role_events (
+                    sequence, event_id, workspace_sequence, workspace_id, command_digest,
+                    command_kind, subject_path, command_json, payload_json
+                 ) VALUES (?, ?, ?, ?, ?, 'irrelevant_history', ?, ?, '{}')",
+                vec![
+                    Value::Integer(selected_sequence + index),
+                    Value::Text(uuid::Uuid::now_v7().to_string()),
+                    Value::Integer(selected_workspace_sequence + index),
+                    Value::Text(fixture.workspace_id.to_string()),
+                    Value::Text(crate::coordination::sha256::digest_hex(
+                        command_json.as_bytes(),
+                    )),
+                    Value::Text(fixture.assignment.path.clone()),
+                    Value::Text(command_json),
+                ],
+            )
+            .await
+            .expect("irrelevant history row");
+    }
+    let retry = fixture
+        .service
+        .submit_closed(request.clone(), &caller)
+        .await
+        .expect("exact old retry through high history");
+    assert_eq!(
+        serde_json::to_vec(&retry).unwrap(),
+        serde_json::to_vec(&committed).unwrap()
+    );
+
+    let duplicate = connection
+        .sql_execute(
+            "INSERT INTO coordination_role_events (
+                sequence, event_id, workspace_sequence, workspace_id, command_digest,
+                command_kind, subject_path, command_json, payload_json
+             ) VALUES (?, ?, ?, ?, ?, 'collision', ?, '{}', '{}')",
+            vec![
+                Value::Integer(selected_sequence + 513),
+                Value::Text(uuid::Uuid::now_v7().to_string()),
+                Value::Integer(selected_workspace_sequence + 513),
+                Value::Text(fixture.workspace_id.to_string()),
+                Value::Text(selected_digest),
+                Value::Text(fixture.assignment.path.clone()),
+            ],
+        )
+        .await;
+    assert!(duplicate.is_err(), "duplicate retry digest was admitted");
+
+    let mut wrong = serde_json::to_value(request).expect("wrong-key request value");
+    wrong["outcome"]["report"]["findings"][0]["detail"] =
+        serde_json::json!("A changed report must not retrieve the old receipt.");
+    let wrong = serde_json::from_value(wrong).expect("wrong-key request");
+    let assignments_before = fixture
+        .service
+        .store
+        .assignment_projection_bytes()
+        .await
+        .expect("assignment projection before wrong key");
+    assert!(fixture.service.submit_closed(wrong, &caller).await.is_err());
+    assert_eq!(
+        fixture
+            .service
+            .store
+            .assignment_projection_bytes()
+            .await
+            .expect("assignment projection after wrong key"),
+        assignments_before
+    );
+
+    for accepted in [false, true] {
+        let (service, workspace_id, repository, assignment, targets) = boundary_fixture().await;
+        if accepted {
+            complete_boundary_review(&service, &workspace_id, &assignment).await;
+        }
+        let caller =
+            caller_workspace(&repository.path().canonicalize().expect("boundary worktree")).await;
+        let request = if accepted {
+            boundary_accepted_request(&assignment)
+        } else {
+            boundary_changes_request(&assignment, &targets)
+        };
+        let committed = service
+            .submit_closed(request.clone(), &caller)
+            .await
+            .expect("boundary decision");
+        let connection = service.store.database.connect().expect("boundary history");
+        let mut selected = connection
+            .sql_query(
+                "SELECT sequence, workspace_sequence FROM coordination_role_events
+                 WHERE workspace_id = ? AND command_kind = ? ORDER BY sequence DESC LIMIT 1",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(
+                        if accepted {
+                            "boundary_review_accepted"
+                        } else {
+                            "boundary_review_changes_requested"
+                        }
+                        .into(),
+                    ),
+                ],
+            )
+            .await
+            .expect("boundary retry row");
+        let selected = selected
+            .next()
+            .await
+            .expect("boundary selected row")
+            .expect("boundary receipt");
+        let sequence = selected.get::<i64>(0).expect("boundary sequence");
+        let workspace_sequence = selected.get::<i64>(1).expect("boundary workspace sequence");
+        for index in 1_i64..=256 {
+            let command_json = serde_json::to_string(&serde_json::json!({
+                "irrelevant_boundary": index
+            }))
+            .unwrap();
+            connection
+                .sql_execute(
+                    "INSERT INTO coordination_role_events (
+                        sequence, event_id, workspace_sequence, workspace_id, command_digest,
+                        command_kind, subject_path, command_json, payload_json
+                     ) VALUES (?, ?, ?, ?, ?, 'irrelevant_boundary_history', ?, ?, '{}')",
+                    vec![
+                        Value::Integer(sequence + index),
+                        Value::Text(uuid::Uuid::now_v7().to_string()),
+                        Value::Integer(workspace_sequence + index),
+                        Value::Text(workspace_id.to_string()),
+                        Value::Text(crate::coordination::sha256::digest_hex(
+                            command_json.as_bytes(),
+                        )),
+                        Value::Text(assignment.path.clone()),
+                        Value::Text(command_json),
+                    ],
+                )
+                .await
+                .expect("irrelevant boundary history row");
+        }
+        let retry = service
+            .submit_closed(request, &caller)
+            .await
+            .expect("exact old boundary retry through high history");
+        assert_eq!(
+            serde_json::to_vec(&retry).unwrap(),
+            serde_json::to_vec(&committed).unwrap(),
+            "boundary retry bytes changed for accepted={accepted}"
+        );
+    }
 }
 
 #[tokio::test]

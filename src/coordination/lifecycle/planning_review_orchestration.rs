@@ -20,6 +20,7 @@ const ACCEPTED_COMMAND_KIND: &str = "planning_snapshot_accepted_with_review";
 pub(in crate::coordination::lifecycle) struct AuthoredPlanningReviewCommand {
     pub(in crate::coordination::lifecycle) retry_key: String,
     pub(in crate::coordination::lifecycle) request_digest: String,
+    pub(in crate::coordination::lifecycle) incarnation: WorkspaceIncarnationId,
     pub(in crate::coordination::lifecycle) path: HierarchyPath,
     pub(in crate::coordination::lifecycle) generation: u64,
     pub(in crate::coordination::lifecycle) context_digest: ContextDigest,
@@ -166,10 +167,15 @@ enum ReceiptLookup {
 async fn lookup_receipt(
     connection: &Connection,
     workspace_id: &WorkspaceId,
-    path: &HierarchyPath,
     retry_key: &str,
     requested_digest: &str,
+    incarnation: &WorkspaceIncarnationId,
 ) -> Result<ReceiptLookup, LifecycleError> {
+    let lookup = SubmissionReceiptLookup {
+        retry_key: retry_key.to_owned(),
+        request_digest: requested_digest.to_owned(),
+        incarnation: incarnation.clone(),
+    };
     let mut rows = connection
         .sql_query(
             "SELECT role.command_kind, role.payload_json,
@@ -178,16 +184,11 @@ async fn lookup_receipt(
                      WHERE allocation.workspace_id = role.workspace_id
                        AND allocation.event_id < role.event_id)
              FROM coordination_role_events AS role
-             WHERE role.workspace_id = ? AND role.subject_path = ?
-               AND role.command_kind IN (?, ?)
-               AND json_extract(role.command_json, '$.retry_key') = ?
-             ORDER BY role.sequence LIMIT 2",
+             WHERE role.workspace_id = ? AND role.command_digest = ?
+             LIMIT 2",
             vec![
                 Value::Text(workspace_id.to_string()),
-                Value::Text(path.to_string()),
-                Value::Text(RETURNED_COMMAND_KIND.to_owned()),
-                Value::Text(ACCEPTED_COMMAND_KIND.to_owned()),
-                Value::Text(retry_key.to_owned()),
+                Value::Text(lookup.command_digest()?),
             ],
         )
         .await?;
@@ -203,35 +204,50 @@ async fn lookup_receipt(
         ));
     }
     drop(rows);
-    super::validate_submission_receipts_read_only(connection).await?;
     let payload = serde_json::from_str::<RoleEventPayload>(&payload_json)?;
-    let (stored_command, bindings, result, expected_outcome) =
-        match (command_kind.as_str(), payload) {
-            (
-                RETURNED_COMMAND_KIND,
-                RoleEventPayload::PlanningSnapshotReturnedWithReview { decision },
-            ) => (
-                decision.command,
-                decision.bindings,
-                decision.result,
-                SubmissionOutcome::Returned,
-            ),
-            (
-                ACCEPTED_COMMAND_KIND,
-                RoleEventPayload::PlanningSnapshotAcceptedWithReview { decision },
-            ) => (
-                decision.command,
-                decision.bindings,
-                decision.result,
-                SubmissionOutcome::Accepted,
-            ),
-            _ => {
-                return Err(LifecycleError::Corrupt(
-                    "planning-review retry lookup selected a mismatched event kind".into(),
-                ));
-            }
-        };
-    if stored_command.retry_key != retry_key {
+    let (
+        stored_command,
+        bindings,
+        result,
+        expected_outcome,
+        action,
+        invalidated_action_ids,
+        reseeded_actions,
+    ) = match (command_kind.as_str(), payload) {
+        (
+            RETURNED_COMMAND_KIND,
+            RoleEventPayload::PlanningSnapshotReturnedWithReview { decision },
+        ) => (
+            decision.command,
+            decision.bindings,
+            decision.result,
+            SubmissionOutcome::Returned,
+            decision.action,
+            decision.discarded_action_ids,
+            decision.replacement_author.into_iter().collect::<Vec<_>>(),
+        ),
+        (
+            ACCEPTED_COMMAND_KIND,
+            RoleEventPayload::PlanningSnapshotAcceptedWithReview { decision },
+        ) => (
+            decision.command,
+            decision.bindings,
+            decision.result,
+            SubmissionOutcome::Accepted,
+            decision.action,
+            decision.invalidated_action_ids,
+            decision.replacement_actions,
+        ),
+        _ => {
+            return Err(LifecycleError::Corrupt(
+                "planning-review retry lookup selected a mismatched event kind".into(),
+            ));
+        }
+    };
+    if stored_command.retry_key != retry_key
+        || stored_command.request_digest != requested_digest
+        || stored_command.incarnation != *incarnation
+    {
         return Err(LifecycleError::Corrupt(
             "planning-review retry lookup returned a different retry key".into(),
         ));
@@ -246,23 +262,76 @@ async fn lookup_receipt(
     .ok_or_else(|| LifecycleError::Corrupt("stored planning-review retry has no report".into()))?;
     let receipt = NormalizedPlanningReviewReceipt::try_from(result.review_report.clone())
         .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
-    result.complete_result.validate()?;
+    let complete = result.complete_result.validate()?;
+    let expected_disposition = match expected_outcome {
+        SubmissionOutcome::Accepted => SubmissionDisposition::Accepted,
+        SubmissionOutcome::Returned => SubmissionDisposition::ChangesRequested,
+        SubmissionOutcome::Blocked | SubmissionOutcome::Completed => unreachable!(),
+    };
+    let expected_review_disposition = match expected_outcome {
+        SubmissionOutcome::Accepted => ReviewReceiptDisposition::Clean,
+        SubmissionOutcome::Returned => ReviewReceiptDisposition::ChangesRequested,
+        SubmissionOutcome::Blocked | SubmissionOutcome::Completed => unreachable!(),
+    };
+    let review = complete.review_receipt.as_ref().ok_or_else(|| {
+        LifecycleError::Corrupt("stored planning-review retry lost its review receipt".into())
+    })?;
+    let invalidated_ids = complete
+        .invalidated
+        .iter()
+        .map(|row| row.action_id.as_str())
+        .collect::<BTreeSet<_>>();
+    let expected_invalidated_ids = invalidated_action_ids
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    let expected_reseeded = reseeded_action_rows_from_actions(&reseeded_actions);
     if stored_command.outcome != expected_outcome
         || stored_command.review_report != normalized_report.to_input()
         || stored_command.request_digest
             != request_digest(&normalized_report, stored_command.outcome)?
         || stored_command.result_digest != result.complete_result.result_digest
-        || stored_command.path != *path
+        || stored_command.path != bindings.assignment_path
         || stored_command.generation != bindings.generation
         || stored_command.context_digest != bindings.context_digest
         || stored_command.path != bindings.assignment_path
         || receipt.snapshot_id() != &bindings.snapshot_id
         || receipt.disposition() != normalized_report.disposition()
         || receipt.finding_ids().len() != normalized_report.findings().len()
-        || result.path != path.to_string()
+        || result.path != stored_command.path.to_string()
         || result.operation != "coordinator_submit"
         || result.context_digest.as_deref() != Some(stored_command.context_digest.as_str())
         || result.detail != normalized_report.disposition().to_string()
+        || complete.operation != SubmittedOperation::Submitted
+        || complete.path != stored_command.path.to_string()
+        || complete.generation != stored_command.generation
+        || complete.assignment_id != bindings.assignment_id.to_string()
+        || complete.outcome != expected_disposition
+        || complete.before.role != action.role.into()
+        || complete.before.action != action.action.into()
+        || complete.before.stage != action.stage.into()
+        || complete.before.state != AssignmentStateInput::CheckedOut
+        || complete.after.role != action.role.into()
+        || complete.after.action != action.action.into()
+        || complete.after.stage != action.stage.into()
+        || complete.after.state != action.state.into()
+        || complete.workspace_cursor != result.workspace_cursor
+        || complete.prompt_request.is_some()
+        || complete.invalidated != review.invalidated
+        || complete.reseeded != review.reseeded
+        || invalidated_ids != expected_invalidated_ids
+        || complete.reseeded != expected_reseeded
+        || review.kind != ReviewReceiptKind::Planning
+        || review.disposition != expected_review_disposition
+        || review.frozen_basis_digest != bindings.snapshot_digest.as_str()
+        || review.evidence_id != result.review_report.evidence_id
+        || review.finding_ids != result.review_report.finding_ids
+        || review.finding_targets
+            != bindings
+                .findings
+                .iter()
+                .map(|finding| format!("{}#{}", finding.revision_path, finding.section_id.as_str()))
+                .collect::<Vec<_>>()
     {
         return Err(LifecycleError::Corrupt(
             "stored planning-review retry receipt is internally inconsistent".into(),
@@ -281,6 +350,7 @@ async fn lookup_receipt(
 
 fn normalized_command(
     workspace_id: &WorkspaceId,
+    incarnation: &WorkspaceIncarnationId,
     path: &HierarchyPath,
     generation: u64,
     context_digest: &ContextDigest,
@@ -290,6 +360,7 @@ fn normalized_command(
     Ok(AuthoredPlanningReviewCommand {
         retry_key: planning_review_retry_key(workspace_id, path, generation, context_digest),
         request_digest: request_digest(report, outcome)?,
+        incarnation: incarnation.clone(),
         path: path.clone(),
         generation,
         context_digest: context_digest.clone(),
@@ -417,22 +488,24 @@ impl CoordinationStore {
         outcome: SubmissionOutcome,
         report: &NormalizedPlanningReviewReport,
     ) -> Result<Option<OperationResult>, LifecycleError> {
+        let connection = self.database.connect()?;
+        let runtime = workspace_runtime_by_id(&connection, workspace_id).await?;
         let command = normalized_command(
             workspace_id,
+            runtime.incarnation_id(),
             path,
             generation,
             context_digest,
             outcome,
             report,
         )?;
-        let connection = self.database.connect()?;
-        match lookup_receipt(
+        match Box::pin(lookup_receipt(
             &connection,
             workspace_id,
-            path,
             &command.retry_key,
             &command.request_digest,
-        )
+            &command.incarnation,
+        ))
         .await?
         {
             ReceiptLookup::Missing => Ok(None),
@@ -450,7 +523,7 @@ impl CoordinationStore {
         outcome: SubmissionOutcome,
         report: NormalizedPlanningReviewReport,
     ) -> Result<OperationResult, LifecycleError> {
-        self.transition_structured_planning_review_inner(
+        Box::pin(self.transition_structured_planning_review_inner(
             workspace_id,
             path,
             generation,
@@ -458,7 +531,7 @@ impl CoordinationStore {
             outcome,
             report,
             usize::MAX,
-        )
+        ))
         .await
         .map(|result| result.to_public())
     }
@@ -477,7 +550,7 @@ impl CoordinationStore {
         report: NormalizedPlanningReviewReport,
         max_response_bytes: usize,
     ) -> Result<SubmissionReceipt, LifecycleError> {
-        self.transition_structured_planning_review_inner(
+        Box::pin(self.transition_structured_planning_review_inner(
             workspace_id,
             path,
             generation,
@@ -485,7 +558,7 @@ impl CoordinationStore {
             outcome,
             report,
             max_response_bytes,
-        )
+        ))
         .await?
         .complete_result
         .validate()
@@ -520,14 +593,6 @@ impl CoordinationStore {
                 "submission outcome and normalized report disposition disagree".into(),
             ));
         }
-        let command = normalized_command(
-            workspace_id,
-            path,
-            generation,
-            context_digest,
-            outcome,
-            &report,
-        )?;
         let classification = match outcome {
             SubmissionOutcome::Returned => {
                 MutationClassification::LifecyclePlanningSnapshotReturned
@@ -550,13 +615,23 @@ impl CoordinationStore {
         )
         .await?;
         let attempt = async {
-            match lookup_receipt(
+            let runtime = workspace_runtime_by_id(&transaction, workspace_id).await?;
+            let command = normalized_command(
+                workspace_id,
+                runtime.incarnation_id(),
+                path,
+                generation,
+                context_digest,
+                outcome,
+                &report,
+            )?;
+            match Box::pin(lookup_receipt(
                 &transaction,
                 workspace_id,
-                path,
                 &command.retry_key,
                 &command.request_digest,
-            )
+                &command.incarnation,
+            ))
             .await?
             {
                 ReceiptLookup::Exact(result) => return Ok(*result),
@@ -781,10 +856,12 @@ impl CoordinationStore {
                         ReservationRelease::CheckIn,
                     )
                     .await?;
-                    let event_command = decision.command.clone();
                     let payload = RoleEventPayload::PlanningSnapshotReturnedWithReview {
                         decision: Box::new(decision.clone()),
                     };
+                    let event_command = payload.submission_receipt_lookup().ok_or_else(|| {
+                        LifecycleError::Corrupt("planning return lost retry lookup".into())
+                    })?;
                     append_role_event_in_transaction(
                         &transaction,
                         workspace_id,
@@ -934,10 +1011,12 @@ impl CoordinationStore {
                         )
                         .await?;
                     }
-                    let event_command = decision.command.clone();
                     let payload = RoleEventPayload::PlanningSnapshotAcceptedWithReview {
                         decision: Box::new(decision.clone()),
                     };
+                    let event_command = payload.submission_receipt_lookup().ok_or_else(|| {
+                        LifecycleError::Corrupt("planning acceptance lost retry lookup".into())
+                    })?;
                     append_role_event_in_transaction(
                         &transaction,
                         workspace_id,

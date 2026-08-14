@@ -469,6 +469,34 @@ impl CoordinationStore {
         Ok(())
     }
 
+    pub(super) async fn require_recorded_generated_operation_in_transaction(
+        &self,
+        connection: &Connection,
+        assignment_id: &AssignmentId,
+    ) -> Result<(), GitOperationError> {
+        let mut rows = connection
+            .sql_query(
+                "SELECT state FROM coordination_git_operations
+                 WHERE assignment_id = ? AND operation_kind = 'generated_plans'
+                 ORDER BY rowid DESC LIMIT 2",
+                vec![Value::Text(assignment_id.to_string())],
+            )
+            .await?;
+        let row = rows.next().await?.ok_or_else(|| {
+            GitOperationError::InvalidState("generated plans were not applied".into())
+        })?;
+        if rows.next().await?.is_some() {
+            return Err(GitOperationError::InvalidState(
+                "multiple generated-plan operations exist for one assignment".into(),
+            ));
+        }
+        let state = row.get::<String>(0)?;
+        if state != "recorded" {
+            return Err(GitOperationError::InvalidState(state));
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(super) async fn prepare_generated_operation(
         &self,

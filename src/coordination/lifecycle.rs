@@ -108,6 +108,8 @@ pub(super) enum LifecycleError {
     Backend(TursoError),
     Store(CoordinationStoreError),
     Git(GitStoreError),
+    GitOperation(Box<super::git_operation::GitOperationError>),
+    Publication(Box<super::git_publication::PublicationError>),
     Prompt(PromptError),
     Serialize(serde_json::Error),
     Model(super::domain::ModelError),
@@ -217,6 +219,8 @@ impl fmt::Display for LifecycleError {
             }
             Self::Store(error) => error.fmt(formatter),
             Self::Git(error) => error.fmt(formatter),
+            Self::GitOperation(error) => error.fmt(formatter),
+            Self::Publication(error) => error.fmt(formatter),
             Self::Prompt(error) => error.fmt(formatter),
             Self::Serialize(error) => {
                 write!(formatter, "coordination lifecycle data is invalid: {error}")
@@ -417,6 +421,18 @@ impl From<CoordinationStoreError> for LifecycleError {
 impl From<GitStoreError> for LifecycleError {
     fn from(error: GitStoreError) -> Self {
         Self::Git(error)
+    }
+}
+
+impl From<super::git_operation::GitOperationError> for LifecycleError {
+    fn from(error: super::git_operation::GitOperationError) -> Self {
+        Self::GitOperation(Box::new(error))
+    }
+}
+
+impl From<super::git_publication::PublicationError> for LifecycleError {
+    fn from(error: super::git_publication::PublicationError) -> Self {
+        Self::Publication(Box::new(error))
     }
 }
 
@@ -757,6 +773,50 @@ pub(super) struct BoundaryReviewFindingInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct AssignmentSubmissionCommand {
+    retry_key: String,
+    request_digest: String,
+    workspace_id: WorkspaceId,
+    incarnation: WorkspaceIncarnationId,
+    path: HierarchyPath,
+    generation: u64,
+    context_digest: ContextDigest,
+    disposition: SubmissionDisposition,
+    summary: Option<String>,
+    result_digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::coordination::lifecycle) struct SubmissionReceiptLookup {
+    pub(in crate::coordination::lifecycle) retry_key: String,
+    pub(in crate::coordination::lifecycle) request_digest: String,
+    pub(in crate::coordination::lifecycle) incarnation: WorkspaceIncarnationId,
+}
+
+impl SubmissionReceiptLookup {
+    fn command_digest(&self) -> Result<String, LifecycleError> {
+        Ok(sha256::digest_hex(serde_json::to_string(self)?.as_bytes()))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssignmentSubmissionTransition {
+    command: AssignmentSubmissionCommand,
+    prior_action: ActionRecord,
+    action: ActionRecord,
+    derived_actions: Vec<ActionRecord>,
+    lifecycle_advance: Option<LifecycleAdvance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent_reauthoring_review: Option<Box<ParentReauthoringReviewTransition>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent_reauthoring_return: Option<Box<ParentReauthoringReturn>>,
+    complete_result: CanonicalSubmissionReceipt,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct CanonicalSubmissionReceipt {
     pub(super) result_json: String,
     pub(super) result_digest: String,
@@ -799,10 +859,43 @@ impl CanonicalSubmissionReceipt {
     }
 }
 
+fn assignment_submission_request_digest(
+    disposition: SubmissionDisposition,
+    summary: Option<&str>,
+) -> Result<String, LifecycleError> {
+    Ok(sha256::digest_hex(&serde_json::to_vec(&(
+        "surgeist-agent:coordination:assignment-submission-request:v1",
+        disposition,
+        summary,
+    ))?))
+}
+
+fn assignment_submission_retry_key(
+    workspace_id: &WorkspaceId,
+    incarnation: &WorkspaceIncarnationId,
+    path: &HierarchyPath,
+    generation: u64,
+    context_digest: &ContextDigest,
+    request_digest: &str,
+) -> Result<String, LifecycleError> {
+    Ok(sha256::digest_hex(&serde_json::to_vec(&(
+        "surgeist-agent:coordination:assignment-submission-retry:v1",
+        workspace_id,
+        incarnation,
+        path,
+        generation,
+        context_digest,
+        request_digest,
+    ))?))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BoundaryChangesRequestedCommand {
+    retry_key: String,
+    request_digest: String,
     workspace_id: WorkspaceId,
+    incarnation: WorkspaceIncarnationId,
     review_path: HierarchyPath,
     review_generation: u64,
     context_digest: ContextDigest,
@@ -841,7 +934,10 @@ struct BoundaryReviewChangesRequested {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BoundaryAcceptedCommand {
+    retry_key: String,
+    request_digest: String,
     workspace_id: WorkspaceId,
+    incarnation: WorkspaceIncarnationId,
     review_path: HierarchyPath,
     review_generation: u64,
     context_digest: ContextDigest,
@@ -1428,6 +1524,9 @@ enum RoleEventPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         review_decision: Option<ReviewDecisionFact>,
     },
+    AssignmentSubmitted {
+        submission: Box<AssignmentSubmissionTransition>,
+    },
     BoundaryReviewChangesRequested {
         correction: Box<BoundaryReviewChangesRequested>,
     },
@@ -1547,6 +1646,9 @@ impl RoleEventPayload {
             Self::AssignmentTransitioned { .. } => {
                 MutationClassification::LifecycleAssignmentTransitioned
             }
+            Self::AssignmentSubmitted { .. } => {
+                MutationClassification::LifecycleAssignmentTransitioned
+            }
             Self::BoundaryReviewChangesRequested { .. } => {
                 MutationClassification::LifecycleAssignmentTransitioned
             }
@@ -1606,21 +1708,64 @@ impl RoleEventPayload {
         }
     }
 
-    fn boundary_review_command(
-        &self,
-    ) -> Result<Option<(&'static str, &HierarchyPath, String)>, serde_json::Error> {
+    fn assignment_submission_command(&self) -> Option<&AssignmentSubmissionCommand> {
         match self {
-            Self::BoundaryReviewChangesRequested { correction } => Ok(Some((
+            Self::AssignmentSubmitted { submission } => Some(&submission.command),
+            _ => None,
+        }
+    }
+
+    fn submission_receipt_lookup(&self) -> Option<SubmissionReceiptLookup> {
+        if let Some(command) = self.assignment_submission_command() {
+            return Some(SubmissionReceiptLookup {
+                retry_key: command.retry_key.clone(),
+                request_digest: command.request_digest.clone(),
+                incarnation: command.incarnation.clone(),
+            });
+        }
+        if let Some(command) = self.authored_planning_review_command() {
+            return Some(SubmissionReceiptLookup {
+                retry_key: command.retry_key.clone(),
+                request_digest: command.request_digest.clone(),
+                incarnation: command.incarnation.clone(),
+            });
+        }
+        match self {
+            Self::BoundaryReviewChangesRequested { correction } => Some(SubmissionReceiptLookup {
+                retry_key: correction.command.retry_key.clone(),
+                request_digest: correction.command.request_digest.clone(),
+                incarnation: correction.command.incarnation.clone(),
+            }),
+            Self::BoundaryReviewAccepted { decision } => Some(SubmissionReceiptLookup {
+                retry_key: decision.command.retry_key.clone(),
+                request_digest: decision.command.request_digest.clone(),
+                incarnation: decision.command.incarnation.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    fn submission_event_relation(&self) -> Option<(&'static str, &HierarchyPath)> {
+        match self {
+            Self::AssignmentSubmitted { submission } => {
+                Some(("assignment_submitted", &submission.command.path))
+            }
+            Self::PlanningSnapshotReturnedWithReview { decision } => Some((
+                "planning_snapshot_returned_with_review",
+                &decision.command.path,
+            )),
+            Self::PlanningSnapshotAcceptedWithReview { decision } => Some((
+                "planning_snapshot_accepted_with_review",
+                &decision.command.path,
+            )),
+            Self::BoundaryReviewChangesRequested { correction } => Some((
                 "boundary_review_changes_requested",
                 &correction.command.review_path,
-                serde_json::to_string(&correction.command)?,
-            ))),
-            Self::BoundaryReviewAccepted { decision } => Ok(Some((
-                "boundary_review_accepted",
-                &decision.command.review_path,
-                serde_json::to_string(&decision.command)?,
-            ))),
-            _ => Ok(None),
+            )),
+            Self::BoundaryReviewAccepted { decision } => {
+                Some(("boundary_review_accepted", &decision.command.review_path))
+            }
+            _ => None,
         }
     }
 
@@ -1860,6 +2005,97 @@ async fn validate_parent_reauthoring_opened_events_read_only(
                     ));
                 }
                 *state = "candidate_review";
+            }
+            RoleEventPayload::AssignmentSubmitted { submission }
+                if submission.parent_reauthoring_review.is_some() =>
+            {
+                let review = submission
+                    .parent_reauthoring_review
+                    .as_deref()
+                    .ok_or_else(|| {
+                        parent_reauthoring_ledger_corrupt(
+                            event.sequence,
+                            "candidate review transition lost parent authority",
+                        )
+                    })?;
+                let parent_key = (
+                    event.workspace_id.clone(),
+                    review.authority.scope().parent().to_string(),
+                );
+                let Some((session_id, generation, state)) = latest_by_parent.get_mut(&parent_key)
+                else {
+                    return Err(parent_reauthoring_ledger_corrupt(
+                        event.sequence,
+                        "candidate review transition has no active parent session",
+                    ));
+                };
+                if session_id != review.authority.session_id().as_str()
+                    || *generation != review.authority.generation().get()
+                    || *state != "authoring"
+                {
+                    return Err(parent_reauthoring_ledger_corrupt(
+                        event.sequence,
+                        "candidate review transition has stale parent-session authority",
+                    ));
+                }
+                *state = "candidate_review";
+            }
+            RoleEventPayload::AssignmentSubmitted { submission }
+                if submission.parent_reauthoring_return.is_some() =>
+            {
+                returned = returned.checked_add(1).ok_or_else(|| {
+                    parent_reauthoring_ledger_corrupt(event.sequence, "event overflow")
+                })?;
+                let returning =
+                    submission
+                        .parent_reauthoring_return
+                        .as_deref()
+                        .ok_or_else(|| {
+                            parent_reauthoring_ledger_corrupt(
+                                event.sequence,
+                                "session return lost parent authority",
+                            )
+                        })?;
+                let session_id = returning.session_id.as_str().to_owned();
+                if !opened_sessions.contains(&session_id)
+                    || !returned_sessions.insert(session_id.clone())
+                {
+                    return Err(parent_reauthoring_ledger_corrupt(
+                        event.sequence,
+                        "session return is missing its unique prior open",
+                    ));
+                }
+                let parent_key = (
+                    event.workspace_id.clone(),
+                    returning.command.parent_path().to_string(),
+                );
+                let Some((latest_session, generation, state)) =
+                    latest_by_parent.get_mut(&parent_key)
+                else {
+                    return Err(parent_reauthoring_ledger_corrupt(
+                        event.sequence,
+                        "session return has no parent generation",
+                    ));
+                };
+                if latest_session != &session_id
+                    || *generation != returning.session_generation.get()
+                    || *state != "authoring"
+                {
+                    return Err(parent_reauthoring_ledger_corrupt(
+                        event.sequence,
+                        "session return order or generation disagrees",
+                    ));
+                }
+                *state = "returned";
+                reducer::parent_reauthoring::validate_persisted_returned(
+                    source,
+                    &event.workspace_id,
+                    returning,
+                    event.sequence,
+                    event.workspace_sequence,
+                )
+                .await
+                .map_err(|error| parent_reauthoring_ledger_corrupt(event.sequence, error))?;
             }
             RoleEventPayload::PlanningSnapshotReturnedWithReview { decision }
                 if decision.parent_reauthoring.is_some() =>
@@ -2294,6 +2530,12 @@ async fn decode_role_events(
         let payload = serde_json::from_str::<RoleEventPayload>(&payload_json)?;
         let historical_workspace_cursor = from_i64(row.get::<i64>(9)?)?;
         match &payload {
+            RoleEventPayload::AssignmentSubmitted { submission } => {
+                require_exact_historical_workspace_cursor(
+                    submission.complete_result.validate()?.workspace_cursor,
+                    historical_workspace_cursor,
+                )?;
+            }
             RoleEventPayload::PlanningSnapshotReturnedWithReview { decision } => {
                 require_exact_historical_workspace_cursor(
                     decision.result.workspace_cursor,
@@ -2343,25 +2585,18 @@ async fn decode_role_events(
             )
             .await?;
         }
-        if let Some(authored_command) = payload.authored_planning_review_command() {
-            if !matches!(
-                command_kind.as_str(),
-                "planning_snapshot_returned_with_review" | "planning_snapshot_accepted_with_review"
-            ) || serde_json::to_string(authored_command)? != command_json
-            {
-                return Err(LifecycleError::Corrupt(format!(
-                    "structured role command and payload differ at sequence {sequence}"
-                )));
-            }
-        } else if let Some((expected_kind, expected_path, expected_command)) =
-            payload.boundary_review_command()?
-        {
+        if let Some((expected_kind, expected_path)) = payload.submission_event_relation() {
+            let lookup = payload.submission_receipt_lookup().ok_or_else(|| {
+                LifecycleError::Corrupt(format!(
+                    "submission retry lookup is missing at sequence {sequence}"
+                ))
+            })?;
             if command_kind != expected_kind
                 || subject_path != expected_path.to_string()
-                || expected_command != command_json
+                || serde_json::to_string(&lookup)? != command_json
             {
                 return Err(LifecycleError::Corrupt(format!(
-                    "boundary review command and payload differ at sequence {sequence}"
+                    "submission command and payload differ at sequence {sequence}"
                 )));
             }
         } else if let Some(materialization) = payload.cycle_materialization_command() {
@@ -2484,15 +2719,6 @@ async fn decode_role_events(
         collect_role_payload_actions(&payload_json, &mut authoritative_actions)?;
     }
     Ok(events)
-}
-
-async fn validate_submission_receipts_read_only(
-    connection: &Connection,
-) -> Result<(), LifecycleError> {
-    Box::pin(review_graph_storage::validate_read_only(connection))
-        .await
-        .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
-    Box::pin(decode_role_events(connection)).await.map(drop)
 }
 
 fn latest_historical_action<'a>(
@@ -2748,6 +2974,79 @@ fn validate_historical_submission_receipt(
     checkout_assignments: &BTreeMap<AssignmentId, HistoricalCheckoutAssignment>,
 ) -> Result<(), LifecycleError> {
     match payload {
+        RoleEventPayload::AssignmentSubmitted { submission } => {
+            if submission.parent_reauthoring_review.is_some()
+                && submission.parent_reauthoring_return.is_some()
+            {
+                return Err(LifecycleError::Corrupt(
+                    "assignment submission carries conflicting parent reauthoring effects".into(),
+                ));
+            }
+            let checkout = submission
+                .prior_action
+                .assignment_id
+                .as_ref()
+                .and_then(|assignment_id| checkout_assignments.get(assignment_id))
+                .ok_or_else(|| {
+                    LifecycleError::Corrupt(
+                        "assignment submission has no frozen checkout authority".into(),
+                    )
+                })?;
+            let latest = latest_historical_action(actions, &submission.action.action_id)?;
+            if latest != &submission.prior_action
+                || checkout.action.action_id != submission.action.action_id
+                || submission.command.workspace_id != *workspace_id
+                || submission.command.path != submission.action.target_path
+                || submission.command.generation != submission.action.generation
+                || submission.command.context_digest != checkout.context.context_digest
+                || submission.command.incarnation != checkout.authority.target.incarnation
+                || submission.command.result_digest != submission.complete_result.result_digest
+            {
+                return Err(LifecycleError::Corrupt(
+                    "assignment submission diverges from frozen historical authority".into(),
+                ));
+            }
+            let expected_request_digest = assignment_submission_request_digest(
+                submission.command.disposition,
+                submission.command.summary.as_deref(),
+            )?;
+            let expected_retry_key = assignment_submission_retry_key(
+                workspace_id,
+                &submission.command.incarnation,
+                &submission.command.path,
+                submission.command.generation,
+                &submission.command.context_digest,
+                &expected_request_digest,
+            )?;
+            if submission.command.request_digest != expected_request_digest
+                || submission.command.retry_key != expected_retry_key
+            {
+                return Err(LifecycleError::Corrupt(
+                    "assignment submission retry identity is inconsistent".into(),
+                ));
+            }
+            let expected = simple_submission_receipt(
+                &submission.prior_action,
+                &submission.action,
+                submission.command.disposition,
+                submission.complete_result.validate()?.workspace_cursor,
+            )?;
+            submission.complete_result.require_exact(&expected)?;
+            if let Some(returning) = submission.parent_reauthoring_return.as_deref()
+                && (submission.command.disposition != SubmissionDisposition::ReturnedAssignment
+                    || returning.action != submission.action
+                    || returning.command.workspace_id() != workspace_id
+                    || returning.command.parent_path() != &submission.command.path
+                    || returning.command.generation().get() != submission.command.generation
+                    || returning.command.context_digest() != &submission.command.context_digest
+                    || Some(&returning.released_assignment_id)
+                        != submission.prior_action.assignment_id.as_ref())
+            {
+                return Err(LifecycleError::Corrupt(
+                    "assignment submission parent return diverges from frozen authority".into(),
+                ));
+            }
+        }
         RoleEventPayload::PlanningSnapshotReturnedWithReview { decision } => {
             let invalidated = historical_invalidated_rows(
                 &decision.discarded_action_ids,
@@ -2909,6 +3208,52 @@ fn submission_receipt_from_action(
     })
 }
 
+fn simple_submission_receipt(
+    prior_action: &ActionRecord,
+    action: &ActionRecord,
+    outcome: SubmissionDisposition,
+    workspace_cursor: u64,
+) -> Result<SubmissionReceipt, LifecycleError> {
+    if prior_action.action_id != action.action_id
+        || prior_action.assignment_id != action.assignment_id
+        || prior_action.workspace_id != action.workspace_id
+        || prior_action.target_path != action.target_path
+        || prior_action.generation != action.generation
+    {
+        return Err(LifecycleError::Corrupt(
+            "assignment submission transition changes frozen identity".into(),
+        ));
+    }
+    Ok(SubmissionReceipt {
+        operation: SubmittedOperation::Submitted,
+        path: action.target_path.to_string(),
+        generation: action.generation,
+        assignment_id: action
+            .assignment_id
+            .as_ref()
+            .ok_or_else(|| LifecycleError::Corrupt("submission has no assignment".into()))?
+            .to_string(),
+        outcome,
+        before: AssignmentStateView {
+            role: prior_action.role.into(),
+            action: prior_action.action.into(),
+            stage: prior_action.stage.into(),
+            state: prior_action.state.into(),
+        },
+        after: AssignmentStateView {
+            role: action.role.into(),
+            action: action.action.into(),
+            stage: action.stage.into(),
+            state: action.state.into(),
+        },
+        workspace_cursor,
+        review_receipt: None,
+        invalidated: Vec::new(),
+        reseeded: Vec::new(),
+        prompt_request: None,
+    })
+}
+
 fn update_historical_review_receipts(
     payload: &RoleEventPayload,
     receipts: &mut BTreeMap<String, String>,
@@ -2928,6 +3273,7 @@ fn update_historical_review_receipts(
             }
             invalidated_action_ids.as_slice()
         }
+        RoleEventPayload::AssignmentSubmitted { .. } => return,
         RoleEventPayload::BoundaryReviewChangesRequested { correction } => {
             for action_id in &correction.invalidated_action_ids {
                 receipts.remove(action_id);
@@ -3159,9 +3505,9 @@ pub(super) async fn corrupt_latest_structured_review_result_for_test(
     };
     result.review_report.snapshot_id = PlanningSnapshotId::generate().to_string();
     let command_json = serde_json::to_string(
-        payload
-            .authored_planning_review_command()
-            .expect("structured review test payload"),
+        &payload
+            .submission_receipt_lookup()
+            .expect("structured review test lookup"),
     )?;
     let payload_json = serde_json::to_string(&payload)?;
     let command_digest = sha256::digest_hex(command_json.as_bytes());
@@ -3215,6 +3561,10 @@ pub(super) async fn corrupt_latest_submission_receipt_for_test(
     let sequence = row.get::<i64>(0)?;
     let mut payload = serde_json::from_str::<serde_json::Value>(&row.get::<String>(1)?)?;
     let (artifact_path, command_path) = match command_kind {
+        "assignment_submitted" => (
+            ["submission", "complete_result"].as_slice(),
+            ["submission", "command"].as_slice(),
+        ),
         "planning_snapshot_returned_with_review" | "planning_snapshot_accepted_with_review" => (
             ["decision", "result", "complete_result"].as_slice(),
             ["decision", "command"].as_slice(),
@@ -3328,10 +3678,8 @@ pub(super) async fn corrupt_latest_submission_receipt_for_test(
         }
     }
     let payload = serde_json::from_value::<RoleEventPayload>(payload)?;
-    let command_json = if let Some(command) = payload.authored_planning_review_command() {
-        serde_json::to_string(command)?
-    } else if let Some((_, _, command)) = payload.boundary_review_command()? {
-        command
+    let command_json = if let Some(lookup) = payload.submission_receipt_lookup() {
+        serde_json::to_string(&lookup)?
     } else {
         return Err(LifecycleError::Corrupt(
             "test submission command relation is missing".into(),
@@ -5078,6 +5426,285 @@ impl CoordinationStore {
         Ok((action, cursor))
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one atomic submission binds its full request identity and response limit"
+    )]
+    pub(super) async fn transition_simple_submission_closed(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        generation: u64,
+        context_digest: &ContextDigest,
+        disposition: SubmissionDisposition,
+        summary: Option<String>,
+        max_response_bytes: usize,
+    ) -> Result<SubmissionReceipt, LifecycleError> {
+        if !matches!(
+            disposition,
+            SubmissionDisposition::Blocked
+                | SubmissionDisposition::ReturnedAssignment
+                | SubmissionDisposition::Completed
+        ) {
+            return Err(LifecycleError::Corrupt(
+                "simple submission received a review disposition".into(),
+            ));
+        }
+        let request_digest = assignment_submission_request_digest(disposition, summary.as_deref())?;
+        let _writer = self.writer.lock().await;
+        let mut connection = self.database.connect()?;
+        let transaction = begin_role_event_mutation(
+            &mut connection,
+            MutationClassification::LifecycleAssignmentTransitioned,
+        )
+        .await?;
+        let attempt = async {
+            let runtime = workspace_runtime_by_id(&transaction, workspace_id).await?;
+            let retry_key = assignment_submission_retry_key(
+                workspace_id,
+                runtime.incarnation_id(),
+                path,
+                generation,
+                context_digest,
+                &request_digest,
+            )?;
+            if let Some(receipt) = assignment_submission_retry(
+                &transaction,
+                workspace_id,
+                path,
+                &retry_key,
+                &request_digest,
+            )
+            .await?
+            {
+                preflight_submission_receipt(&receipt, max_response_bytes)?;
+                return Ok(receipt);
+            }
+
+            let mut action =
+                action_for_request(&transaction, workspace_id, path, generation, context_digest)
+                    .await?;
+            validate_assignment_identity(&transaction, &action, generation, context_digest).await?;
+            require_action_mutation_allowed(&transaction, &action).await?;
+            let is_review = is_boundary_review(&action)
+                || (action.stage == LifecycleStage::PlanningReview
+                    && action.role == CoordinationRole::Reviewer
+                    && action.action == StoredActionKind::Review);
+            if is_review
+                && matches!(
+                    disposition,
+                    SubmissionDisposition::ReturnedAssignment | SubmissionDisposition::Completed
+                )
+            {
+                return Err(LifecycleError::InvalidReviewDecision(
+                    "review assignments require a review decision".into(),
+                ));
+            }
+            let is_parent_reauthoring = action.stage == LifecycleStage::Reauthoring
+                && action.role == CoordinationRole::Coordinator
+                && action.action == StoredActionKind::Author;
+            let outcome = match disposition {
+                SubmissionDisposition::Blocked => SubmissionOutcome::Blocked,
+                SubmissionDisposition::ReturnedAssignment => SubmissionOutcome::Returned,
+                SubmissionDisposition::Completed => SubmissionOutcome::Completed,
+                SubmissionDisposition::Accepted | SubmissionDisposition::ChangesRequested => {
+                    unreachable!()
+                }
+            };
+            let prior_action = action.clone();
+            let parent_reauthoring_return = if is_parent_reauthoring
+                && disposition == SubmissionDisposition::ReturnedAssignment
+            {
+                let command = ParentReauthoringReturnCommand::new(
+                    workspace_id.clone(),
+                    path.clone(),
+                    generation,
+                    context_digest.clone(),
+                )?;
+                let returning = parent_reauthoring_mutation::prepare_parent_reauthoring_return(
+                    &transaction,
+                    action,
+                    command,
+                )
+                .await?;
+                action = returning.action.clone();
+                Some(Box::new(returning))
+            } else {
+                let from: AssignmentStateInput = action.state.into();
+                action.state = transition_state(action.state, outcome)
+                    .ok_or(LifecycleError::InvalidTransition { from, to: outcome })?;
+                None
+            };
+
+            if is_parent_reauthoring && disposition == SubmissionDisposition::Completed {
+                let planning =
+                    planning_projection_state(&transaction, workspace_id, &action.project_path)
+                        .await?;
+                let candidate_snapshot = planning.candidate.ok_or_else(|| {
+                    LifecycleError::InvalidParentReauthoringCandidate(
+                        "the session has no published candidate".into(),
+                    )
+                })?;
+                if planning.candidate_origin != Some(PlanningCandidateOrigin::ParentReauthoring) {
+                    return Err(LifecycleError::InvalidParentReauthoringCandidate(
+                        "the published candidate is not bound to the active session".into(),
+                    ));
+                }
+                let authority = frozen_parent_reauthoring_authority(&transaction, &action)
+                    .await?
+                    .ok_or_else(|| {
+                        LifecycleError::Corrupt(
+                            "reauthoring author has no parent-session binding".into(),
+                        )
+                    })?;
+                if planning.resume_stage != Some(authority.interrupted_stage().get()) {
+                    return Err(LifecycleError::InvalidParentReauthoringCandidate(
+                        "the candidate resume stage disagrees with the active session".into(),
+                    ));
+                }
+                validate_parent_reauthoring_candidate(
+                    &transaction,
+                    workspace_id,
+                    &action.project_path,
+                    planning.accepted.as_ref(),
+                    &candidate_snapshot,
+                    &authority,
+                )
+                .await?;
+            }
+
+            let assignment_id = action
+                .assignment_id
+                .clone()
+                .ok_or_else(|| LifecycleError::Corrupt("submission has no assignment".into()))?;
+            let frozen = read_frozen_context(&transaction, &assignment_id).await?;
+            let verification_observation = if disposition == SubmissionDisposition::Completed {
+                self.require_terminal_verification_gate(&prior_action, &frozen)
+                    .await?
+            } else {
+                None
+            };
+            let mut derived_actions = Vec::new();
+            if action.state == StoredAssignmentState::Completed
+                && action.role == CoordinationRole::Worker
+            {
+                derived_actions.push(review_action(&action));
+            }
+            let lifecycle_advance = if parent_reauthoring_return.is_some() {
+                None
+            } else {
+                lifecycle_advance_after(&transaction, &action, &derived_actions, context_digest)
+                    .await?
+            };
+            let workspace_cursor = workspace_allocation_cursor(&transaction, workspace_id)
+                .await?
+                .get();
+            let complete =
+                simple_submission_receipt(&prior_action, &action, disposition, workspace_cursor)?;
+            preflight_submission_receipt(&complete, max_response_bytes)?;
+            let complete_result = CanonicalSubmissionReceipt::new(&complete)?;
+            let command = AssignmentSubmissionCommand {
+                retry_key,
+                request_digest,
+                workspace_id: workspace_id.clone(),
+                incarnation: runtime.incarnation_id().clone(),
+                path: path.clone(),
+                generation,
+                context_digest: context_digest.clone(),
+                disposition,
+                summary,
+                result_digest: complete_result.result_digest.clone(),
+            };
+
+            match disposition {
+                SubmissionDisposition::Blocked => {}
+                SubmissionDisposition::ReturnedAssignment => {
+                    release_git_reservation_in_transaction(
+                        &transaction,
+                        &assignment_id,
+                        ReservationRelease::CheckIn,
+                    )
+                    .await?;
+                }
+                SubmissionDisposition::Completed => match action.role {
+                    CoordinationRole::Worker => {
+                        self.submit_git_assignment_in_transaction(
+                            &transaction,
+                            &assignment_id,
+                            verification_observation.as_ref(),
+                        )
+                        .await?;
+                    }
+                    CoordinationRole::Coordinator | CoordinationRole::Reviewer => {
+                        match action.stage {
+                            LifecycleStage::GeneratedPlanningSnapshot => {
+                                self.require_recorded_generated_operation_in_transaction(
+                                    &transaction,
+                                    &assignment_id,
+                                )
+                                .await?;
+                            }
+                            LifecycleStage::AuthorizedPublication => {
+                                self.require_recorded_publication_operation_in_transaction(
+                                    &transaction,
+                                    &assignment_id,
+                                )
+                                .await?;
+                            }
+                            _ => {}
+                        }
+                        release_git_reservation_in_transaction(
+                            &transaction,
+                            &assignment_id,
+                            ReservationRelease::Completion,
+                        )
+                        .await?;
+                    }
+                },
+                SubmissionDisposition::Accepted | SubmissionDisposition::ChangesRequested => {
+                    unreachable!()
+                }
+            }
+            let submission = AssignmentSubmissionTransition {
+                command: command.clone(),
+                prior_action,
+                action,
+                derived_actions,
+                lifecycle_advance,
+                parent_reauthoring_review: None,
+                parent_reauthoring_return,
+                complete_result,
+            };
+            let payload = RoleEventPayload::AssignmentSubmitted {
+                submission: Box::new(submission),
+            };
+            let lookup = payload.submission_receipt_lookup().ok_or_else(|| {
+                LifecycleError::Corrupt("assignment submission lost retry lookup".into())
+            })?;
+            append_role_event_in_transaction(
+                &transaction,
+                workspace_id,
+                "assignment_submitted",
+                path,
+                &lookup,
+                &payload,
+            )
+            .await?;
+            Ok(complete)
+        }
+        .await;
+        match attempt {
+            Ok(receipt) => {
+                transaction.commit().await?;
+                Ok(receipt)
+            }
+            Err(error) => {
+                transaction.rollback().await?;
+                Err(error)
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(super) async fn transition_boundary_review_changes_requested(
         &self,
@@ -5128,13 +5755,6 @@ impl CoordinationStore {
         context_digest: &ContextDigest,
         max_response_bytes: usize,
     ) -> Result<SubmissionReceipt, LifecycleError> {
-        let mut command = BoundaryAcceptedCommand {
-            workspace_id: workspace_id.clone(),
-            review_path: path.clone(),
-            review_generation: generation,
-            context_digest: context_digest.clone(),
-            result_digest: String::new(),
-        };
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
         let transaction = begin_role_event_mutation(
@@ -5143,6 +5763,29 @@ impl CoordinationStore {
         )
         .await?;
         let attempt = async {
+            let runtime = workspace_runtime_by_id(&transaction, workspace_id).await?;
+            let request_digest = sha256::digest_hex(&serde_json::to_vec(&(
+                "surgeist-agent:coordination:boundary-submission-request:v1",
+                SubmissionDisposition::Accepted,
+            ))?);
+            let retry_key = sha256::digest_hex(&serde_json::to_vec(&(
+                "surgeist-agent:coordination:boundary-submission-retry:v1",
+                workspace_id,
+                runtime.incarnation_id(),
+                path,
+                generation,
+                context_digest,
+            ))?);
+            let mut command = BoundaryAcceptedCommand {
+                retry_key,
+                request_digest,
+                workspace_id: workspace_id.clone(),
+                incarnation: runtime.incarnation_id().clone(),
+                review_path: path.clone(),
+                review_generation: generation,
+                context_digest: context_digest.clone(),
+                result_digest: String::new(),
+            };
             if let Some(receipt) = boundary_accepted_retry(&transaction, &command).await? {
                 preflight_submission_receipt(&receipt, max_response_bytes)?;
                 return Ok(receipt);
@@ -5204,12 +5847,15 @@ impl CoordinationStore {
             let payload = RoleEventPayload::BoundaryReviewAccepted {
                 decision: Box::new(decision),
             };
+            let lookup = payload.submission_receipt_lookup().ok_or_else(|| {
+                LifecycleError::Corrupt("boundary acceptance lost retry lookup".into())
+            })?;
             append_role_event_in_transaction(
                 &transaction,
                 workspace_id,
                 "boundary_review_accepted",
                 path,
-                &command,
+                &lookup,
                 &payload,
             )
             .await?;
@@ -5237,13 +5883,6 @@ impl CoordinationStore {
         findings: Vec<BoundaryReviewFindingInput>,
         max_response_bytes: usize,
     ) -> Result<BoundaryChangesRequestedReceipt, LifecycleError> {
-        let mut command = normalize_boundary_changes_command(
-            workspace_id,
-            path,
-            generation,
-            context_digest,
-            findings,
-        )?;
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
         let transaction = begin_role_event_mutation(
@@ -5252,6 +5891,15 @@ impl CoordinationStore {
         )
         .await?;
         let attempt = async {
+            let runtime = workspace_runtime_by_id(&transaction, workspace_id).await?;
+            let mut command = normalize_boundary_changes_command(
+                workspace_id,
+                runtime.incarnation_id(),
+                path,
+                generation,
+                context_digest,
+                findings,
+            )?;
             if let Some(receipt) = boundary_changes_requested_retry(&transaction, &command).await? {
                 return Ok(receipt);
             }
@@ -5477,12 +6125,15 @@ impl CoordinationStore {
             let payload = RoleEventPayload::BoundaryReviewChangesRequested {
                 correction: Box::new(correction.clone()),
             };
+            let lookup = payload.submission_receipt_lookup().ok_or_else(|| {
+                LifecycleError::Corrupt("boundary correction lost retry lookup".into())
+            })?;
             let cursor = append_role_event_with_id_in_transaction(
                 &transaction,
                 workspace_id,
                 "boundary_review_changes_requested",
                 path,
-                &command,
+                &lookup,
                 &payload,
                 &event_id,
             )
@@ -7578,6 +8229,77 @@ fn preflight_submission_receipt(
     Ok(())
 }
 
+async fn assignment_submission_retry(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    path: &HierarchyPath,
+    retry_key: &str,
+    request_digest: &str,
+) -> Result<Option<SubmissionReceipt>, LifecycleError> {
+    let incarnation = workspace_runtime_by_id(connection, workspace_id)
+        .await?
+        .incarnation_id()
+        .clone();
+    let lookup = SubmissionReceiptLookup {
+        retry_key: retry_key.to_owned(),
+        request_digest: request_digest.to_owned(),
+        incarnation,
+    };
+    let mut rows = connection
+        .sql_query(
+            "SELECT command_json, payload_json
+             FROM coordination_role_events
+             WHERE workspace_id = ? AND command_digest = ?
+             LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(lookup.command_digest()?),
+            ],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    let command_json = row.get::<String>(0)?;
+    let payload_json = row.get::<String>(1)?;
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "assignment submission retry key resolves to more than one event".into(),
+        ));
+    }
+    if command_json != serde_json::to_string(&lookup)? {
+        return Err(LifecycleError::Corrupt(
+            "assignment submission retry lookup bytes are not canonical".into(),
+        ));
+    }
+    let payload = serde_json::from_str::<RoleEventPayload>(&payload_json)?;
+    let RoleEventPayload::AssignmentSubmitted { submission } = payload else {
+        return Err(LifecycleError::Corrupt(
+            "assignment submission retry resolves to a different event".into(),
+        ));
+    };
+    let stored = &submission.command;
+    if stored.retry_key != retry_key
+        || stored.request_digest != request_digest
+        || stored.workspace_id != *workspace_id
+        || stored.path != *path
+        || stored.incarnation != lookup.incarnation
+        || stored.result_digest != submission.complete_result.result_digest
+    {
+        return Err(LifecycleError::Corrupt(
+            "assignment submission command and receipt disagree".into(),
+        ));
+    }
+    let expected = simple_submission_receipt(
+        &submission.prior_action,
+        &submission.action,
+        stored.disposition,
+        submission.complete_result.validate()?.workspace_cursor,
+    )?;
+    submission.complete_result.require_exact(&expected)?;
+    Ok(Some(expected))
+}
+
 fn stored_assignment_state(value: &str) -> Result<StoredAssignmentState, LifecycleError> {
     match value {
         "pending" => Ok(StoredAssignmentState::Pending),
@@ -7799,6 +8521,52 @@ async fn apply_role_payload(
                     connection,
                     workspace_id,
                     action,
+                    review,
+                    event_sequence,
+                )
+                .await?;
+            }
+        }
+        RoleEventPayload::AssignmentSubmitted { submission } => {
+            if let Some(returning) = submission.parent_reauthoring_return.as_deref() {
+                reducer::parent_reauthoring::apply_returned(
+                    connection,
+                    workspace_id,
+                    returning,
+                    event_sequence,
+                    workspace_sequence,
+                )
+                .await?;
+                return Ok(());
+            }
+            if let Some(review) = submission.parent_reauthoring_review.as_deref() {
+                reducer::parent_reauthoring::validate_review_transition(
+                    connection,
+                    workspace_id,
+                    &submission.action,
+                    &submission.derived_actions,
+                    submission.lifecycle_advance.as_ref(),
+                    review,
+                )
+                .await?;
+            }
+            reducer::assignments_dependencies::apply_assignment_transitioned(
+                connection,
+                workspace_id,
+                reducer::assignments_dependencies::AssignmentTransitionRef {
+                    action: &submission.action,
+                    derived_actions: &submission.derived_actions,
+                    invalidated_action_ids: &[],
+                    lifecycle_advance: submission.lifecycle_advance.as_ref(),
+                },
+                event_sequence,
+            )
+            .await?;
+            if let Some(review) = submission.parent_reauthoring_review.as_deref() {
+                reducer::parent_reauthoring::apply_review_transition(
+                    connection,
+                    workspace_id,
+                    &submission.action,
                     review,
                     event_sequence,
                 )
@@ -10455,6 +11223,7 @@ fn is_boundary_review(action: &ActionRecord) -> bool {
 
 fn normalize_boundary_changes_command(
     workspace_id: &WorkspaceId,
+    incarnation: &WorkspaceIncarnationId,
     review_path: &HierarchyPath,
     review_generation: u64,
     context_digest: &ContextDigest,
@@ -10502,8 +11271,24 @@ fn normalize_boundary_changes_command(
             "boundary findings contain an exact duplicate".into(),
         ));
     }
+    let request_digest = sha256::digest_hex(&serde_json::to_vec(&(
+        "surgeist-agent:coordination:boundary-submission-request:v1",
+        SubmissionDisposition::ChangesRequested,
+        &findings,
+    ))?);
+    let retry_key = sha256::digest_hex(&serde_json::to_vec(&(
+        "surgeist-agent:coordination:boundary-submission-retry:v1",
+        workspace_id,
+        incarnation,
+        review_path,
+        review_generation,
+        context_digest,
+    ))?);
     Ok(BoundaryChangesRequestedCommand {
+        retry_key,
+        request_digest,
         workspace_id: workspace_id.clone(),
+        incarnation: incarnation.clone(),
         review_path: review_path.clone(),
         review_generation,
         context_digest: context_digest.clone(),
@@ -10516,68 +11301,99 @@ async fn boundary_changes_requested_retry(
     connection: &Connection,
     command: &BoundaryChangesRequestedCommand,
 ) -> Result<Option<BoundaryChangesRequestedReceipt>, LifecycleError> {
-    validate_submission_receipts_read_only(connection).await?;
+    let lookup = SubmissionReceiptLookup {
+        retry_key: command.retry_key.clone(),
+        request_digest: command.request_digest.clone(),
+        incarnation: command.incarnation.clone(),
+    };
     let mut rows = connection
         .sql_query(
-            "SELECT workspace_sequence, command_kind, command_json, payload_json
+            "SELECT workspace_sequence, event_id, command_kind, command_json, payload_json
              FROM coordination_role_events
-             WHERE workspace_id = ?
-               AND command_kind IN ('boundary_review_changes_requested',
-                                    'boundary_review_accepted')
-               AND subject_path = ?
-             ORDER BY workspace_sequence",
+             WHERE workspace_id = ? AND command_digest = ?
+             LIMIT 2",
             vec![
                 Value::Text(command.workspace_id.to_string()),
-                Value::Text(command.review_path.to_string()),
+                Value::Text(lookup.command_digest()?),
             ],
         )
         .await?;
-    while let Some(row) = rows.next().await? {
-        let command_kind = row.get::<String>(1)?;
-        if command_kind == "boundary_review_accepted" {
-            let stored = serde_json::from_str::<BoundaryAcceptedCommand>(&row.get::<String>(2)?)?;
-            if stored.review_generation == command.review_generation
-                && stored.context_digest == command.context_digest
-            {
-                return Err(LifecycleError::ReplayConflict);
-            }
-            continue;
-        }
-        let stored =
-            serde_json::from_str::<BoundaryChangesRequestedCommand>(&row.get::<String>(2)?)?;
-        if stored.review_generation != command.review_generation
-            || stored.context_digest != command.context_digest
-        {
-            continue;
-        }
-        if stored.workspace_id != command.workspace_id
-            || stored.review_path != command.review_path
-            || stored.review_generation != command.review_generation
-            || stored.context_digest != command.context_digest
-            || stored.findings != command.findings
-        {
-            return Err(LifecycleError::ReplayConflict);
-        }
-        let payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(3)?)?;
-        let RoleEventPayload::BoundaryReviewChangesRequested { correction } = payload else {
-            return Err(LifecycleError::Corrupt(
-                "boundary review receipt resolves to the wrong role event".into(),
-            ));
-        };
-        if correction.command != stored
-            || correction.result.workspace_cursor != from_i64(row.get::<i64>(0)?)?
-            || correction.command.result_digest != correction.result.complete_result.result_digest
-        {
-            return Err(LifecycleError::Corrupt(
-                "boundary review command and receipt diverge".into(),
-            ));
-        }
-        validate_boundary_correction_shape(&correction)?;
-        review_graph_storage::validate_read_only(connection).await?;
-        validate_boundary_correction_projection(connection, &correction).await?;
-        return Ok(Some(correction.result));
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "boundary changes retry resolves to more than one event".into(),
+        ));
     }
-    Ok(None)
+    if row.get::<String>(2)? != "boundary_review_changes_requested"
+        || row.get::<String>(3)? != serde_json::to_string(&lookup)?
+    {
+        return Err(LifecycleError::Corrupt(
+            "boundary changes retry resolves to a different outcome".into(),
+        ));
+    }
+    let event_id = EventId::parse(row.get::<String>(1)?)?;
+    let payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(4)?)?;
+    let RoleEventPayload::BoundaryReviewChangesRequested { correction } = payload else {
+        return Err(LifecycleError::Corrupt(
+            "boundary review receipt resolves to the wrong role event".into(),
+        ));
+    };
+    let mut stored_request = correction.command.clone();
+    stored_request.result_digest.clear();
+    if stored_request != *command
+        || correction.result.workspace_cursor != from_i64(row.get::<i64>(0)?)?
+        || correction.command.result_digest != correction.result.complete_result.result_digest
+    {
+        return Err(LifecycleError::Corrupt(
+            "boundary review command and receipt diverge".into(),
+        ));
+    }
+    validate_boundary_correction_shape(&correction)?;
+    validate_boundary_correction_projection(connection, &correction).await?;
+    let decision = ReviewGraphMutation::new(
+        correction.command.workspace_id.clone(),
+        format!("role-boundary-decision-{event_id}"),
+        ReviewGraphFact::ReviewDecision(correction.review_decision.clone()),
+    )
+    .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+    review_graph_storage::validate_exact_receipt_bounded(connection, &decision).await?;
+    let receipt = correction.result.complete_result.validate()?;
+    let invalidated_ids = receipt
+        .invalidated
+        .iter()
+        .map(|row| row.action_id.as_str())
+        .collect::<BTreeSet<_>>();
+    let expected_invalidated_ids = correction
+        .invalidated_action_ids
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    let invalidated_are_ordered = receipt.invalidated.windows(2).all(|pair| {
+        HierarchyPath::parse(&pair[0].path)
+            .expect("stored invalidation path was validated")
+            .cmp(
+                &HierarchyPath::parse(&pair[1].path)
+                    .expect("stored invalidation path was validated"),
+            )
+            .then_with(|| pair[0].action_generation.cmp(&pair[1].action_generation))
+            .then_with(|| pair[0].action_id.cmp(&pair[1].action_id))
+            .is_lt()
+    });
+    if invalidated_ids != expected_invalidated_ids
+        || receipt.invalidated.len() != correction.invalidated_action_ids.len()
+        || !invalidated_are_ordered
+        || receipt.reseeded != reseeded_action_rows_from_actions(&correction.replacement_actions)
+        || receipt.review_receipt.as_ref().is_none_or(|review| {
+            review.invalidated != receipt.invalidated || review.reseeded != receipt.reseeded
+        })
+    {
+        return Err(LifecycleError::Corrupt(
+            "boundary retry receipt rows differ from its recorded transition".into(),
+        ));
+    }
+    Ok(Some(correction.result))
 }
 
 async fn boundary_submission_receipt(
@@ -10778,59 +11594,79 @@ async fn boundary_accepted_retry(
     connection: &Connection,
     command: &BoundaryAcceptedCommand,
 ) -> Result<Option<SubmissionReceipt>, LifecycleError> {
-    validate_submission_receipts_read_only(connection).await?;
+    let lookup = SubmissionReceiptLookup {
+        retry_key: command.retry_key.clone(),
+        request_digest: command.request_digest.clone(),
+        incarnation: command.incarnation.clone(),
+    };
     let mut rows = connection
         .sql_query(
-            "SELECT command_kind, command_json, payload_json
+            "SELECT event_id, command_kind, command_json, payload_json
              FROM coordination_role_events
-             WHERE workspace_id = ? AND subject_path = ?
-               AND command_kind IN ('boundary_review_accepted',
-                                    'boundary_review_changes_requested')
-             ORDER BY workspace_sequence",
+             WHERE workspace_id = ? AND command_digest = ?
+             LIMIT 2",
             vec![
                 Value::Text(command.workspace_id.to_string()),
-                Value::Text(command.review_path.to_string()),
+                Value::Text(lookup.command_digest()?),
             ],
         )
         .await?;
-    while let Some(row) = rows.next().await? {
-        let kind = row.get::<String>(0)?;
-        if kind == "boundary_review_changes_requested" {
-            let stored =
-                serde_json::from_str::<BoundaryChangesRequestedCommand>(&row.get::<String>(1)?)?;
-            if stored.review_generation == command.review_generation
-                && stored.context_digest == command.context_digest
-            {
-                return Err(LifecycleError::ReplayConflict);
-            }
-            continue;
-        }
-        let stored = serde_json::from_str::<BoundaryAcceptedCommand>(&row.get::<String>(1)?)?;
-        if stored.review_generation != command.review_generation
-            || stored.context_digest != command.context_digest
-        {
-            continue;
-        }
-        if stored.workspace_id != command.workspace_id || stored.review_path != command.review_path
-        {
-            return Err(LifecycleError::ReplayConflict);
-        }
-        let payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(2)?)?;
-        let RoleEventPayload::BoundaryReviewAccepted { decision } = payload else {
-            return Err(LifecycleError::Corrupt(
-                "accepted boundary retry resolves to a different event".into(),
-            ));
-        };
-        if decision.command != stored
-            || decision.command.result_digest != decision.complete_result.result_digest
-        {
-            return Err(LifecycleError::Corrupt(
-                "accepted boundary command and canonical receipt disagree".into(),
-            ));
-        }
-        return decision.complete_result.validate().map(Some);
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "accepted boundary retry resolves to more than one event".into(),
+        ));
     }
-    Ok(None)
+    if row.get::<String>(1)? != "boundary_review_accepted"
+        || row.get::<String>(2)? != serde_json::to_string(&lookup)?
+    {
+        return Err(LifecycleError::Corrupt(
+            "accepted boundary retry resolves to a different outcome".into(),
+        ));
+    }
+    let event_id = EventId::parse(row.get::<String>(0)?)?;
+    let payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(3)?)?;
+    let RoleEventPayload::BoundaryReviewAccepted { decision } = payload else {
+        return Err(LifecycleError::Corrupt(
+            "accepted boundary retry resolves to a different event".into(),
+        ));
+    };
+    let mut stored_request = decision.command.clone();
+    stored_request.result_digest.clear();
+    if stored_request != *command
+        || decision.command.result_digest != decision.complete_result.result_digest
+    {
+        return Err(LifecycleError::Corrupt(
+            "accepted boundary command and canonical receipt disagree".into(),
+        ));
+    }
+    let expected_decision =
+        freeze_accepted_review_decision(connection, &command.workspace_id, &decision.action)
+            .await?;
+    if expected_decision != decision.review_decision {
+        return Err(LifecycleError::Corrupt(
+            "accepted boundary retry differs from frozen review authority".into(),
+        ));
+    }
+    let mutation = ReviewGraphMutation::new(
+        command.workspace_id.clone(),
+        format!("role-boundary-accepted-{event_id}"),
+        ReviewGraphFact::ReviewDecision(decision.review_decision.clone()),
+    )
+    .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+    review_graph_storage::validate_exact_receipt_bounded(connection, &mutation).await?;
+    let mut prior = decision.action.clone();
+    prior.state = StoredAssignmentState::Completed;
+    let expected = boundary_accepted_submission_receipt(
+        &prior,
+        &decision.action,
+        &decision.review_decision,
+        decision.complete_result.validate()?.workspace_cursor,
+    )?;
+    decision.complete_result.require_exact(&expected)?;
+    Ok(Some(expected))
 }
 
 async fn validate_boundary_finding_targets(

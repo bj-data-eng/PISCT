@@ -224,78 +224,9 @@ impl CoordinationStore {
             command.context_digest(),
         )
         .await?;
-        if action.role != CoordinationRole::Coordinator
-            || action.action != StoredActionKind::Author
-            || action.stage != LifecycleStage::Reauthoring
-            || !matches!(
-                action.state,
-                StoredAssignmentState::CheckedOut | StoredAssignmentState::Blocked
-            )
-        {
-            return Err(LifecycleError::InvalidTransition {
-                from: action.state.into(),
-                to: crate::coordination::role::SubmissionOutcome::Returned,
-            });
-        }
-        let assignment_id = action.assignment_id.clone().ok_or_else(|| {
-            LifecycleError::Corrupt("reauthoring return has no reservation".into())
-        })?;
-        let reservation_count = scalar_u64(
-            &transaction,
-            "SELECT COUNT(*)
-             FROM coordination_assignments assignment
-             JOIN coordination_role_assignment_context context
-               ON context.assignment_id = assignment.assignment_id
-             JOIN coordination_git_bases basis
-               ON basis.assignment_id = assignment.assignment_id
-             JOIN coordination_git_worktrees worktree
-               ON worktree.worktree_id = basis.worktree_id
-              AND worktree.active_assignment_id = assignment.assignment_id
-             WHERE assignment.assignment_id = ? AND assignment.workspace_id = ?
-               AND assignment.target_path = ? AND assignment.generation = ?
-               AND assignment.role = 'coordinator' AND assignment.action_kind = 'author'
-               AND assignment.state IN ('checked_out', 'blocked')
-               AND assignment.context_digest = ? AND context.context_digest = ?",
-            vec![
-                Value::Text(assignment_id.to_string()),
-                Value::Text(command.workspace_id().to_string()),
-                Value::Text(command.parent_path().to_string()),
-                Value::Integer(to_i64(command.generation().get())?),
-                Value::Text(command.context_digest().as_str().to_owned()),
-                Value::Text(command.context_digest().as_str().to_owned()),
-            ],
-        )
-        .await?;
-        if reservation_count != 1 {
-            return Err(LifecycleError::Corrupt(
-                "reauthoring return reservation or context is not active".into(),
-            ));
-        }
-        let session = load_return_session(&transaction, &action).await?;
-        let created_entities =
-            load_created_entities(&transaction, command.workspace_id(), &session.session_id)
-                .await?;
-        let mut returned_action = action;
-        returned_action.state = StoredAssignmentState::Returned;
-        let lifecycle_resume = LifecycleAdvance {
-            decision_id: LifecycleDecisionId::generate().to_string(),
-            from: LifecycleStage::Reauthoring,
-            to: session.interrupted_stage.get(),
-            basis_digest: return_basis_digest(&command, &session.session_id, &created_entities)?,
-        };
-        let returning = ParentReauthoringReturn {
-            command,
-            session_id: session.session_id,
-            project_entity_id: session.project_entity_id,
-            parent_entity_id: session.parent_entity_id,
-            session_generation: session.generation,
-            opened_sequence: session.opened_sequence,
-            interrupted_stage: session.interrupted_stage,
-            action: returned_action.clone(),
-            released_assignment_id: assignment_id.clone(),
-            created_entities,
-            lifecycle_resume,
-        };
+        let returning = prepare_parent_reauthoring_return(&transaction, action, command).await?;
+        let returned_action = returning.action.clone();
+        let assignment_id = returning.released_assignment_id.clone();
         release_git_reservation_in_transaction(
             &transaction,
             &assignment_id,
@@ -320,6 +251,85 @@ impl CoordinationStore {
         transaction.commit().await?;
         Ok((returned_action, cursor))
     }
+}
+
+pub(in crate::coordination::lifecycle) async fn prepare_parent_reauthoring_return(
+    connection: &Connection,
+    action: ActionRecord,
+    command: ParentReauthoringReturnCommand,
+) -> Result<ParentReauthoringReturn, LifecycleError> {
+    if action.role != CoordinationRole::Coordinator
+        || action.action != StoredActionKind::Author
+        || action.stage != LifecycleStage::Reauthoring
+        || !matches!(
+            action.state,
+            StoredAssignmentState::CheckedOut | StoredAssignmentState::Blocked
+        )
+    {
+        return Err(LifecycleError::InvalidTransition {
+            from: action.state.into(),
+            to: crate::coordination::role::SubmissionOutcome::Returned,
+        });
+    }
+    let assignment_id = action
+        .assignment_id
+        .clone()
+        .ok_or_else(|| LifecycleError::Corrupt("reauthoring return has no reservation".into()))?;
+    let reservation_count = scalar_u64(
+        connection,
+        "SELECT COUNT(*)
+             FROM coordination_assignments assignment
+             JOIN coordination_role_assignment_context context
+               ON context.assignment_id = assignment.assignment_id
+             JOIN coordination_git_bases basis
+               ON basis.assignment_id = assignment.assignment_id
+             JOIN coordination_git_worktrees worktree
+               ON worktree.worktree_id = basis.worktree_id
+              AND worktree.active_assignment_id = assignment.assignment_id
+             WHERE assignment.assignment_id = ? AND assignment.workspace_id = ?
+               AND assignment.target_path = ? AND assignment.generation = ?
+               AND assignment.role = 'coordinator' AND assignment.action_kind = 'author'
+               AND assignment.state IN ('checked_out', 'blocked')
+               AND assignment.context_digest = ? AND context.context_digest = ?",
+        vec![
+            Value::Text(assignment_id.to_string()),
+            Value::Text(command.workspace_id().to_string()),
+            Value::Text(command.parent_path().to_string()),
+            Value::Integer(to_i64(command.generation().get())?),
+            Value::Text(command.context_digest().as_str().to_owned()),
+            Value::Text(command.context_digest().as_str().to_owned()),
+        ],
+    )
+    .await?;
+    if reservation_count != 1 {
+        return Err(LifecycleError::Corrupt(
+            "reauthoring return reservation or context is not active".into(),
+        ));
+    }
+    let session = load_return_session(connection, &action).await?;
+    let created_entities =
+        load_created_entities(connection, command.workspace_id(), &session.session_id).await?;
+    let mut returned_action = action;
+    returned_action.state = StoredAssignmentState::Returned;
+    let lifecycle_resume = LifecycleAdvance {
+        decision_id: LifecycleDecisionId::generate().to_string(),
+        from: LifecycleStage::Reauthoring,
+        to: session.interrupted_stage.get(),
+        basis_digest: return_basis_digest(&command, &session.session_id, &created_entities)?,
+    };
+    Ok(ParentReauthoringReturn {
+        command,
+        session_id: session.session_id,
+        project_entity_id: session.project_entity_id,
+        parent_entity_id: session.parent_entity_id,
+        session_generation: session.generation,
+        opened_sequence: session.opened_sequence,
+        interrupted_stage: session.interrupted_stage,
+        action: returned_action.clone(),
+        released_assignment_id: assignment_id.clone(),
+        created_entities,
+        lifecycle_resume,
+    })
 }
 
 struct ReturnSession {

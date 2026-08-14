@@ -768,6 +768,42 @@ impl CoordinationStore {
         .await
     }
 
+    pub(super) async fn submit_git_assignment_in_transaction(
+        &self,
+        connection: &Connection,
+        assignment_id: &AssignmentId,
+        verification_observation: Option<&RepositoryObservation>,
+    ) -> Result<DerivedGitSpan, GitStoreError> {
+        if let Some(span) = read_assignment_span(connection, assignment_id).await? {
+            return Ok(span);
+        }
+        let stored = read_assignment_basis(connection, assignment_id).await?;
+        if stored.active_assignment.as_ref() != Some(assignment_id) {
+            return Err(GitStoreError::AssignmentNotReserved);
+        }
+        let _repository = self
+            .repository_mutation_guard(stored.basis.repository_directory().as_str())
+            .await
+            .map_err(GitStoreError::from_repository_mutation_admission)?;
+        let stable = derive_stable_submission_span(stored.basis.clone()).await?;
+        if verification_observation
+            .is_some_and(|observation| stable.final_observation != *observation)
+        {
+            return Err(GitStoreError::Span(SpanError::IdentityChanged(
+                "ref, HEAD, tree, status, or worktree observation after verification",
+            )));
+        }
+        let final_observation =
+            inspect_worktree(Path::new(stored.basis.worktree_root().as_str())).await?;
+        if final_observation != stable.final_observation {
+            return Err(GitStoreError::Span(SpanError::IdentityChanged(
+                "ref, HEAD, tree, status, or worktree observation before recording",
+            )));
+        }
+        persist_submission_span(connection, assignment_id, &stored, &stable.span).await?;
+        Ok(stable.span)
+    }
+
     pub(super) async fn submit_generated_git_assignment_while_repository_guarded(
         &self,
         assignment_id: &AssignmentId,

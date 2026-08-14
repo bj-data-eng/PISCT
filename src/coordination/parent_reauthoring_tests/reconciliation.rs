@@ -774,7 +774,7 @@ async fn acceptance_rollback_retry_restart_rebuild_and_corruption_are_determinis
                 changed,
             )
             .await,
-        Err(crate::coordination::lifecycle::LifecycleError::ReplayConflict)
+        Err(crate::coordination::lifecycle::LifecycleError::StaleContext)
     ));
     assert_eq!(store.role_projection_bytes().await.unwrap(), committed);
     complete_project(&store, &workspace, &project, &repository).await;

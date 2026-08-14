@@ -3199,8 +3199,44 @@ impl CoordinationService {
         let path = parse_path(&path)?;
         let workspace_id = self.resolve_workspace(caller, &path).await?;
         let context = parse_context(&context_digest)?;
-        let _normalized =
+        let normalized =
             NormalizedSubmissionOutcome::normalize(outcome.clone()).map_err(invalid)?;
+        if let normalized @ (NormalizedSubmissionOutcome::Blocked { .. }
+        | NormalizedSubmissionOutcome::ReturnedAssignment { .. }
+        | NormalizedSubmissionOutcome::Completed) = normalized
+        {
+            let _planning_transition = self.store.planning_transition_guard().await;
+            let (_, frozen) = self
+                .store
+                .assignment_history_for_request(&workspace_id, &path, generation, &context)
+                .await
+                .map_err(lifecycle_error)?;
+            require_same_worktree(&frozen, caller)?;
+            let (disposition, summary) = match normalized {
+                NormalizedSubmissionOutcome::Blocked { summary } => {
+                    (SubmissionDisposition::Blocked, Some(summary))
+                }
+                NormalizedSubmissionOutcome::ReturnedAssignment { summary } => {
+                    (SubmissionDisposition::ReturnedAssignment, Some(summary))
+                }
+                NormalizedSubmissionOutcome::Completed => (SubmissionDisposition::Completed, None),
+                NormalizedSubmissionOutcome::Accepted { .. }
+                | NormalizedSubmissionOutcome::ChangesRequested { .. } => unreachable!(),
+            };
+            return self
+                .store
+                .transition_simple_submission_closed(
+                    &workspace_id,
+                    &path,
+                    generation,
+                    &context,
+                    disposition,
+                    summary,
+                    max_response_bytes,
+                )
+                .await
+                .map_err(|error| submission_transition_error(error, &path));
+        }
         if let SubmissionOutcomeInput::ChangesRequested(value) = &outcome
             && let ChangesRequestedReviewReportInput::Planning(report) = &value.report
         {

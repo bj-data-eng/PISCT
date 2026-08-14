@@ -339,7 +339,7 @@ async fn structured_review_retry_recovers_exact_receipt_before_state_validation(
         .expect_err("changed request under occupied retry key");
     assert!(matches!(
         error,
-        super::lifecycle::LifecycleError::ReplayConflict
+        super::lifecycle::LifecycleError::StaleContext
     ));
     assert_eq!(report_row_counts(&returned_store).await, returned_counts);
 }

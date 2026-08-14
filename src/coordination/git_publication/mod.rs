@@ -514,6 +514,44 @@ impl CoordinationStore {
         }
     }
 
+    pub(super) async fn require_recorded_publication_operation_in_transaction(
+        &self,
+        connection: &Connection,
+        assignment_id: &AssignmentId,
+    ) -> Result<(), PublicationError> {
+        let mut rows = connection
+            .sql_query(
+                "SELECT operation.state, attestation.state
+                 FROM coordination_git_operations operation
+                 LEFT JOIN coordination_publication_attestations attestation
+                   ON attestation.operation_id = operation.operation_id
+                 WHERE operation.assignment_id = ?
+                   AND operation.operation_kind = 'publication'
+                   AND NOT EXISTS (
+                       SELECT 1 FROM coordination_publication_attestations unavailable
+                       WHERE unavailable.operation_id = operation.operation_id
+                         AND unavailable.state IN ('cancelled', 'superseded')
+                   )
+                 ORDER BY operation.rowid DESC LIMIT 1",
+                vec![Value::Text(assignment_id.to_string())],
+            )
+            .await?;
+        let row = rows
+            .next()
+            .await?
+            .ok_or(PublicationError::MissingAttestation)?;
+        let state = row.get::<String>(0)?;
+        let attestation_state = row.get::<Option<String>>(1)?;
+        if state != "recorded" {
+            return Err(PublicationError::AttestationUnavailable(state));
+        }
+        match attestation_state.as_deref() {
+            Some("consumed") => Ok(()),
+            Some(state) => Err(PublicationError::AttestationUnavailable(state.to_owned())),
+            None => Err(PublicationError::MissingAttestation),
+        }
+    }
+
     pub(super) async fn prepare_publication_operation(
         &self,
         assignment_id: &AssignmentId,

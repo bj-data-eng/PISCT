@@ -246,6 +246,17 @@ pub(super) async fn validate_exact_receipt_read_only(
     Ok(receipt)
 }
 
+pub(super) async fn validate_exact_receipt_bounded(
+    connection: &Connection,
+    mutation: &ReviewGraphMutation,
+) -> Result<ReviewGraphReceipt, CoordinationStoreError> {
+    let command_json = mutation.canonical_json().map_err(invalid_model)?;
+    let command_digest = mutation.digest().map_err(invalid_model)?;
+    exact_receipt(connection, mutation, &command_json, &command_digest)
+        .await?
+        .ok_or_else(|| corrupt(0, "review graph authority event has no exact receipt"))
+}
+
 pub(super) async fn validate_read_only(
     connection: &Connection,
 ) -> Result<(), CoordinationStoreError> {
