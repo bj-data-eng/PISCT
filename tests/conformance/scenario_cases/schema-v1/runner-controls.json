@@ -280,6 +280,25 @@
           "state_effect": {
             "kind": "none"
           }
+        },
+        {
+          "kind": "mcp_call",
+          "id": "parallel-missing-status-concern",
+          "client": "primary",
+          "tool": "coordinator_status",
+          "arguments": {},
+          "expected": "tool_error",
+          "assertions": [
+            {
+              "kind": "tool_error",
+              "code": "invalid_input",
+              "retryable": false
+            }
+          ],
+          "captures": [],
+          "state_effect": {
+            "kind": "none"
+          }
         }
       ]
     },

@@ -530,7 +530,7 @@ impl<'a> ScenarioRuntime<'a> {
         let mut pending_calls = Vec::with_capacity(calls.len());
         for authored in calls {
             let call = RuntimeCall::from_parallel(authored);
-            let mut arguments = self
+            let arguments = self
                 .captures
                 .substitute(&Value::Object(call.arguments.clone()))
                 .map_err(|error| {
@@ -541,9 +541,6 @@ impl<'a> ScenarioRuntime<'a> {
                         CallFailureEvidence::detail(error.to_string()),
                     )
                 })?;
-            if call.tool == "coordinator_status" && !call.arguments.contains_key("concern") {
-                arguments = json!({"concern": "workspace"});
-            }
             let before = self.capture_before_state(&call)?;
             let (client, metadata, _repository) = self.client_context(&call.client)?;
             let request = json!({
