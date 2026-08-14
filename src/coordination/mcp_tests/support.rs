@@ -12,6 +12,21 @@ pub(super) async fn caller_workspace(worktree_root: &Path) -> CallerWorkspace {
         .expect("caller workspace")
 }
 
+pub(super) async fn frozen_prompt_for_assignment(
+    service: &CoordinationService,
+    workspace_id: &WorkspaceId,
+    assignment: &AssignmentView,
+) -> PromptEnvelope {
+    let path = HierarchyPath::parse(&assignment.path).expect("assignment path");
+    let context = ContextDigest::parse(&assignment.context_digest).expect("assignment context");
+    let (_, frozen) = service
+        .store
+        .current_action_for_request(workspace_id, &path, assignment.generation, &context)
+        .await
+        .expect("current frozen prompt");
+    serde_json::from_str(&frozen.prompt_json).expect("typed frozen prompt")
+}
+
 pub(super) async fn provenance_bound_test_service() -> CoordinationService {
     CoordinationService::open_memory_isolated(CoordinationServiceConfig {
         dashboard: DashboardInfo {
@@ -165,29 +180,35 @@ pub(super) async fn authoring_context_for(
         .coordinator_prompt(
             Parameters(CoordinatorPromptRequest {
                 path: assignment.path.clone(),
-                format: Some(ReadFormat::Json),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
             }),
             caller_metadata(&repository.canonical_path()),
         )
         .await
-        .expect("coordinator authoring prompt")
-        .structured_content
-        .expect("coordinator authoring prompt JSON");
-    let creation = prompt["creation_context"]
-        .as_object()
+        .expect("coordinator authoring prompt");
+    assert!(prompt.structured_content.is_none());
+    let snapshot = service
+        .store
+        .coordinator_prompt_snapshot(
+            caller.provenance_key(),
+            caller.repository_directory(),
+            caller.observation().worktree_root(),
+            workspace_id,
+            project,
+        )
+        .await
+        .expect("coordinator authoring prompt snapshot");
+    let creation = snapshot
+        .creation_authorization
         .expect("eligible creation context");
-    let authorization =
-        serde_json::from_value::<CoordinatorCreateReference>(creation["authorization"].clone())
-            .expect("typed creation authorization");
-    let target_workspace = WorkspaceProvenanceKey::parse(
-        creation["target_workspace"]
-            .as_str()
-            .expect("target workspace provenance"),
-    )
-    .expect("typed target workspace provenance");
-    let expected_workspace_cursor = creation["expected_workspace_cursor"]
-        .as_u64()
-        .expect("target allocation cursor");
+    let authorization = CoordinatorCreateReference {
+        path: creation.frozen.assignment_path.to_string(),
+        generation: creation.frozen.generation,
+        context_digest: creation.context_digest.as_str().to_owned(),
+    };
+    let target_workspace = creation.frozen.target.provenance_key;
+    let expected_workspace_cursor = creation.expected_cursor.get();
     (
         assignment,
         CoordinatorCreationContext {
@@ -242,7 +263,7 @@ pub(super) async fn accepted_recovery_fixture() -> AcceptedRecoveryFixture {
         stale_submit_fixture_with_policy(&policy).await;
     repository.commit_source_change();
     assert_eq!(
-        verify_outcome(&service, &worker_assignment, None).await["required_gate"],
+        verify_outcome(&service, &worker_assignment, None).await["state"],
         "passed"
     );
     submit_outcome(&service, &worker_assignment, SubmissionOutcome::Completed)
@@ -262,7 +283,7 @@ pub(super) async fn accepted_recovery_fixture() -> AcceptedRecoveryFixture {
         .await
         .expect("review checkout");
     assert_eq!(
-        verify_outcome(&service, &assignment, None).await["required_gate"],
+        verify_outcome(&service, &assignment, None).await["state"],
         "passed"
     );
     submit_outcome(&service, &assignment, SubmissionOutcome::Completed)
@@ -909,7 +930,6 @@ pub(super) async fn accept_planning_actions(
                 generation: assignment.generation,
                 context_digest: assignment.context_digest.clone(),
                 check_ids: None,
-                format: Some(ReadFormat::Json),
             }),
             caller_metadata(caller.worktree_root()),
         )
@@ -918,8 +938,8 @@ pub(super) async fn accept_planning_actions(
     assert_eq!(
         verification
             .structured_content
-            .expect("structured verification")["required_gate"],
-        "not_applicable"
+            .expect("structured verification")["state"],
+        "incomplete"
     );
     submit_outcome(service, &assignment, SubmissionOutcome::Completed)
         .await
@@ -946,7 +966,6 @@ pub(super) async fn verify_outcome(
                 generation: assignment.generation,
                 context_digest: assignment.context_digest.clone(),
                 check_ids,
-                format: Some(ReadFormat::Json),
             }),
             caller_metadata(Path::new(&assignment.repository.worktree_root)),
         )

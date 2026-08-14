@@ -18,7 +18,7 @@ pub struct DashboardInfo {
     pub local_only: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OpenDashboardRequest {
     /// Optional canonical project or descendant P/I/S/C/T focus.
@@ -26,7 +26,7 @@ pub struct OpenDashboardRequest {
     pub format: Option<ReadFormat>,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CoordinatorStartRequest {
     /// Canonical project path, for example `P01`.
@@ -35,20 +35,26 @@ pub struct CoordinatorStartRequest {
     pub execution_workspace: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PromptRequest {
     /// Canonical P/I/S/C/T assignment path. Never append a Vxx document revision.
     pub path: String,
-    pub format: Option<ReadFormat>,
+    #[serde(deserialize_with = "deserialize_public_positive")]
+    #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+    pub generation: u64,
+    pub context_digest: String,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CoordinatorPromptRequest {
     /// Canonical P/I/S/C/T coordinator assignment path. Never append a Vxx document revision.
     pub path: String,
-    pub format: Option<ReadFormat>,
+    #[serde(deserialize_with = "deserialize_public_positive")]
+    #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+    pub generation: u64,
+    pub context_digest: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -61,7 +67,7 @@ pub struct CoordinatorCreateReference {
     pub context_digest: String,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CoordinatorCreateRequest {
     /// Omit only to allocate a project in the caller workspace.
@@ -1387,8 +1393,28 @@ pub(super) mod control_contract {
         pub(crate) context_digest: String,
         pub(crate) evidence_digest: String,
         pub(crate) cleanup_safe: bool,
+        pub(crate) evidence: VerificationEvidenceView,
         #[schemars(length(max = 256))]
         pub(crate) reusable_guards: Vec<VerificationGuardView>,
+        #[schemars(required)]
+        pub(crate) submission: Option<PromptRequestGuard>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct VerificationEvidenceView {
+        pub(crate) role: RoleInput,
+        pub(crate) stage: LifecycleStageInput,
+        pub(crate) planning_snapshot_digest: String,
+        pub(crate) policy_blob: String,
+        pub(crate) policy_digest: String,
+        pub(crate) repository_basis: RepositoryBasisView,
+        #[schemars(length(max = 256))]
+        pub(crate) results: Vec<super::CheckResult>,
+        #[schemars(length(max = 256))]
+        pub(crate) omitted_checks: Vec<super::OmittedCheck>,
+        pub(crate) required_check_count: u32,
+        pub(crate) bundle_digest: String,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -1454,6 +1480,17 @@ pub(super) mod control_contract {
         Completed(CompletedSubmissionInput),
         Accepted(AcceptedSubmissionInput),
         ChangesRequested(ChangesRequestedSubmissionInput),
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct CoordinatorSubmitRequest {
+        pub(crate) path: String,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) generation: u64,
+        pub(crate) context_digest: String,
+        pub(crate) outcome: SubmissionOutcomeInput,
     }
 
     macro_rules! disposition_token {
@@ -2084,7 +2121,7 @@ pub struct PlanningReviewFindingInput {
     pub detail: String,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VerifyRequest {
     /// Canonical P/I/S/C/T assignment path. Never append a Vxx document revision.
@@ -2092,7 +2129,6 @@ pub struct VerifyRequest {
     pub generation: u64,
     pub context_digest: String,
     pub check_ids: Option<Vec<String>>,
-    pub format: Option<ReadFormat>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2654,6 +2690,7 @@ pub struct VerificationBundle {
     pub path: String,
     pub generation: u64,
     pub context_digest: String,
+    pub planning_snapshot_digest: String,
     pub policy_blob: String,
     pub policy_digest: String,
     pub repository_basis: RepositoryBasisView,

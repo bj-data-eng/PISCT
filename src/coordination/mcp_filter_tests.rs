@@ -83,6 +83,13 @@ pub(super) mod coordinator_create {
     }
 }
 
+pub(super) mod submission {
+    #[test]
+    fn submission_receipt_is_complete_retryable_and_scope_exact() {
+        crate::coordination::mcp::tests::submission::submission_receipt_is_complete_retryable_and_scope_exact();
+    }
+}
+
 pub(super) mod status {
     #[test]
     fn coordinator_status_schema_is_one_closed_concern_union() {

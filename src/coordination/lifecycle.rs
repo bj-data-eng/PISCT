@@ -146,13 +146,6 @@ pub(super) enum LifecycleError {
         observed: u64,
     },
     InvalidPlanningReview(String),
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the crate-private T03 boundary seam precedes its T07 transport consumer"
-        )
-    )]
     InvalidReviewDecision(String),
     InvalidReviewPage(String),
     StaleReviewCursor {
@@ -3978,6 +3971,101 @@ impl CoordinationStore {
         Ok((action, context))
     }
 
+    pub(super) async fn assignment_history_for_request(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        generation: u64,
+        context_digest: &ContextDigest,
+    ) -> Result<(ActionRecord, FrozenAssignmentContext), LifecycleError> {
+        let connection = self.database.connect()?;
+        let mut rows = connection
+            .sql_query(
+                "SELECT action.action_id, action.assignment_id
+                 FROM coordination_action_projection action
+                 JOIN coordination_role_assignment_context context
+                   ON context.assignment_id = action.assignment_id
+                 WHERE action.workspace_id = ? AND action.target_path = ?
+                   AND action.generation = ? AND context.context_digest = ?
+                 ORDER BY action.action_id LIMIT 2",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(path.to_string()),
+                    Value::Integer(to_i64(generation)?),
+                    Value::Text(context_digest.as_str().to_owned()),
+                ],
+            )
+            .await?;
+        let row = rows.next().await?.ok_or(LifecycleError::StaleContext)?;
+        let action_id = row.get::<String>(0)?;
+        let assignment_id = AssignmentId::parse(row.get::<String>(1)?)?;
+        if rows.next().await?.is_some() {
+            return Err(LifecycleError::AmbiguousAssignment(path.clone()));
+        }
+        let action = read_action(&connection, &action_id).await?;
+        let context = read_frozen_context(&connection, &assignment_id).await?;
+        Ok((action, context))
+    }
+
+    pub(super) async fn planning_review_effects(
+        &self,
+        workspace_id: &WorkspaceId,
+        evidence_id: &str,
+    ) -> Result<(Vec<String>, Vec<String>), LifecycleError> {
+        let connection = self.database.connect()?;
+        let mut rows = connection
+            .sql_query(
+                "SELECT payload_json FROM coordination_role_events
+                 WHERE workspace_id = ?
+                   AND command_kind IN (
+                       'planning_snapshot_returned_with_review',
+                       'planning_snapshot_accepted_with_review'
+                   )
+                 ORDER BY workspace_sequence",
+                vec![Value::Text(workspace_id.to_string())],
+            )
+            .await?;
+        let mut matched = None;
+        while let Some(row) = rows.next().await? {
+            let payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(0)?)?;
+            let effects = match payload {
+                RoleEventPayload::PlanningSnapshotReturnedWithReview { decision }
+                    if decision.result.review_report.evidence_id == evidence_id =>
+                {
+                    let reseeded = decision
+                        .replacement_author
+                        .iter()
+                        .map(|action| action.action_id.clone())
+                        .collect();
+                    Some((decision.discarded_action_ids, reseeded))
+                }
+                RoleEventPayload::PlanningSnapshotAcceptedWithReview { decision }
+                    if decision.result.review_report.evidence_id == evidence_id =>
+                {
+                    Some((
+                        decision.invalidated_action_ids,
+                        decision
+                            .replacement_actions
+                            .iter()
+                            .map(|action| action.action_id.clone())
+                            .collect(),
+                    ))
+                }
+                _ => None,
+            };
+            if let Some(effects) = effects
+                && matched.replace(effects).is_some()
+            {
+                return Err(LifecycleError::Corrupt(
+                    "planning review evidence resolves to multiple decisions".into(),
+                ));
+            }
+        }
+        matched.ok_or_else(|| {
+            LifecycleError::Corrupt("planning review evidence has no durable decision".into())
+        })
+    }
+
     pub(super) async fn current_action_for_request(
         &self,
         workspace_id: &WorkspaceId,
@@ -4263,13 +4351,6 @@ impl CoordinationStore {
         Ok((action, cursor))
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "one crate-private T03 transaction owns the complete boundary correction closure before T07 routing"
-        )
-    )]
     #[expect(
         clippy::too_many_lines,
         reason = "one atomic boundary correction transaction requires complete validation, invalidation, reseed, and receipt construction"
@@ -9297,13 +9378,6 @@ fn is_boundary_review(action: &ActionRecord) -> bool {
         )
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the crate-private T03 boundary seam precedes its T07 transport consumer"
-    )
-)]
 fn normalize_boundary_changes_command(
     workspace_id: &WorkspaceId,
     review_path: &HierarchyPath,
@@ -9362,13 +9436,6 @@ fn normalize_boundary_changes_command(
     })
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the crate-private T03 boundary seam precedes its T07 transport consumer"
-    )
-)]
 async fn boundary_changes_requested_retry(
     connection: &Connection,
     command: &BoundaryChangesRequestedCommand,
@@ -9418,13 +9485,6 @@ async fn boundary_changes_requested_retry(
     Ok(None)
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the crate-private T03 boundary seam precedes its T07 transport consumer"
-    )
-)]
 async fn validate_boundary_finding_targets(
     connection: &Connection,
     workspace_id: &WorkspaceId,
@@ -9467,13 +9527,6 @@ async fn validate_boundary_finding_targets(
     Ok(validated)
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the crate-private T03 boundary seam precedes its T07 transport consumer"
-    )
-)]
 async fn current_task_review_action_id(
     connection: &Connection,
     workspace_id: &WorkspaceId,
@@ -9602,13 +9655,6 @@ fn validate_boundary_correction_shape(
     Ok(())
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the crate-private T03 boundary seam precedes its T07 transport consumer"
-    )
-)]
 async fn validate_boundary_correction_projection(
     connection: &Connection,
     correction: &BoundaryReviewChangesRequested,

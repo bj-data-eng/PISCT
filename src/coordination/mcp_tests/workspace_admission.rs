@@ -305,14 +305,14 @@ async fn import_receipt_identity(
 async fn coordinator_prompt_for(
     service: &CoordinationService,
     repository: &SubmitRepository,
-    path: &str,
-    format: ReadFormat,
+    assignment: &AssignmentView,
 ) -> CallToolResult {
     service
         .coordinator_prompt(
             Parameters(CoordinatorPromptRequest {
-                path: path.to_owned(),
-                format: Some(format),
+                path: assignment.path.clone(),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
             }),
             caller_metadata(&repository.canonical_path()),
         )
@@ -381,25 +381,38 @@ async fn cross_workspace_result_and_retry_survive_assignment_advancement() {
         .checkout_action(action, &actor)
         .await
         .expect("cross-workspace checkout");
-    let prompt = service
+    let response = service
         .coordinator_prompt(
             Parameters(CoordinatorPromptRequest {
                 path: assignment.path.clone(),
-                format: Some(ReadFormat::Json),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
             }),
             caller_metadata(&actor_worktree),
         )
         .await
-        .expect("cross-workspace prompt")
-        .structured_content
-        .expect("cross-workspace prompt JSON");
-    let authorization = serde_json::from_value::<CoordinatorCreateReference>(
-        prompt["creation_context"]["authorization"].clone(),
-    )
-    .expect("cross-workspace authorization");
-    let cursor = prompt["creation_context"]["expected_workspace_cursor"]
-        .as_u64()
-        .expect("cross-workspace cursor");
+        .expect("cross-workspace prompt");
+    assert!(response.structured_content.is_none());
+    let snapshot = service
+        .store
+        .coordinator_prompt_snapshot(
+            actor.provenance_key(),
+            actor.repository_directory(),
+            actor.observation().worktree_root(),
+            &target_workspace_id,
+            &project,
+        )
+        .await
+        .expect("cross-workspace prompt snapshot");
+    let creation = snapshot
+        .creation_authorization
+        .expect("cross-workspace authorization");
+    let authorization = CoordinatorCreateReference {
+        path: creation.frozen.assignment_path.to_string(),
+        generation: creation.frozen.generation,
+        context_digest: creation.context_digest.as_str().to_owned(),
+    };
+    let cursor = creation.expected_cursor.get();
 
     let request = CoordinatorCreateRequest::Allocate {
         parent: Some("P02".into()),
@@ -1422,55 +1435,50 @@ async fn high_cardinality_prompt_filters_unrelated_authorities_before_bound() {
             .expect("cursor value")
     };
 
-    let prompt = service
+    let response = service
         .coordinator_prompt(
             Parameters(CoordinatorPromptRequest {
                 path: assignment.path.clone(),
-                format: Some(ReadFormat::Json),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
             }),
             caller_metadata(caller.worktree_root()),
         )
         .await
-        .expect("authorized high-cardinality prompt")
-        .structured_content
-        .expect("prompt JSON");
-
+        .expect("authorized high-cardinality prompt");
+    assert!(response.structured_content.is_none());
+    let prompt = frozen_prompt_for_assignment(&service, &workspace_id, &assignment).await;
+    assert_eq!(prompt.path, assignment.path);
+    assert_eq!(prompt.context_digest, assignment.context_digest);
     assert_eq!(
-        prompt["prompt"]["path"].as_str(),
-        Some(assignment.path.as_str())
+        prompt.repository_basis.repository_root,
+        caller.repository_directory().as_str()
     );
     assert_eq!(
-        prompt["prompt"]["context_digest"].as_str(),
-        Some(assignment.context_digest.as_str())
+        prompt.repository_basis.worktree_root,
+        caller.observation().worktree_root().as_str()
     );
+    let assignment_path = HierarchyPath::parse(&assignment.path).expect("assignment path");
+    let snapshot = service
+        .store
+        .coordinator_prompt_snapshot(
+            caller.provenance_key(),
+            caller.repository_directory(),
+            caller.observation().worktree_root(),
+            &workspace_id,
+            &assignment_path,
+        )
+        .await
+        .expect("high-cardinality prompt snapshot");
+    let creation = snapshot.creation_authorization.expect("creation authority");
+    assert_eq!(creation.frozen.assignment_path, assignment_path);
+    assert_eq!(creation.frozen.generation, assignment.generation);
+    assert_eq!(creation.context_digest.as_str(), assignment.context_digest);
     assert_eq!(
-        prompt["prompt"]["repository_basis"]["repository_root"].as_str(),
-        Some(caller.repository_directory().as_str())
+        creation.frozen.target.provenance_key.as_str(),
+        provenance.as_str()
     );
-    assert_eq!(
-        prompt["prompt"]["repository_basis"]["worktree_root"].as_str(),
-        Some(caller.observation().worktree_root().as_str())
-    );
-    assert_eq!(
-        prompt["creation_context"]["authorization"]["path"].as_str(),
-        Some(assignment.path.as_str())
-    );
-    assert_eq!(
-        prompt["creation_context"]["authorization"]["generation"].as_u64(),
-        Some(assignment.generation)
-    );
-    assert_eq!(
-        prompt["creation_context"]["authorization"]["context_digest"].as_str(),
-        Some(assignment.context_digest.as_str())
-    );
-    assert_eq!(
-        prompt["creation_context"]["target_workspace"].as_str(),
-        Some(provenance.as_str())
-    );
-    assert_eq!(
-        prompt["creation_context"]["expected_workspace_cursor"].as_i64(),
-        Some(expected_cursor)
-    );
+    assert_eq!(creation.expected_cursor.get(), expected_cursor as u64);
 }
 
 #[tokio::test]
@@ -1486,23 +1494,32 @@ async fn live_cursor_refresh_preserves_authorization_and_stale_prompt_fails() {
         .await
         .expect("coordinator checkout");
 
-    let first = coordinator_prompt_for(&service, &repository, &assignment.path, ReadFormat::Json)
+    let first = coordinator_prompt_for(&service, &repository, &assignment).await;
+    assert!(first.structured_content.is_none());
+    let first_snapshot = service
+        .store
+        .coordinator_prompt_snapshot(
+            caller.provenance_key(),
+            caller.repository_directory(),
+            caller.observation().worktree_root(),
+            &workspace_id,
+            &project,
+        )
         .await
-        .structured_content
-        .expect("first prompt JSON");
-    let first_context = first["creation_context"].clone();
-    let authorization = first_context["authorization"].clone();
-    let first_cursor = first_context["expected_workspace_cursor"]
-        .as_u64()
-        .expect("first target cursor");
+        .expect("first prompt snapshot");
+    let first_creation = first_snapshot
+        .creation_authorization
+        .expect("first creation authority");
+    let authorization = CoordinatorCreateReference {
+        path: first_creation.frozen.assignment_path.to_string(),
+        generation: first_creation.frozen.generation,
+        context_digest: first_creation.context_digest.as_str().to_owned(),
+    };
+    let first_cursor = first_creation.expected_cursor.get();
     let reference_path =
         HierarchyPath::parse(&assignment.path).expect("authorization reference path");
-    let reference_context = ContextDigest::parse(
-        authorization["context_digest"]
-            .as_str()
-            .expect("authorization context"),
-    )
-    .expect("canonical authorization context");
+    let reference_context = ContextDigest::parse(&authorization.context_digest)
+        .expect("canonical authorization context");
     let descendant_parent = HierarchyPath::parse("P02/I01").expect("authorized descendant parent");
     let resolved = service
         .store
@@ -1513,9 +1530,7 @@ async fn live_cursor_refresh_preserves_authorization_and_stale_prompt_fails() {
                 actor_worktree: caller.observation().worktree_root(),
                 target_workspace_id: &workspace_id,
                 reference_path: &reference_path,
-                reference_generation: authorization["generation"]
-                    .as_u64()
-                    .expect("authorization generation"),
+                reference_generation: authorization.generation,
                 reference_context: &reference_context,
                 parent: &descendant_parent,
                 expected_cursor: WorkspaceAllocationCursor::new(first_cursor)
@@ -1540,19 +1555,7 @@ async fn live_cursor_refresh_preserves_authorization_and_stale_prompt_fails() {
         Some("P02"),
         "Cursor Refresh",
         first_cursor,
-        Some(CoordinatorCreateReference {
-            path: authorization["path"]
-                .as_str()
-                .expect("authorization path")
-                .to_owned(),
-            generation: authorization["generation"]
-                .as_u64()
-                .expect("authorization generation"),
-            context_digest: authorization["context_digest"]
-                .as_str()
-                .expect("authorization context")
-                .to_owned(),
-        }),
+        Some(authorization.clone()),
     )
     .await
     .expect("advance allocation cursor");
@@ -1566,9 +1569,7 @@ async fn live_cursor_refresh_preserves_authorization_and_stale_prompt_fails() {
                     actor_worktree: caller.observation().worktree_root(),
                     target_workspace_id: &workspace_id,
                     reference_path: &reference_path,
-                    reference_generation: authorization["generation"]
-                        .as_u64()
-                        .expect("authorization generation"),
+                    reference_generation: authorization.generation,
                     reference_context: &reference_context,
                     parent: &resolved.parent_path,
                     expected_cursor: WorkspaceAllocationCursor::new(first_cursor)
@@ -1582,41 +1583,47 @@ async fn live_cursor_refresh_preserves_authorization_and_stale_prompt_fails() {
         }) if expected == first_cursor && observed == first_cursor + 1
     ));
 
-    let second = coordinator_prompt_for(&service, &repository, &assignment.path, ReadFormat::Json)
+    let second = coordinator_prompt_for(&service, &repository, &assignment).await;
+    assert!(second.structured_content.is_none());
+    let second_snapshot = service
+        .store
+        .coordinator_prompt_snapshot(
+            caller.provenance_key(),
+            caller.repository_directory(),
+            caller.observation().worktree_root(),
+            &workspace_id,
+            &project,
+        )
         .await
-        .structured_content
-        .expect("second prompt JSON");
-    assert_eq!(second["creation_context"]["authorization"], authorization);
+        .expect("second prompt snapshot");
+    let second_creation = second_snapshot
+        .creation_authorization
+        .expect("second creation authority");
     assert_eq!(
-        second["prompt"]["context_digest"],
-        first["prompt"]["context_digest"]
+        second_creation.frozen.assignment_path.to_string(),
+        authorization.path
     );
+    assert_eq!(second_creation.frozen.generation, authorization.generation);
     assert_eq!(
-        second["creation_context"]["expected_workspace_cursor"],
-        first_cursor + 1
+        second_creation.context_digest.as_str(),
+        authorization.context_digest
     );
+    assert_eq!(second_creation.expected_cursor.get(), first_cursor + 1);
 
-    let compact =
-        coordinator_prompt_for(&service, &repository, &assignment.path, ReadFormat::Summary)
-            .await
-            .content[0]
-            .as_text()
-            .expect("compact prompt")
-            .text
-            .clone();
+    let compact = coordinator_prompt_for(&service, &repository, &assignment)
+        .await
+        .content[0]
+        .as_text()
+        .expect("compact prompt")
+        .text
+        .clone();
+    assert!(compact.contains(&format!("\"path\":\"{}\"", authorization.path)));
     assert!(compact.contains(&format!(
-        "- authorization.path: {}",
-        authorization["path"].as_str().expect("authorization path")
+        "\"context_digest\":\"{}\"",
+        authorization.context_digest
     )));
     assert!(compact.contains(&format!(
-        "- authorization.context_digest: {}",
-        authorization["context_digest"]
-            .as_str()
-            .expect("authorization digest")
-    )));
-    assert!(compact.contains(&format!("- target_workspace: {}", caller.workspace_key())));
-    assert!(compact.contains(&format!(
-        "- expected_workspace_cursor: {}",
+        "\"expected_workspace_cursor\":{}",
         first_cursor + 1
     )));
 
@@ -1634,11 +1641,20 @@ async fn live_cursor_refresh_preserves_authorization_and_stale_prompt_fails() {
         )
         .await
         .expect("block coordinator assignment");
-    let blocked = coordinator_prompt_for(&service, &repository, &assignment.path, ReadFormat::Json)
+    let blocked = coordinator_prompt_for(&service, &repository, &assignment).await;
+    assert!(blocked.structured_content.is_none());
+    let blocked_snapshot = service
+        .store
+        .coordinator_prompt_snapshot(
+            caller.provenance_key(),
+            caller.repository_directory(),
+            caller.observation().worktree_root(),
+            &workspace_id,
+            &project,
+        )
         .await
-        .structured_content
-        .expect("blocked prompt JSON");
-    assert!(blocked["creation_context"].is_null());
+        .expect("blocked prompt snapshot");
+    assert!(blocked_snapshot.creation_authorization.is_none());
 
     let connection = service.store.database.connect().expect("stale connection");
     connection
@@ -1659,7 +1675,8 @@ async fn live_cursor_refresh_preserves_authorization_and_stale_prompt_fails() {
         .coordinator_prompt(
             Parameters(CoordinatorPromptRequest {
                 path: assignment.path.clone(),
-                format: Some(ReadFormat::Json),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
             }),
             caller_metadata(&repository.canonical_path()),
         )
@@ -1808,7 +1825,7 @@ async fn same_and_cross_workspace_authority_are_exact_and_ambiguity_is_denied() 
         &cross_actor,
     )
     .await;
-    service
+    let ambiguous_assignment = service
         .checkout_action(ambiguous_action, &cross_actor)
         .await
         .expect("ambiguous cross-workspace checkout");
@@ -1817,7 +1834,8 @@ async fn same_and_cross_workspace_authority_are_exact_and_ambiguity_is_denied() 
         .coordinator_prompt(
             Parameters(CoordinatorPromptRequest {
                 path: project.to_string(),
-                format: Some(ReadFormat::Json),
+                generation: ambiguous_assignment.generation,
+                context_digest: ambiguous_assignment.context_digest.clone(),
             }),
             caller_metadata(&linked_actor_worktree),
         )
@@ -1869,23 +1887,32 @@ async fn same_and_cross_workspace_authority_are_exact_and_ambiguity_is_denied() 
         .coordinator_prompt(
             Parameters(CoordinatorPromptRequest {
                 path: cross_assignment.path.clone(),
-                format: Some(ReadFormat::Json),
+                generation: cross_assignment.generation,
+                context_digest: cross_assignment.context_digest.clone(),
             }),
             caller_metadata(&linked_actor_worktree),
         )
         .await
-        .expect("public cross-workspace prompt")
-        .structured_content
-        .expect("cross-workspace prompt JSON");
+        .expect("public cross-workspace prompt");
+    assert!(public.structured_content.is_none());
     assert_eq!(
-        public["creation_context"]["target_workspace"],
-        target.workspace_key()
-    );
-    assert_eq!(
-        public["prompt"]["repository_basis"]["repository_root"],
+        frozen_prompt_for_assignment(&service, &target_workspace_id, &cross_assignment)
+            .await
+            .repository_basis
+            .repository_root,
         cross_actor.repository_directory().as_str()
     );
-    let public_json = serde_json::to_string(&public).expect("public cross-workspace JSON");
+    assert_eq!(
+        cross_authorization.target().provenance_key.as_str(),
+        target.workspace_key()
+    );
+    let public_json = public
+        .content
+        .first()
+        .and_then(|content| content.as_text())
+        .expect("cross-workspace prompt text")
+        .text
+        .clone();
     assert!(!public_json.contains(target.display_label()));
     assert!(!public_json.contains(cross_actor.display_label()));
     assert_ne!(
@@ -1945,8 +1972,9 @@ async fn frozen_authority_digest_mismatch_is_corrupt_ledger() {
     let error = service
         .coordinator_prompt(
             Parameters(CoordinatorPromptRequest {
-                path: assignment.path,
-                format: Some(ReadFormat::Json),
+                path: assignment.path.clone(),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
             }),
             caller_metadata(&repository.canonical_path()),
         )
@@ -2120,8 +2148,9 @@ async fn assignment_prompt_rejects_another_linked_worktree_without_mutation() {
     let error = service
         .worker_prompt(
             Parameters(PromptRequest {
-                path: assignment.path,
-                format: Some(ReadFormat::Json),
+                path: assignment.path.clone(),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
             }),
             caller_metadata(&linked),
         )
@@ -2151,7 +2180,8 @@ pub(crate) async fn verify_role_tools_require_one_current_workspace() {
         .worker_prompt(
             Parameters(PromptRequest {
                 path: assignment.path.clone(),
-                format: Some(ReadFormat::Json),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
             }),
             role_metadata_without_workspace(),
         )
@@ -2170,7 +2200,6 @@ pub(crate) async fn verify_role_tools_require_one_current_workspace() {
                 generation: assignment.generation,
                 context_digest: assignment.context_digest.clone(),
                 check_ids: None,
-                format: Some(ReadFormat::Json),
             }),
             role_metadata_without_workspace(),
         )
@@ -2186,7 +2215,8 @@ pub(crate) async fn verify_role_tools_require_one_current_workspace() {
         .reviewer_prompt(
             Parameters(PromptRequest {
                 path: assignment.path.clone(),
-                format: Some(ReadFormat::Json),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
             }),
             role_metadata_without_workspace(),
         )
@@ -2205,7 +2235,6 @@ pub(crate) async fn verify_role_tools_require_one_current_workspace() {
                 generation: assignment.generation,
                 context_digest: assignment.context_digest,
                 check_ids: None,
-                format: Some(ReadFormat::Json),
             }),
             role_metadata_without_workspace(),
         )

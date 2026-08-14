@@ -935,20 +935,32 @@ async fn rejected_imported_planning_preserves_paths_and_allocation_history() {
         .checkout_action(replacement, &caller)
         .await
         .expect("replacement author checkout after restart");
-    let prompt = service
+    let response = service
         .coordinator_prompt(
             Parameters(CoordinatorPromptRequest {
-                path: assignment.path,
-                format: Some(ReadFormat::Json),
+                path: assignment.path.clone(),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
             }),
             caller_metadata(&repository.canonical_path()),
         )
         .await
-        .expect("replacement author prompt after restart")
-        .structured_content
-        .expect("replacement author prompt JSON");
+        .expect("replacement author prompt after restart");
+    assert!(response.structured_content.is_none());
+    let assignment_path = HierarchyPath::parse(&assignment.path).expect("assignment path");
+    let snapshot = service
+        .store
+        .coordinator_prompt_snapshot(
+            caller.provenance_key(),
+            caller.repository_directory(),
+            caller.observation().worktree_root(),
+            &workspace_id,
+            &assignment_path,
+        )
+        .await
+        .expect("replacement author prompt snapshot");
     assert!(
-        prompt["creation_context"].is_object(),
+        snapshot.creation_authorization.is_some(),
         "resumed planning author must retain creation authority"
     );
 }
@@ -965,28 +977,35 @@ async fn coordinator_prompt_wraps_creation_context_and_status_cursor() {
         .await
         .expect("coordinator checkout");
 
-    let prompt = service
+    let response = service
         .coordinator_prompt(
             Parameters(CoordinatorPromptRequest {
-                path: assignment.path,
-                format: Some(ReadFormat::Json),
+                path: assignment.path.clone(),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
             }),
             caller_metadata(&repository.canonical_path()),
         )
         .await
-        .expect("coordinator prompt")
-        .structured_content
-        .expect("prompt JSON");
-    assert!(prompt.get("prompt").is_some());
-    let creation = prompt
-        .get("creation_context")
-        .and_then(serde_json::Value::as_object)
+        .expect("coordinator prompt");
+    assert!(response.structured_content.is_none());
+    let snapshot = service
+        .store
+        .coordinator_prompt_snapshot(
+            caller.provenance_key(),
+            caller.repository_directory(),
+            caller.observation().worktree_root(),
+            &workspace_id,
+            &project,
+        )
+        .await
+        .expect("coordinator prompt snapshot");
+    let creation = snapshot
+        .creation_authorization
         .expect("eligible coordinator creation context");
     assert_eq!(
-        creation
-            .get("target_workspace")
-            .and_then(serde_json::Value::as_str),
-        Some(caller.workspace_key())
+        creation.frozen.target.provenance_key.as_str(),
+        caller.workspace_key()
     );
 
     let expected_cursor = {
@@ -1008,12 +1027,7 @@ async fn coordinator_prompt_wraps_creation_context_and_status_cursor() {
         )
         .expect("nonnegative cursor")
     };
-    assert_eq!(
-        creation
-            .get("expected_workspace_cursor")
-            .and_then(serde_json::Value::as_u64),
-        Some(expected_cursor)
-    );
+    assert_eq!(creation.expected_cursor.get(), expected_cursor);
 
     let status = service
         .coordinator_status(

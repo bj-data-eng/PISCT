@@ -20,6 +20,7 @@ pub(crate) mod sequence_edit;
 pub(crate) mod sequence_review;
 pub(crate) mod status;
 pub(crate) mod status_readback;
+pub(crate) mod submission;
 mod support;
 mod verification_git;
 pub(crate) mod workspace_admission;

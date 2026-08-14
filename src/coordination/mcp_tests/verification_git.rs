@@ -1,5 +1,6 @@
 use super::support::*;
 use super::*;
+use crate::coordination::role::VerificationBundle;
 
 impl SubmitRepository {
     fn write_followup_source_change(&self) {
@@ -255,8 +256,8 @@ async fn complete_passed_required_bundle_advances_worker_completion_and_replays(
     repository.commit_source_change();
 
     let verification = verify_outcome(&service, &assignment, None).await;
-    assert_eq!(verification["required_gate"], "passed");
-    assert_eq!(verification["required_check_count"], 1);
+    assert_eq!(verification["state"], "passed");
+    assert_eq!(verification["evidence"]["required_check_count"], 1);
     submit_outcome(&service, &assignment, SubmissionOutcome::Completed)
         .await
         .expect("gated worker completion");
@@ -319,7 +320,7 @@ async fn passed_verification_rejects_committed_source_change_before_submission()
         stale_submit_fixture_with_policy(&policy).await;
     repository.commit_source_change();
     assert_eq!(
-        verify_outcome(&service, &assignment, None).await["required_gate"],
+        verify_outcome(&service, &assignment, None).await["state"],
         "passed"
     );
     repository.commit_followup_source_change();
@@ -373,7 +374,7 @@ async fn passed_verification_rejects_uncommitted_source_change_before_submission
         stale_submit_fixture_with_policy(&policy).await;
     repository.commit_source_change();
     assert_eq!(
-        verify_outcome(&service, &assignment, None).await["required_gate"],
+        verify_outcome(&service, &assignment, None).await["state"],
         "passed"
     );
     repository.write_followup_source_change();
@@ -424,7 +425,7 @@ async fn partial_required_bundle_rejects_worker_completion() {
         Some(vec!["required-ancestry-one".into()]),
     )
     .await;
-    assert_eq!(verification["required_gate"], "incomplete");
+    assert_eq!(verification["state"], "incomplete");
     assert_eq!(
         table_count(&service.store, "coordination_verification_runs").await,
         0
@@ -461,7 +462,7 @@ async fn failed_required_bundle_rejects_worker_completion() {
     repository.commit_source_change();
 
     let verification = verify_outcome(&service, &assignment, None).await;
-    assert_eq!(verification["required_gate"], "failed");
+    assert_eq!(verification["state"], "failed");
     assert_eq!(
         table_count(&service.store, "coordination_verification_runs").await,
         1
@@ -497,7 +498,7 @@ async fn stale_persisted_bundle_rejects_worker_completion() {
         stale_submit_fixture_with_policy(&policy).await;
     repository.commit_source_change();
     assert_eq!(
-        verify_outcome(&service, &assignment, None).await["required_gate"],
+        verify_outcome(&service, &assignment, None).await["state"],
         "passed"
     );
     let connection = service.store.database.connect().expect("connection");
@@ -568,7 +569,7 @@ async fn direct_state_writer_rejects_every_wrong_verification_binding() {
     let (_repository, service, workspace_id, _project, assignment) =
         stale_submit_fixture_with_policy(&policy).await;
     assert_eq!(
-        verify_outcome(&service, &assignment, None).await["required_gate"],
+        verify_outcome(&service, &assignment, None).await["state"],
         "passed"
     );
     let path = HierarchyPath::parse(&assignment.path).expect("assignment path");
@@ -744,7 +745,7 @@ async fn reviewer_acceptance_requires_its_own_applicable_passed_bundle() {
         stale_submit_fixture_with_policy(&policy).await;
     repository.commit_source_change();
     assert_eq!(
-        verify_outcome(&service, &worker_assignment, None).await["required_gate"],
+        verify_outcome(&service, &worker_assignment, None).await["state"],
         "passed"
     );
     submit_outcome(&service, &worker_assignment, SubmissionOutcome::Completed)
@@ -814,7 +815,7 @@ async fn reviewer_acceptance_requires_its_own_applicable_passed_bundle() {
         .expect("restore checked-out reviewer fixture");
 
     assert_eq!(
-        verify_outcome(&service, &reviewer_assignment, None).await["required_gate"],
+        verify_outcome(&service, &reviewer_assignment, None).await["state"],
         "passed"
     );
     submit_outcome(&service, &reviewer_assignment, SubmissionOutcome::Completed)

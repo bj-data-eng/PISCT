@@ -52,19 +52,27 @@ pub(super) async fn planning_review_fixture_with_sections(
         .checkout_action(review, &caller)
         .await
         .expect("planning review checkout");
-    let prompt = service
+    let response = service
         .reviewer_prompt(
             Parameters(PromptRequest {
                 path: assignment.path.clone(),
-                format: Some(ReadFormat::Json),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
             }),
             caller_metadata(&repository.canonical_path()),
         )
         .await
-        .expect("planning review prompt")
-        .structured_content
-        .expect("planning review prompt JSON");
-    let prompt: PromptEnvelope = serde_json::from_value(prompt).expect("typed planning prompt");
+        .expect("planning review prompt");
+    assert!(response.structured_content.is_none());
+    let path = HierarchyPath::parse(&assignment.path).expect("assignment path");
+    let context = ContextDigest::parse(&assignment.context_digest).expect("assignment context");
+    let (_, frozen) = service
+        .store
+        .current_action_for_request(&workspace_id, &path, assignment.generation, &context)
+        .await
+        .expect("frozen planning prompt");
+    let prompt: PromptEnvelope =
+        serde_json::from_str(&frozen.prompt_json).expect("typed planning prompt");
     let targets = prompt
         .relevant_sections
         .into_iter()

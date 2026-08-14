@@ -946,6 +946,7 @@ async fn corrected_verification_bundle_replays_cleanup_and_omitted_evidence() {
         path: checked_out.target_path.to_string(),
         generation: checked_out.generation,
         context_digest: frozen.context_digest.as_str().to_owned(),
+        planning_snapshot_digest: frozen.snapshot_digest.as_str().to_owned(),
         policy_blob: frozen.policy_blob_id.clone(),
         policy_digest: frozen.policy_digest.as_str().to_owned(),
         repository_basis: frozen.repository_basis.clone(),
@@ -958,7 +959,7 @@ async fn corrected_verification_bundle_replays_cleanup_and_omitted_evidence() {
         }],
         selected_passed: false,
         required_check_count: 1,
-        required_gate: RequiredGateOutcome::Failed,
+        required_gate: RequiredGateOutcome::Incomplete,
         bundle_digest: String::new(),
     };
     bundle.bundle_digest =
@@ -971,29 +972,26 @@ async fn corrected_verification_bundle_replays_cleanup_and_omitted_evidence() {
     )
     .await
     .expect("Git observation");
-    store
+    let error = store
         .record_verification_bundle(&workspace_id, &checked_out, &frozen, &bundle, &observation)
         .await
-        .expect("corrected verification evidence");
-
-    let original = verification_bundle_row(&store).await;
-    let original_bundle: VerificationBundle =
-        serde_json::from_str(&original.1).expect("corrected bundle");
+        .expect_err("unsafe cleanup must not persist as a terminal verification gate");
+    assert!(matches!(error, LifecycleError::IncompleteVerificationGate));
     assert_eq!(
-        original_bundle.results[0].cleanup,
-        VerificationCleanupState::Incomplete
-    );
-    assert_eq!(original_bundle.omitted_checks, bundle.omitted_checks);
-    assert_eq!(original_bundle.bundle_digest, original.0);
-    assert_eq!(
-        super::verification::verification_bundle_digest(&original_bundle)
+        super::verification::verification_bundle_digest(&bundle)
             .expect("recomputed corrected bundle digest"),
-        original.0
+        bundle.bundle_digest
     );
-
     store.rebuild_projections().await.expect("corrected replay");
-
-    assert_eq!(verification_bundle_row(&store).await, original);
+    let connection = store.database.connect().expect("verification connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT 1 FROM coordination_verification_runs LIMIT 1",
+            Vec::<turso::Value>::new(),
+        )
+        .await
+        .expect("verification row query");
+    assert!(rows.next().await.expect("verification row read").is_none());
 }
 
 async fn verification_bundle_row(store: &CoordinationStore) -> (String, String) {
@@ -1877,6 +1875,7 @@ async fn record_passed_lifecycle_verification(
         path: action.target_path.to_string(),
         generation: action.generation,
         context_digest: frozen.context_digest.as_str().to_owned(),
+        planning_snapshot_digest: frozen.snapshot_digest.as_str().to_owned(),
         policy_blob: frozen.policy_blob_id.clone(),
         policy_digest: frozen.policy_digest.as_str().to_owned(),
         repository_basis: frozen.repository_basis.clone(),

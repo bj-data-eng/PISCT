@@ -31,6 +31,10 @@ use super::{
     role::{
         CheckDispositionInput, CheckResult, CheckResultClass, OmittedCheck, ProcessInvocation,
         PromptEnvelope, RequiredGateOutcome, VerificationBundle, VerificationCleanupState,
+        control_contract::{
+            PromptRequestGuard, VerificationEvidenceView, VerificationGuardView,
+            VerificationReceipt, VerificationState,
+        },
     },
     store::CoordinationStore,
 };
@@ -385,6 +389,7 @@ pub(super) async fn verify_assignment(
         path: path.to_string(),
         generation: request.generation,
         context_digest: request.context_digest.as_str().to_owned(),
+        planning_snapshot_digest: frozen.snapshot_digest.as_str().to_owned(),
         policy_blob: accepted.blob_id().as_str().to_owned(),
         policy_digest: accepted.digest().as_str().to_owned(),
         repository_basis: frozen.repository_basis.clone(),
@@ -460,6 +465,7 @@ pub(super) fn verification_bundle_digest(
         &bundle.path,
         bundle.generation,
         &bundle.context_digest,
+        &bundle.planning_snapshot_digest,
         &bundle.policy_blob,
         &bundle.policy_digest,
         &bundle.repository_basis,
@@ -481,6 +487,7 @@ fn legacy_verification_bundle_digest(
         &bundle.path,
         bundle.generation,
         &bundle.context_digest,
+        &bundle.planning_snapshot_digest,
         &bundle.policy_blob,
         &bundle.policy_digest,
         &bundle.repository_basis,
@@ -492,6 +499,75 @@ fn legacy_verification_bundle_digest(
     Ok(sha256::digest_hex(&digest_input))
 }
 
+pub(super) fn verification_state(bundle: &VerificationBundle) -> VerificationState {
+    if bundle
+        .results
+        .iter()
+        .any(|result| result.cleanup == VerificationCleanupState::Incomplete)
+    {
+        VerificationState::UnsafeCleanup
+    } else {
+        match bundle.required_gate {
+            RequiredGateOutcome::Passed => VerificationState::Passed,
+            RequiredGateOutcome::Failed => VerificationState::Failed,
+            RequiredGateOutcome::NotApplicable | RequiredGateOutcome::Incomplete => {
+                VerificationState::Incomplete
+            }
+        }
+    }
+}
+
+pub(super) fn verification_receipt(bundle: &VerificationBundle) -> VerificationReceipt {
+    let state = verification_state(bundle);
+    let submission =
+        matches!(state, VerificationState::Passed | VerificationState::Failed).then(|| {
+            PromptRequestGuard {
+                path: bundle.path.clone(),
+                generation: bundle.generation,
+                context_digest: bundle.context_digest.clone(),
+            }
+        });
+    let repository_digest = sha256::digest_hex(
+        &serde_json::to_vec(&bundle.repository_basis)
+            .expect("repository basis serialization cannot fail"),
+    );
+    VerificationReceipt {
+        state,
+        path: bundle.path.clone(),
+        generation: bundle.generation,
+        context_digest: bundle.context_digest.clone(),
+        evidence_digest: bundle.bundle_digest.clone(),
+        cleanup_safe: state != VerificationState::UnsafeCleanup,
+        evidence: VerificationEvidenceView {
+            role: bundle.role,
+            stage: bundle.stage,
+            planning_snapshot_digest: bundle.planning_snapshot_digest.clone(),
+            policy_blob: bundle.policy_blob.clone(),
+            policy_digest: bundle.policy_digest.clone(),
+            repository_basis: bundle.repository_basis.clone(),
+            results: bundle.results.clone(),
+            omitted_checks: bundle.omitted_checks.clone(),
+            required_check_count: bundle.required_check_count,
+            bundle_digest: bundle.bundle_digest.clone(),
+        },
+        reusable_guards: vec![
+            VerificationGuardView {
+                name: "planning_snapshot".into(),
+                digest: bundle.planning_snapshot_digest.clone(),
+            },
+            VerificationGuardView {
+                name: "repository_basis".into(),
+                digest: repository_digest,
+            },
+            VerificationGuardView {
+                name: "check_policy".into(),
+                digest: bundle.policy_digest.clone(),
+            },
+        ],
+        submission,
+    }
+}
+
 pub(super) fn verification_outcome(
     required_check_count: usize,
     results: &[CheckResult],
@@ -501,7 +577,7 @@ pub(super) fn verification_outcome(
         .iter()
         .any(|result| result.cleanup == VerificationCleanupState::Incomplete)
     {
-        return (false, RequiredGateOutcome::Failed);
+        return (false, RequiredGateOutcome::Incomplete);
     }
     let selected_passed = !results.is_empty()
         && results
@@ -1410,7 +1486,7 @@ mod tests {
         assert!(!run.marker.exists(), "omitted required check ran");
         assert_eq!(
             verification_outcome(2, &run.results, &run.omitted_checks),
-            (false, RequiredGateOutcome::Failed)
+            (false, RequiredGateOutcome::Incomplete)
         );
     }
 
@@ -1435,7 +1511,7 @@ mod tests {
         );
         assert_eq!(
             verification_outcome(2, &run.results, &run.omitted_checks),
-            (false, RequiredGateOutcome::Failed)
+            (false, RequiredGateOutcome::Incomplete)
         );
     }
 
@@ -1456,7 +1532,7 @@ mod tests {
         assert!(!run.marker.exists(), "omitted required check ran");
         assert_eq!(
             verification_outcome(1, &run.results, &run.omitted_checks),
-            (false, RequiredGateOutcome::Failed)
+            (false, RequiredGateOutcome::Incomplete)
         );
     }
 
@@ -1749,6 +1825,7 @@ mod tests {
             path: action.target_path.to_string(),
             generation: action.generation,
             context_digest: context.as_str().to_owned(),
+            planning_snapshot_digest: frozen.snapshot_digest.as_str().to_owned(),
             policy_blob: frozen.policy_blob_id.clone(),
             policy_digest: frozen.policy_digest.as_str().to_owned(),
             repository_basis: frozen.repository_basis.clone(),
@@ -2047,6 +2124,7 @@ mod tests {
             path: "P02/I01/S01/C01/T01".into(),
             generation: 1,
             context_digest: super::sha256::digest_hex(b"context"),
+            planning_snapshot_digest: super::sha256::digest_hex(b"snapshot"),
             policy_blob: "1111111111111111111111111111111111111111".into(),
             policy_digest: super::sha256::digest_hex(b"policy"),
             repository_basis: RepositoryBasisView {

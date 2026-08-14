@@ -38,7 +38,7 @@ use super::{
         CoordinationCommandBoundary, PublishDocumentRevision, document_read_anchor,
     },
     commit_message::{ValidateCommitMessageRequest, validate_commit_message},
-    control_contracts::NormalizedCheckoutRequest,
+    control_contracts::{NormalizedCheckoutRequest, NormalizedSubmissionOutcome},
     document::NormalizedPublishSnapshot,
     domain::{
         AssignmentId, AuthoredCreateIntent, CommandId, ContentDigest, ContextDigest,
@@ -58,7 +58,8 @@ use super::{
     },
     lifecycle::sequence_materialization::AuthoredCycleMaterialization,
     lifecycle::{
-        ActionRecord, CheckoutEligibilityContext, CheckoutMutation, CheckoutReceiptRequest,
+        ActionRecord, BoundaryReviewFindingInput as LifecycleBoundaryFindingInput,
+        CheckoutEligibilityContext, CheckoutMutation, CheckoutReceiptRequest,
         CoordinatorCreateResolutionRequest, ForeignProjectResolution, FrozenAssignmentContext,
         LegalWorkInspection, LifecycleError, PreparedAssignmentCheckout, StoredActionKind,
         StoredAssignmentState, assignment_authority_context_digest, checkout_eligibility_digest,
@@ -78,6 +79,8 @@ use super::{
     request_workspace::{
         CallerMetadata, CallerWorkspace, CallerWorkspaceError, admit_request_context,
     },
+    review_graph::{ReviewDisposition, ReviewFindingSeverity},
+    review_graph_storage,
     role::issue_contract::{
         IssueCreateRequest, IssueCreateResult, IssueReadRequest as FinalIssueReadRequest,
         IssueReadResult as FinalIssueReadResult, IssueSearchRequest, IssueUpdateRequest,
@@ -96,24 +99,27 @@ use super::{
         GenerationApplyBasis, GenerationMode, GenerationResult, GitEvidenceRequest, ImportResult,
         OpenDashboardRequest, OperationResult, ParentReopenOperationView, PromptEnvelope,
         PromptRequest, PublicationPreparationView, PublicationTargetInput, PurgePreview,
-        RepositoryBasisView, RoleInput, StatusRequest, SubmissionOutcome, VerificationBundle,
-        VerifyRequest,
+        RepositoryBasisView, RoleInput, StatusRequest, SubmissionOutcome, VerifyRequest,
         control_contract::{
-            AllocationReceipt, AssignmentSummaryView, AvailableCycleView, CheckoutAffordanceView,
+            AllocationReceipt, AssignmentStateView, AssignmentSummaryView, AvailableCycleView,
+            BoundaryChangesReportInput, ChangesRequestedReviewReportInput, CheckoutAffordanceView,
             CheckoutDisposition, CheckoutMode, CheckoutRequestView, CheckoutResultAuthority,
-            CheckoutSelectionInput, CoordinatorCreateRequest, CoordinatorCreateResult,
-            CoordinatorNextOutcome, CoordinatorNextRequest, CoordinatorNextResult,
-            CoordinatorStatusRequest, CoordinatorStatusResult, CycleMaterializedReceipt,
-            MAX_ASSIGNMENT_EXCERPT_BYTES, MAX_INVENTORY_ITEMS, MAX_PUBLIC_PAYLOAD_BYTES,
-            MaterializeCycleOperation, MaterializeCycleRequestView, PredecessorPublicationInput,
-            PromptRequestGuard,
+            CheckoutSelectionInput, CleanReviewReportInput, CoordinatorCreateRequest,
+            CoordinatorCreateResult, CoordinatorNextOutcome, CoordinatorNextRequest,
+            CoordinatorNextResult, CoordinatorStatusRequest, CoordinatorStatusResult,
+            CoordinatorSubmitRequest as FinalCoordinatorSubmitRequest, CycleMaterializedReceipt,
+            InvalidatedReviewView, MAX_ASSIGNMENT_EXCERPT_BYTES, MAX_INVENTORY_ITEMS,
+            MAX_PUBLIC_PAYLOAD_BYTES, MaterializeCycleOperation, MaterializeCycleRequestView,
+            PendingState, PredecessorPublicationInput, PromptRequestGuard, ReseededActionView,
+            ReviewReceiptDisposition, ReviewReceiptKind, ReviewReceiptView, SubmissionDisposition,
+            SubmissionOutcomeInput, SubmissionReceipt, SubmittedOperation, VerificationReceipt,
         },
     },
     store::{CoordinationStore, CoordinationStoreError},
     tool_registry::{ToolHelpRequest, ToolHelpView, ToolName},
     verification::{
         VerificationBoundary, VerificationDecision, VerificationError, VerificationProcessOwners,
-        VerificationRequest, validate_frozen_assignment, verify_assignment,
+        VerificationRequest, validate_frozen_assignment, verification_receipt, verify_assignment,
     },
 };
 
@@ -1258,6 +1264,7 @@ impl CoordinationService {
         Parameters(request): Parameters<CoordinatorPromptRequest>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, ToolError> {
+        preflight_control_request(&request, None)?;
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
@@ -1320,13 +1327,25 @@ impl CoordinationService {
                     target_workspace: authorization.frozen.target.provenance_key,
                     expected_workspace_cursor: authorization.expected_cursor.get(),
                 });
-        read_response(
-            request.format,
-            &CoordinatorPromptResult {
-                prompt,
-                creation_context,
-            },
-        )
+        if request.generation != prompt.return_contract.exact_generation
+            || request.context_digest != prompt.context_digest
+        {
+            return Err(control_failure(
+                "stale_generation",
+                "prompt guard does not match the current frozen assignment",
+                true,
+                Some(&path),
+                Some(serde_json::json!({
+                    "path": prompt.path,
+                    "generation": prompt.return_contract.exact_generation,
+                    "context_digest": prompt.context_digest,
+                })),
+            ));
+        }
+        concise_response(&CoordinatorPromptResult {
+            prompt,
+            creation_context,
+        })
         .map_err(ToolError::Protocol)
     }
 
@@ -1955,7 +1974,7 @@ impl CoordinationService {
 
     #[tool(
         description = "Run the assignment's accepted-tree typed checks and persist completed required-gate evidence through the coordinator command boundary.",
-        output_schema = read_output_schema::<VerificationBundle>(),
+        output_schema = read_output_schema::<VerificationReceipt>(),
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1968,6 +1987,7 @@ impl CoordinationService {
         Parameters(request): Parameters<VerifyRequest>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, ToolError> {
+        preflight_control_request(&request, None)?;
         let cancellation = metadata.request_cancellation();
         let caller = CallerWorkspace::resolve(&metadata)
             .await
@@ -2003,6 +2023,8 @@ impl CoordinationService {
         .map_err(tool_error)?;
         let decision =
             VerificationDecision::select(VerificationBoundary::Coordinator, bundle.required_gate);
+        let receipt = verification_receipt(&bundle);
+        preflight_control_result(&receipt, &path)?;
         if decision.persists() {
             let git_observation = caller.observation();
             self.store
@@ -2016,11 +2038,12 @@ impl CoordinationService {
                 .await
                 .map_err(tool_error)?;
         }
-        read_response(request.format, &bundle).map_err(ToolError::Protocol)
+        closed_structured_response(&receipt).map_err(ToolError::Protocol)
     }
 
     #[tool(
-        description = "Record one exact blocked, returned, completed, or accepted result; derive and persist the owned Git span automatically where the action changes source.",
+        description = "Atomically record one exact blocked, returned-assignment, completed, accepted-clean, or changes-requested review outcome and return its complete retry-stable receipt.",
+        output_schema = read_output_schema::<SubmissionReceipt>(),
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -2030,13 +2053,15 @@ impl CoordinationService {
     )]
     async fn coordinator_submit(
         &self,
-        Parameters(request): Parameters<CoordinatorSubmitRequest>,
+        Parameters(request): Parameters<FinalCoordinatorSubmitRequest>,
         metadata: CallerMetadata,
-    ) -> Result<Json<OperationResult>, ToolError> {
+    ) -> Result<CallToolResult, ToolError> {
+        preflight_control_request(&request, None)?;
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
-        self.submit(request, &caller).await.map(Json)
+        let result = self.submit_closed(request, &caller).await?;
+        closed_structured_response(&result).map_err(ToolError::Protocol)
     }
 
     #[tool(
@@ -2164,7 +2189,7 @@ impl CoordinationService {
 
     #[tool(
         description = "Run accepted-tree checks for the exact worker assignment in the one current request workspace; no identity, evidence, or state is persisted.",
-        output_schema = read_output_schema::<VerificationBundle>(),
+        output_schema = read_output_schema::<VerificationReceipt>(),
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -2209,7 +2234,7 @@ impl CoordinationService {
 
     #[tool(
         description = "Run accepted-tree checks for the exact reviewer assignment in the one current request workspace; no identity, evidence, or state is persisted.",
-        output_schema = read_output_schema::<VerificationBundle>(),
+        output_schema = read_output_schema::<VerificationReceipt>(),
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -2222,6 +2247,7 @@ impl CoordinationService {
         Parameters(request): Parameters<VerifyRequest>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, ToolError> {
+        preflight_control_request(&request, None)?;
         let cancellation = metadata.request_cancellation();
         let caller = CallerWorkspace::resolve(&metadata)
             .await
@@ -2548,30 +2574,38 @@ impl CoordinationService {
         role: CoordinationRole,
         caller: Option<&CallerWorkspace>,
     ) -> Result<CallToolResult, ToolError> {
+        preflight_control_request(&request, None)?;
         let _unscoped_lookup = CoordinationStore::current_action_for_role_unscoped;
         let caller = caller
             .ok_or_else(|| caller_workspace_error(CallerWorkspaceError::MissingTurnMetadata))?;
         let path = parse_path(&request.path)?;
         let workspace_id = self.resolve_workspace(caller, &path).await?;
+        let context = parse_context(&request.context_digest)?;
         let (action, frozen) = self
             .store
-            .current_action_for_role(&workspace_id, &path, role)
+            .current_action_for_request(&workspace_id, &path, request.generation, &context)
             .await
             .map_err(tool_error)?;
+        if action.role != role {
+            return Err(tool_error(LifecycleError::WrongRole {
+                expected: role,
+                observed: action.role,
+            }));
+        }
         require_same_worktree(&frozen, caller)?;
         let validated = validate_frozen_assignment(
             &self.store,
             &action.workspace_id,
             &path,
             Some(role),
-            action.generation,
-            &frozen.context_digest,
+            request.generation,
+            &context,
         )
         .await
         .map_err(tool_error)?;
         let prompt: PromptEnvelope =
             serde_json::from_str(&validated.frozen.prompt_json).map_err(tool_error)?;
-        read_response(request.format, &prompt).map_err(ToolError::Protocol)
+        concise_response(&prompt).map_err(ToolError::Protocol)
     }
 
     async fn role_verify(
@@ -2581,6 +2615,7 @@ impl CoordinationService {
         caller: &CallerWorkspace,
         cancellation: super::request_workspace::RequestCancellation,
     ) -> Result<CallToolResult, ToolError> {
+        preflight_control_request(&request, None)?;
         let _unscoped_lookup = CoordinationStore::current_action_for_request_unscoped;
         let path = parse_path(&request.path)?;
         let context = parse_context(&request.context_digest)?;
@@ -2618,7 +2653,9 @@ impl CoordinationService {
             !decision.persists(),
             "worker and reviewer verification never persists evidence"
         );
-        read_response(request.format, &bundle).map_err(ToolError::Protocol)
+        let receipt = verification_receipt(&bundle);
+        preflight_control_result(&receipt, &path)?;
+        closed_structured_response(&receipt).map_err(ToolError::Protocol)
     }
 
     async fn require_assignment_worktree(
@@ -3136,6 +3173,452 @@ impl CoordinationService {
             .assignment_view_for_action(&checked_out)
             .await
             .map_err(tool_error)
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the closed submit adapter validates one tagged union and preserves the established lifecycle side effects"
+    )]
+    async fn submit_closed(
+        &self,
+        request: FinalCoordinatorSubmitRequest,
+        caller: &CallerWorkspace,
+    ) -> Result<SubmissionReceipt, ToolError> {
+        let FinalCoordinatorSubmitRequest {
+            path,
+            generation,
+            context_digest,
+            outcome,
+        } = request;
+        let path = parse_path(&path)?;
+        let workspace_id = self.resolve_workspace(caller, &path).await?;
+        let context = parse_context(&context_digest)?;
+        let _normalized =
+            NormalizedSubmissionOutcome::normalize(outcome.clone()).map_err(invalid)?;
+        if let SubmissionOutcomeInput::ChangesRequested(value) = &outcome
+            && let ChangesRequestedReviewReportInput::Planning(report) = &value.report
+        {
+            let legacy_report = super::role::PlanningReviewReportInput {
+                disposition: super::role::PlanningReviewDispositionInput::ChangesRequested,
+                findings: report
+                    .findings
+                    .iter()
+                    .cloned()
+                    .map(|finding| super::role::PlanningReviewFindingInput {
+                        revision_path: finding.revision_path,
+                        section_id: finding.section_id,
+                        severity: finding.severity,
+                        summary: finding.summary,
+                        detail: finding.detail,
+                    })
+                    .collect(),
+            };
+            let legacy = self
+                .submit(
+                    CoordinatorSubmitRequest {
+                        path: path.to_string(),
+                        generation,
+                        context_digest: context_digest.clone(),
+                        outcome: SubmissionOutcome::Returned,
+                        summary: None,
+                        review_report: Some(legacy_report),
+                    },
+                    caller,
+                )
+                .await?;
+            let (action, frozen) = self
+                .store
+                .assignment_history_for_request(&workspace_id, &path, generation, &context)
+                .await
+                .map_err(tool_error)?;
+            require_same_worktree(&frozen, caller)?;
+            let assignment_id = action
+                .assignment_id
+                .as_ref()
+                .ok_or_else(|| invalid("submission assignment has no frozen identity"))?
+                .to_string();
+            let report = legacy
+                .review_report
+                .as_ref()
+                .ok_or_else(|| invalid("planning review retry has no durable receipt"))?;
+            let mut review_receipt =
+                planning_review_receipt(&self.store, &workspace_id, report, &frozen).await?;
+            let (invalidated_ids, reseeded_ids) = self
+                .store
+                .planning_review_effects(&workspace_id, &report.evidence_id)
+                .await
+                .map_err(tool_error)?;
+            let invalidated = submission_action_rows(
+                &self.store,
+                &workspace_id,
+                &invalidated_ids,
+                Some(&action.action_id),
+            )
+            .await?;
+            let reseeded = reseeded_action_rows(&self.store, &workspace_id, &reseeded_ids).await?;
+            review_receipt.invalidated.clone_from(&invalidated);
+            review_receipt.reseeded.clone_from(&reseeded);
+            let receipt = SubmissionReceipt {
+                operation: SubmittedOperation::Submitted,
+                path: path.to_string(),
+                generation,
+                assignment_id,
+                outcome: SubmissionDisposition::ChangesRequested,
+                before: AssignmentStateView {
+                    role: action.role.into(),
+                    action: action.action.into(),
+                    stage: action.stage.into(),
+                    state: AssignmentStateInput::CheckedOut,
+                },
+                after: AssignmentStateView {
+                    role: action.role.into(),
+                    action: action.action.into(),
+                    stage: action.stage.into(),
+                    state: AssignmentStateInput::Returned,
+                },
+                workspace_cursor: legacy.workspace_cursor,
+                review_receipt: Some(review_receipt),
+                invalidated,
+                reseeded,
+                prompt_request: None,
+            };
+            preflight_control_result(&receipt, &path)?;
+            return Ok(receipt);
+        }
+        if let SubmissionOutcomeInput::Accepted(value) = &outcome
+            && matches!(value.report, CleanReviewReportInput::Planning(_))
+        {
+            let legacy = self
+                .submit(
+                    CoordinatorSubmitRequest {
+                        path: path.to_string(),
+                        generation,
+                        context_digest: context_digest.clone(),
+                        outcome: SubmissionOutcome::Accepted,
+                        summary: None,
+                        review_report: Some(super::role::PlanningReviewReportInput {
+                            disposition: super::role::PlanningReviewDispositionInput::Clean,
+                            findings: Vec::new(),
+                        }),
+                    },
+                    caller,
+                )
+                .await?;
+            let (action, frozen) = self
+                .store
+                .assignment_history_for_request(&workspace_id, &path, generation, &context)
+                .await
+                .map_err(tool_error)?;
+            require_same_worktree(&frozen, caller)?;
+            let assignment_id = action
+                .assignment_id
+                .as_ref()
+                .ok_or_else(|| invalid("submission assignment has no frozen identity"))?
+                .to_string();
+            let report = legacy
+                .review_report
+                .as_ref()
+                .ok_or_else(|| invalid("planning review retry has no durable receipt"))?;
+            let mut review_receipt =
+                planning_review_receipt(&self.store, &workspace_id, report, &frozen).await?;
+            let (invalidated_ids, reseeded_ids) = self
+                .store
+                .planning_review_effects(&workspace_id, &report.evidence_id)
+                .await
+                .map_err(tool_error)?;
+            let invalidated = submission_action_rows(
+                &self.store,
+                &workspace_id,
+                &invalidated_ids,
+                Some(&action.action_id),
+            )
+            .await?;
+            let reseeded = reseeded_action_rows(&self.store, &workspace_id, &reseeded_ids).await?;
+            review_receipt.invalidated.clone_from(&invalidated);
+            review_receipt.reseeded.clone_from(&reseeded);
+            let receipt = SubmissionReceipt {
+                operation: SubmittedOperation::Submitted,
+                path: path.to_string(),
+                generation,
+                assignment_id,
+                outcome: SubmissionDisposition::Accepted,
+                before: AssignmentStateView {
+                    role: action.role.into(),
+                    action: action.action.into(),
+                    stage: action.stage.into(),
+                    state: AssignmentStateInput::CheckedOut,
+                },
+                after: AssignmentStateView {
+                    role: action.role.into(),
+                    action: action.action.into(),
+                    stage: action.stage.into(),
+                    state: AssignmentStateInput::Accepted,
+                },
+                workspace_cursor: legacy.workspace_cursor,
+                review_receipt: Some(review_receipt),
+                invalidated,
+                reseeded,
+                prompt_request: None,
+            };
+            preflight_control_result(&receipt, &path)?;
+            return Ok(receipt);
+        }
+        let validated = validate_frozen_assignment(
+            &self.store,
+            &workspace_id,
+            &path,
+            None,
+            generation,
+            &context,
+        )
+        .await
+        .map_err(|error| assignment_validation_error(error, &path))?;
+        require_same_worktree(&validated.frozen, caller)?;
+        let action = validated.action;
+        let assignment_id = action
+            .assignment_id
+            .as_ref()
+            .ok_or_else(|| invalid("submission assignment has no frozen identity"))?
+            .to_string();
+        let before = assignment_state_view(&action);
+        let is_review = action.role == CoordinationRole::Reviewer
+            && action.action == StoredActionKind::Review
+            && matches!(
+                action.stage,
+                LifecycleStage::PlanningReview
+                    | LifecycleStage::TaskReview
+                    | LifecycleStage::HolisticCycleReview
+                    | LifecycleStage::InitiativeSprawlReview
+                    | LifecycleStage::SemverClassification
+            );
+        let planning_review = action.stage == LifecycleStage::PlanningReview;
+
+        let mut review_receipt = None;
+        let mut invalidated_ids = Vec::new();
+        let mut reseeded_ids = Vec::new();
+        let (legacy_outcome, summary, report, disposition) = match outcome {
+            SubmissionOutcomeInput::Blocked(value) => (
+                SubmissionOutcome::Blocked,
+                Some(value.summary),
+                None,
+                SubmissionDisposition::Blocked,
+            ),
+            SubmissionOutcomeInput::ReturnedAssignment(value) => {
+                if is_review {
+                    return Err(invalid(
+                        "returned_assignment is forbidden for a review-decision assignment",
+                    ));
+                }
+                (
+                    SubmissionOutcome::Returned,
+                    Some(value.summary),
+                    None,
+                    SubmissionDisposition::ReturnedAssignment,
+                )
+            }
+            SubmissionOutcomeInput::Completed(_) => {
+                if is_review {
+                    return Err(invalid(
+                        "completed is forbidden for a review-decision assignment",
+                    ));
+                }
+                (
+                    SubmissionOutcome::Completed,
+                    None,
+                    None,
+                    SubmissionDisposition::Completed,
+                )
+            }
+            SubmissionOutcomeInput::Accepted(value) => {
+                if !is_review {
+                    return Err(invalid("accepted requires a review-decision assignment"));
+                }
+                let report = match value.report {
+                    CleanReviewReportInput::Planning(_) if planning_review => {
+                        Some(super::role::PlanningReviewReportInput {
+                            disposition: super::role::PlanningReviewDispositionInput::Clean,
+                            findings: Vec::new(),
+                        })
+                    }
+                    CleanReviewReportInput::Boundary(_) if !planning_review => None,
+                    CleanReviewReportInput::Planning(_) | CleanReviewReportInput::Boundary(_) => {
+                        return Err(invalid(
+                            "review report kind does not match the frozen review boundary",
+                        ));
+                    }
+                };
+                (
+                    SubmissionOutcome::Accepted,
+                    None,
+                    report,
+                    SubmissionDisposition::Accepted,
+                )
+            }
+            SubmissionOutcomeInput::ChangesRequested(value) => match value.report {
+                ChangesRequestedReviewReportInput::Planning(report) if planning_review => {
+                    let findings = report
+                        .findings
+                        .into_iter()
+                        .map(|finding| super::role::PlanningReviewFindingInput {
+                            revision_path: finding.revision_path,
+                            section_id: finding.section_id,
+                            severity: finding.severity,
+                            summary: finding.summary,
+                            detail: finding.detail,
+                        })
+                        .collect();
+                    (
+                        SubmissionOutcome::Returned,
+                        None,
+                        Some(super::role::PlanningReviewReportInput {
+                            disposition:
+                                super::role::PlanningReviewDispositionInput::ChangesRequested,
+                            findings,
+                        }),
+                        SubmissionDisposition::ChangesRequested,
+                    )
+                }
+                ChangesRequestedReviewReportInput::Boundary(report)
+                    if is_review && !planning_review =>
+                {
+                    let findings = boundary_findings(report)?;
+                    let result = self
+                        .store
+                        .transition_boundary_review_changes_requested(
+                            &workspace_id,
+                            &path,
+                            generation,
+                            &context,
+                            findings,
+                        )
+                        .await
+                        .map_err(tool_error)?;
+                    invalidated_ids = result.invalidated_action_ids;
+                    reseeded_ids = result.reseeded_action_ids;
+                    review_receipt = Some(
+                        boundary_review_receipt(
+                            &self.store,
+                            &workspace_id,
+                            &result.review_receipt_id,
+                            &invalidated_ids,
+                            &reseeded_ids,
+                        )
+                        .await?,
+                    );
+                    let invalidated = submission_action_rows(
+                        &self.store,
+                        &workspace_id,
+                        &invalidated_ids,
+                        Some(&action.action_id),
+                    )
+                    .await?;
+                    let reseeded =
+                        reseeded_action_rows(&self.store, &workspace_id, &reseeded_ids).await?;
+                    let receipt = SubmissionReceipt {
+                        operation: SubmittedOperation::Submitted,
+                        path: path.to_string(),
+                        generation,
+                        assignment_id,
+                        outcome: SubmissionDisposition::ChangesRequested,
+                        before,
+                        after: AssignmentStateView {
+                            role: action.role.into(),
+                            action: action.action.into(),
+                            stage: action.stage.into(),
+                            state: AssignmentStateInput::Returned,
+                        },
+                        workspace_cursor: result.workspace_cursor,
+                        review_receipt,
+                        invalidated,
+                        reseeded,
+                        prompt_request: None,
+                    };
+                    preflight_control_result(&receipt, &path)?;
+                    return Ok(receipt);
+                }
+                ChangesRequestedReviewReportInput::Planning(_)
+                | ChangesRequestedReviewReportInput::Boundary(_) => {
+                    return Err(invalid(
+                        "review report kind does not match the frozen review boundary",
+                    ));
+                }
+            },
+        };
+
+        let legacy = self
+            .submit(
+                CoordinatorSubmitRequest {
+                    path: path.to_string(),
+                    generation,
+                    context_digest: context_digest.clone(),
+                    outcome: legacy_outcome,
+                    summary,
+                    review_report: report,
+                },
+                caller,
+            )
+            .await?;
+        if is_review {
+            review_receipt = if planning_review {
+                match legacy.review_report.as_ref() {
+                    Some(report) => Some(
+                        planning_review_receipt(
+                            &self.store,
+                            &workspace_id,
+                            report,
+                            &validated.frozen,
+                        )
+                        .await?,
+                    ),
+                    None => None,
+                }
+            } else {
+                Some(
+                    boundary_review_receipt(
+                        &self.store,
+                        &workspace_id,
+                        &review_receipt_id_for_action(
+                            &self.store,
+                            &workspace_id,
+                            &action.action_id,
+                        )
+                        .await?,
+                        &invalidated_ids,
+                        &reseeded_ids,
+                    )
+                    .await?,
+                )
+            };
+        }
+        let after_state = match disposition {
+            SubmissionDisposition::Blocked => AssignmentStateInput::Blocked,
+            SubmissionDisposition::ReturnedAssignment | SubmissionDisposition::ChangesRequested => {
+                AssignmentStateInput::Returned
+            }
+            SubmissionDisposition::Completed => AssignmentStateInput::Completed,
+            SubmissionDisposition::Accepted => AssignmentStateInput::Accepted,
+        };
+        let receipt = SubmissionReceipt {
+            operation: SubmittedOperation::Submitted,
+            path: path.to_string(),
+            generation,
+            assignment_id,
+            outcome: disposition,
+            before,
+            after: AssignmentStateView {
+                role: action.role.into(),
+                action: action.action.into(),
+                stage: action.stage.into(),
+                state: after_state,
+            },
+            workspace_cursor: legacy.workspace_cursor,
+            review_receipt,
+            invalidated: Vec::new(),
+            reseeded: Vec::new(),
+            prompt_request: None,
+        };
+        preflight_control_result(&receipt, &path)?;
+        Ok(receipt)
     }
 
     async fn submit(
@@ -4495,6 +4978,328 @@ fn prompt_request(assignment: &AssignmentSummaryView) -> PromptRequestGuard {
     }
 }
 
+fn assignment_state_view(action: &ActionRecord) -> AssignmentStateView {
+    AssignmentStateView {
+        role: action.role.into(),
+        action: action.action.into(),
+        stage: action.stage.into(),
+        state: action.state.into(),
+    }
+}
+
+fn boundary_findings(
+    report: BoundaryChangesReportInput,
+) -> Result<Vec<LifecycleBoundaryFindingInput>, ToolError> {
+    report
+        .findings
+        .into_iter()
+        .map(|finding| {
+            Ok(LifecycleBoundaryFindingInput {
+                task_path: parse_path(&finding.task_path)?,
+                task_generation: finding.task_generation,
+                severity: match finding.severity {
+                    super::role::FindingSeverityInput::Low => ReviewFindingSeverity::Low,
+                    super::role::FindingSeverityInput::Medium => ReviewFindingSeverity::Medium,
+                    super::role::FindingSeverityInput::High => ReviewFindingSeverity::High,
+                    super::role::FindingSeverityInput::Critical => ReviewFindingSeverity::Critical,
+                },
+                summary: finding.summary,
+                detail: finding.detail,
+            })
+        })
+        .collect()
+}
+
+async fn review_receipt_id_for_action(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    action_id: &str,
+) -> Result<String, ToolError> {
+    let connection = store.database.connect().map_err(tool_error)?;
+    let mut rows = connection
+        .sql_query(
+            "SELECT receipt_id FROM coordination_review_receipt_projection
+             WHERE workspace_id = ? AND action_id = ? ORDER BY last_event_sequence DESC LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(action_id.to_owned()),
+            ],
+        )
+        .await
+        .map_err(tool_error)?;
+    let row = rows
+        .next()
+        .await
+        .map_err(tool_error)?
+        .ok_or_else(|| invalid("boundary review decision has no durable receipt"))?;
+    let receipt_id = row.get::<String>(0).map_err(tool_error)?;
+    if rows.next().await.map_err(tool_error)?.is_some() {
+        return Err(invalid(
+            "boundary review action has multiple durable receipts",
+        ));
+    }
+    Ok(receipt_id)
+}
+
+async fn boundary_review_receipt(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    receipt_id: &str,
+    invalidated_ids: &[String],
+    reseeded_ids: &[String],
+) -> Result<ReviewReceiptView, ToolError> {
+    let connection = store.database.connect().map_err(tool_error)?;
+    let state = review_graph_storage::reduced_state(&connection)
+        .await
+        .map_err(tool_error)?;
+    let fact = state
+        .receipts
+        .values()
+        .find(|receipt| {
+            receipt.workspace_id == workspace_id.to_string()
+                && receipt.fact.receipt_id == receipt_id
+        })
+        .ok_or_else(|| invalid("boundary review receipt is missing"))?;
+    let invalidated = submission_action_rows(
+        store,
+        workspace_id,
+        invalidated_ids,
+        Some(&fact.fact.action_id),
+    )
+    .await?;
+    let reseeded = reseeded_action_rows(store, workspace_id, reseeded_ids).await?;
+    Ok(ReviewReceiptView {
+        kind: ReviewReceiptKind::Boundary,
+        disposition: match fact.fact.disposition {
+            ReviewDisposition::Accepted => ReviewReceiptDisposition::Clean,
+            ReviewDisposition::ChangesRequested => ReviewReceiptDisposition::ChangesRequested,
+        },
+        frozen_basis_digest: fact.fact.basis.basis_digest.clone(),
+        evidence_id: fact.fact.evidence_id.clone(),
+        finding_ids: fact.fact.finding_ids.clone(),
+        finding_targets: fact
+            .fact
+            .findings
+            .iter()
+            .map(|finding| format!("{}/g{}", finding.task_path, finding.task_generation))
+            .collect(),
+        invalidated,
+        reseeded,
+    })
+}
+
+async fn planning_review_receipt(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    report: &super::role::PlanningReviewReceiptView,
+    frozen: &FrozenAssignmentContext,
+) -> Result<ReviewReceiptView, ToolError> {
+    let connection = store.database.connect().map_err(tool_error)?;
+    let mut finding_targets = Vec::with_capacity(report.finding_ids.len());
+    for finding_id in &report.finding_ids {
+        let mut rows = connection
+            .sql_query(
+                "SELECT revision.revision_path, finding.section_id
+                 FROM coordination_findings finding
+                 JOIN coordination_document_revisions revision
+                   ON revision.workspace_id = finding.workspace_id
+                  AND revision.revision_id = finding.revision_id
+                 WHERE finding.workspace_id = ? AND finding.finding_id = ?
+                   AND finding.finding_kind = 'planning'
+                 LIMIT 2",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(finding_id.clone()),
+                ],
+            )
+            .await
+            .map_err(tool_error)?;
+        let row = rows
+            .next()
+            .await
+            .map_err(tool_error)?
+            .ok_or_else(|| invalid("planning review finding target is missing"))?;
+        let revision_path = row.get::<String>(0).map_err(tool_error)?;
+        let section_id = row
+            .get::<Option<String>>(1)
+            .map_err(tool_error)?
+            .ok_or_else(|| invalid("planning review finding section is missing"))?;
+        if rows.next().await.map_err(tool_error)?.is_some() {
+            return Err(invalid("planning review finding target is ambiguous"));
+        }
+        finding_targets.push(format!("{revision_path}#{section_id}"));
+    }
+    Ok(ReviewReceiptView {
+        kind: ReviewReceiptKind::Planning,
+        disposition: match report.disposition {
+            super::role::PlanningReviewDispositionInput::Clean => ReviewReceiptDisposition::Clean,
+            super::role::PlanningReviewDispositionInput::ChangesRequested => {
+                ReviewReceiptDisposition::ChangesRequested
+            }
+        },
+        frozen_basis_digest: frozen.snapshot_digest.as_str().to_owned(),
+        evidence_id: report.evidence_id.clone(),
+        finding_ids: report.finding_ids.clone(),
+        finding_targets,
+        invalidated: Vec::new(),
+        reseeded: Vec::new(),
+    })
+}
+
+async fn submission_action_rows(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    action_ids: &[String],
+    active_action_id: Option<&str>,
+) -> Result<Vec<InvalidatedReviewView>, ToolError> {
+    let connection = store.database.connect().map_err(tool_error)?;
+    let mut rows_out = Vec::with_capacity(action_ids.len());
+    for action_id in action_ids {
+        let mut rows = connection
+            .sql_query(
+                "SELECT target_path, generation, state FROM coordination_action_projection
+                 WHERE workspace_id = ? AND action_id = ? LIMIT 2",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(action_id.clone()),
+                ],
+            )
+            .await
+            .map_err(tool_error)?;
+        let row = rows
+            .next()
+            .await
+            .map_err(tool_error)?
+            .ok_or_else(|| invalid("invalidated action receipt row is missing"))?;
+        let state = if active_action_id == Some(action_id.as_str()) {
+            AssignmentStateInput::CheckedOut
+        } else {
+            assignment_state_token(&row.get::<String>(2).map_err(tool_error)?)?
+        };
+        rows_out.push(InvalidatedReviewView {
+            path: row.get::<String>(0).map_err(tool_error)?,
+            action_generation: u64::try_from(row.get::<i64>(1).map_err(tool_error)?)
+                .map_err(|_| invalid("invalidated action generation is corrupt"))?,
+            action_id: action_id.clone(),
+            receipt_id: review_receipt_for_action(&connection, workspace_id, action_id).await?,
+            prior_state: state,
+        });
+    }
+    rows_out.sort_by(|left, right| {
+        HierarchyPath::parse(&left.path)
+            .expect("stored action path was validated")
+            .cmp(&HierarchyPath::parse(&right.path).expect("stored action path was validated"))
+            .then_with(|| left.action_generation.cmp(&right.action_generation))
+            .then_with(|| left.action_id.cmp(&right.action_id))
+    });
+    Ok(rows_out)
+}
+
+async fn review_receipt_for_action(
+    connection: &turso::Connection,
+    workspace_id: &WorkspaceId,
+    action_id: &str,
+) -> Result<Option<String>, ToolError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT receipt_id FROM coordination_review_receipt_projection
+             WHERE workspace_id = ? AND action_id = ? ORDER BY last_event_sequence DESC LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(action_id.to_owned()),
+            ],
+        )
+        .await
+        .map_err(tool_error)?;
+    let receipt = rows
+        .next()
+        .await
+        .map_err(tool_error)?
+        .map(|row| row.get::<String>(0))
+        .transpose()
+        .map_err(tool_error)?;
+    if rows.next().await.map_err(tool_error)?.is_some() {
+        return Err(invalid("action has multiple review receipts"));
+    }
+    Ok(receipt)
+}
+
+async fn reseeded_action_rows(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    action_ids: &[String],
+) -> Result<Vec<ReseededActionView>, ToolError> {
+    let connection = store.database.connect().map_err(tool_error)?;
+    let mut output = Vec::with_capacity(action_ids.len());
+    for action_id in action_ids {
+        let mut rows = connection
+            .sql_query(
+                "SELECT target_path, generation FROM coordination_action_projection
+                 WHERE workspace_id = ? AND action_id = ? AND state = 'pending' LIMIT 2",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(action_id.clone()),
+                ],
+            )
+            .await
+            .map_err(tool_error)?;
+        let row = rows
+            .next()
+            .await
+            .map_err(tool_error)?
+            .ok_or_else(|| invalid("reseeded pending action receipt row is missing"))?;
+        let path = row.get::<String>(0).map_err(tool_error)?;
+        let generation = u64::try_from(row.get::<i64>(1).map_err(tool_error)?)
+            .map_err(|_| invalid("reseeded action generation is corrupt"))?;
+        let mut prerequisites = connection
+            .sql_query(
+                "SELECT prerequisite_receipt_id
+                 FROM coordination_action_prerequisite_projection
+                 WHERE workspace_id = ? AND action_path = ? AND action_generation = ?
+                   AND action_id = ? ORDER BY prerequisite_path",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(path.clone()),
+                    Value::Integer(i64::try_from(generation).map_err(|_| invalid("generation"))?),
+                    Value::Text(action_id.clone()),
+                ],
+            )
+            .await
+            .map_err(tool_error)?;
+        let mut waits_for = Vec::new();
+        while let Some(row) = prerequisites.next().await.map_err(tool_error)? {
+            waits_for.push(row.get::<String>(0).map_err(tool_error)?);
+        }
+        output.push(ReseededActionView {
+            path,
+            action_generation: generation,
+            action_id: action_id.clone(),
+            state: PendingState::Pending,
+            waits_for,
+        });
+    }
+    output.sort_by(|left, right| {
+        HierarchyPath::parse(&left.path)
+            .expect("stored action path was validated")
+            .cmp(&HierarchyPath::parse(&right.path).expect("stored action path was validated"))
+            .then_with(|| left.action_generation.cmp(&right.action_generation))
+            .then_with(|| left.action_id.cmp(&right.action_id))
+    });
+    Ok(output)
+}
+
+fn assignment_state_token(value: &str) -> Result<AssignmentStateInput, ToolError> {
+    match value {
+        "pending" => Ok(AssignmentStateInput::Pending),
+        "checked_out" => Ok(AssignmentStateInput::CheckedOut),
+        "blocked" => Ok(AssignmentStateInput::Blocked),
+        "completed" => Ok(AssignmentStateInput::Completed),
+        "accepted" => Ok(AssignmentStateInput::Accepted),
+        "returned" => Ok(AssignmentStateInput::Returned),
+        _ => Err(invalid("stored assignment state is corrupt")),
+    }
+}
+
 fn assignment_excerpt(objective: &str) -> String {
     let normalized = objective.split_whitespace().collect::<Vec<_>>().join(" ");
     if normalized.len() <= MAX_ASSIGNMENT_EXCERPT_BYTES {
@@ -4518,6 +5323,40 @@ fn preflight_next_result(
             scope,
             narrowing_candidate,
             "complete coordinator_next result exceeds one MiB",
+        ));
+    }
+    Ok(())
+}
+
+fn preflight_control_request<T: Serialize>(
+    request: &T,
+    path: Option<&HierarchyPath>,
+) -> Result<(), ToolError> {
+    let bytes = serde_json::to_vec(request).map_err(tool_error)?;
+    if bytes.len() > MAX_PUBLIC_PAYLOAD_BYTES {
+        return Err(control_failure(
+            "request_too_large",
+            "complete normalized control request exceeds one MiB",
+            false,
+            path,
+            None,
+        ));
+    }
+    Ok(())
+}
+
+fn preflight_control_result<T: Serialize>(
+    result: &T,
+    path: &HierarchyPath,
+) -> Result<(), ToolError> {
+    let bytes = serde_json::to_vec(result).map_err(tool_error)?;
+    if bytes.len() > MAX_PUBLIC_PAYLOAD_BYTES {
+        return Err(control_failure(
+            "response_too_large",
+            "complete structured control result exceeds one MiB",
+            false,
+            Some(path),
+            None,
         ));
     }
     Ok(())

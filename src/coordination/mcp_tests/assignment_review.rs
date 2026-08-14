@@ -182,7 +182,8 @@ async fn promotion_restarts_only_changed_assignment_and_dependency_closure() {
         .worker_prompt(
             Parameters(PromptRequest {
                 path: second_assignment.path.clone(),
-                format: Some(ReadFormat::Json),
+                generation: second_assignment.generation,
+                context_digest: second_assignment.context_digest.clone(),
             }),
             caller_metadata(&repository.canonical_path()),
         )
@@ -239,8 +240,9 @@ async fn promotion_restarts_only_changed_assignment_and_dependency_closure() {
         service
             .worker_prompt(
                 Parameters(PromptRequest {
-                    path: second_assignment.path,
-                    format: Some(ReadFormat::Json),
+                    path: second_assignment.path.clone(),
+                    generation: second_assignment.generation,
+                    context_digest: second_assignment.context_digest.clone(),
                 }),
                 CallerMetadata::without_turn_metadata(),
             )
@@ -518,8 +520,9 @@ async fn revised_snapshot_rolls_back_core_role_and_reservation_together() {
         service
             .worker_prompt(
                 Parameters(PromptRequest {
-                    path: assignment.path,
-                    format: Some(ReadFormat::Json),
+                    path: assignment.path.clone(),
+                    generation: assignment.generation,
+                    context_digest: assignment.context_digest.clone(),
                 }),
                 caller_metadata(&repository.canonical_path()),
             )
@@ -716,7 +719,6 @@ async fn returned_candidate_preserves_accepted_execution_and_rejects_nested_publ
                 generation: worker_assignment.generation,
                 context_digest: worker_assignment.context_digest.clone(),
                 check_ids: None,
-                format: Some(ReadFormat::Json),
             }),
             caller_metadata(&repository.canonical_path()),
         )
@@ -1040,8 +1042,9 @@ async fn returned_candidate_preserves_accepted_execution_and_rejects_nested_publ
     service
         .worker_prompt(
             Parameters(PromptRequest {
-                path: worker_assignment.path,
-                format: Some(ReadFormat::Json),
+                path: worker_assignment.path.clone(),
+                generation: worker_assignment.generation,
+                context_digest: worker_assignment.context_digest.clone(),
             }),
             caller_metadata(&repository.canonical_path()),
         )
@@ -1244,8 +1247,9 @@ async fn candidate_acceptance_rolls_back_invalidation_and_reservation_together()
     service
         .worker_prompt(
             Parameters(PromptRequest {
-                path: worker_assignment.path,
-                format: Some(ReadFormat::Json),
+                path: worker_assignment.path.clone(),
+                generation: worker_assignment.generation,
+                context_digest: worker_assignment.context_digest.clone(),
             }),
             caller_metadata(&repository.canonical_path()),
         )
@@ -1470,25 +1474,38 @@ async fn authored_planning_accepts_the_snapshot_published_by_its_own_checkout() 
         .await
         .expect("author checkout");
     let boundary = CoordinationCommandBoundary::new(service.store.clone());
-    let prompt = service
+    let response = service
         .coordinator_prompt(
             Parameters(CoordinatorPromptRequest {
                 path: assignment.path.clone(),
-                format: Some(ReadFormat::Json),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
             }),
             caller_metadata(&repository.canonical_path()),
         )
         .await
-        .expect("authoring creation context")
-        .structured_content
-        .expect("authoring prompt JSON");
-    let authorization = serde_json::from_value::<CoordinatorCreateReference>(
-        prompt["creation_context"]["authorization"].clone(),
-    )
-    .expect("authoring authorization");
-    let expected_cursor = prompt["creation_context"]["expected_workspace_cursor"]
-        .as_u64()
-        .expect("authoring target cursor");
+        .expect("authoring creation context");
+    assert!(response.structured_content.is_none());
+    let snapshot = service
+        .store
+        .coordinator_prompt_snapshot(
+            caller.provenance_key(),
+            caller.repository_directory(),
+            caller.observation().worktree_root(),
+            &workspace_id,
+            &project,
+        )
+        .await
+        .expect("authoring prompt snapshot");
+    let creation = snapshot
+        .creation_authorization
+        .expect("authoring authorization");
+    let authorization = CoordinatorCreateReference {
+        path: creation.frozen.assignment_path.to_string(),
+        generation: creation.frozen.generation,
+        context_digest: creation.context_digest.as_str().to_owned(),
+    };
+    let expected_cursor = creation.expected_cursor.get();
     let created = create_hierarchy_item(
         &service,
         &repository,
@@ -1746,7 +1763,8 @@ async fn fresh_checkout_accepts_publicly_edited_dependency_basis() {
         .role_prompt(
             PromptRequest {
                 path: target.to_string(),
-                format: Some(ReadFormat::Json),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
             },
             CoordinationRole::Worker,
             Some(&caller),
@@ -1870,20 +1888,20 @@ async fn planning_review_prompt_includes_the_complete_snapshot_subtree() {
         .checkout_action(replacement_review, &caller)
         .await
         .expect("replacement review checkout");
-    let replacement_prompt = service
+    let response = service
         .reviewer_prompt(
             Parameters(PromptRequest {
-                path: replacement_assignment.path,
-                format: Some(ReadFormat::Json),
+                path: replacement_assignment.path.clone(),
+                generation: replacement_assignment.generation,
+                context_digest: replacement_assignment.context_digest.clone(),
             }),
             caller_metadata(&repository.canonical_path()),
         )
         .await
-        .expect("replacement planning review prompt")
-        .structured_content
-        .expect("structured replacement prompt");
-    let replacement_prompt: PromptEnvelope =
-        serde_json::from_value(replacement_prompt).expect("replacement prompt");
+        .expect("replacement planning review prompt");
+    assert!(response.structured_content.is_none());
+    let replacement_prompt =
+        frozen_prompt_for_assignment(&service, &workspace_id, &replacement_assignment).await;
     assert!(
         replacement_prompt
             .relevant_sections
@@ -1920,8 +1938,9 @@ async fn unaccepted_ancestor_revision_does_not_invalidate_frozen_prompt() {
     service
         .worker_prompt(
             Parameters(PromptRequest {
-                path: assignment.path,
-                format: Some(ReadFormat::Json),
+                path: assignment.path.clone(),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
             }),
             caller_metadata(&repository.canonical_path()),
         )
@@ -1940,7 +1959,7 @@ async fn task_reviewer_prompt_and_git_read_use_typed_direct_and_recursive_eviden
         stale_submit_fixture_with_policy(&policy).await;
     repository.commit_source_change();
     assert_eq!(
-        verify_outcome(&service, &worker_assignment, None).await["required_gate"],
+        verify_outcome(&service, &worker_assignment, None).await["state"],
         "passed"
     );
     submit_outcome(&service, &worker_assignment, SubmissionOutcome::Completed)
@@ -1959,19 +1978,20 @@ async fn task_reviewer_prompt_and_git_read_use_typed_direct_and_recursive_eviden
         )
         .await
         .expect("task review checkout");
-    let prompt = service
+    let response = service
         .reviewer_prompt(
             Parameters(PromptRequest {
                 path: reviewer_assignment.path.clone(),
-                format: Some(ReadFormat::Json),
+                generation: reviewer_assignment.generation,
+                context_digest: reviewer_assignment.context_digest.clone(),
             }),
             caller_metadata(&repository.canonical_path()),
         )
         .await
-        .expect("reviewer prompt")
-        .structured_content
-        .expect("structured reviewer prompt");
-    assert_eq!(prompt["git_evidence"]["aggregation"], "direct");
+        .expect("reviewer prompt");
+    assert!(response.structured_content.is_none());
+    let prompt = frozen_prompt_for_assignment(&service, &workspace_id, &reviewer_assignment).await;
+    let prompt = serde_json::to_value(prompt).expect("reviewer prompt JSON");
     assert_eq!(
         prompt["git_evidence"]["spans"][0]["path"],
         reviewer_assignment.path
@@ -3314,22 +3334,20 @@ async fn assert_unaccepted_snapshots_preserve_frozen_prompt(
         },
     )
     .await;
-    let still_valid = service
+    let response = service
         .worker_prompt(
             Parameters(PromptRequest {
                 path: assignment.path.clone(),
-                format: Some(ReadFormat::Json),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
             }),
             caller_metadata(Path::new(&assignment.repository.worktree_root)),
         )
         .await
-        .expect("unrelated sibling revision must not invalidate the frozen prompt")
-        .structured_content
-        .expect("structured prompt");
-    assert_eq!(
-        serde_json::from_value::<PromptEnvelope>(still_valid).expect("current prompt"),
-        *prompt
-    );
+        .expect("unrelated sibling revision must not invalidate the frozen prompt");
+    assert!(response.structured_content.is_none());
+    let still_valid = frozen_prompt_for_assignment(service, workspace_id, assignment).await;
+    assert_eq!(still_valid, *prompt);
 
     publish_changed_selection_snapshot(
         &service.store,
@@ -3344,22 +3362,20 @@ async fn assert_unaccepted_snapshots_preserve_frozen_prompt(
         },
     )
     .await;
-    let unchanged = service
+    let response = service
         .worker_prompt(
             Parameters(PromptRequest {
                 path: assignment.path.clone(),
-                format: Some(ReadFormat::Json),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
             }),
             caller_metadata(Path::new(&assignment.repository.worktree_root)),
         )
         .await
-        .expect("unaccepted dependency revision must preserve the frozen prompt")
-        .structured_content
-        .expect("structured prompt");
-    assert_eq!(
-        serde_json::from_value::<PromptEnvelope>(unchanged).expect("current prompt"),
-        *prompt
-    );
+        .expect("unaccepted dependency revision must preserve the frozen prompt");
+    assert!(response.structured_content.is_none());
+    let unchanged = frozen_prompt_for_assignment(service, workspace_id, assignment).await;
+    assert_eq!(unchanged, *prompt);
 }
 
 async fn publish_changed_selection_snapshot(

@@ -163,84 +163,89 @@ where
 
 impl CompactRead for PromptEnvelope {
     fn compact(&self) -> String {
+        use super::concise_output::AsciiJsonString;
+
+        let generation = self.return_contract.exact_generation;
         let mut output = format!(
-            "Path: {}\nRole: {:?}\nAction: {:?} / {:?}\nContext: {}\n\nObjective\n{}\n",
-            self.path, self.role, self.action, self.stage, self.context_digest, self.objective
+            "{} g{} {}\nrole={} action={} stage={}\nobjective {}\n",
+            self.path,
+            generation,
+            self.context_digest,
+            enum_token(self.role),
+            enum_token(self.action),
+            enum_token(self.stage),
+            AsciiJsonString::new(&one_line(&self.objective)),
         );
-        append_list(&mut output, "Constraints", &self.constraints);
-        append_list(&mut output, "Acceptance", &self.acceptance);
-        if !self.dependencies.is_empty() {
-            append_list(&mut output, "Dependencies", &self.dependencies);
+        for constraint in &self.constraints {
+            let _ = writeln!(
+                output,
+                "constraint {}",
+                AsciiJsonString::new(&one_line(constraint))
+            );
         }
-        output.push_str("\nSelected semantic context\n");
+        for acceptance in &self.acceptance {
+            let _ = writeln!(
+                output,
+                "acceptance {}",
+                AsciiJsonString::new(&one_line(acceptance))
+            );
+        }
+        if !self.dependencies.is_empty() {
+            for dependency in &self.dependencies {
+                let _ = writeln!(output, "dependency {dependency}");
+            }
+        }
         for section in &self.relevant_sections {
             let _ = writeln!(
                 output,
-                "- {} {} §{} [{}] {}\n  {}\n",
-                section.document_path,
+                "evidence {} {} {} {} {} {}",
                 section.revision_path,
                 section.number,
-                format!("{:?}", section.kind).to_ascii_lowercase(),
-                section.heading,
-                one_line(&section.body)
+                enum_token(section.kind),
+                section.section_id,
+                AsciiJsonString::new(&section.heading),
+                AsciiJsonString::new(&one_line(&section.body)),
             );
         }
-        if !self.sequence_candidates.is_empty() {
-            output.push_str("\nFrozen sequence candidates\n");
-            for candidate in &self.sequence_candidates {
-                let _ = write!(
+        let _ = writeln!(
+            output,
+            "repository {} {} {} {}",
+            self.repository_basis.base_commit,
+            self.repository_basis.base_tree,
+            self.repository_basis.status_digest,
+            AsciiJsonString::new(&self.repository_basis.worktree_root),
+        );
+        if let Some(evidence) = &self.git_evidence {
+            for span in &evidence.spans {
+                let _ = writeln!(
                     output,
-                    "- {} generation={} revision={} digest={}\n{}\n",
-                    candidate.sequence_path,
-                    candidate.generation,
-                    candidate.revision_path,
-                    candidate.sequence_digest,
-                    candidate.markdown,
+                    "git {} {}..{}",
+                    span.path, span.repository_basis.base_commit, span.head_commit
                 );
             }
         }
-        output.push_str("\nRepository basis\n");
-        let _ = write!(
-            output,
-            "- worktree: {}\n- branch: {}\n- base: {}\n- tree: {}\n- status: {}\n",
-            self.repository_basis.worktree_root,
-            self.repository_basis.branch,
-            self.repository_basis.base_commit,
-            self.repository_basis.base_tree,
-            self.repository_basis.status_digest
-        );
-        append_list(
-            &mut output,
-            "Authorized write paths",
-            &self.repository_basis.authorized_write_paths,
-        );
-        if let Some(evidence) = &self.git_evidence {
-            output.push_str("\nReview Git evidence\n");
-            append_git_evidence_set(&mut output, evidence);
-        }
-        output.push_str("\nChecks\n");
         for check in &self.checks {
             let _ = writeln!(
                 output,
-                "- {} ({:?}, {})\n",
-                check.id, check.disposition, check.provider
+                "check {} {} {}",
+                AsciiJsonString::new(&check.id),
+                enum_token(check.disposition),
+                AsciiJsonString::new(&check.provider),
             );
         }
-        output.push_str("\nRequired profile and skills\n");
-        let _ = write!(
-            output,
-            "- profile: {}\n- skills: {}\n",
-            self.profile,
-            self.required_skills.join(", ")
+        let verify_tool = match self.role {
+            super::role::RoleInput::Coordinator => "coordinator_verify",
+            super::role::RoleInput::Worker => "worker_verify",
+            super::role::RoleInput::Reviewer => "reviewer_verify",
+        };
+        let guard = format!(
+            "{{\"path\":{},\"generation\":{generation},\"context_digest\":{}}}",
+            serde_json::to_string(&self.path).expect("prompt path serializes"),
+            serde_json::to_string(&self.context_digest).expect("context digest serializes"),
         );
-        output.push_str("\nReturn exactly\n");
-        let _ = write!(
-            output,
-            "- generation: {}\n- context_digest: {}\n- fields: {}\n",
-            self.return_contract.exact_generation,
-            self.return_contract.exact_context_digest,
-            self.return_contract.required_fields.join(", ")
-        );
+        let _ = writeln!(output, "permitted");
+        let _ = writeln!(output, "{verify_tool} {guard}");
+        let _ = writeln!(output, "coordinator_submit {guard}");
         output
     }
 }
@@ -248,24 +253,14 @@ impl CompactRead for PromptEnvelope {
 impl CompactRead for CoordinatorPromptResult {
     fn compact(&self) -> String {
         let mut output = self.prompt.compact();
-        output.push_str("\nCreation context\n");
-        match &self.creation_context {
-            Some(context) => {
-                let _ = write!(
-                    output,
-                    "- authorization.path: {}\n\
-                     - authorization.generation: {}\n\
-                     - authorization.context_digest: {}\n\
-                     - target_workspace: {}\n\
-                     - expected_workspace_cursor: {}\n",
-                    context.authorization.path,
-                    context.authorization.generation,
-                    context.authorization.context_digest,
-                    context.target_workspace,
-                    context.expected_workspace_cursor
-                );
-            }
-            None => output.push_str("- creation_context: null\n"),
+        if let Some(context) = &self.creation_context {
+            let request = serde_json::json!({
+                "operation": "allocate",
+                "parent": self.prompt.path,
+                "expected_workspace_cursor": context.expected_workspace_cursor,
+                "authorization": context.authorization,
+            });
+            let _ = writeln!(output, "coordinator_create {request}");
         }
         output
     }
@@ -892,16 +887,6 @@ impl CompactRead for ToolHelpView {
     }
 }
 
-fn append_list(output: &mut String, heading: &str, values: &[String]) {
-    if values.is_empty() {
-        return;
-    }
-    let _ = writeln!(output, "\n{heading}");
-    for value in values {
-        let _ = writeln!(output, "- {}", one_line(value));
-    }
-}
-
 fn append_git_evidence_set(output: &mut String, evidence: &GitEvidenceSetView) {
     let _ = writeln!(
         output,
@@ -1009,6 +994,7 @@ mod tests {
                 path: "P02/I01/S01/C01/T04".into(),
                 generation: 1,
                 context_digest: "sha256:context".into(),
+                planning_snapshot_digest: "sha256:snapshot".into(),
                 policy_blob: "policy-blob".into(),
                 policy_digest: "sha256:policy".into(),
                 repository_basis: super::super::role::RepositoryBasisView {
@@ -1051,6 +1037,7 @@ mod tests {
             path: "P02/I01/S01/C01/T04".into(),
             generation: 1,
             context_digest: "sha256:context".into(),
+            planning_snapshot_digest: "sha256:snapshot".into(),
             policy_blob: "policy-blob".into(),
             policy_digest: "sha256:policy".into(),
             repository_basis: super::super::role::RepositoryBasisView {

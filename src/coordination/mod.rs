@@ -61,6 +61,8 @@ mod planning_store;
 )]
 mod process;
 mod prompt;
+#[cfg(test)]
+mod prompt_tests;
 mod protocol_transport;
 mod read_output;
 #[cfg(test)]
@@ -106,6 +108,8 @@ mod store;
 mod tool_registry;
 mod transaction_boundary;
 mod verification;
+#[cfg(test)]
+mod verification_tests;
 #[cfg(test)]
 mod workspace_admission;
 

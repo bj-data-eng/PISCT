@@ -638,18 +638,19 @@ async fn verification_schema_exposes_closed_cleanup_and_omitted_evidence() {
             .clone(),
     );
     assert_closed_schema(&output, "coordinator_verify output");
-    let bundle =
-        object_schema_with_property(&output, "omitted_checks").expect("verification bundle schema");
-    assert!(
-        !required_property_names(bundle).contains("omitted_checks"),
-        "legacy-empty omitted checks must remain optional"
+    assert_eq!(
+        output["properties"]["state"]["enum"],
+        serde_json::json!(["passed", "failed", "incomplete", "unsafe_cleanup"])
     );
-    let omitted = &bundle["properties"]["omitted_checks"]["items"];
+    let evidence = object_schema_with_property(&output["properties"]["evidence"], "omitted_checks")
+        .expect("verification evidence schema");
+    assert!(required_property_names(evidence).contains("omitted_checks"));
+    let omitted = &evidence["properties"]["omitted_checks"]["items"];
     assert_eq!(
         object_property_names(omitted),
         BTreeSet::from(["disposition", "id"])
     );
-    let result = object_schema_with_property(&bundle["properties"]["results"], "cleanup")
+    let result = object_schema_with_property(&evidence["properties"]["results"], "cleanup")
         .expect("check result schema");
     assert!(
         !required_property_names(result).contains("cleanup"),
@@ -801,28 +802,21 @@ async fn submit_schema_and_help_expose_closed_review_report_and_receipt() {
     assert_eq!(output["additionalProperties"], false);
     assert_eq!(
         object_property_names(&input),
-        BTreeSet::from([
-            "context_digest",
-            "generation",
-            "outcome",
-            "path",
-            "review_report",
-            "summary",
-        ])
+        BTreeSet::from(["context_digest", "generation", "outcome", "path"])
     );
     assert_eq!(
         required_property_names(&input),
         BTreeSet::from(["context_digest", "generation", "outcome", "path"])
     );
-    let report = object_schema_with_property(&input["properties"]["review_report"], "findings")
+    let report = object_schema_with_property(&input["properties"]["outcome"], "findings")
         .expect("closed review report input");
     assert_eq!(
         object_property_names(report),
-        BTreeSet::from(["disposition", "findings"])
+        BTreeSet::from(["disposition", "findings", "kind"])
     );
     assert_eq!(
         required_property_names(report),
-        BTreeSet::from(["disposition", "findings"])
+        BTreeSet::from(["disposition", "findings", "kind"])
     );
     assert_eq!(report["additionalProperties"], false);
     assert_eq!(report["properties"]["findings"]["maxItems"], 64);
@@ -845,7 +839,7 @@ async fn submit_schema_and_help_expose_closed_review_report_and_receipt() {
     assert_eq!(finding["additionalProperties"], false);
     assert_eq!(
         report["properties"]["disposition"]["enum"],
-        serde_json::json!(["clean", "changes_requested"])
+        serde_json::json!(["changes_requested"])
     );
     assert_eq!(
         finding["properties"]["severity"]["enum"],
@@ -855,36 +849,49 @@ async fn submit_schema_and_help_expose_closed_review_report_and_receipt() {
     assert_eq!(
         object_property_names(&output),
         BTreeSet::from([
-            "context_digest",
-            "detail",
+            "after",
+            "assignment_id",
+            "before",
+            "generation",
+            "invalidated",
             "operation",
+            "outcome",
             "path",
-            "publication_preparation",
-            "review_report",
+            "prompt_request",
+            "reseeded",
+            "review_receipt",
             "workspace_cursor",
         ])
     );
-    assert!(!required_property_names(&output).contains("review_report"));
+    assert!(required_property_names(&output).contains("review_receipt"));
     let receipt =
-        object_schema_with_property(&output["properties"]["review_report"], "evidence_id")
+        object_schema_with_property(&output["properties"]["review_receipt"], "evidence_id")
             .expect("closed review receipt output");
     assert_eq!(
         object_property_names(receipt),
-        BTreeSet::from(["disposition", "evidence_id", "finding_ids", "snapshot_id",])
+        BTreeSet::from([
+            "disposition",
+            "evidence_id",
+            "finding_ids",
+            "finding_targets",
+            "frozen_basis_digest",
+            "invalidated",
+            "kind",
+            "reseeded",
+        ])
     );
     assert_eq!(
         required_property_names(receipt),
         object_property_names(receipt)
     );
     assert_eq!(receipt["additionalProperties"], false);
-    assert_eq!(receipt["properties"]["finding_ids"]["maxItems"], 64);
     assert_eq!(
         receipt["properties"]["disposition"]["enum"],
         serde_json::json!(["clean", "changes_requested"])
     );
 
     let help = ToolHelpView::new(ToolName::CoordinatorSubmit, route.attr.clone());
-    assert!(help.compact().contains("Records one outcome"));
+    assert!(help.compact().contains("record one exact blocked"));
     let complete = serde_json::to_value(help).expect("JSON submit help");
     assert!(complete.to_string().contains("changes_requested"));
     assert_eq!(complete["inputSchema"], input);
@@ -1244,7 +1251,7 @@ fn help_and_inline_closed_schemas_are_final() {
             .keys()
             .cloned()
             .collect::<BTreeSet<_>>(),
-        BTreeSet::from(["format".into(), "path".into()])
+        BTreeSet::from(["context_digest".into(), "generation".into(), "path".into(),])
     );
 
     let output = serde_json::Value::Object(

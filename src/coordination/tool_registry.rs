@@ -368,7 +368,7 @@ const COORDINATOR_PROMPT_USAGE: ToolUsage = ToolUsage::new(
     "Trusted caller metadata resolves one exact current coordinator assignment and its frozen actor, target, incarnation, planning, repository, and Git-worktree authority remains valid.",
     "Returns the byte-stable frozen prompt plus live creation context only for checked-out coordinator authoring; target provenance and allocation cursor are refreshed atomically without mutation.",
     "After a stale cursor, call coordinator_prompt again for byte-stable authorization and the latest target cursor; use coordinator_status or coordinator_next if the assignment is stale.",
-    r#"{"path":"P01/I01/S01/C01"}"#,
+    r#"{"path":"P01/I01/S01/C01","generation":1,"context_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}"#,
 );
 const COORDINATOR_CREATE_USAGE: ToolUsage = ToolUsage::new(
     "Choose allocate for P/I/S/T allocation; create cycles only by replaying one exact reviewed materialize_cycle request from coordinator_next.",
@@ -408,9 +408,9 @@ const COORDINATOR_VERIFY_USAGE: ToolUsage = ToolUsage::new(
 const COORDINATOR_SUBMIT_USAGE: ToolUsage = ToolUsage::new(
     "Exact checked-out P/I/S/C/T assignment path; never a Vxx revision path.",
     "Generation and context match; terminal outcomes have a complete passing required gate where applicable; owned Git scope is stable.",
-    "Records one outcome, derives and persists any owned Git span, releases the reservation, and advances only legal lifecycle state; a clean planning review accepts the exact frozen sequence candidate identity.",
-    "Because submission is stateful, read coordinator_status before any retry and use the current generation only.",
-    r#"{"path":"P01/I01/S01/C01/T01","generation":1,"context_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","outcome":"completed"}"#,
+    "Records one closed outcome, preserves any owned Git span and review decision, and returns the complete invalidation and reseed receipt.",
+    "Retry the exact normalized guarded request to recover the byte-equal durable receipt; changed or stale intent has no effect.",
+    r#"{"path":"P01/I01/S01/C01/T01","generation":1,"context_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","outcome":{"disposition":"completed"}}"#,
 );
 const COORDINATOR_STATUS_USAGE: ToolUsage = ToolUsage::new(
     "Exactly one workspace, scope, review_records, or recovery concern.",
@@ -431,7 +431,7 @@ const WORKER_PROMPT_USAGE: ToolUsage = ToolUsage::new(
     "Trusted caller-workspace metadata identifies the exact registered worktree for one active worker assignment matching the path.",
     "Returns the immutable worker envelope without persisting identity or state.",
     "Return the prompt failure to the coordinator; never inspect storage, start a server, or choose another assignment.",
-    r#"{"path":"P01/I01/S01/C01/T01"}"#,
+    r#"{"path":"P01/I01/S01/C01/T01","generation":1,"context_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}"#,
 );
 const WORKER_VERIFY_USAGE: ToolUsage = ToolUsage::new(
     "Exact checked-out worker P/I/S/C/T action path; never a Vxx revision path.",
@@ -445,7 +445,7 @@ const REVIEWER_PROMPT_USAGE: ToolUsage = ToolUsage::new(
     "Trusted caller-workspace metadata identifies the exact registered worktree for one active reviewer assignment matching the path.",
     "Returns the immutable review envelope with bounded direct or recursive Git evidence and no state mutation.",
     "Return the prompt failure to the coordinator; never inspect storage, start a server, or infer another scope.",
-    r#"{"path":"P01/I01/S01/C01/T01"}"#,
+    r#"{"path":"P01/I01/S01/C01/T01","generation":1,"context_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}"#,
 );
 const REVIEWER_VERIFY_USAGE: ToolUsage = ToolUsage::new(
     "Exact checked-out reviewer P/I/S/C/T action path; never a Vxx revision path.",
@@ -681,6 +681,7 @@ mod tests {
     use crate::CoordinationService;
     use crate::coordination::role::control_contract::{
         CoordinatorCreateRequest, CoordinatorNextRequest,
+        CoordinatorSubmitRequest as FinalCoordinatorSubmitRequest,
     };
     use crate::coordination::role::issue_contract::{
         IssueCreateRequest, IssueReadRequest as FinalIssueReadRequest, IssueSearchRequest,
@@ -716,7 +717,7 @@ mod tests {
                 assert_example::<VerifyRequest>(value, tool);
             }
             ToolName::CoordinatorSubmit => {
-                assert_example::<CoordinatorSubmitRequest>(value, tool);
+                assert_example::<FinalCoordinatorSubmitRequest>(value, tool);
             }
             ToolName::CoordinatorStatus => assert_example::<StatusRequest>(value, tool),
             ToolName::CoordinatorGenerate => {

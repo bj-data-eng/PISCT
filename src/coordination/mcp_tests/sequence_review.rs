@@ -113,19 +113,19 @@ pub(crate) async fn verify_sequence_review_accepts_only_exact_candidate() {
         review.sequence_candidates.as_slice(),
         std::slice::from_ref(&frozen)
     );
-    let prompt = service
+    let response = service
         .reviewer_prompt(
             Parameters(PromptRequest {
                 path: review.path.clone(),
-                format: Some(ReadFormat::Json),
+                generation: review.generation,
+                context_digest: review.context_digest.clone(),
             }),
             caller_metadata(&repository.canonical_path()),
         )
         .await
-        .expect("frozen sequence review prompt")
-        .structured_content
-        .expect("structured sequence review prompt");
-    let prompt: PromptEnvelope = serde_json::from_value(prompt).unwrap();
+        .expect("frozen sequence review prompt");
+    assert!(response.structured_content.is_none());
+    let prompt = frozen_prompt_for_assignment(&service, &workspace_id, &review).await;
     assert_eq!(
         prompt.sequence_candidates.as_slice(),
         std::slice::from_ref(&frozen)
