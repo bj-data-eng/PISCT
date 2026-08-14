@@ -463,6 +463,177 @@ async fn structured_review_retry_uses_the_historical_allocation_cursor_after_lat
 }
 
 #[tokio::test]
+async fn structured_review_retry_uses_causal_cursor_when_later_event_id_sorts_first() {
+    let root = std::env::temp_dir().join(format!(
+        "surgeist-agent-planning-causal-cursor-{}",
+        uuid::Uuid::now_v7()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let database = root.join("coordination.db");
+    let (store, workspace_id, project, repository) = lifecycle_store_isolated(&database).await;
+    let action = store.next_action(&workspace_id, &project).await.unwrap();
+    let context = checkout_lifecycle_action(&store, &repository, action.clone(), 717).await;
+    store
+        .transition_assignment(
+            &workspace_id,
+            &project,
+            action.generation,
+            &context,
+            SubmissionOutcome::Completed,
+        )
+        .await
+        .unwrap();
+    let report = clean_report();
+    let committed = store
+        .transition_structured_planning_review(
+            &workspace_id,
+            &project,
+            action.generation,
+            &context,
+            SubmissionOutcome::Accepted,
+            report.clone(),
+        )
+        .await
+        .unwrap();
+    let committed_bytes = serde_json::to_vec(&committed).unwrap();
+    let canonical_repository = repository.path().join(".git").canonicalize().unwrap();
+    for index in 0_u64..64 {
+        canonical_project(
+            &store,
+            canonical_repository.to_str().unwrap(),
+            &format!("Later unrelated project {index}"),
+            committed.workspace_cursor + index,
+        )
+        .await;
+    }
+
+    let connection = store.database.connect().expect("causal cursor connection");
+    let mut allocation_rows = connection
+        .sql_query(
+            "SELECT COUNT(*) FROM coordination_allocation_history WHERE workspace_id = ?",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .expect("allocation history count query");
+    assert!(
+        allocation_rows
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<i64>(0)
+            .unwrap()
+            >= 64,
+        "fixture must exercise a high allocation-history partition"
+    );
+    let mut receipt_rows = connection
+        .sql_query(
+            "SELECT command_digest FROM coordination_role_events
+             WHERE workspace_id = ?
+               AND command_kind = 'planning_snapshot_accepted_with_review'
+             ORDER BY sequence DESC LIMIT 1",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .expect("receipt digest query");
+    let receipt_digest = receipt_rows
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get::<String>(0)
+        .unwrap();
+    let mut plan_rows = connection
+        .sql_query(
+            "EXPLAIN QUERY PLAN
+             SELECT role.command_kind, role.payload_json,
+                    role.historical_allocation_cursor
+             FROM coordination_role_events AS role
+             WHERE role.workspace_id = ? AND role.command_digest = ?
+             LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(receipt_digest),
+            ],
+        )
+        .await
+        .expect("receipt lookup query plan");
+    let mut plan = Vec::new();
+    while let Some(row) = plan_rows.next().await.unwrap() {
+        plan.push(row.get::<String>(3).unwrap());
+    }
+    assert!(
+        plan.iter().any(|step| {
+            step.contains("coordination_role_events")
+                && step.contains("workspace_id")
+                && step.contains("command_digest")
+        }),
+        "receipt lookup did not use its unique exact key: {plan:?}"
+    );
+    assert!(
+        plan.iter()
+            .all(|step| !step.contains("coordination_allocation_history")),
+        "receipt lookup still scans allocation history: {plan:?}"
+    );
+    connection
+        .sql_execute_batch(
+            "DROP TRIGGER coordination_role_events_no_update;
+             UPDATE coordination_role_events
+             SET event_id = 'ffffffff-ffff-7fff-bfff-ffffffffffff'
+             WHERE workspace_id = (SELECT workspace_id FROM coordination_role_events
+                                    WHERE command_kind = 'planning_snapshot_accepted_with_review'
+                                    ORDER BY sequence DESC LIMIT 1)
+               AND command_kind = 'planning_snapshot_accepted_with_review';
+             CREATE TRIGGER coordination_role_events_no_update
+             BEFORE UPDATE ON coordination_role_events
+             BEGIN
+                 SELECT RAISE(ABORT, 'coordination role events are append-only');
+             END;",
+        )
+        .await
+        .expect("install UUID lexical-order counterexample");
+
+    let live_retry = store
+        .transition_structured_planning_review(
+            &workspace_id,
+            &project,
+            action.generation,
+            &context,
+            SubmissionOutcome::Accepted,
+            report.clone(),
+        )
+        .await
+        .expect("causal historical retry");
+    assert_eq!(serde_json::to_vec(&live_retry).unwrap(), committed_bytes);
+    drop(store);
+
+    let store = super::store::CoordinationStore::open_isolated(&database)
+        .await
+        .expect("causal historical receipt restarts");
+    store
+        .rebuild_projections()
+        .await
+        .expect("causal historical cursor rebuild");
+    let replayed_retry = store
+        .transition_structured_planning_review(
+            &workspace_id,
+            &project,
+            action.generation,
+            &context,
+            SubmissionOutcome::Accepted,
+            report,
+        )
+        .await
+        .expect("causal historical retry after rebuild");
+    assert_eq!(
+        serde_json::to_vec(&replayed_retry).unwrap(),
+        committed_bytes
+    );
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn structured_review_retry_rejects_a_coherent_nonhistorical_cursor_without_mutation() {
     let root = std::env::temp_dir().join(format!(
         "surgeist-agent-planning-wrong-historical-cursor-{}",

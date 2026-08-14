@@ -1038,6 +1038,9 @@ CREATE TABLE coordination_role_events (
     event_id TEXT NOT NULL UNIQUE,
     workspace_sequence INTEGER NOT NULL CHECK (workspace_sequence > 0),
     workspace_id TEXT NOT NULL,
+    historical_allocation_cursor INTEGER NOT NULL CHECK (
+        historical_allocation_cursor BETWEEN 0 AND 9223372036854775807
+    ),
     command_digest TEXT NOT NULL,
     command_kind TEXT NOT NULL,
     subject_path TEXT NOT NULL,

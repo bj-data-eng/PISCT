@@ -2493,15 +2493,20 @@ pub(in crate::coordination) mod tests {
                         .sql_execute(
                             "INSERT INTO coordination_role_events (
                                 sequence, event_id, workspace_sequence, workspace_id,
-                                command_digest, command_kind, subject_path,
+                                historical_allocation_cursor, command_digest,
+                                command_kind, subject_path,
                                 command_json, payload_json
                              ) VALUES (
                                 (SELECT MAX(sequence) + 1 FROM coordination_role_events), ?,
                                 (SELECT MAX(workspace_sequence) + 1 FROM coordination_role_events
-                                  WHERE workspace_id = ?), ?, ?, 'cycle_materialized', ?, ?, ?
+                                  WHERE workspace_id = ?), ?,
+                                (SELECT cursor FROM coordination_workspace_cursor
+                                  WHERE workspace_id = ?),
+                                ?, 'cycle_materialized', ?, ?, ?
                              )",
                             vec![
                                 Value::Text(EventId::generate().to_string()),
+                                Value::Text(self.workspace_id.to_string()),
                                 Value::Text(self.workspace_id.to_string()),
                                 Value::Text(self.workspace_id.to_string()),
                                 Value::Text(command_digest),

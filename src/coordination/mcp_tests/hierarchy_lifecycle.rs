@@ -106,13 +106,17 @@ async fn append_role_event_payload(
     connection
         .sql_execute(
             "INSERT INTO coordination_role_events (
-                sequence, event_id, workspace_sequence, workspace_id, command_digest,
-                command_kind, subject_path, command_json, payload_json
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                sequence, event_id, workspace_sequence, workspace_id,
+                historical_allocation_cursor, command_digest, command_kind,
+                subject_path, command_json, payload_json
+             ) VALUES (?, ?, ?, ?,
+                (SELECT cursor FROM coordination_workspace_cursor WHERE workspace_id = ?),
+                ?, ?, ?, ?, ?)",
             vec![
                 Value::Integer(sequence),
                 Value::Text(uuid::Uuid::now_v7().to_string()),
                 Value::Integer(workspace_sequence),
+                Value::Text(workspace_id.to_string()),
                 Value::Text(workspace_id.to_string()),
                 Value::Text(command_digest),
                 Value::Text(command_kind.to_owned()),

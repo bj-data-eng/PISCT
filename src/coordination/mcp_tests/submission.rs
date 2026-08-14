@@ -586,13 +586,17 @@ async fn review_retry_lookup_is_exact_indexed_and_history_bounded() {
         connection
             .sql_execute(
                 "INSERT INTO coordination_role_events (
-                    sequence, event_id, workspace_sequence, workspace_id, command_digest,
-                    command_kind, subject_path, command_json, payload_json
-                 ) VALUES (?, ?, ?, ?, ?, 'irrelevant_history', ?, ?, '{}')",
+                    sequence, event_id, workspace_sequence, workspace_id,
+                    historical_allocation_cursor, command_digest, command_kind,
+                    subject_path, command_json, payload_json
+                 ) VALUES (?, ?, ?, ?,
+                    (SELECT cursor FROM coordination_workspace_cursor WHERE workspace_id = ?),
+                    ?, 'irrelevant_history', ?, ?, '{}')",
                 vec![
                     Value::Integer(selected_sequence + index),
                     Value::Text(uuid::Uuid::now_v7().to_string()),
                     Value::Integer(selected_workspace_sequence + index),
+                    Value::Text(fixture.workspace_id.to_string()),
                     Value::Text(fixture.workspace_id.to_string()),
                     Value::Text(crate::coordination::sha256::digest_hex(
                         command_json.as_bytes(),
@@ -617,13 +621,17 @@ async fn review_retry_lookup_is_exact_indexed_and_history_bounded() {
     let duplicate = connection
         .sql_execute(
             "INSERT INTO coordination_role_events (
-                sequence, event_id, workspace_sequence, workspace_id, command_digest,
-                command_kind, subject_path, command_json, payload_json
-             ) VALUES (?, ?, ?, ?, ?, 'collision', ?, '{}', '{}')",
+                sequence, event_id, workspace_sequence, workspace_id,
+                historical_allocation_cursor, command_digest, command_kind,
+                subject_path, command_json, payload_json
+             ) VALUES (?, ?, ?, ?,
+                (SELECT cursor FROM coordination_workspace_cursor WHERE workspace_id = ?),
+                ?, 'collision', ?, '{}', '{}')",
             vec![
                 Value::Integer(selected_sequence + 513),
                 Value::Text(uuid::Uuid::now_v7().to_string()),
                 Value::Integer(selected_workspace_sequence + 513),
+                Value::Text(fixture.workspace_id.to_string()),
                 Value::Text(fixture.workspace_id.to_string()),
                 Value::Text(selected_digest),
                 Value::Text(fixture.assignment.path.clone()),
@@ -703,13 +711,17 @@ async fn review_retry_lookup_is_exact_indexed_and_history_bounded() {
             connection
                 .sql_execute(
                     "INSERT INTO coordination_role_events (
-                        sequence, event_id, workspace_sequence, workspace_id, command_digest,
-                        command_kind, subject_path, command_json, payload_json
-                     ) VALUES (?, ?, ?, ?, ?, 'irrelevant_boundary_history', ?, ?, '{}')",
+                        sequence, event_id, workspace_sequence, workspace_id,
+                        historical_allocation_cursor, command_digest, command_kind,
+                        subject_path, command_json, payload_json
+                     ) VALUES (?, ?, ?, ?,
+                        (SELECT cursor FROM coordination_workspace_cursor WHERE workspace_id = ?),
+                        ?, 'irrelevant_boundary_history', ?, ?, '{}')",
                     vec![
                         Value::Integer(sequence + index),
                         Value::Text(uuid::Uuid::now_v7().to_string()),
                         Value::Integer(workspace_sequence + index),
+                        Value::Text(workspace_id.to_string()),
                         Value::Text(workspace_id.to_string()),
                         Value::Text(crate::coordination::sha256::digest_hex(
                             command_json.as_bytes(),

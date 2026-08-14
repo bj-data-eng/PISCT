@@ -1464,9 +1464,10 @@ mod tests {
             .expect("authored provenance connection")
             .sql_execute(
                 "INSERT INTO coordination_role_events (
-                    sequence, event_id, workspace_sequence, workspace_id, command_digest,
-                    command_kind, subject_path, command_json, payload_json
-                 ) VALUES (6, ?, 6, ?, 'sha256:provenance-test',
+                    sequence, event_id, workspace_sequence, workspace_id,
+                    historical_allocation_cursor, command_digest, command_kind,
+                    subject_path, command_json, payload_json
+                 ) VALUES (6, ?, 6, ?, 0, 'sha256:provenance-test',
                     'planning_snapshot_accepted_with_review', 'P01', '{}', '{}')",
                 vec![
                     Value::Text(id(9_000)),

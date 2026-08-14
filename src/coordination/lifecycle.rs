@@ -2494,11 +2494,7 @@ async fn decode_role_events(
         .sql_query(
             "SELECT role.sequence, role.event_id, role.workspace_sequence, role.workspace_id,
                     role.command_kind, role.subject_path, role.command_json, role.command_digest,
-                    role.payload_json,
-                    (SELECT COALESCE(MAX(cursor), 0)
-                     FROM coordination_allocation_history AS allocation
-                     WHERE allocation.workspace_id = role.workspace_id
-                       AND allocation.event_id < role.event_id)
+                    role.payload_json, role.historical_allocation_cursor
              FROM coordination_role_events AS role ORDER BY role.sequence",
             Vec::<Value>::new(),
         )
@@ -8167,17 +8163,22 @@ async fn append_role_event_with_id_in_transaction<C: Serialize>(
     )
     .await?;
     let payload_json = serde_json::to_string(payload)?;
+    let historical_allocation_cursor = workspace_allocation_cursor(connection, workspace_id)
+        .await?
+        .get();
     connection
         .sql_execute(
             "INSERT INTO coordination_role_events (
-                sequence, event_id, workspace_sequence, workspace_id, command_digest,
-                command_kind, subject_path, command_json, payload_json
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                sequence, event_id, workspace_sequence, workspace_id,
+                historical_allocation_cursor, command_digest, command_kind,
+                subject_path, command_json, payload_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             vec![
                 Value::Integer(to_i64(event_sequence)?),
                 Value::Text(event_id.to_string()),
                 Value::Integer(to_i64(workspace_sequence)?),
                 Value::Text(workspace_id.to_string()),
+                Value::Integer(to_i64(historical_allocation_cursor)?),
                 Value::Text(command_digest),
                 Value::Text(command_kind.to_owned()),
                 Value::Text(subject.to_string()),
@@ -13949,18 +13950,28 @@ async fn historical_workspace_allocation_cursor(
     workspace_id: &WorkspaceId,
     role_event_id: &EventId,
 ) -> Result<WorkspaceAllocationCursor, LifecycleError> {
-    let cursor = scalar_u64(
-        connection,
-        "SELECT COALESCE(MAX(cursor), 0)
-         FROM coordination_allocation_history
-         WHERE workspace_id = ? AND event_id < ?",
-        vec![
-            Value::Text(workspace_id.to_string()),
-            Value::Text(role_event_id.to_string()),
-        ],
-    )
-    .await?;
-    WorkspaceAllocationCursor::new(cursor).map_err(LifecycleError::Model)
+    let mut rows = connection
+        .sql_query(
+            "SELECT historical_allocation_cursor
+             FROM coordination_role_events
+             WHERE workspace_id = ? AND event_id = ?
+             LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(role_event_id.to_string()),
+            ],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("role event has no historical allocation cursor authority".into())
+    })?;
+    let cursor = WorkspaceAllocationCursor::from_sql(row.get::<i64>(0)?)?;
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "role event has duplicate historical allocation cursor authority".into(),
+        ));
+    }
+    Ok(cursor)
 }
 
 async fn require_historical_workspace_cursor(

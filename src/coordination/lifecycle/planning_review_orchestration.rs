@@ -179,10 +179,7 @@ async fn lookup_receipt(
     let mut rows = connection
         .sql_query(
             "SELECT role.command_kind, role.payload_json,
-                    (SELECT COALESCE(MAX(cursor), 0)
-                     FROM coordination_allocation_history AS allocation
-                     WHERE allocation.workspace_id = role.workspace_id
-                       AND allocation.event_id < role.event_id)
+                    role.historical_allocation_cursor
              FROM coordination_role_events AS role
              WHERE role.workspace_id = ? AND role.command_digest = ?
              LIMIT 2",
