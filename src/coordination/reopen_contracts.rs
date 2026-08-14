@@ -447,7 +447,7 @@ impl ReseededAction {
         path: &str,
         action_generation: u64,
         action_id: &str,
-        waits_for: Vec<String>,
+        mut waits_for: Vec<String>,
     ) -> Result<Self, ReopenModelError> {
         positive("action_generation", action_generation)?;
         if waits_for.len() > MAX_REOPEN_CLOSURE_ROWS {
@@ -466,6 +466,7 @@ impl ReseededAction {
                 });
             }
         }
+        waits_for.sort();
         Ok(Self {
             path: parse_path("reseeded_actions.path", path)?,
             action_generation,
@@ -1138,13 +1139,21 @@ mod tests {
             reason: "Revise the task".to_owned(),
         })
         .expect("normalized task reopen");
+        let mut canonical_reseeded = reseeded_rows();
+        canonical_reseeded[0] = super::ReseededAction::new(
+            "P01",
+            3,
+            "review-p01-next",
+            vec!["review-c10-next".to_owned(), "review-i02-next".to_owned()],
+        )
+        .expect("canonical prerequisite order");
         let closure = super::SelectiveReopenClosure::close(
             &command,
             8,
             19,
             opened_rows(),
             invalidated_rows(),
-            reseeded_rows(),
+            canonical_reseeded,
             6,
         )
         .expect("complete task closure");
@@ -1167,6 +1176,13 @@ mod tests {
         reverse_invalidated.reverse();
         let mut reverse_reseeded = reseeded_rows();
         reverse_reseeded.reverse();
+        reverse_reseeded[3] = super::ReseededAction::new(
+            "P01",
+            3,
+            "review-p01-next",
+            vec!["review-i02-next".to_owned(), "review-c10-next".to_owned()],
+        )
+        .expect("equivalent reversed prerequisite order");
         let canonical = super::SelectiveReopenClosure::close(
             &command,
             8,
@@ -1177,7 +1193,24 @@ mod tests {
             6,
         )
         .expect("input order is canonicalized");
+        assert_eq!(
+            serde_json::to_vec(&closure.result).expect("canonical result JSON"),
+            serde_json::to_vec(&canonical.result).expect("reordered result JSON")
+        );
         assert_eq!(closure.result_digest(), canonical.result_digest());
+
+        assert!(matches!(
+            super::ReseededAction::new(
+                "P01",
+                3,
+                "review-p01-next",
+                vec!["review-i02-next".to_owned(), "review-i02-next".to_owned()],
+            ),
+            Err(super::ReopenModelError::Duplicate {
+                field: "reseeded_actions.waits_for",
+                value,
+            }) if value == "review-i02-next"
+        ));
 
         let receipt = super::StoredReopenReceipt::bind(
             "receipt-reopen-01",
