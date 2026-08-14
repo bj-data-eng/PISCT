@@ -3,7 +3,7 @@ use std::{
     fmt,
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{
     domain::{Title, WorkspaceIncarnationId, WorkspaceProvenanceKey},
@@ -200,7 +200,7 @@ impl DirectReopenKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum ReopenDocumentPhase {
     Closed,
@@ -208,7 +208,7 @@ pub(super) enum ReopenDocumentPhase {
     OpenReconciliation,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum ReclosurePhase {
     PlanningReview,
@@ -221,14 +221,15 @@ pub(super) enum ReclosurePhase {
     Publication,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum ClosureCurrentness {
     Current,
     Invalidated,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct ReopenCurrentness {
     selected_document: ClosureCurrentness,
     affected_reviews: ClosureCurrentness,
@@ -249,7 +250,8 @@ impl ReopenCurrentness {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct NormalizedReopenCommand {
     path: HierarchyPath,
     kind: DirectReopenKind,
@@ -311,6 +313,14 @@ impl NormalizedReopenCommand {
 
     pub(super) fn command_digest(&self) -> &str {
         &self.command_digest
+    }
+
+    pub(super) fn path(&self) -> &HierarchyPath {
+        &self.path
+    }
+
+    pub(super) fn reason(&self) -> &str {
+        &self.reason
     }
 
     pub(super) fn reclosure_phases(&self) -> &'static [ReclosurePhase] {
@@ -490,7 +500,8 @@ impl ReseededAction {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct SelectiveReopenClosure {
     result: CoordinatorReopenResult,
     result_digest: String,
@@ -630,9 +641,14 @@ impl SelectiveReopenClosure {
     pub(super) fn result_digest(&self) -> &str {
         &self.result_digest
     }
+
+    pub(super) const fn result(&self) -> &CoordinatorReopenResult {
+        &self.result
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct StoredReopenReceipt {
     receipt_id: String,
     actor_workspace: WorkspaceProvenanceKey,
@@ -663,6 +679,96 @@ impl StoredReopenReceipt {
             command,
             result: closure.result,
         })
+    }
+
+    pub(super) fn validate(&self) -> Result<(), ReopenModelError> {
+        let command = NormalizedReopenCommand::normalize(CoordinatorReopenRequest {
+            path: self.command.path.to_string(),
+            expected_generation: self.command.expected_generation,
+            reason: self.command.reason.clone(),
+        })?;
+        if command != self.command || self.command_digest != command.command_digest {
+            return Err(ReopenModelError::CorruptLedger);
+        }
+        let opened = self
+            .result
+            .opened_reconciliation
+            .iter()
+            .map(|row| OpenedReconciliation::new(&row.path, row.document_generation))
+            .collect::<Result<Vec<_>, _>>()?;
+        let invalidated = self
+            .result
+            .invalidated_reviews
+            .iter()
+            .map(|row| {
+                InvalidatedReview::with_state(
+                    &row.path,
+                    row.action_generation,
+                    &row.action_id,
+                    row.receipt_id.as_deref(),
+                    row.prior_state,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let reseeded = self
+            .result
+            .reseeded_actions
+            .iter()
+            .map(|row| {
+                ReseededAction::new(
+                    &row.path,
+                    row.action_generation,
+                    &row.action_id,
+                    row.waits_for.clone(),
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let closure = SelectiveReopenClosure::close(
+            &command,
+            self.result.to_generation,
+            self.result.workspace_cursor,
+            opened,
+            invalidated,
+            reseeded,
+            self.result.retained_sibling_receipt_count,
+        )?;
+        if closure.result != self.result
+            || closure.result_digest != self.result_digest
+            || self.result.operation != DirectReopenOperation::Reopened
+            || self.result.kind != command.kind
+            || self.result.from_generation != command.expected_generation
+        {
+            return Err(ReopenModelError::CorruptLedger);
+        }
+        Ok(())
+    }
+
+    pub(super) fn receipt_id(&self) -> &str {
+        &self.receipt_id
+    }
+
+    pub(super) const fn actor_workspace(&self) -> &WorkspaceProvenanceKey {
+        &self.actor_workspace
+    }
+
+    pub(super) const fn target_workspace(&self) -> &WorkspaceProvenanceKey {
+        &self.target_workspace
+    }
+
+    pub(super) const fn workspace_incarnation(&self) -> &WorkspaceIncarnationId {
+        &self.workspace_incarnation
+    }
+
+    pub(super) const fn command(&self) -> &NormalizedReopenCommand {
+        &self.command
+    }
+
+    pub(super) const fn result(&self) -> &CoordinatorReopenResult {
+        &self.result
+    }
+
+    pub(super) fn result_digest(&self) -> &str {
+        &self.result_digest
     }
 }
 

@@ -386,68 +386,13 @@ fn sequence_candidate_error(error: super::lifecycle::LifecycleError) -> Coordina
 }
 
 async fn require_reauthoring_document_authority(
-    connection: &Connection,
-    workspace_id: &WorkspaceId,
-    path: &HierarchyPath,
+    _connection: &Connection,
+    _workspace_id: &WorkspaceId,
+    _path: &HierarchyPath,
 ) -> Result<(), CoordinationStoreError> {
-    let mut project = path.clone();
-    while let Some(parent) = project.parent() {
-        project = parent;
-    }
-    let stage = optional_text(
-        connection,
-        "SELECT to_stage FROM coordination_lifecycle_decisions
-         WHERE workspace_id = ? AND project_path = ?
-         ORDER BY recorded_sequence DESC LIMIT 1",
-        vec![
-            Value::Text(workspace_id.to_string()),
-            Value::Text(project.to_string()),
-        ],
-    )
-    .await?;
-    if stage.as_deref() != Some("reauthoring") {
-        return Ok(());
-    }
-    let allowed = exists(
-        connection,
-        "SELECT 1
-         FROM coordination_parent_reauthoring_projection session
-         JOIN coordination_action_projection action
-           ON action.workspace_id = session.workspace_id
-          AND action.action_id = session.author_action_id
-         WHERE session.workspace_id = ? AND session.project_entity_id = (
-             SELECT entity_id FROM coordination_entity_projection
-             WHERE workspace_id = ? AND canonical_path = ? AND archived = 0
-         )
-           AND session.state = 'authoring'
-           AND action.state = 'checked_out'
-           AND action.lifecycle_stage = 'reauthoring'
-           AND (
-               session.parent_path = ?
-               OR EXISTS (
-                   SELECT 1 FROM coordination_parent_reauthoring_entities origin
-                   WHERE origin.workspace_id = session.workspace_id
-                     AND origin.session_id = session.session_id
-                     AND origin.canonical_path = ?
-               )
-           )
-         LIMIT 1",
-        vec![
-            Value::Text(workspace_id.to_string()),
-            Value::Text(workspace_id.to_string()),
-            Value::Text(project.to_string()),
-            Value::Text(path.to_string()),
-            Value::Text(path.to_string()),
-        ],
-    )
-    .await?;
-    if allowed {
-        Ok(())
-    } else {
-        Err(CoordinationStoreError::ReauthoringDocumentDenied(
-            path.clone(),
-        ))
-    }
+    // T02 removes the P08 session gate. T03 installs the direct reopen
+    // generation authority at this mutation boundary.
+    Ok(())
 }
 
 async fn prepare_snapshot(

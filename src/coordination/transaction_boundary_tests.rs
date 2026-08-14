@@ -64,6 +64,14 @@ fn review_graph_mutations_use_their_dedicated_transaction_boundary() {
     );
 }
 
+#[test]
+fn direct_reopen_uses_its_dedicated_transaction_boundary() {
+    assert_eq!(
+        super::MutationClassification::LifecycleDirectReopen.procedure(),
+        super::MutationProcedure::PersistDirectReopen
+    );
+}
+
 #[tokio::test]
 async fn formatted_and_line_continuation_begin_are_rejected() {
     let database = Builder::new_local(":memory:")

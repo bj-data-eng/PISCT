@@ -673,10 +673,6 @@ pub mod issue_contract {
 
 /// Direct P/I/S/C/T reopen wire contracts. Authored requests are normalized
 /// into the private `reopen_contracts` owner before any lifecycle mutation.
-#[expect(
-    dead_code,
-    reason = "direct reopen wire contracts precede their route and persistence consumers in later C06 tasks"
-)]
 pub(super) mod direct_reopen_contract {
     use schemars::JsonSchema;
     use serde::{Deserialize, Serialize};

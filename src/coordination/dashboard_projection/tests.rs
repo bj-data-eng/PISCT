@@ -18,10 +18,8 @@ use super::{
 };
 use crate::coordination::{
     dashboard::DashboardServer,
-    parent_reauthoring::ParentReauthoringOpenCommand,
-    parent_reauthoring_tests::opening::complete_project,
     path::HierarchyPath,
-    role_tests::lifecycle_store,
+    role_tests::{complete_project, lifecycle_store},
     store::{CoordinationStore, CoordinationStoreError},
     transaction_boundary::StoreSql as _,
 };
@@ -695,38 +693,6 @@ async fn dashboard_reopen_projection_matches_status_for_p_i_s_c_t() {
     for path in paths {
         assert_dashboard_reopen_matches_status(&store, &workspace.to_string(), path).await;
     }
-
-    let repository_identity = repository
-        .path()
-        .join(".git")
-        .canonicalize()
-        .expect("canonical repository identity");
-    let runtime = store
-        .workspace_for_repository(&repository_identity.to_string_lossy())
-        .await
-        .expect("workspace lookup")
-        .expect("workspace runtime");
-    let command = ParentReauthoringOpenCommand::normalize(
-        workspace.clone(),
-        runtime.incarnation_id().clone(),
-        "P02/I01/S01/C01",
-        0,
-        "extend cycle",
-    )
-    .expect("reopen command");
-    store
-        .open_parent_reauthoring(command)
-        .await
-        .expect("open parent reauthoring");
-
-    for path in paths {
-        assert_dashboard_reopen_matches_status(&store, &workspace.to_string(), path).await;
-    }
-    let active = dashboard_entity_json(&store, &workspace.to_string(), "P02/I01/S01/C01").await;
-    assert_eq!(active["reopen"]["state"], "reauthoring");
-    assert_eq!(active["reopen"]["generation"], "1");
-    assert_eq!(active["reopen"]["interrupted_stage"], "complete");
-    assert!(active["reopen"]["opened_sequence"].as_str().is_some());
 }
 
 #[tokio::test]

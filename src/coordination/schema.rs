@@ -191,6 +191,12 @@ pub(super) const TABLES: &[&str] = &[
     "coordination_command_receipts",
     "coordination_create_receipts",
     "coordination_cycle_materialization_projection",
+    "coordination_direct_reopen_action_prerequisite_projection",
+    "coordination_direct_reopen_action_projection",
+    "coordination_direct_reopen_currentness_projection",
+    "coordination_direct_reopen_document_projection",
+    "coordination_direct_reopen_receipt_projection",
+    "coordination_direct_reopen_review_projection",
     "coordination_document_projection",
     "coordination_document_revisions",
     "coordination_document_sections",
@@ -215,9 +221,6 @@ pub(super) const TABLES: &[&str] = &[
     "coordination_issue_references",
     "coordination_issue_search_projection",
     "coordination_lifecycle_decisions",
-    "coordination_parent_reauthoring_entities",
-    "coordination_parent_reauthoring_projection",
-    "coordination_parent_reauthoring_receipts",
     "coordination_planning_review_evidence",
     "coordination_planning_review_report_findings",
     "coordination_planning_snapshots",
@@ -1119,79 +1122,20 @@ END;
 ";
 
 const CURRENT_EXTENSION_SCHEMA: &str = r"
-CREATE TABLE coordination_parent_reauthoring_projection (
+CREATE TABLE coordination_direct_reopen_receipt_projection (
     workspace_id TEXT NOT NULL,
-    project_entity_id TEXT NOT NULL,
-    parent_entity_id TEXT NOT NULL,
-    session_id TEXT NOT NULL,
-    parent_path TEXT NOT NULL,
-    parent_kind TEXT NOT NULL CHECK (
-        parent_kind IN ('project', 'initiative', 'sequence', 'cycle')
+    receipt_id TEXT NOT NULL,
+    actor_workspace TEXT NOT NULL,
+    target_workspace TEXT NOT NULL,
+    target_incarnation TEXT NOT NULL,
+    command_digest TEXT NOT NULL,
+    command_json TEXT NOT NULL CHECK (
+        length(CAST(command_json AS BLOB)) BETWEEN 2 AND 1048576
     ),
-    generation INTEGER NOT NULL CHECK (
-        generation BETWEEN 1 AND 9223372036854775807
+    result_digest TEXT NOT NULL,
+    result_json TEXT NOT NULL CHECK (
+        length(CAST(result_json AS BLOB)) BETWEEN 2 AND 1048576
     ),
-    accepted_snapshot_id TEXT NOT NULL,
-    accepted_snapshot_digest TEXT NOT NULL,
-    interrupted_stage TEXT NOT NULL CHECK (
-        interrupted_stage IN (
-            'directive', 'authored_planning', 'planning_review', 'implementation',
-            'task_review', 'holistic_cycle_review', 'initiative_sprawl_review',
-            'semver_classification', 'generated_planning_snapshot',
-            'authorized_publication', 'complete'
-        )
-    ),
-    author_action_id TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (
-        state IN ('authoring', 'candidate_review', 'resumed', 'returned')
-    ),
-    opened_sequence INTEGER NOT NULL CHECK (
-        opened_sequence BETWEEN 1 AND 9223372036854775807
-    ),
-    last_sequence INTEGER NOT NULL CHECK (
-        last_sequence BETWEEN opened_sequence AND 9223372036854775807
-    ),
-    PRIMARY KEY (workspace_id, parent_entity_id),
-    UNIQUE (workspace_id, session_id),
-    UNIQUE (workspace_id, parent_path),
-    UNIQUE (workspace_id, author_action_id)
-);
-CREATE UNIQUE INDEX coordination_parent_reauthoring_active_project
-    ON coordination_parent_reauthoring_projection (workspace_id, project_entity_id)
-    WHERE state IN ('authoring', 'candidate_review');
-CREATE INDEX coordination_parent_reauthoring_parent_generation
-    ON coordination_parent_reauthoring_projection (
-        workspace_id, parent_entity_id, generation
-    );
-
-CREATE TABLE coordination_parent_reauthoring_entities (
-    workspace_id TEXT NOT NULL,
-    session_id TEXT NOT NULL,
-    entity_id TEXT NOT NULL,
-    canonical_path TEXT NOT NULL,
-    entity_kind TEXT NOT NULL CHECK (
-        entity_kind IN ('project', 'initiative', 'sequence', 'cycle', 'task')
-    ),
-    creation_sequence INTEGER NOT NULL CHECK (
-        creation_sequence BETWEEN 1 AND 9223372036854775807
-    ),
-    PRIMARY KEY (workspace_id, session_id, entity_id),
-    UNIQUE (workspace_id, entity_id),
-    UNIQUE (workspace_id, canonical_path)
-);
-CREATE INDEX coordination_parent_reauthoring_entities_session
-    ON coordination_parent_reauthoring_entities (
-        workspace_id, session_id, creation_sequence, entity_id
-    );
-
-CREATE TABLE coordination_parent_reauthoring_receipts (
-    actor_workspace_id TEXT NOT NULL,
-    actor_incarnation TEXT NOT NULL,
-    request_key TEXT NOT NULL,
-    workspace_id TEXT NOT NULL,
-    incarnation TEXT NOT NULL,
-    parent_entity_id TEXT NOT NULL,
-    session_id TEXT NOT NULL,
     event_id TEXT NOT NULL UNIQUE,
     event_sequence INTEGER NOT NULL CHECK (
         event_sequence BETWEEN 1 AND 9223372036854775807
@@ -1199,26 +1143,119 @@ CREATE TABLE coordination_parent_reauthoring_receipts (
     workspace_sequence INTEGER NOT NULL CHECK (
         workspace_sequence BETWEEN 1 AND 9223372036854775807
     ),
-    result_json TEXT NOT NULL CHECK (
-        length(CAST(result_json AS BLOB)) BETWEEN 2 AND 16384
+    retained_sibling_receipt_count INTEGER NOT NULL CHECK (
+        retained_sibling_receipt_count BETWEEN 0 AND 9223372036854775807
     ),
-    PRIMARY KEY (actor_workspace_id, actor_incarnation, request_key),
-    UNIQUE (workspace_id, incarnation, session_id)
+    PRIMARY KEY (workspace_id, receipt_id),
+    UNIQUE (
+        actor_workspace, target_workspace, target_incarnation, command_digest
+    )
 );
-CREATE TRIGGER coordination_parent_reauthoring_receipts_no_update
-BEFORE UPDATE ON coordination_parent_reauthoring_receipts
-BEGIN
-    SELECT RAISE(ABORT, 'coordination parent reauthoring receipts are immutable');
-END;
-CREATE TRIGGER coordination_parent_reauthoring_receipts_no_delete
-BEFORE DELETE ON coordination_parent_reauthoring_receipts
-WHEN NOT EXISTS (
-    SELECT 1 FROM coordination_purge_guard
-    WHERE workspace_id = OLD.workspace_id
-)
-BEGIN
-    SELECT RAISE(ABORT, 'coordination parent reauthoring receipts are immutable');
-END;
+
+CREATE TABLE coordination_direct_reopen_document_projection (
+    workspace_id TEXT NOT NULL,
+    receipt_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL CHECK (ordinal BETWEEN 0 AND 4096),
+    path TEXT NOT NULL,
+    from_generation INTEGER,
+    document_generation INTEGER NOT NULL CHECK (
+        document_generation BETWEEN 1 AND 9223372036854775807
+    ),
+    state TEXT NOT NULL CHECK (state IN ('authoring', 'open_reconciliation')),
+    last_event_sequence INTEGER NOT NULL CHECK (
+        last_event_sequence BETWEEN 1 AND 9223372036854775807
+    ),
+    PRIMARY KEY (workspace_id, receipt_id, ordinal),
+    UNIQUE (workspace_id, receipt_id, path),
+    CHECK (
+        (ordinal = 0 AND from_generation IS NOT NULL AND state = 'authoring')
+        OR (ordinal > 0 AND from_generation IS NULL AND state = 'open_reconciliation')
+    )
+);
+
+CREATE TABLE coordination_direct_reopen_review_projection (
+    workspace_id TEXT NOT NULL,
+    reopen_receipt_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL CHECK (ordinal BETWEEN 1 AND 4096),
+    path TEXT NOT NULL,
+    action_generation INTEGER NOT NULL CHECK (
+        action_generation BETWEEN 1 AND 9223372036854775807
+    ),
+    action_id TEXT NOT NULL,
+    review_receipt_id TEXT,
+    prior_state TEXT NOT NULL,
+    currentness TEXT NOT NULL CHECK (currentness = 'invalidated'),
+    last_event_sequence INTEGER NOT NULL CHECK (
+        last_event_sequence BETWEEN 1 AND 9223372036854775807
+    ),
+    PRIMARY KEY (workspace_id, reopen_receipt_id, ordinal),
+    UNIQUE (workspace_id, reopen_receipt_id, path, action_generation, action_id)
+);
+
+CREATE TABLE coordination_direct_reopen_action_projection (
+    workspace_id TEXT NOT NULL,
+    reopen_receipt_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL CHECK (ordinal BETWEEN 1 AND 4096),
+    path TEXT NOT NULL,
+    action_generation INTEGER NOT NULL CHECK (
+        action_generation BETWEEN 1 AND 9223372036854775807
+    ),
+    action_id TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state = 'pending'),
+    last_event_sequence INTEGER NOT NULL CHECK (
+        last_event_sequence BETWEEN 1 AND 9223372036854775807
+    ),
+    PRIMARY KEY (workspace_id, reopen_receipt_id, ordinal),
+    UNIQUE (workspace_id, reopen_receipt_id, path, action_generation, action_id)
+);
+
+CREATE TABLE coordination_direct_reopen_action_prerequisite_projection (
+    workspace_id TEXT NOT NULL,
+    reopen_receipt_id TEXT NOT NULL,
+    action_ordinal INTEGER NOT NULL CHECK (action_ordinal BETWEEN 1 AND 4096),
+    prerequisite_ordinal INTEGER NOT NULL CHECK (
+        prerequisite_ordinal BETWEEN 1 AND 4096
+    ),
+    prerequisite_receipt_id TEXT NOT NULL,
+    PRIMARY KEY (
+        workspace_id, reopen_receipt_id, action_ordinal, prerequisite_ordinal
+    ),
+    UNIQUE (
+        workspace_id, reopen_receipt_id, action_ordinal, prerequisite_receipt_id
+    )
+);
+
+CREATE TABLE coordination_direct_reopen_currentness_projection (
+    workspace_id TEXT NOT NULL,
+    reopen_receipt_id TEXT NOT NULL,
+    project_path TEXT NOT NULL,
+    selected_path TEXT NOT NULL,
+    from_generation INTEGER NOT NULL CHECK (
+        from_generation BETWEEN 1 AND 9223372036854775807
+    ),
+    to_generation INTEGER NOT NULL CHECK (
+        to_generation BETWEEN 1 AND 9223372036854775807
+    ),
+    selected_document_currentness TEXT NOT NULL CHECK (
+        selected_document_currentness = 'current'
+    ),
+    affected_review_currentness TEXT NOT NULL CHECK (
+        affected_review_currentness = 'invalidated'
+    ),
+    retained_sibling_currentness TEXT NOT NULL CHECK (
+        retained_sibling_currentness = 'current'
+    ),
+    project_generation_currentness TEXT NOT NULL CHECK (
+        project_generation_currentness = 'invalidated'
+    ),
+    publication_currentness TEXT NOT NULL CHECK (
+        publication_currentness = 'invalidated'
+    ),
+    last_event_sequence INTEGER NOT NULL CHECK (
+        last_event_sequence BETWEEN 1 AND 9223372036854775807
+    ),
+    PRIMARY KEY (workspace_id, reopen_receipt_id)
+);
 
 CREATE TABLE coordination_issue_metadata (
     workspace_id TEXT PRIMARY KEY,

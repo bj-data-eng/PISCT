@@ -28,6 +28,10 @@ use crate::coordination::{
 };
 
 impl CoordinationStore {
+    #[expect(
+        dead_code,
+        reason = "P08 parent-session opener is no longer executable"
+    )]
     pub(in crate::coordination) async fn open_parent_reauthoring(
         &self,
         command: ParentReauthoringOpenCommand,
@@ -529,6 +533,10 @@ pub(in crate::coordination::lifecycle) async fn resolve_project_entity(
     EntityId::parse(id).map_err(LifecycleError::Model)
 }
 
+#[expect(
+    dead_code,
+    reason = "P08 opener no longer prepares an accepted snapshot"
+)]
 pub(in crate::coordination::lifecycle) async fn accepted_snapshot(
     connection: &Connection,
     workspace_id: &WorkspaceId,
@@ -613,6 +621,10 @@ pub(in crate::coordination::lifecycle) fn opening_basis_digest(
     ContextDigest::parse(sha256::digest_hex(&material)).map_err(LifecycleError::Model)
 }
 
+#[expect(
+    dead_code,
+    reason = "P08 parent-session opened events can no longer be appended"
+)]
 async fn append_opened(
     connection: &Connection,
     opening: &ParentReauthoringOpening,

@@ -123,6 +123,10 @@ pub enum CoordinationStoreError {
         required: Vec<HierarchyPath>,
         selected: Vec<HierarchyPath>,
     },
+    #[expect(
+        dead_code,
+        reason = "P08 document gate is removed before T03 installs direct generation authority"
+    )]
     ReauthoringDocumentDenied(HierarchyPath),
     FindingTargetMismatch,
     CorruptPlanningData(String),
@@ -1990,10 +1994,8 @@ impl CoordinationStore {
         let validation_transaction =
             super::transaction_boundary::begin_deferred_read(&mut validation_connection).await?;
         let validation = async {
-            super::lifecycle::validate_parent_reauthoring_rebuild_read_only(
-                &validation_transaction,
-            )
-            .await?;
+            super::lifecycle::validate_role_ledger_read_only(&validation_transaction).await?;
+            super::direct_reopen_storage::validate_read_only(&validation_transaction).await?;
             super::issue_storage::validate_issue_ledger_read_only(&validation_transaction).await?;
             super::sequence_storage::validate_sequence_ledger_read_only(&validation_transaction)
                 .await?;
@@ -2019,7 +2021,7 @@ impl CoordinationStore {
         )
         .await?;
         super::transaction_boundary::enter_projection_rebuild_guard(&transaction).await?;
-        super::parent_reauthoring_storage::clear_for_rebuild(&transaction).await?;
+        super::direct_reopen_storage::clear_for_rebuild(&transaction).await?;
         super::issue_storage::clear_for_rebuild(&transaction).await?;
         super::sequence_storage::clear_for_rebuild(&transaction).await?;
         super::review_graph_storage::clear_for_rebuild(&transaction).await?;
@@ -3226,6 +3228,10 @@ pub(super) async fn validate_core_ledger_read_only(
     apply_replay_events(&scratch_connection, &events).await
 }
 
+#[expect(
+    dead_code,
+    reason = "P08 parent-session catalog authority was removed in v8"
+)]
 pub(super) async fn validate_parent_reauthoring_entity_origins_read_only(
     source: &Connection,
 ) -> Result<(), CoordinationStoreError> {

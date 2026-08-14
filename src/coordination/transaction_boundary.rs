@@ -19,6 +19,7 @@ pub(super) enum MutationProcedure {
     CheckoutLegalWork,
     AppendRoleEvent,
     MaterializeCycle,
+    PersistDirectReopen,
     OpenParentReauthoring,
     ReturnParentReauthoring,
     PersistReviewGraph,
@@ -77,6 +78,7 @@ pub(super) enum MutationClassification {
     LifecycleDependenciesEdited,
     LifecycleSequenceEdited,
     LifecycleCycleMaterialized,
+    LifecycleDirectReopen,
     LifecycleAcceptedReopened,
     LifecycleIssueMutation,
     LifecycleReviewGraphMutation,
@@ -138,6 +140,7 @@ impl MutationClassification {
             }
             Self::LifecycleAcceptedReopened => Procedure::ReopenAcceptedAction,
             Self::LifecycleCycleMaterialized => Procedure::MaterializeCycle,
+            Self::LifecycleDirectReopen => Procedure::PersistDirectReopen,
             Self::LifecycleIssueMutation => Procedure::MutateIssue,
             Self::LifecycleReviewGraphMutation => Procedure::PersistReviewGraph,
             Self::LifecycleParentReauthoringOpened => Procedure::OpenParentReauthoring,

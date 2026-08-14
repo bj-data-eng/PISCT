@@ -411,7 +411,7 @@ async fn workspace_bootstrap_initializes_issue_cursor_zero_atomically() {
     let connection = store.database.connect().expect("bootstrap readback");
     assert_eq!(
         extension_workspace_counts(&connection, None).await,
-        [0; 12],
+        [0; 9],
         "a failed bootstrap must publish no issue metadata or other extension row"
     );
     assert_eq!(
@@ -429,7 +429,7 @@ async fn workspace_bootstrap_initializes_issue_cursor_zero_atomically() {
         canonical_project(&store, "/workspace/issue-cursor", "Cursor project", 0).await;
     assert_eq!(
         extension_workspace_counts(&connection, Some(&workspace_id)).await,
-        [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+        [1, 0, 0, 0, 0, 0, 0, 0, 0],
         "workspace bootstrap must seed only the final v8 issue cursor relation"
     );
     assert_eq!(
@@ -488,12 +488,12 @@ async fn projection_rebuild_reseeds_zero_issue_cursor_for_every_workspace() {
     );
     assert_eq!(
         extension_workspace_counts(&connection, Some(&first)).await,
-        [0, 0, 0, 1, 1, 1, 1, 0, 1, 0, 2, 1],
+        [1, 1, 1, 1, 0, 1, 0, 2, 1],
         "rebuild must restore every final v8 issue relation from authoritative event replay"
     );
     assert_eq!(
         extension_workspace_counts(&connection, Some(&second)).await,
-        [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+        [1, 0, 0, 0, 0, 0, 0, 0, 0],
         "rebuild must retain only a zero cursor for a workspace without issue events"
     );
 }
@@ -509,7 +509,7 @@ async fn workspace_purge_removes_all_extension_rows_and_receipts() {
     insert_extension_fixture(&store, &connection, repository, &workspace_id).await;
     assert_eq!(
         extension_workspace_counts(&connection, Some(&workspace_id)).await,
-        [1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 2, 1],
+        [1, 1, 1, 1, 0, 1, 0, 2, 1],
         "fixture must represent every final v8 extension relation"
     );
 
@@ -520,8 +520,8 @@ async fn workspace_purge_removes_all_extension_rows_and_receipts() {
 
     assert_eq!(
         extension_workspace_counts(&connection, Some(&workspace_id)).await,
-        [0; 12],
-        "purge must remove every reauthoring and issue row"
+        [0; 9],
+        "purge must remove every issue row"
     );
 }
 
@@ -547,12 +547,12 @@ async fn purged_workspace_reincarnation_starts_issue_cursor_at_zero() {
     );
     assert_eq!(
         extension_workspace_counts(&connection, Some(&old_workspace)).await,
-        [0; 12],
-        "the new incarnation must not resolve old sessions, issues, history, or receipts"
+        [0; 9],
+        "the new incarnation must not resolve old issues, history, or receipts"
     );
     assert_eq!(
         extension_workspace_counts(&connection, Some(&new_workspace)).await,
-        [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+        [1, 0, 0, 0, 0, 0, 0, 0, 0],
         "the new incarnation must start with only its zero issue cursor"
     );
     assert_eq!(
@@ -586,7 +586,7 @@ async fn extension_projection_maintenance_rolls_back_as_one_boundary() {
 
     assert_eq!(
         extension_workspace_counts(&connection, Some(&workspace_id)).await,
-        [1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 2, 1],
+        [1, 1, 1, 1, 0, 1, 0, 2, 1],
         "an interrupted purge must retain the complete extension projection"
     );
     assert_eq!(
@@ -606,7 +606,7 @@ async fn extension_projection_maintenance_rolls_back_as_one_boundary() {
         .expect("purge retry");
     assert_eq!(
         extension_workspace_counts(&connection, Some(&workspace_id)).await,
-        [0; 12]
+        [0; 9]
     );
 }
 
@@ -923,7 +923,7 @@ async fn schema_base_catalog_sequence_and_review_graph_contract_are_exact_v8() {
     assert_eq!(metadata.len(), 2, "exact v8 has two metadata rows");
     let digest = catalog_digest(&connection).await;
     assert_eq!(
-        digest, "sha256:17d9c371e8f6e8dbe0750bb18088c3312de7f9eb2823d8ece833e0c08f7d6306",
+        digest, "sha256:d601dde8794bddfe46fe4713b8e42b7376fd5b5105834287ec05ee696a4008f3",
         "compiled exact-v8 catalog digest drifted"
     );
     assert_eq!(metadata[0], ("schema_contract_digest".to_owned(), digest));
@@ -1274,9 +1274,12 @@ async fn schema_exact_c02_catalog_contains_bounded_issue_storage() {
         .map(|(object_type, name, table, _)| (object_type.as_str(), name.as_str(), table.as_str()))
         .collect::<Vec<_>>();
     for table in [
-        "coordination_parent_reauthoring_projection",
-        "coordination_parent_reauthoring_entities",
-        "coordination_parent_reauthoring_receipts",
+        "coordination_direct_reopen_receipt_projection",
+        "coordination_direct_reopen_document_projection",
+        "coordination_direct_reopen_review_projection",
+        "coordination_direct_reopen_action_projection",
+        "coordination_direct_reopen_action_prerequisite_projection",
+        "coordination_direct_reopen_currentness_projection",
         "coordination_issue_metadata",
         "coordination_issue_events",
         "coordination_issue_current",
@@ -1293,21 +1296,6 @@ async fn schema_exact_c02_catalog_contains_bounded_issue_storage() {
         );
     }
     for (object_type, name, table) in [
-        (
-            "index",
-            "coordination_parent_reauthoring_active_project",
-            "coordination_parent_reauthoring_projection",
-        ),
-        (
-            "index",
-            "coordination_parent_reauthoring_parent_generation",
-            "coordination_parent_reauthoring_projection",
-        ),
-        (
-            "index",
-            "coordination_parent_reauthoring_entities_session",
-            "coordination_parent_reauthoring_entities",
-        ),
         (
             "index",
             "coordination_issue_events_workspace_sequence",
@@ -1342,16 +1330,6 @@ async fn schema_exact_c02_catalog_contains_bounded_issue_storage() {
             "index",
             "coordination_issue_search_projection_workspace",
             "coordination_issue_search_projection",
-        ),
-        (
-            "trigger",
-            "coordination_parent_reauthoring_receipts_no_update",
-            "coordination_parent_reauthoring_receipts",
-        ),
-        (
-            "trigger",
-            "coordination_parent_reauthoring_receipts_no_delete",
-            "coordination_parent_reauthoring_receipts",
         ),
         (
             "trigger",
@@ -2620,68 +2598,10 @@ async fn optional_i64(
 
 async fn insert_extension_fixture(
     store: &CoordinationStore,
-    connection: &turso::Connection,
+    _connection: &turso::Connection,
     repository: &str,
-    workspace_id: &WorkspaceId,
+    _workspace_id: &WorkspaceId,
 ) {
-    let workspace = workspace_id.to_string();
-    let incarnation = format!("incarnation-{workspace}");
-    let parent_entity = entity_identity(connection, workspace_id, "P01").await;
-    connection
-        .sql_execute(
-            "INSERT INTO coordination_parent_reauthoring_projection (
-                workspace_id, project_entity_id, parent_entity_id, session_id,
-                parent_path, parent_kind, generation, accepted_snapshot_id,
-                accepted_snapshot_digest, interrupted_stage, author_action_id,
-                state, opened_sequence, last_sequence
-             ) VALUES (?, ?, ?, ?, 'P01', 'project', 1, ?, ?, 'complete', ?,
-                       'returned', 1, 1)",
-            vec![
-                Value::Text(workspace.clone()),
-                Value::Text(parent_entity.clone()),
-                Value::Text(parent_entity.clone()),
-                Value::Text(format!("session-{workspace}")),
-                Value::Text(format!("snapshot-{workspace}")),
-                Value::Text(format!("sha256:{:0>64}", "1")),
-                Value::Text(format!("action-{workspace}")),
-            ],
-        )
-        .await
-        .expect("reauthoring projection fixture");
-    connection
-        .sql_execute(
-            "INSERT INTO coordination_parent_reauthoring_entities (
-                workspace_id, session_id, entity_id, canonical_path,
-                entity_kind, creation_sequence
-             ) VALUES (?, ?, ?, 'P01/I99', 'initiative', 1)",
-            vec![
-                Value::Text(workspace.clone()),
-                Value::Text(format!("session-{workspace}")),
-                Value::Text(format!("entity-{workspace}")),
-            ],
-        )
-        .await
-        .expect("reauthoring entity fixture");
-    connection
-        .sql_execute(
-            "INSERT INTO coordination_parent_reauthoring_receipts (
-                actor_workspace_id, actor_incarnation, request_key, workspace_id,
-                incarnation, parent_entity_id, session_id, event_id,
-                event_sequence, workspace_sequence, result_json
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, '{}')",
-            vec![
-                Value::Text(workspace.clone()),
-                Value::Text(incarnation.clone()),
-                Value::Text(format!("reopen-{workspace}")),
-                Value::Text(workspace.clone()),
-                Value::Text(incarnation.clone()),
-                Value::Text(parent_entity.clone()),
-                Value::Text(format!("session-{workspace}")),
-                Value::Text(format!("reopen-event-{workspace}")),
-            ],
-        )
-        .await
-        .expect("reauthoring receipt fixture");
     insert_issue_fixture(store, repository).await;
 }
 
@@ -2702,13 +2622,10 @@ async fn insert_issue_fixture(store: &CoordinationStore, repository: &str) {
 async fn extension_workspace_counts(
     connection: &turso::Connection,
     workspace_id: Option<&WorkspaceId>,
-) -> [i64; 12] {
+) -> [i64; 9] {
     let workspace = workspace_id.map(ToString::to_string);
-    let mut counts = [0; 12];
+    let mut counts = [0; 9];
     for (index, table) in [
-        "coordination_parent_reauthoring_projection",
-        "coordination_parent_reauthoring_entities",
-        "coordination_parent_reauthoring_receipts",
         "coordination_issue_metadata",
         "coordination_issue_events",
         "coordination_issue_current",

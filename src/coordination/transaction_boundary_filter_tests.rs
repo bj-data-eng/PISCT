@@ -19,3 +19,11 @@ fn cycle_materialization_uses_one_dedicated_immediate_transaction_boundary() {
         super::transaction_boundary::MutationProcedure::MaterializeCycle
     );
 }
+
+#[test]
+fn direct_reopen_uses_one_dedicated_immediate_transaction_boundary() {
+    assert_eq!(
+        super::transaction_boundary::MutationClassification::LifecycleDirectReopen.procedure(),
+        super::transaction_boundary::MutationProcedure::PersistDirectReopen
+    );
+}

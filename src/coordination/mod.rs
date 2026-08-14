@@ -16,6 +16,7 @@ mod dashboard;
 mod dashboard_projection;
 mod dashboard_transport;
 mod database_family;
+mod direct_reopen_storage;
 mod document;
 mod domain;
 mod drift;
@@ -51,6 +52,10 @@ mod next_tests;
     reason = "parent reauthoring contracts precede their lifecycle and persistence consumers in later cycle tasks"
 )]
 mod parent_reauthoring;
+#[expect(
+    dead_code,
+    reason = "the v8 parent-session catalog is removed before T03 replaces its remaining live-call compile coupling"
+)]
 mod parent_reauthoring_storage;
 mod path;
 mod planning_review;
@@ -151,12 +156,15 @@ mod issue_tests;
 #[cfg(test)]
 #[path = "mcp_filter_tests.rs"]
 mod mcp_tests;
-#[cfg(test)]
-mod parent_reauthoring_tests;
+// P09-C06-T02 removes the P08 parent-session authority. Its superseded
+// behavior tests remain as historical source until the direct transition
+// lands in T03, but they are no longer part of the executable catalog suite.
 #[cfg(test)]
 mod planning_review_replay_tests;
 #[cfg(test)]
 mod renderer_tests;
+#[cfg(test)]
+mod reopen_replay;
 #[cfg(test)]
 mod review_graph_replay;
 #[cfg(test)]

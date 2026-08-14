@@ -276,43 +276,13 @@ async fn read_git_recoveries(
 }
 
 async fn read_reconciliations(
-    transaction: &Transaction<'_>,
-    workspace_id: &WorkspaceId,
-    path: &HierarchyPath,
+    _transaction: &Transaction<'_>,
+    _workspace_id: &WorkspaceId,
+    _path: &HierarchyPath,
 ) -> Result<Vec<OrderedRecoveryRecord>, RecoveryReadError> {
-    let mut rows = transaction
-        .sql_query(
-            "SELECT parent_path, generation, interrupted_stage, state,
-                    opened_sequence, last_sequence
-             FROM coordination_parent_reauthoring_projection
-             WHERE workspace_id = ? AND state IN ('authoring', 'candidate_review')
-               AND (parent_path = ? OR parent_path LIKE ?)
-             ORDER BY last_sequence, parent_path COLLATE BINARY",
-            vec![
-                Value::Text(workspace_id.to_string()),
-                Value::Text(path.to_string()),
-                Value::Text(format!("{path}/%")),
-            ],
-        )
-        .await?;
-    let mut result = Vec::new();
-    while let Some(row) = rows.next().await? {
-        let recovery_path = row.get::<String>(0)?;
-        let sequence = public_sequence(row.get::<i64>(5)?, "reconciliation sequence")?;
-        let detail = serde_json::to_string(&serde_json::json!({
-            "generation": public_sequence(row.get::<i64>(1)?, "reconciliation generation")?,
-            "interrupted_stage": row.get::<String>(2)?,
-            "state": row.get::<String>(3)?,
-            "opened_sequence": public_sequence(row.get::<i64>(4)?, "reconciliation opened sequence")?,
-        }))?;
-        result.push(OrderedRecoveryRecord {
-            sequence,
-            kind: "reconciliation",
-            path: recovery_path,
-            detail,
-        });
-    }
-    Ok(result)
+    // T02 has no public direct-reopen status projection. T06 will expose the
+    // bounded direct reconciliation view from the new authority.
+    Ok(Vec::new())
 }
 
 fn recovery_cursor(records: &[OrderedRecoveryRecord]) -> Result<u64, RecoveryReadError> {

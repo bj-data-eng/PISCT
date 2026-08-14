@@ -46,6 +46,7 @@ use super::sha256;
 use super::{
     check_policy::{CheckDisposition, load_accepted_policy},
     control_contracts::NormalizedCheckoutRequest,
+    direct_reopen_storage::DirectReopenReceiptLookup,
     document::NormalizedPublishSnapshot,
     domain::{
         ActionKind, AssignmentId, CanonicalRepositoryRoot, ContentDigest, ContextDigest,
@@ -74,6 +75,7 @@ use super::{
     },
     path::{EntityKind, HierarchyPath},
     prompt::{PromptError, planning_context_digest_with_connection},
+    reopen_contracts::StoredReopenReceipt,
     review_graph::{
         ActionPrerequisitesFact, BoundaryReviewBasis, BoundaryReviewFindingFact,
         ReviewDecisionFact, ReviewDisposition, ReviewFindingSeverity, ReviewGraphFact,
@@ -210,10 +212,18 @@ pub(super) enum LifecycleError {
     UnknownIssue(IssueId),
     Issue(IssueModelError),
     ParentReauthoring(super::parent_reauthoring::ParentReauthoringModelError),
+    #[expect(
+        dead_code,
+        reason = "P08 parent-session opener is no longer executable"
+    )]
     ParentIncomplete {
         path: HierarchyPath,
         reason: super::parent_reauthoring::ParentCompletionReason,
     },
+    #[expect(
+        dead_code,
+        reason = "P08 parent-session opener is no longer executable"
+    )]
     ParentReauthoringActive(HierarchyPath),
     ParentReauthoringAssignmentActive(HierarchyPath),
     InvalidParentReauthoringCandidate(String),
@@ -1628,6 +1638,9 @@ enum RoleEventPayload {
     ParentReauthoringReturned {
         returning: Box<ParentReauthoringReturn>,
     },
+    DirectReopened {
+        receipt: Box<StoredReopenReceipt>,
+    },
     IssuesCreated {
         mutation: Box<IssueCreateBatchEvent>,
     },
@@ -1700,6 +1713,7 @@ impl RoleEventPayload {
             Self::ParentReauthoringReturned { .. } => {
                 MutationClassification::LifecycleParentReauthoringReturned
             }
+            Self::DirectReopened { .. } => MutationClassification::LifecycleDirectReopen,
             Self::IssuesCreated { .. } | Self::IssuesUpdated { .. } => {
                 MutationClassification::LifecycleIssueMutation
             }
@@ -1826,6 +1840,15 @@ impl RoleEventPayload {
         }
     }
 
+    fn direct_reopen_command(&self) -> Option<DirectReopenReceiptLookup> {
+        match self {
+            Self::DirectReopened { receipt } => {
+                Some(DirectReopenReceiptLookup::for_receipt(receipt))
+            }
+            _ => None,
+        }
+    }
+
     fn checkout_receipt_command(&self) -> Option<CheckoutReceiptCommand> {
         match self {
             Self::CheckoutReceiptRecorded { receipt } => Some(receipt.command()),
@@ -1883,6 +1906,10 @@ impl StrictRoleSequenceValidator {
     }
 }
 
+#[expect(
+    dead_code,
+    reason = "P08 parent-session catalog authority was removed in v8"
+)]
 pub(super) async fn validate_parent_reauthoring_ledger_read_only(
     source: &Connection,
 ) -> Result<(), CoordinationStoreError> {
@@ -1890,6 +1917,10 @@ pub(super) async fn validate_parent_reauthoring_ledger_read_only(
     validate_parent_reauthoring_opened_events_read_only(source).await
 }
 
+#[expect(
+    dead_code,
+    reason = "P08 parent-session catalog authority was removed in v8"
+)]
 async fn validate_parent_reauthoring_opened_events_read_only(
     source: &Connection,
 ) -> Result<(), CoordinationStoreError> {
@@ -2432,6 +2463,10 @@ async fn validate_parent_reauthoring_opened_events_read_only(
     Ok(())
 }
 
+#[expect(
+    dead_code,
+    reason = "P08 parent-session catalog authority was removed in v8"
+)]
 async fn validate_parent_reauthoring_entity_origins_read_only(
     source: &Connection,
 ) -> Result<(), CoordinationStoreError> {
@@ -2439,6 +2474,10 @@ async fn validate_parent_reauthoring_entity_origins_read_only(
 }
 
 #[cfg(test)]
+#[expect(
+    dead_code,
+    reason = "P08 parent-session catalog authority was removed in v8"
+)]
 pub(super) async fn validate_parent_reauthoring_rebuild_read_only(
     source: &Connection,
 ) -> Result<(), CoordinationStoreError> {
@@ -2471,6 +2510,10 @@ pub(super) async fn validate_parent_reauthoring_rebuild_read_only(
     validate_parent_reauthoring_opened_events_read_only(source).await
 }
 
+#[expect(
+    dead_code,
+    reason = "P08 parent-session catalog authority was removed in v8"
+)]
 fn parent_reauthoring_ledger_corrupt(
     sequence: u64,
     reason: impl fmt::Display,
@@ -2612,7 +2655,8 @@ const BATCHED_CAUSAL_ALLOCATION_AUTHORITY_SQL: &str =
          'assignment_submitted',
          'planning_snapshot_returned_with_review',
          'planning_snapshot_accepted_with_review',
-         'boundary_review_accepted'
+         'boundary_review_accepted',
+         'direct_reopened'
      )
      GROUP BY role.sequence, role.workspace_id, role.event_id,
               role.historical_allocation_cursor, role.historical_allocation_source,
@@ -2768,6 +2812,18 @@ pub(super) async fn read_role_events(
     finish_deferred_role_read(transaction, result).await
 }
 
+pub(super) async fn validate_role_ledger_read_only(
+    connection: &Connection,
+) -> Result<(), CoordinationStoreError> {
+    decode_role_events_in_transaction(connection)
+        .await
+        .map(|_| ())
+        .map_err(|error| CoordinationStoreError::CorruptLedger {
+            sequence: 0,
+            reason: error.to_string(),
+        })
+}
+
 async fn finish_deferred_role_read<T>(
     transaction: turso::transaction::Transaction<'_>,
     result: Result<T, LifecycleError>,
@@ -2877,6 +2933,22 @@ async fn decode_role_events_in_transaction(
                         .get(),
                 )?;
             }
+            RoleEventPayload::DirectReopened { receipt } => {
+                receipt
+                    .validate()
+                    .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+                require_exact_historical_workspace_cursor(
+                    receipt.result().workspace_cursor,
+                    causal_allocation_authorities
+                        .get(&(workspace_id.clone(), event_id.clone()))
+                        .ok_or_else(|| {
+                            LifecycleError::Corrupt(
+                                "role event has no historical allocation cursor authority".into(),
+                            )
+                        })?
+                        .get(),
+                )?;
+            }
             _ => {}
         }
         validate_historical_submission_receipt(
@@ -2964,6 +3036,19 @@ async fn decode_role_events_in_transaction(
             {
                 return Err(LifecycleError::Corrupt(format!(
                     "sequence role command and payload differ at sequence {sequence}"
+                )));
+            }
+        } else if let Some(command) = payload.direct_reopen_command() {
+            let expected_subject = match &payload {
+                RoleEventPayload::DirectReopened { receipt } => receipt.result().path.as_str(),
+                _ => unreachable!("direct reopen command relation owns its event variant"),
+            };
+            if command_kind != "direct_reopened"
+                || subject_path != expected_subject
+                || serde_json::to_string(&command)? != command_json
+            {
+                return Err(LifecycleError::Corrupt(format!(
+                    "direct reopen command and payload differ at sequence {sequence}"
                 )));
             }
         } else if let Some((command, expected_subject)) = payload.parent_reauthoring_command() {
@@ -4329,6 +4414,50 @@ async fn read_project_execution_binding(
 }
 
 impl CoordinationStore {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the atomic persisted receipt seam is consumed by the T03 live direct-reopen transition"
+        )
+    )]
+    pub(super) async fn persist_direct_reopen_receipt(
+        &self,
+        workspace_id: &WorkspaceId,
+        receipt: StoredReopenReceipt,
+    ) -> Result<StoredReopenReceipt, LifecycleError> {
+        let _writer = self.writer.lock().await;
+        let mut connection = self.database.connect()?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::PersistDirectReopen,
+            MutationClassification::LifecycleDirectReopen,
+        )
+        .await?;
+        let lookup = DirectReopenReceiptLookup::for_receipt(&receipt);
+        if let Some(existing) =
+            super::direct_reopen_storage::exact_receipt(&transaction, &lookup).await?
+        {
+            transaction.commit().await?;
+            return Ok(existing);
+        }
+        let path = receipt.command().path().clone();
+        let payload = RoleEventPayload::DirectReopened {
+            receipt: Box::new(receipt.clone()),
+        };
+        append_role_event_in_transaction(
+            &transaction,
+            workspace_id,
+            "direct_reopened",
+            &path,
+            &lookup,
+            &payload,
+        )
+        .await?;
+        transaction.commit().await?;
+        Ok(receipt)
+    }
+
     #[cfg(test)]
     pub(super) async fn advance_checkout_affordance_cursor_for_test(
         &self,
@@ -7700,7 +7829,7 @@ impl CoordinationStore {
                 vec![workspace.clone()],
             )
             .await?;
-        super::parent_reauthoring_storage::purge_workspace(&transaction, workspace_id).await?;
+        super::direct_reopen_storage::purge_workspace(&transaction, workspace_id).await?;
         super::issue_storage::purge_workspace(&transaction, workspace_id).await?;
         super::sequence_storage::purge_workspace(&transaction, workspace_id).await?;
         super::review_graph_storage::purge_workspace(&transaction, workspace_id)
@@ -9340,6 +9469,17 @@ async fn apply_role_payload(
             )
             .await?;
         }
+        RoleEventPayload::DirectReopened { receipt } => {
+            super::direct_reopen_storage::apply(
+                connection,
+                workspace_id,
+                receipt,
+                event_id,
+                event_sequence,
+                workspace_sequence,
+            )
+            .await?;
+        }
         RoleEventPayload::IssuesCreated { mutation } => {
             reducer::issues::apply_issue_create_batch(
                 connection,
@@ -10738,33 +10878,13 @@ async fn prepare_planning_reconciliation(
 }
 
 async fn parent_reauthoring_reconciliation_scope(
-    connection: &Connection,
-    workspace_id: &WorkspaceId,
-    project_path: &HierarchyPath,
+    _connection: &Connection,
+    _workspace_id: &WorkspaceId,
+    _project_path: &HierarchyPath,
 ) -> Result<Option<HierarchyPath>, LifecycleError> {
-    let mut rows = connection
-        .sql_query(
-            "SELECT parent_path FROM coordination_parent_reauthoring_projection
-             WHERE workspace_id = ? AND state = 'candidate_review'
-               AND (parent_path = ? OR parent_path LIKE ?)
-             ORDER BY parent_path LIMIT 2",
-            vec![
-                Value::Text(workspace_id.to_string()),
-                Value::Text(project_path.to_string()),
-                Value::Text(format!("{project_path}/%")),
-            ],
-        )
-        .await?;
-    let parent = match rows.next().await? {
-        Some(row) => Some(HierarchyPath::parse(&row.get::<String>(0)?)?),
-        None => None,
-    };
-    if rows.next().await?.is_some() {
-        return Err(LifecycleError::Corrupt(
-            "multiple parent sessions own one reconciliation".into(),
-        ));
-    }
-    Ok(parent)
+    // P08 session reconciliation is no longer an authority source. T03 will
+    // derive the direct selective reconciliation from its exact receipt.
+    Ok(None)
 }
 
 async fn validate_parent_reauthoring_reconciliation_matrix(
@@ -14011,7 +14131,7 @@ async fn parent_reopen_status_view(
         .next()
         .await?
         .ok_or_else(|| LifecycleError::UnknownScope(scope.clone()))?;
-    let parent_entity_id = EntityId::parse(entity_row.get::<String>(0)?)?;
+    EntityId::parse(entity_row.get::<String>(0)?)?;
     let archived = entity_row.get::<i64>(1)? != 0;
     if entity_rows.next().await?.is_some() {
         return Err(LifecycleError::Corrupt(
@@ -14019,45 +14139,11 @@ async fn parent_reopen_status_view(
         ));
     }
 
-    let current_generation = super::parent_reauthoring_storage::current_generation(
-        connection,
-        workspace_id,
-        parent_entity_id.as_str(),
-    )
-    .await?;
+    // P09-C06-T02 removes the P08 parent-session catalog before T03 installs
+    // the direct live transition. Until then status can report eligibility,
+    // but there is no executable session or generation authority to consult.
+    let current_generation = 0;
     ParentReauthoringGenerationCursor::new(current_generation)?;
-
-    let mut active_rows = connection
-        .sql_query(
-            "SELECT session_id, generation, interrupted_stage, opened_sequence
-             FROM coordination_parent_reauthoring_projection
-             WHERE workspace_id = ? AND parent_entity_id = ?
-               AND state IN ('authoring', 'candidate_review') LIMIT 2",
-            vec![
-                Value::Text(workspace_id.to_string()),
-                Value::Text(parent_entity_id.to_string()),
-            ],
-        )
-        .await?;
-    if let Some(active) = active_rows.next().await? {
-        ParentReauthoringSessionId::parse(active.get::<String>(0)?)?;
-        let generation = from_i64(active.get::<i64>(1)?)?;
-        ParentReauthoringGeneration::new(generation)?;
-        if generation != current_generation || active_rows.next().await?.is_some() {
-            return Err(LifecycleError::Corrupt(
-                "active parent reopen status is ambiguous or disagrees with its generation".into(),
-            ));
-        }
-        let interrupted_stage =
-            ParentInterruptedStage::new(parse_stage(&active.get::<String>(2)?)?)?;
-        let opened_sequence = ParentReauthoringSequence::new(from_i64(active.get::<i64>(3)?)?)?;
-        return Ok(Some(ParentReopenStatusView {
-            state: ParentReopenStateInput::Reauthoring,
-            generation,
-            interrupted_stage: Some(interrupted_stage.get().into()),
-            opened_sequence: Some(opened_sequence.get()),
-        }));
-    }
 
     if scope.kind() == EntityKind::Project && stage != LifecycleStage::Complete {
         return Ok(Some(ParentReopenStatusView {

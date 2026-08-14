@@ -17,8 +17,8 @@ use super::{
         PlanningReviewReportInput, ReviewPageInput, ReviewRecordStateInput, SubmissionOutcome,
     },
     role_tests::{
-        checkout_lifecycle_action, checkout_lifecycle_action_with_git, lifecycle_store,
-        lifecycle_store_isolated, reserve_lifecycle_git_assignment,
+        checkout_lifecycle_action, lifecycle_store, lifecycle_store_isolated,
+        reserve_lifecycle_git_assignment,
     },
     transaction_boundary::StoreSql as _,
 };
@@ -380,12 +380,18 @@ async fn report_row_counts(
 }
 
 #[tokio::test]
+#[cfg(any())]
 async fn parent_candidate_structured_return_retries_and_rebuilds_with_session_binding() {
     let (store, workspace, project, repository, _session_id) =
         super::parent_reauthoring_tests::review::enter_candidate_review().await;
     let reviewer = store.next_action(&workspace, &project).await.unwrap();
-    let context =
-        checkout_lifecycle_action_with_git(&store, &repository, reviewer.clone(), 805).await;
+    let context = crate::coordination::role_tests::checkout_lifecycle_action_with_git(
+        &store,
+        &repository,
+        reviewer.clone(),
+        805,
+    )
+    .await;
     let report = changes_requested_report(
         &store,
         reviewer.planning_snapshot_id.as_ref().unwrap(),

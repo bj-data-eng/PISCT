@@ -1522,6 +1522,54 @@ pub(super) async fn lifecycle_store() -> (
     lifecycle_store_with_task_count(1).await
 }
 
+pub(super) async fn complete_project(
+    store: &CoordinationStore,
+    workspace: &WorkspaceId,
+    project: &HierarchyPath,
+    repository: &PolicyRepository,
+) {
+    for index in 0..16 {
+        let action = match store.next_action(workspace, project).await {
+            Ok(action) => action,
+            Err(LifecycleError::NoEligibleAction(_)) => break,
+            Err(error) => panic!("next lifecycle action: {error}"),
+        };
+        let context = checkout_lifecycle_action(store, repository, action.clone(), index).await;
+        store
+            .transition_assignment(
+                workspace,
+                &action.target_path,
+                action.generation,
+                &context,
+                SubmissionOutcome::Completed,
+            )
+            .await
+            .expect("complete lifecycle action");
+        if action.action != StoredActionKind::Implement {
+            store
+                .transition_assignment(
+                    workspace,
+                    &action.target_path,
+                    action.generation,
+                    &context,
+                    SubmissionOutcome::Accepted,
+                )
+                .await
+                .expect("accept lifecycle action");
+        }
+    }
+    assert_eq!(
+        store
+            .lifecycle_status(workspace, project)
+            .await
+            .expect("completed status")
+            .scope
+            .expect("project scope")
+            .lifecycle_stage,
+        LifecycleStageInput::Complete
+    );
+}
+
 pub(super) async fn lifecycle_store_isolated(
     database_path: &Path,
 ) -> (
@@ -1737,6 +1785,10 @@ pub(super) async fn checkout_lifecycle_action(
     context
 }
 
+#[expect(
+    dead_code,
+    reason = "P08-only callers are excluded after direct reopen replaces parent sessions"
+)]
 pub(super) async fn checkout_lifecycle_action_with_git(
     store: &CoordinationStore,
     repository: &PolicyRepository,

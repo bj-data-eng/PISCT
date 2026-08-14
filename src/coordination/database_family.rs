@@ -403,7 +403,8 @@ async fn validate_readable_family_data(
     validate_relational_ledger_read_only(connection).await?;
     validate_core_ledger_read_only(connection).await?;
     validate_specialized_receipts_read_only(connection).await?;
-    super::lifecycle::validate_parent_reauthoring_ledger_read_only(connection).await?;
+    super::lifecycle::validate_role_ledger_read_only(connection).await?;
+    super::direct_reopen_storage::validate_read_only(connection).await?;
     super::issue_storage::validate_issue_ledger_read_only(connection).await?;
     super::sequence_storage::validate_sequence_ledger_read_only(connection).await?;
     super::review_graph_storage::validate_read_only(connection).await
