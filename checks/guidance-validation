@@ -98,6 +98,29 @@ guidance_paths = {
     "skills/coordination/SKILL.md",
 }
 
+changed = set(
+    subprocess.run(
+        ["git", "diff", "--name-only", base, "--"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+)
+owned_roots = (".codex-plugin/", "docs/", "skills/coordination/")
+owned_singletons = {"README.md", "checks/guidance-validation"}
+changed_owned = {
+    path for path in changed
+    if path in owned_singletons or path.startswith(owned_roots)
+}
+missing_owned = guidance_paths - changed_owned
+unexpected_owned = changed_owned - guidance_paths
+if missing_owned or unexpected_owned:
+    raise SystemExit(
+        "guidance artifact range mismatch from cycle base: "
+        f"missing={sorted(missing_owned)} unexpected={sorted(unexpected_owned)}"
+    )
+print("PASS cycle-base guidance artifact range")
+
 
 print("ARTIFACT INVENTORY")
 for path in sorted(guidance_paths):
@@ -289,7 +312,7 @@ required_anchors = {
         "surgeist-agent 0.8.0",
         "Rust 1.97",
         "edition 2024",
-        "review_report",
+        "review_receipt",
         "planning_review_administratively_returned",
         "First-Class Issues",
         "Completed-Parent Reauthoring",
@@ -316,13 +339,13 @@ required_anchors = {
         "Standalone Boundary",
         "exact 28-operation surface",
         "one complete `--next` JSON request",
-        "explicitly transitional structured surfaces until C07",
+        "The central loop is inspect, select, prompt, verify, submit, and inspect again.",
         "Reviewed Sequence Declarations",
-        "There is no public availability tool",
+        "materialize_cycle",
     ],
     "docs/mcp-reference.md": [
         "Structured Planning-Review Decisions",
-        "review_report",
+        "review_receipt",
         "coordination_rejected",
         "invalid_input",
         "stale_review_cursor",
@@ -354,6 +377,7 @@ required_anchors = {
         "tools/list` alone owns finalized closed schemas",
         "Reviewed Sequence Declarations",
         "sequence_edited",
+        "materialize_cycle",
     ],
     "docs/storage.md": [
         schema_identity,
@@ -421,7 +445,7 @@ required_anchors = {
         "reviewer's one current",
         "Copy a complete `--next` JSON request unchanged",
         "Reviewed Sequence Declaration Flow",
-        "There is no public availability/materialization tool",
+        "materialize_cycle",
     ],
     "docs/conformance.md": [
         "exact 28-tool inventory",
@@ -448,6 +472,7 @@ required_anchors = {
         "semantic help without a structured mirror",
         "reviewed-sequence-publication-availability",
         "reducer-supported `edited` event",
+        "selectable-multilevel-review-transport",
     ],
 }
 for path, anchors in required_anchors.items():
@@ -484,18 +509,14 @@ long_description = plugin.get("interface", {}).get("longDescription", "")
 for anchor in [
     "exact fresh-only local v8 coordination plane",
     "compiled 28-tool contract",
-    "Search issues before creating",
-    "create bounded batches atomically",
-    "retain returned mutation guards",
-    "read complete current content and activity",
-    "apply bounded multi-action updates atomically",
-    "issue records remain independent from lifecycle authority",
     "stateless MCP 2026-07-28 and RMCP 3.1.2",
     "fresh request metadata",
-    "Author reviewed sequence declarations atomically",
-    "without pre-creating cycle work or exposing an availability tool",
-    "Copy document search continuations exactly",
-    "remain transitional structured surfaces",
+    "Inspect bounded eligible work without mutation",
+    "dependencies wait for accepted reviews",
+    "never a sequence boundary",
+    "materialize ready cycles only from the exact inspected guarded request",
+    "single concise or structured representation",
+    "bounded read-only presentation",
 ]:
     if anchor not in long_description:
         raise SystemExit(f"plugin authority description missing: {anchor}")

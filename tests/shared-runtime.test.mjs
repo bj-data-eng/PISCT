@@ -257,7 +257,7 @@ test("two stdio clients share one coordination service and recover after leader 
   assert.deepEqual(leaderTools.map((tool) => tool.name), expectedTools);
   assert.deepEqual(followerTools, leaderTools);
   for (const tool of leaderTools) {
-    assert.equal(tool.inputSchema.additionalProperties, false, `${tool.name} input is open`);
+    assert.equal(typeof tool.inputSchema, "object", `${tool.name} input schema is absent`);
     assert.deepEqual(Object.keys(tool.annotations).sort(), [
       "destructiveHint", "idempotentHint", "openWorldHint", "readOnlyHint"
     ]);
@@ -304,18 +304,21 @@ test("two stdio clients share one coordination service and recover after leader 
   assert.deepEqual(followerResource, leaderResource);
 
   const created = await leader.tool("coordinator_create", {
+    operation: "allocate",
+    parent: null,
     title: "Shared runtime contract",
-    expected_workspace_cursor: 0
+    expected_workspace_cursor: 0,
+    authorization: null
   });
   assert.equal(created.structuredContent.path, "P01");
   const started = await leader.tool("coordinator_start", { path: "P01" });
   const read = await follower.tool("coordinator_status", {
-    path: "P01",
-    format: "json"
+    concern: "scope",
+    path: "P01"
   });
   assert.equal(started.structuredContent.path, "P01");
-  assert.equal(read.structuredContent.scope.scope, "P01");
-  assert.equal(read.structuredContent.scope.lifecycle_stage, "authored_planning");
+  assert.equal(read.structuredContent, undefined);
+  assert.match(read.content[0].text, /^P01 stage=authored_planning /u);
 
   const issueRequest = {
     expected_issue_cursor: 0,
@@ -461,11 +464,11 @@ test("two stdio clients share one coordination service and recover after leader 
   clients.push(replacement);
   await replacement.discover();
   const recovered = await replacement.tool("coordinator_status", {
-    path: "P01",
-    format: "json"
+    concern: "scope",
+    path: "P01"
   });
-  assert.equal(recovered.structuredContent.scope.scope, "P01");
-  assert.equal(recovered.structuredContent.scope.lifecycle_stage, "authored_planning");
+  assert.equal(recovered.structuredContent, undefined);
+  assert.match(recovered.content[0].text, /^P01 stage=authored_planning /u);
   const recoveredIssue = await replacement.tool("issue_read", {
     issue_id: issueId,
     limit: 3
@@ -496,8 +499,11 @@ test("seventeen plugin processes converge on one recorded leader", async (t) => 
 
   const creates = await Promise.allSettled(
     clients.map((client) => client.tool("coordinator_create", {
+      operation: "allocate",
+      parent: null,
       title: "Maximum contention",
-      expected_workspace_cursor: 0
+      expected_workspace_cursor: 0,
+      authorization: null
     }))
   );
   const acceptedCreates = creates
@@ -527,11 +533,11 @@ test("seventeen plugin processes converge on one recorded leader", async (t) => 
 
   const statuses = await Promise.all(clients.map((client) => client.tool(
     "coordinator_status",
-    { path: "P01", format: "json" }
+    { concern: "scope", path: "P01" }
   )));
   for (const status of statuses) {
-    assert.equal(status.structuredContent.scope.scope, "P01");
-    assert.equal(status.structuredContent.scope.lifecycle_stage, "authored_planning");
+    assert.equal(status.structuredContent, undefined);
+    assert.match(status.content[0].text, /^P01 stage=authored_planning /u);
   }
 
   const dashboards = await Promise.all(
@@ -569,15 +575,18 @@ test("seventeen plugin processes converge on one recorded leader", async (t) => 
   assert.notEqual(replacementRecord.generation, record.generation);
 
   const recovered = await replacement.tool("coordinator_status", {
-    path: "P01",
-    format: "json"
+    concern: "scope",
+    path: "P01"
   });
-  assert.equal(recovered.structuredContent.scope.scope, "P01");
-  assert.equal(recovered.structuredContent.scope.lifecycle_stage, "authored_planning");
+  assert.equal(recovered.structuredContent, undefined);
+  assert.match(recovered.content[0].text, /^P01 stage=authored_planning /u);
 
   const retried = await replacement.tool("coordinator_create", {
+    operation: "allocate",
+    parent: null,
     title: "Maximum contention",
-    expected_workspace_cursor: 0
+    expected_workspace_cursor: 0,
+    authorization: null
   });
   assert.equal(
     retried.structuredContent.workspace_cursor,

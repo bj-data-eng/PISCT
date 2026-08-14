@@ -6,7 +6,6 @@ use super::{
     Action, EXPECTED_TOOLS, LifecycleScenario,
     client::{ToolCallOutcome, ToolCallWireRecord},
     contract::{validate_discovery, validate_sequence_shapes},
-    revision_paths,
 };
 
 pub(super) const SCENARIO_ID: &str = "reviewed-sequence-publication-availability";
@@ -42,6 +41,7 @@ pub(super) fn run() -> Result<(), String> {
         }],
         "dependency_operations": [],
         "sequence_operations": [
+            declaration("Foundation closure", "First reviewed cycle"),
             declaration("Transport closure", "First handoff"),
             declaration("Availability closure", "Published predecessor handoff"),
             {
@@ -50,10 +50,10 @@ pub(super) fn run() -> Result<(), String> {
                 "depends_on": "P01/I01/S01/C02"
             }
         ],
-        "expected_workspace_cursor": 5
+        "expected_workspace_cursor": 3
     });
     let edited = scenario.peer_call(&follower, "coordinator_edit", edit_request.clone())?;
-    let receipt = exact_sequence_receipt(&scenario, &edited, 2, 7)?;
+    let receipt = exact_sequence_receipt(&scenario, &edited, 2, 6)?;
     let first_digest = required_string(&scenario, receipt, "sequence_digest")?;
     if !first_digest.starts_with("sha256:") || first_digest.len() != 71 {
         return Err(scenario.decorate(format!("invalid sequence digest {first_digest:?}")));
@@ -157,22 +157,23 @@ pub(super) fn run() -> Result<(), String> {
             }]
         }),
     )?;
-    let revised_receipt = exact_sequence_receipt(&scenario, &revised, 3, 7)?;
+    let revised_receipt = exact_sequence_receipt(&scenario, &revised, 3, 6)?;
     let revised_digest = required_string(&scenario, revised_receipt, "sequence_digest")?;
     if revised_digest == first_digest {
         return Err(scenario.decorate("semantic revision retained the prior graph digest"));
     }
 
-    for (path, generation) in [
-        ("P01", 1),
-        ("P01/I01", 1),
-        ("P01/I01/S01", 3),
-        ("P01/I01/S01/C01", 1),
-        ("P01/I01/S01/C01/T01", 1),
-    ] {
+    for (path, generation) in [("P01", 1), ("P01/I01", 1), ("P01/I01/S01", 3)] {
         scenario.publish_revision(path, generation)?;
     }
-    scenario.publish_snapshot("P01", &revision_paths("P01", 1, 1))?;
+    scenario.publish_snapshot(
+        "P01",
+        &[
+            "P01/V01".into(),
+            "P01/I01/V01".into(),
+            "P01/I01/S01/V01".into(),
+        ],
+    )?;
     scenario.submit(&author, "completed")?;
     scenario.submit(&author, "accepted")?;
 
@@ -193,10 +194,55 @@ pub(super) fn run() -> Result<(), String> {
     scenario.submit(&review, "completed")?;
     scenario.submit(&review, "accepted")?;
 
+    let availability = scenario.call(
+        "coordinator_next",
+        json!({"mode": "inspect", "scope": "P01/I01/S01"}),
+    )?;
+    let cycles = availability
+        .pointer("/structuredContent/available_cycles")
+        .and_then(Value::as_array)
+        .ok_or_else(|| scenario.decorate("sequence inspection omitted available_cycles"))?;
+    let available_paths = cycles
+        .iter()
+        .filter_map(|cycle| cycle.get("path").and_then(Value::as_str))
+        .collect::<Vec<_>>();
+    if available_paths != ["P01/I01/S01/C01", "P01/I01/S01/C02"] {
+        return Err(scenario.decorate(format!(
+            "initial materialization availability drifted: {cycles:?}"
+        )));
+    }
+    let request = cycles[0]
+        .get("materialize_request")
+        .cloned()
+        .ok_or_else(|| scenario.decorate("available cycle omitted materialize_request"))?;
+    let mut stale_request = cycles[1]
+        .get("materialize_request")
+        .cloned()
+        .ok_or_else(|| scenario.decorate("independent cycle omitted materialize_request"))?;
+    let materialized = scenario.call("coordinator_create", request.clone())?;
+    let retry = scenario.call("coordinator_create", request.clone())?;
+    require_equal(
+        &scenario,
+        &materialized,
+        &retry,
+        "exact materialization retry",
+    )?;
+    stale_request["availability_digest"] = json!(format!("sha256:{}", "0".repeat(64)));
+    let stale = scenario.call_rejected("coordinator_create", stale_request)?;
+    let failure = stale
+        .structured_tool_failure()
+        .map_err(|error| scenario.decorate(error))?;
+    if failure.get("code").and_then(Value::as_str) != Some("authorization_denied") {
+        return Err(scenario.decorate(format!(
+            "stale materialization did not fail closed: {failure}"
+        )));
+    }
+    scenario.restart()?;
+
     for declaration_path in ["P01/I01/S01/C02", "P01/I01/S01/C03"] {
         let absent = scenario.call_rejected(
             "coordinator_status",
-            json!({"path": declaration_path, "format": "json"}),
+            json!({"concern": "scope", "path": declaration_path}),
         )?;
         let failure = absent
             .structured_tool_failure()
@@ -231,11 +277,11 @@ pub(super) fn run() -> Result<(), String> {
         return Err(scenario.decorate(format!("sequence workspace purge failed: {purged}")));
     }
     scenario.restart()?;
-    let absent = scenario.call("coordinator_status", json!({"format": "json"}))?;
-    if absent
-        .pointer("/structuredContent/workspace/registered")
-        .and_then(Value::as_bool)
-        != Some(false)
+    let absent = scenario.call("coordinator_status", json!({"concern": "workspace"}))?;
+    if !absent
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .is_some_and(|text| text.contains("registered=false"))
     {
         return Err(scenario.decorate(format!(
             "purged sequence authority reappeared after restart: {absent}"
@@ -275,8 +321,6 @@ fn author_fixture(scenario: &mut LifecycleScenario, author: &Action) -> Result<(
     for (path, title) in [
         ("P01/I01", "Sequence Initiative"),
         ("P01/I01/S01", "Reviewed Sequence"),
-        ("P01/I01/S01/C01", "Existing Cycle"),
-        ("P01/I01/S01/C01/T01", "Existing Task"),
     ] {
         scenario.create_document_from_author(path, title, author)?;
         scenario.insert_objective(path, &format!("Complete {path}."))?;

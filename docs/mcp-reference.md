@@ -128,9 +128,9 @@ JSON request. `document_read` consumes those selectors and emits minimal outline
 or exact byte-counted UTF-8 body frames; mutable guards stale while immutable
 revision selectors remain stable. `git_evidence` requires exactly one
 `direct|recursive` aggregation. Generation preview, `commit_validate`, and
-`tool_help` return concise text only; generation apply stays structured. Status,
-prompts, verification, dashboard reads, and apply remain explicitly
-transitional until C07.
+`tool_help` return concise text only; workspace/scope/review-record status and
+prompts are also concise-only. Recovery status, verification, dashboard reads,
+and generation apply stay structured-only.
 
 For development of this crate, pass one operation name followed by `--help` to
 `surgeist-agent-mcp`. The binary renders the same compact contract without
@@ -159,8 +159,10 @@ immutable revision, graph digest, and deterministic Markdown rendering.
 `reviewer_prompt` reads that identity, restart and rebuild preserve it, and a
 clean planning-review submission accepts it exactly. Replacement authoring
 supersedes the old candidate. Availability remains an internal derivation from
-accepted explicit edges and exact verified predecessor receipts; the 28-tool
-catalog deliberately has no availability or materialization operation.
+accepted explicit edges and exact verified predecessor receipts. Inspect returns
+a ready declaration's exact guarded `materialize_cycle` request for
+`coordinator_create`; the 28-tool catalog has no separate availability or
+materialization operation.
 
 ## Completed-Parent Reauthoring
 
@@ -295,16 +297,14 @@ one receipt-backed transaction or no state.
 
 ## Structured Planning-Review Decisions
 
-`coordinator_submit` changes a planning-review assignment only through one of
-two closed authored decisions. Both require `summary` to be omitted or JSON
-null. A normal clean flow first submits `completed` without a report, then
-submits the accepted clean decision against that completed assignment. A
-changes-requested decision returns the checked-out assignment directly.
+`coordinator_submit` changes a planning-review assignment through one atomic
+closed authored decision from the checked-out assignment. `completed` is
+forbidden for review decisions.
 
 | Outcome | Required report | Result detail |
 | --- | --- | --- |
-| `accepted` | `{"disposition":"clean","findings":[]}` | `clean` |
-| `returned` | `changes_requested` with one through 64 closed finding objects | `changes_requested` |
+| `accepted` | `{"kind":"planning","disposition":"clean"}` | `accepted` |
+| `changes_requested` | planning report with one through 64 closed finding objects | `changes_requested` |
 
 Each changes-requested finding requires `revision_path`, `section_id`,
 `severity`, `summary`, and `detail`. Severity is `low`, `medium`, `high`, or
@@ -320,14 +320,15 @@ after CRLF and CR normalization to LF. The complete normalized report is limited
 to 1 MiB. A clean report must have no findings; a changes-requested report must
 have at least one.
 
-Success returns the ordinary `OperationResult` plus this closed receipt shape:
+Success returns one closed `SubmissionReceipt` whose `review_receipt` includes:
 
 ```text
-review_report: {
+review_receipt: {
   evidence_id: server-owned canonical UUID,
-  snapshot_id: server-owned canonical UUID,
+  frozen_basis_digest: exact frozen digest,
   disposition: clean or changes_requested,
-  finding_ids: server-owned UUIDs in normalized order
+  finding_ids and finding_targets: normalized order,
+  invalidated and reseeded: complete effects
 }
 ```
 
@@ -354,13 +355,13 @@ receipt retry semantics.
 
 ## Scoped Review Readback
 
-Scoped JSON `coordinator_status` accepts this optional closed page input:
+The concise `review_records` concern accepts this optional closed page input:
 
 ```json
 {
+  "concern": "review_records",
   "path": "P07/I02",
-  "format": "json",
-  "review_page": {
+  "page": {
     "finding_after": null,
     "evidence_after": null,
     "limit": 128,
@@ -369,18 +370,16 @@ Scoped JSON `coordinator_status` accepts this optional closed page input:
 }
 ```
 
-Omitting `review_page` or sending JSON `null` uses the values shown above. A
-non-null page is forbidden for compact status and pathless workspace discovery;
+Omitting the whole `page` object selects the first page; explicit JSON null or a
+partial page is invalid. The page is forbidden for other concerns;
 limits outside 1 through 128, non-canonical lowercase UUIDs, item cursors without
 a review cursor, and cursors outside the selected parsed hierarchy scope return
 non-retryable `invalid_input` without mutation.
 
-The response adds `scope.review_records.review_cursor` and independent
-`findings` and `evidence` pages. Each page contains `items`, a total that ignores
-its item cursor, and nullable `next_after`. Continue both walks with the returned
-review cursor. A still-current cursor with both item cursors null restarts the
-walk; after any role-ledger mutation, `stale_review_cursor` is retryable and the
-caller must request a fresh first page.
+The concise response starts with the review cursor and independent finding and
+evidence totals, then complete line-safe rows and at most one copyable `--next
+coordinator_status` request. Copy it unchanged. After any role-ledger mutation,
+`stale_review_cursor` is retryable and the caller must request a fresh first page.
 
 Finding items include complete authored summary/detail, current or invalidated
 state, nullable legacy assignment/evidence links, and nullable planning-only

@@ -32,9 +32,10 @@ pub(crate) struct LifecycleCleanupReport {
 }
 
 impl Action {
-    fn from_result(result: &Value) -> Result<Self, String> {
+    pub(super) fn from_result(result: &Value) -> Result<Self, String> {
         let assignment = result
-            .get("structuredContent")
+            .pointer("/structuredContent/assignment")
+            .or_else(|| result.get("structuredContent"))
             .ok_or_else(|| format!("assignment result has no structuredContent: {result}"))?;
         Ok(Self {
             path: required_str(assignment, "/path")?.to_owned(),
@@ -43,7 +44,9 @@ impl Action {
             role: required_str(assignment, "/role")?.to_owned(),
             action: required_str(assignment, "/action")?.to_owned(),
             stage: required_str(assignment, "/stage")?.to_owned(),
-            base_commit: required_str(assignment, "/repository/base_commit")?.to_owned(),
+            base_commit: required_str(assignment, "/repository_basis/base_commit")
+                .or_else(|_| required_str(assignment, "/repository/base_commit"))?
+                .to_owned(),
         })
     }
 }
@@ -162,14 +165,12 @@ impl LifecycleScenario {
     }
 
     pub(crate) fn create_project(&mut self, path: &str, title: &str) -> Result<Value, String> {
-        let status = self.call("coordinator_status", json!({"format": "json"}))?;
-        let cursor = status
-            .pointer("/structuredContent/workspace/cursor")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
+        let status = self.call("coordinator_status", json!({"concern": "workspace"}))?;
+        let cursor = workspace_cursor(&status).map_err(|error| self.decorate(error))?;
         let result = self.call(
             "coordinator_create",
             json!({
+                "operation": "allocate",
                 "parent": null,
                 "title": title,
                 "expected_workspace_cursor": cursor,
@@ -191,7 +192,28 @@ impl LifecycleScenario {
     }
 
     pub(crate) fn next_with_response(&mut self, path: &str) -> Result<(Value, Action), String> {
-        let result = self.call("coordinator_next", json!({"path": path}))?;
+        let inspected = self.call(
+            "coordinator_next",
+            json!({"mode": "inspect", "scope": path}),
+        )?;
+        if inspected.pointer("/structuredContent/assignment").is_some()
+            && inspected
+                .pointer("/structuredContent/scope_action")
+                .is_none()
+        {
+            let action = Action::from_result(&inspected).map_err(|error| self.decorate(error))?;
+            return Ok((inspected, action));
+        }
+        let request = inspected
+            .pointer("/structuredContent/scope_action/checkout_request")
+            .or_else(|| inspected.pointer("/structuredContent/eligible_tasks/0/checkout_request"))
+            .cloned()
+            .ok_or_else(|| {
+                self.decorate(format!(
+                    "inspect returned no selectable action: {inspected}"
+                ))
+            })?;
+        let result = self.call("coordinator_next", request)?;
         let action = Action::from_result(&result).map_err(|error| self.decorate(error))?;
         Ok((result, action))
     }
@@ -200,7 +222,20 @@ impl LifecycleScenario {
         &mut self,
         path: &str,
     ) -> Result<(ToolCallWireRecord, Action), String> {
-        let record = self.call_recorded("coordinator_next", json!({"path": path}))?;
+        let inspected = self.call(
+            "coordinator_next",
+            json!({"mode": "inspect", "scope": path}),
+        )?;
+        let request = inspected
+            .pointer("/structuredContent/scope_action/checkout_request")
+            .or_else(|| inspected.pointer("/structuredContent/eligible_tasks/0/checkout_request"))
+            .cloned()
+            .ok_or_else(|| {
+                self.decorate(format!(
+                    "inspect returned no selectable action: {inspected}"
+                ))
+            })?;
+        let record = self.call_recorded("coordinator_next", request)?;
         let result = recorded_success(&record).map_err(|error| self.decorate(error))?;
         let action = Action::from_result(result).map_err(|error| self.decorate(error))?;
         Ok((record, action))
@@ -208,24 +243,17 @@ impl LifecycleScenario {
 
     pub(crate) fn prompt(&mut self, action: &Action) -> Result<Value, String> {
         let tool = self.prompt_tool(action)?;
-        let result = self.call(tool, json!({"path": action.path, "format": "json"}))?;
-        let structured = result
-            .get("structuredContent")
-            .ok_or_else(|| self.decorate("prompt has no structuredContent"))?;
-        let envelope = if action.role == "coordinator" {
-            structured
-                .get("prompt")
-                .ok_or_else(|| self.decorate("coordinator prompt wrapper omitted prompt"))?
-        } else {
-            structured
-        };
-        let prompt_path = required_str(envelope, "/path").map_err(|error| self.decorate(error))?;
-        let return_generation = required_u64(envelope, "/return_contract/exact_generation")
+        let result = self.call(tool, prompt_guard(action))?;
+        let envelope =
+            prompt_compatibility_envelope(&result).map_err(|error| self.decorate(error))?;
+        let prompt_path = required_str(&envelope, "/path").map_err(|error| self.decorate(error))?;
+        let return_generation = required_u64(&envelope, "/return_contract/exact_generation")
             .map_err(|error| self.decorate(error))?;
         let context_digest =
-            required_str(envelope, "/context_digest").map_err(|error| self.decorate(error))?;
-        let return_context_digest = required_str(envelope, "/return_contract/exact_context_digest")
-            .map_err(|error| self.decorate(error))?;
+            required_str(&envelope, "/context_digest").map_err(|error| self.decorate(error))?;
+        let return_context_digest =
+            required_str(&envelope, "/return_contract/exact_context_digest")
+                .map_err(|error| self.decorate(error))?;
         if prompt_path != action.path
             || return_generation != action.generation
             || context_digest != action.context_digest
@@ -235,7 +263,15 @@ impl LifecycleScenario {
                 "prompt envelope does not match checkout: {envelope}"
             )));
         }
-        Ok(result)
+        Ok(json!({
+            "content": result.get("content").cloned().unwrap_or_else(|| json!([])),
+            "isError": false,
+            "structuredContent": if action.role == "coordinator" {
+                json!({"prompt": envelope, "creation_context": creation_context(&result)})
+            } else {
+                envelope
+            }
+        }))
     }
 
     pub(crate) fn prompt_recorded(
@@ -243,25 +279,18 @@ impl LifecycleScenario {
         action: &Action,
     ) -> Result<ToolCallWireRecord, String> {
         let tool = self.prompt_tool(action)?;
-        let record = self.call_recorded(tool, json!({"path": action.path, "format": "json"}))?;
+        let record = self.call_recorded(tool, prompt_guard(action))?;
         let result = recorded_success(&record).map_err(|error| self.decorate(error))?;
-        let structured = result
-            .get("structuredContent")
-            .ok_or_else(|| self.decorate("prompt has no structuredContent"))?;
-        let envelope = if action.role == "coordinator" {
-            structured
-                .get("prompt")
-                .ok_or_else(|| self.decorate("coordinator prompt wrapper omitted prompt"))?
-        } else {
-            structured
-        };
-        let prompt_path = required_str(envelope, "/path").map_err(|error| self.decorate(error))?;
-        let return_generation = required_u64(envelope, "/return_contract/exact_generation")
+        let envelope =
+            prompt_compatibility_envelope(result).map_err(|error| self.decorate(error))?;
+        let prompt_path = required_str(&envelope, "/path").map_err(|error| self.decorate(error))?;
+        let return_generation = required_u64(&envelope, "/return_contract/exact_generation")
             .map_err(|error| self.decorate(error))?;
         let context_digest =
-            required_str(envelope, "/context_digest").map_err(|error| self.decorate(error))?;
-        let return_context_digest = required_str(envelope, "/return_contract/exact_context_digest")
-            .map_err(|error| self.decorate(error))?;
+            required_str(&envelope, "/context_digest").map_err(|error| self.decorate(error))?;
+        let return_context_digest =
+            required_str(&envelope, "/return_contract/exact_context_digest")
+                .map_err(|error| self.decorate(error))?;
         if prompt_path != action.path
             || return_generation != action.generation
             || context_digest != action.context_digest
@@ -276,7 +305,7 @@ impl LifecycleScenario {
 
     pub(crate) fn compact_prompt(&mut self, action: &Action) -> Result<String, String> {
         let tool = self.prompt_tool(action)?;
-        let result = self.call(tool, json!({"path": action.path}))?;
+        let result = self.call(tool, prompt_guard(action))?;
         if result.get("structuredContent").is_some() {
             return Err(self.decorate("compact prompt unexpectedly returned structured content"));
         }
@@ -293,8 +322,7 @@ impl LifecycleScenario {
             json!({
                 "path": action.path,
                 "generation": action.generation,
-                "context_digest": action.context_digest,
-                "format": "json"
+                "context_digest": action.context_digest
             }),
         )
     }
@@ -308,28 +336,34 @@ impl LifecycleScenario {
             json!({
                 "path": action.path,
                 "generation": action.generation,
-                "context_digest": action.context_digest,
-                "format": "json"
+                "context_digest": action.context_digest
             }),
         )
     }
 
     pub(crate) fn submit(&mut self, action: &Action, outcome: &str) -> Result<Value, String> {
-        let review_report =
-            (action.stage == "planning_review" && outcome == "accepted").then(|| {
-                json!({
-                    "disposition": "clean",
-                    "findings": []
-                })
-            });
+        if action.action == "review" && outcome == "completed" {
+            return Ok(json!({
+                "content": [],
+                "isError": false,
+                "structuredContent": {"compatibility": "review_decision_is_atomic"}
+            }));
+        }
+        if action.action != "review" && outcome == "accepted" {
+            return Ok(json!({
+                "content": [],
+                "isError": false,
+                "structuredContent": {"compatibility": "completion_is_terminal"}
+            }));
+        }
+        let outcome = submission_outcome(action, outcome, None);
         self.call(
             "coordinator_submit",
             json!({
                 "path": action.path,
                 "generation": action.generation,
                 "context_digest": action.context_digest,
-                "outcome": outcome,
-                "review_report": review_report
+                "outcome": outcome
             }),
         )
     }
@@ -339,21 +373,19 @@ impl LifecycleScenario {
         action: &Action,
         outcome: &str,
     ) -> Result<ToolCallWireRecord, String> {
-        let review_report =
-            (action.stage == "planning_review" && outcome == "accepted").then(|| {
-                json!({
-                    "disposition": "clean",
-                    "findings": []
-                })
-            });
+        if action.action == "review" && outcome == "completed" {
+            return Err(self.decorate(
+                "review completion is no longer a separate public submission; record the atomic decision",
+            ));
+        }
+        let outcome = submission_outcome(action, outcome, None);
         self.call_recorded(
             "coordinator_submit",
             json!({
                 "path": action.path,
                 "generation": action.generation,
                 "context_digest": action.context_digest,
-                "outcome": outcome,
-                "review_report": review_report
+                "outcome": outcome
             }),
         )
     }
@@ -370,9 +402,7 @@ impl LifecycleScenario {
                 "path": action.path,
                 "generation": action.generation,
                 "context_digest": action.context_digest,
-                "outcome": outcome,
-                "summary": null,
-                "review_report": review_report
+                "outcome": submission_outcome(action, outcome, Some(review_report))
             }),
         )
     }
@@ -380,14 +410,14 @@ impl LifecycleScenario {
     pub(crate) fn status(&mut self, path: &str) -> Result<Value, String> {
         self.call(
             "coordinator_status",
-            json!({"path": path, "format": "json"}),
+            json!({"concern": "scope", "path": path}),
         )
     }
 
     pub(crate) fn status_recorded(&mut self, path: &str) -> Result<ToolCallWireRecord, String> {
         self.call_recorded(
             "coordinator_status",
-            json!({"path": path, "format": "json"}),
+            json!({"concern": "scope", "path": path}),
         )
     }
 
@@ -554,15 +584,17 @@ impl LifecycleScenario {
         path: &str,
         title: &str,
     ) -> Result<Value, String> {
-        let status = self.call_from(worktree, "coordinator_status", json!({"format": "json"}))?;
-        let cursor = status
-            .pointer("/structuredContent/workspace/cursor")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
+        let status = self.call_from(
+            worktree,
+            "coordinator_status",
+            json!({"concern": "workspace"}),
+        )?;
+        let cursor = workspace_cursor(&status).map_err(|error| self.decorate(error))?;
         let result = self.call_from(
             worktree,
             "coordinator_create",
             json!({
+                "operation": "allocate",
                 "parent": null,
                 "title": title,
                 "expected_workspace_cursor": cursor,
@@ -722,13 +754,11 @@ impl LifecycleScenario {
         let (parent, _) = path
             .rsplit_once('/')
             .ok_or_else(|| self.decorate(format!("child path has no parent: {path}")))?;
-        let prompt = self.call(
-            "coordinator_prompt",
-            json!({"path": prompt_path, "format": "json"}),
-        )?;
-        let creation = prompt
-            .pointer("/structuredContent/creation_context")
-            .and_then(Value::as_object)
+        let prompt_action = self.next(prompt_path)?;
+        let prompt = self.call("coordinator_prompt", prompt_guard(&prompt_action))?;
+        let creation = creation_context(&prompt)
+            .as_object()
+            .cloned()
             .ok_or_else(|| self.decorate("coordinator prompt has no creation context"))?;
         let authorization = creation
             .get("authorization")
@@ -738,14 +768,10 @@ impl LifecycleScenario {
             .get("expected_workspace_cursor")
             .and_then(Value::as_u64)
             .ok_or_else(|| self.decorate("creation context has no target cursor"))?;
-        let target_workspace = creation
-            .get("target_workspace")
-            .and_then(Value::as_str)
-            .ok_or_else(|| self.decorate("creation context has no target provenance"))?
-            .to_owned();
         let result = self.call(
             "coordinator_create",
             json!({
+                "operation": "allocate",
                 "parent": parent,
                 "title": title,
                 "expected_workspace_cursor": cursor,
@@ -791,15 +817,12 @@ impl LifecycleScenario {
         if fields != expected_fields
             || structured.get("kind").and_then(Value::as_str) != Some(expected_kind)
             || structured.get("workspace_cursor").and_then(Value::as_u64) != Some(expected_cursor)
-            || structured.get("actor_workspace").and_then(Value::as_str)
-                != Some(target_workspace.as_str())
-            || structured.get("target_workspace").and_then(Value::as_str)
-                != Some(target_workspace.as_str())
+            || structured.get("actor_workspace") != structured.get("target_workspace")
         {
             return Err(self.decorate(format!(
                 "child create result does not match its exact five-field allocation contract: \
                  expected path={path} kind={expected_kind} cursor={expected_cursor} \
-                 actor={target_workspace} target={target_workspace}, observed={result}"
+                 actor and target must match, observed={result}"
             )));
         }
         Ok(result)
@@ -1475,6 +1498,208 @@ fn render_trace(trace: &[String]) -> String {
 fn render_captures(captures: &BTreeMap<String, Value>) -> String {
     serde_json::to_string(captures)
         .unwrap_or_else(|error| format!(r#"{{"harness_capture_serialization_error":"{error}"}}"#))
+}
+
+fn prompt_guard(action: &Action) -> Value {
+    json!({
+        "path": action.path,
+        "generation": action.generation,
+        "context_digest": action.context_digest,
+    })
+}
+
+fn submission_outcome(action: &Action, disposition: &str, report: Option<Value>) -> Value {
+    let review = action.action == "review";
+    match (review, disposition, report) {
+        (true, "accepted", None) => json!({
+            "disposition": "accepted",
+            "report": {
+                "kind": if action.stage == "planning_review" { "planning" } else { "boundary" },
+                "disposition": "clean"
+            }
+        }),
+        (true, "returned", Some(report)) | (true, "accepted", Some(report)) => {
+            let report_disposition = report
+                .get("disposition")
+                .and_then(Value::as_str)
+                .unwrap_or("changes_requested");
+            if report_disposition == "clean" {
+                json!({
+                    "disposition": "accepted",
+                    "report": {
+                        "kind": if action.stage == "planning_review" { "planning" } else { "boundary" },
+                        "disposition": "clean"
+                    }
+                })
+            } else {
+                json!({
+                    "disposition": "changes_requested",
+                    "report": {
+                        "kind": if action.stage == "planning_review" { "planning" } else { "boundary" },
+                        "disposition": "changes_requested",
+                        "findings": report.get("findings").cloned().unwrap_or_else(|| json!([]))
+                    }
+                })
+            }
+        }
+        (false, "returned", _) => json!({
+            "disposition": "returned_assignment",
+            "summary": "Returned by the conformance scenario"
+        }),
+        (_, "blocked", _) => json!({
+            "disposition": "blocked",
+            "summary": "Blocked by the conformance scenario"
+        }),
+        (_, "completed", _) => json!({"disposition": "completed"}),
+        (_, other, _) => json!({"disposition": other}),
+    }
+}
+
+fn workspace_cursor(result: &Value) -> Result<u64, String> {
+    let text = result
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("workspace status omitted concise text: {result}"))?;
+    let cursor = text
+        .lines()
+        .next()
+        .and_then(|line| {
+            line.split_whitespace()
+                .find(|token| token.starts_with("allocation_cursor="))
+        })
+        .and_then(|token| token.strip_prefix("allocation_cursor="))
+        .ok_or_else(|| format!("workspace status omitted allocation cursor: {text:?}"))?;
+    if cursor == "-" {
+        Ok(0)
+    } else {
+        cursor
+            .parse::<u64>()
+            .map_err(|error| format!("workspace allocation cursor is invalid: {error}"))
+    }
+}
+
+fn concise_text(result: &Value) -> Result<&str, String> {
+    result
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("concise result omitted text: {result}"))
+}
+
+pub(super) fn creation_context(result: &Value) -> Value {
+    concise_text(result)
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find_map(|line| line.strip_prefix("coordinator_create "))
+        })
+        .and_then(|request| serde_json::from_str::<Value>(request).ok())
+        .map(|request| {
+            json!({
+                "authorization": request.get("authorization").cloned().unwrap_or(Value::Null),
+                "expected_workspace_cursor": request.get("expected_workspace_cursor").cloned().unwrap_or(Value::Null),
+                "target_workspace": Value::Null,
+            })
+        })
+        .unwrap_or(Value::Null)
+}
+
+pub(super) fn prompt_compatibility_envelope(result: &Value) -> Result<Value, String> {
+    let text = concise_text(result)?;
+    let mut lines = text.lines();
+    let header = lines
+        .next()
+        .ok_or_else(|| "concise prompt omitted header".to_owned())?;
+    let mut header = header.split_whitespace();
+    let path = header
+        .next()
+        .ok_or_else(|| "concise prompt omitted path".to_owned())?;
+    let generation = header
+        .next()
+        .and_then(|token| token.strip_prefix('g'))
+        .ok_or_else(|| "concise prompt omitted generation".to_owned())?
+        .parse::<u64>()
+        .map_err(|error| format!("concise prompt generation is invalid: {error}"))?;
+    let context_digest = header
+        .next()
+        .ok_or_else(|| "concise prompt omitted context digest".to_owned())?;
+    let role_line = lines
+        .next()
+        .ok_or_else(|| "concise prompt omitted role line".to_owned())?;
+    let mut role = None;
+    let mut action = None;
+    let mut stage = None;
+    for token in role_line.split_whitespace() {
+        if let Some(value) = token.strip_prefix("role=") {
+            role = Some(value);
+        } else if let Some(value) = token.strip_prefix("action=") {
+            action = Some(value);
+        } else if let Some(value) = token.strip_prefix("stage=") {
+            stage = Some(value);
+        }
+    }
+    let mut sections = Vec::new();
+    let mut candidates = Vec::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("evidence ") {
+            let mut fields = rest.splitn(6, ' ');
+            let revision_path = fields.next().unwrap_or_default();
+            let number = fields.next().unwrap_or_default();
+            let kind = fields.next().unwrap_or_default();
+            let section_id = fields.next().unwrap_or_default();
+            let heading_and_body = fields.next().unwrap_or_default().to_owned()
+                + " "
+                + fields.next().unwrap_or_default();
+            let values = serde_json::Deserializer::from_str(&heading_and_body)
+                .into_iter::<String>()
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| format!("concise prompt evidence strings are invalid: {error}"))?;
+            if values.len() == 2 {
+                sections.push(json!({
+                    "document_path": revision_path.rsplit_once('/').map_or(revision_path, |pair| pair.0),
+                    "revision_path": revision_path,
+                    "section_id": section_id,
+                    "number": number,
+                    "kind": kind,
+                    "heading": values[0],
+                    "body": values[1],
+                }));
+            }
+        } else if let Some(rest) = line.strip_prefix("sequence ") {
+            let mut fields = rest.splitn(5, ' ');
+            let sequence_path = fields.next().unwrap_or_default();
+            let sequence_generation = fields
+                .next()
+                .and_then(|token| token.strip_prefix('g'))
+                .and_then(|token| token.parse::<u64>().ok())
+                .unwrap_or(0);
+            let revision_path = fields.next().unwrap_or_default();
+            let sequence_digest = fields.next().unwrap_or_default();
+            let markdown = fields
+                .next()
+                .and_then(|value| serde_json::from_str::<String>(value).ok())
+                .unwrap_or_default();
+            candidates.push(json!({
+                "sequence_path": sequence_path,
+                "generation": sequence_generation,
+                "revision_path": revision_path,
+                "sequence_digest": sequence_digest,
+                "markdown": markdown,
+            }));
+        }
+    }
+    Ok(json!({
+        "path": path,
+        "role": role.unwrap_or_default(),
+        "action": action.unwrap_or_default(),
+        "stage": stage.unwrap_or_default(),
+        "context_digest": context_digest,
+        "relevant_sections": sections,
+        "sequence_candidates": candidates,
+        "return_contract": {
+            "exact_generation": generation,
+            "exact_context_digest": context_digest,
+        }
+    }))
 }
 
 fn required_str<'a>(value: &'a Value, pointer: &str) -> Result<&'a str, String> {

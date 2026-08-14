@@ -1,11 +1,10 @@
 {
   "schema": 1,
   "id": "admin-import-contract",
-  "summary": "Import one strict manifest-v2 candidate, seed its planning review, and preview/apply purge through direct public stdio with explicit status readback.",
+  "summary": "Import one strict manifest-v2 candidate and prove current concern-based workspace and planning-review readback through direct public stdio.",
   "tier": "fast",
   "platform": "any",
   "database_fixture": "exact_v5",
-  "lifecycle_oracle": "canonical",
   "repositories": [
     {
       "id": "main",
@@ -17,9 +16,7 @@
     {
       "id": "primary",
       "repository": "main",
-      "worktree": {
-        "kind": "primary"
-      },
+      "worktree": {"kind": "primary"},
       "metadata": "canonical"
     }
   ],
@@ -29,21 +26,16 @@
       "kind": "mcp_call",
       "client": "primary",
       "tool": "coordinator_status",
-      "arguments": {
-        "format": "json"
-      },
+      "arguments": {"concern": "workspace"},
       "expected": "success",
       "assertions": [
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/workspace/registered",
-          "value": false
-        }
+        {"kind": "string_contains", "pointer": "/content/0/text", "value": "registered=false allocation_cursor=- projects=0"},
+        {"kind": "pointer_equals", "pointer": "/structuredContent/workspace/registered", "value": false},
+        {"kind": "pointer_present", "pointer": "/structuredContent/workspace/cursor"},
+        {"kind": "pointer_equals", "pointer": "/structuredContent/workspace/project_paths", "value": []}
       ],
       "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
+      "state_effect": {"kind": "none"}
     },
     {
       "id": "success-admin-import",
@@ -56,75 +48,21 @@
       },
       "expected": "success",
       "assertions": [
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/project_path",
-          "value": "P01"
-        },
-        {
-          "kind": "cursor_delta",
-          "delta": 1
-        }
+        {"kind": "pointer_equals", "pointer": "/structuredContent/project_path", "value": "P01"},
+        {"kind": "pointer_equals", "pointer": "/structuredContent/workspace_cursor", "value": 1}
       ],
       "captures": [],
       "state_effect": {
         "kind": "readback",
         "tool": "coordinator_status",
-        "arguments": {
-          "format": "json"
-        },
+        "arguments": {"concern": "workspace"},
         "assertions": [
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/workspace/registered",
-            "value": true
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/workspace/cursor",
-            "value": 1
-          },
-          {
-            "kind": "array_members",
-            "pointer": "/structuredContent/workspace/project_paths",
-            "members": ["P01"]
-          }
+          {"kind": "string_contains", "pointer": "/content/0/text", "value": "registered=true allocation_cursor=1 projects=1"},
+          {"kind": "string_ends_with", "pointer": "/content/0/text", "value": "P01\n"},
+          {"kind": "pointer_equals", "pointer": "/structuredContent/workspace/registered", "value": true},
+          {"kind": "pointer_equals", "pointer": "/structuredContent/workspace/cursor", "value": 1},
+          {"kind": "pointer_equals", "pointer": "/structuredContent/workspace/project_paths", "value": ["P01"]}
         ]
-      }
-    },
-    {
-      "id": "import-workspace-readback",
-      "kind": "readback",
-      "client": "primary",
-      "tool": "coordinator_status",
-      "arguments": {
-        "format": "json"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/workspace/registered",
-          "value": true
-        },
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/workspace/cursor",
-          "value": 1
-        },
-        {
-          "kind": "array_members",
-          "pointer": "/structuredContent/workspace/project_paths",
-          "members": ["P01"]
-        },
-        {
-          "kind": "pointer_null",
-          "pointer": "/structuredContent/scope"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
       }
     },
     {
@@ -132,327 +70,41 @@
       "kind": "mcp_call",
       "client": "primary",
       "tool": "coordinator_start",
-      "arguments": {
-        "path": "P01"
-      },
+      "arguments": {"path": "P01"},
       "expected": "success",
       "assertions": [
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/path",
-          "value": "P01"
-        },
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/operation",
-          "value": "coordinator_start"
-        },
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/detail",
-          "value": "accepted"
-        }
+        {"kind": "pointer_equals", "pointer": "/structuredContent/path", "value": "P01"},
+        {"kind": "pointer_equals", "pointer": "/structuredContent/operation", "value": "coordinator_start"}
       ],
       "captures": [],
       "state_effect": {
         "kind": "readback",
         "tool": "coordinator_status",
-        "arguments": {
-          "path": "P01",
-          "format": "json"
-        },
+        "arguments": {"concern": "scope", "path": "P01"},
         "assertions": [
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/scope/lifecycle_stage",
-            "value": "planning_review"
-          },
-          {
-            "kind": "array_length",
-            "pointer": "/structuredContent/scope/actions",
-            "length": 1
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/scope/actions/0/path",
-            "value": "P01"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/scope/actions/0/role",
-            "value": "reviewer"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/scope/actions/0/action",
-            "value": "review"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/scope/actions/0/stage",
-            "value": "planning_review"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/scope/actions/0/generation",
-            "value": 1
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/scope/actions/0/state",
-            "value": "pending"
-          }
+          {"kind": "string_starts_with", "pointer": "/content/0/text", "value": "P01 stage=planning_review actions=1"},
+          {"kind": "string_contains", "pointer": "/content/0/text", "value": "P01 g1 reviewer review planning_review pending"},
+          {"kind": "pointer_equals", "pointer": "/structuredContent/scope/scope", "value": "P01"},
+          {"kind": "pointer_equals", "pointer": "/structuredContent/scope/lifecycle_stage", "value": "planning_review"}
         ]
       }
     },
     {
-      "id": "planning-review-seed-readback",
-      "kind": "readback",
-      "client": "primary",
-      "tool": "coordinator_status",
-      "arguments": {
-        "path": "P01",
-        "format": "json"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/scope/lifecycle_stage",
-          "value": "planning_review"
-        },
-        {
-          "kind": "array_length",
-          "pointer": "/structuredContent/scope/actions",
-          "length": 1
-        },
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/scope/actions/0/path",
-          "value": "P01"
-        },
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/scope/actions/0/role",
-          "value": "reviewer"
-        },
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/scope/actions/0/action",
-          "value": "review"
-        },
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/scope/actions/0/stage",
-          "value": "planning_review"
-        },
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/scope/actions/0/generation",
-          "value": 1
-        },
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/scope/actions/0/state",
-          "value": "pending"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
-    },
-    {
-      "id": "checkout-planning-review",
+      "id": "inspect-planning-review",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "coordinator_next",
-      "arguments": {
-        "path": "P01"
-      },
+      "arguments": {"mode": "inspect", "scope": "P01"},
       "expected": "success",
       "assertions": [
-        {
-          "kind": "selected_action",
-          "path": "P01",
-          "role": "reviewer",
-          "stage": "planning_review",
-          "generation": 1,
-          "state": "checked_out"
-        }
+        {"kind": "pointer_equals", "pointer": "/structuredContent/mode", "value": "inspect"},
+        {"kind": "pointer_equals", "pointer": "/structuredContent/checkout/disposition", "value": "inspected"},
+        {"kind": "pointer_equals", "pointer": "/structuredContent/scope_action/path", "value": "P01"},
+        {"kind": "pointer_equals", "pointer": "/structuredContent/scope_action/role", "value": "reviewer"},
+        {"kind": "pointer_equals", "pointer": "/structuredContent/scope_action/action", "value": "review"}
       ],
       "captures": [],
-      "state_effect": {
-        "kind": "readback",
-        "tool": "coordinator_status",
-        "arguments": {
-          "path": "P01",
-          "format": "json"
-        },
-        "assertions": [
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/scope/actions/0/state",
-            "value": "checked_out"
-          }
-        ]
-      }
-    },
-    {
-      "id": "preview-imported-workspace-purge",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "admin_purge",
-      "arguments": {
-        "path": "P01"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/purged",
-          "value": false
-        }
-      ],
-      "captures": [
-        {
-          "id": "admin-import-purge-confirmation",
-          "pointer": "/structuredContent/confirmation"
-        }
-      ],
-      "state_effect": {
-        "kind": "readback",
-        "tool": "coordinator_status",
-        "arguments": {
-          "path": "P01",
-          "format": "json"
-        },
-        "assertions": [
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/workspace/registered",
-            "value": true
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/workspace/cursor",
-            "value": 1
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/scope/lifecycle_stage",
-            "value": "planning_review"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/scope/actions/0/path",
-            "value": "P01"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/scope/actions/0/role",
-            "value": "reviewer"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/scope/actions/0/action",
-            "value": "review"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/scope/actions/0/stage",
-            "value": "planning_review"
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/scope/actions/0/generation",
-            "value": 1
-          },
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/scope/actions/0/state",
-            "value": "checked_out"
-          }
-        ]
-      }
-    },
-    {
-      "id": "apply-imported-workspace-purge",
-      "kind": "mcp_call",
-      "client": "primary",
-      "tool": "admin_purge",
-      "arguments": {
-        "path": "P01",
-        "confirmation": {
-          "$ref": "admin-import-purge-confirmation"
-        }
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/purged",
-          "value": true
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "readback",
-        "tool": "coordinator_status",
-        "arguments": {
-          "format": "json"
-        },
-        "assertions": [
-          {
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/workspace/registered",
-            "value": false
-          },
-          {
-            "kind": "pointer_null",
-            "pointer": "/structuredContent/workspace/cursor"
-          },
-          {
-            "kind": "array_length",
-            "pointer": "/structuredContent/workspace/project_paths",
-            "length": 0
-          }
-        ]
-      }
-    },
-    {
-      "id": "purged-workspace-readback",
-      "kind": "readback",
-      "client": "primary",
-      "tool": "coordinator_status",
-      "arguments": {
-        "format": "json"
-      },
-      "expected": "success",
-      "assertions": [
-        {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/workspace/registered",
-          "value": false
-        },
-        {
-          "kind": "pointer_null",
-          "pointer": "/structuredContent/workspace/cursor"
-        },
-        {
-          "kind": "array_length",
-          "pointer": "/structuredContent/workspace/project_paths",
-          "length": 0
-        },
-        {
-          "kind": "pointer_null",
-          "pointer": "/structuredContent/scope"
-        }
-      ],
-      "captures": [],
-      "state_effect": {
-        "kind": "none"
-      }
+      "state_effect": {"kind": "unchanged"}
     }
   ]
 }

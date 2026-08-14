@@ -41,7 +41,7 @@ See [coordination authority](docs/coordination-authority.md), the
 
 The current local schema identity is `surgeist-agent:coordination:v8`, with
 compiled schema contract digest
-`sha256:f54a5fd463dddee4036a11bc3f4d3fac8c95a5fc4ccb4972ae377307a1982d35`.
+`sha256:17d9c371e8f6e8dbe0750bb18088c3312de7f9eb2823d8ece833e0c08f7d6306`.
 A completely absent database family initializes directly as that exact catalog.
 Every pre-v8, partial, extra, altered, future, unavailable, or corrupt family
 fails closed without migration, reset, overwrite, or a published store/runtime
@@ -104,8 +104,9 @@ rows and one complete `--next` JSON request; read emits exact byte-counted UTF-8
 body frames. `tools/list` remains the descriptor/schema authority, while
 `tool_help` provides semantic purpose, example, precondition, effect, recovery,
 and related tools without a structured mirror or prescriptive next action.
-Unconverted status, prompts, verification, dashboard reads, and generation
-apply remain explicitly transitional structured surfaces until C07. The development binary exposes the same contract
+Workspace, scope, and review-record status plus all three prompts are concise-only;
+recovery status, verification, dashboard reads, and generation apply are structured-only.
+Every successful operation has exactly one representation. The development binary exposes the same contract
 through an operation name followed by `--help`. Role prompts and submissions retain their exact
 generation and context digest.
 
@@ -143,18 +144,19 @@ and verification cancellation synchronously reap or retain ownership until peers
 readers, leases, writers, and child processes are terminal. The v8 persistence
 catalog and all 28 tool semantics are identical through leaders and followers.
 
-At the planning-review decision boundary, `coordinator_submit` requires a closed
-`review_report`. An accepted decision carries `disposition: "clean"` with no
-findings; a returned decision carries `disposition: "changes_requested"` with
-one through 64 findings. Decision `summary` must be omitted or JSON null. The
-normal clean flow first completes the review assignment without a report, then
-submits the accepted clean decision; changes requested returns the checked-out
-assignment directly. Each finding
+At every review-decision boundary, `coordinator_submit` records one atomic
+decision from the checked-out assignment. Planning review has no sequence-level
+review action: it accepts or returns the frozen project planning snapshot and
+its sequence candidates. An accepted decision uses `outcome.disposition:
+"accepted"` with a clean `planning` or `boundary` report; a changes-requested
+decision uses `outcome.disposition: "changes_requested"` with one through 64
+findings. `completed` is forbidden for review assignments. Each planning finding
 targets an immutable revision and section from the assignment's frozen planning
 snapshot and carries a severity, bounded summary, and bounded detail. The server
 normalizes finding order, owns evidence and finding identities, and returns a
-`review_report` receipt containing `evidence_id`, `snapshot_id`, `disposition`,
-and normalized `finding_ids`.
+`review_receipt` inside the complete submit receipt, including the frozen basis,
+evidence identity, normalized finding identities and targets, invalidation, and
+reseed effects.
 
 Repeating the same normalized decision for the same path, generation, and
 context digest returns the original byte-equivalent structured result, including
@@ -169,15 +171,24 @@ planning reviewer is deliberately report-free. It returns
 `planning_review_administratively_returned`, creates no review evidence or
 findings, and has no review receipt.
 
-Scoped JSON `coordinator_status` also returns `scope.review_records`, with
-independent finding and evidence pages pinned to the returned role-ledger
-`review_cursor`. Omitted or JSON-null `review_page` starts at both null item
-cursors with limit 128; a non-null page object is accepted only with a canonical
-path and `"format": "json"`. Continue with the returned cursor, or restart with
-that still-current cursor and null item cursors. A role mutation makes the
-cursor stale and returns retryable `stale_review_cursor`, requiring a fresh
-first page. Review rows retain explicit report associations and nullable legacy
-links without inferring historical attribution.
+`coordinator_status` selects exactly one concern. `workspace`, `scope`, and
+`review_records` are bounded concise-only reads; `recovery` is structured-only.
+Review-record pages pin independent finding and evidence traversal to one
+`review_cursor`; omit the whole `page` object for the first page and copy the
+complete `--next coordinator_status` request unchanged. A role mutation makes
+that cursor stale and returns retryable `stale_review_cursor`.
+
+The central loop is inspect, select, prompt, verify, submit, and inspect again.
+`coordinator_next` inspection is read-only and returns every bounded eligible
+task plus any current scope action and ready cycle-materialization affordance.
+Checkout revalidates and reserves only the copied selection. Independent task
+roots remain selectable while peers are in progress; task dependencies wait for
+accepted review receipts, not implementation completion. Boundary review closes
+at task, cycle, initiative, and project levels as applicable; sequences are
+planning evidence, never an independent review level. A ready sequence
+declaration becomes cycle work only through the exact `materialize_cycle`
+request returned by inspection. Exact retries return the original receipt;
+stale materialization bases write nothing and require fresh inspection.
 
 The existing `scope.findings` list is a deterministic current-only prefix of at
 most 128 rows. `finding_count` and `findings_truncated` describe the complete

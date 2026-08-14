@@ -3,8 +3,9 @@
 The dashboard does not redefine C03 concise reads. `document_search` and
 `document_read` use copyable guarded selectors and exact UTF-8 frames through
 MCP; `git_evidence` selects one aggregation, and preview, validation, and semantic
-help have no structured mirror. Dashboard, status, prompt, verification, issue,
-and generation-apply presentation remains explicitly transitional until C07.
+help have no structured mirror. Workspace, scope, and review-record status plus
+role prompts are concise-only; recovery, verification, issue detail, dashboard,
+and generation apply use their closed structured representations.
 
 `CoordinationRuntime` binds the dashboard only to a loopback address.
 `SURGEIST_DASHBOARD_ADDR` defaults to `127.0.0.1:0`, selecting an ephemeral
@@ -72,6 +73,13 @@ exact compiled 28-tool MCP
 surface; dashboard state is not lifecycle, review, or implementation authority,
 and issue text must first become canonical planning or an eligible normalized
 one-task brief before implementation.
+
+The selected project projection also shows only bounded current central-loop
+facts: eligible action summaries, current review level/state, and whether a
+reviewed cycle declaration has already materialized. These are read-only hints
+derived from the same server projection. The dashboard cannot inspect or
+checkout an action, accept a review, or materialize a cycle; those mutations
+remain exclusive to the guarded MCP operations.
 
 The MCP widget is served as
 `ui://surgeist/dashboard-launcher.html`. It accepts a bare canonical loopback

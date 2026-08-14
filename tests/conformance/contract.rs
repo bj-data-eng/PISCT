@@ -87,8 +87,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x3cab_87e8_ef1c_50cf,
-        0x083e_501b_8b25_d451,
+        0xfb17_75fb_1a5d_3305,
+        0x7c1b_9592_e5a6_61e7,
     ),
     expected_tool(
         "coordinator_edit",
@@ -114,8 +114,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x145f_5730_4638_59b5,
-        0xab73_673d_ac51_6ed9,
+        0x7b93_007a_2a55_529b,
+        0x68b6_0419_3c8e_a2cc,
     ),
     expected_tool(
         "coordinator_prompt",
@@ -123,8 +123,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x377f_cb81_945b_0dc5,
-        0xea82_08b2_1564_1635,
+        0x4e62_6e32_9583_7e6d,
+        0x7334_657c_31b3_adf3,
     ),
     expected_tool(
         "coordinator_publish",
@@ -159,8 +159,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x9711_095d_bd7d_7393,
-        0x883c_d373_d44f_debb,
+        0x7453_de9c_87a5_af0b,
+        0x77f6_411d_1466_08d1,
     ),
     expected_tool(
         "coordinator_submit",
@@ -168,8 +168,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         false,
         false,
-        0xb0b3_c4e4_eeb1_6fae,
-        0x711c_e910_63de_efce,
+        0xd738_c39f_2a78_a40e,
+        0x874a_96bd_ca4c_21c5,
     ),
     expected_tool(
         "coordinator_verify",
@@ -177,7 +177,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0xd651_1565_c9e9_9acf,
+        0xa948_129c_9f67_6137,
         0x8a99_ac48_220f_1b59,
     ),
     expected_tool(
@@ -258,8 +258,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x7825_79c7_b05b_9b42,
-        0x981f_4405_aa92_3971,
+        0x3786_13e2_c69f_645f,
+        0x5ea4_dfcf_f24d_456f,
     ),
     expected_tool(
         "reviewer_verify",
@@ -267,7 +267,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0xd191_c386_d35f_656c,
+        0x752d_1082_df97_b5a6,
         0x9382_d64d_2758_3f2a,
     ),
     expected_tool(
@@ -285,8 +285,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x4991_1774_b47e_64c8,
-        0x247c_815a_846b_7f4a,
+        0x0d3a_ddb9_5091_cec9,
+        0x0b0b_741e_1e3a_db2c,
     ),
     expected_tool(
         "worker_verify",
@@ -294,7 +294,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x3062_55fc_b911_b178,
+        0x9b54_2245_a540_9e04,
         0x97d0_1e4e_4260_a2c0,
     ),
 ];
@@ -399,11 +399,16 @@ pub(crate) fn validate_discovery(
             None if matches!(
                 name,
                 "commit_validate"
+                    | "coordinator_generate"
+                    | "coordinator_prompt"
+                    | "coordinator_status"
                     | "document_read"
                     | "document_search"
                     | "git_evidence"
                     | "issue_search"
+                    | "reviewer_prompt"
                     | "tool_help"
+                    | "worker_prompt"
             ) => {}
             None => return Err(format!("{name} omitted outputSchema")),
         }
@@ -576,216 +581,78 @@ pub(crate) fn validate_structured_review_shapes(tools_result: &Value) -> Result<
         .ok_or_else(|| "coordinator_submit omitted inputSchema".to_owned())?;
     require_property_names(
         submit_input,
-        &[
-            "context_digest",
-            "generation",
-            "outcome",
-            "path",
-            "review_report",
-            "summary",
-        ],
+        &["context_digest", "generation", "outcome", "path"],
         "coordinator_submit input",
     )?;
-    let report = object_schema_with_property(
-        submit_input
-            .get("properties")
-            .and_then(|properties| properties.get("review_report"))
-            .ok_or_else(|| "coordinator_submit input omitted review_report".to_owned())?,
-        "findings",
-    )?;
-    require_property_names(
-        report,
-        &["disposition", "findings"],
-        "coordinator_submit review_report",
-    )?;
     require_required_names(
-        report,
-        &["disposition", "findings"],
-        "coordinator_submit review_report",
+        submit_input,
+        &["context_digest", "generation", "outcome", "path"],
+        "coordinator_submit input",
     )?;
-    let finding = object_schema_with_property(
-        report
-            .pointer("/properties/findings/items")
-            .ok_or_else(|| "coordinator_submit report omitted finding items".to_owned())?,
+    let submit_schema = serde_json::to_string(submit_input)
+        .map_err(|error| format!("coordinator_submit schema encoding failed: {error}"))?;
+    for marker in [
+        "returned_assignment",
+        "changes_requested",
+        "task_generation",
         "revision_path",
-    )?;
-    require_property_names(
-        finding,
-        &[
-            "detail",
-            "revision_path",
-            "section_id",
-            "severity",
-            "summary",
-        ],
-        "coordinator_submit finding",
-    )?;
-    require_required_names(
-        finding,
-        &[
-            "detail",
-            "revision_path",
-            "section_id",
-            "severity",
-            "summary",
-        ],
-        "coordinator_submit finding",
-    )?;
-
+        "section_id",
+    ] {
+        if !submit_schema.contains(marker) {
+            return Err(format!("coordinator_submit closed union omitted {marker}"));
+        }
+    }
     let submit_output = submit
         .get("outputSchema")
         .ok_or_else(|| "coordinator_submit omitted outputSchema".to_owned())?;
-    let receipt = object_schema_with_property(
-        submit_output
-            .get("properties")
-            .and_then(|properties| properties.get("review_report"))
-            .ok_or_else(|| "coordinator_submit output omitted review_report".to_owned())?,
-        "evidence_id",
-    )?;
     require_property_names(
-        receipt,
-        &["disposition", "evidence_id", "finding_ids", "snapshot_id"],
-        "coordinator_submit review receipt",
-    )?;
-    require_required_names(
-        receipt,
-        &["disposition", "evidence_id", "finding_ids", "snapshot_id"],
-        "coordinator_submit review receipt",
+        submit_output,
+        &[
+            "after",
+            "assignment_id",
+            "before",
+            "generation",
+            "invalidated",
+            "operation",
+            "outcome",
+            "path",
+            "prompt_request",
+            "reseeded",
+            "review_receipt",
+            "workspace_cursor",
+        ],
+        "coordinator_submit output",
     )?;
 
     let status_input = status
         .get("inputSchema")
         .ok_or_else(|| "coordinator_status omitted inputSchema".to_owned())?;
-    require_property_names(
-        status_input,
-        &["format", "path", "review_page"],
-        "coordinator_status input",
-    )?;
-    let review_page = object_schema_with_property(
-        status_input
-            .get("properties")
-            .and_then(|properties| properties.get("review_page"))
-            .ok_or_else(|| "coordinator_status input omitted review_page".to_owned())?,
-        "finding_after",
-    )?;
-    require_property_names(
-        review_page,
-        &["evidence_after", "finding_after", "limit", "review_cursor"],
-        "coordinator_status review_page",
-    )?;
-    require_required_names(
-        review_page,
-        &["evidence_after", "finding_after", "limit", "review_cursor"],
-        "coordinator_status review_page",
-    )?;
-
-    let status_output = status
-        .get("outputSchema")
-        .ok_or_else(|| "coordinator_status omitted outputSchema".to_owned())?;
-    let scope = object_schema_with_property(
-        status_output
-            .get("properties")
-            .and_then(|properties| properties.get("scope"))
-            .ok_or_else(|| "coordinator_status output omitted scope".to_owned())?,
-        "review_records",
-    )?;
-    for property in [
-        "finding_count",
-        "findings_truncated",
-        "current_clean_evidence_count",
-        "current_changes_requested_evidence_count",
-        "reopen",
-    ] {
-        if !scope
-            .get("properties")
-            .and_then(Value::as_object)
-            .is_some_and(|properties| properties.contains_key(property))
-        {
-            return Err(format!("coordinator_status scope omitted {property}"));
+    let status_schema = serde_json::to_string(status_input)
+        .map_err(|error| format!("coordinator_status schema encoding failed: {error}"))?;
+    for concern in ["workspace", "scope", "review_records", "recovery"] {
+        if !status_schema.contains(concern) {
+            return Err(format!(
+                "coordinator_status concern union omitted {concern}"
+            ));
         }
     }
-    let records = object_schema_with_property(
-        scope
-            .get("properties")
-            .and_then(|properties| properties.get("review_records"))
-            .ok_or_else(|| "coordinator_status scope omitted review_records".to_owned())?,
+    for marker in [
         "review_cursor",
-    )?;
-    require_property_names(
-        records,
-        &["evidence", "findings", "review_cursor"],
-        "coordinator_status review_records",
-    )?;
-    require_required_names(
-        records,
-        &["evidence", "findings", "review_cursor"],
-        "coordinator_status review_records",
-    )?;
-    for page in ["findings", "evidence"] {
-        let page_schema = object_schema_with_property(
-            records
-                .get("properties")
-                .and_then(|properties| properties.get(page))
-                .ok_or_else(|| format!("review_records omitted {page}"))?,
-            "items",
-        )?;
-        require_property_names(
-            page_schema,
-            &["items", "next_after", "total"],
-            &format!("coordinator_status {page} page"),
-        )?;
-        require_required_names(
-            page_schema,
-            &["items", "next_after", "total"],
-            &format!("coordinator_status {page} page"),
-        )?;
+        "finding_after",
+        "evidence_after",
+        "recovery_cursor",
+    ] {
+        if !status_schema.contains(marker) {
+            return Err(format!("coordinator_status continuation omitted {marker}"));
+        }
     }
-    let finding_item = object_schema_with_property(
-        records
-            .pointer("/properties/findings/properties/items/items")
-            .ok_or_else(|| "review_records findings omitted item schema".to_owned())?,
-        "finding_id",
-    )?;
-    require_required_names(
-        finding_item,
-        &[
-            "assignment_id",
-            "detail",
-            "disposition",
-            "evidence_id",
-            "finding_id",
-            "invalidated_sequence",
-            "kind",
-            "path",
-            "recorded_sequence",
-            "revision_path",
-            "section_id",
-            "severity",
-            "snapshot_id",
-            "state",
-            "summary",
-        ],
-        "coordinator_status finding item",
-    )?;
-    let evidence_item = object_schema_with_property(
-        records
-            .pointer("/properties/evidence/properties/items/items")
-            .ok_or_else(|| "review_records evidence omitted item schema".to_owned())?,
-        "evidence_id",
-    )?;
-    require_required_names(
-        evidence_item,
-        &[
-            "disposition",
-            "evidence_id",
-            "invalidated_sequence",
-            "matching_finding_ids",
-            "recorded_sequence",
-            "snapshot_id",
-            "state",
-        ],
-        "coordinator_status evidence item",
-    )
+    if status_schema.contains("review_page") {
+        return Err("coordinator_status retained its broad presentation request".to_owned());
+    }
+    if status.get("outputSchema").is_some() {
+        return Err("coordinator_status must expose concern-dependent text/structured results without one false output schema".to_owned());
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_sequence_shapes(tools_result: &Value) -> Result<(), String> {

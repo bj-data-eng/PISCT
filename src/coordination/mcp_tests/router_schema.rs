@@ -1187,18 +1187,6 @@ fn public_import_error_classes_are_exact_and_closed() {
 
 #[test]
 fn help_and_inline_closed_schemas_are_final() {
-    fn has_cursor_bounds(schema: &serde_json::Value) -> bool {
-        match schema {
-            serde_json::Value::Object(object) => {
-                (object.get("minimum").and_then(serde_json::Value::as_u64) == Some(0)
-                    && object.get("maximum").and_then(serde_json::Value::as_u64)
-                        == Some(9_223_372_036_854_775_807))
-                    || object.values().any(has_cursor_bounds)
-            }
-            serde_json::Value::Array(values) => values.iter().any(has_cursor_bounds),
-            _ => false,
-        }
-    }
     fn assert_every_object_is_closed(schema: &serde_json::Value) {
         match schema {
             serde_json::Value::Object(object) => {
@@ -1254,41 +1242,7 @@ fn help_and_inline_closed_schemas_are_final() {
         BTreeSet::from(["context_digest".into(), "generation".into(), "path".into(),])
     );
 
-    let output = serde_json::Value::Object(
-        prompt_tool
-            .output_schema
-            .as_ref()
-            .expect("coordinator prompt output schema")
-            .as_ref()
-            .clone(),
-    );
-    assert_closed_schema(&output, "coordinator_prompt output");
-    assert_every_object_is_closed(&output);
-    assert_eq!(output["additionalProperties"], false);
-    assert_eq!(
-        output["required"]
-            .as_array()
-            .expect("prompt required fields")
-            .iter()
-            .filter_map(serde_json::Value::as_str)
-            .collect::<BTreeSet<_>>(),
-        BTreeSet::from(["creation_context", "prompt"])
-    );
-    let creation =
-        object_schema_with_property(&output["properties"]["creation_context"], "authorization")
-            .expect("creation context object");
-    assert_eq!(creation["additionalProperties"], false);
-    let reference = object_schema_with_property(&creation["properties"]["authorization"], "path")
-        .expect("authorization reference object");
-    assert_eq!(reference["additionalProperties"], false);
-    assert!(has_cursor_bounds(
-        &creation["properties"]["expected_workspace_cursor"]
-    ));
-    let target = &creation["properties"]["target_workspace"];
-    assert_eq!(
-        target.get("pattern").and_then(serde_json::Value::as_str),
-        Some("^repo-sha256:[0-9a-f]{64}$")
-    );
+    assert!(prompt_tool.output_schema.is_none());
 
     let status_help = CoordinationService::describe_tool(ToolName::CoordinatorStatus)
         .expect("coordinator status descriptor");

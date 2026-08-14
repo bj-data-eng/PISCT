@@ -2,4 +2,4 @@
 
 ## 01. Objective
 
-Prove strict manifest v2 import through MCP.
+Import P01.

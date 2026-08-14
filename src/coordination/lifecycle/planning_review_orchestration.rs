@@ -650,9 +650,16 @@ impl CoordinationStore {
                     "structured planning decision targets a non-planning review".into(),
                 ));
             }
-            let from: AssignmentStateInput = action.state.into();
-            action.state = transition_state(action.state, outcome)
-                .ok_or(LifecycleError::InvalidTransition { from, to: outcome })?;
+            let prior_state = action.state;
+            let from: AssignmentStateInput = prior_state.into();
+            action.state = if action.state == StoredAssignmentState::CheckedOut
+                && outcome == SubmissionOutcome::Accepted
+            {
+                StoredAssignmentState::Accepted
+            } else {
+                transition_state(action.state, outcome)
+                    .ok_or(LifecycleError::InvalidTransition { from, to: outcome })?
+            };
             let project_path = action.project_path.clone();
             let planning_state =
                 planning_projection_state(&transaction, workspace_id, &project_path).await?;
@@ -1001,6 +1008,20 @@ impl CoordinationStore {
                         &decision,
                     )
                     .await?;
+                    if prior_state == StoredAssignmentState::CheckedOut
+                        && git_reservation_is_active_in_transaction(
+                            &transaction,
+                            &decision.bindings.assignment_id,
+                        )
+                        .await?
+                    {
+                        release_git_reservation_in_transaction(
+                            &transaction,
+                            &decision.bindings.assignment_id,
+                            ReservationRelease::Completion,
+                        )
+                        .await?;
+                    }
                     for assignment_id in &decision.released_assignment_ids {
                         release_git_reservation_in_transaction(
                             &transaction,

@@ -28,9 +28,7 @@
       "kind": "readback",
       "client": "primary",
       "tool": "coordinator_status",
-      "arguments": {
-        "format": "json"
-      },
+      "arguments": {"concern": "workspace"},
       "expected": "success",
       "assertions": [],
       "captures": [],
@@ -43,7 +41,7 @@
       "kind": "readback",
       "client": "primary",
       "tool": "coordinator_status",
-      "arguments": {},
+      "arguments": {"concern": "workspace"},
       "expected": "success",
       "assertions": [
         {
@@ -67,9 +65,7 @@
           "id": "parallel-json",
           "client": "primary",
           "tool": "coordinator_status",
-          "arguments": {
-            "format": "json"
-          },
+          "arguments": {"concern": "workspace"},
           "expected": "success",
           "assertions": [],
           "captures": [],
@@ -82,7 +78,7 @@
           "id": "parallel-compact",
           "client": "primary",
           "tool": "coordinator_status",
-          "arguments": {},
+          "arguments": {"concern": "workspace"},
           "expected": "success",
           "assertions": [],
           "captures": [],
@@ -113,9 +109,7 @@
       "kind": "readback",
       "client": "primary",
       "tool": "coordinator_status",
-      "arguments": {
-        "format": "json"
-      },
+      "arguments": {"concern": "workspace"},
       "expected": "success",
       "assertions": [
         {

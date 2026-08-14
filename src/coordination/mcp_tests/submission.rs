@@ -249,27 +249,8 @@ fn simple_submission_request(
     .expect("simple submission request")
 }
 
-async fn complete_boundary_review(
-    service: &CoordinationService,
-    workspace_id: &WorkspaceId,
-    assignment: &AssignmentView,
-) {
-    service
-        .store
-        .transition_assignment(
-            workspace_id,
-            &HierarchyPath::parse(&assignment.path).expect("boundary path"),
-            assignment.generation,
-            &ContextDigest::parse(&assignment.context_digest).expect("boundary context"),
-            SubmissionOutcome::Completed,
-        )
-        .await
-        .expect("boundary review completion");
-}
-
 async fn boundary_accepted_receipt_size() -> usize {
-    let (service, workspace_id, repository, assignment, _) = boundary_fixture().await;
-    complete_boundary_review(&service, &workspace_id, &assignment).await;
+    let (service, _workspace_id, repository, assignment, _) = boundary_fixture().await;
     let caller =
         caller_workspace(&repository.path().canonicalize().expect("boundary worktree")).await;
     let receipt = service
@@ -672,9 +653,6 @@ async fn review_retry_lookup_is_exact_indexed_and_history_bounded() {
 
     for accepted in [false, true] {
         let (service, workspace_id, repository, assignment, targets) = boundary_fixture().await;
-        if accepted {
-            complete_boundary_review(&service, &workspace_id, &assignment).await;
-        }
         let caller =
             caller_workspace(&repository.path().canonicalize().expect("boundary worktree")).await;
         let request = if accepted {
@@ -938,7 +916,6 @@ async fn boundary_accepted_response_overflow_rolls_back_before_clean_retry_commi
         .checked_sub(1)
         .expect("accepted boundary receipt is nonempty");
     let (service, workspace_id, repository, assignment, _) = boundary_fixture().await;
-    complete_boundary_review(&service, &workspace_id, &assignment).await;
     let before = submission_atomic_state(&service, &workspace_id).await;
     let caller =
         caller_workspace(&repository.path().canonicalize().expect("boundary worktree")).await;
@@ -1102,7 +1079,6 @@ async fn boundary_canonical_submission_receipt_corruption_fails_live_restart_and
         },
     )
     .expect("boundary service");
-    complete_boundary_review(&service, &workspace_id, &assignment).await;
     let caller =
         caller_workspace(&repository.path().canonicalize().expect("boundary worktree")).await;
     let request = boundary_accepted_request(&assignment);

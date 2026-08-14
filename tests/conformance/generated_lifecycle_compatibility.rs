@@ -711,7 +711,9 @@ impl StaticReferenceLedger {
                     return None;
                 }
                 StaticReferenceFact::Authorization(*index)
-            } else if declaration.pointer().ends_with("/actor_workspace") {
+            } else if declaration.pointer().ends_with("/actor_workspace")
+                || declaration.pointer().ends_with("/workspace")
+            {
                 StaticReferenceFact::Workspace(request_workspace.to_owned())
             } else {
                 StaticReferenceFact::Opaque
@@ -1096,18 +1098,25 @@ fn derive_static_authority_mode(
     else {
         return Some(AuthorityMode::WrongAssignmentKey);
     };
-    if path_assignment != context_assignment
-        || path_assignment.path != path
-        || !assignment_matches_selected_action(path_assignment, selected)
-    {
-        return Some(AuthorityMode::WrongAssignmentKey);
-    }
     let generation_assignment = generation_reference
         .and_then(|reference| ledger.references.get(reference))
         .and_then(|fact| match fact {
             StaticReferenceFact::AssignmentGeneration(index) => ledger.assignment(*index),
             _ => None,
         });
+    if path_assignment != context_assignment
+        || path_assignment.path != path
+        || !assignment_matches_selected_action(path_assignment, selected)
+    {
+        if generation_assignment == Some(context_assignment)
+            && path_assignment.path == context_assignment.path
+            && path_assignment.path == path
+            && assignment_matches_selected_action(context_assignment, selected)
+        {
+            return Some(AuthorityMode::StaleGeneration);
+        }
+        return Some(AuthorityMode::WrongAssignmentKey);
+    }
     if generation_assignment != Some(path_assignment) || path_assignment.generation != generation {
         return Some(AuthorityMode::StaleGeneration);
     }

@@ -5,8 +5,8 @@ draft generation/basis facts or immutable revision paths; continuations bind the
 same read snapshot and cursor. Dependency display and eligibility consume one
 validated stored graph, and selected Git evidence pages only captured immutable
 commits. Concise preview, commit validation, and semantic help add no authoritative
-write or structured mirror. Unconverted presentation remains explicitly
-transitional until C07.
+write or structured mirror. Status concerns and prompts use their specified
+concise-only forms; recovery and verification remain structured-only.
 
 The coordination plane uses the local `turso` Rust crate. The runtime opens
 `coordination.db`; `SURGEIST_COORDINATION_DB` is the explicit path override. No cloud
@@ -55,7 +55,7 @@ old generation and never exposes a second writer.
 
 The current schema identity is `surgeist-agent:coordination:v8`, with compiled
 schema contract digest
-`sha256:f54a5fd463dddee4036a11bc3f4d3fac8c95a5fc4ccb4972ae377307a1982d35`.
+`sha256:17d9c371e8f6e8dbe0750bb18088c3312de7f9eb2823d8ece833e0c08f7d6306`.
 Before any write-capable open, the primary database and its WAL/SHM sidecars are
 classified as one family. A completely absent family initializes directly as
 the exact v8 catalog. An exact catalog with matching identity and digest reopens

@@ -207,6 +207,17 @@ impl CompactRead for PromptEnvelope {
                 AsciiJsonString::new(&one_line(&section.body)),
             );
         }
+        for candidate in &self.sequence_candidates {
+            let _ = writeln!(
+                output,
+                "sequence {} g{} {} {} {}",
+                candidate.sequence_path,
+                candidate.generation,
+                candidate.revision_path,
+                candidate.sequence_digest,
+                AsciiJsonString::new(&candidate.markdown),
+            );
+        }
         let _ = writeln!(
             output,
             "repository {} {} {} {}",

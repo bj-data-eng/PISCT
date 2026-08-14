@@ -508,7 +508,7 @@ fn expected_post_stage(cell: &CapabilityCell) -> &'static str {
         LifecycleAction::ReturnAssignment => "authored_planning",
         LifecycleAction::RequestCorrection => "authored_planning",
         LifecycleAction::Invalidate => "implementation",
-        LifecycleAction::AcceptReview => "initiative_sprawl_review",
+        LifecycleAction::AcceptReview => "implementation",
         LifecycleAction::AttestPublication => "authorized_publication",
         LifecycleAction::Publish => "complete",
     }
@@ -693,6 +693,10 @@ fn primary_repositories() -> Value {
     json!([{"id": "main", "fixture": "repositories/canonical", "linked_worktrees": []}])
 }
 
+fn publication_repositories() -> Value {
+    json!([{"id": "main", "fixture": "repositories/publication", "linked_worktrees": []}])
+}
+
 fn primary_clients() -> Value {
     json!([{
         "id": "primary",
@@ -817,6 +821,32 @@ fn import_step(client: &str) -> Value {
         "admin_import",
         json!({
             "project_folder": "plans/P01-imported-fixture",
+            "expected_workspace_cursor": 0
+        }),
+        json!({"kind": "cursor_delta", "delta": 1}),
+    )
+}
+
+fn publication_import_step(client: &str) -> Value {
+    call(
+        "setup-import",
+        client,
+        "admin_import",
+        json!({
+            "project_folder": "plans/P01-strict-import",
+            "expected_workspace_cursor": 0
+        }),
+        json!({"kind": "cursor_delta", "delta": 1}),
+    )
+}
+
+fn executor_import_step(client: &str) -> Value {
+    call(
+        "setup-import",
+        client,
+        "admin_import",
+        json!({
+            "project_folder": "plans/P02-strict-import",
             "expected_workspace_cursor": 0
         }),
         json!({"kind": "cursor_delta", "delta": 1}),
@@ -1484,82 +1514,11 @@ fn authored_correction() -> AuthoredTemplate {
 
 fn authored_publication() -> AuthoredTemplate {
     let mut steps = vec![
-        create_step("primary"),
+        publication_import_step("primary"),
         start_step("publication-start", "primary", json!({"path": "P01"})),
         readback("publication-start-readback", "primary", "P01"),
-        reserve_step("publication-author", "primary"),
-        readback("publication-author-readback", "primary", "P01"),
     ];
-    for (id, parent, title) in [
-        ("publication-create-i01", "P01", "Publication Initiative"),
-        ("publication-create-s01", "P01/I01", "Publication Sequence"),
-        ("publication-create-c01", "P01/I01/S01", "Publication Cycle"),
-        (
-            "publication-create-t01",
-            "P01/I01/S01/C01",
-            "Publication Task One",
-        ),
-        (
-            "publication-create-t02",
-            "P01/I01/S01/C01",
-            "Publication Task Two",
-        ),
-    ] {
-        steps.push(creation_prompt(id, "primary", "publication-author"));
-        steps.push(create_child(id, "primary", parent, title));
-    }
-    for (id, path) in [
-        ("publication-edit-p01", "P01"),
-        ("publication-edit-i01", "P01/I01"),
-        ("publication-edit-s01", "P01/I01/S01"),
-        ("publication-edit-c01", "P01/I01/S01/C01"),
-        ("publication-edit-t01", "P01/I01/S01/C01/T01"),
-        ("publication-edit-t02", "P01/I01/S01/C01/T02"),
-    ] {
-        steps.push(edit_objective(id, "primary", path));
-    }
-    for (id, path) in [
-        ("publication-revision-p01", "P01"),
-        ("publication-revision-i01", "P01/I01"),
-        ("publication-revision-s01", "P01/I01/S01"),
-        ("publication-revision-c01", "P01/I01/S01/C01"),
-        ("publication-revision-t01", "P01/I01/S01/C01/T01"),
-        ("publication-revision-t02", "P01/I01/S01/C01/T02"),
-    ] {
-        steps.push(publish_revision(id, "primary", path));
-    }
     steps.extend([
-        publish_snapshot(
-            "publication-snapshot",
-            "primary",
-            &[
-                "P01/V01",
-                "P01/I01/V01",
-                "P01/I01/S01/V01",
-                "P01/I01/S01/C01/V01",
-                "P01/I01/S01/C01/T01/V01",
-                "P01/I01/S01/C01/T02/V01",
-            ],
-        ),
-        assignment_read(
-            "publication-author-verify",
-            "primary",
-            "coordinator_verify",
-            "publication-author",
-            effect("P01"),
-        ),
-        submit_step(
-            "publication-author-complete",
-            "primary",
-            "publication-author",
-            "completed",
-        ),
-        submit_step(
-            "publication-author-accept",
-            "primary",
-            "publication-author",
-            "accepted",
-        ),
         reserve_step("publication-planning-review", "primary"),
         readback("publication-planning-review-readback", "primary", "P01"),
         assignment_prompt(
@@ -1789,12 +1748,12 @@ fn authored_publication() -> AuthoredTemplate {
             "accept-review-readback",
             "primary",
             "P01/I01/S01/C01",
-            "initiative_sprawl_review",
+            "implementation",
         ),
     ]);
     for (assignment, prompt_tool) in [
         ("publication-sprawl", "reviewer_prompt"),
-        ("publication-semver", "coordinator_prompt"),
+        ("publication-semver", "reviewer_prompt"),
     ] {
         steps.extend([
             reserve_step(assignment, "primary"),
@@ -1838,6 +1797,11 @@ fn authored_publication() -> AuthoredTemplate {
         ]);
     }
     steps.extend([
+        git_commit_step(
+            "publication-generation-drift",
+            "main",
+            "plans/P01-strict-import/tasks/P01-I01-S01-C01-T02-fixture-task.md",
+        ),
         reserve_step("publication-generation", "primary"),
         readback("publication-generation-readback", "primary", "P01"),
         assignment_prompt(
@@ -2019,7 +1983,7 @@ fn authored_publication() -> AuthoredTemplate {
     ]);
     let mut document = scenario(
         family_id(TemplateFamily::PostHolisticPublication),
-        primary_repositories(),
+        publication_repositories(),
         primary_clients(),
         steps,
     );
@@ -2036,7 +2000,7 @@ fn authored_publication() -> AuthoredTemplate {
 
 fn authored_cross_workspace() -> AuthoredTemplate {
     let repositories = json!([
-        {"id": "executor-repository", "fixture": "repositories/canonical", "linked_worktrees": []},
+        {"id": "executor-repository", "fixture": "repositories/executor", "linked_worktrees": []},
         {"id": "owner-repository", "fixture": "repositories/canonical", "linked_worktrees": []},
         {"id": "second-owner-repository", "fixture": "repositories/canonical", "linked_worktrees": []}
     ]);
@@ -2045,11 +2009,11 @@ fn authored_cross_workspace() -> AuthoredTemplate {
         {"id": "owner", "repository": "owner-repository", "worktree": {"kind": "primary"}, "metadata": "canonical"},
         {"id": "second-owner", "repository": "second-owner-repository", "worktree": {"kind": "primary"}, "metadata": "canonical"}
     ]);
-    let mut executor_create = create_step("executor");
-    executor_create["id"] = json!("cross-executor-create");
-    executor_create["captures"] = json!([{
+    let mut executor_import = executor_import_step("executor");
+    executor_import["id"] = json!("cross-executor-import");
+    executor_import["captures"] = json!([{
         "id": "executor-workspace",
-        "pointer": "/structuredContent/actor_workspace"
+        "pointer": "/structuredContent/workspace"
     }]);
     let mut owner_create = create_step("owner");
     owner_create["id"] = json!("cross-owner-create");
@@ -2070,8 +2034,8 @@ fn authored_cross_workspace() -> AuthoredTemplate {
     stale_generation["assertions"][0]["expected_generation"] = json!(2);
     stale_generation["assertions"][0]["observed_generation"] = json!(1);
     let steps = vec![
-        executor_create,
         owner_create,
+        executor_import,
         start_step(
             "cross-start",
             "owner",
@@ -2310,7 +2274,7 @@ const PUBLICATION_CAPABILITIES: [CapabilityCell; 10] = [
         path: "P01/I01/S01/C01/T01",
         call_id: "record-completion-call",
         readback_id: "record-completion-readback",
-        prefix_len: 46,
+        prefix_len: 18,
     },
     CapabilityCell {
         action: LifecycleAction::Complete,
@@ -2324,7 +2288,7 @@ const PUBLICATION_CAPABILITIES: [CapabilityCell; 10] = [
         path: "P01/I01/S01/C01/T02",
         call_id: "task-two-record-completion-call",
         readback_id: "task-two-record-completion-readback",
-        prefix_len: 61,
+        prefix_len: 33,
     },
     CapabilityCell {
         action: LifecycleAction::RecordCompletion,
@@ -2338,7 +2302,7 @@ const PUBLICATION_CAPABILITIES: [CapabilityCell; 10] = [
         path: "P01/I01/S01/C01/T02",
         call_id: "task-two-review-complete-call",
         readback_id: "task-two-review-complete-readback",
-        prefix_len: 68,
+        prefix_len: 40,
     },
     CapabilityCell {
         action: LifecycleAction::RecordCompletion,
@@ -2352,7 +2316,7 @@ const PUBLICATION_CAPABILITIES: [CapabilityCell; 10] = [
         path: "P01/I01/S01/C01",
         call_id: "complete-call",
         readback_id: "complete-readback",
-        prefix_len: 76,
+        prefix_len: 48,
     },
     CapabilityCell {
         action: LifecycleAction::AcceptReview,
@@ -2366,7 +2330,7 @@ const PUBLICATION_CAPABILITIES: [CapabilityCell; 10] = [
         path: "P01/I01/S01/C01",
         call_id: "accept-review-call",
         readback_id: "accept-review-readback",
-        prefix_len: 78,
+        prefix_len: 50,
     },
     CapabilityCell {
         action: LifecycleAction::AttestPublication,
@@ -2380,7 +2344,7 @@ const PUBLICATION_CAPABILITIES: [CapabilityCell; 10] = [
         path: "P01",
         call_id: "publication-attest-call",
         readback_id: "publication-attest-readback",
-        prefix_len: 106,
+        prefix_len: 80,
     },
     CapabilityCell {
         action: LifecycleAction::Publish,
@@ -2394,7 +2358,7 @@ const PUBLICATION_CAPABILITIES: [CapabilityCell; 10] = [
         path: "P01",
         call_id: "publish-call",
         readback_id: "publish-readback",
-        prefix_len: 110,
+        prefix_len: 84,
     },
     CapabilityCell {
         action: LifecycleAction::FreshStart,
@@ -2408,7 +2372,7 @@ const PUBLICATION_CAPABILITIES: [CapabilityCell; 10] = [
         path: "P01",
         call_id: "published-project-call",
         readback_id: "published-project-readback",
-        prefix_len: 112,
+        prefix_len: 86,
     },
     CapabilityCell {
         action: LifecycleAction::Invalidate,
@@ -2422,7 +2386,7 @@ const PUBLICATION_CAPABILITIES: [CapabilityCell; 10] = [
         path: "P01/I01",
         call_id: "published-initiative-call",
         readback_id: "published-initiative-readback",
-        prefix_len: 114,
+        prefix_len: 88,
     },
     CapabilityCell {
         action: LifecycleAction::Invalidate,
@@ -2436,7 +2400,7 @@ const PUBLICATION_CAPABILITIES: [CapabilityCell; 10] = [
         path: "P01/I01/S01",
         call_id: "published-sequence-call",
         readback_id: "published-sequence-readback",
-        prefix_len: 116,
+        prefix_len: 90,
     },
 ];
 

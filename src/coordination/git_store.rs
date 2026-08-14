@@ -1316,6 +1316,20 @@ pub(super) async fn release_git_reservation_in_transaction(
     Ok(())
 }
 
+pub(super) async fn git_reservation_is_active_in_transaction(
+    connection: &Connection,
+    assignment_id: &AssignmentId,
+) -> Result<bool, GitStoreError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT 1 FROM coordination_git_worktrees
+             WHERE active_assignment_id = ? LIMIT 1",
+            vec![Value::Text(assignment_id.to_string())],
+        )
+        .await?;
+    Ok(rows.next().await?.is_some())
+}
+
 async fn persist_submission_span(
     connection: &Connection,
     assignment_id: &AssignmentId,
@@ -1739,7 +1753,6 @@ pub(super) async fn authoritative_assignment_repository_basis(
               AND basis.workspace_id = assignment.workspace_id
              JOIN coordination_repository_projection repository
                ON repository.repository_id = basis.repository_id
-              AND repository.workspace_id = basis.workspace_id
              JOIN coordination_git_worktrees worktree
                ON worktree.worktree_id = basis.worktree_id
               AND worktree.repository_id = basis.repository_id

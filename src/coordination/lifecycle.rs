@@ -58,8 +58,8 @@ use super::{
     git_span::AssignmentGitBasis,
     git_store::{
         GitCheckoutRequest, GitStoreError, ReservationRelease,
-        authoritative_assignment_repository_basis, persist_preflighted_checkout_in_transaction,
-        release_git_reservation_in_transaction,
+        authoritative_assignment_repository_basis, git_reservation_is_active_in_transaction,
+        persist_preflighted_checkout_in_transaction, release_git_reservation_in_transaction,
     },
     issue_mutation::{IssueCreateBatchEvent, IssueUpdateBatchEvent},
     issues::{IssueId, IssueModelError},
@@ -3202,10 +3202,13 @@ fn validate_historical_boundary_accepted(
     })?;
     if checkout.action.action_id != decision.action.action_id
         || checkout.action.state != StoredAssignmentState::CheckedOut
-        || prior.state != StoredAssignmentState::Completed
+        || !matches!(
+            prior.state,
+            StoredAssignmentState::CheckedOut | StoredAssignmentState::Completed
+        )
     {
         return Err(LifecycleError::Corrupt(
-            "accepted boundary action diverges from its historical checkout and completion".into(),
+            "accepted boundary action diverges from its historical checkout or completion".into(),
         ));
     }
     let prerequisites = checkout.review_prerequisites.as_ref().ok_or_else(|| {
@@ -3273,7 +3276,21 @@ fn validate_historical_boundary_accepted(
         accepted_implementation.state = StoredAssignmentState::Accepted;
         expected_derived.push(accepted_implementation);
     }
-    if expected_derived != decision.derived_actions || decision.lifecycle_advance.is_some() {
+    let expected_advance = (decision.action.stage == LifecycleStage::SemverClassification
+        && decision.action.action == StoredActionKind::Review
+        && decision.action.target_path.kind() == EntityKind::Project)
+        .then(|| LifecycleAdvance {
+            decision_id: String::new(),
+            from: LifecycleStage::Implementation,
+            to: LifecycleStage::GeneratedPlanningSnapshot,
+            basis_digest: decision.command.context_digest.clone(),
+        });
+    if expected_derived != decision.derived_actions
+        || !lifecycle_advance_matches(
+            decision.lifecycle_advance.as_ref(),
+            expected_advance.as_ref(),
+        )
+    {
         return Err(LifecycleError::Corrupt(
             "accepted boundary effects differ from historical action authority".into(),
         ));
@@ -5485,7 +5502,22 @@ impl CoordinationStore {
                 ],
             )
             .await?;
-        let row = rows.next().await?.ok_or(LifecycleError::StaleContext)?;
+        let Some(row) = rows.next().await? else {
+            let current = match current_action(&connection, workspace_id, path).await {
+                Ok(current) => current,
+                Err(LifecycleError::UnknownScope(_)) => {
+                    return Err(LifecycleError::StaleContext);
+                }
+                Err(error) => return Err(error),
+            };
+            if generation != current.generation {
+                return Err(LifecycleError::StaleGeneration {
+                    expected: current.generation,
+                    observed: generation,
+                });
+            }
+            return Err(LifecycleError::StaleContext);
+        };
         let action_id = row.get::<String>(0)?;
         let assignment_id = AssignmentId::parse(row.get::<String>(1)?)?;
         if rows.next().await?.is_some() {
@@ -5888,6 +5920,16 @@ impl CoordinationStore {
                 let from: AssignmentStateInput = action.state.into();
                 action.state = transition_state(action.state, outcome)
                     .ok_or(LifecycleError::InvalidTransition { from, to: outcome })?;
+                if disposition == SubmissionDisposition::Completed
+                    && action.role == CoordinationRole::Coordinator
+                    && matches!(
+                        action.stage,
+                        LifecycleStage::GeneratedPlanningSnapshot
+                            | LifecycleStage::AuthorizedPublication
+                    )
+                {
+                    action.state = StoredAssignmentState::Accepted;
+                }
                 None
             };
 
@@ -5945,7 +5987,38 @@ impl CoordinationStore {
             {
                 derived_actions.push(review_action(&action));
             }
-            let lifecycle_advance = if parent_reauthoring_return.is_some() {
+            if action.state == StoredAssignmentState::Completed
+                && action.stage == LifecycleStage::AuthoredPlanning
+            {
+                let snapshot =
+                    candidate_snapshot_basis(&transaction, workspace_id, &action.project_path)
+                        .await?
+                        .ok_or_else(|| {
+                            LifecycleError::Corrupt(
+                        "authored planning cannot complete before a planning snapshot is published"
+                            .into(),
+                    )
+                        })?;
+                derived_actions.extend(
+                    seed_planned_actions(
+                        &transaction,
+                        workspace_id,
+                        &action.project_path,
+                        &snapshot,
+                    )
+                    .await?,
+                );
+            }
+            let lifecycle_advance = if action.state == StoredAssignmentState::Completed
+                && action.stage == LifecycleStage::AuthoredPlanning
+            {
+                Some(LifecycleAdvance {
+                    decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
+                    from: LifecycleStage::AuthoredPlanning,
+                    to: LifecycleStage::PlanningReview,
+                    basis_digest: context_digest.clone(),
+                })
+            } else if parent_reauthoring_return.is_some() {
                 None
             } else {
                 lifecycle_advance_after(&transaction, &action, &derived_actions, context_digest)
@@ -6150,15 +6223,20 @@ impl CoordinationStore {
                     .await?;
             validate_assignment_identity(&transaction, &action, generation, context_digest).await?;
             require_action_mutation_allowed(&transaction, &action).await?;
-            if !is_boundary_review(&action) || action.state != StoredAssignmentState::Completed {
+            if !is_boundary_review(&action)
+                || !matches!(
+                    action.state,
+                    StoredAssignmentState::CheckedOut | StoredAssignmentState::Completed
+                )
+            {
                 return Err(LifecycleError::InvalidReviewDecision(
-                    "accepted requires one completed boundary review".into(),
+                    "accepted requires one checked-out or completed boundary review".into(),
                 ));
             }
-            let assignment_id = action.assignment_id.as_ref().ok_or_else(|| {
+            let assignment_id = action.assignment_id.clone().ok_or_else(|| {
                 LifecycleError::Corrupt("accepted boundary review has no assignment".into())
             })?;
-            let frozen = read_frozen_context(&transaction, assignment_id).await?;
+            let frozen = read_frozen_context(&transaction, &assignment_id).await?;
             self.require_terminal_verification_gate(&action, &frozen)
                 .await?;
             let prior_action = action.clone();
@@ -6199,6 +6277,16 @@ impl CoordinationStore {
                 review_decision,
             };
             validate_boundary_accepted_authority(&transaction, workspace_id, &decision).await?;
+            if prior_action.state == StoredAssignmentState::CheckedOut
+                && git_reservation_is_active_in_transaction(&transaction, &assignment_id).await?
+            {
+                release_git_reservation_in_transaction(
+                    &transaction,
+                    &assignment_id,
+                    ReservationRelease::Completion,
+                )
+                .await?;
+            }
             let payload = RoleEventPayload::BoundaryReviewAccepted {
                 decision: Box::new(decision),
             };
@@ -11846,7 +11934,10 @@ fn boundary_accepted_submission_receipt(
 ) -> Result<SubmissionReceipt, LifecycleError> {
     if prior_action.action_id != accepted_action.action_id
         || prior_action.assignment_id != accepted_action.assignment_id
-        || prior_action.state != StoredAssignmentState::Completed
+        || !matches!(
+            prior_action.state,
+            StoredAssignmentState::CheckedOut | StoredAssignmentState::Completed
+        )
         || accepted_action.state != StoredAssignmentState::Accepted
         || decision.action_id != accepted_action.action_id
         || decision.disposition != ReviewDisposition::Accepted
@@ -11881,7 +11972,7 @@ fn boundary_accepted_submission_receipt(
             role: prior_action.role.into(),
             action: prior_action.action.into(),
             stage: prior_action.stage.into(),
-            state: AssignmentStateInput::Completed,
+            state: prior_action.state.into(),
         },
         after: AssignmentStateView {
             role: accepted_action.role.into(),
@@ -11923,7 +12014,11 @@ async fn validate_boundary_accepted_authority(
     .await?;
     let mut expected_action = prior.clone();
     expected_action.state = StoredAssignmentState::Accepted;
-    if prior.state != StoredAssignmentState::Completed || expected_action != decision.action {
+    if !matches!(
+        prior.state,
+        StoredAssignmentState::CheckedOut | StoredAssignmentState::Completed
+    ) || expected_action != decision.action
+    {
         return Err(LifecycleError::Corrupt(
             "accepted boundary event differs from the prior assignment".into(),
         ));
@@ -11955,7 +12050,10 @@ async fn validate_boundary_accepted_authority(
         &decision.command.context_digest,
     )
     .await?;
-    if expected_advance != decision.lifecycle_advance {
+    if !lifecycle_advance_matches(
+        decision.lifecycle_advance.as_ref(),
+        expected_advance.as_ref(),
+    ) {
         return Err(LifecycleError::Corrupt(
             "accepted boundary lifecycle transition differs from prior projection".into(),
         ));
@@ -11971,6 +12069,22 @@ async fn validate_boundary_accepted_authority(
     )?;
     decision.complete_result.require_exact(&expected)?;
     Ok(expected)
+}
+
+fn lifecycle_advance_matches(
+    actual: Option<&LifecycleAdvance>,
+    expected: Option<&LifecycleAdvance>,
+) -> bool {
+    match (actual, expected) {
+        (None, None) => true,
+        (Some(actual), Some(expected)) => {
+            super::domain::LifecycleDecisionId::parse(actual.decision_id.clone()).is_ok()
+                && actual.from == expected.from
+                && actual.to == expected.to
+                && actual.basis_digest == expected.basis_digest
+        }
+        (None, Some(_)) | (Some(_), None) => false,
+    }
 }
 
 async fn boundary_accepted_retry(
@@ -12040,13 +12154,22 @@ async fn boundary_accepted_retry(
     )
     .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
     review_graph_storage::validate_exact_receipt_bounded(connection, &mutation).await?;
+    let complete = decision.complete_result.validate()?;
     let mut prior = decision.action.clone();
-    prior.state = StoredAssignmentState::Completed;
+    prior.state = match complete.before.state {
+        AssignmentStateInput::CheckedOut => StoredAssignmentState::CheckedOut,
+        AssignmentStateInput::Completed => StoredAssignmentState::Completed,
+        _ => {
+            return Err(LifecycleError::Corrupt(
+                "accepted boundary retry has an invalid prior assignment state".into(),
+            ));
+        }
+    };
     let expected = boundary_accepted_submission_receipt(
         &prior,
         &decision.action,
         &decision.review_decision,
-        decision.complete_result.validate()?.workspace_cursor,
+        complete.workspace_cursor,
     )?;
     decision.complete_result.require_exact(&expected)?;
     require_historical_workspace_cursor(
@@ -12629,7 +12752,22 @@ async fn action_for_request(
             ],
         )
         .await?;
-    let row = rows.next().await?.ok_or(LifecycleError::StaleContext)?;
+    let Some(row) = rows.next().await? else {
+        let current = match current_action(connection, workspace_id, path).await {
+            Ok(current) => current,
+            Err(LifecycleError::UnknownScope(_)) => {
+                return Err(LifecycleError::StaleContext);
+            }
+            Err(error) => return Err(error),
+        };
+        if generation != current.generation {
+            return Err(LifecycleError::StaleGeneration {
+                expected: current.generation,
+                observed: generation,
+            });
+        }
+        return Err(LifecycleError::StaleContext);
+    };
     let action = read_action(connection, &row.get::<String>(0)?).await?;
     validate_assignment_identity(connection, &action, generation, context_digest).await?;
     Ok(action)
@@ -13099,9 +13237,10 @@ async fn lifecycle_advance_after(
         | LifecycleStage::HolisticCycleReview
         | LifecycleStage::InitiativeSprawlReview
         | LifecycleStage::SemverClassification => false,
-        LifecycleStage::PlanningReview
-        | LifecycleStage::GeneratedPlanningSnapshot
-        | LifecycleStage::AuthorizedPublication => action.state == StoredAssignmentState::Accepted,
+        LifecycleStage::PlanningReview => action.state == StoredAssignmentState::Accepted,
+        LifecycleStage::GeneratedPlanningSnapshot | LifecycleStage::AuthorizedPublication => {
+            action.state == StoredAssignmentState::Accepted
+        }
         LifecycleStage::Directive | LifecycleStage::Reauthoring | LifecycleStage::Complete => false,
     };
     if !triggered {

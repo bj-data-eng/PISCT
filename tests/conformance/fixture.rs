@@ -30,10 +30,40 @@ const CHECK_POLICY: &str = r#"{
     }
   ]
 }"#;
-const STRICT_IMPORT_DOCUMENT: &str = "# P01 Imported Fixture\n\n\
-## 01. Objective\n\n\
-Prove strict manifest v2 import through MCP.\n";
-const STRICT_IMPORT_MANIFEST: &str = r#"{"schema_version":"surgeist-agent:coordination:generated-plans-manifest:v2","renderer_version":"surgeist-agent:coordination:planning-renderer:v1","project_path":"P01","project_folder":"plans/P01-imported-fixture","snapshot_content_digest":"sha256:0e493ab9b4135dd24ee2ffe83b9b8c4b3b33ff782e1741b9bfeecf2029aa26c0","retired_allocations":[],"documents":[{"path":"P01","revision_path":"P01/V01","revision_content_digest":"sha256:3eebd073c016d507c4d8c9b2f36bc5596ed27d39dac0fdb372f513fd59d24f94","generated_path":"plans/P01-imported-fixture/P01-imported-fixture-directive.md","generated_digest":"sha256:1775d7aa5f3366079a15250392c6a2d84b7377f15555fc0ccc8ace766c3df703","sections":[{"number":"01","kind":"objective","heading":"Objective","body":"Prove strict manifest v2 import through MCP."}]}],"files":[{"path":"plans/P01-imported-fixture/P01-imported-fixture-directive.md","digest":"sha256:1775d7aa5f3366079a15250392c6a2d84b7377f15555fc0ccc8ace766c3df703"}]}"#;
+const STRICT_IMPORT_MANIFEST: &str =
+    include_str!("fixtures/repositories/canonical/plans/P01-imported-fixture/manifest.json");
+const STRICT_IMPORT_DOCUMENTS: [(&str, &str); 5] = [
+    (
+        "P01-imported-fixture-directive.md",
+        include_str!(
+            "fixtures/repositories/canonical/plans/P01-imported-fixture/P01-imported-fixture-directive.md"
+        ),
+    ),
+    (
+        "initiatives/P01-I01-fixture-initiative.md",
+        include_str!(
+            "fixtures/repositories/canonical/plans/P01-imported-fixture/initiatives/P01-I01-fixture-initiative.md"
+        ),
+    ),
+    (
+        "sequences/P01-I01-S01-fixture-sequence.md",
+        include_str!(
+            "fixtures/repositories/canonical/plans/P01-imported-fixture/sequences/P01-I01-S01-fixture-sequence.md"
+        ),
+    ),
+    (
+        "cycles/P01-I01-S01-C01-fixture-cycle.md",
+        include_str!(
+            "fixtures/repositories/canonical/plans/P01-imported-fixture/cycles/P01-I01-S01-C01-fixture-cycle.md"
+        ),
+    ),
+    (
+        "tasks/P01-I01-S01-C01-T01-fixture-task.md",
+        include_str!(
+            "fixtures/repositories/canonical/plans/P01-imported-fixture/tasks/P01-I01-S01-C01-T01-fixture-task.md"
+        ),
+    ),
+];
 
 #[derive(Debug)]
 pub(crate) struct ScenarioFixture {
@@ -235,13 +265,21 @@ impl ScenarioFixture {
         let folder = self.repository.join("plans/P01-imported-fixture");
         fs::create_dir_all(&folder)
             .map_err(|error| format!("failed to create strict import fixture: {error}"))?;
+        for (relative, document) in STRICT_IMPORT_DOCUMENTS {
+            let destination = folder.join(relative);
+            if let Some(parent) = destination.parent() {
+                fs::create_dir_all(parent).map_err(|error| {
+                    format!("failed to create strict import document directory: {error}")
+                })?;
+            }
+            fs::write(destination, document)
+                .map_err(|error| format!("failed to write strict import document: {error}"))?;
+        }
         fs::write(
-            folder.join("P01-imported-fixture-directive.md"),
-            STRICT_IMPORT_DOCUMENT,
+            folder.join("manifest.json"),
+            STRICT_IMPORT_MANIFEST.trim_end(),
         )
-        .map_err(|error| format!("failed to write strict import document: {error}"))?;
-        fs::write(folder.join("manifest.json"), STRICT_IMPORT_MANIFEST)
-            .map_err(|error| format!("failed to write strict import manifest: {error}"))?;
+        .map_err(|error| format!("failed to write strict import manifest: {error}"))?;
         self.git(["add", "--", "plans/P01-imported-fixture"])?;
         self.git(["commit", "-m", "add strict import fixture"])?;
         self.head()

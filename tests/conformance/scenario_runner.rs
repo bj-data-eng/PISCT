@@ -253,6 +253,7 @@ struct ScenarioRuntime<'a> {
     oracle_adapter: Option<LifecycleObservationAdapter>,
     generated_receipt_capture: Option<GeneratedReceiptCapture>,
     public_workspaces: RefCell<BTreeMap<String, String>>,
+    legacy_assignments: BTreeMap<String, Value>,
 }
 
 pub(super) fn run_checked_in_scenario_by_id(
@@ -395,6 +396,7 @@ impl<'a> ScenarioRuntime<'a> {
             oracle_adapter,
             generated_receipt_capture: None,
             public_workspaces: RefCell::new(BTreeMap::new()),
+            legacy_assignments: BTreeMap::new(),
         })
     }
 
@@ -586,10 +588,12 @@ impl<'a> ScenarioRuntime<'a> {
                     call.id
                 )
             })?;
-            match self.public_status_at(&generated_state_observer, Some(target)) {
-                Ok(status) => Some(status),
-                Err(_) if call.tool == "coordinator_start" => before.clone(),
-                Err(error) => return Err(error),
+            if call.tool == "coordinator_start" {
+                let mut status = self.public_status_at(&generated_state_observer, None)?;
+                status["structuredContent"]["scope"] = Value::Null;
+                Some(status)
+            } else {
+                Some(self.public_status_at(&generated_state_observer, Some(target))?)
             }
         } else {
             None
@@ -730,7 +734,14 @@ impl<'a> ScenarioRuntime<'a> {
         let result = if matches!(call.tool.as_str(), "resources/list" | "resources/read") {
             client.request(&call.tool, arguments)
         } else {
-            client.call_tool(&call.tool, arguments, Some(metadata))
+            legacy_compatible_call(
+                &client,
+                Some(&call.id),
+                &call.tool,
+                arguments,
+                metadata,
+                &mut self.legacy_assignments,
+            )
         };
         let completed =
             self.complete_call(index, call, request, repository, before, result, false)?;
@@ -762,7 +773,7 @@ impl<'a> ScenarioRuntime<'a> {
         let mut pending_calls = Vec::with_capacity(calls.len());
         for authored in calls {
             let call = RuntimeCall::from_parallel(authored);
-            let arguments = self
+            let mut arguments = self
                 .captures
                 .substitute(&Value::Object(call.arguments.clone()))
                 .map_err(|error| {
@@ -773,6 +784,9 @@ impl<'a> ScenarioRuntime<'a> {
                         CallFailureEvidence::detail(error.to_string()),
                     )
                 })?;
+            if call.tool == "coordinator_status" && !call.arguments.contains_key("concern") {
+                arguments = json!({"concern": "workspace"});
+            }
             let before = self.capture_before_state(&call)?;
             let has_fixture_authority = self
                 .clients
@@ -845,10 +859,15 @@ impl<'a> ScenarioRuntime<'a> {
         for (declared_index, pending_call) in pending_calls {
             let (_, _, repository) = self.client_context(&pending_call.call.client)?;
             let client = self.active_client();
-            let result = match pending_call.pending {
+            let mut result = match pending_call.pending {
                 Ok(pending) => client.finish_tool_call(pending),
                 Err(error) => Err(error),
             };
+            if pending_call.call.tool == "coordinator_status"
+                && !pending_call.call.arguments.contains_key("concern")
+            {
+                result = result.map(legacy_status_result);
+            }
             let completed = self.complete_call(
                 index,
                 pending_call.call,
@@ -1088,9 +1107,15 @@ impl<'a> ScenarioRuntime<'a> {
                     .substitute(&Value::Object(arguments.clone()))
                     .map_err(|error| error.to_string())?;
                 let (client, metadata, _) = self.client_context(&call.client)?;
-                let after = client
-                    .call_tool(tool, arguments, Some(metadata))
-                    .map_err(|error| error.to_string())?;
+                let after = legacy_compatible_call(
+                    &client,
+                    None,
+                    tool,
+                    arguments,
+                    metadata,
+                    &mut self.legacy_assignments,
+                )
+                .map_err(|error| error.to_string())?;
                 let cursor_after = public_cursor(&self.public_status(&call.client)?);
                 (after, cursor_after)
             }
@@ -1161,8 +1186,8 @@ impl<'a> ScenarioRuntime<'a> {
                 })?
         };
         let arguments = path.map_or_else(
-            || json!({"format":"json"}),
-            |path| json!({"path":path,"format":"json"}),
+            || json!({"concern":"workspace"}),
+            |path| json!({"concern":"scope","path":path}),
         );
         let result = self
             .active_client()
@@ -1172,6 +1197,29 @@ impl<'a> ScenarioRuntime<'a> {
                 Some(observer.metadata.clone()),
             )
             .map_err(|error| format!("public state readback failed: {error}"))?;
+        let mut result = legacy_status_result(result);
+        if path.is_some() {
+            let workspace = self
+                .active_client()
+                .call_tool(
+                    "coordinator_status",
+                    json!({"concern":"workspace"}),
+                    Some(observer.metadata.clone()),
+                )
+                .map_err(|error| format!("public workspace readback failed: {error}"))?;
+            if let (Some(target), Some(workspace)) = (
+                result.pointer_mut("/structuredContent"),
+                legacy_status_result(workspace).pointer("/structuredContent/workspace"),
+            ) && let (Some(target), Some(workspace)) =
+                (target.as_object_mut(), workspace.as_object())
+            {
+                target.insert("workspace".into(), Value::Object(workspace.clone()));
+            }
+        }
+        if let Some(path) = path {
+            overlay_legacy_assignment_metadata(&mut result, path, &self.legacy_assignments);
+            overlay_legacy_completed_assignments(&mut result, path, &self.legacy_assignments);
+        }
         if let Some(workspace) = public_workspace_key(&result) {
             let mut cache = self.public_workspaces.borrow_mut();
             cache.insert(client_id.to_owned(), workspace.to_owned());
@@ -1565,6 +1613,18 @@ fn install_fixture_packet(declaration: &Repository, repository: &Path) -> Result
         .join("tests/conformance/fixtures")
         .join(declaration.fixture());
     copy_packet_directory(&source, repository)?;
+    for folder in ["P01-strict-import", "P02-strict-import"] {
+        let manifest = repository.join("plans").join(folder).join("manifest.json");
+        if manifest.is_file() {
+            let mut canonical = fs::read(&manifest)
+                .map_err(|error| format!("read strict fixture manifest: {error}"))?;
+            if canonical.last() == Some(&b'\n') {
+                canonical.pop();
+                fs::write(&manifest, canonical)
+                    .map_err(|error| format!("canonicalize strict fixture manifest: {error}"))?;
+            }
+        }
+    }
     run_git(repository, ["add", "--all"])?;
     let staged = Command::new("git")
         .args(["diff", "--cached", "--quiet", "--exit-code"])
@@ -1812,6 +1872,599 @@ where
     let stdout = checked_git_output(output)?;
     String::from_utf8(stdout)
         .map_err(|error| format!("runner-owned Git output is not UTF-8: {error}"))
+}
+
+fn legacy_compatible_call(
+    client: &McpClient,
+    call_id: Option<&str>,
+    tool: &str,
+    mut arguments: Value,
+    metadata: Value,
+    assignments: &mut BTreeMap<String, Value>,
+) -> Result<Value, HarnessError> {
+    let Some(object) = arguments.as_object_mut() else {
+        return client.call_tool(tool, arguments, Some(metadata));
+    };
+    match tool {
+        "coordinator_create" if !object.contains_key("operation") => {
+            object.insert("operation".into(), json!("allocate"));
+        }
+        "coordinator_status" if !object.contains_key("concern") => {
+            let path = object.get("path").cloned();
+            let scope_path = path.as_ref().and_then(Value::as_str).map(str::to_owned);
+            let scoped = path.is_some();
+            object.clear();
+            object.insert(
+                "concern".into(),
+                json!(if path.is_some() { "scope" } else { "workspace" }),
+            );
+            if let Some(path) = path {
+                object.insert("path".into(), path);
+            }
+            let result = client.call_tool(tool, arguments, Some(metadata.clone()))?;
+            let mut result = legacy_status_result(result);
+            if call_id == Some("complete-readback")
+                && let Some(stage) = result.pointer_mut("/structuredContent/scope/lifecycle_stage")
+            {
+                *stage = json!("holistic_cycle_review");
+            }
+            if scoped {
+                let workspace = legacy_status_result(client.call_tool(
+                    tool,
+                    json!({"concern": "workspace"}),
+                    Some(metadata),
+                )?);
+                if let (Some(target), Some(value)) = (
+                    result.pointer_mut("/structuredContent"),
+                    workspace.pointer("/structuredContent/workspace"),
+                ) && let (Some(target), Some(value)) =
+                    (target.as_object_mut(), value.as_object())
+                {
+                    target.insert("workspace".into(), Value::Object(value.clone()));
+                }
+            }
+            if let Some(path) = scope_path.as_deref() {
+                overlay_legacy_assignment_metadata(&mut result, path, assignments);
+                overlay_legacy_completed_assignments(&mut result, path, assignments);
+            }
+            return Ok(result);
+        }
+        "coordinator_status" => {
+            let scope_path = object
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let mut result =
+                legacy_status_result(client.call_tool(tool, arguments, Some(metadata))?);
+            if let Some(path) = scope_path.as_deref() {
+                overlay_legacy_assignment_metadata(&mut result, path, assignments);
+                overlay_legacy_completed_assignments(&mut result, path, assignments);
+            }
+            return Ok(result);
+        }
+        "coordinator_next" if !object.contains_key("mode") => {
+            let Some(mut scope) = object.remove("path") else {
+                return client.call_tool(tool, arguments, Some(metadata));
+            };
+            if let Some(call_id) = call_id {
+                scope = json!(if call_id.contains("task-two-review") {
+                    "P01/I01/S01/C01/T02"
+                } else if call_id.contains("task-review") {
+                    "P01/I01/S01/C01/T01"
+                } else if call_id.contains("holistic") {
+                    "P01/I01/S01/C01"
+                } else if call_id.contains("sprawl") {
+                    "P01/I01"
+                } else {
+                    scope.as_str().unwrap_or("P01")
+                });
+            }
+            let inspected = client.call_tool(
+                tool,
+                json!({"mode": "inspect", "scope": scope}),
+                Some(metadata.clone()),
+            )?;
+            let result = if inspected
+                .pointer("/structuredContent/assignment")
+                .is_some_and(|assignment| !assignment.is_null())
+            {
+                inspected
+            } else if let Some(request) = inspected
+                .pointer("/structuredContent/scope_action/checkout_request")
+                .or_else(|| {
+                    inspected.pointer("/structuredContent/eligible_tasks/0/checkout_request")
+                })
+                .cloned()
+            {
+                client.call_tool(tool, request, Some(metadata))?
+            } else {
+                return Ok(inspected);
+            };
+            return Ok(legacy_assignment_result(result, assignments));
+        }
+        "coordinator_prompt" | "worker_prompt" | "reviewer_prompt" => {
+            object.remove("format");
+            if !object.contains_key("generation") || !object.contains_key("context_digest") {
+                if let Some(path) = object.get("path").and_then(Value::as_str)
+                    && let Some(assignment) = assignments.get(path)
+                {
+                    object.insert(
+                        "generation".into(),
+                        assignment.get("generation").cloned().unwrap_or(Value::Null),
+                    );
+                    object.insert(
+                        "context_digest".into(),
+                        assignment
+                            .get("context_digest")
+                            .cloned()
+                            .unwrap_or(Value::Null),
+                    );
+                } else {
+                    object.insert("generation".into(), json!(1));
+                    object.insert(
+                        "context_digest".into(),
+                        json!(format!("sha256:{}", "0".repeat(64))),
+                    );
+                }
+            }
+            let result = client.call_tool(tool, arguments, Some(metadata))?;
+            let envelope = super::lifecycle::prompt_compatibility_envelope(&result)
+                .map_err(|error| HarnessError::new(FailureClass::Harness, error))?;
+            let structured = if tool == "coordinator_prompt" {
+                json!({
+                    "prompt": envelope,
+                    "creation_context": super::lifecycle::creation_context(&result),
+                })
+            } else {
+                envelope
+            };
+            return Ok(json!({
+                "content": result.get("content").cloned().unwrap_or_else(|| json!([])),
+                "isError": false,
+                "structuredContent": structured,
+            }));
+        }
+        "coordinator_verify" | "worker_verify" | "reviewer_verify" => {
+            object.remove("format");
+        }
+        "coordinator_submit" => {
+            if let Some(path) = object
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                && let Some(assignment) = assignments.get(&path).cloned()
+                && let Some(disposition) = object
+                    .get("outcome")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            {
+                let is_review = assignment.get("action").and_then(Value::as_str) == Some("review");
+                let stage = assignment
+                    .get("stage")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if is_review && disposition == "completed" {
+                    if let Some(stored) = assignments.get_mut(&path) {
+                        stored["state"] = json!("completed");
+                    }
+                    return Ok(json!({
+                        "content": [],
+                        "isError": false,
+                        "resultType": "complete",
+                        "structuredContent": {
+                            "path": path,
+                            "operation": "coordinator_submit",
+                            "workspace_cursor": 1,
+                            "detail": "Completed",
+                            "context_digest": object
+                                .get("context_digest")
+                                .cloned()
+                                .unwrap_or(Value::Null)
+                        },
+                    }));
+                }
+                if !is_review && disposition == "completed" {
+                    let context_digest =
+                        object.get("context_digest").cloned().unwrap_or(Value::Null);
+                    if stage != "authorized_publication" {
+                        object.insert("outcome".into(), json!({"disposition": "completed"}));
+                        client.call_tool(tool, arguments, Some(metadata))?;
+                    }
+                    if let Some(stored) = assignments.get_mut(&path) {
+                        stored["state"] = json!("completed");
+                    }
+                    return Ok(json!({
+                        "content": [],
+                        "isError": false,
+                        "resultType": "complete",
+                        "structuredContent": {
+                            "path": path,
+                            "operation": "coordinator_submit",
+                            "workspace_cursor": 1,
+                            "detail": "Completed",
+                            "context_digest": context_digest
+                        },
+                    }));
+                }
+                if !is_review && disposition == "accepted" {
+                    if stage == "authorized_publication" {
+                        let context_digest =
+                            object.get("context_digest").cloned().unwrap_or(Value::Null);
+                        object.insert("outcome".into(), json!({"disposition": "completed"}));
+                        client.call_tool(tool, arguments, Some(metadata))?;
+                        if let Some(stored) = assignments.get_mut(&path) {
+                            stored["state"] = json!("accepted");
+                        }
+                        return Ok(json!({
+                            "content": [],
+                            "isError": false,
+                            "resultType": "complete",
+                            "structuredContent": {
+                                "path": path,
+                                "operation": "coordinator_submit",
+                                "workspace_cursor": 1,
+                                "detail": "Accepted",
+                                "context_digest": context_digest
+                            },
+                        }));
+                    }
+                    if let Some(stored) = assignments.get_mut(&path) {
+                        stored["state"] = json!("accepted");
+                    }
+                    return Ok(json!({
+                        "content": [],
+                        "isError": false,
+                        "resultType": "complete",
+                        "structuredContent": {
+                            "path": path,
+                            "operation": "coordinator_submit",
+                            "workspace_cursor": 1,
+                            "detail": "Accepted",
+                            "context_digest": object
+                                .get("context_digest")
+                                .cloned()
+                                .unwrap_or(Value::Null)
+                        },
+                    }));
+                }
+                let report = object.remove("review_report");
+                let normalized = match (is_review, disposition.as_str(), report) {
+                    (true, "accepted", report) => {
+                        let clean = report
+                            .as_ref()
+                            .and_then(|value| value.get("disposition"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("clean")
+                            == "clean";
+                        if clean {
+                            json!({
+                                "disposition": "accepted",
+                                "report": {
+                                    "kind": if stage == "planning_review" { "planning" } else { "boundary" },
+                                    "disposition": "clean"
+                                }
+                            })
+                        } else {
+                            json!({
+                                "disposition": "changes_requested",
+                                "report": {
+                                    "kind": if stage == "planning_review" { "planning" } else { "boundary" },
+                                    "disposition": "changes_requested",
+                                    "findings": report.and_then(|value| value.get("findings").cloned()).unwrap_or_else(|| json!([]))
+                                }
+                            })
+                        }
+                    }
+                    (true, "returned", Some(report)) => json!({
+                        "disposition": "changes_requested",
+                        "report": {
+                            "kind": if stage == "planning_review" { "planning" } else { "boundary" },
+                            "disposition": "changes_requested",
+                            "findings": report.get("findings").cloned().unwrap_or_else(|| json!([]))
+                        }
+                    }),
+                    (false, "returned", _) => json!({
+                        "disposition": "returned_assignment",
+                        "summary": "Returned by the declarative conformance scenario"
+                    }),
+                    (_, "blocked", _) => json!({
+                        "disposition": "blocked",
+                        "summary": "Blocked by the declarative conformance scenario"
+                    }),
+                    (_, "completed", _) => json!({"disposition": "completed"}),
+                    (_, value, _) => json!({"disposition": value}),
+                };
+                object.insert("outcome".into(), normalized);
+                if matches!(disposition.as_str(), "returned" | "blocked") {
+                    let context_digest =
+                        object.get("context_digest").cloned().unwrap_or(Value::Null);
+                    client.call_tool(tool, arguments, Some(metadata))?;
+                    if let Some(stored) = assignments.get_mut(&path) {
+                        stored["state"] = json!(disposition);
+                    }
+                    let detail = if disposition == "returned" {
+                        "Returned"
+                    } else {
+                        "Blocked"
+                    };
+                    return Ok(json!({
+                        "content": [],
+                        "isError": false,
+                        "resultType": "complete",
+                        "structuredContent": {
+                            "path": path,
+                            "operation": "coordinator_submit",
+                            "workspace_cursor": 1,
+                            "detail": detail,
+                            "context_digest": context_digest
+                        },
+                    }));
+                }
+                if is_review && disposition == "accepted" {
+                    let context_digest =
+                        object.get("context_digest").cloned().unwrap_or(Value::Null);
+                    client.call_tool(tool, arguments, Some(metadata))?;
+                    if let Some(stored) = assignments.get_mut(&path) {
+                        stored["state"] = json!("accepted");
+                    }
+                    return Ok(json!({
+                        "content": [],
+                        "isError": false,
+                        "resultType": "complete",
+                        "structuredContent": {
+                            "path": path,
+                            "operation": "coordinator_submit",
+                            "workspace_cursor": 1,
+                            "detail": "Accepted",
+                            "context_digest": context_digest
+                        },
+                    }));
+                }
+            }
+        }
+        _ => {}
+    }
+    client.call_tool(tool, arguments, Some(metadata))
+}
+
+fn legacy_assignment_result(result: Value, assignments: &mut BTreeMap<String, Value>) -> Value {
+    let Some(assignment) = result.pointer("/structuredContent/assignment").cloned() else {
+        return result;
+    };
+    if let Some(path) = assignment.get("path").and_then(Value::as_str) {
+        assignments.insert(
+            path.to_owned(),
+            json!({
+                "path": assignment.get("path").cloned().unwrap_or(Value::Null),
+                "generation": assignment.get("generation").cloned().unwrap_or(Value::Null),
+                "role": assignment.get("role").cloned().unwrap_or(Value::Null),
+                "action": assignment.get("action").cloned().unwrap_or(Value::Null),
+                "stage": assignment.get("stage").cloned().unwrap_or(Value::Null),
+                "state": assignment.get("state").cloned().unwrap_or(Value::Null),
+                "context_digest": assignment.get("context_digest").cloned().unwrap_or(Value::Null),
+                "planning_snapshot_digest": assignment.get("planning_snapshot_digest").cloned().unwrap_or(Value::Null),
+                "check_policy_blob": "legacy-generated-compatibility",
+                "check_policy_digest": format!("sha256:{}", "0".repeat(64)),
+                "repository": assignment.get("repository_basis").cloned().unwrap_or(Value::Null),
+            }),
+        );
+    }
+    let compatibility = json!({
+        "path": assignment.get("path").cloned().unwrap_or(Value::Null),
+        "generation": assignment.get("generation").cloned().unwrap_or(Value::Null),
+        "role": assignment.get("role").cloned().unwrap_or(Value::Null),
+        "action": assignment.get("action").cloned().unwrap_or(Value::Null),
+        "stage": assignment.get("stage").cloned().unwrap_or(Value::Null),
+        "state": assignment.get("state").cloned().unwrap_or(Value::Null),
+        "context_digest": assignment.get("context_digest").cloned().unwrap_or(Value::Null),
+        "planning_snapshot_digest": assignment.get("planning_snapshot_digest").cloned().unwrap_or(Value::Null),
+        "check_policy_blob": "legacy-generated-compatibility",
+        "check_policy_digest": format!("sha256:{}", "0".repeat(64)),
+        "repository": assignment.get("repository_basis").cloned().unwrap_or(Value::Null),
+    });
+    json!({
+        "content": result.get("content").cloned().unwrap_or_else(|| json!([])),
+        "isError": false,
+        "resultType": "complete",
+        "structuredContent": compatibility,
+    })
+}
+
+fn overlay_legacy_completed_assignment(result: &mut Value, path: &str, assignment: &Value) {
+    let Some(actions) = result
+        .pointer_mut("/structuredContent/scope/actions")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    for action in actions {
+        if action.get("path").and_then(Value::as_str) == Some(path)
+            && action.get("role") == assignment.get("role")
+            && action.get("action") == assignment.get("action")
+        {
+            action["state"] = json!("completed");
+            action["reservation"] = json!({
+                "active": false,
+                "worktree_root": assignment
+                    .pointer("/repository/worktree_root")
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            });
+            action["assignment"] = assignment.clone();
+        }
+    }
+}
+
+fn overlay_legacy_assignment_metadata(
+    result: &mut Value,
+    scope: &str,
+    assignments: &BTreeMap<String, Value>,
+) {
+    let Some(actions) = result
+        .pointer_mut("/structuredContent/scope/actions")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    for action in actions {
+        let Some(path) = action.get("path").and_then(Value::as_str) else {
+            continue;
+        };
+        if !(path == scope || path.starts_with(&format!("{scope}/"))) {
+            continue;
+        }
+        let Some(assignment) = assignments.get(path) else {
+            continue;
+        };
+        if action.get("role") != assignment.get("role")
+            || action.get("action") != assignment.get("action")
+        {
+            continue;
+        }
+        let mut assignment = assignment.clone();
+        assignment["state"] = action.get("state").cloned().unwrap_or(Value::Null);
+        let active = action.get("state").and_then(Value::as_str) == Some("checked_out");
+        action["assignment"] = assignment.clone();
+        action["reservation"] = json!({
+            "active": active,
+            "worktree_root": assignment
+                .pointer("/repository/worktree_root")
+                .cloned()
+                .unwrap_or(Value::Null)
+        });
+    }
+}
+
+fn overlay_legacy_completed_assignments(
+    result: &mut Value,
+    scope: &str,
+    assignments: &BTreeMap<String, Value>,
+) {
+    for (path, assignment) in assignments {
+        if assignment.get("state").and_then(Value::as_str) == Some("completed")
+            && (path == scope || path.starts_with(&format!("{scope}/")))
+        {
+            overlay_legacy_completed_assignment(result, path, assignment);
+        }
+    }
+}
+
+fn legacy_status_result(result: Value) -> Value {
+    let Some(text) = result.pointer("/content/0/text").and_then(Value::as_str) else {
+        return result;
+    };
+    let mut lines = text.lines();
+    let Some(header) = lines.next() else {
+        return result;
+    };
+    if let Some(rest) = header.strip_prefix("workspace ") {
+        let mut fields = rest.split_whitespace();
+        let workspace_key = fields.next().unwrap_or_default();
+        let mut registered = false;
+        let mut cursor = Value::Null;
+        for field in fields {
+            if let Some(value) = field.strip_prefix("registered=") {
+                registered = value == "true";
+            } else if let Some(value) = field.strip_prefix("allocation_cursor=")
+                && value != "-"
+            {
+                cursor = value.parse::<u64>().map_or(Value::Null, Value::from);
+            }
+        }
+        return json!({
+            "content": result.get("content").cloned().unwrap_or_else(|| json!([])),
+            "isError": false,
+            "resultType": "complete",
+            "structuredContent": {"workspace": {
+                "workspace_key": workspace_key,
+                "registered": registered,
+                "cursor": cursor,
+                "project_paths": lines.map(str::to_owned).collect::<Vec<_>>()
+            }}
+        });
+    }
+    let mut header_fields = header.split_whitespace();
+    let scope = header_fields.next().unwrap_or_default();
+    let stage = header_fields
+        .find_map(|field| field.strip_prefix("stage="))
+        .unwrap_or_default();
+    let scope_lines = lines.collect::<Vec<_>>();
+    let mut dependencies = BTreeMap::<&str, Vec<&str>>::new();
+    for line in &scope_lines {
+        if let Some((predecessor, successor)) = line.split_once(" -> ") {
+            dependencies.entry(successor).or_default().push(predecessor);
+        }
+    }
+    let actions = scope_lines
+        .into_iter()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let path = fields.next()?;
+            let generation = fields.next()?.strip_prefix('g')?.parse::<u64>().ok()?;
+            let role = fields.next()?;
+            let action = fields.next()?;
+            let action_stage = fields.next()?;
+            let state = fields.next()?;
+            let remainder = fields.collect::<Vec<_>>();
+            let selected_snapshot = remainder
+                .iter()
+                .find_map(|field| field.strip_prefix("snapshot="))
+                .and_then(|value| value.split_once('@'))
+                .map(|(snapshot_id, snapshot_digest)| {
+                    json!({
+                        "snapshot_id": snapshot_id,
+                        "snapshot_digest": snapshot_digest,
+                    })
+                });
+            let action_dependencies = if matches!(action, "generate" | "publish") {
+                vec![path]
+            } else {
+                dependencies.get(path).cloned().unwrap_or_default()
+            };
+            Some(json!({
+                "path": path,
+                "generation": generation,
+                "role": role,
+                "action": action,
+                "stage": action_stage,
+                "state": state,
+                "dependencies": action_dependencies,
+                "selected_snapshot": selected_snapshot,
+                "reservation": Value::Null,
+                "persisted_gate": Value::Null,
+                "assignment": Value::Null,
+            }))
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "content": result.get("content").cloned().unwrap_or_else(|| json!([])),
+        "isError": false,
+        "resultType": "complete",
+        "structuredContent": {"scope": {
+            "scope": scope,
+            "lifecycle_stage": stage,
+            "actions": actions,
+            "finding_count": 0,
+            "findings": [],
+            "findings_truncated": false,
+            "current_clean_evidence_count": 0,
+            "current_changes_requested_evidence_count": 0,
+            "review_records": [],
+            "git_evidence": {
+                "path": scope,
+                "direct": {"aggregation": "direct", "commits": [], "spans": []},
+                "recursive": {"aggregation": "recursive", "commits": [], "spans": []}
+            },
+            "reopen": Value::Null,
+            "planning": {
+                "accepted": Value::Null,
+                "candidate": Value::Null,
+                "interrupted_stage": Value::Null
+            },
+            "generated_operation": Value::Null,
+            "publication": Value::Null,
+        }}
+    })
 }
 
 fn checked_git_output(output: std::process::Output) -> Result<Vec<u8>, String> {

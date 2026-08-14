@@ -15,7 +15,7 @@ publication, purge, or direct-database authority.
 - The append-only command ledger owns accepted coordination history.
 - The local store uses exact `surgeist-agent:coordination:v8`, with compiled
   schema contract digest
-  `sha256:f54a5fd463dddee4036a11bc3f4d3fac8c95a5fc4ccb4972ae377307a1982d35`.
+  `sha256:17d9c371e8f6e8dbe0750bb18088c3312de7f9eb2823d8ece833e0c08f7d6306`.
   A completely absent database family initializes directly as that exact
   catalog. Every pre-v8, partial, extra, altered, future, unavailable, or corrupt
   family fails closed without migration, reset, overwrite, or a published store
@@ -195,10 +195,14 @@ normalized one-task brief.
    selects the owner. Start freezes the execution workspace/incarnation and
    repository identity atomically; it never creates a project, loads policy,
    registers a worktree, or freezes Git basis.
-2. Call `coordinator_status` at the smallest sufficient canonical scope for a
-   status-only decision.
-3. Call `coordinator_next` with the intended scope. It returns the existing
-   assignment or atomically selects and reserves one deterministic next action.
+2. Call `coordinator_status` with exactly one `workspace`, `scope`,
+   `review_records`, or `recovery` concern. The first three are bounded
+   concise-only results; recovery is structured-only. Copy complete `--next`
+   continuation requests unchanged.
+3. Call `coordinator_next` in `inspect` mode at the smallest intended scope.
+   Inspection never mutates and returns all bounded eligible tasks, the current
+   scope action, and ready cycle-materialization affordances. Select one copied
+   checkout request; checkout alone revalidates and reserves that action.
    The selected execution repository makes this call; its first eligible
    checkout loads accepted-tree policy, registers that exact worktree, and
    freezes Git basis. Path calls select one exact foreign binding before a
@@ -222,7 +226,9 @@ normalized one-task brief.
    the closed report procedure below. Submission derives the repository
    observation, changed paths, commit span, and attribution from the reserved
    worktree. Never ask an agent to author that Git evidence.
-7. Read fresh status or select the next action. Do not reconstruct state from
+7. Inspect again. Independent roots remain selectable while peer work is in
+   progress; a dependency becomes eligible only after its precedent's review is
+   accepted. Read fresh status only for a status decision. Do not reconstruct state from
    chat, generated planning files, prior responses, or local bookkeeping.
 
 Prompts and outcomes retain the exact assignment generation, planning revisions,
@@ -263,9 +269,11 @@ sequence generation, immutable revision, graph digest, and deterministic
 Markdown. Planning review evaluates that exact identity; a clean decision
 accepts it and revised authoring supersedes it. Availability is internal derived
 state from explicit accepted edges and exact verified predecessor receipts.
-There is no public availability/materialization tool and no caller-owned status
-to persist. Restart, rebuild, and purge preserve or remove sequence state through
-the coordination ledger and projections.
+Inspection returns each ready declaration as an exact `materialize_cycle`
+request; copy it to `coordinator_create`. Exact retry returns the original
+receipt, while any stale generation, graph, predecessor, availability, or cursor
+basis writes nothing and requires fresh inspection. There is no separate
+availability or materialization tool and no caller-owned status to persist.
 
 ## Role Flow
 
@@ -291,13 +299,11 @@ documents to obtain those targets. Never invent a revision, section, evidence,
 finding, assignment, or snapshot identity, and never move a finding to an
 equal-looking section outside the snapshot.
 
-Submit exactly one closed authored decision with `summary` omitted or JSON null:
+Submit exactly one atomic closed authored decision from the checked-out review:
 
-- Clean first submits outcome `completed` with no report, then uses outcome
-  `accepted`, disposition `clean`, and an empty findings array against the
-  completed assignment.
-- Changes requested uses outcome `returned`, disposition
-  `changes_requested`, and one through 64 findings. Each finding supplies its
+- Clean uses outcome disposition `accepted` with a `planning` clean report.
+- Changes requested uses outcome disposition `changes_requested` with a
+  `planning` report and one through 64 findings. Each finding supplies its
   frozen `revision_path`, `section_id`, severity, bounded summary, and bounded
   detail.
 
@@ -309,11 +315,12 @@ result. Do not alter severity, text, target, disposition, or outcome for the
 occupied retry key: a changed retry returns non-retryable
 `coordination_rejected` without mutation.
 
-After success, call scoped `coordinator_status` with `format: "json"` and use
-`scope.review_records` for authoritative readback. Continue independent finding
-and evidence pages with the returned `review_cursor`; if it becomes stale,
-restart from a fresh first page. Compact status supplies bounded current counts,
-not authored report detail. The dashboard is only a bounded current-finding
+After success, call `coordinator_status` with concern `review_records` and the
+canonical scope for authoritative concise readback. Omit the whole `page` on a
+first request; copy its complete continuation for independent finding and
+evidence traversal. If the pinned `review_cursor` becomes stale, restart from a
+fresh first page. Scope status supplies bounded current counts, not authored
+report detail. The dashboard is only a bounded current-finding
 consumer and is never authority for report history, review cleanliness, page
 traversal, resolution, or submission.
 
@@ -331,8 +338,15 @@ scanning for apparent delimiters. Mutable draft guards stale after basis change,
 while immutable revision sources remain stable. `git_evidence` selects one
 `direct|recursive` aggregation. Generation preview, `commit_validate`, and
 semantic `tool_help` have one concise text result and no structured mirror.
-`tools/list` is schema authority. Status, prompts, verification, dashboard
-reads, and generation apply remain explicitly transitional until C07.
+`tools/list` is schema authority. Status concerns and prompts have concise-only
+representations where specified; verification, dashboard reads, recovery, and
+generation apply use their closed structured representations.
+
+Task review, cycle holistic review, initiative sprawl/SemVer review, and project
+closure are distinct review levels. A sequence is never reviewed independently:
+its frozen candidate is evidence in planning review. `completed` is forbidden
+for every review-decision assignment; accepted or changes-requested closes the
+decision atomically and returns its complete invalidation/reseed receipt.
 
 Create one initiative, sequence, cycle, or task with `coordinator_create`, the
 existing parent path, a normalized title, and the exact cursor and frozen

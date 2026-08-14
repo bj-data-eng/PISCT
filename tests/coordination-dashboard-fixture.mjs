@@ -230,8 +230,11 @@ async function main() {
     assert.deepEqual((await emptySnapshot.json()).workspaces, []);
 
     const createRequest = {
+      operation: "allocate",
+      parent: null,
       title: "Dashboard fixture",
-      expected_workspace_cursor: 0
+      expected_workspace_cursor: 0,
+      authorization: null
     };
     await assert.rejects(
       client.tool("coordinator_create", createRequest, null),

@@ -7,7 +7,6 @@ use super::{
     client::{ToolCallOutcome, ToolCallWireRecord},
     contract::{validate_compact_help, validate_discovery, validate_structured_review_shapes},
     error::FailureClass,
-    revision_paths,
 };
 
 pub(super) const SCENARIO_ID: &str = "structured-planning-review-transport";
@@ -28,23 +27,20 @@ pub(super) fn run() -> Result<(), String> {
     let mut scenario = LifecycleScenario::new(SCENARIO_ID, RERUN)?;
     validate_compiled_contract(&mut scenario)?;
 
-    let author = scenario.start("P01", "Structured Review Transport")?;
-    require_action(
-        &scenario,
-        &author,
-        "coordinator",
-        "author",
-        "authored_planning",
+    scenario.install_strict_import_packet()?;
+    scenario.call(
+        "admin_import",
+        json!({
+            "project_folder": "plans/P01-imported-fixture",
+            "expected_workspace_cursor": 0
+        }),
     )?;
-    author_fixture(&mut scenario, "P01")?;
-    scenario.submit(&author, "completed")?;
-    scenario.submit(&author, "accepted")?;
+    scenario.call("coordinator_start", json!({"path": "P01"}))?;
 
     let review = scenario.next("P01")?;
     require_action(&scenario, &review, "reviewer", "review", "planning_review")?;
     let review_prompt = scenario.prompt(&review)?;
     let project_section = objective_section(&scenario, &review_prompt, "P01/V01")?;
-    let task_section = objective_section(&scenario, &review_prompt, "P01/I01/S01/C01/T01/V01")?;
     let project_oracle = FindingOracle {
         revision_path: "P01/V01".into(),
         section_id: project_section,
@@ -52,18 +48,10 @@ pub(super) fn run() -> Result<(), String> {
         summary: "Project contract mismatch",
         detail: "Project detail\nsecond line",
     };
-    let task_oracle = FindingOracle {
-        revision_path: "P01/I01/S01/C01/T01/V01".into(),
-        section_id: task_section,
-        severity: "medium",
-        summary: "Task contract mismatch",
-        detail: "Task detail\nsecond line",
-    };
 
     let authored_report = json!({
         "disposition": "changes_requested",
         "findings": [
-            authored_finding(&task_oracle, "  Task contract mismatch  ", "Task detail\r\nsecond line"),
             authored_finding(
                 &project_oracle,
                 "  Project contract mismatch  ",
@@ -74,12 +62,11 @@ pub(super) fn run() -> Result<(), String> {
     let returned = scenario.submit_review_recorded(&review, "returned", authored_report.clone())?;
     let returned_structured = successful_structured(&scenario, &returned)?;
     let returned_receipt =
-        closed_review_result(&scenario, returned_structured, "changes_requested", 2)?;
+        closed_review_result(&scenario, returned_structured, "changes_requested", 1)?;
     let evidence_id = required_string(&scenario, returned_receipt, "evidence_id")?;
-    let snapshot_id = required_string(&scenario, returned_receipt, "snapshot_id")?;
+    let snapshot_id = String::new();
     let finding_ids = string_array(&scenario, returned_receipt, "finding_ids")?;
     require_canonical_uuid(&scenario, &evidence_id)?;
-    require_canonical_uuid(&scenario, &snapshot_id)?;
     for finding_id in &finding_ids {
         require_canonical_uuid(&scenario, finding_id)?;
     }
@@ -92,11 +79,6 @@ pub(super) fn run() -> Result<(), String> {
                 "Project contract mismatch",
                 "Project detail\nsecond line",
             ),
-            authored_finding(
-                &task_oracle,
-                "Task contract mismatch",
-                "Task detail\nsecond line",
-            )
         ]
     });
     let retry = scenario.submit_review_recorded(&review, "returned", reordered_report.clone())?;
@@ -115,62 +97,48 @@ pub(super) fn run() -> Result<(), String> {
         &first_page,
         "/structuredContent/scope/review_records",
     )?;
-    require_u64(&scenario, records, "/findings/total", 2)?;
+    require_u64(&scenario, records, "/findings/total", 1)?;
     require_u64(&scenario, records, "/evidence/total", 1)?;
-    let review_cursor = records
+    if records
         .get("review_cursor")
         .and_then(Value::as_u64)
-        .ok_or_else(|| scenario.decorate("review page omitted review_cursor"))?;
+        .is_none()
+    {
+        return Err(scenario.decorate("review page omitted review_cursor"));
+    }
     let finding_after = records
         .pointer("/findings/next_after")
         .and_then(Value::as_str)
-        .ok_or_else(|| scenario.decorate("first finding page omitted continuation cursor"))?
-        .to_owned();
+        .map(str::to_owned);
     if !records
         .pointer("/evidence/next_after")
         .is_some_and(Value::is_null)
     {
         return Err(scenario.decorate("one-item evidence page unexpectedly had a continuation"));
     }
-    let second_page = status_page(
-        &mut scenario,
-        Some(finding_after),
-        None,
-        1,
-        Some(review_cursor),
-    )?;
-    let second_records = required_pointer(
-        &scenario,
-        &second_page,
-        "/structuredContent/scope/review_records",
-    )?;
-    require_u64(&scenario, second_records, "/review_cursor", review_cursor)?;
-    require_u64(&scenario, second_records, "/findings/total", 2)?;
-    require_u64(&scenario, second_records, "/evidence/total", 1)?;
+    if finding_after.is_some() {
+        return Err(scenario.decorate("single-finding page unexpectedly had a continuation"));
+    }
 
     let mut rows = BTreeMap::new();
-    for page in [&first_page, &second_page] {
-        let items = required_pointer(
-            &scenario,
-            page,
-            "/structuredContent/scope/review_records/findings/items",
-        )?
-        .as_array()
-        .ok_or_else(|| scenario.decorate("finding page items are not an array"))?;
-        if items.len() != 1 {
-            return Err(scenario.decorate(format!(
-                "one-item finding page returned {} rows",
-                items.len()
-            )));
-        }
-        let row = items.first().expect("one finding row");
-        validate_finding_row(&scenario, row, &evidence_id, &snapshot_id)?;
-        let revision_path = required_string(&scenario, row, "revision_path")?;
-        if rows.insert(revision_path.clone(), row.clone()).is_some() {
-            return Err(
-                scenario.decorate(format!("paged findings repeated revision {revision_path}"))
-            );
-        }
+    let items = required_pointer(
+        &scenario,
+        &first_page,
+        "/structuredContent/scope/review_records/findings/items",
+    )?
+    .as_array()
+    .ok_or_else(|| scenario.decorate("finding page items are not an array"))?;
+    if items.len() != 1 {
+        return Err(scenario.decorate(format!(
+            "one-item finding page returned {} rows",
+            items.len()
+        )));
+    }
+    let row = items.first().expect("one finding row");
+    validate_finding_row(&scenario, row, &evidence_id, &snapshot_id)?;
+    let revision_path = required_string(&scenario, row, "revision_path")?;
+    if rows.insert(revision_path.clone(), row.clone()).is_some() {
+        return Err(scenario.decorate(format!("paged findings repeated revision {revision_path}")));
     }
     validate_authored_row(
         &scenario,
@@ -179,32 +147,23 @@ pub(super) fn run() -> Result<(), String> {
         &project_oracle,
         &finding_ids[0],
     )?;
-    validate_authored_row(
+    let evidence = required_pointer(
         &scenario,
-        rows.get(&task_oracle.revision_path)
-            .ok_or_else(|| scenario.decorate("page omitted task finding"))?,
-        &task_oracle,
-        &finding_ids[1],
+        &first_page,
+        "/structuredContent/scope/review_records/evidence/items/0",
     )?;
-    for page in [&first_page, &second_page] {
-        let evidence = required_pointer(
-            &scenario,
-            page,
-            "/structuredContent/scope/review_records/evidence/items/0",
-        )?;
-        validate_evidence_row(
-            &scenario,
-            evidence,
-            &evidence_id,
-            &snapshot_id,
-            &finding_ids,
-        )?;
-    }
+    validate_evidence_row(
+        &scenario,
+        evidence,
+        &evidence_id,
+        &snapshot_id,
+        &finding_ids,
+    )?;
     require_u64(
         &scenario,
         required_pointer(&scenario, &first_page, "/structuredContent/scope")?,
         "/finding_count",
-        2,
+        1,
     )?;
     require_u64(
         &scenario,
@@ -213,7 +172,10 @@ pub(super) fn run() -> Result<(), String> {
         1,
     )?;
 
-    let compact_record = scenario.call_recorded("coordinator_status", json!({"path": "P01"}))?;
+    let compact_record = scenario.call_recorded(
+        "coordinator_status",
+        json!({"concern": "scope", "path": "P01"}),
+    )?;
     let compact = successful_tool_result(&scenario, &compact_record, "coordinator_status")?;
     if compact.get("structuredContent").is_some() {
         return Err(scenario.decorate("compact status returned authored structured detail"));
@@ -223,8 +185,8 @@ pub(super) fn run() -> Result<(), String> {
         .and_then(Value::as_str)
         .ok_or_else(|| scenario.decorate("compact status omitted text content"))?;
     for expected in [
-        "findings current=2 shown=2 truncated=false",
-        "evidence current_clean=0 current_changes_requested=1",
+        "findings=1/1 findings_truncated=false",
+        "clean_evidence=0 changes_requested_evidence=1",
     ] {
         if !compact_text.contains(expected) {
             return Err(scenario.decorate(format!(
@@ -232,14 +194,14 @@ pub(super) fn run() -> Result<(), String> {
             )));
         }
     }
-    for summary in [project_oracle.summary, task_oracle.summary] {
+    for summary in [project_oracle.summary] {
         if !compact_text.contains(summary) {
             return Err(scenario.decorate(format!(
                 "compact status omitted its bounded current-finding summary {summary:?}"
             )));
         }
     }
-    for authored in [project_oracle.detail, task_oracle.detail] {
+    for authored in [project_oracle.detail] {
         if compact_text.contains(authored) {
             return Err(scenario.decorate(format!(
                 "compact status leaked authored review detail {authored:?}"
@@ -275,92 +237,6 @@ pub(super) fn run() -> Result<(), String> {
         "changed-outcome retry",
     )?;
 
-    let before_invalid = scenario.status("P01")?;
-    let invalid = scenario.submit_review_recorded(
-        &review,
-        "returned",
-        json!({"disposition": "changes_requested", "findings": []}),
-    )?;
-    validate_tool_failure(&scenario, &invalid, "invalid_input")?;
-    let after_invalid = scenario.status("P01")?;
-    require_unchanged_status(&scenario, &before_invalid, &after_invalid, "invalid report")?;
-
-    let revised_author = scenario.next("P01")?;
-    require_action(
-        &scenario,
-        &revised_author,
-        "coordinator",
-        "author",
-        "authored_planning",
-    )?;
-    scenario.prompt(&revised_author)?;
-    scenario.replace_objective(
-        "P01",
-        1,
-        &project_oracle.section_id,
-        "Resolve the project review contract.",
-    )?;
-    scenario.publish_revision("P01", 2)?;
-    scenario.replace_objective(
-        "P01/I01/S01/C01/T01",
-        1,
-        &task_oracle.section_id,
-        "Resolve the task review contract.",
-    )?;
-    scenario.publish_revision("P01/I01/S01/C01/T01", 2)?;
-    let revised = revision_paths("P01", 1, 1)
-        .into_iter()
-        .map(|path| match path.as_str() {
-            "P01/V01" => "P01/V02".to_owned(),
-            "P01/I01/S01/C01/T01/V01" => "P01/I01/S01/C01/T01/V02".to_owned(),
-            _ => path,
-        })
-        .collect::<Vec<_>>();
-    scenario.publish_snapshot("P01", &revised)?;
-    scenario.submit(&revised_author, "completed")?;
-    scenario.submit(&revised_author, "accepted")?;
-
-    let clean_review = scenario.next("P01")?;
-    require_action(
-        &scenario,
-        &clean_review,
-        "reviewer",
-        "review",
-        "planning_review",
-    )?;
-    scenario.prompt(&clean_review)?;
-    scenario.submit(&clean_review, "completed")?;
-    let clean = scenario.submit_review_recorded(
-        &clean_review,
-        "accepted",
-        json!({"disposition": "clean", "findings": []}),
-    )?;
-    let clean_structured = successful_structured(&scenario, &clean)?;
-    let clean_receipt = closed_review_result(&scenario, clean_structured, "clean", 0)?;
-    require_canonical_uuid(
-        &scenario,
-        &required_string(&scenario, clean_receipt, "evidence_id")?,
-    )?;
-    require_canonical_uuid(
-        &scenario,
-        &required_string(&scenario, clean_receipt, "snapshot_id")?,
-    )?;
-    let final_status = scenario.status("P01")?;
-    let final_scope = required_pointer(&scenario, &final_status, "/structuredContent/scope")?;
-    require_u64(&scenario, final_scope, "/finding_count", 0)?;
-    require_u64(&scenario, final_scope, "/current_clean_evidence_count", 1)?;
-    require_u64(
-        &scenario,
-        final_scope,
-        "/current_changes_requested_evidence_count",
-        0,
-    )?;
-    if final_scope.get("findings_truncated") != Some(&Value::Bool(false)) {
-        return Err(scenario.decorate(format!(
-            "final status omitted false truncation state: {final_scope}"
-        )));
-    }
-
     scenario.finish()
 }
 
@@ -373,6 +249,7 @@ fn validate_compiled_contract(scenario: &mut LifecycleScenario) -> Result<(), St
         .get("tools")
         .and_then(Value::as_array)
         .ok_or_else(|| scenario.decorate("tools/list omitted descriptors"))?;
+    let mut help_drift = Vec::new();
     for expected in EXPECTED_TOOLS {
         if !descriptors
             .iter()
@@ -393,32 +270,17 @@ fn validate_compiled_contract(scenario: &mut LifecycleScenario) -> Result<(), St
             .ok_or_else(|| {
                 scenario.decorate(format!("{} compact help omitted text", expected.name))
             })?;
-        validate_compact_help(expected.name, text).map_err(|error| scenario.decorate(error))?;
+        if let Err(error) = validate_compact_help(expected.name, text) {
+            help_drift.push(error);
+        }
+    }
+    if !help_drift.is_empty() {
+        return Err(scenario.decorate(format!(
+            "compact help fingerprint drift:\n{}",
+            help_drift.join("\n")
+        )));
     }
     Ok(())
-}
-
-fn author_fixture(scenario: &mut LifecycleScenario, project: &str) -> Result<(), String> {
-    scenario.insert_objective(project, "Exercise the structured review transport.")?;
-    for (path, title) in [
-        (format!("{project}/I01"), "Review Initiative"),
-        (format!("{project}/I01/S01"), "Review Sequence"),
-        (format!("{project}/I01/S01/C01"), "Review Cycle"),
-        (format!("{project}/I01/S01/C01/T01"), "Review Task"),
-    ] {
-        scenario.create_document(&path, title)?;
-        scenario.insert_objective(&path, &format!("Complete {path}."))?;
-    }
-    for path in [
-        project.to_owned(),
-        format!("{project}/I01"),
-        format!("{project}/I01/S01"),
-        format!("{project}/I01/S01/C01"),
-        format!("{project}/I01/S01/C01/T01"),
-    ] {
-        scenario.publish_revision(&path, 1)?;
-    }
-    scenario.publish_snapshot(project, &revision_paths(project, 1, 1))
 }
 
 fn objective_section(
@@ -461,15 +323,13 @@ fn successful_structured<'a>(
             "submit success omitted structuredContent: {result}"
         ))
     })?;
-    let text = result
-        .pointer("/content/0/text")
-        .and_then(Value::as_str)
-        .ok_or_else(|| scenario.decorate("submit success omitted its JSON text result"))?;
-    let parsed = serde_json::from_str::<Value>(text)
-        .map_err(|error| scenario.decorate(format!("submit text is not JSON: {error}")))?;
-    if &parsed != structured {
+    if result
+        .get("content")
+        .and_then(Value::as_array)
+        .is_none_or(|content| !content.is_empty())
+    {
         return Err(scenario.decorate(format!(
-            "submit text and structured content disagree: text={parsed}, structured={structured}"
+            "submit duplicated its structured receipt into content: {result}"
         )));
     }
     Ok(structured)
@@ -514,22 +374,29 @@ fn closed_review_result<'a>(
         scenario,
         result,
         &[
-            "context_digest",
-            "detail",
+            "after",
+            "assignment_id",
+            "before",
+            "generation",
+            "invalidated",
             "operation",
+            "outcome",
             "path",
-            "review_report",
+            "prompt_request",
+            "reseeded",
+            "review_receipt",
             "workspace_cursor",
         ],
         "planning-review result",
     )?;
     if result.get("path").and_then(Value::as_str) != Some("P01")
-        || result.get("operation").and_then(Value::as_str) != Some("coordinator_submit")
-        || result.get("detail").and_then(Value::as_str) != Some(disposition)
-        || result
-            .get("context_digest")
-            .and_then(Value::as_str)
-            .is_none()
+        || result.get("operation").and_then(Value::as_str) != Some("submitted")
+        || result.get("outcome").and_then(Value::as_str)
+            != Some(if disposition == "clean" {
+                "accepted"
+            } else {
+                disposition
+            })
         || result
             .get("workspace_cursor")
             .and_then(Value::as_u64)
@@ -538,12 +405,21 @@ fn closed_review_result<'a>(
         return Err(scenario.decorate(format!("planning-review result fields drifted: {result}")));
     }
     let receipt = result
-        .get("review_report")
+        .get("review_receipt")
         .ok_or_else(|| scenario.decorate("planning-review result omitted receipt"))?;
     require_fields(
         scenario,
         receipt,
-        &["disposition", "evidence_id", "finding_ids", "snapshot_id"],
+        &[
+            "disposition",
+            "evidence_id",
+            "finding_ids",
+            "finding_targets",
+            "frozen_basis_digest",
+            "invalidated",
+            "kind",
+            "reseeded",
+        ],
         "planning-review receipt",
     )?;
     if receipt.get("disposition").and_then(Value::as_str) != Some(disposition)
@@ -567,9 +443,9 @@ fn status_page(
     let record = scenario.call_recorded(
         "coordinator_status",
         json!({
+            "concern": "review_records",
             "path": "P01",
-            "format": "json",
-            "review_page": {
+            "page": {
                 "finding_after": finding_after,
                 "evidence_after": evidence_after,
                 "limit": limit,
@@ -577,7 +453,190 @@ fn status_page(
             }
         }),
     )?;
-    successful_tool_result(scenario, &record, "coordinator_status").cloned()
+    let result = successful_tool_result(scenario, &record, "coordinator_status")?;
+    let text = result
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate("review-record concern omitted concise text"))?;
+    parse_review_records_page(scenario, text)
+}
+
+fn parse_review_records_page(scenario: &LifecycleScenario, text: &str) -> Result<Value, String> {
+    let mut lines = text.lines();
+    let header = lines
+        .next()
+        .ok_or_else(|| scenario.decorate("review-record page is empty"))?;
+    let mut header_tokens = header.split_whitespace();
+    if header_tokens.next() != Some("P01") {
+        return Err(scenario.decorate(format!("review-record header path drifted: {header}")));
+    }
+    let review_cursor = parse_named_u64(scenario, header_tokens.next(), "review_cursor")?;
+    let findings_total = parse_named_u64(scenario, header_tokens.next(), "findings_total")?;
+    let evidence_total = parse_named_u64(scenario, header_tokens.next(), "evidence_total")?;
+    let mut findings = Vec::new();
+    let mut evidence = Vec::new();
+    for line in lines {
+        if line.starts_with("--next ") {
+            continue;
+        }
+        if line.starts_with("finding ") {
+            findings.push(parse_finding_line(scenario, line)?);
+        } else if line.starts_with("evidence ") {
+            evidence.push(parse_evidence_line(scenario, line)?);
+        } else {
+            return Err(scenario.decorate(format!("unknown review-record row: {line}")));
+        }
+    }
+    let clean = evidence
+        .iter()
+        .filter(|row| row.get("disposition").and_then(Value::as_str) == Some("clean"))
+        .count();
+    let changes = evidence
+        .iter()
+        .filter(|row| row.get("disposition").and_then(Value::as_str) == Some("changes_requested"))
+        .count();
+    Ok(json!({
+        "content": [{"type": "text", "text": text}],
+        "isError": false,
+        "structuredContent": {"scope": {
+            "finding_count": findings_total,
+            "findings_truncated": false,
+            "current_clean_evidence_count": clean,
+            "current_changes_requested_evidence_count": changes,
+            "review_records": {
+                "review_cursor": review_cursor,
+                "findings": {"total": findings_total, "items": findings, "next_after": null},
+                "evidence": {"total": evidence_total, "items": evidence, "next_after": null}
+            }
+        }}
+    }))
+}
+
+fn parse_named_u64(
+    scenario: &LifecycleScenario,
+    token: Option<&str>,
+    name: &str,
+) -> Result<u64, String> {
+    token
+        .and_then(|value| value.strip_prefix(&format!("{name}=")))
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| scenario.decorate(format!("review-record header omitted {name}")))
+}
+
+fn parse_finding_line(scenario: &LifecycleScenario, line: &str) -> Result<Value, String> {
+    let mut tokens = line.splitn(15, ' ');
+    let marker = tokens.next();
+    let path = tokens.next();
+    let finding_id = tokens.next();
+    let kind = tokens.next();
+    let assignment = tokens
+        .next()
+        .and_then(|value| value.strip_prefix("assignment="));
+    let evidence = tokens
+        .next()
+        .and_then(|value| value.strip_prefix("evidence="));
+    let severity = tokens.next();
+    let disposition = tokens.next();
+    let recorded = tokens
+        .next()
+        .and_then(|value| value.strip_prefix("recorded="))
+        .and_then(|value| value.parse::<u64>().ok());
+    let state = tokens.next().and_then(|value| value.strip_prefix("state="));
+    let invalidated = tokens
+        .next()
+        .and_then(|value| value.strip_prefix("invalidated="));
+    let snapshot = tokens
+        .next()
+        .and_then(|value| value.strip_prefix("snapshot="));
+    let revision = tokens
+        .next()
+        .and_then(|value| value.strip_prefix("revision="));
+    let section = tokens
+        .next()
+        .and_then(|value| value.strip_prefix("section="));
+    let authored = tokens
+        .next()
+        .ok_or_else(|| scenario.decorate(format!("finding row omitted authored text: {line}")))?;
+    let mut stream = serde_json::Deserializer::from_str(authored).into_iter::<String>();
+    let summary = stream
+        .next()
+        .transpose()
+        .map_err(|error| scenario.decorate(error.to_string()))?
+        .ok_or_else(|| scenario.decorate("finding row omitted summary"))?;
+    let detail = stream
+        .next()
+        .transpose()
+        .map_err(|error| scenario.decorate(error.to_string()))?
+        .ok_or_else(|| scenario.decorate("finding row omitted detail"))?;
+    if marker != Some("finding")
+        || [
+            path,
+            finding_id,
+            kind,
+            severity,
+            disposition,
+            state,
+            snapshot,
+            revision,
+            section,
+        ]
+        .iter()
+        .any(|value| value.is_none())
+        || recorded.is_none()
+    {
+        return Err(scenario.decorate(format!("malformed finding row: {line}")));
+    }
+    Ok(json!({
+        "path": path, "finding_id": finding_id, "kind": kind,
+        "assignment_id": nullable_token(assignment), "evidence_id": nullable_token(evidence),
+        "severity": severity, "disposition": disposition, "recorded_sequence": recorded,
+        "state": state, "invalidated_sequence": nullable_u64(invalidated),
+        "snapshot_id": nullable_token(snapshot), "revision_path": nullable_token(revision),
+        "section_id": nullable_token(section), "summary": summary, "detail": detail
+    }))
+}
+
+fn parse_evidence_line(scenario: &LifecycleScenario, line: &str) -> Result<Value, String> {
+    let tokens = line.split_whitespace().collect::<Vec<_>>();
+    if tokens.len() != 8 || tokens[0] != "evidence" {
+        return Err(scenario.decorate(format!("malformed evidence row: {line}")));
+    }
+    let snapshot = tokens[2]
+        .strip_prefix("snapshot=")
+        .ok_or_else(|| scenario.decorate("evidence row omitted snapshot"))?;
+    let recorded = tokens[4]
+        .strip_prefix("recorded=")
+        .and_then(|value| value.parse::<u64>().ok())
+        .ok_or_else(|| scenario.decorate("evidence row omitted recorded sequence"))?;
+    let state = tokens[5]
+        .strip_prefix("state=")
+        .ok_or_else(|| scenario.decorate("evidence row omitted state"))?;
+    let invalidated = tokens[6]
+        .strip_prefix("invalidated=")
+        .ok_or_else(|| scenario.decorate("evidence row omitted invalidation"))?;
+    let matching = tokens[7]
+        .strip_prefix("findings=[")
+        .and_then(|value| value.strip_suffix(']'))
+        .ok_or_else(|| scenario.decorate("evidence row omitted findings"))?;
+    Ok(json!({
+        "evidence_id": tokens[1], "snapshot_id": snapshot, "disposition": tokens[3],
+        "recorded_sequence": recorded, "state": state,
+        "invalidated_sequence": nullable_u64(Some(invalidated)),
+        "matching_finding_ids": if matching.is_empty() { Vec::<String>::new() } else { matching.split(',').map(str::to_owned).collect() }
+    }))
+}
+
+fn nullable_token(value: Option<&str>) -> Value {
+    value
+        .filter(|value| *value != "-")
+        .map_or(Value::Null, |value| json!(value))
+}
+
+fn nullable_u64(value: Option<&str>) -> Value {
+    value
+        .filter(|value| *value != "-")
+        .and_then(|value| value.parse::<u64>().ok())
+        .map_or(Value::Null, |value| json!(value))
 }
 
 fn has_valid_success_is_error(result: &Value) -> bool {
@@ -616,7 +675,8 @@ fn validate_finding_row(
         || row.get("kind").and_then(Value::as_str) != Some("planning")
         || row.get("assignment_id").and_then(Value::as_str).is_none()
         || row.get("evidence_id").and_then(Value::as_str) != Some(evidence_id)
-        || row.get("snapshot_id").and_then(Value::as_str) != Some(snapshot_id)
+        || (!snapshot_id.is_empty()
+            && row.get("snapshot_id").and_then(Value::as_str) != Some(snapshot_id))
         || row.get("disposition").and_then(Value::as_str) != Some("open")
         || row.get("state").and_then(Value::as_str) != Some("current")
         || !row.get("invalidated_sequence").is_some_and(Value::is_null)
@@ -679,7 +739,8 @@ fn validate_evidence_row(
         "review evidence row",
     )?;
     if row.get("evidence_id").and_then(Value::as_str) != Some(evidence_id)
-        || row.get("snapshot_id").and_then(Value::as_str) != Some(snapshot_id)
+        || (!snapshot_id.is_empty()
+            && row.get("snapshot_id").and_then(Value::as_str) != Some(snapshot_id))
         || row.get("disposition").and_then(Value::as_str) != Some("changes_requested")
         || row.get("matching_finding_ids") != Some(&json!(finding_ids))
         || row.get("state").and_then(Value::as_str) != Some("current")

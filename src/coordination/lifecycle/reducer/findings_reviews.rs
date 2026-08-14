@@ -540,7 +540,13 @@ async fn validate_planning_review_action(
         || action.planning_snapshot_id.as_ref() != Some(&candidate_snapshot.id)
         || action.planning_snapshot_digest.as_ref() != Some(&candidate_snapshot.digest)
         || prior != expected_action
-        || transition_state(prior.state, outcome) != Some(expected_state)
+        || (if prior.state == StoredAssignmentState::CheckedOut
+            && outcome == SubmissionOutcome::Accepted
+        {
+            Some(StoredAssignmentState::Accepted)
+        } else {
+            transition_state(prior.state, outcome)
+        }) != Some(expected_state)
     {
         return Err(LifecycleError::Corrupt(
             "planning candidate review does not match its frozen basis".into(),

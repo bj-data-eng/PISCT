@@ -8,8 +8,8 @@ not-found, invalid, too-broad, and too-large partitions; direct/follower Node
 clients additionally check line-safe text, closed schemas, annotations, the exact
 28-tool inventory, concise validation, and semantic help without a structured mirror.
 Generation preview remains side-effect-free concise text and apply stays
-an exact-basis structured mutation. Unconverted presentation surfaces remain
-explicitly transitional until C07.
+an exact-basis structured mutation. Status concerns and prompts use their
+specified concise-only forms; recovery and verification remain structured-only.
 
 The conformance harness starts the production `surgeist-agent-mcp serve`
 binary, speaks JSON-RPC over stdio, supplies real caller metadata, and observes
@@ -78,6 +78,12 @@ The final issue-log transport case can be selected independently:
 SURGEIST_CONFORMANCE_SCENARIO=atomic-issue-log-transport cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 ```
 
+The selectable central-loop case is:
+
+```sh
+SURGEIST_CONFORMANCE_SCENARIO=selectable-multilevel-review-transport cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
+```
+
 An unknown ID or a scenario assigned to another tier fails before a fixture or
 server starts. Generated-case controls, when applicable to a selected generated
 scenario, are validated by the generated runner and printed in its failure
@@ -95,10 +101,12 @@ documents, revisions, planning snapshots, assignments, reports, and readback
 through public operations rather than direct Turso access or private service
 calls.
 
-Structured planning-review transport proves accepted-clean and
-returned-changes-requested decisions, normalized authored findings, exact retry,
-changed retry rejection, invalid report rejection, cursor-pinned JSON pages,
-compact counts, and no-effect public readback. The harness does not derive
+Selectable multilevel review transport proves independent read-only inspection
+and guarded checkout, frozen prompt replay across restart, verification, atomic
+accepted review and exact retry, concern-based bounded status, and process-zero
+cleanup. Structured planning-review transport separately proves normalized
+authored findings, exact retry, changed retry rejection, concise cursor-pinned
+review records, compact counts, and no-effect public readback. The harness does not derive
 acceptance from test names, source parsing, planning identifiers, or a prose
 checklist.
 

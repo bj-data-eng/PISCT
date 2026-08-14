@@ -161,7 +161,7 @@ pub(crate) struct ImportEffect {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ImportFixtureAuthority {
     project_folder: String,
-    project_path: Path,
+    project_path: String,
     packet_digest: String,
     document_count: u32,
     retired_allocation_count: u32,
@@ -184,11 +184,14 @@ impl ImportFixtureAuthority {
                 "fixture import project folder is not normalized: {project_folder:?}"
             ));
         }
-        let project_path = Path::normalize(project_path)
-            .filter(|path| *path == Path::Project)
-            .ok_or_else(|| {
-                format!("fixture import project path is not canonical: {project_path:?}")
-            })?;
+        if project_path.len() != 3
+            || !project_path.starts_with('P')
+            || !project_path[1..].bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return Err(format!(
+                "fixture import project path is not canonical: {project_path:?}"
+            ));
+        }
         let packet_digest = packet_digest.into();
         let digest = packet_digest
             .strip_prefix("sha256:")
@@ -204,7 +207,7 @@ impl ImportFixtureAuthority {
         debug_assert_eq!(digest.len(), 64);
         Ok(Self {
             project_folder,
-            project_path,
+            project_path: project_path.to_owned(),
             packet_digest,
             document_count,
             retired_allocation_count,
@@ -1383,7 +1386,9 @@ fn lower_import(
     let Some(authority) = before.import_authority.as_ref() else {
         return rejected_intent(IntentRejectionCode::CoordinationRejected);
     };
-    if authority.project_folder != *project_folder || authority.project_path != *project_path {
+    if authority.project_folder != *project_folder
+        || authority.project_path != project_path.normalized()
+    {
         return rejected_intent(IntentRejectionCode::CoordinationRejected);
     }
     mutate_intent(

@@ -1251,7 +1251,6 @@ impl CoordinationService {
 
     #[tool(
         description = "Read the byte-stable frozen coordinator prompt and atomically refresh its live server-owned creation context when the current assignment is eligible.",
-        output_schema = read_output_schema::<CoordinatorPromptResult>(),
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -2167,7 +2166,6 @@ impl CoordinationService {
 
     #[tool(
         description = "Read the frozen worker prompt using its canonical P/I/S/C/T assignment path and the one current request workspace; Vxx document revisions are rejected.",
-        output_schema = read_output_schema::<PromptEnvelope>(),
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -2212,7 +2210,6 @@ impl CoordinationService {
 
     #[tool(
         description = "Read the frozen reviewer prompt using its canonical P/I/S/C/T assignment path and the one current request workspace; Vxx document revisions are rejected.",
-        output_schema = read_output_schema::<PromptEnvelope>(),
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -2712,7 +2709,7 @@ impl CoordinationService {
         caller: &CallerWorkspace,
         path: &HierarchyPath,
     ) -> Result<super::lifecycle::WorkspaceRuntime, ToolError> {
-        match self
+        let foreign = self
             .store
             .foreign_project_resolution(caller.provenance_key(), &project_of(path))
             .await
@@ -2723,7 +2720,8 @@ impl CoordinationService {
                     Some(caller.provenance_key().clone()),
                     None,
                 )
-            })? {
+            })?;
+        match foreign {
             ForeignProjectResolution::Exact(target) => {
                 return Ok(target);
             }
@@ -3210,7 +3208,7 @@ impl CoordinationService {
                 .store
                 .assignment_history_for_request(&workspace_id, &path, generation, &context)
                 .await
-                .map_err(lifecycle_error)?;
+                .map_err(|error| submission_transition_error(error, &path))?;
             require_same_worktree(&frozen, caller)?;
             let (disposition, summary) = match normalized {
                 NormalizedSubmissionOutcome::Blocked { summary } => {
@@ -3260,7 +3258,7 @@ impl CoordinationService {
                 .store
                 .assignment_history_for_request(&workspace_id, &path, generation, &context)
                 .await
-                .map_err(lifecycle_error)?;
+                .map_err(|error| submission_transition_error(error, &path))?;
             require_same_worktree(&frozen, caller)?;
             let report = NormalizedPlanningReviewReport::for_submission(
                 LifecycleStage::PlanningReview,
@@ -3290,7 +3288,7 @@ impl CoordinationService {
                 .store
                 .assignment_history_for_request(&workspace_id, &path, generation, &context)
                 .await
-                .map_err(lifecycle_error)?;
+                .map_err(|error| submission_transition_error(error, &path))?;
             require_same_worktree(&frozen, caller)?;
             let report = NormalizedPlanningReviewReport::for_submission(
                 LifecycleStage::PlanningReview,
@@ -3323,7 +3321,7 @@ impl CoordinationService {
                 .store
                 .assignment_history_for_request(&workspace_id, &path, generation, &context)
                 .await
-                .map_err(lifecycle_error)?;
+                .map_err(|error| submission_transition_error(error, &path))?;
             require_same_worktree(&frozen, caller)?;
             let is_boundary_review = action.role == CoordinationRole::Reviewer
                 && action.action == StoredActionKind::Review
@@ -3361,7 +3359,7 @@ impl CoordinationService {
                 .store
                 .assignment_history_for_request(&workspace_id, &path, generation, &context)
                 .await
-                .map_err(lifecycle_error)?;
+                .map_err(|error| submission_transition_error(error, &path))?;
             require_same_worktree(&frozen, caller)?;
             let is_boundary_review = action.role == CoordinationRole::Reviewer
                 && action.action == StoredActionKind::Review
@@ -6184,6 +6182,15 @@ fn submission_transition_error(error: LifecycleError, path: &HierarchyPath) -> T
         LifecycleError::SubmissionResponseTooLarge { .. } => {
             control_failure("response_too_large", error, false, Some(path), None)
         }
+        error @ LifecycleError::StaleGeneration { expected, observed } => create_failure(
+            "stale_generation",
+            error,
+            true,
+            Some(path),
+            Some(expected),
+            Some(observed),
+            (None, None),
+        ),
         error => planning_review_submission_error(error),
     }
 }

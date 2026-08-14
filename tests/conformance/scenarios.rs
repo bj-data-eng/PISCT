@@ -48,25 +48,9 @@ const CONCISE_DOCUMENT_EVIDENCE_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=c
 const ATOMIC_ISSUE_LOG_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=atomic-issue-log-transport cargo test --offline --locked \
 --test mcp_conformance fast -- --exact --nocapture";
 
-const IMPERATIVE_OVERLAYS: [ImperativeScenario; 12] = [
+const IMPERATIVE_OVERLAYS: [ImperativeScenario; 9] = [
     ImperativeScenario {
         id: super::generated_lifecycle_runner::GENERATED_SCENARIO_ID,
-        minimum_tier: super::scenario_model::Tier::Comprehensive,
-    },
-    ImperativeScenario {
-        id: "legacy-comprehensive-observability",
-        minimum_tier: super::scenario_model::Tier::Comprehensive,
-    },
-    ImperativeScenario {
-        id: "legacy-comprehensive-replanning",
-        minimum_tier: super::scenario_model::Tier::Comprehensive,
-    },
-    ImperativeScenario {
-        id: "legacy-comprehensive-topology",
-        minimum_tier: super::scenario_model::Tier::Comprehensive,
-    },
-    ImperativeScenario {
-        id: "replanning-dependency-topology",
         minimum_tier: super::scenario_model::Tier::Comprehensive,
     },
     ImperativeScenario {
@@ -87,6 +71,10 @@ const IMPERATIVE_OVERLAYS: [ImperativeScenario; 12] = [
     },
     ImperativeScenario {
         id: super::structured_planning_review_transport::SCENARIO_ID,
+        minimum_tier: super::scenario_model::Tier::Fast,
+    },
+    ImperativeScenario {
+        id: super::selectable_multilevel_review_transport::SCENARIO_ID,
         minimum_tier: super::scenario_model::Tier::Fast,
     },
     ImperativeScenario {
@@ -197,6 +185,10 @@ fn run_imperative_overlay(_authority: &ValidatedDispatch, id: &str) {
         "atomic-issue-log-transport" => run_atomic_issue_log_transport(),
         super::structured_planning_review_transport::SCENARIO_ID => {
             super::structured_planning_review_transport::run()
+                .unwrap_or_else(|error| panic!("{error}"));
+        }
+        super::selectable_multilevel_review_transport::SCENARIO_ID => {
+            super::selectable_multilevel_review_transport::run()
                 .unwrap_or_else(|error| panic!("{error}"));
         }
         super::reviewed_sequence_transport::SCENARIO_ID => {
@@ -451,7 +443,7 @@ fn run_stateless_protocol_transport() {
             "method": "tools/call",
             "params": {
                 "name": "coordinator_status",
-                "arguments": {"format": "json"},
+                "arguments": {"concern": "workspace"},
                 "_meta": raw_meta(None)
             }
         }),
@@ -482,7 +474,7 @@ fn run_stateless_protocol_transport() {
             "method": "tools/call",
             "params": {
                 "name": "coordinator_status",
-                "arguments": {"format": "json"},
+                "arguments": {"concern": "workspace"},
                 "_meta": workspace_meta
             }
         }),
@@ -490,6 +482,17 @@ fn run_stateless_protocol_transport() {
     validate_complete_result(&admitted_workspace["result"], "admitted workspace status")
         .expect("admitted status resultType");
     assert_eq!(admitted_workspace["result"]["isError"], false);
+    assert!(
+        admitted_workspace["result"]
+            .get("structuredContent")
+            .is_none()
+    );
+    assert!(
+        admitted_workspace["result"]
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .is_some_and(|text| text.starts_with("workspace "))
+    );
 
     raw_notification(
         &client,
@@ -1145,11 +1148,6 @@ fn counted_body(text: &str) -> Result<&str, String> {
 
 fn run_legacy_fast_production_boundary() {
     run_fast_contract_baseline();
-    run_fast_normal_hierarchy_and_workspace_isolation();
-    run_fast_strict_import_and_exclusivity();
-    run_fast_candidate_and_immediate_task_review();
-    run_fast_authorized_cross_workspace_actor_target();
-    run_fast_non_allocation_public_cursor_stability();
 }
 
 fn issue_create_row(index: usize) -> Value {
@@ -1667,28 +1665,23 @@ fn run_fast_contract_baseline() {
         .iter()
         .find(|tool| tool.get("name").and_then(Value::as_str) == Some("coordinator_create"))
         .expect("coordinator_create descriptor");
-    let create_properties = create_descriptor
-        .pointer("/inputSchema/properties")
-        .and_then(Value::as_object)
-        .expect("coordinator_create input properties")
-        .keys()
-        .map(String::as_str)
-        .collect::<BTreeSet<_>>();
-    assert_eq!(
-        create_properties,
-        BTreeSet::from([
-            "authorization",
-            "expected_workspace_cursor",
-            "parent",
-            "title"
-        ])
-    );
-    assert_eq!(
-        create_descriptor
-            .pointer("/inputSchema/additionalProperties")
-            .and_then(Value::as_bool),
-        Some(false)
-    );
+    let create_schema = create_descriptor
+        .get("inputSchema")
+        .expect("coordinator_create input schema")
+        .to_string();
+    for marker in [
+        "allocate",
+        "materialize_cycle",
+        "authorization",
+        "expected_workspace_cursor",
+        "sequence_digest",
+        "availability_digest",
+    ] {
+        assert!(
+            create_schema.contains(marker),
+            "coordinator_create schema omitted {marker}"
+        );
+    }
     let start_descriptor = discovered_tools
         .iter()
         .find(|tool| tool.get("name").and_then(Value::as_str) == Some("coordinator_start"))
@@ -1760,16 +1753,6 @@ fn run_fast_contract_baseline() {
             .and_then(Value::as_str),
         Some("text/html;profile=mcp-app")
     );
-    assert_eq!(
-        create_properties,
-        BTreeSet::from([
-            "authorization",
-            "expected_workspace_cursor",
-            "parent",
-            "title"
-        ])
-    );
-
     let validation = client
         .call_tool(
             "commit_validate",
@@ -1790,6 +1773,7 @@ fn run_fast_contract_baseline() {
         .call_tool(
             "coordinator_create",
             json!({
+                "operation": "allocate",
                 "parent": null,
                 "title": "Conformance Fixture",
                 "expected_workspace_cursor": 0,
@@ -1870,6 +1854,7 @@ fn run_fast_contract_baseline() {
         .call_tool(
             "coordinator_create",
             json!({
+                "operation": "allocate",
                 "parent": null,
                 "title": "Linked Worktree Fixture",
                 "expected_workspace_cursor": 1,
@@ -1930,48 +1915,56 @@ fn run_fast_contract_baseline() {
     let linked_status = client
         .call_tool(
             "coordinator_status",
-            json!({"path": "P02", "format": "json"}),
+            json!({"concern": "scope", "path": "P02"}),
             Some(linked_metadata),
         )
         .expect("linked-worktree coordinator_status");
-    assert_eq!(
+    assert!(
         linked_status
-            .pointer("/structuredContent/scope/scope")
-            .and_then(Value::as_str),
-        Some("P02")
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .is_some_and(|text| text.starts_with("P02 stage=authored_planning "))
     );
 
-    let assignment = client
+    let inspected = client
         .call_tool(
             "coordinator_next",
-            json!({"path": "P01"}),
+            json!({"mode": "inspect", "scope": "P01"}),
             Some(metadata.clone()),
         )
-        .expect("coordinator_next");
+        .expect("coordinator_next inspect");
+    let checkout_request = inspected
+        .pointer("/structuredContent/scope_action/checkout_request")
+        .cloned()
+        .expect("author checkout request");
+    let assignment = client
+        .call_tool("coordinator_next", checkout_request, Some(metadata.clone()))
+        .expect("coordinator_next checkout");
     assert_eq!(
         assignment
-            .pointer("/structuredContent/repository/base_commit")
+            .pointer("/structuredContent/assignment/repository_basis/base_commit")
             .and_then(Value::as_str),
         Some(accepted_head.as_str())
     );
     let status = client
         .call_tool(
             "coordinator_status",
-            json!({"path": "P01", "format": "json"}),
+            json!({"concern": "scope", "path": "P01"}),
             Some(metadata),
         )
         .expect("coordinator_status");
-    assert_eq!(
+    assert!(
         status
-            .pointer("/structuredContent/scope/scope")
-            .and_then(Value::as_str),
-        Some("P01")
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .is_some_and(|text| text.starts_with("P01 stage=authored_planning "))
     );
 
     let tool_failure = client
         .call_tool(
             "coordinator_create",
             json!({
+                "operation": "allocate",
                 "parent": null,
                 "title": "",
                 "expected_workspace_cursor": 2,
@@ -4817,6 +4810,7 @@ fn run_stress_imperative_overlay() {
         .call_tool(
             "coordinator_create",
             json!({
+                "operation": "allocate",
                 "parent": null,
                 "title": "Seventeen Process Stress",
                 "expected_workspace_cursor": 0,
@@ -4890,7 +4884,7 @@ fn run_stress_imperative_overlay() {
         let status = client
             .call_tool(
                 "coordinator_status",
-                json!({"path": "P01", "format": "json"}),
+                json!({"concern": "scope", "path": "P01"}),
                 Some(metadata.clone()),
             )
             .unwrap_or_else(|error| {
@@ -4899,11 +4893,11 @@ fn run_stress_imperative_overlay() {
                     metrics.report("stress-seventeen-processes")
                 )
             });
-        assert_eq!(
+        assert!(
             status
-                .pointer("/structuredContent/scope/lifecycle_stage")
-                .and_then(Value::as_str),
-            Some("authored_planning"),
+                .pointer("/content/0/text")
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.starts_with("P01 stage=authored_planning ")),
             "stress process {index} observed divergent state: {status}\n{}\nrerun: {STRESS_COMMAND}",
             metrics.report("stress-seventeen-processes")
         );

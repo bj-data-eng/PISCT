@@ -1,3 +1,8 @@
+#![expect(
+    dead_code,
+    reason = "retained legacy conformance helpers remain available to comprehensive overlays"
+)]
+
 mod client;
 mod contract;
 mod dependency_replanning_observation;
@@ -34,6 +39,7 @@ mod scenario_report;
 mod scenario_runner;
 mod scenario_tiers;
 mod scenarios;
+mod selectable_multilevel_review_transport;
 mod structured_planning_review_transport;
 mod test_digest;
 
