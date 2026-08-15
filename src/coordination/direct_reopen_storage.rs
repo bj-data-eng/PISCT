@@ -5,7 +5,7 @@ use turso::{Connection, Value};
 
 use super::{
     domain::{EventId, WorkspaceId, WorkspaceIncarnationId, WorkspaceProvenanceKey},
-    lifecycle::ActionRecord,
+    lifecycle::{ActionRecord, StoredAssignmentState, direct_reseed_action_id},
     reopen_contracts::{NormalizedReopenCommand, ReopenModelError, StoredReopenReceipt},
     role::direct_reopen_contract::{
         DirectReopenOperation, ReconciliationState, ReseededActionState,
@@ -144,7 +144,11 @@ pub(super) async fn exact_receipt(
     let envelope =
         serde_json::from_str::<DirectReopenEnvelope>(&authority_row.get::<String>(3)?)
             .map_err(|error| corrupt(sequence, format!("invalid direct reopen event: {error}")))?;
-    let DirectReopenEnvelope::DirectReopened { receipt, .. } = envelope;
+    let DirectReopenEnvelope::DirectReopened {
+        receipt,
+        replacement_actions,
+        apply_lifecycle,
+    } = envelope;
     validate_receipt(&receipt, sequence)?;
     if DirectReopenReceiptLookup::for_receipt(&receipt) != *lookup
         || authority_row.get::<String>(2)? != receipt.result().path
@@ -158,6 +162,8 @@ pub(super) async fn exact_receipt(
         connection,
         &WorkspaceId::parse(workspace_id)?,
         &receipt,
+        &replacement_actions,
+        apply_lifecycle,
         sequence,
     )
     .await?;
@@ -170,10 +176,10 @@ pub(super) async fn exact_receipt(
 enum DirectReopenEnvelope {
     DirectReopened {
         receipt: Box<StoredReopenReceipt>,
-        #[serde(rename = "replacement_actions", default)]
-        _replacement_actions: Vec<ActionRecord>,
-        #[serde(rename = "apply_lifecycle", default)]
-        _apply_lifecycle: bool,
+        #[serde(default)]
+        replacement_actions: Vec<ActionRecord>,
+        #[serde(default)]
+        apply_lifecycle: bool,
     },
 }
 
@@ -674,7 +680,11 @@ async fn read_events(
         let subject_path = row.get::<String>(6)?;
         let envelope = serde_json::from_str::<DirectReopenEnvelope>(&row.get::<String>(7)?)
             .map_err(|error| corrupt(sequence, format!("invalid direct reopen event: {error}")))?;
-        let DirectReopenEnvelope::DirectReopened { receipt, .. } = envelope;
+        let DirectReopenEnvelope::DirectReopened {
+            receipt,
+            replacement_actions,
+            apply_lifecycle,
+        } = envelope;
         validate_receipt(&receipt, sequence)?;
         let lookup = DirectReopenReceiptLookup::for_receipt(&receipt);
         let canonical_command = serde_json::to_string(&lookup)?;
@@ -687,7 +697,15 @@ async fn read_events(
                 "direct reopen event command and receipt authority differ",
             ));
         }
-        validate_stored_closure_authority(connection, &workspace_id, &receipt, sequence).await?;
+        validate_stored_closure_authority(
+            connection,
+            &workspace_id,
+            &receipt,
+            &replacement_actions,
+            apply_lifecycle,
+            sequence,
+        )
+        .await?;
         events.push(DirectReopenLedgerEvent {
             sequence,
             event_id,
@@ -856,6 +874,8 @@ async fn validate_stored_closure_authority(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     receipt: &StoredReopenReceipt,
+    replacement_actions: &[ActionRecord],
+    apply_lifecycle: bool,
     event_sequence: u64,
 ) -> Result<(), CoordinationStoreError> {
     let committed_invalidations = scalar_u64(
@@ -874,16 +894,29 @@ async fn validate_stored_closure_authority(
     )
     .await?;
     if committed_invalidations == 0 {
+        if apply_lifecycle || !replacement_actions.is_empty() {
+            return Err(corrupt(
+                event_sequence,
+                "direct reopen event carries unapplied replacement action authority",
+            ));
+        }
         validate_historical_closure_authority(connection, workspace_id, receipt, event_sequence)
             .await
     } else if committed_invalidations
         == u64::try_from(receipt.result().invalidated_reviews.len())
             .map_err(|_| corrupt(event_sequence, "direct reopen closure count overflow"))?
     {
+        if !apply_lifecycle {
+            return Err(corrupt(
+                event_sequence,
+                "direct reopen committed lifecycle lacks event-point authority",
+            ));
+        }
         validate_committed_historical_closure_authority(
             connection,
             workspace_id,
             receipt,
+            replacement_actions,
             event_sequence,
         )
         .await
@@ -899,6 +932,7 @@ async fn validate_committed_historical_closure_authority(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     receipt: &StoredReopenReceipt,
+    replacement_actions: &[ActionRecord],
     event_sequence: u64,
 ) -> Result<(), CoordinationStoreError> {
     validate_current_authority(connection, workspace_id, receipt, event_sequence).await?;
@@ -969,82 +1003,99 @@ async fn validate_committed_historical_closure_authority(
             }
         }
     }
-    for reseeded in &receipt.result().reseeded_actions {
-        let action_count = scalar_u64(
-            connection,
-            "SELECT COUNT(*) FROM coordination_action_projection
-             WHERE workspace_id = ? AND action_id = ? AND target_path = ?
-               AND generation = ? AND state = 'pending'
-               AND invalidated_sequence IS NULL",
-            vec![
-                Value::Text(workspace_id.to_string()),
-                Value::Text(reseeded.action_id.clone()),
-                Value::Text(reseeded.path.clone()),
-                Value::Integer(to_i64(reseeded.action_generation)?),
-            ],
-        )
-        .await?;
-        if action_count != 1 {
-            return Err(corrupt(
-                event_sequence,
-                "direct reopen committed reseed authority is missing",
-            ));
-        }
-        let prerequisite_count = scalar_u64(
-            connection,
-            "SELECT COUNT(*) FROM coordination_action_prerequisite_projection
-             WHERE workspace_id = ? AND action_path = ?
-               AND action_generation = ? AND action_id = ?",
-            vec![
-                Value::Text(workspace_id.to_string()),
-                Value::Text(reseeded.path.clone()),
-                Value::Integer(to_i64(reseeded.action_generation)?),
-                Value::Text(reseeded.action_id.clone()),
-            ],
-        )
-        .await?;
-        if prerequisite_count
-            != u64::try_from(reseeded.waits_for.len())
-                .map_err(|_| corrupt(event_sequence, "direct reopen prerequisite count overflow"))?
-        {
-            return Err(corrupt(
-                event_sequence,
-                "direct reopen committed prerequisite census differs",
-            ));
-        }
-        for prerequisite_receipt_id in &reseeded.waits_for {
-            let prerequisite_count = scalar_u64(
-                connection,
-                "SELECT COUNT(*)
-                 FROM coordination_action_prerequisite_projection AS prerequisite
-                 JOIN coordination_review_receipt_projection AS receipt
-                   ON receipt.workspace_id = prerequisite.workspace_id
-                  AND receipt.receipt_id = prerequisite.prerequisite_receipt_id
-                  AND receipt.review_path = prerequisite.prerequisite_path
-                  AND receipt.review_generation = prerequisite.prerequisite_generation
-                 WHERE prerequisite.workspace_id = ?
-                   AND prerequisite.action_path = ?
-                   AND prerequisite.action_generation = ?
-                   AND prerequisite.action_id = ?
-                   AND prerequisite.prerequisite_receipt_id = ?",
-                vec![
-                    Value::Text(workspace_id.to_string()),
-                    Value::Text(reseeded.path.clone()),
-                    Value::Integer(to_i64(reseeded.action_generation)?),
-                    Value::Text(reseeded.action_id.clone()),
-                    Value::Text(prerequisite_receipt_id.clone()),
-                ],
-            )
-            .await?;
-            if prerequisite_count != 1 {
-                return Err(corrupt(
+    if replacement_actions.len() != receipt.result().reseeded_actions.len() {
+        return Err(corrupt(
+            event_sequence,
+            "direct reopen event-point replacement action census differs",
+        ));
+    }
+    let replacement_ids = replacement_actions
+        .iter()
+        .map(|action| action.action_id.as_str())
+        .collect::<BTreeSet<_>>();
+    if replacement_ids.len() != replacement_actions.len() {
+        return Err(corrupt(
+            event_sequence,
+            "direct reopen event-point replacement action identity repeats",
+        ));
+    }
+    for invalidated in &receipt.result().invalidated_reviews {
+        let reseeded_id = direct_reseed_action_id(receipt.command(), &invalidated.action_id);
+        let reseeded = receipt
+            .result()
+            .reseeded_actions
+            .iter()
+            .find(|row| row.action_id == reseeded_id)
+            .ok_or_else(|| {
+                corrupt(
                     event_sequence,
-                    "direct reopen committed prerequisite authority is missing",
-                ));
-            }
+                    "direct reopen receipt omits deterministic reseed lineage",
+                )
+            })?;
+        if !reseeded.waits_for.is_empty() {
+            return Err(corrupt(
+                event_sequence,
+                "direct reopen event-point reseed freezes later prerequisites",
+            ));
+        }
+        let replacement = replacement_actions
+            .iter()
+            .find(|action| action.action_id == reseeded.action_id)
+            .ok_or_else(|| {
+                corrupt(
+                    event_sequence,
+                    "direct reopen event-point replacement action is missing",
+                )
+            })?;
+        let original = super::lifecycle::read_action(connection, &invalidated.action_id)
+            .await
+            .map_err(|error| {
+                corrupt(
+                    event_sequence,
+                    format!("direct reopen original action authority is invalid: {error}"),
+                )
+            })?;
+        let mut expected = original;
+        expected.action_id.clone_from(&reseeded.action_id);
+        expected.generation = reseeded.action_generation;
+        expected.state = StoredAssignmentState::Pending;
+        expected.assignment_id = None;
+        if replacement != &expected || replacement.target_path.to_string() != reseeded.path {
+            return Err(corrupt(
+                event_sequence,
+                "direct reopen event-point replacement differs from immutable lineage",
+            ));
+        }
+        let current = super::lifecycle::read_action(connection, &reseeded.action_id)
+            .await
+            .map_err(|error| {
+                corrupt(
+                    event_sequence,
+                    format!("direct reopen replacement action authority is invalid: {error}"),
+                )
+            })?;
+        if !same_reseed_lineage(replacement, &current) {
+            return Err(corrupt(
+                event_sequence,
+                "direct reopen replacement action lineage was substituted",
+            ));
         }
     }
     Ok(())
+}
+
+fn same_reseed_lineage(event_point: &ActionRecord, current: &ActionRecord) -> bool {
+    event_point.action_id == current.action_id
+        && event_point.workspace_id == current.workspace_id
+        && event_point.project_path == current.project_path
+        && event_point.target_path == current.target_path
+        && event_point.generation == current.generation
+        && event_point.role == current.role
+        && event_point.action == current.action
+        && event_point.stage == current.stage
+        && event_point.precedence == current.precedence
+        && event_point.planning_snapshot_id == current.planning_snapshot_id
+        && event_point.planning_snapshot_digest == current.planning_snapshot_digest
 }
 
 async fn validate_historical_workspace_cursor(

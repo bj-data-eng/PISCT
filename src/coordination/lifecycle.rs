@@ -4433,7 +4433,10 @@ async fn read_project_execution_binding(
     Ok(binding)
 }
 
-fn direct_reseed_action_id(command: &NormalizedReopenCommand, action_id: &str) -> String {
+pub(super) fn direct_reseed_action_id(
+    command: &NormalizedReopenCommand,
+    action_id: &str,
+) -> String {
     format!(
         "direct-action:{}",
         sha256::digest_hex(

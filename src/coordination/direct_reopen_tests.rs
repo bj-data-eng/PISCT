@@ -14,7 +14,8 @@ use super::{
     review_graph_storage,
     role::direct_reopen_contract::{CoordinatorReopenRequest, CoordinatorReopenResult},
     role_tests::{
-        PolicyRepository, complete_project, lifecycle_store_with_task_count_and_dependencies,
+        PolicyRepository, complete_project, lifecycle_store_isolated_with_task_count,
+        lifecycle_store_with_task_count_and_dependencies,
     },
     sha256,
     store::CoordinationStore,
@@ -315,6 +316,66 @@ async fn reseeded_review_action_id(
     matches.pop().expect("reseeded review action identity")
 }
 
+async fn corrupt_direct_reopen_replacement_event(
+    store: &CoordinationStore,
+    workspace: &WorkspaceId,
+    corruption: &str,
+) {
+    let connection = store.database.connect().expect("corruption connection");
+    connection
+        .sql_execute_batch("DROP TRIGGER coordination_role_events_no_update;")
+        .await
+        .expect("drop immutable-event update trigger");
+    let mut rows = connection
+        .sql_query(
+            "SELECT payload_json FROM coordination_role_events
+             WHERE workspace_id = ? AND command_kind = 'direct_reopened'",
+            vec![Value::Text(workspace.to_string())],
+        )
+        .await
+        .expect("direct reopen event query");
+    let mut payload = serde_json::from_str::<serde_json::Value>(
+        &rows
+            .next()
+            .await
+            .expect("direct reopen event row")
+            .expect("direct reopen event")
+            .get::<String>(0)
+            .expect("direct reopen payload"),
+    )
+    .expect("direct reopen payload JSON");
+    assert!(
+        rows.next()
+            .await
+            .expect("direct reopen event uniqueness")
+            .is_none()
+    );
+    let replacements = payload["replacement_actions"]
+        .as_array_mut()
+        .expect("replacement action array");
+    assert!(replacements.len() >= 2);
+    match corruption {
+        "omission" => {
+            replacements.pop();
+        }
+        "duplicate" => replacements[1] = replacements[0].clone(),
+        "later_state" => replacements[0]["state"] = serde_json::json!("accepted"),
+        "substitution" => replacements[0]["precedence"] = serde_json::json!(4_096),
+        _ => unreachable!("closed event corruption"),
+    }
+    connection
+        .sql_execute(
+            "UPDATE coordination_role_events SET payload_json = ?
+             WHERE workspace_id = ? AND command_kind = 'direct_reopened'",
+            vec![
+                Value::Text(serde_json::to_string(&payload).expect("corrupt payload JSON")),
+                Value::Text(workspace.to_string()),
+            ],
+        )
+        .await
+        .expect("corrupt direct reopen event");
+}
+
 async fn assert_exact_action_currentness(
     store: &CoordinationStore,
     workspace: &WorkspaceId,
@@ -533,7 +594,27 @@ pub(super) mod scope {
 
     #[tokio::test]
     async fn reopened_task_recloses_with_fresh_ordered_ancestor_receipts_once() {
-        let (store, workspace, _project, _repository, actor) = completed_fixture(2).await;
+        let root = std::env::temp_dir().join(format!(
+            "surgeist-agent-direct-reopen-reclosure-{}",
+            uuid::Uuid::now_v7()
+        ));
+        std::fs::create_dir_all(&root).expect("reclosure test directory");
+        let database_path = root.join("coordination.db");
+        let (store, workspace, project, repository) =
+            lifecycle_store_isolated_with_task_count(&database_path, 2).await;
+        complete_project(&store, &workspace, &project, &repository).await;
+        let identity = repository
+            .path()
+            .join(".git")
+            .canonicalize()
+            .expect("canonical repository identity");
+        let actor = store
+            .workspace_for_repository(&identity.to_string_lossy())
+            .await
+            .expect("workspace lookup")
+            .expect("workspace runtime")
+            .provenance_key()
+            .clone();
         let selected = "P02/I01/S01/C01/T01";
         let sibling = "P02/I01/S01/C01/T02";
         let cycle = "P02/I01/S01/C01";
@@ -625,6 +706,27 @@ pub(super) mod scope {
             (1, vec![(initiative.into(), initiative_after.0.clone())]),
             "project review freezes only the fresh initiative receipt"
         );
+
+        direct_reopen_storage::validate_read_only(
+            &store.database.connect().expect("validation connection"),
+        )
+        .await
+        .expect("later authorized lifecycle state validates against reopen history");
+        let committed = durable_state(&store, &workspace).await;
+        drop(store);
+
+        let reopened = CoordinationStore::open_isolated(&database_path)
+            .await
+            .expect("reopen after fresh reconciliation");
+        assert_eq!(durable_state(&reopened, &workspace).await, committed);
+        reopened
+            .rebuild_projections()
+            .await
+            .expect("full rebuild after fresh reconciliation");
+        assert_eq!(durable_state(&reopened, &workspace).await, committed);
+        drop(reopened);
+        drop(repository);
+        std::fs::remove_dir_all(root).expect("remove reclosure test directory");
     }
 }
 
@@ -759,6 +861,62 @@ pub(super) mod atomicity {
             ))
         ));
         assert_eq!(durable_state(&store, &workspace).await, committed);
+    }
+
+    #[tokio::test]
+    async fn direct_reopen_event_rejects_reseed_omission_duplicate_substitution_or_later_state() {
+        for corruption in ["omission", "duplicate", "substitution", "later_state"] {
+            let (store, workspace, _project, _repository, actor) = completed_fixture(1).await;
+            let selected = "P02/I01/S01/C01/T01";
+            reopen(
+                &store,
+                &workspace,
+                &actor,
+                selected,
+                document_generations(&store, &workspace).await[selected],
+                "retain exact event-point replacement authority",
+            )
+            .await;
+            let before_reopen = direct_reopen_storage::projection_bytes(
+                &store
+                    .database
+                    .connect()
+                    .expect("reopen projection connection"),
+            )
+            .await
+            .expect("reopen projection bytes");
+            let before_review = review_graph_storage::projection_bytes(&store.database)
+                .await
+                .expect("review projection bytes");
+            corrupt_direct_reopen_replacement_event(&store, &workspace, corruption).await;
+
+            let error = direct_reopen_storage::validate_read_only(
+                &store.database.connect().expect("validation connection"),
+            )
+            .await
+            .expect_err("corrupt event-point reseed authority must fail closed");
+            assert!(
+                error.to_string().contains("direct reopen event-point"),
+                "unexpected {corruption} error: {error}"
+            );
+            assert_eq!(
+                direct_reopen_storage::projection_bytes(
+                    &store
+                        .database
+                        .connect()
+                        .expect("reopen projection connection"),
+                )
+                .await
+                .expect("reopen projection bytes"),
+                before_reopen
+            );
+            assert_eq!(
+                review_graph_storage::projection_bytes(&store.database)
+                    .await
+                    .expect("review projection bytes"),
+                before_review
+            );
+        }
     }
 
     #[tokio::test]
