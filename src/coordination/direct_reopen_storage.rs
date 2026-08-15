@@ -5,6 +5,7 @@ use turso::{Connection, Value};
 
 use super::{
     domain::{EventId, WorkspaceId, WorkspaceIncarnationId, WorkspaceProvenanceKey},
+    lifecycle::ActionRecord,
     reopen_contracts::{NormalizedReopenCommand, ReopenModelError, StoredReopenReceipt},
     role::direct_reopen_contract::{
         DirectReopenOperation, ReconciliationState, ReseededActionState,
@@ -169,6 +170,8 @@ pub(super) async fn exact_receipt(
 enum DirectReopenEnvelope {
     DirectReopened {
         receipt: Box<StoredReopenReceipt>,
+        #[serde(rename = "replacement_actions", default)]
+        _replacement_actions: Vec<ActionRecord>,
         #[serde(rename = "apply_lifecycle", default)]
         _apply_lifecycle: bool,
     },
@@ -721,7 +724,6 @@ struct HistoricalActionBasis {
     lifecycle_stage: String,
     action_kind: String,
     receipt_id: Option<String>,
-    waits_for: Vec<String>,
 }
 
 async fn validate_historical_closure_authority(
@@ -788,7 +790,7 @@ async fn validate_historical_closure_authority(
                 action.generation.checked_add(1).ok_or_else(|| {
                     corrupt(event_sequence, "direct reopen action generation overflow")
                 })?,
-                action.waits_for.clone(),
+                Vec::<String>::new(),
             ))
         })
         .collect::<Result<Vec<_>, CoordinationStoreError>>()?;
@@ -1202,25 +1204,6 @@ async fn historical_affected_actions(
         }
         let action_id = row.get::<String>(2)?;
         let generation = from_i64(row.get::<i64>(1)?, 0)?;
-        let mut prerequisites = connection
-            .sql_query(
-                "SELECT prerequisite_receipt_id
-                 FROM coordination_action_prerequisite_projection
-                 WHERE workspace_id = ? AND action_path = ?
-                   AND action_generation = ? AND action_id = ?
-                 ORDER BY prerequisite_receipt_id",
-                vec![
-                    Value::Text(workspace_id.to_string()),
-                    Value::Text(path.clone()),
-                    Value::Integer(to_i64(generation)?),
-                    Value::Text(action_id.clone()),
-                ],
-            )
-            .await?;
-        let mut waits_for = Vec::new();
-        while let Some(prerequisite) = prerequisites.next().await? {
-            waits_for.push(prerequisite.get::<String>(0)?);
-        }
         actions.push(HistoricalActionBasis {
             path,
             generation,
@@ -1229,7 +1212,6 @@ async fn historical_affected_actions(
             lifecycle_stage: row.get::<String>(4)?,
             action_kind: row.get::<String>(5)?,
             receipt_id: row.get::<Option<String>>(6)?,
-            waits_for,
         });
     }
     Ok(actions)

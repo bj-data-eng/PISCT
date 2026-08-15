@@ -5,13 +5,18 @@ use turso::Value;
 use super::{
     direct_reopen_storage,
     domain::{WorkspaceId, WorkspaceProvenanceKey},
-    lifecycle::LifecycleError,
+    lifecycle::{LifecycleError, StoredActionKind},
     path::HierarchyPath,
+    review_graph::{
+        BoundaryReviewBasis, ReviewDecisionFact, ReviewDisposition, ReviewGraphFact,
+        ReviewGraphMutation,
+    },
     review_graph_storage,
     role::direct_reopen_contract::{CoordinatorReopenRequest, CoordinatorReopenResult},
     role_tests::{
         PolicyRepository, complete_project, lifecycle_store_with_task_count_and_dependencies,
     },
+    sha256,
     store::CoordinationStore,
     transaction_boundary::{
         InterruptionPoint, MutationClassification, StoreSql as _, with_interruption,
@@ -138,7 +143,7 @@ async fn current_review_receipt(
         .next()
         .await
         .expect("review row read")
-        .expect("current review receipt");
+        .unwrap_or_else(|| panic!("current review receipt for {path}"));
     let result = (
         row.get::<String>(0).expect("receipt identity"),
         row.get::<String>(1).expect("action identity"),
@@ -171,6 +176,143 @@ async fn durable_state(store: &CoordinationStore, workspace: &WorkspaceId) -> Ve
         "documents": document_generations(store, workspace).await,
     }))
     .expect("durable state")
+}
+
+async fn action_prerequisites(
+    store: &CoordinationStore,
+    workspace: &WorkspaceId,
+    action_id: &str,
+) -> (u64, Vec<(String, String)>) {
+    let connection = store.database.connect().expect("prerequisite connection");
+    let mut set_rows = connection
+        .sql_query(
+            "SELECT COUNT(*) FROM coordination_action_prerequisite_set_projection
+             WHERE workspace_id = ? AND action_id = ?",
+            vec![
+                Value::Text(workspace.to_string()),
+                Value::Text(action_id.to_owned()),
+            ],
+        )
+        .await
+        .expect("prerequisite set count query");
+    let set_count = u64::try_from(
+        set_rows
+            .next()
+            .await
+            .expect("prerequisite set count row")
+            .expect("prerequisite set count")
+            .get::<i64>(0)
+            .expect("prerequisite set count value"),
+    )
+    .expect("nonnegative prerequisite set count");
+    let mut rows = connection
+        .sql_query(
+            "SELECT prerequisite_path, prerequisite_receipt_id
+             FROM coordination_action_prerequisite_projection
+             WHERE workspace_id = ? AND action_id = ?
+             ORDER BY prerequisite_path",
+            vec![
+                Value::Text(workspace.to_string()),
+                Value::Text(action_id.to_owned()),
+            ],
+        )
+        .await
+        .expect("prerequisite query");
+    let mut prerequisites = Vec::new();
+    while let Some(row) = rows.next().await.expect("prerequisite row") {
+        prerequisites.push((
+            row.get::<String>(0).expect("prerequisite path"),
+            row.get::<String>(1).expect("prerequisite receipt"),
+        ));
+    }
+    (set_count, prerequisites)
+}
+
+async fn accept_reseeded_review(
+    store: &CoordinationStore,
+    workspace: &WorkspaceId,
+    action_id: &str,
+    ordinal: usize,
+) -> String {
+    let connection = store
+        .database
+        .connect()
+        .expect("reseeded review connection");
+    let action = super::lifecycle::read_action(&connection, action_id)
+        .await
+        .expect("reseeded review action");
+    assert_eq!(action.action, StoredActionKind::Review);
+    let prerequisites = super::lifecycle::freeze_action_prerequisites(&connection, &action)
+        .await
+        .expect("fresh reconciliation prerequisites");
+    review_graph_storage::persist(
+        store,
+        ReviewGraphMutation::new(
+            workspace.clone(),
+            format!("direct-reopen-checkout-{ordinal}"),
+            ReviewGraphFact::ActionPrerequisites(prerequisites.clone()),
+        )
+        .expect("reseeded checkout mutation"),
+    )
+    .await
+    .expect("persist fresh reconciliation prerequisites");
+    let basis = BoundaryReviewBasis::freeze(
+        action.target_path.to_string(),
+        action.generation,
+        prerequisites.prerequisites,
+        sha256::digest_hex(format!("reconciliation-git-{ordinal}").as_bytes()),
+    )
+    .expect("fresh reconciliation basis");
+    let receipt_id = sha256::digest_hex(
+        format!("reconciliation-receipt:{ordinal}:{}", action.action_id).as_bytes(),
+    );
+    let decision = ReviewDecisionFact::new(
+        action.action_id,
+        basis,
+        ReviewDisposition::Accepted,
+        receipt_id.clone(),
+        sha256::digest_hex(format!("reconciliation-evidence-{ordinal}").as_bytes()),
+        Vec::new(),
+    )
+    .expect("fresh reconciliation decision");
+    review_graph_storage::persist(
+        store,
+        ReviewGraphMutation::new(
+            workspace.clone(),
+            format!("direct-reopen-accept-{ordinal}"),
+            ReviewGraphFact::ReviewDecision(decision),
+        )
+        .expect("reseeded acceptance mutation"),
+    )
+    .await
+    .expect("persist fresh reconciliation acceptance");
+    receipt_id
+}
+
+async fn reseeded_review_action_id(
+    store: &CoordinationStore,
+    result: &CoordinatorReopenResult,
+    path: &str,
+) -> String {
+    let connection = store
+        .database
+        .connect()
+        .expect("reseeded action connection");
+    let mut matches = Vec::new();
+    for row in result
+        .reseeded_actions
+        .iter()
+        .filter(|row| row.path == path)
+    {
+        let action = super::lifecycle::read_action(&connection, &row.action_id)
+            .await
+            .expect("reseeded action");
+        if action.action == StoredActionKind::Review {
+            matches.push(row.action_id.clone());
+        }
+    }
+    assert_eq!(matches.len(), 1, "one reseeded review action for {path}");
+    matches.pop().expect("reseeded review action identity")
 }
 
 async fn assert_exact_action_currentness(
@@ -387,6 +529,102 @@ pub(super) mod scope {
             "the sibling action and receipt must not join the selected closure"
         );
         assert!(result.retained_sibling_receipt_count >= 1);
+    }
+
+    #[tokio::test]
+    async fn reopened_task_recloses_with_fresh_ordered_ancestor_receipts_once() {
+        let (store, workspace, _project, _repository, actor) = completed_fixture(2).await;
+        let selected = "P02/I01/S01/C01/T01";
+        let sibling = "P02/I01/S01/C01/T02";
+        let cycle = "P02/I01/S01/C01";
+        let initiative = "P02/I01";
+        let project_path = "P02";
+        let selected_before = current_review_receipt(&store, &workspace, selected).await;
+        let sibling_before = current_review_receipt(&store, &workspace, sibling).await;
+        let cycle_before = current_review_receipt(&store, &workspace, cycle).await;
+        let initiative_before = current_review_receipt(&store, &workspace, initiative).await;
+        let project_before = current_review_receipt(&store, &workspace, project_path).await;
+
+        let result = reopen(
+            &store,
+            &workspace,
+            &actor,
+            selected,
+            document_generations(&store, &workspace).await[selected],
+            "reconcile one changed task through fresh ancestor receipts",
+        )
+        .await;
+
+        for action in &result.reseeded_actions {
+            assert_eq!(
+                action_prerequisites(&store, &workspace, &action.action_id).await,
+                (0, Vec::new()),
+                "a pending replacement must not freeze invalidated receipt authority"
+            );
+        }
+
+        let selected_action = reseeded_review_action_id(&store, &result, selected).await;
+        let cycle_action = reseeded_review_action_id(&store, &result, cycle).await;
+        let initiative_action = reseeded_review_action_id(&store, &result, initiative).await;
+        let project_action = reseeded_review_action_id(&store, &result, project_path).await;
+        let selected_receipt =
+            accept_reseeded_review(&store, &workspace, &selected_action, 1).await;
+        let cycle_receipt = accept_reseeded_review(&store, &workspace, &cycle_action, 2).await;
+        let initiative_receipt =
+            accept_reseeded_review(&store, &workspace, &initiative_action, 3).await;
+        let project_receipt = accept_reseeded_review(&store, &workspace, &project_action, 4).await;
+
+        assert_eq!(
+            current_review_receipt(&store, &workspace, sibling).await,
+            sibling_before,
+            "the unaffected sibling must retain its exact accepted receipt"
+        );
+
+        let selected_after = current_review_receipt(&store, &workspace, selected).await;
+        let cycle_after = current_review_receipt(&store, &workspace, cycle).await;
+        let initiative_after = current_review_receipt(&store, &workspace, initiative).await;
+        let project_after = current_review_receipt(&store, &workspace, project_path).await;
+        assert_eq!(selected_after.0, selected_receipt);
+        assert_eq!(cycle_after.0, cycle_receipt);
+        assert_eq!(initiative_after.0, initiative_receipt);
+        assert_eq!(project_after.0, project_receipt);
+        for (prior, fresh) in [
+            (&selected_before, &selected_after),
+            (&cycle_before, &cycle_after),
+            (&initiative_before, &initiative_after),
+            (&project_before, &project_after),
+        ] {
+            assert_ne!(
+                prior.0, fresh.0,
+                "reconciliation must issue a fresh receipt"
+            );
+        }
+        assert_eq!(
+            action_prerequisites(&store, &workspace, &selected_after.1).await,
+            (1, Vec::new()),
+            "task review freezes its empty prerequisite closure exactly once"
+        );
+        assert_eq!(
+            action_prerequisites(&store, &workspace, &cycle_after.1).await,
+            (
+                1,
+                vec![
+                    (selected.into(), selected_after.0.clone()),
+                    (sibling.into(), sibling_before.0.clone()),
+                ],
+            ),
+            "cycle review freezes fresh changed-task and retained-sibling receipts in path order"
+        );
+        assert_eq!(
+            action_prerequisites(&store, &workspace, &initiative_after.1).await,
+            (1, vec![(cycle.into(), cycle_after.0.clone())]),
+            "initiative review freezes only the fresh cycle receipt"
+        );
+        assert_eq!(
+            action_prerequisites(&store, &workspace, &project_after.1).await,
+            (1, vec![(initiative.into(), initiative_after.0.clone())]),
+            "project review freezes only the fresh initiative receipt"
+        );
     }
 }
 

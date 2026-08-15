@@ -1656,6 +1656,8 @@ enum RoleEventPayload {
     },
     DirectReopened {
         receipt: Box<StoredReopenReceipt>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        replacement_actions: Vec<ActionRecord>,
         #[serde(default, skip_serializing_if = "is_false")]
         apply_lifecycle: bool,
     },
@@ -4535,47 +4537,13 @@ async fn direct_closed_generation(
         reason = "the private direct-reopen service is connected to the public route in T06"
     )
 )]
-async fn direct_action_waits_for(
-    connection: &Connection,
-    workspace_id: &WorkspaceId,
-    action: &ActionRecord,
-) -> Result<Vec<String>, LifecycleError> {
-    let mut rows = connection
-        .sql_query(
-            "SELECT prerequisite_receipt_id
-             FROM coordination_action_prerequisite_projection
-             WHERE workspace_id = ? AND action_path = ?
-               AND action_generation = ? AND action_id = ?
-             ORDER BY prerequisite_receipt_id",
-            vec![
-                Value::Text(workspace_id.to_string()),
-                Value::Text(action.target_path.to_string()),
-                Value::Integer(to_i64(action.generation)?),
-                Value::Text(action.action_id.clone()),
-            ],
-        )
-        .await?;
-    let mut waits_for = Vec::new();
-    while let Some(row) = rows.next().await? {
-        waits_for.push(row.get::<String>(0)?);
-    }
-    Ok(waits_for)
-}
-
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the private direct-reopen service is connected to the public route in T06"
-    )
-)]
 async fn prepare_direct_reopen_receipt(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     actor_workspace: &WorkspaceProvenanceKey,
     runtime: &WorkspaceRuntime,
     command: NormalizedReopenCommand,
-) -> Result<StoredReopenReceipt, LifecycleError> {
+) -> Result<(StoredReopenReceipt, Vec<ActionRecord>), LifecycleError> {
     let path = command.path();
     if direct_closed_generation(connection, workspace_id, path).await?
         != command.expected_generation()
@@ -4652,7 +4620,7 @@ async fn prepare_direct_reopen_receipt(
                 .checked_add(1)
                 .ok_or(ReopenModelError::GenerationOverflow)?,
             &direct_reseed_action_id(&command, &action.action_id),
-            direct_action_waits_for(connection, workspace_id, action).await?,
+            Vec::new(),
         )?);
     }
     if !invalidated
@@ -4711,7 +4679,7 @@ async fn prepare_direct_reopen_receipt(
         )
         .trim_start_matches("sha256:")
     );
-    StoredReopenReceipt::bind(
+    let receipt = StoredReopenReceipt::bind(
         &receipt_id,
         actor_workspace.clone(),
         runtime.provenance_key().clone(),
@@ -4719,7 +4687,29 @@ async fn prepare_direct_reopen_receipt(
         command,
         closure,
     )
-    .map_err(Into::into)
+    .map_err(LifecycleError::from)?;
+    let mut replacement_actions = Vec::with_capacity(affected_actions.len());
+    for original in affected_actions {
+        let row = receipt
+            .result()
+            .reseeded_actions
+            .iter()
+            .find(|row| {
+                direct_reseed_action_id(receipt.command(), &original.action_id) == row.action_id
+            })
+            .ok_or_else(|| {
+                LifecycleError::Corrupt(
+                    "direct reopen receipt omits its deterministic replacement action".into(),
+                )
+            })?;
+        let mut replacement = original;
+        replacement.action_id.clone_from(&row.action_id);
+        replacement.generation = row.action_generation;
+        replacement.state = StoredAssignmentState::Pending;
+        replacement.assignment_id = None;
+        replacement_actions.push(replacement);
+    }
+    Ok((receipt, replacement_actions))
 }
 
 impl CoordinationStore {
@@ -4763,7 +4753,7 @@ impl CoordinationStore {
                 return Ok(existing.result().clone());
             }
             reject_changed_direct_reopen_retry(&transaction, &lookup, &command).await?;
-            let receipt = prepare_direct_reopen_receipt(
+            let (receipt, replacement_actions) = prepare_direct_reopen_receipt(
                 &transaction,
                 workspace_id,
                 actor_workspace,
@@ -4776,6 +4766,7 @@ impl CoordinationStore {
             let path = receipt.command().path().clone();
             let payload = RoleEventPayload::DirectReopened {
                 receipt: Box::new(receipt.clone()),
+                replacement_actions,
                 apply_lifecycle: true,
             };
             append_role_event_in_transaction(
@@ -4834,6 +4825,7 @@ impl CoordinationStore {
         let path = receipt.command().path().clone();
         let payload = RoleEventPayload::DirectReopened {
             receipt: Box::new(receipt.clone()),
+            replacement_actions: Vec::new(),
             apply_lifecycle: false,
         };
         append_role_event_in_transaction(
@@ -9862,6 +9854,7 @@ async fn apply_role_payload(
         }
         RoleEventPayload::DirectReopened {
             receipt,
+            replacement_actions,
             apply_lifecycle,
         } => {
             super::direct_reopen_storage::apply(
@@ -9878,6 +9871,7 @@ async fn apply_role_payload(
                     connection,
                     workspace_id,
                     receipt,
+                    replacement_actions,
                     event_id,
                     event_sequence,
                 )
@@ -12921,7 +12915,7 @@ async fn validate_boundary_correction_projection(
     Ok(())
 }
 
-async fn freeze_action_prerequisites(
+pub(super) async fn freeze_action_prerequisites(
     connection: &Connection,
     action: &ActionRecord,
 ) -> Result<ActionPrerequisitesFact, LifecycleError> {
@@ -13511,7 +13505,7 @@ async fn completed_implementation(
         .map(Some)
 }
 
-async fn read_action(
+pub(super) async fn read_action(
     connection: &Connection,
     action_id: &str,
 ) -> Result<ActionRecord, LifecycleError> {

@@ -477,32 +477,12 @@ async fn coherent_fixture_receipt(
             )
             .expect("invalidated action"),
         );
-        let mut prerequisite_rows = connection
-            .sql_query(
-                "SELECT prerequisite_receipt_id
-                 FROM coordination_action_prerequisite_projection
-                 WHERE workspace_id = ? AND action_path = ?
-                   AND action_generation = ? AND action_id = ?
-                 ORDER BY prerequisite_receipt_id",
-                vec![
-                    Value::Text(workspace.to_string()),
-                    Value::Text(path.clone()),
-                    Value::Integer(i64::try_from(generation).expect("action generation")),
-                    Value::Text(action_id),
-                ],
-            )
-            .await
-            .expect("prerequisite query");
-        let mut waits_for = Vec::new();
-        while let Some(prerequisite) = prerequisite_rows.next().await.expect("prerequisite row") {
-            waits_for.push(prerequisite.get::<String>(0).expect("prerequisite receipt"));
-        }
         reseeded.push(
             ReseededAction::new(
                 &path,
                 generation + 1,
                 &format!("reseed-{label}-{index}"),
-                waits_for,
+                Vec::new(),
             )
             .expect("reseeded action"),
         );
