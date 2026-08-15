@@ -171,7 +171,7 @@ async fn exact_receipt(
     Ok(receipt)
 }
 
-pub(super) async fn validate_historical_materialization_authority(
+pub(in crate::coordination) async fn validate_historical_materialization_authority(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     cycle_path: &HierarchyPath,

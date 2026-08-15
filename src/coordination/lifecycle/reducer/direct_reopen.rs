@@ -10,6 +10,7 @@ use super::super::{
 use crate::coordination::{
     domain::EventId,
     git_store::ReservationRelease,
+    path::HierarchyPath,
     reopen_contracts::StoredReopenReceipt,
     review_graph::{ReviewGraphFact, ReviewGraphMutation, ReviewInvalidationFact},
     review_graph_storage,
@@ -52,11 +53,23 @@ pub(in crate::coordination::lifecycle) async fn apply(
         .await?;
     }
 
-    if let Some(changed) = result
+    let changed = result
         .invalidated_reviews
         .iter()
         .find(|row| row.path == result.path && row.receipt_id.is_some())
-    {
+        .or_else(|| {
+            if receipt.command().path().kind() == crate::coordination::path::EntityKind::Sequence {
+                result.invalidated_reviews.iter().find(|row| {
+                    HierarchyPath::parse(&row.path).is_ok_and(|path| {
+                        path.kind() == crate::coordination::path::EntityKind::Initiative
+                            && row.receipt_id.is_some()
+                    })
+                })
+            } else {
+                None
+            }
+        });
+    if let Some(changed) = changed {
         let invalidated_receipts = result
             .invalidated_reviews
             .iter()
@@ -66,8 +79,8 @@ pub(in crate::coordination::lifecycle) async fn apply(
             sha256::digest_hex(
                 format!("direct-reopen-invalidation:{}", receipt.receipt_id()).as_bytes(),
             ),
-            result.path.clone(),
-            result.from_generation,
+            changed.path.clone(),
+            changed.action_generation,
             changed.action_id.clone(),
             invalidated_receipts,
             sha256::digest_hex(

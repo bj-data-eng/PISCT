@@ -1632,7 +1632,7 @@ pub(super) async fn lifecycle_store_with_task_count_and_dependencies(
     (store, workspace_id, project, repository)
 }
 
-async fn lifecycle_unstarted_store_with_task_count_and_dependencies(
+pub(super) async fn lifecycle_unstarted_store_with_task_count_and_dependencies(
     task_count: usize,
     has_dependency: bool,
 ) -> (
@@ -1647,7 +1647,7 @@ async fn lifecycle_unstarted_store_with_task_count_and_dependencies(
     lifecycle_unstarted_store_from(store, task_count, has_dependency).await
 }
 
-async fn lifecycle_unstarted_store_from(
+pub(super) async fn lifecycle_unstarted_store_from(
     store: CoordinationStore,
     task_count: usize,
     has_dependency: bool,

@@ -1660,6 +1660,8 @@ enum RoleEventPayload {
         replacement_actions: Vec<ActionRecord>,
         #[serde(default, skip_serializing_if = "is_false")]
         apply_lifecycle: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sequence_reopen: Option<Box<sequence::SequenceReopenedEvent>>,
     },
     IssuesCreated {
         mutation: Box<IssueCreateBatchEvent>,
@@ -4519,6 +4521,20 @@ async fn direct_closed_generation(
     workspace_id: &WorkspaceId,
     path: &HierarchyPath,
 ) -> Result<u64, LifecycleError> {
+    if path.kind() == EntityKind::Sequence {
+        return scalar_u64(
+            connection,
+            "SELECT COALESCE(MAX(generation), 0)
+             FROM coordination_sequence_candidate_projection
+             WHERE workspace_id = ? AND sequence_path = ?
+               AND review_status = 'accepted'",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(path.to_string()),
+            ],
+        )
+        .await;
+    }
     scalar_u64(
         connection,
         "SELECT COALESCE(MAX(review_generation), 0)
@@ -4584,7 +4600,7 @@ async fn prepare_direct_reopen_receipt(
         .into_iter()
         .filter(|action| {
             affected_paths.contains(&action.target_path)
-                && matches!(
+                && (matches!(
                     action.stage,
                     LifecycleStage::Implementation
                         | LifecycleStage::TaskReview
@@ -4593,7 +4609,7 @@ async fn prepare_direct_reopen_receipt(
                         | LifecycleStage::SemverClassification
                         | LifecycleStage::GeneratedPlanningSnapshot
                         | LifecycleStage::AuthorizedPublication
-                )
+                ))
         })
         .collect::<Vec<_>>();
     affected_actions.sort_by(action_order);
@@ -4626,9 +4642,10 @@ async fn prepare_direct_reopen_receipt(
             Vec::new(),
         )?);
     }
-    if !invalidated
-        .iter()
-        .any(|row| row.path() == path && row.receipt_id().is_some())
+    if path.kind() != EntityKind::Sequence
+        && !invalidated
+            .iter()
+            .any(|row| row.path() == path && row.receipt_id().is_some())
     {
         return Err(ReopenModelError::ReopenUnavailable.into());
     }
@@ -4730,10 +4747,6 @@ impl CoordinationStore {
         request: CoordinatorReopenRequest,
     ) -> Result<CoordinatorReopenResult, LifecycleError> {
         let command = NormalizedReopenCommand::normalize(request)?;
-        if command.path().kind() == EntityKind::Sequence {
-            return Err(ReopenModelError::ReopenUnavailable.into());
-        }
-
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
         let transaction = super::transaction_boundary::begin_mutation(
@@ -4756,6 +4769,19 @@ impl CoordinationStore {
                 return Ok(existing.result().clone());
             }
             reject_changed_direct_reopen_retry(&transaction, &lookup, &command).await?;
+            let sequence_reopen = if command.path().kind() == EntityKind::Sequence {
+                Some(Box::new(
+                    super::sequence_storage::prepare_sequence_reopen(
+                        &transaction,
+                        workspace_id,
+                        command.path(),
+                        command.expected_generation(),
+                    )
+                    .await?,
+                ))
+            } else {
+                None
+            };
             let (receipt, replacement_actions) = prepare_direct_reopen_receipt(
                 &transaction,
                 workspace_id,
@@ -4771,6 +4797,7 @@ impl CoordinationStore {
                 receipt: Box::new(receipt.clone()),
                 replacement_actions,
                 apply_lifecycle: true,
+                sequence_reopen,
             };
             append_role_event_in_transaction(
                 &transaction,
@@ -4830,6 +4857,7 @@ impl CoordinationStore {
             receipt: Box::new(receipt.clone()),
             replacement_actions: Vec::new(),
             apply_lifecycle: false,
+            sequence_reopen: None,
         };
         append_role_event_in_transaction(
             &transaction,
@@ -9859,6 +9887,7 @@ async fn apply_role_payload(
             receipt,
             replacement_actions,
             apply_lifecycle,
+            sequence_reopen,
         } => {
             super::direct_reopen_storage::apply(
                 connection,
@@ -9877,6 +9906,18 @@ async fn apply_role_payload(
                     replacement_actions,
                     event_id,
                     event_sequence,
+                )
+                .await?;
+            }
+            if let Some(sequence_reopen) = sequence_reopen {
+                sequence::apply_sequence_reopened(
+                    connection,
+                    workspace_id,
+                    sequence_reopen,
+                    receipt,
+                    event_id,
+                    event_sequence,
+                    workspace_sequence,
                 )
                 .await?;
             }

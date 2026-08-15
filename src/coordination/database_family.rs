@@ -2473,8 +2473,8 @@ mod tests {
         .await;
         assert_eq!(sequence_event_schema.len(), 1);
         assert!(
-            sequence_event_schema[0][0].contains("kind = 'edited'"),
-            "the compiled sequence event vocabulary must expose only reducer-owned edited facts"
+            sequence_event_schema[0][0].contains("kind IN ('edited', 'reopened')"),
+            "the compiled sequence event vocabulary must expose only reducer-owned edited and reopened facts"
         );
         assert!(issue_cursors(&database).await.is_empty());
     }

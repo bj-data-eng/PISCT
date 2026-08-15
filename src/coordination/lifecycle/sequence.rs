@@ -4,8 +4,9 @@ use turso::{Connection, Value};
 use super::{LifecycleError, RoleEventPayload, append_role_event_with_id_in_transaction};
 use crate::coordination::{
     domain::{EntityId, EventId, NormalizedCommand, WorkspaceAllocationCursor, WorkspaceId},
-    path::{EntityKind, HierarchyPath},
+    path::{EntityKind, HierarchyPath, RevisionPath},
     planning_store::advance_sequence_document_generation,
+    reopen_contracts::StoredReopenReceipt,
     role::SequenceEditResult,
     sequence::{
         NormalizedSequenceEdits, StoredSequenceDeclaration, StoredSequenceEdge,
@@ -19,6 +20,31 @@ use crate::coordination::{
         MutationClassification, MutationProcedure, StoreSql as _, begin_mutation,
     },
 };
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::coordination) struct SequenceReopenDeclaration {
+    pub(in crate::coordination) declaration: StoredSequenceDeclaration,
+    pub(in crate::coordination) status: String,
+    pub(in crate::coordination) sequence_generation: u64,
+    pub(in crate::coordination) sequence_digest: String,
+    pub(in crate::coordination) materialized_cycle_generation: Option<u64>,
+    pub(in crate::coordination) publication_basis_json: Option<String>,
+    pub(in crate::coordination) last_event_sequence: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::coordination) struct SequenceReopenedEvent {
+    pub(in crate::coordination) sequence_path: HierarchyPath,
+    pub(in crate::coordination) from_generation: u64,
+    pub(in crate::coordination) to_generation: u64,
+    pub(in crate::coordination) accepted_revision_path: RevisionPath,
+    pub(in crate::coordination) sequence_digest: String,
+    pub(in crate::coordination) declarations: Vec<StoredSequenceDeclaration>,
+    pub(in crate::coordination) edges: Vec<StoredSequenceEdge>,
+    pub(in crate::coordination) declaration_states: Vec<SequenceReopenDeclaration>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -151,6 +177,13 @@ async fn edit_sequence_in_transaction(
         workspace_id,
         path,
         expected_generation,
+    )
+    .await?;
+    crate::coordination::sequence_storage::require_editable_targets(
+        connection,
+        workspace_id,
+        path,
+        edits,
     )
     .await?;
     let allocated_paths = allocate_paths(
@@ -307,6 +340,44 @@ pub(super) async fn apply_sequence_edited(
     )
     .await?;
     Ok(())
+}
+
+pub(super) async fn apply_sequence_reopened(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    event: &SequenceReopenedEvent,
+    receipt: &StoredReopenReceipt,
+    event_id: &EventId,
+    event_sequence: u64,
+    workspace_sequence: u64,
+) -> Result<(), LifecycleError> {
+    let (generation, _) =
+        sequence_document_state(connection, workspace_id, &event.sequence_path).await?;
+    if generation != event.from_generation || event.to_generation != receipt.result().to_generation
+    {
+        return Err(LifecycleError::Corrupt(
+            "sequence reopen document generation diverges from its receipt".into(),
+        ));
+    }
+    advance_sequence_document_generation(
+        connection,
+        workspace_id,
+        &event.sequence_path,
+        event.from_generation,
+        event.to_generation,
+        event_sequence,
+    )
+    .await?;
+    crate::coordination::sequence_storage::apply_sequence_reopen(
+        connection,
+        workspace_id,
+        event_id,
+        event_sequence,
+        workspace_sequence,
+        event,
+        receipt,
+    )
+    .await
 }
 
 async fn sequence_document_state(

@@ -626,6 +626,14 @@ impl NormalizedSequenceEdits {
     pub(super) fn operations(&self) -> &[NormalizedSequenceEdit] {
         &self.0
     }
+
+    pub(super) fn edit_targets(&self) -> Vec<String> {
+        self.0
+            .iter()
+            .filter_map(NormalizedSequenceEdit::edit_target)
+            .map(|path| path.0.to_string())
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

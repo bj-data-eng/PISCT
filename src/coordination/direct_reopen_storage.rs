@@ -5,7 +5,10 @@ use turso::{Connection, Value};
 
 use super::{
     domain::{EventId, WorkspaceId, WorkspaceIncarnationId, WorkspaceProvenanceKey},
-    lifecycle::{ActionRecord, StoredAssignmentState, direct_reseed_action_id},
+    lifecycle::{
+        ActionRecord, StoredAssignmentState, direct_reseed_action_id,
+        sequence::SequenceReopenedEvent,
+    },
     reopen_contracts::{NormalizedReopenCommand, ReopenModelError, StoredReopenReceipt},
     role::direct_reopen_contract::{
         DirectReopenOperation, ReconciliationState, ReseededActionState,
@@ -148,6 +151,7 @@ pub(super) async fn exact_receipt(
         receipt,
         replacement_actions,
         apply_lifecycle,
+        sequence_reopen: _,
     } = envelope;
     validate_receipt(&receipt, sequence)?;
     if DirectReopenReceiptLookup::for_receipt(&receipt) != *lookup
@@ -180,6 +184,8 @@ enum DirectReopenEnvelope {
         replacement_actions: Vec<ActionRecord>,
         #[serde(default)]
         apply_lifecycle: bool,
+        #[serde(default)]
+        sequence_reopen: Option<Box<SequenceReopenedEvent>>,
     },
 }
 
@@ -684,6 +690,7 @@ async fn read_events(
             receipt,
             replacement_actions,
             apply_lifecycle,
+            sequence_reopen: _,
         } = envelope;
         validate_receipt(&receipt, sequence)?;
         let lookup = DirectReopenReceiptLookup::for_receipt(&receipt);

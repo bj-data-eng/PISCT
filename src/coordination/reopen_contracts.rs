@@ -962,7 +962,9 @@ fn affected_review_paths(path: &HierarchyPath) -> BTreeSet<HierarchyPath> {
     let mut affected = reconciliation_ancestors(path)
         .into_iter()
         .collect::<BTreeSet<_>>();
-    affected.insert(path.clone());
+    if path.kind() != EntityKind::Sequence {
+        affected.insert(path.clone());
+    }
     affected
 }
 

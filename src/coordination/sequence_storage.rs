@@ -5,8 +5,13 @@ use turso::{Connection, Value};
 
 use super::{
     domain::{DocumentRevisionId, EventId, PlanningSnapshotId, WorkspaceId},
-    lifecycle::{LifecycleError, sequence::SequenceEditedEvent},
-    path::HierarchyPath,
+    lifecycle::{
+        LifecycleError,
+        sequence::{SequenceEditedEvent, SequenceReopenDeclaration, SequenceReopenedEvent},
+        sequence_availability::SequenceMaterializationBasis,
+    },
+    path::{HierarchyPath, RevisionPath},
+    reopen_contracts::StoredReopenReceipt,
     role::SequenceEditResult,
     sequence::{
         FrozenSequenceCandidate, StoredSequenceDeclaration, StoredSequenceEdge,
@@ -44,12 +49,13 @@ struct ReducedSequenceState {
 }
 
 pub(super) struct ValidatedSequenceGraph {
+    pub(super) generation: u64,
     pub(super) sequence_digest: String,
     pub(super) declarations: Vec<StoredSequenceDeclaration>,
     pub(super) edges: Vec<StoredSequenceEdge>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct StoredSequenceEvent {
     sequence: u64,
     event_id: String,
@@ -90,7 +96,7 @@ pub(super) async fn apply_sequence_edit(
     edit: &SequenceEditedEvent,
 ) -> Result<(), LifecycleError> {
     let fact_json = serde_json::to_string(edit)?;
-    let command_digest = role_command_digest(connection, event_id).await?;
+    let command_digest = role_command_digest(connection, event_id, "sequence_edited").await?;
     let (_, result_json) = canonical_sequence_edit_result(edit)?;
 
     let inserted = connection
@@ -161,6 +167,92 @@ pub(super) async fn apply_sequence_edit(
     rewrite_workspace_projection(connection, workspace_id, &state).await
 }
 
+pub(super) async fn apply_sequence_reopen(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    event_id: &EventId,
+    event_sequence: u64,
+    workspace_sequence: u64,
+    reopen: &SequenceReopenedEvent,
+    receipt: &StoredReopenReceipt,
+) -> Result<(), LifecycleError> {
+    if reopen.sequence_path != *receipt.command().path()
+        || reopen.from_generation != receipt.result().from_generation
+        || reopen.to_generation != receipt.result().to_generation
+    {
+        return Err(LifecycleError::Corrupt(
+            "sequence reopen fact diverges from its direct receipt".into(),
+        ));
+    }
+    let fact_json = serde_json::to_string(reopen)?;
+    let command_digest = role_command_digest(connection, event_id, "direct_reopened").await?;
+    let result_json = serde_json::to_string(receipt.result())?;
+    let inserted = connection
+        .sql_execute(
+            "INSERT INTO coordination_sequence_events (
+                sequence, event_id, workspace_sequence, workspace_id, kind,
+                sequence_path, generation, sequence_digest, fact_json
+             ) VALUES (?, ?, ?, ?, 'reopened', ?, ?, ?, ?)
+             ON CONFLICT (sequence) DO NOTHING",
+            vec![
+                Value::Integer(to_i64(event_sequence)?),
+                Value::Text(event_id.to_string()),
+                Value::Integer(to_i64(workspace_sequence)?),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(reopen.sequence_path.to_string()),
+                Value::Integer(to_i64(reopen.to_generation)?),
+                Value::Text(reopen.sequence_digest.clone()),
+                Value::Text(fact_json.clone()),
+            ],
+        )
+        .await?;
+    if inserted == 0 {
+        validate_existing_reopen_event(
+            connection,
+            workspace_id,
+            event_id,
+            event_sequence,
+            workspace_sequence,
+            reopen,
+            &fact_json,
+        )
+        .await?;
+    }
+    let receipt_inserted = connection
+        .sql_execute(
+            "INSERT INTO coordination_sequence_receipts (
+                workspace_id, event_id, workspace_sequence, sequence_path,
+                generation, command_digest, result_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (workspace_id, workspace_sequence) DO NOTHING",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(event_id.to_string()),
+                Value::Integer(to_i64(workspace_sequence)?),
+                Value::Text(reopen.sequence_path.to_string()),
+                Value::Integer(to_i64(reopen.to_generation)?),
+                Value::Text(command_digest.clone()),
+                Value::Text(result_json.clone()),
+            ],
+        )
+        .await?;
+    if receipt_inserted == 0 {
+        validate_existing_reopen_receipt(
+            connection,
+            workspace_id,
+            event_id,
+            workspace_sequence,
+            reopen,
+            &command_digest,
+            &result_json,
+        )
+        .await?;
+    }
+    let events = read_events(connection, Some(workspace_id), Some(event_sequence)).await?;
+    let state = reduce_events(&events)?;
+    rewrite_workspace_projection(connection, workspace_id, &state).await
+}
+
 pub(super) async fn validate_sequence_ledger_read_only(
     connection: &Connection,
 ) -> Result<(), CoordinationStoreError> {
@@ -168,13 +260,36 @@ pub(super) async fn validate_sequence_ledger_read_only(
     let events = read_events(connection, None, None)
         .await
         .map_err(as_corrupt)?;
-    let state = reduce_events(&events).map_err(as_corrupt)?;
-    let expected = projection_bytes_from_state(&state).map_err(as_corrupt)?;
-    let actual = projection_bytes_for_authority(connection, None)
-        .await
-        .map_err(as_corrupt)?;
-    if expected != actual {
-        return Err(corrupt(0, "sequence authority and projection differ"));
+    let scopes = events
+        .iter()
+        .map(|event| (event.workspace_id.clone(), event.sequence_path.clone()))
+        .collect::<BTreeSet<_>>();
+    for (workspace, sequence) in scopes {
+        let scoped = events
+            .iter()
+            .filter(|event| event.workspace_id == workspace && event.sequence_path == sequence)
+            .cloned()
+            .collect::<Vec<_>>();
+        let state = reduce_events(&scoped).map_err(as_corrupt)?;
+        let expected = projection_bytes_from_state(&state).map_err(as_corrupt)?;
+        let workspace_id = WorkspaceId::parse(workspace)
+            .map_err(LifecycleError::from)
+            .map_err(as_corrupt)?;
+        let sequence_path = HierarchyPath::parse(&sequence)
+            .map_err(LifecycleError::from)
+            .map_err(as_corrupt)?;
+        let actual = if scoped.iter().any(|event| event.kind == "reopened") {
+            projection_bytes_for_sequence(connection, &workspace_id, &sequence_path)
+                .await
+                .map_err(as_corrupt)?
+        } else {
+            projection_bytes_for_authority(connection, Some((&workspace_id, &sequence_path)))
+                .await
+                .map_err(as_corrupt)?
+        };
+        if expected != actual {
+            return Err(corrupt(0, "sequence authority and projection differ"));
+        }
     }
     validate_candidate_projection(connection).await?;
     validate_receipts(connection).await
@@ -189,8 +304,11 @@ pub(super) async fn validated_current_graph(
     let events = read_sequence_events(connection, workspace_id, sequence_path).await?;
     let state = reduce_events(&events)?;
     let expected = projection_bytes_from_state(&state)?;
-    let actual =
-        projection_bytes_for_authority(connection, Some((workspace_id, sequence_path))).await?;
+    let actual = if events.iter().any(|event| event.kind == "reopened") {
+        projection_bytes_for_sequence(connection, workspace_id, sequence_path).await?
+    } else {
+        projection_bytes_for_authority(connection, Some((workspace_id, sequence_path))).await?
+    };
     if expected != actual {
         return Err(LifecycleError::Corrupt(
             "sequence authority and projection differ".into(),
@@ -200,6 +318,7 @@ pub(super) async fn validated_current_graph(
     let graph_key = format!("{}\u{0}{}", workspace_id, sequence_path);
     let Some(graph) = state.graphs.get(&graph_key) else {
         return Ok(ValidatedSequenceGraph {
+            generation: 0,
             sequence_digest: String::new(),
             declarations: Vec::new(),
             edges: Vec::new(),
@@ -211,9 +330,232 @@ pub(super) async fn validated_current_graph(
         ));
     }
     Ok(ValidatedSequenceGraph {
+        generation: graph.generation,
         sequence_digest: graph.sequence_digest.clone(),
         declarations: graph.declarations.clone(),
         edges: graph.edges.clone(),
+    })
+}
+
+pub(super) async fn require_editable_targets(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    sequence_path: &HierarchyPath,
+    edits: &crate::coordination::sequence::NormalizedSequenceEdits,
+) -> Result<(), LifecycleError> {
+    for target in edits.edit_targets() {
+        let mut rows = connection
+            .sql_query(
+                "SELECT status FROM coordination_sequence_declaration_projection
+                 WHERE workspace_id = ? AND sequence_path = ? AND cycle_path = ? LIMIT 2",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(sequence_path.to_string()),
+                    Value::Text(target.clone()),
+                ],
+            )
+            .await?;
+        let Some(row) = rows.next().await? else {
+            continue;
+        };
+        if rows.next().await?.is_some() {
+            return Err(LifecycleError::Corrupt(
+                "sequence edit target status is ambiguous".into(),
+            ));
+        }
+        let status = row.get::<String>(0)?;
+        let status = match status.as_str() {
+            "declared" => crate::coordination::sequence::DeclarationStatus::Declared,
+            "materialized" => crate::coordination::sequence::DeclarationStatus::Materialized,
+            "removed" => crate::coordination::sequence::DeclarationStatus::Removed,
+            _ => {
+                return Err(LifecycleError::Corrupt(
+                    "sequence edit target has an unknown declaration status".into(),
+                ));
+            }
+        };
+        if status != crate::coordination::sequence::DeclarationStatus::Declared {
+            return Err(
+                crate::coordination::sequence::SequenceModelError::IllegalEditTarget {
+                    path: target,
+                    status,
+                }
+                .into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn prepare_sequence_reopen(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    sequence_path: &HierarchyPath,
+    expected_generation: u64,
+) -> Result<SequenceReopenedEvent, LifecycleError> {
+    let graph =
+        validated_current_graph(connection, workspace_id, sequence_path, expected_generation)
+            .await?;
+    if graph.generation != expected_generation || graph.declarations.is_empty() {
+        return Err(super::reopen_contracts::ReopenModelError::ReopenUnavailable.into());
+    }
+    let mut candidate_rows = connection
+        .sql_query(
+            "SELECT candidate.candidate_json, revision.revision_path
+             FROM coordination_sequence_candidate_projection candidate
+             JOIN coordination_document_revisions revision
+               ON revision.workspace_id = candidate.workspace_id
+              AND revision.revision_id = candidate.revision_id
+             WHERE candidate.workspace_id = ? AND candidate.sequence_path = ?
+               AND candidate.generation = ? AND candidate.sequence_digest = ?
+               AND candidate.review_status = 'accepted' LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(sequence_path.to_string()),
+                Value::Integer(to_i64(expected_generation)?),
+                Value::Text(graph.sequence_digest.clone()),
+            ],
+        )
+        .await?;
+    let row = candidate_rows
+        .next()
+        .await?
+        .ok_or(super::reopen_contracts::ReopenModelError::ReopenUnavailable)?;
+    if candidate_rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "accepted sequence reopen candidate is ambiguous".into(),
+        ));
+    }
+    let candidate = serde_json::from_str::<FrozenSequenceCandidate>(&row.get::<String>(0)?)?;
+    let revision_path = RevisionPath::parse(&row.get::<String>(1)?)?;
+    let expected_markdown = crate::coordination::renderer::render_sequence_candidate_markdown(
+        &candidate.sequence_path,
+        candidate.generation,
+        &candidate.revision_path,
+        &candidate.sequence_digest,
+        &candidate.declarations,
+        &candidate.edges,
+    );
+    candidate
+        .validate(&expected_markdown)
+        .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+    if candidate.sequence_path != *sequence_path
+        || candidate.generation != expected_generation
+        || candidate.revision_path != revision_path
+        || candidate.sequence_digest != graph.sequence_digest
+        || candidate.declarations != graph.declarations
+        || candidate.edges != graph.edges
+    {
+        return Err(LifecycleError::Corrupt(
+            "accepted sequence reopen candidate and graph diverge".into(),
+        ));
+    }
+
+    let mut states = Vec::with_capacity(candidate.declarations.len());
+    for declaration in &candidate.declarations {
+        let mut rows = connection
+            .sql_query(
+                "SELECT declaration_json, status, sequence_generation, sequence_digest,
+                        materialized_cycle_generation, publication_basis_json,
+                        last_event_sequence
+                 FROM coordination_sequence_declaration_projection
+                 WHERE workspace_id = ? AND sequence_path = ? AND cycle_path = ? LIMIT 2",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(sequence_path.to_string()),
+                    Value::Text(declaration.path.clone()),
+                ],
+            )
+            .await?;
+        let row = rows.next().await?.ok_or_else(|| {
+            LifecycleError::Corrupt(
+                "accepted sequence declaration has no currentness projection".into(),
+            )
+        })?;
+        if rows.next().await?.is_some() {
+            return Err(LifecycleError::Corrupt(
+                "accepted sequence declaration currentness is ambiguous".into(),
+            ));
+        }
+        let stored_declaration =
+            serde_json::from_str::<StoredSequenceDeclaration>(&row.get::<String>(0)?)?;
+        let status = row.get::<String>(1)?;
+        let sequence_generation = from_i64(row.get::<i64>(2)?)?;
+        let sequence_digest = row.get::<String>(3)?;
+        let materialized_cycle_generation = row.get::<Option<i64>>(4)?.map(from_i64).transpose()?;
+        let publication_basis_json = row.get::<Option<String>>(5)?;
+        let last_event_sequence = from_i64(row.get::<i64>(6)?)?;
+        if stored_declaration != *declaration {
+            return Err(LifecycleError::Corrupt(
+                "accepted sequence declaration content diverges from currentness".into(),
+            ));
+        }
+        match status.as_str() {
+            "declared" => {
+                if sequence_generation != expected_generation
+                    || sequence_digest != candidate.sequence_digest
+                    || materialized_cycle_generation.is_some()
+                    || publication_basis_json.is_some()
+                {
+                    return Err(LifecycleError::Corrupt(
+                        "future sequence declaration currentness diverges".into(),
+                    ));
+                }
+            }
+            "materialized" => {
+                let generation = materialized_cycle_generation.ok_or_else(|| {
+                    LifecycleError::Corrupt(
+                        "materialized sequence declaration has no cycle generation".into(),
+                    )
+                })?;
+                let basis_json = publication_basis_json.as_deref().ok_or_else(|| {
+                    LifecycleError::Corrupt(
+                        "materialized sequence declaration has no publication basis".into(),
+                    )
+                })?;
+                let basis = serde_json::from_str::<SequenceMaterializationBasis>(basis_json)
+                    .map_err(|_| {
+                        LifecycleError::Corrupt(
+                            "materialized sequence declaration publication basis is malformed"
+                                .into(),
+                        )
+                    })?;
+                super::lifecycle::sequence_materialization::validate_historical_materialization_authority(
+                    connection,
+                    workspace_id,
+                    &HierarchyPath::parse(&declaration.path)?,
+                    generation,
+                    &basis,
+                )
+                .await?;
+            }
+            _ => {
+                return Err(LifecycleError::Corrupt(
+                    "accepted sequence graph contains a removed declaration".into(),
+                ));
+            }
+        }
+        states.push(SequenceReopenDeclaration {
+            declaration: stored_declaration,
+            status,
+            sequence_generation,
+            sequence_digest,
+            materialized_cycle_generation,
+            publication_basis_json,
+            last_event_sequence,
+        });
+    }
+    Ok(SequenceReopenedEvent {
+        sequence_path: sequence_path.clone(),
+        from_generation: expected_generation,
+        to_generation: expected_generation
+            .checked_add(1)
+            .ok_or(super::reopen_contracts::ReopenModelError::GenerationOverflow)?,
+        accepted_revision_path: candidate.revision_path,
+        sequence_digest: candidate.sequence_digest,
+        declarations: candidate.declarations,
+        edges: candidate.edges,
+        declaration_states: states,
     })
 }
 
@@ -242,6 +584,7 @@ pub(super) async fn validated_graph_for_candidate(
         ));
     }
     Ok(Some(ValidatedSequenceGraph {
+        generation: graph.generation,
         sequence_digest: graph.sequence_digest.clone(),
         declarations: graph.declarations.clone(),
         edges: graph.edges.clone(),
@@ -571,12 +914,16 @@ pub(super) async fn projection_snapshot_bytes(
 async fn role_command_digest(
     connection: &Connection,
     event_id: &EventId,
+    command_kind: &str,
 ) -> Result<String, LifecycleError> {
     let mut rows = connection
         .sql_query(
             "SELECT command_digest FROM coordination_role_events
-             WHERE event_id = ? AND command_kind = 'sequence_edited' LIMIT 2",
-            vec![Value::Text(event_id.to_string())],
+             WHERE event_id = ? AND command_kind = ? LIMIT 2",
+            vec![
+                Value::Text(event_id.to_string()),
+                Value::Text(command_kind.to_owned()),
+            ],
         )
         .await?;
     let row = rows.next().await?.ok_or_else(|| {
@@ -627,6 +974,42 @@ async fn validate_existing_event(
     Ok(())
 }
 
+async fn validate_existing_reopen_event(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    event_id: &EventId,
+    event_sequence: u64,
+    workspace_sequence: u64,
+    reopen: &SequenceReopenedEvent,
+    fact_json: &str,
+) -> Result<(), LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT event_id, workspace_sequence, workspace_id, kind, sequence_path,
+                    generation, sequence_digest, fact_json
+             FROM coordination_sequence_events WHERE sequence = ? LIMIT 1",
+            vec![Value::Integer(to_i64(event_sequence)?)],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("sequence reopen conflict lost its existing row".into())
+    })?;
+    if row.get::<String>(0)? != event_id.to_string()
+        || from_i64(row.get::<i64>(1)?)? != workspace_sequence
+        || row.get::<String>(2)? != workspace_id.to_string()
+        || row.get::<String>(3)? != "reopened"
+        || row.get::<String>(4)? != reopen.sequence_path.to_string()
+        || from_i64(row.get::<i64>(5)?)? != reopen.to_generation
+        || row.get::<String>(6)? != reopen.sequence_digest
+        || row.get::<String>(7)? != fact_json
+    {
+        return Err(LifecycleError::Corrupt(
+            "sequence reopen event diverges from its role-event envelope".into(),
+        ));
+    }
+    Ok(())
+}
+
 async fn validate_existing_receipt(
     connection: &Connection,
     workspace_id: &WorkspaceId,
@@ -658,6 +1041,42 @@ async fn validate_existing_receipt(
     {
         return Err(LifecycleError::Corrupt(
             "sequence receipt diverges from its event and result".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn validate_existing_reopen_receipt(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    event_id: &EventId,
+    workspace_sequence: u64,
+    reopen: &SequenceReopenedEvent,
+    command_digest: &str,
+    result_json: &str,
+) -> Result<(), LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT event_id, sequence_path, generation, command_digest, result_json
+             FROM coordination_sequence_receipts
+             WHERE workspace_id = ? AND workspace_sequence = ? LIMIT 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Integer(to_i64(workspace_sequence)?),
+            ],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("sequence reopen receipt conflict lost its row".into())
+    })?;
+    if row.get::<String>(0)? != event_id.to_string()
+        || row.get::<String>(1)? != reopen.sequence_path.to_string()
+        || from_i64(row.get::<i64>(2)?)? != reopen.to_generation
+        || row.get::<String>(3)? != command_digest
+        || row.get::<String>(4)? != result_json
+    {
+        return Err(LifecycleError::Corrupt(
+            "sequence reopen receipt diverges from its event and result".into(),
         ));
     }
     Ok(())
@@ -769,6 +1188,10 @@ fn reduce_events(events: &[StoredSequenceEvent]) -> Result<ReducedSequenceState,
                 "sequence workspace order is not strictly increasing".into(),
             ));
         }
+        if stored.kind == "reopened" {
+            reduce_sequence_reopen(&mut state, stored)?;
+            continue;
+        }
         if stored.kind != "edited" {
             return Err(LifecycleError::Corrupt(format!(
                 "unsupported sequence fact kind '{}'",
@@ -860,11 +1283,13 @@ fn reduce_events(events: &[StoredSequenceEvent]) -> Result<ReducedSequenceState,
             let key = format!("{}\u{0}{}", stored.workspace_id, declaration.path);
             if let Some(current) = state.declarations.get(&key)
                 && current.status == "materialized"
-                && current.declaration != *declaration
             {
-                return Err(LifecycleError::Corrupt(
-                    "materialized sequence declaration was revised".into(),
-                ));
+                if current.declaration != *declaration {
+                    return Err(LifecycleError::Corrupt(
+                        "materialized sequence declaration was revised".into(),
+                    ));
+                }
+                continue;
             }
             state.declarations.insert(
                 key,
@@ -907,6 +1332,139 @@ fn reduce_events(events: &[StoredSequenceEvent]) -> Result<ReducedSequenceState,
         );
     }
     Ok(state)
+}
+
+fn reduce_sequence_reopen(
+    state: &mut ReducedSequenceState,
+    stored: &StoredSequenceEvent,
+) -> Result<(), LifecycleError> {
+    let reopen = serde_json::from_str::<SequenceReopenedEvent>(&stored.fact_json)?;
+    if reopen.sequence_path.to_string() != stored.sequence_path
+        || reopen.to_generation != stored.generation
+        || reopen.sequence_digest != stored.sequence_digest
+        || reopen.from_generation.checked_add(1) != Some(reopen.to_generation)
+    {
+        return Err(LifecycleError::Corrupt(
+            "sequence reopen fact identity fields diverge".into(),
+        ));
+    }
+    let sequence = HierarchyPath::parse(&stored.sequence_path)?;
+    let digest =
+        validate_stored_graph(&sequence, reopen.declarations.clone(), reopen.edges.clone())
+            .map_err(|error| {
+                LifecycleError::Corrupt(format!("invalid reopened sequence graph: {error}"))
+            })?;
+    if digest.as_str() != reopen.sequence_digest {
+        return Err(LifecycleError::Corrupt(
+            "reopened sequence graph digest diverges".into(),
+        ));
+    }
+    let graph_key = format!("{}\u{0}{}", stored.workspace_id, stored.sequence_path);
+    let previous = state.graphs.get(&graph_key).ok_or_else(|| {
+        LifecycleError::Corrupt("sequence reopen has no prior graph authority".into())
+    })?;
+    if previous.generation != reopen.from_generation
+        || previous.sequence_digest != reopen.sequence_digest
+        || previous.declarations != reopen.declarations
+        || previous.edges != reopen.edges
+    {
+        return Err(LifecycleError::Corrupt(
+            "sequence reopen did not copy its exact prior graph".into(),
+        ));
+    }
+    if reopen.declaration_states.len() != reopen.declarations.len() {
+        return Err(LifecycleError::Corrupt(
+            "sequence reopen declaration currentness is incomplete".into(),
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for declaration in &reopen.declaration_states {
+        if !seen.insert(declaration.declaration.path.clone()) {
+            return Err(LifecycleError::Corrupt(
+                "sequence reopen declaration currentness is duplicated".into(),
+            ));
+        }
+        if !reopen
+            .declarations
+            .iter()
+            .any(|expected| expected == &declaration.declaration)
+        {
+            return Err(LifecycleError::Corrupt(
+                "sequence reopen currentness references a different graph".into(),
+            ));
+        }
+        let key = format!(
+            "{}\u{0}{}",
+            stored.workspace_id, declaration.declaration.path
+        );
+        let prior = state.declarations.get(&key).ok_or_else(|| {
+            LifecycleError::Corrupt("sequence reopen currentness has no declaration history".into())
+        })?;
+        if prior.declaration != declaration.declaration {
+            return Err(LifecycleError::Corrupt(
+                "sequence reopen changed immutable declaration content".into(),
+            ));
+        }
+        let next = match declaration.status.as_str() {
+            "declared" => {
+                if declaration.sequence_generation != reopen.from_generation
+                    || declaration.sequence_digest != reopen.sequence_digest
+                    || declaration.materialized_cycle_generation.is_some()
+                    || declaration.publication_basis_json.is_some()
+                {
+                    return Err(LifecycleError::Corrupt(
+                        "sequence reopen future declaration basis diverges".into(),
+                    ));
+                }
+                DeclarationProjection {
+                    sequence_path: stored.sequence_path.clone(),
+                    declaration: declaration.declaration.clone(),
+                    status: "declared",
+                    sequence_generation: reopen.to_generation,
+                    sequence_digest: reopen.sequence_digest.clone(),
+                    materialized_cycle_generation: None,
+                    publication_basis_json: None,
+                    last_event_sequence: stored.sequence,
+                }
+            }
+            "materialized" => {
+                if declaration.materialized_cycle_generation.is_none()
+                    || declaration.publication_basis_json.is_none()
+                {
+                    return Err(LifecycleError::Corrupt(
+                        "sequence reopen materialized declaration basis is incomplete".into(),
+                    ));
+                }
+                DeclarationProjection {
+                    sequence_path: stored.sequence_path.clone(),
+                    declaration: declaration.declaration.clone(),
+                    status: "materialized",
+                    sequence_generation: declaration.sequence_generation,
+                    sequence_digest: declaration.sequence_digest.clone(),
+                    materialized_cycle_generation: declaration.materialized_cycle_generation,
+                    publication_basis_json: declaration.publication_basis_json.clone(),
+                    last_event_sequence: declaration.last_event_sequence,
+                }
+            }
+            _ => {
+                return Err(LifecycleError::Corrupt(
+                    "sequence reopen graph contains non-current history".into(),
+                ));
+            }
+        };
+        state.declarations.insert(key, next);
+    }
+    state.graphs.insert(
+        graph_key,
+        GraphProjection {
+            generation: reopen.to_generation,
+            sequence_digest: reopen.sequence_digest,
+            declarations: reopen.declarations,
+            edges: reopen.edges,
+            last_event_sequence: stored.sequence,
+        },
+    );
+    Ok(())
 }
 
 async fn rewrite_workspace_projection(
@@ -1019,12 +1577,20 @@ async fn validate_role_event_links(connection: &Connection) -> Result<(), Coordi
         .await
         .map_err(as_corrupt)?;
     for event in &sequence_events {
+        let command_kind = if event.kind == "edited" {
+            "sequence_edited"
+        } else {
+            "direct_reopened"
+        };
         let mut rows = connection
             .sql_query(
                 "SELECT event_id, workspace_sequence, workspace_id, subject_path, payload_json
                  FROM coordination_role_events
-                 WHERE sequence = ? AND command_kind = 'sequence_edited' LIMIT 2",
-                vec![Value::Integer(to_i64(event.sequence).map_err(as_corrupt)?)],
+                 WHERE sequence = ? AND command_kind = ? LIMIT 2",
+                vec![
+                    Value::Integer(to_i64(event.sequence).map_err(as_corrupt)?),
+                    Value::Text(command_kind.to_owned()),
+                ],
             )
             .await?;
         let row = rows
@@ -1044,10 +1610,15 @@ async fn validate_role_event_links(connection: &Connection) -> Result<(), Coordi
         }
         let payload = serde_json::from_str::<serde_json::Value>(&row.get::<String>(4)?)
             .map_err(|error| corrupt(event.sequence, format!("invalid role payload: {error}")))?;
-        let edit = payload.get("edit").ok_or_else(|| {
+        let fact_field = if event.kind == "edited" {
+            "edit"
+        } else {
+            "sequence_reopen"
+        };
+        let edit = payload.get(fact_field).ok_or_else(|| {
             corrupt(
                 event.sequence,
-                "sequence role-event envelope has no edit fact",
+                "sequence role-event envelope has no semantic fact",
             )
         })?;
         let authority = serde_json::from_str::<serde_json::Value>(&event.fact_json)
@@ -1064,7 +1635,10 @@ async fn validate_role_event_links(connection: &Connection) -> Result<(), Coordi
             "SELECT role.sequence
              FROM coordination_role_events role
              LEFT JOIN coordination_sequence_events event ON event.sequence = role.sequence
-             WHERE role.command_kind = 'sequence_edited' AND event.sequence IS NULL
+             WHERE (role.command_kind = 'sequence_edited'
+                    OR (role.command_kind = 'direct_reopened'
+                        AND json_type(role.payload_json, '$.sequence_reopen') IS NOT NULL))
+               AND event.sequence IS NULL
              ORDER BY role.sequence LIMIT 1",
             Vec::<Value>::new(),
         )
@@ -1118,14 +1692,40 @@ async fn validate_receipts(connection: &Connection) -> Result<(), CoordinationSt
         .await?;
     while let Some(row) = results.next().await? {
         let sequence = u64::try_from(row.get::<i64>(0)?).unwrap_or(0);
-        let edit = serde_json::from_str::<SequenceEditedEvent>(&row.get::<String>(1)?)
+        let fact_json = row.get::<String>(1)?;
+        let event = serde_json::from_str::<serde_json::Value>(&fact_json)
             .map_err(|error| corrupt(sequence, format!("invalid sequence event fact: {error}")))?;
-        let (_, expected_result_json) = canonical_sequence_edit_result(&edit).map_err(|error| {
-            corrupt(
-                sequence,
-                format!("invalid sequence receipt result: {error}"),
-            )
-        })?;
+        let expected_result_json = if event.get("from_generation").is_some() {
+            let mut role_rows = connection
+                .sql_query(
+                    "SELECT payload_json FROM coordination_role_events WHERE sequence = ?",
+                    vec![Value::Integer(to_i64(sequence).map_err(as_corrupt)?)],
+                )
+                .await?;
+            let role = role_rows.next().await?.ok_or_else(|| {
+                corrupt(sequence, "sequence reopen has no direct receipt envelope")
+            })?;
+            let payload = serde_json::from_str::<serde_json::Value>(&role.get::<String>(0)?)
+                .map_err(|error| corrupt(sequence, format!("invalid direct receipt: {error}")))?;
+            let receipt = serde_json::from_value::<StoredReopenReceipt>(payload["receipt"].clone())
+                .map_err(|error| {
+                    corrupt(sequence, format!("invalid stored direct receipt: {error}"))
+                })?;
+            serde_json::to_string(receipt.result())
+                .map_err(|error| corrupt(sequence, format!("invalid direct result: {error}")))?
+        } else {
+            let edit = serde_json::from_value::<SequenceEditedEvent>(event).map_err(|error| {
+                corrupt(sequence, format!("invalid sequence event fact: {error}"))
+            })?;
+            canonical_sequence_edit_result(&edit)
+                .map_err(|error| {
+                    corrupt(
+                        sequence,
+                        format!("invalid sequence receipt result: {error}"),
+                    )
+                })?
+                .1
+        };
         if row.get::<String>(2)? != expected_result_json {
             return Err(corrupt(
                 sequence,

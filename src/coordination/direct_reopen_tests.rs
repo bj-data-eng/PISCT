@@ -3,26 +3,259 @@ use std::collections::{BTreeMap, BTreeSet};
 use turso::Value;
 
 use super::{
+    command_boundary::{CoordinationCommandBoundary, PublishDocumentRevision},
     direct_reopen_storage,
-    domain::{WorkspaceId, WorkspaceProvenanceKey},
-    lifecycle::{LifecycleError, StoredActionKind},
+    document::NormalizedPublishSnapshot,
+    domain::{
+        CommandId, PlanningSnapshotId, WorkspaceAllocationCursor, WorkspaceId,
+        WorkspaceProvenanceKey,
+    },
+    lifecycle::{
+        LifecycleError, StoredActionKind, sequence_materialization::AuthoredCycleMaterialization,
+    },
     path::HierarchyPath,
     review_graph::{
         BoundaryReviewBasis, ReviewDecisionFact, ReviewDisposition, ReviewGraphFact,
         ReviewGraphMutation,
     },
     review_graph_storage,
-    role::direct_reopen_contract::{CoordinatorReopenRequest, CoordinatorReopenResult},
+    role::{
+        CoordinatorCreateReference, SequenceEditInput,
+        control_contract::PredecessorPublicationInput,
+        direct_reopen_contract::{CoordinatorReopenRequest, CoordinatorReopenResult},
+    },
     role_tests::{
         PolicyRepository, complete_project, lifecycle_store_isolated_with_task_count,
-        lifecycle_store_with_task_count_and_dependencies,
+        lifecycle_store_with_task_count_and_dependencies, lifecycle_unstarted_store_from,
     },
+    sequence::AuthoredSequenceEdits,
     sha256,
     store::CoordinationStore,
     transaction_boundary::{
         InterruptionPoint, MutationClassification, StoreSql as _, with_interruption,
     },
 };
+
+async fn accepted_sequence_fixture(
+    materialize_first: bool,
+) -> (
+    CoordinationStore,
+    WorkspaceId,
+    HierarchyPath,
+    PolicyRepository,
+    WorkspaceProvenanceKey,
+) {
+    accepted_sequence_fixture_from(
+        CoordinationStore::open_memory_isolated()
+            .await
+            .expect("sequence coordination store"),
+        materialize_first,
+    )
+    .await
+}
+
+async fn accepted_sequence_fixture_from(
+    store: CoordinationStore,
+    materialize_first: bool,
+) -> (
+    CoordinationStore,
+    WorkspaceId,
+    HierarchyPath,
+    PolicyRepository,
+    WorkspaceProvenanceKey,
+) {
+    let (store, workspace, project, repository) =
+        lifecycle_unstarted_store_from(store, 1, false).await;
+    let sequence = HierarchyPath::parse("P02/I01/S01").expect("sequence path");
+    let cursor = store
+        .workspace_cursor(&workspace)
+        .await
+        .expect("workspace cursor");
+    let operation = |value| serde_json::from_value::<SequenceEditInput>(value).unwrap();
+    let declaration = |title: &str| {
+        operation(serde_json::json!({
+            "operation": "declare_cycle",
+            "title": title,
+            "outcome": "Implement the reviewed future cycle",
+            "repository": "surgeist-agent",
+            "specification_sections": ["P09-S09.2"],
+            "entry_conditions": ["Reviewed predecessor authority"],
+            "exit_evidence": ["Published immutable candidate"],
+            "handoff": "Next reviewed declaration"
+        }))
+    };
+    let edits = AuthoredSequenceEdits::new(vec![
+        declaration("Materialized reviewed cycle"),
+        declaration("Future reviewed cycle"),
+        operation(serde_json::json!({
+            "operation": "add_predecessor",
+            "cycle_path": "P02/I01/S01/C03",
+            "depends_on": "P02/I01/S01/C02"
+        })),
+    ])
+    .unwrap()
+    .normalize(&sequence)
+    .unwrap();
+    store
+        .edit_sequence(
+            &workspace,
+            &sequence,
+            0,
+            Some(cursor),
+            edits,
+            None,
+            Vec::new(),
+            Vec::new(),
+        )
+        .await
+        .expect("reviewed sequence graph authoring");
+    CoordinationCommandBoundary::new(store.clone())
+        .publish_revision_in_workspace(
+            &workspace,
+            PublishDocumentRevision::new(sequence.to_string(), 1),
+        )
+        .await
+        .expect("immutable sequence candidate");
+    let connection = store
+        .database
+        .connect()
+        .expect("sequence revision connection");
+    let mut revision_rows = connection
+        .sql_query(
+            "SELECT revision_path FROM coordination_document_revisions
+             WHERE workspace_id = ? AND entity_path = ?
+             ORDER BY revision_number DESC LIMIT 1",
+            vec![
+                Value::Text(workspace.to_string()),
+                Value::Text(sequence.to_string()),
+            ],
+        )
+        .await
+        .expect("latest sequence revision query");
+    let sequence_revision = revision_rows
+        .next()
+        .await
+        .unwrap()
+        .expect("latest sequence revision")
+        .get::<String>(0)
+        .unwrap();
+    drop(revision_rows);
+    drop(connection);
+    let accepted = store
+        .latest_snapshot(&workspace, &project)
+        .await
+        .expect("imported planning snapshot");
+    let mut revisions = accepted
+        .revisions()
+        .iter()
+        .map(|(path, revision)| {
+            if path == &sequence {
+                sequence_revision.clone()
+            } else {
+                revision.to_string()
+            }
+        })
+        .collect::<Vec<_>>();
+    revisions.sort();
+    store
+        .publish_planning_snapshot(
+            NormalizedPublishSnapshot::new(
+                CommandId::generate(),
+                workspace.clone(),
+                store.core_workspace_cursor(&workspace).await.unwrap(),
+                project.clone(),
+                revisions
+                    .into_iter()
+                    .map(|path| super::path::RevisionPath::parse(&path).unwrap())
+                    .collect(),
+            )
+            .unwrap(),
+        )
+        .await
+        .expect("reviewed planning snapshot");
+    store
+        .start_project_lifecycle(&workspace, &project)
+        .await
+        .expect("start reviewed sequence lifecycle");
+    complete_project(&store, &workspace, &project, &repository).await;
+    let connection = store
+        .database
+        .connect()
+        .expect("candidate acceptance connection");
+    assert_eq!(
+        connection
+            .sql_execute(
+                "UPDATE coordination_sequence_candidate_projection
+                 SET review_status = 'accepted'
+                 WHERE workspace_id = ? AND sequence_path = ?
+                   AND generation = 1 AND review_status = 'candidate'",
+                vec![
+                    Value::Text(workspace.to_string()),
+                    Value::Text(sequence.to_string()),
+                ],
+            )
+            .await
+            .expect("accept exact reviewed candidate"),
+        1
+    );
+    drop(connection);
+    let identity = repository.path().join(".git").canonicalize().unwrap();
+    let runtime = store
+        .workspace_for_repository(&identity.to_string_lossy())
+        .await
+        .unwrap()
+        .unwrap();
+    let actor = runtime.provenance_key().clone();
+
+    if materialize_first {
+        let available = store
+            .sequence_availability(&workspace, &sequence)
+            .await
+            .expect("reviewed sequence availability")
+            .into_iter()
+            .next()
+            .expect("first future cycle");
+        assert_eq!(available.declaration.path, "P02/I01/S01/C02");
+        let authority = runtime.frozen_authority();
+        store
+            .materialize_cycle(
+                AuthoredCycleMaterialization {
+                    actor_workspace: actor.clone(),
+                    path: HierarchyPath::parse(&available.declaration.path).unwrap(),
+                    expected_workspace_cursor: WorkspaceAllocationCursor::new(
+                        store.workspace_cursor(&workspace).await.unwrap(),
+                    )
+                    .unwrap(),
+                    authorization: CoordinatorCreateReference {
+                        path: available.sequence_path.clone(),
+                        generation: available.sequence_generation,
+                        context_digest: available.sequence_digest.clone(),
+                    },
+                    sequence_path: sequence.clone(),
+                    sequence_generation: available.sequence_generation,
+                    sequence_digest: available.sequence_digest,
+                    predecessor_publications: available
+                        .predecessor_publications
+                        .into_iter()
+                        .map(|receipt| PredecessorPublicationInput {
+                            cycle_path: receipt.cycle_path,
+                            cycle_generation: receipt.cycle_generation,
+                            publication_receipt_id: receipt.publication_receipt_id,
+                            remote: receipt.remote,
+                            remote_main_commit: receipt.remote_main_commit,
+                        })
+                        .collect(),
+                    availability_digest: available.availability_digest,
+                },
+                authority.clone(),
+                authority,
+            )
+            .await
+            .expect("materialize reviewed declaration");
+    }
+
+    (store, workspace, project, repository, actor)
+}
 
 async fn completed_fixture(
     task_count: usize,
@@ -174,6 +407,12 @@ async fn durable_state(store: &CoordinationStore, workspace: &WorkspaceId) -> Ve
                 .expect("reopen bytes")
         )
         .expect("reopen UTF-8"),
+        "sequence": String::from_utf8(
+            super::sequence_storage::projection_snapshot_bytes(&connection)
+                .await
+                .expect("sequence bytes")
+        )
+        .expect("sequence UTF-8"),
         "documents": document_generations(store, workspace).await,
     }))
     .expect("durable state")
@@ -961,6 +1200,493 @@ pub(super) mod atomicity {
             durable_state(&store, &workspace).await,
             committed,
             "rebuild must replay the same selected closure"
+        );
+    }
+}
+
+pub(super) mod sequence {
+    use super::*;
+
+    async fn graph_state(
+        store: &CoordinationStore,
+        workspace: &WorkspaceId,
+    ) -> (u64, String, String, String) {
+        let connection = store.database.connect().expect("sequence graph connection");
+        let mut rows = connection
+            .sql_query(
+                "SELECT generation, sequence_digest, declarations_json, edges_json
+                 FROM coordination_sequence_projection
+                 WHERE workspace_id = ? AND sequence_path = 'P02/I01/S01' LIMIT 2",
+                vec![Value::Text(workspace.to_string())],
+            )
+            .await
+            .expect("sequence graph query");
+        let row = rows.next().await.unwrap().expect("sequence graph");
+        let graph = (
+            u64::try_from(row.get::<i64>(0).unwrap()).unwrap(),
+            row.get::<String>(1).unwrap(),
+            row.get::<String>(2).unwrap(),
+            row.get::<String>(3).unwrap(),
+        );
+        assert!(rows.next().await.unwrap().is_none());
+        graph
+    }
+
+    async fn declaration_state(
+        store: &CoordinationStore,
+        workspace: &WorkspaceId,
+        path: &str,
+    ) -> Vec<String> {
+        let connection = store.database.connect().expect("declaration connection");
+        let mut rows = connection
+            .sql_query(
+                "SELECT declaration_json, status, sequence_generation, sequence_digest,
+                        COALESCE(materialized_cycle_generation, 0),
+                        COALESCE(publication_basis_json, ''), last_event_sequence
+                 FROM coordination_sequence_declaration_projection
+                 WHERE workspace_id = ? AND cycle_path = ? LIMIT 2",
+                vec![
+                    Value::Text(workspace.to_string()),
+                    Value::Text(path.to_owned()),
+                ],
+            )
+            .await
+            .expect("declaration state query");
+        let row = rows.next().await.unwrap().expect("declaration state");
+        let state = (0..row.column_count())
+            .map(|column| match row.get_value(column).unwrap() {
+                Value::Null => "null".into(),
+                Value::Integer(value) => value.to_string(),
+                Value::Real(value) => value.to_string(),
+                Value::Text(value) => value,
+                Value::Blob(value) => format!("{value:?}"),
+            })
+            .collect();
+        assert!(rows.next().await.unwrap().is_none());
+        state
+    }
+
+    async fn accepted_candidate_states(
+        store: &CoordinationStore,
+        workspace: &WorkspaceId,
+    ) -> Vec<(u64, String, String)> {
+        let connection = store.database.connect().expect("candidate connection");
+        let mut rows = connection
+            .sql_query(
+                "SELECT generation, sequence_digest, review_status
+                 FROM coordination_sequence_candidate_projection
+                 WHERE workspace_id = ? AND sequence_path = 'P02/I01/S01'
+                 ORDER BY generation, sequence_digest",
+                vec![Value::Text(workspace.to_string())],
+            )
+            .await
+            .expect("candidate query");
+        let mut states = Vec::new();
+        while let Some(row) = rows.next().await.unwrap() {
+            states.push((
+                u64::try_from(row.get::<i64>(0).unwrap()).unwrap(),
+                row.get::<String>(1).unwrap(),
+                row.get::<String>(2).unwrap(),
+            ));
+        }
+        states
+    }
+
+    async fn cycle_task_actions(
+        store: &CoordinationStore,
+        workspace: &WorkspaceId,
+    ) -> Vec<Vec<String>> {
+        let connection = store.database.connect().expect("action connection");
+        let mut rows = connection
+            .sql_query(
+                "SELECT target_path, action_kind, generation, state
+                 FROM coordination_action_projection
+                 WHERE workspace_id = ?
+                   AND (target_path LIKE '%/C%' OR target_path LIKE '%/T%')
+                 ORDER BY target_path, action_kind, generation",
+                vec![Value::Text(workspace.to_string())],
+            )
+            .await
+            .expect("cycle/task action query");
+        let mut actions = Vec::new();
+        while let Some(row) = rows.next().await.unwrap() {
+            actions.push(vec![
+                row.get::<String>(0).unwrap(),
+                row.get::<String>(1).unwrap(),
+                row.get::<i64>(2).unwrap().to_string(),
+                row.get::<String>(3).unwrap(),
+            ]);
+        }
+        actions
+    }
+
+    fn future_revision() -> SequenceEditInput {
+        serde_json::from_value(serde_json::json!({
+            "operation": "revise_cycle",
+            "path": "P02/I01/S01/C03",
+            "title": "Reconciled future reviewed cycle",
+            "outcome": "Implement only future reviewed authority",
+            "repository": "surgeist-agent",
+            "specification_sections": ["P09-S09.2", "P09-S09.3"],
+            "entry_conditions": ["Reviewed predecessor remains immutable"],
+            "exit_evidence": ["Fresh sequence candidate accepted"],
+            "handoff": "Reconciled initiative review"
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn sequence_reopen_copies_exact_reviewed_graph() {
+        let root = std::env::temp_dir().join(format!(
+            "surgeist-agent-sequence-reopen-{}",
+            uuid::Uuid::now_v7()
+        ));
+        std::fs::create_dir_all(&root).expect("sequence reopen directory");
+        let database = root.join("sequence-reopen.db");
+        let (store, workspace, _project, repository, actor) = accepted_sequence_fixture_from(
+            CoordinationStore::open_isolated(&database)
+                .await
+                .expect("file-backed sequence store"),
+            false,
+        )
+        .await;
+        let prior = graph_state(&store, &workspace).await;
+        let prior_candidates = accepted_candidate_states(&store, &workspace).await;
+        assert_eq!(prior.0, 1);
+        assert_eq!(
+            prior_candidates,
+            vec![(1, prior.1.clone(), "accepted".into())]
+        );
+        let request = CoordinatorReopenRequest {
+            path: "P02/I01/S01".into(),
+            expected_generation: 1,
+            reason: "copy the exact accepted reviewed sequence graph".into(),
+        };
+        let before = durable_state(&store, &workspace).await;
+        let interrupted = with_interruption(
+            MutationClassification::LifecycleDirectReopen,
+            InterruptionPoint::BeforeCommit,
+            store.direct_reopen(&actor, &workspace, request.clone()),
+        )
+        .await;
+        assert!(interrupted.is_err());
+        assert_eq!(durable_state(&store, &workspace).await, before);
+        let result = store
+            .direct_reopen(&actor, &workspace, request.clone())
+            .await
+            .expect("sequence reopen after rollback");
+
+        assert_eq!((result.from_generation, result.to_generation), (1, 2));
+        let copied = graph_state(&store, &workspace).await;
+        assert_eq!(copied.0, 2);
+        assert_eq!(
+            (&copied.1, &copied.2, &copied.3),
+            (&prior.1, &prior.2, &prior.3)
+        );
+        assert_eq!(
+            accepted_candidate_states(&store, &workspace).await,
+            prior_candidates,
+            "accepted reviewed history remains addressable while the copied graph is authoring"
+        );
+        assert_exact_action_currentness(&store, &workspace, &result).await;
+        let committed = durable_state(&store, &workspace).await;
+        assert_eq!(
+            store
+                .direct_reopen(&actor, &workspace, request)
+                .await
+                .expect("exact sequence reopen retry"),
+            result
+        );
+        assert_eq!(durable_state(&store, &workspace).await, committed);
+        drop(store);
+        drop(repository);
+
+        let restarted = CoordinationStore::open_isolated(&database)
+            .await
+            .expect("restart exact sequence reopen authority");
+        assert_eq!(durable_state(&restarted, &workspace).await, committed);
+        restarted
+            .rebuild_projections()
+            .await
+            .expect("rebuild exact sequence reopen authority");
+        assert_eq!(durable_state(&restarted, &workspace).await, committed);
+        let connection = restarted.database.connect().expect("corruption connection");
+        connection
+            .sql_execute_batch("DROP TRIGGER coordination_sequence_events_no_update;")
+            .await
+            .expect("drop immutable sequence event trigger for corruption test");
+        assert_eq!(
+            connection
+                .sql_execute(
+                    "UPDATE coordination_sequence_events
+                     SET fact_json = json_set(
+                         fact_json, '$.accepted_revision_path', 'P02/I01/S01/V99'
+                     )
+                     WHERE workspace_id = ? AND kind = 'reopened'",
+                    vec![Value::Text(workspace.to_string())],
+                )
+                .await
+                .expect("corrupt sequence reopen fact"),
+            1
+        );
+        super::super::sequence_storage::validate_sequence_ledger_read_only(&connection)
+            .await
+            .expect_err("sequence reopen ledger corruption must fail closed");
+        drop(connection);
+        drop(restarted);
+        std::fs::remove_dir_all(root).expect("sequence reopen cleanup");
+    }
+
+    #[tokio::test]
+    async fn sequence_reopen_stale_graph_or_materialization_race_writes_nothing() {
+        let (store, workspace, _project, _repository, actor) =
+            accepted_sequence_fixture(false).await;
+        let connection = store.database.connect().unwrap();
+        connection
+            .sql_execute(
+                "UPDATE coordination_sequence_candidate_projection
+                 SET review_status = 'rejected'
+                 WHERE workspace_id = ? AND sequence_path = 'P02/I01/S01'
+                   AND review_status = 'accepted'",
+                vec![Value::Text(workspace.to_string())],
+            )
+            .await
+            .unwrap();
+        drop(connection);
+        let before_graph = graph_state(&store, &workspace).await;
+        let before_candidates = accepted_candidate_states(&store, &workspace).await;
+        let stale = store
+            .direct_reopen(
+                &actor,
+                &workspace,
+                CoordinatorReopenRequest {
+                    path: "P02/I01/S01".into(),
+                    expected_generation: 1,
+                    reason: "reject stale reviewed graph currentness".into(),
+                },
+            )
+            .await;
+        assert!(matches!(stale, Err(LifecycleError::Reopen(_))));
+        assert_eq!(graph_state(&store, &workspace).await, before_graph);
+        assert_eq!(
+            accepted_candidate_states(&store, &workspace).await,
+            before_candidates
+        );
+
+        let (store, workspace, _project, _repository, actor) =
+            accepted_sequence_fixture(true).await;
+        let connection = store.database.connect().unwrap();
+        connection
+            .sql_execute(
+                "UPDATE coordination_sequence_declaration_projection
+                 SET publication_basis_json = '{}'
+                 WHERE workspace_id = ? AND cycle_path = 'P02/I01/S01/C02'",
+                vec![Value::Text(workspace.to_string())],
+            )
+            .await
+            .unwrap();
+        drop(connection);
+        let before = graph_state(&store, &workspace).await;
+        let raced = store
+            .direct_reopen(
+                &actor,
+                &workspace,
+                CoordinatorReopenRequest {
+                    path: "P02/I01/S01".into(),
+                    expected_generation: 1,
+                    reason: "reject divergent materialization race".into(),
+                },
+            )
+            .await;
+        assert!(matches!(raced, Err(LifecycleError::Corrupt(_))));
+        assert_eq!(graph_state(&store, &workspace).await, before);
+    }
+
+    #[tokio::test]
+    async fn sequence_reauthoring_rejects_materialized_or_published_targets() {
+        let (store, workspace, _project, _repository, actor) =
+            accepted_sequence_fixture(true).await;
+        let materialized_before = declaration_state(&store, &workspace, "P02/I01/S01/C02").await;
+        assert_eq!(materialized_before[1], "materialized");
+        let result = reopen(
+            &store,
+            &workspace,
+            &actor,
+            "P02/I01/S01",
+            1,
+            "preserve materialized and published sequence identities",
+        )
+        .await;
+
+        let revise_materialized = AuthoredSequenceEdits::new(vec![
+            serde_json::from_value(serde_json::json!({
+                "operation": "revise_cycle",
+                "path": "P02/I01/S01/C02",
+                "title": "Forbidden materialized rewrite",
+                "outcome": "Must fail",
+                "repository": "surgeist-agent",
+                "specification_sections": ["P09-S09.2"],
+                "entry_conditions": ["Materialized"],
+                "exit_evidence": ["No mutation"],
+                "handoff": "None"
+            }))
+            .unwrap(),
+        ])
+        .unwrap()
+        .normalize(&HierarchyPath::parse("P02/I01/S01").unwrap())
+        .unwrap();
+        let error = store
+            .edit_sequence(
+                &workspace,
+                &HierarchyPath::parse("P02/I01/S01").unwrap(),
+                result.to_generation,
+                None,
+                revise_materialized,
+                None,
+                Vec::new(),
+                Vec::new(),
+            )
+            .await
+            .expect_err("materialized declaration is immutable through sequence reopen");
+        assert!(matches!(
+            error,
+            LifecycleError::Sequence(
+                super::super::sequence::SequenceModelError::IllegalEditTarget { .. }
+            )
+        ));
+        assert_eq!(
+            declaration_state(&store, &workspace, "P02/I01/S01/C02").await,
+            materialized_before,
+            "materialization receipt, generation, and predecessor publication basis are immutable"
+        );
+    }
+
+    #[tokio::test]
+    async fn accepted_reopened_sequence_reconciles_without_rewriting_cycles() {
+        let (store, workspace, _project, _repository, actor) =
+            accepted_sequence_fixture(true).await;
+        let immutable_cycle = declaration_state(&store, &workspace, "P02/I01/S01/C02").await;
+        let result = reopen(
+            &store,
+            &workspace,
+            &actor,
+            "P02/I01/S01",
+            1,
+            "reauthor only future unmaterialized sequence authority",
+        )
+        .await;
+        assert!(
+            result
+                .opened_reconciliation
+                .iter()
+                .map(|row| row.path.as_str())
+                .eq(["P02", "P02/I01"])
+        );
+        assert!(
+            result
+                .reseeded_actions
+                .iter()
+                .all(|row| !row.path.contains("/C") && !row.path.contains("/T"))
+        );
+
+        let edits = AuthoredSequenceEdits::new(vec![future_revision()])
+            .unwrap()
+            .normalize(&HierarchyPath::parse("P02/I01/S01").unwrap())
+            .unwrap();
+        store
+            .edit_sequence(
+                &workspace,
+                &HierarchyPath::parse("P02/I01/S01").unwrap(),
+                result.to_generation,
+                None,
+                edits,
+                None,
+                Vec::new(),
+                Vec::new(),
+            )
+            .await
+            .expect("future declaration edit");
+        CoordinationCommandBoundary::new(store.clone())
+            .publish_revision_in_workspace(
+                &workspace,
+                PublishDocumentRevision::new("P02/I01/S01".into(), 3),
+            )
+            .await
+            .expect("fresh immutable reopened candidate");
+        let actions_before_acceptance = cycle_task_actions(&store, &workspace).await;
+        let connection = store.database.connect().expect("acceptance connection");
+        let mut rows = connection
+            .sql_query(
+                "SELECT revision_id FROM coordination_sequence_candidate_projection
+                 WHERE workspace_id = ? AND sequence_path = 'P02/I01/S01'
+                   AND generation = 3 AND review_status = 'candidate' LIMIT 2",
+                vec![Value::Text(workspace.to_string())],
+            )
+            .await
+            .expect("reopened candidate revision query");
+        let revision_id = rows
+            .next()
+            .await
+            .unwrap()
+            .expect("reopened candidate revision")
+            .get::<String>(0)
+            .unwrap();
+        assert!(rows.next().await.unwrap().is_none());
+        let snapshot_id = PlanningSnapshotId::generate();
+        connection
+            .sql_execute(
+                "INSERT INTO coordination_planning_snapshots (
+                    snapshot_id, workspace_id, scope_path, content_digest, published_sequence
+                 ) VALUES (?, ?, 'P02', ?, 900000)",
+                vec![
+                    Value::Text(snapshot_id.to_string()),
+                    Value::Text(workspace.to_string()),
+                    Value::Text(sha256::digest_hex(b"accepted-reopened-sequence")),
+                ],
+            )
+            .await
+            .expect("reopened acceptance snapshot");
+        connection
+            .sql_execute(
+                "INSERT INTO coordination_snapshot_revisions (
+                    snapshot_id, revision_id, entity_path
+                 ) VALUES (?, ?, 'P02/I01/S01')",
+                vec![
+                    Value::Text(snapshot_id.to_string()),
+                    Value::Text(revision_id),
+                ],
+            )
+            .await
+            .expect("reopened acceptance selection");
+        super::super::sequence_storage::transition_snapshot_candidates(
+            &connection,
+            &workspace,
+            &snapshot_id,
+            true,
+            900_001,
+        )
+        .await
+        .expect("accept reconciled sequence candidate");
+        drop(connection);
+        let states = accepted_candidate_states(&store, &workspace).await;
+        assert!(
+            states
+                .iter()
+                .any(|(generation, _, state)| { *generation == 1 && state == "superseded" })
+        );
+        assert!(
+            states
+                .iter()
+                .any(|(generation, _, state)| { *generation == 3 && state == "accepted" })
+        );
+        assert_eq!(
+            cycle_task_actions(&store, &workspace).await,
+            actions_before_acceptance,
+            "clean S acceptance must not seed cycle or task work"
+        );
+        assert_eq!(
+            declaration_state(&store, &workspace, "P02/I01/S01/C02").await,
+            immutable_cycle
         );
     }
 }

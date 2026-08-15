@@ -1649,7 +1649,7 @@ CREATE TABLE coordination_sequence_events (
         workspace_sequence BETWEEN 1 AND 9223372036854775807
     ),
     workspace_id TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind = 'edited'),
+    kind TEXT NOT NULL CHECK (kind IN ('edited', 'reopened')),
     sequence_path TEXT NOT NULL,
     generation INTEGER NOT NULL CHECK (
         generation BETWEEN 1 AND 9223372036854775807
