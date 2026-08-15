@@ -17,6 +17,8 @@ mod dashboard_projection;
 mod dashboard_transport;
 mod database_family;
 mod direct_reopen_storage;
+#[cfg(test)]
+mod direct_reopen_tests;
 mod document;
 mod domain;
 mod drift;

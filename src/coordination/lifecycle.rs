@@ -75,7 +75,10 @@ use super::{
     },
     path::{EntityKind, HierarchyPath},
     prompt::{PromptError, planning_context_digest_with_connection},
-    reopen_contracts::StoredReopenReceipt,
+    reopen_contracts::{
+        InvalidatedReview, NormalizedReopenCommand, OpenedReconciliation, ReopenModelError,
+        ReseededAction, SelectiveReopenClosure, StoredReopenReceipt,
+    },
     review_graph::{
         ActionPrerequisitesFact, BoundaryReviewBasis, BoundaryReviewFindingFact,
         ReviewDecisionFact, ReviewDisposition, ReviewFindingSeverity, ReviewGraphFact,
@@ -99,6 +102,7 @@ use super::{
             ReviewReceiptDisposition, ReviewReceiptKind, ReviewReceiptView, SubmissionDisposition,
             SubmissionReceipt, SubmittedOperation,
         },
+        direct_reopen_contract::{CoordinatorReopenRequest, CoordinatorReopenResult},
     },
     store::{
         CommandResult, CoordinationStore, CoordinationStoreError, execute_in_transaction,
@@ -115,6 +119,10 @@ const OBSERVABILITY_DEPENDENCY_LIMIT: usize = 1_024;
 const OBSERVABILITY_DEPENDENCY_PROBE_LIMIT: i64 = 1_025;
 const OBSERVABILITY_PROJECT_LIMIT: usize = 99;
 const OBSERVABILITY_PROJECT_PROBE_LIMIT: i64 = 100;
+
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 #[derive(Debug)]
 pub(super) enum LifecycleError {
@@ -212,6 +220,7 @@ pub(super) enum LifecycleError {
     UnknownIssue(IssueId),
     Issue(IssueModelError),
     ParentReauthoring(super::parent_reauthoring::ParentReauthoringModelError),
+    Reopen(ReopenModelError),
     #[expect(
         dead_code,
         reason = "P08 parent-session opener is no longer executable"
@@ -385,6 +394,7 @@ impl fmt::Display for LifecycleError {
             }
             Self::Issue(error) => error.fmt(formatter),
             Self::ParentReauthoring(error) => error.fmt(formatter),
+            Self::Reopen(error) => error.fmt(formatter),
             Self::ParentIncomplete { path, reason } => {
                 write!(
                     formatter,
@@ -496,6 +506,12 @@ impl From<super::sequence::SequenceModelError> for LifecycleError {
 impl From<super::parent_reauthoring::ParentReauthoringModelError> for LifecycleError {
     fn from(error: super::parent_reauthoring::ParentReauthoringModelError) -> Self {
         Self::ParentReauthoring(error)
+    }
+}
+
+impl From<ReopenModelError> for LifecycleError {
+    fn from(error: ReopenModelError) -> Self {
+        Self::Reopen(error)
     }
 }
 
@@ -1640,6 +1656,8 @@ enum RoleEventPayload {
     },
     DirectReopened {
         receipt: Box<StoredReopenReceipt>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        apply_lifecycle: bool,
     },
     IssuesCreated {
         mutation: Box<IssueCreateBatchEvent>,
@@ -1842,7 +1860,7 @@ impl RoleEventPayload {
 
     fn direct_reopen_command(&self) -> Option<DirectReopenReceiptLookup> {
         match self {
-            Self::DirectReopened { receipt } => {
+            Self::DirectReopened { receipt, .. } => {
                 Some(DirectReopenReceiptLookup::for_receipt(receipt))
             }
             _ => None,
@@ -2933,7 +2951,7 @@ async fn decode_role_events_in_transaction(
                         .get(),
                 )?;
             }
-            RoleEventPayload::DirectReopened { receipt } => {
+            RoleEventPayload::DirectReopened { receipt, .. } => {
                 receipt
                     .validate()
                     .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
@@ -3040,7 +3058,7 @@ async fn decode_role_events_in_transaction(
             }
         } else if let Some(command) = payload.direct_reopen_command() {
             let expected_subject = match &payload {
-                RoleEventPayload::DirectReopened { receipt } => receipt.result().path.as_str(),
+                RoleEventPayload::DirectReopened { receipt, .. } => receipt.result().path.as_str(),
                 _ => unreachable!("direct reopen command relation owns its event variant"),
             };
             if command_kind != "direct_reopened"
@@ -4413,7 +4431,377 @@ async fn read_project_execution_binding(
     Ok(binding)
 }
 
+fn direct_reseed_action_id(command: &NormalizedReopenCommand, action_id: &str) -> String {
+    format!(
+        "direct-action:{}",
+        sha256::digest_hex(
+            format!(
+                "surgeist-agent:coordination:direct-reseed:v1:{}:{action_id}",
+                command.command_digest()
+            )
+            .as_bytes()
+        )
+        .trim_start_matches("sha256:")
+    )
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the private direct-reopen service is connected to the public route in T06"
+    )
+)]
+fn direct_reopen_affected_paths(path: &HierarchyPath) -> BTreeSet<HierarchyPath> {
+    let mut affected = BTreeSet::from([path.clone()]);
+    let mut ancestor = path.parent();
+    while let Some(path) = ancestor {
+        if matches!(
+            path.kind(),
+            EntityKind::Cycle | EntityKind::Initiative | EntityKind::Project
+        ) {
+            affected.insert(path.clone());
+        }
+        ancestor = path.parent();
+    }
+    affected
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the private direct-reopen service is connected to the public route in T06"
+    )
+)]
+async fn reject_changed_direct_reopen_retry(
+    connection: &Connection,
+    lookup: &DirectReopenReceiptLookup,
+    command: &NormalizedReopenCommand,
+) -> Result<(), LifecycleError> {
+    let count = scalar_u64(
+        connection,
+        "SELECT COUNT(*) FROM coordination_direct_reopen_receipt_projection
+         WHERE actor_workspace = ? AND target_workspace = ?
+           AND target_incarnation = ?
+           AND json_extract(command_json, '$.path') = ?
+           AND json_extract(command_json, '$.expected_generation') = ?",
+        vec![
+            Value::Text(lookup.actor_workspace().to_string()),
+            Value::Text(lookup.target_workspace().to_string()),
+            Value::Text(lookup.target_incarnation().to_string()),
+            Value::Text(command.path().to_string()),
+            Value::Integer(to_i64(command.expected_generation())?),
+        ],
+    )
+    .await?;
+    if count == 0 {
+        Ok(())
+    } else {
+        Err(LifecycleError::ReplayConflict)
+    }
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the private direct-reopen service is connected to the public route in T06"
+    )
+)]
+async fn direct_closed_generation(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    path: &HierarchyPath,
+) -> Result<u64, LifecycleError> {
+    scalar_u64(
+        connection,
+        "SELECT COALESCE(MAX(review_generation), 0)
+         FROM coordination_review_receipt_projection
+         WHERE workspace_id = ? AND review_path = ?
+           AND disposition = 'accepted' AND current = 1",
+        vec![
+            Value::Text(workspace_id.to_string()),
+            Value::Text(path.to_string()),
+        ],
+    )
+    .await
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the private direct-reopen service is connected to the public route in T06"
+    )
+)]
+async fn direct_action_waits_for(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+) -> Result<Vec<String>, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT prerequisite_receipt_id
+             FROM coordination_action_prerequisite_projection
+             WHERE workspace_id = ? AND action_path = ?
+               AND action_generation = ? AND action_id = ?
+             ORDER BY prerequisite_receipt_id",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(action.target_path.to_string()),
+                Value::Integer(to_i64(action.generation)?),
+                Value::Text(action.action_id.clone()),
+            ],
+        )
+        .await?;
+    let mut waits_for = Vec::new();
+    while let Some(row) = rows.next().await? {
+        waits_for.push(row.get::<String>(0)?);
+    }
+    Ok(waits_for)
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the private direct-reopen service is connected to the public route in T06"
+    )
+)]
+async fn prepare_direct_reopen_receipt(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    actor_workspace: &WorkspaceProvenanceKey,
+    runtime: &WorkspaceRuntime,
+    command: NormalizedReopenCommand,
+) -> Result<StoredReopenReceipt, LifecycleError> {
+    let path = command.path();
+    if direct_closed_generation(connection, workspace_id, path).await?
+        != command.expected_generation()
+    {
+        return Err(ReopenModelError::StaleGeneration.into());
+    }
+    let project = project_of(path);
+    if scalar_u64(
+        connection,
+        "SELECT COUNT(*) FROM coordination_direct_reopen_currentness_projection
+         WHERE workspace_id = ? AND project_path = ?
+           AND selected_document_currentness = 'current'",
+        vec![
+            Value::Text(workspace_id.to_string()),
+            Value::Text(project.to_string()),
+        ],
+    )
+    .await?
+        != 0
+    {
+        return Err(ReopenModelError::ReopenUnavailable.into());
+    }
+
+    let affected_paths = direct_reopen_affected_paths(path);
+    let mut opened_reconciliation = Vec::new();
+    for ancestor in affected_paths.iter().filter(|candidate| *candidate != path) {
+        opened_reconciliation.push(OpenedReconciliation::new(
+            &ancestor.to_string(),
+            direct_closed_generation(connection, workspace_id, ancestor).await?,
+        )?);
+    }
+
+    let mut affected_actions = read_actions(connection, workspace_id, &project)
+        .await?
+        .into_iter()
+        .filter(|action| {
+            affected_paths.contains(&action.target_path)
+                && matches!(
+                    action.stage,
+                    LifecycleStage::Implementation
+                        | LifecycleStage::TaskReview
+                        | LifecycleStage::HolisticCycleReview
+                        | LifecycleStage::InitiativeSprawlReview
+                        | LifecycleStage::SemverClassification
+                        | LifecycleStage::GeneratedPlanningSnapshot
+                        | LifecycleStage::AuthorizedPublication
+                )
+        })
+        .collect::<Vec<_>>();
+    affected_actions.sort_by(action_order);
+    if affected_actions.is_empty() {
+        return Err(ReopenModelError::ReopenUnavailable.into());
+    }
+    let affected_refs = affected_actions.iter().collect::<Vec<_>>();
+    reject_nonterminal_operations(connection, &affected_refs).await?;
+
+    let mut invalidated = Vec::with_capacity(affected_actions.len());
+    let mut reseeded = Vec::with_capacity(affected_actions.len());
+    for action in &affected_actions {
+        let review_receipt =
+            review_receipt_for_action_in_transaction(connection, workspace_id, &action.action_id)
+                .await?;
+        invalidated.push(InvalidatedReview::with_state(
+            &action.target_path.to_string(),
+            action.generation,
+            &action.action_id,
+            review_receipt.as_deref(),
+            action.state.into(),
+        )?);
+        reseeded.push(ReseededAction::new(
+            &action.target_path.to_string(),
+            action
+                .generation
+                .checked_add(1)
+                .ok_or(ReopenModelError::GenerationOverflow)?,
+            &direct_reseed_action_id(&command, &action.action_id),
+            direct_action_waits_for(connection, workspace_id, action).await?,
+        )?);
+    }
+    if !invalidated
+        .iter()
+        .any(|row| row.path() == path && row.receipt_id().is_some())
+    {
+        return Err(ReopenModelError::ReopenUnavailable.into());
+    }
+
+    let affected_text = affected_paths
+        .iter()
+        .map(ToString::to_string)
+        .collect::<BTreeSet<_>>();
+    let mut retained_rows = connection
+        .sql_query(
+            "SELECT review_path FROM coordination_review_receipt_projection
+             WHERE workspace_id = ? AND disposition = 'accepted' AND current = 1",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await?;
+    let mut retained = 0_u64;
+    while let Some(row) = retained_rows.next().await? {
+        if !affected_text.contains(&row.get::<String>(0)?) {
+            retained = retained
+                .checked_add(1)
+                .ok_or(ReopenModelError::ValueTooLarge {
+                    field: "retained_sibling_receipt_count",
+                })?;
+        }
+    }
+    let closure = SelectiveReopenClosure::close(
+        &command,
+        command
+            .expected_generation()
+            .checked_add(1)
+            .ok_or(ReopenModelError::GenerationOverflow)?,
+        workspace_allocation_cursor(connection, workspace_id)
+            .await?
+            .get(),
+        opened_reconciliation,
+        invalidated,
+        reseeded,
+        retained,
+    )?;
+    let receipt_id = format!(
+        "direct-reopen:{}",
+        sha256::digest_hex(
+            format!(
+                "surgeist-agent:coordination:direct-reopen-receipt:v1:{}:{}:{}:{}",
+                actor_workspace,
+                runtime.provenance_key(),
+                runtime.incarnation_id(),
+                command.command_digest()
+            )
+            .as_bytes()
+        )
+        .trim_start_matches("sha256:")
+    );
+    StoredReopenReceipt::bind(
+        &receipt_id,
+        actor_workspace.clone(),
+        runtime.provenance_key().clone(),
+        runtime.incarnation_id().clone(),
+        command,
+        closure,
+    )
+    .map_err(Into::into)
+}
+
 impl CoordinationStore {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the private direct-reopen service is connected to the public route in T06"
+        )
+    )]
+    pub(super) async fn direct_reopen(
+        &self,
+        actor_workspace: &WorkspaceProvenanceKey,
+        workspace_id: &WorkspaceId,
+        request: CoordinatorReopenRequest,
+    ) -> Result<CoordinatorReopenResult, LifecycleError> {
+        let command = NormalizedReopenCommand::normalize(request)?;
+        if command.path().kind() == EntityKind::Sequence {
+            return Err(ReopenModelError::ReopenUnavailable.into());
+        }
+
+        let _writer = self.writer.lock().await;
+        let mut connection = self.database.connect()?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::PersistDirectReopen,
+            MutationClassification::LifecycleDirectReopen,
+        )
+        .await?;
+        let attempt = async {
+            let runtime = workspace_runtime_by_id(&transaction, workspace_id).await?;
+            let lookup = DirectReopenReceiptLookup::new(
+                actor_workspace.clone(),
+                runtime.provenance_key().clone(),
+                runtime.incarnation_id().clone(),
+                command.clone(),
+            );
+            if let Some(existing) =
+                super::direct_reopen_storage::exact_receipt(&transaction, &lookup).await?
+            {
+                return Ok(existing.result().clone());
+            }
+            reject_changed_direct_reopen_retry(&transaction, &lookup, &command).await?;
+            let receipt = prepare_direct_reopen_receipt(
+                &transaction,
+                workspace_id,
+                actor_workspace,
+                &runtime,
+                command,
+            )
+            .await?;
+            super::direct_reopen_storage::validate_for_append(&transaction, workspace_id, &receipt)
+                .await?;
+            let path = receipt.command().path().clone();
+            let payload = RoleEventPayload::DirectReopened {
+                receipt: Box::new(receipt.clone()),
+                apply_lifecycle: true,
+            };
+            append_role_event_in_transaction(
+                &transaction,
+                workspace_id,
+                "direct_reopened",
+                &path,
+                &lookup,
+                &payload,
+            )
+            .await?;
+            Ok(receipt.result().clone())
+        }
+        .await;
+        match attempt {
+            Ok(result) => {
+                transaction.commit().await?;
+                Ok(result)
+            }
+            Err(error) => {
+                transaction.rollback().await?;
+                Err(error)
+            }
+        }
+    }
+
     #[cfg_attr(
         not(test),
         expect(
@@ -4446,6 +4834,7 @@ impl CoordinationStore {
         let path = receipt.command().path().clone();
         let payload = RoleEventPayload::DirectReopened {
             receipt: Box::new(receipt.clone()),
+            apply_lifecycle: false,
         };
         append_role_event_in_transaction(
             &transaction,
@@ -9471,7 +9860,10 @@ async fn apply_role_payload(
             )
             .await?;
         }
-        RoleEventPayload::DirectReopened { receipt } => {
+        RoleEventPayload::DirectReopened {
+            receipt,
+            apply_lifecycle,
+        } => {
             super::direct_reopen_storage::apply(
                 connection,
                 workspace_id,
@@ -9481,6 +9873,16 @@ async fn apply_role_payload(
                 workspace_sequence,
             )
             .await?;
+            if *apply_lifecycle {
+                reducer::direct_reopen::apply(
+                    connection,
+                    workspace_id,
+                    receipt,
+                    event_id,
+                    event_sequence,
+                )
+                .await?;
+            }
         }
         RoleEventPayload::IssuesCreated { mutation } => {
             reducer::issues::apply_issue_create_batch(

@@ -433,6 +433,14 @@ impl InvalidatedReview {
         (&self.path, self.action_generation, &self.action_id)
     }
 
+    pub(super) const fn path(&self) -> &HierarchyPath {
+        &self.path
+    }
+
+    pub(super) fn receipt_id(&self) -> Option<&str> {
+        self.receipt_id.as_deref()
+    }
+
     fn into_view(self) -> InvalidatedReviewView {
         InvalidatedReviewView {
             path: self.path.to_string(),

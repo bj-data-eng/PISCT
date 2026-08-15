@@ -1,4 +1,5 @@
 pub(super) mod assignments_dependencies;
+pub(super) mod direct_reopen;
 pub(super) mod findings_reviews;
 pub(super) mod hierarchy_documents;
 pub(super) mod issues;
