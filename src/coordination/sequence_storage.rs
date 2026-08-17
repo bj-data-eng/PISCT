@@ -248,6 +248,7 @@ pub(super) async fn apply_sequence_reopen(
         )
         .await?;
     }
+    restore_reopen_candidate_status(connection, workspace_id, reopen).await?;
     let events = read_events(connection, Some(workspace_id), Some(event_sequence)).await?;
     let state = reduce_events(&events)?;
     rewrite_workspace_projection(connection, workspace_id, &state).await
@@ -557,6 +558,151 @@ pub(super) async fn prepare_sequence_reopen(
         edges: candidate.edges,
         declaration_states: states,
     })
+}
+
+async fn validate_sequence_reopen_authority(
+    connection: &Connection,
+    stored: &StoredSequenceEvent,
+) -> Result<(), LifecycleError> {
+    let reopen = serde_json::from_str::<SequenceReopenedEvent>(&stored.fact_json)?;
+    let workspace_id = WorkspaceId::parse(&stored.workspace_id)?;
+    let sequence_path = HierarchyPath::parse(&stored.sequence_path)?;
+    let mut candidate_rows = connection
+        .sql_query(
+            "SELECT candidate.sequence_path, candidate.generation,
+                    candidate.sequence_digest, candidate.candidate_json,
+                    candidate.review_status, revision.revision_path
+             FROM coordination_sequence_candidate_projection candidate
+             JOIN coordination_document_revisions revision
+               ON revision.workspace_id = candidate.workspace_id
+              AND revision.revision_id = candidate.revision_id
+             WHERE candidate.workspace_id = ? AND revision.revision_path = ? LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(reopen.accepted_revision_path.to_string()),
+            ],
+        )
+        .await?;
+    let row = candidate_rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt(
+            "sequence reopen has no exact accepted candidate revision authority".into(),
+        )
+    })?;
+    if candidate_rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "sequence reopen accepted candidate revision is ambiguous".into(),
+        ));
+    }
+    let candidate = serde_json::from_str::<FrozenSequenceCandidate>(&row.get::<String>(3)?)?;
+    let expected_markdown = crate::coordination::renderer::render_sequence_candidate_markdown(
+        &candidate.sequence_path,
+        candidate.generation,
+        &candidate.revision_path,
+        &candidate.sequence_digest,
+        &candidate.declarations,
+        &candidate.edges,
+    );
+    candidate
+        .validate(&expected_markdown)
+        .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+    if row.get::<String>(0)? != stored.sequence_path
+        || from_i64(row.get::<i64>(1)?)? != reopen.from_generation
+        || row.get::<String>(2)? != reopen.sequence_digest
+        || row.get::<String>(4)? != "accepted"
+        || row.get::<String>(5)? != reopen.accepted_revision_path.to_string()
+        || candidate.sequence_path != sequence_path
+        || candidate.generation != reopen.from_generation
+        || candidate.revision_path != reopen.accepted_revision_path
+        || candidate.sequence_digest != reopen.sequence_digest
+        || candidate.declarations != reopen.declarations
+        || candidate.edges != reopen.edges
+    {
+        return Err(LifecycleError::Corrupt(
+            "sequence reopen accepted candidate authority diverges".into(),
+        ));
+    }
+
+    for declaration in &reopen.declaration_states {
+        if declaration.status != "materialized" {
+            continue;
+        }
+        let generation = declaration.materialized_cycle_generation.ok_or_else(|| {
+            LifecycleError::Corrupt(
+                "sequence reopen materialized declaration has no cycle generation".into(),
+            )
+        })?;
+        let basis_json = declaration
+            .publication_basis_json
+            .as_deref()
+            .ok_or_else(|| {
+                LifecycleError::Corrupt(
+                    "sequence reopen materialized declaration has no publication basis".into(),
+                )
+            })?;
+        let basis =
+            serde_json::from_str::<SequenceMaterializationBasis>(basis_json).map_err(|_| {
+                LifecycleError::Corrupt(
+                    "sequence reopen materialized declaration basis is malformed".into(),
+                )
+            })?;
+        if declaration.sequence_generation != basis.sequence_generation
+            || declaration.sequence_digest != basis.sequence_digest
+        {
+            return Err(LifecycleError::Corrupt(
+                "sequence reopen materialized declaration sequence basis diverges".into(),
+            ));
+        }
+        super::lifecycle::sequence_materialization::validate_sequence_reopen_materialization_authority(
+            connection,
+            &workspace_id,
+            &HierarchyPath::parse(&declaration.declaration.path)?,
+            generation,
+            &basis,
+            declaration.last_event_sequence,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn restore_reopen_candidate_status(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    reopen: &SequenceReopenedEvent,
+) -> Result<(), LifecycleError> {
+    connection
+        .sql_execute(
+            "UPDATE coordination_sequence_candidate_projection
+             SET review_status = 'accepted'
+             WHERE workspace_id = ? AND sequence_path = ? AND generation = ?
+               AND sequence_digest = ? AND review_status = 'candidate'
+               AND revision_id IN (
+                   SELECT selection.revision_id
+                   FROM coordination_project_planning_projection planning
+                   JOIN coordination_snapshot_revisions selection
+                     ON selection.snapshot_id = planning.accepted_snapshot_id
+                   WHERE planning.workspace_id = ?
+               )",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(reopen.sequence_path.to_string()),
+                Value::Integer(to_i64(reopen.from_generation)?),
+                Value::Text(reopen.sequence_digest.clone()),
+                Value::Text(workspace_id.to_string()),
+            ],
+        )
+        .await?;
+    Ok(())
+}
+
+async fn validate_reopen_events(
+    connection: &Connection,
+    events: &[StoredSequenceEvent],
+) -> Result<(), LifecycleError> {
+    for event in events.iter().filter(|event| event.kind == "reopened") {
+        validate_sequence_reopen_authority(connection, event).await?;
+    }
+    Ok(())
 }
 
 pub(super) async fn validated_graph_for_candidate(
@@ -1132,6 +1278,7 @@ async fn read_events(
             fact_json: row.get::<String>(8)?,
         });
     }
+    validate_reopen_events(connection, &events).await?;
     Ok(events)
 }
 
@@ -1166,6 +1313,7 @@ async fn read_sequence_events(
             fact_json: row.get::<String>(8)?,
         });
     }
+    validate_reopen_events(connection, &events).await?;
     Ok(events)
 }
 

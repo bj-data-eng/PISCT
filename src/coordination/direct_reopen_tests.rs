@@ -1392,7 +1392,7 @@ pub(super) mod sequence {
         let committed = durable_state(&store, &workspace).await;
         assert_eq!(
             store
-                .direct_reopen(&actor, &workspace, request)
+                .direct_reopen(&actor, &workspace, request.clone())
                 .await
                 .expect("exact sequence reopen retry"),
             result
@@ -1412,28 +1412,67 @@ pub(super) mod sequence {
         assert_eq!(durable_state(&restarted, &workspace).await, committed);
         let connection = restarted.database.connect().expect("corruption connection");
         connection
-            .sql_execute_batch("DROP TRIGGER coordination_sequence_events_no_update;")
+            .sql_execute_batch(
+                "DROP TRIGGER coordination_role_events_no_update;
+                 DROP TRIGGER coordination_sequence_events_no_update;",
+            )
             .await
-            .expect("drop immutable sequence event trigger for corruption test");
+            .expect("drop immutable linked-event triggers for corruption test");
+        assert_eq!(
+            connection
+                .sql_execute(
+                    "UPDATE coordination_role_events
+                     SET payload_json = json_set(
+                         payload_json,
+                         '$.sequence_reopen.accepted_revision_path', 'P02/I01/S01/V99'
+                     )
+                     WHERE workspace_id = ? AND command_kind = 'direct_reopened'",
+                    vec![Value::Text(workspace.to_string())],
+                )
+                .await
+                .expect("corrupt role-event sequence reopen fact"),
+            1
+        );
         assert_eq!(
             connection
                 .sql_execute(
                     "UPDATE coordination_sequence_events
                      SET fact_json = json_set(
-                         fact_json, '$.accepted_revision_path', 'P02/I01/S01/V99'
+                         fact_json,
+                         '$.accepted_revision_path', 'P02/I01/S01/V99'
                      )
                      WHERE workspace_id = ? AND kind = 'reopened'",
                     vec![Value::Text(workspace.to_string())],
                 )
                 .await
-                .expect("corrupt sequence reopen fact"),
+                .expect("corrupt linked sequence reopen fact"),
             1
         );
-        super::super::sequence_storage::validate_sequence_ledger_read_only(&connection)
-            .await
-            .expect_err("sequence reopen ledger corruption must fail closed");
         drop(connection);
+        let projection_before_corruption = durable_state(&restarted, &workspace).await;
+        restarted
+            .direct_reopen(&actor, &workspace, request)
+            .await
+            .expect_err("live retry must reject coherently corrupt linked reopen authority");
+        let projection_after_retry = durable_state(&restarted, &workspace).await;
+        assert_eq!(
+            projection_after_retry, projection_before_corruption,
+            "live retry must not mutate projections"
+        );
+        restarted
+            .rebuild_projections()
+            .await
+            .expect_err("rebuild must reject coherently corrupt linked reopen authority");
+        assert_eq!(
+            durable_state(&restarted, &workspace).await,
+            projection_before_corruption,
+            "failed rebuild must not mutate projections"
+        );
         drop(restarted);
+        assert!(
+            CoordinationStore::open_isolated(&database).await.is_err(),
+            "startup must reject coherently corrupt linked reopen authority"
+        );
         std::fs::remove_dir_all(root).expect("sequence reopen cleanup");
     }
 

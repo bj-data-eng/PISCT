@@ -9,6 +9,7 @@ use super::{
         ActionRecord, StoredAssignmentState, direct_reseed_action_id,
         sequence::SequenceReopenedEvent,
     },
+    path::EntityKind,
     reopen_contracts::{NormalizedReopenCommand, ReopenModelError, StoredReopenReceipt},
     role::direct_reopen_contract::{
         DirectReopenOperation, ReconciliationState, ReseededActionState,
@@ -151,9 +152,10 @@ pub(super) async fn exact_receipt(
         receipt,
         replacement_actions,
         apply_lifecycle,
-        sequence_reopen: _,
+        sequence_reopen,
     } = envelope;
     validate_receipt(&receipt, sequence)?;
+    validate_sequence_reopen_presence(&receipt, sequence_reopen.as_deref(), sequence)?;
     if DirectReopenReceiptLookup::for_receipt(&receipt) != *lookup
         || authority_row.get::<String>(2)? != receipt.result().path
     {
@@ -400,6 +402,7 @@ pub(super) async fn validate_read_only(
     {
         return Err(corrupt(0, "direct reopen authority and projection differ"));
     }
+    super::sequence_storage::validate_sequence_ledger_read_only(connection).await?;
     Ok(())
 }
 
@@ -690,9 +693,10 @@ async fn read_events(
             receipt,
             replacement_actions,
             apply_lifecycle,
-            sequence_reopen: _,
+            sequence_reopen,
         } = envelope;
         validate_receipt(&receipt, sequence)?;
+        validate_sequence_reopen_presence(&receipt, sequence_reopen.as_deref(), sequence)?;
         let lookup = DirectReopenReceiptLookup::for_receipt(&receipt);
         let canonical_command = serde_json::to_string(&lookup)?;
         if command_json != canonical_command
@@ -722,6 +726,31 @@ async fn read_events(
         });
     }
     Ok(events)
+}
+
+fn validate_sequence_reopen_presence(
+    receipt: &StoredReopenReceipt,
+    sequence_reopen: Option<&SequenceReopenedEvent>,
+    sequence: u64,
+) -> Result<(), CoordinationStoreError> {
+    match (receipt.command().path().kind(), sequence_reopen) {
+        (EntityKind::Sequence, Some(reopen))
+            if reopen.sequence_path == *receipt.command().path()
+                && reopen.from_generation == receipt.result().from_generation
+                && reopen.to_generation == receipt.result().to_generation =>
+        {
+            Ok(())
+        }
+        (EntityKind::Sequence, _) => Err(corrupt(
+            sequence,
+            "sequence direct reopen lost its linked sequence authority",
+        )),
+        (_, None) => Ok(()),
+        (_, Some(_)) => Err(corrupt(
+            sequence,
+            "non-sequence direct reopen carries sequence authority",
+        )),
+    }
 }
 
 pub(super) async fn validate_for_append(

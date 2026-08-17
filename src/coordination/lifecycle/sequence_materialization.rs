@@ -189,6 +189,48 @@ pub(in crate::coordination) async fn validate_historical_materialization_authori
     .await
 }
 
+pub(in crate::coordination) async fn validate_sequence_reopen_materialization_authority(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    cycle_path: &HierarchyPath,
+    cycle_generation: u64,
+    expected_basis: &SequenceMaterializationBasis,
+    expected_event_sequence: u64,
+) -> Result<(), LifecycleError> {
+    validate_historical_materialization_authority(
+        connection,
+        workspace_id,
+        cycle_path,
+        cycle_generation,
+        expected_basis,
+    )
+    .await?;
+    let mut rows = connection
+        .sql_query(
+            "SELECT sequence FROM coordination_role_events
+             WHERE workspace_id = ? AND command_kind = 'cycle_materialized'
+               AND subject_path = ? LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(cycle_path.to_string()),
+            ],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt(
+            "sequence reopen materialization has no immutable event sequence".into(),
+        )
+    })?;
+    let event_sequence = u64::try_from(row.get::<i64>(0)?)
+        .map_err(|_| LifecycleError::Corrupt("negative role event sequence".into()))?;
+    if rows.next().await?.is_some() || event_sequence != expected_event_sequence {
+        return Err(LifecycleError::Corrupt(
+            "sequence reopen materialization event sequence diverges".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MaterializationValidationScope {
     #[cfg(test)]
