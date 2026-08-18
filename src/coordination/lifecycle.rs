@@ -4701,6 +4701,21 @@ async fn direct_closed_generation(
         )
         .await;
     }
+    let reopened_generation = scalar_u64(
+        connection,
+        "SELECT COALESCE(MAX(to_generation), 0)
+         FROM coordination_direct_reopen_currentness_projection
+         WHERE workspace_id = ? AND selected_path = ?
+           AND selected_document_currentness = 'closed'",
+        vec![
+            Value::Text(workspace_id.to_string()),
+            Value::Text(path.to_string()),
+        ],
+    )
+    .await?;
+    if reopened_generation != 0 {
+        return Ok(reopened_generation);
+    }
     scalar_u64(
         connection,
         "SELECT COALESCE(MAX(review_generation), 0)
@@ -4713,6 +4728,35 @@ async fn direct_closed_generation(
         ],
     )
     .await
+}
+
+async fn direct_reopen_planning_is_accepted(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+) -> Result<bool, LifecycleError> {
+    Ok(scalar_u64(
+        connection,
+        "SELECT COUNT(*)
+         FROM coordination_direct_reopen_currentness_projection AS reopened
+         WHERE reopened.workspace_id = ? AND reopened.project_path = ?
+           AND reopened.selected_document_currentness = 'current'
+           AND NOT EXISTS (
+               SELECT 1 FROM coordination_role_events AS accepted
+               WHERE accepted.workspace_id = reopened.workspace_id
+                 AND accepted.sequence > reopened.last_event_sequence
+                 AND accepted.command_kind IN (
+                     'planning_snapshot_accepted',
+                     'planning_snapshot_accepted_with_review'
+                 )
+           )",
+        vec![
+            Value::Text(workspace_id.to_string()),
+            Value::Text(project_path.to_string()),
+        ],
+    )
+    .await?
+        == 0)
 }
 
 #[cfg_attr(
@@ -5518,6 +5562,8 @@ impl CoordinationStore {
                 current_validated_dependency_state(&transaction, workspace_id, &project).await?;
             let accepted_reviews =
                 current_accepted_review_generations(&transaction, workspace_id, &project).await?;
+            let direct_reopen_planning_accepted =
+                direct_reopen_planning_is_accepted(&transaction, workspace_id, &project).await?;
             let mut actions = current
                 .actions
                 .iter()
@@ -5553,6 +5599,10 @@ impl CoordinationStore {
                         StoredActionKind::Implement | StoredActionKind::Review
                     ) || lower_precedence_satisfied(&transaction, workspace_id, &action).await?;
                 if precedence_satisfied
+                    && (direct_reopen_planning_accepted
+                        || action.stage == LifecycleStage::PlanningReview)
+                    && task_review_implementation_is_complete(&transaction, workspace_id, &action)
+                        .await?
                     && current.dependencies.is_action_eligible(
                         &action,
                         &current.actions,
@@ -6493,6 +6543,9 @@ impl CoordinationStore {
         let mut derived_actions = Vec::new();
         if action.state == StoredAssignmentState::Completed
             && action.role == CoordinationRole::Worker
+            && current_task_review_for_implementation(&connection, workspace_id, &action)
+                .await?
+                .is_none()
         {
             derived_actions.push(review_action(&action));
         }
@@ -6745,6 +6798,9 @@ impl CoordinationStore {
             let mut derived_actions = Vec::new();
             if action.state == StoredAssignmentState::Completed
                 && action.role == CoordinationRole::Worker
+                && current_task_review_for_implementation(&transaction, workspace_id, &action)
+                    .await?
+                    .is_none()
             {
                 derived_actions.push(review_action(&action));
             }
@@ -8591,6 +8647,8 @@ async fn inspect_legal_work_in_connection(
     let current = current_validated_dependency_state(connection, workspace_id, &project).await?;
     let accepted_reviews =
         current_accepted_review_generations(connection, workspace_id, &project).await?;
+    let direct_reopen_planning_accepted =
+        direct_reopen_planning_is_accepted(connection, workspace_id, &project).await?;
     let mut scoped = current
         .actions
         .iter()
@@ -8621,6 +8679,8 @@ async fn inspect_legal_work_in_connection(
                 StoredActionKind::Implement | StoredActionKind::Review
             ) || lower_precedence_satisfied(connection, workspace_id, action).await?;
         if precedence_satisfied
+            && (direct_reopen_planning_accepted || action.stage == LifecycleStage::PlanningReview)
+            && task_review_implementation_is_complete(connection, workspace_id, action).await?
             && current
                 .dependencies
                 .is_action_eligible(action, &current.actions, &accepted_reviews)
@@ -13760,6 +13820,60 @@ async fn completed_implementation(
     read_action(connection, &row.get::<String>(0)?)
         .await
         .map(Some)
+}
+
+async fn current_task_review_for_implementation(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    implementation: &ActionRecord,
+) -> Result<Option<ActionRecord>, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT action_id FROM coordination_action_projection
+             WHERE workspace_id = ? AND target_path = ? AND generation = ?
+               AND action_kind = 'review' AND lifecycle_stage = 'task_review'
+               AND invalidated_sequence IS NULL
+             ORDER BY action_id LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(implementation.target_path.to_string()),
+                Value::Integer(to_i64(implementation.generation)?),
+            ],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    let review = read_action(connection, &row.get::<String>(0)?).await?;
+    if rows.next().await?.is_some()
+        || review.role != CoordinationRole::Reviewer
+        || review.action != StoredActionKind::Review
+        || review.stage != LifecycleStage::TaskReview
+        || review.state != StoredAssignmentState::Pending
+        || review.assignment_id.is_some()
+        || review.planning_snapshot_id != implementation.planning_snapshot_id
+        || review.planning_snapshot_digest != implementation.planning_snapshot_digest
+    {
+        return Err(LifecycleError::Corrupt(
+            "current task review does not match its completed implementation".into(),
+        ));
+    }
+    Ok(Some(review))
+}
+
+async fn task_review_implementation_is_complete(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+) -> Result<bool, LifecycleError> {
+    if action.stage != LifecycleStage::TaskReview {
+        return Ok(true);
+    }
+    Ok(
+        completed_implementation(connection, workspace_id, &action.target_path)
+            .await?
+            .is_some_and(|implementation| implementation.generation == action.generation),
+    )
 }
 
 pub(super) async fn read_action(

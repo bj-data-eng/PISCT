@@ -3,9 +3,9 @@ use std::collections::BTreeMap;
 use turso::{Connection, Value};
 
 use super::super::{
-    ActionRecord, LifecycleError, StoredAssignmentState, WorkspaceId, active_reservations,
-    direct_reseed_action_id, reject_nonterminal_operations, release_git_reservation_in_transaction,
-    to_i64, upsert_action,
+    ActionRecord, LifecycleError, LifecycleStage, StoredAssignmentState, WorkspaceId,
+    active_reservations, direct_reseed_action_id, project_stage, reject_nonterminal_operations,
+    release_git_reservation_in_transaction, to_i64, upsert_action,
 };
 use crate::coordination::{
     domain::EventId,
@@ -158,6 +158,55 @@ pub(in crate::coordination::lifecycle) async fn apply(
             ));
         }
         upsert_action(connection, replacement, event_sequence).await?;
+    }
+    if receipt.command().path().kind() != crate::coordination::path::EntityKind::Sequence {
+        let project_path = HierarchyPath::parse(&result.project_path)?;
+        if project_stage(connection, workspace_id, &project_path).await?
+            != Some(LifecycleStage::Complete)
+        {
+            return Err(LifecycleError::Corrupt(
+                "direct reopen did not begin from a completed project".into(),
+            ));
+        }
+        super::lifecycle_generation::apply_lifecycle_transitioned(
+            connection,
+            workspace_id,
+            super::lifecycle_generation::LifecycleTransitionRef {
+                decision_id: event_id.as_str(),
+                project_path: &project_path,
+                from: LifecycleStage::Complete,
+                to: LifecycleStage::Implementation,
+            },
+            event_sequence,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+pub(in crate::coordination::lifecycle) async fn close_after_publication(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    event_sequence: u64,
+) -> Result<(), LifecycleError> {
+    let changed = connection
+        .sql_execute(
+            "UPDATE coordination_direct_reopen_currentness_projection
+             SET selected_document_currentness = 'closed', last_event_sequence = ?
+             WHERE workspace_id = ? AND project_path = ?
+               AND selected_document_currentness = 'current'",
+            vec![
+                Value::Integer(to_i64(event_sequence)?),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project_path.to_string()),
+            ],
+        )
+        .await?;
+    if changed > 1 {
+        return Err(LifecycleError::Corrupt(
+            "publication closed more than one direct reconciliation".into(),
+        ));
     }
     Ok(())
 }

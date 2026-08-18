@@ -782,7 +782,7 @@ async fn changes_requested_invalidates_only_descendant_and_ancestor_closure() {
 }
 
 #[tokio::test]
-async fn boundary_changes_requested_persists_targeted_finding_and_preserves_sibling() {
+async fn changes_requested_targets_only_exact_current_tasks() {
     let (store, workspace_id, _repository, _cycle, review, context, accepted) =
         lifecycle_boundary_fixture().await;
     let sibling_receipt = current_review_receipts(&store)

@@ -2,8 +2,9 @@ use turso::{Connection, Value};
 
 use super::super::{
     ActionRecord, FrozenAssignmentContext, FrozenCoordinatorAuthority, LifecycleAdvance,
-    LifecycleError, StoredAssignmentState, StoredRepositoryAuthority, WorkspaceId,
-    active_action_by_id, current_implementation_dependency_graph, insert_lifecycle_advance,
+    LifecycleError, LifecycleStage, StoredActionKind, StoredAssignmentState,
+    StoredRepositoryAuthority, WorkspaceId, active_action_by_id,
+    current_implementation_dependency_graph, insert_lifecycle_advance,
     require_action_mutation_allowed, to_i64, upsert_action, validate_dependency_graph,
     validate_static_assignment_authority,
 };
@@ -89,6 +90,18 @@ pub(in crate::coordination::lifecycle) async fn apply_assignment_transitioned(
             workspace_id,
             &transition.action.project_path,
             advance,
+            event_sequence,
+        )
+        .await?;
+    }
+    if transition.action.stage == LifecycleStage::AuthorizedPublication
+        && transition.action.action == StoredActionKind::Publish
+        && transition.action.state == StoredAssignmentState::Accepted
+    {
+        super::direct_reopen::close_after_publication(
+            connection,
+            workspace_id,
+            &transition.action.project_path,
             event_sequence,
         )
         .await?;

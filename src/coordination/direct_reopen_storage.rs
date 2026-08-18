@@ -610,14 +610,33 @@ async fn validate_event_projection(
     }
     let currentness = scalar_u64(
         connection,
-        "SELECT COUNT(*) FROM coordination_direct_reopen_currentness_projection
-         WHERE workspace_id = ? AND reopen_receipt_id = ? AND project_path = ?
-           AND selected_path = ? AND from_generation = ? AND to_generation = ?
-           AND selected_document_currentness = 'current'
-           AND affected_review_currentness = 'invalidated'
-           AND retained_sibling_currentness = 'current'
-           AND project_generation_currentness = 'invalidated'
-           AND publication_currentness = 'invalidated' AND last_event_sequence = ?",
+        "SELECT COUNT(*)
+         FROM coordination_direct_reopen_currentness_projection AS currentness
+         WHERE currentness.workspace_id = ? AND currentness.reopen_receipt_id = ?
+           AND currentness.project_path = ? AND currentness.selected_path = ?
+           AND currentness.from_generation = ? AND currentness.to_generation = ?
+           AND currentness.affected_review_currentness = 'invalidated'
+           AND currentness.retained_sibling_currentness = 'current'
+           AND currentness.project_generation_currentness = 'invalidated'
+           AND currentness.publication_currentness = 'invalidated'
+           AND (
+               (
+                   currentness.selected_document_currentness = 'current'
+                   AND currentness.last_event_sequence = ?
+               )
+               OR (
+                   currentness.selected_document_currentness = 'closed'
+                   AND currentness.last_event_sequence > ?
+                   AND EXISTS (
+                       SELECT 1 FROM coordination_lifecycle_decisions AS lifecycle
+                       WHERE lifecycle.workspace_id = currentness.workspace_id
+                         AND lifecycle.project_path = currentness.project_path
+                         AND lifecycle.from_stage = 'authorized_publication'
+                         AND lifecycle.to_stage = 'complete'
+                         AND lifecycle.recorded_sequence = currentness.last_event_sequence
+                   )
+               )
+           )",
         vec![
             workspace,
             receipt_id,
@@ -625,6 +644,7 @@ async fn validate_event_projection(
             Value::Text(event.receipt.result().path.clone()),
             Value::Integer(to_i64(event.receipt.result().from_generation)?),
             Value::Integer(to_i64(event.receipt.result().to_generation)?),
+            Value::Integer(to_i64(event.sequence)?),
             Value::Integer(to_i64(event.sequence)?),
         ],
     )
@@ -1217,32 +1237,52 @@ async fn validate_historical_document_generations(
                 "direct reopen historical closure authority has a missing document",
             ));
         }
-        let review_generation = scalar_u64(
+        let prior_reclosed_generation = scalar_u64(
             connection,
-            "SELECT COALESCE(MAX(review_generation), 0)
-             FROM coordination_review_receipt_projection
-             WHERE workspace_id = ? AND review_path = ?
-               AND disposition = 'accepted' AND current = 1",
+            "SELECT COUNT(*)
+             FROM coordination_direct_reopen_currentness_projection
+             WHERE workspace_id = ? AND selected_path = ? AND to_generation = ?
+               AND selected_document_currentness = 'closed'
+               AND last_event_sequence < ?",
             vec![
                 Value::Text(workspace_id.to_string()),
                 Value::Text(path.clone()),
+                Value::Integer(to_i64(generation)?),
+                Value::Integer(to_i64(sequence)?),
             ],
         )
         .await?;
-        let accepted_generation = if review_generation == 0 {
+        let review_generation = scalar_u64(
+            connection,
+            "SELECT COUNT(*)
+             FROM coordination_review_receipt_projection
+             WHERE workspace_id = ? AND review_path = ? AND review_generation = ?
+               AND disposition = 'accepted'",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(path.clone()),
+                Value::Integer(to_i64(generation)?),
+            ],
+        )
+        .await?;
+        let sequence_generation = if review_generation == 0 && prior_reclosed_generation == 0 {
             scalar_u64(
                 connection,
-                "SELECT COALESCE(MAX(generation), 0)
+                "SELECT COUNT(*)
                  FROM coordination_sequence_candidate_projection
-                 WHERE workspace_id = ? AND sequence_path = ?
+                 WHERE workspace_id = ? AND sequence_path = ? AND generation = ?
                    AND review_status = 'accepted'",
-                vec![Value::Text(workspace_id.to_string()), Value::Text(path)],
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(path),
+                    Value::Integer(to_i64(generation)?),
+                ],
             )
             .await?
         } else {
-            review_generation
+            0
         };
-        if accepted_generation != generation {
+        if prior_reclosed_generation + review_generation + sequence_generation != 1 {
             return Err(corrupt(
                 sequence,
                 "direct reopen historical closure authority has a substituted document generation",

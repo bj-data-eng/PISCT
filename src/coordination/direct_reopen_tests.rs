@@ -998,6 +998,374 @@ pub(super) mod scope {
     }
 }
 
+pub(super) mod reclosure {
+    use super::*;
+
+    async fn accept_reopened_planning(
+        store: &CoordinationStore,
+        workspace: &WorkspaceId,
+        project: &HierarchyPath,
+        repository: &PolicyRepository,
+        path: &HierarchyPath,
+        _generation: u64,
+        ordinal: usize,
+    ) {
+        let connection = store.database.connect().expect("document connection");
+        let mut generation_rows = connection
+            .sql_query(
+                "SELECT document.generation
+                 FROM coordination_document_projection AS document
+                 JOIN coordination_entity_projection AS entity
+                   ON entity.entity_id = document.entity_id
+                 WHERE document.workspace_id = ? AND entity.canonical_path = ?",
+                vec![
+                    Value::Text(workspace.to_string()),
+                    Value::Text(path.to_string()),
+                ],
+            )
+            .await
+            .expect("document generation query");
+        let document_generation = u64::try_from(
+            generation_rows
+                .next()
+                .await
+                .unwrap()
+                .expect("document generation")
+                .get::<i64>(0)
+                .unwrap(),
+        )
+        .unwrap();
+        drop(generation_rows);
+        drop(connection);
+        CoordinationCommandBoundary::new(store.clone())
+            .publish_revision_in_workspace(
+                workspace,
+                PublishDocumentRevision::new(path.to_string(), document_generation),
+            )
+            .await
+            .expect("fresh immutable reopened revision");
+        let accepted = store
+            .latest_snapshot(workspace, project)
+            .await
+            .expect("accepted planning snapshot");
+        let connection = store.database.connect().expect("revision connection");
+        let mut rows = connection
+            .sql_query(
+                "SELECT revision_path FROM coordination_document_revisions
+                 WHERE workspace_id = ? AND entity_path = ?
+                 ORDER BY revision_number DESC LIMIT 1",
+                vec![
+                    Value::Text(workspace.to_string()),
+                    Value::Text(path.to_string()),
+                ],
+            )
+            .await
+            .expect("reopened revision query");
+        let revision_path = rows
+            .next()
+            .await
+            .unwrap()
+            .expect("reopened revision")
+            .get::<String>(0)
+            .unwrap();
+        drop(rows);
+        drop(connection);
+        let mut revisions = accepted
+            .revisions()
+            .iter()
+            .map(|(selected, revision)| {
+                if selected == path {
+                    revision_path.clone()
+                } else {
+                    revision.to_string()
+                }
+            })
+            .collect::<Vec<_>>();
+        revisions.sort();
+        store
+            .publish_planning_snapshot(
+                NormalizedPublishSnapshot::new(
+                    CommandId::generate(),
+                    workspace.clone(),
+                    store.core_workspace_cursor(workspace).await.unwrap(),
+                    project.clone(),
+                    revisions
+                        .into_iter()
+                        .map(|revision| super::super::path::RevisionPath::parse(&revision).unwrap())
+                        .collect(),
+                )
+                .unwrap(),
+            )
+            .await
+            .expect("publish reopened planning snapshot");
+        let review = store
+            .next_action(workspace, project)
+            .await
+            .expect("reopened planning review");
+        assert_eq!(
+            review.stage,
+            super::super::domain::LifecycleStage::PlanningReview
+        );
+        let context = checkout_lifecycle_action(store, repository, review.clone(), ordinal).await;
+        store
+            .transition_assignment(
+                workspace,
+                project,
+                review.generation,
+                &context,
+                SubmissionOutcome::Completed,
+            )
+            .await
+            .expect("complete reopened planning review");
+        store
+            .transition_assignment(
+                workspace,
+                project,
+                review.generation,
+                &context,
+                SubmissionOutcome::Accepted,
+            )
+            .await
+            .expect("accept reopened planning review");
+    }
+
+    async fn complete_implementation(
+        store: &CoordinationStore,
+        workspace: &WorkspaceId,
+        repository: &PolicyRepository,
+        task: &HierarchyPath,
+        ordinal: usize,
+    ) {
+        let implementation = store
+            .next_action(workspace, task)
+            .await
+            .expect("fresh task implementation");
+        assert_eq!(implementation.action, StoredActionKind::Implement);
+        let context =
+            checkout_lifecycle_action(store, repository, implementation.clone(), ordinal).await;
+        store
+            .transition_assignment(
+                workspace,
+                task,
+                implementation.generation,
+                &context,
+                SubmissionOutcome::Completed,
+            )
+            .await
+            .expect("complete fresh task implementation");
+    }
+
+    async fn accept_review(
+        store: &CoordinationStore,
+        workspace: &WorkspaceId,
+        repository: &PolicyRepository,
+        path: &HierarchyPath,
+        ordinal: usize,
+    ) -> String {
+        let review = store
+            .next_action(workspace, path)
+            .await
+            .expect("fresh boundary review");
+        assert_eq!(review.action, StoredActionKind::Review);
+        let context = checkout_lifecycle_action(store, repository, review.clone(), ordinal).await;
+        store
+            .transition_assignment(
+                workspace,
+                path,
+                review.generation,
+                &context,
+                SubmissionOutcome::Completed,
+            )
+            .await
+            .expect("complete fresh boundary review");
+        store
+            .transition_assignment(
+                workspace,
+                path,
+                review.generation,
+                &context,
+                SubmissionOutcome::Accepted,
+            )
+            .await
+            .expect("accept fresh boundary review");
+        current_review_receipt(store, workspace, &path.to_string())
+            .await
+            .0
+    }
+
+    #[tokio::test]
+    async fn reclosure_waits_for_fresh_changed_child_receipts() {
+        let (store, workspace, project, repository, actor) = completed_fixture(2).await;
+        let task = HierarchyPath::parse("P02/I01/S01/C01/T01").unwrap();
+        let sibling = "P02/I01/S01/C01/T02";
+        let cycle = HierarchyPath::parse("P02/I01/S01/C01").unwrap();
+        let sibling_before = current_review_receipt(&store, &workspace, sibling).await;
+        let reopened = reopen(
+            &store,
+            &workspace,
+            &actor,
+            &task.to_string(),
+            document_generations(&store, &workspace).await[&task.to_string()],
+            "require fresh child receipts before ancestor reclosure",
+        )
+        .await;
+
+        assert!(matches!(
+            store.next_action(&workspace, &cycle).await,
+            Err(LifecycleError::NoEligibleAction(_))
+        ));
+        accept_reopened_planning(
+            &store,
+            &workspace,
+            &project,
+            &repository,
+            &task,
+            reopened.to_generation,
+            2_000,
+        )
+        .await;
+        complete_implementation(&store, &workspace, &repository, &task, 2_001).await;
+        assert!(matches!(
+            store.next_action(&workspace, &cycle).await,
+            Ok(action) if action.target_path == task && action.action == StoredActionKind::Review
+        ));
+        let task_receipt = accept_review(&store, &workspace, &repository, &task, 2_002).await;
+        let cycle_review = store
+            .next_action(&workspace, &cycle)
+            .await
+            .expect("cycle review after fresh changed task review");
+        assert_eq!(cycle_review.action, StoredActionKind::Review);
+        let (_, prerequisites) =
+            action_prerequisites(&store, &workspace, &cycle_review.action_id).await;
+        assert!(prerequisites.is_empty(), "prerequisites freeze at checkout");
+        assert_eq!(
+            current_review_receipt(&store, &workspace, sibling).await,
+            sibling_before,
+            "unaffected sibling receipt remains byte-identical"
+        );
+        assert_ne!(
+            task_receipt,
+            reopened
+                .invalidated_reviews
+                .iter()
+                .find(|row| row.path == task.to_string() && row.receipt_id.is_some())
+                .and_then(|row| row.receipt_id.clone())
+                .expect("invalidated task review receipt"),
+            "the changed task checkpoint must be fresh"
+        );
+    }
+
+    #[tokio::test]
+    async fn fresh_project_review_alone_restores_generation_publication() {
+        let (store, workspace, project, repository, actor) = completed_fixture(2).await;
+        let task = HierarchyPath::parse("P02/I01/S01/C01/T01").unwrap();
+        let cycle = HierarchyPath::parse("P02/I01/S01/C01").unwrap();
+        let initiative = HierarchyPath::parse("P02/I01").unwrap();
+        let reopened = reopen(
+            &store,
+            &workspace,
+            &actor,
+            &task.to_string(),
+            document_generations(&store, &workspace).await[&task.to_string()],
+            "restore generation and publication through fresh project review",
+        )
+        .await;
+
+        accept_reopened_planning(
+            &store,
+            &workspace,
+            &project,
+            &repository,
+            &task,
+            reopened.to_generation,
+            2_100,
+        )
+        .await;
+
+        complete_implementation(&store, &workspace, &repository, &task, 2_101).await;
+        accept_review(&store, &workspace, &repository, &task, 2_102).await;
+        accept_review(&store, &workspace, &repository, &cycle, 2_103).await;
+        accept_review(&store, &workspace, &repository, &initiative, 2_104).await;
+        assert!(matches!(
+            store.next_action(&workspace, &project).await,
+            Ok(action) if action.action == StoredActionKind::Review
+        ));
+        accept_review(&store, &workspace, &repository, &project, 2_105).await;
+
+        let generation = store
+            .next_action(&workspace, &project)
+            .await
+            .expect("generation after fresh project review");
+        assert_eq!(generation.action, StoredActionKind::Generate);
+        let generation_context =
+            checkout_lifecycle_action(&store, &repository, generation.clone(), 2_106).await;
+        store
+            .transition_assignment(
+                &workspace,
+                &project,
+                generation.generation,
+                &generation_context,
+                SubmissionOutcome::Completed,
+            )
+            .await
+            .expect("complete freshly eligible generation");
+        store
+            .transition_assignment(
+                &workspace,
+                &project,
+                generation.generation,
+                &generation_context,
+                SubmissionOutcome::Accepted,
+            )
+            .await
+            .expect("accept freshly completed generation");
+        let publication = store
+            .next_action(&workspace, &project)
+            .await
+            .expect("explicit publication after fresh generation");
+        assert_eq!(publication.action, StoredActionKind::Publish);
+        let publication_context =
+            checkout_lifecycle_action(&store, &repository, publication.clone(), 2_107).await;
+        store
+            .transition_assignment(
+                &workspace,
+                &project,
+                publication.generation,
+                &publication_context,
+                SubmissionOutcome::Completed,
+            )
+            .await
+            .expect("complete explicit publication");
+        store
+            .transition_assignment(
+                &workspace,
+                &project,
+                publication.generation,
+                &publication_context,
+                SubmissionOutcome::Accepted,
+            )
+            .await
+            .expect("accept explicit publication");
+        let reclosed_state = durable_state(&store, &workspace).await;
+        store
+            .rebuild_projections()
+            .await
+            .expect("rebuild exact reclosure state");
+        assert_eq!(durable_state(&store, &workspace).await, reclosed_state);
+        let nested = reopen(
+            &store,
+            &workspace,
+            &actor,
+            &task.to_string(),
+            reopened.to_generation,
+            "begin a later generation only after exact reclosure",
+        )
+        .await;
+        assert_eq!(nested.from_generation, reopened.to_generation);
+        assert_eq!(nested.to_generation, reopened.to_generation + 1);
+    }
+}
+
 pub(super) mod atomicity {
     use super::*;
 

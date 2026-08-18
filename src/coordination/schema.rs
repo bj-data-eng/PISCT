@@ -1237,7 +1237,7 @@ CREATE TABLE coordination_direct_reopen_currentness_projection (
         to_generation BETWEEN 1 AND 9223372036854775807
     ),
     selected_document_currentness TEXT NOT NULL CHECK (
-        selected_document_currentness = 'current'
+        selected_document_currentness IN ('current', 'closed')
     ),
     affected_review_currentness TEXT NOT NULL CHECK (
         affected_review_currentness = 'invalidated'
