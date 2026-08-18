@@ -175,6 +175,9 @@ async fn sequence_ledger_replays_exact_projection() {
         );
     }
     let before = sequence_projection_bytes(&store).await;
+    let allocation_before =
+        table_count(&store, "coordination_allocation_history", &workspace).await;
+    let cursor_before = store.workspace_cursor(&workspace).await.unwrap();
     let authority_before = table_count(&store, "coordination_sequence_events", &workspace).await;
     let receipts_before = table_count(&store, "coordination_sequence_receipts", &workspace).await;
     drop(store);
@@ -196,6 +199,16 @@ async fn sequence_ledger_replays_exact_projection() {
         receipt_results_before
     );
     assert_eq!(sequence_projection_bytes(&restarted).await, before);
+    assert_eq!(
+        table_count(&restarted, "coordination_allocation_history", &workspace).await,
+        allocation_before,
+        "sequence replay must restore the exact allocated cycle history"
+    );
+    assert_eq!(
+        restarted.workspace_cursor(&workspace).await.unwrap(),
+        cursor_before,
+        "sequence replay must restore the exact workspace allocation cursor"
+    );
     assert_eq!(
         table_count(&restarted, "coordination_sequence_events", &workspace).await,
         authority_before

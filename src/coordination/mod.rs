@@ -144,6 +144,26 @@ pub use runtime::{
 pub use tool_registry::{ToolHelpView, ToolName, ToolNameParseError};
 
 #[cfg(test)]
+#[allow(dead_code)]
+pub(crate) fn rebuild_conformance_projections(
+    database_path: &std::path::Path,
+) -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("projection rebuild runtime failed: {error}"))?;
+    runtime.block_on(async {
+        let store = store::CoordinationStore::open_isolated(database_path)
+            .await
+            .map_err(|error| format!("projection rebuild open failed: {error}"))?;
+        store
+            .rebuild_projections()
+            .await
+            .map_err(|error| format!("projection rebuild failed: {error}"))
+    })
+}
+
+#[cfg(test)]
 mod bootstrap_tests;
 #[cfg(test)]
 mod document_tests;

@@ -4775,11 +4775,6 @@ async fn prepare_direct_reopen_receipt(
     command: NormalizedReopenCommand,
 ) -> Result<(StoredReopenReceipt, Vec<ActionRecord>), LifecycleError> {
     let path = command.path();
-    if direct_closed_generation(connection, workspace_id, path).await?
-        != command.expected_generation()
-    {
-        return Err(ReopenModelError::StaleGeneration.into());
-    }
     let project = project_of(path);
     if scalar_u64(
         connection,
@@ -4973,6 +4968,11 @@ impl CoordinationStore {
                 return Ok(existing.result().clone());
             }
             reject_changed_direct_reopen_retry(&transaction, &lookup, &command).await?;
+            if direct_closed_generation(&transaction, workspace_id, command.path()).await?
+                != command.expected_generation()
+            {
+                return Err(ReopenModelError::StaleGeneration.into());
+            }
             let sequence_reopen = if command.path().kind() == EntityKind::Sequence {
                 Some(Box::new(
                     super::sequence_storage::prepare_sequence_reopen(

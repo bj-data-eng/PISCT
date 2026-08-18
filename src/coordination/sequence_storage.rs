@@ -973,7 +973,7 @@ pub(super) async fn require_snapshot_candidates_current(
 ) -> Result<(), LifecycleError> {
     for (_, candidate, status) in snapshot_candidates(connection, workspace_id, snapshot_id).await?
     {
-        if status != "candidate" {
+        if !matches!(status.as_str(), "candidate" | "accepted") {
             return Err(LifecycleError::StaleContext);
         }
         let mut rows = connection
@@ -1014,6 +1014,9 @@ pub(super) async fn transition_snapshot_candidates(
 ) -> Result<(), LifecycleError> {
     let candidates = snapshot_candidates(connection, workspace_id, snapshot_id).await?;
     for (revision_id, candidate, status) in candidates {
+        if status == "accepted" {
+            continue;
+        }
         if status != "candidate" {
             return Err(LifecycleError::StaleContext);
         }

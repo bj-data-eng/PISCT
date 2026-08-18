@@ -1003,6 +1003,32 @@ impl LifecycleScenario {
         Ok(())
     }
 
+    pub(crate) fn rebuild_projections_and_restart(&mut self) -> Result<(), String> {
+        let process = self
+            .process
+            .take()
+            .ok_or_else(|| self.decorate("scenario process is absent"))?;
+        process.close().map_err(|error| {
+            self.decorate(format!(
+                "process close before projection rebuild failed: {error}"
+            ))
+        })?;
+        crate::coordination::rebuild_conformance_projections(self.fixture.database())
+            .map_err(|error| self.decorate(error))?;
+        let process = spawn_process(
+            &self.fixture,
+            &mut self.trace,
+            "process/projection-rebuild-spawn",
+        )
+        .map_err(|error| self.decorate(error))?;
+        let client = process.client();
+        discover_client(&client, &mut self.trace)
+            .map_err(|error| self.decorate(error.to_string()))?;
+        self.process = Some(process);
+        self.client = client;
+        Ok(())
+    }
+
     pub(crate) fn terminate_for_recovery(&mut self) -> Result<(), String> {
         let process = self
             .process

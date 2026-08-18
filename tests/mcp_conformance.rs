@@ -1,5 +1,15 @@
 #![forbid(unsafe_code)]
 
+#[expect(
+    dead_code,
+    unused_imports,
+    reason = "the conformance target embeds the private store only to rebuild its raw fixture projections"
+)]
+#[path = "../src/coordination/mod.rs"]
+mod coordination;
+
+pub use coordination::{CoordinationRuntime, CoordinationService, ToolName};
+
 mod conformance;
 
 #[test]

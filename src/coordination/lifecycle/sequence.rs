@@ -53,6 +53,7 @@ pub(in crate::coordination) struct SequenceEditedEvent {
     pub(in crate::coordination) generation: u64,
     pub(in crate::coordination) workspace_cursor: WorkspaceAllocationCursor,
     pub(in crate::coordination) allocated_paths: Vec<HierarchyPath>,
+    pub(in crate::coordination) allocated_entity_ids: Vec<EntityId>,
     pub(in crate::coordination) tombstoned_paths: Vec<HierarchyPath>,
     pub(in crate::coordination) declarations: Vec<StoredSequenceDeclaration>,
     pub(in crate::coordination) edges: Vec<StoredSequenceEdge>,
@@ -206,11 +207,16 @@ async fn edit_sequence_in_transaction(
         .checked_add(1)
         .ok_or_else(|| LifecycleError::Corrupt("sequence generation overflow".into()))?;
     let final_cursor = advance_cursor(cursor, edits.declaration_count())?;
+    let allocated_entity_ids = allocated_paths
+        .iter()
+        .map(|_| EntityId::generate())
+        .collect::<Vec<_>>();
     let event = SequenceEditedEvent {
         sequence_path: path.clone(),
         generation,
         workspace_cursor: final_cursor,
         allocated_paths,
+        allocated_entity_ids,
         tombstoned_paths: application.tombstoned_paths,
         declarations: application.declarations,
         edges: application.edges,
@@ -235,14 +241,18 @@ async fn edit_sequence_in_transaction(
 
     let event_id = EventId::generate();
     let mut allocation_cursor = cursor;
-    for allocated_path in &event.allocated_paths {
+    for (allocated_path, entity_id) in event
+        .allocated_paths
+        .iter()
+        .zip(&event.allocated_entity_ids)
+    {
         allocation_cursor = allocation_cursor.checked_next()?;
         insert_allocation_history(
             connection,
             &AllocationHistoryRecord {
                 workspace_id,
                 incarnation: &incarnation,
-                entity_id: &EntityId::generate(),
+                entity_id,
                 parent_entity_id: Some(&sequence_entity_id),
                 path: allocated_path,
                 disposition: AllocationDisposition::Active,
@@ -303,7 +313,7 @@ pub(super) async fn apply_sequence_edited(
     event_sequence: u64,
     workspace_sequence: u64,
 ) -> Result<(), LifecycleError> {
-    let (generation, _) =
+    let (generation, sequence_entity_id) =
         sequence_document_state(connection, workspace_id, &event.sequence_path).await?;
     if event.document_was_edited {
         if generation != event.generation {
@@ -330,6 +340,14 @@ pub(super) async fn apply_sequence_edited(
         )
         .await?;
     }
+    restore_sequence_allocations(
+        connection,
+        workspace_id,
+        &sequence_entity_id,
+        event_id,
+        event,
+    )
+    .await?;
     crate::coordination::sequence_storage::apply_sequence_edit(
         connection,
         workspace_id,
@@ -339,6 +357,141 @@ pub(super) async fn apply_sequence_edited(
         event,
     )
     .await?;
+    Ok(())
+}
+
+async fn restore_sequence_allocations(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    sequence_entity_id: &EntityId,
+    event_id: &EventId,
+    event: &SequenceEditedEvent,
+) -> Result<(), LifecycleError> {
+    if event.allocated_paths.len() != event.allocated_entity_ids.len() {
+        return Err(LifecycleError::Corrupt(
+            "sequence allocation paths and identities diverge".into(),
+        ));
+    }
+    if event.allocated_paths.is_empty() {
+        return Ok(());
+    }
+    let allocation_count = u64::try_from(event.allocated_paths.len())
+        .map_err(|_| LifecycleError::Corrupt("sequence allocation count overflow".into()))?;
+    let prior_cursor = WorkspaceAllocationCursor::new(
+        event
+            .workspace_cursor
+            .get()
+            .checked_sub(allocation_count)
+            .ok_or_else(|| {
+                LifecycleError::Corrupt("sequence allocation cursor underflow".into())
+            })?,
+    )?;
+    let mut rows = connection
+        .sql_query(
+            "SELECT incarnation, cursor, last_event_id
+             FROM coordination_workspace_cursor
+             WHERE workspace_id = ? LIMIT 2",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("sequence allocation workspace cursor is missing".into())
+    })?;
+    let incarnation =
+        crate::coordination::domain::WorkspaceIncarnationId::parse(row.get::<String>(0)?)?;
+    let current_cursor = WorkspaceAllocationCursor::from_sql(row.get::<i64>(1)?)?;
+    let last_event_id = row.get::<String>(2)?;
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "sequence allocation workspace cursor is ambiguous".into(),
+        ));
+    }
+
+    if current_cursor == prior_cursor {
+        let mut allocation_cursor = prior_cursor;
+        for (path, entity_id) in event
+            .allocated_paths
+            .iter()
+            .zip(&event.allocated_entity_ids)
+        {
+            allocation_cursor = allocation_cursor.checked_next()?;
+            insert_allocation_history(
+                connection,
+                &AllocationHistoryRecord {
+                    workspace_id,
+                    incarnation: &incarnation,
+                    entity_id,
+                    parent_entity_id: Some(sequence_entity_id),
+                    path,
+                    disposition: AllocationDisposition::Active,
+                    event_id,
+                    cursor: allocation_cursor,
+                },
+            )
+            .await?;
+        }
+        let affected = connection
+            .sql_execute(
+                "UPDATE coordination_workspace_cursor
+                 SET cursor = ?, last_event_id = ?
+                 WHERE workspace_id = ? AND incarnation = ? AND cursor = ?",
+                vec![
+                    Value::Integer(event.workspace_cursor.as_sql()),
+                    Value::Text(event_id.to_string()),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(incarnation.to_string()),
+                    Value::Integer(prior_cursor.as_sql()),
+                ],
+            )
+            .await?;
+        if affected != 1 {
+            return Err(LifecycleError::Corrupt(
+                "sequence allocation cursor did not rebuild atomically".into(),
+            ));
+        }
+    } else if current_cursor != event.workspace_cursor || last_event_id != event_id.to_string() {
+        return Err(LifecycleError::Corrupt(
+            "sequence allocation cursor diverges from its event".into(),
+        ));
+    }
+
+    let mut expected_cursor = prior_cursor;
+    for (path, entity_id) in event
+        .allocated_paths
+        .iter()
+        .zip(&event.allocated_entity_ids)
+    {
+        expected_cursor = expected_cursor.checked_next()?;
+        let mut rows = connection
+            .sql_query(
+                "SELECT owner_entity_id, entity_id, kind, numeric_code, disposition, cursor
+                 FROM coordination_allocation_history
+                 WHERE workspace_id = ? AND incarnation = ? AND event_id = ?
+                   AND canonical_path = ? LIMIT 2",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(incarnation.to_string()),
+                    Value::Text(event_id.to_string()),
+                    Value::Text(path.to_string()),
+                ],
+            )
+            .await?;
+        let row = rows.next().await?.ok_or_else(|| {
+            LifecycleError::Corrupt("sequence allocation history is missing".into())
+        })?;
+        if row.get::<Option<String>>(0)?.as_deref() != Some(&sequence_entity_id.to_string())
+            || row.get::<String>(1)? != entity_id.to_string()
+            || row.get::<String>(2)? != "cycle"
+            || row.get::<i64>(3)? != i64::from(path.numeric_code().get())
+            || row.get::<String>(4)? != "active"
+            || WorkspaceAllocationCursor::from_sql(row.get::<i64>(5)?)? != expected_cursor
+            || rows.next().await?.is_some()
+        {
+            return Err(LifecycleError::Corrupt(
+                "sequence allocation history diverges from its event".into(),
+            ));
+        }
+    }
     Ok(())
 }
 

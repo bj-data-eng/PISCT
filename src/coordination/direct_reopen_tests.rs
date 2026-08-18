@@ -1390,6 +1390,25 @@ pub(super) mod reclosure {
             reason: "reconcile only future sequence authority through initiative and project"
                 .into(),
         };
+        let before_stale = durable_state(&store, &workspace).await;
+        let stale = store
+            .direct_reopen(
+                &actor,
+                &workspace,
+                CoordinatorReopenRequest {
+                    expected_generation: 2,
+                    reason: "reject stale sequence generation before availability work".into(),
+                    ..request.clone()
+                },
+            )
+            .await;
+        assert!(matches!(
+            stale,
+            Err(LifecycleError::Reopen(
+                super::super::reopen_contracts::ReopenModelError::StaleGeneration
+            ))
+        ));
+        assert_eq!(durable_state(&store, &workspace).await, before_stale);
         let reopened = store
             .direct_reopen(&actor, &workspace, request.clone())
             .await

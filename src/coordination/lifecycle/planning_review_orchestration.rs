@@ -714,17 +714,16 @@ impl CoordinationStore {
             )
             .await?
             .into_iter()
-            .map(|(revision_id, candidate, status)| {
-                if status != "candidate" {
-                    return Err(LifecycleError::StaleContext);
-                }
-                Ok(SequenceReviewBinding {
+            .filter_map(|(revision_id, candidate, status)| match status.as_str() {
+                "candidate" => Some(Ok(SequenceReviewBinding {
                     sequence_path: candidate.sequence_path,
                     generation: candidate.generation,
                     revision_id,
                     revision_path: candidate.revision_path,
                     sequence_digest: candidate.sequence_digest,
-                })
+                })),
+                "accepted" => None,
+                _ => Some(Err(LifecycleError::StaleContext)),
             })
             .collect::<Result<Vec<_>, _>>()?;
             let bindings = PlanningReviewBindings {

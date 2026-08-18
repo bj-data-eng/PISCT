@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import test from "node:test";
+import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { mcpBinary } from "./mcp-binary-path.mjs";
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const deadlineMs = 30_000;
+const run = promisify(execFile);
 const expectedTools = [
   "admin_correct",
   "admin_import",
@@ -81,7 +83,8 @@ function withTimeout(promise, message) {
 }
 
 class Client {
-  constructor(root, database, dashboardAddress = "127.0.0.1:0") {
+  constructor(root, database, dashboardAddress = "127.0.0.1:0", workspace = repository) {
+    this.workspace = workspace;
     this.child = spawn(mcpBinary, ["serve"], {
       cwd: root,
       env: {
@@ -174,18 +177,23 @@ class Client {
     return result.contents;
   }
 
-  async tool(name, args) {
+  async toolResult(name, args) {
     const result = await this.request("tools/call", {
       name,
       arguments: args,
       _meta: {
         "x-codex-turn-metadata": {
           workspace_kind: "project",
-          workspaces: { [repository]: {} }
+          workspaces: { [this.workspace]: {} }
         }
       }
     });
     assert.equal(result.resultType, "complete");
+    return result;
+  }
+
+  async tool(name, args) {
+    const result = await this.toolResult(name, args);
     if (result.isError) {
       throw new Error(result.content?.map((item) => item.text ?? "").join("\n") || name);
     }
@@ -221,12 +229,98 @@ class Client {
   }
 }
 
-async function temporaryRuntime(label) {
+async function temporaryRuntime(label, withImportFixture = false) {
   const root = await mkdtemp(path.join(tmpdir(), `surgeist-${label}-`));
+  const workspacePath = path.join(root, "repository");
+  const workspace = await realpath(await mkdir(workspacePath, { recursive: true }).then(() => workspacePath));
+  await mkdir(path.join(workspace, ".surgeist"), { recursive: true });
+  await writeFile(path.join(workspace, "AGENTS.md"), await readFile(path.join(repository, "AGENTS.md")));
+  await writeFile(
+    path.join(workspace, ".surgeist", "checks.json"),
+    await readFile(path.join(repository, ".surgeist", "checks.json"))
+  );
+  if (withImportFixture) {
+    await cp(
+      path.join(repository, "tests/conformance/fixtures/repositories/canonical/plans"),
+      path.join(workspace, "plans"),
+      { recursive: true }
+    );
+    await writeFile(path.join(workspace, ".surgeist", "checks.json"), JSON.stringify({
+      schema: 1,
+      checks: [{
+        id: "git-connectivity",
+        provider: { kind: "git_integrity", operation: "object_connectivity" },
+        roles: ["coordinator", "worker", "reviewer"],
+        stages: ["implementation", "task_review", "holistic_cycle_review"],
+        disposition: "required",
+        working_directory: { kind: "repository_root" },
+        timeout_ms: 10_000,
+        output_limit_bytes: 65_536
+      }]
+    }));
+  }
+  await run("git", ["init", "--initial-branch=main"], { cwd: workspace });
+  await run("git", ["config", "user.name", "Surgeist Node Test"], { cwd: workspace });
+  await run("git", ["config", "user.email", "node-test@example.invalid"], { cwd: workspace });
+  await run("git", ["add", "--all"], { cwd: workspace });
+  await run("git", ["commit", "-m", "test fixture"], { cwd: workspace });
   return {
     database: path.join(root, "coordination.db"),
-    root
+    root,
+    workspace
   };
+}
+
+function actionGuard(action) {
+  return {
+    path: action.path,
+    generation: action.generation,
+    context_digest: action.context_digest
+  };
+}
+
+async function checkout(client, scope) {
+  const inspected = await client.tool("coordinator_next", { mode: "inspect", scope });
+  const request = inspected.structuredContent.scope_action?.checkout_request
+    ?? inspected.structuredContent.eligible_tasks?.[0]?.checkout_request;
+  assert(request, `no checkout request for ${scope}`);
+  const checkedOut = await client.tool("coordinator_next", request);
+  assert.equal(checkedOut.structuredContent.checkout.disposition, "reserved");
+  return checkedOut.structuredContent.assignment;
+}
+
+async function acceptReview(client, action, kind) {
+  await client.tool("reviewer_prompt", actionGuard(action));
+  await client.tool("reviewer_verify", actionGuard(action));
+  await client.tool("coordinator_verify", actionGuard(action));
+  await client.tool("coordinator_submit", {
+    ...actionGuard(action),
+    outcome: {
+      disposition: "accepted",
+      report: { kind, disposition: "clean" }
+    }
+  });
+}
+
+function generationBasis(text) {
+  const drift = [];
+  let basis;
+  for (const line of text.split("\n")) {
+    if (line.startsWith("--basis ")) {
+      const [snapshot_digest, candidate_digest, drift_digest] = line.slice(8).split(" ");
+      basis = { snapshot_digest, candidate_digest, drift_digest };
+      continue;
+    }
+    if (line.length === 0) continue;
+    const separator = line.indexOf(" ");
+    const kind = { A: "added", M: "modified", D: "deleted", "?": "unexpected" }[
+      line.slice(0, separator)
+    ];
+    assert(kind, `unknown generation drift row: ${line}`);
+    drift.push({ kind, path: JSON.parse(line.slice(separator + 1)) });
+  }
+  assert(basis, "generation preview omitted its basis");
+  return { ...basis, drift };
 }
 
 test("two stdio clients share one coordination service and recover after leader loss", async (t) => {
@@ -241,10 +335,10 @@ test("two stdio clients share one coordination service and recover after leader 
     await rm(runtime.root, { recursive: true, force: true });
   });
 
-  const leader = new Client(runtime.root, runtime.database);
+  const leader = new Client(runtime.root, runtime.database, "127.0.0.1:0", runtime.workspace);
   clients.push(leader);
   await leader.discover();
-  const follower = new Client(runtime.root, runtime.database, "0.0.0.0:0");
+  const follower = new Client(runtime.root, runtime.database, "0.0.0.0:0", runtime.workspace);
   clients.push(follower);
   await follower.discover();
 
@@ -441,6 +535,7 @@ test("two stdio clients share one coordination service and recover after leader 
   });
   assert.equal(section.structuredContent, undefined);
   assert.match(section.content[0].text, /line one\n@@ apparent frame\\tail\n/u);
+
   const validation = await follower.tool("commit_validate", {
     message: "test(runtime): validate concise result"
   });
@@ -483,7 +578,9 @@ test("two stdio clients share one coordination service and recover after leader 
   assert.equal(followerCode, 1);
   assert.match(follower.stderr, /shared runtime leader closed the MCP connection/u);
 
-  const replacement = new Client(runtime.root, runtime.database);
+  const replacement = new Client(
+    runtime.root, runtime.database, "127.0.0.1:0", runtime.workspace
+  );
   clients.push(replacement);
   await replacement.discover();
   const recovered = await replacement.tool("coordinator_status", {
@@ -499,6 +596,170 @@ test("two stdio clients share one coordination service and recover after leader 
   assert.equal(recoveredIssue.structuredContent.issue.state, "blocked");
   assert.equal(recoveredIssue.structuredContent.activity.length, 3);
   await replacement.close();
+});
+
+test("leader and follower execute direct reopen against one closed hierarchy", async (t) => {
+  const runtime = await temporaryRuntime("shared-direct-reopen", true);
+  const clients = [
+    new Client(runtime.root, runtime.database, "127.0.0.1:0", runtime.workspace),
+    new Client(runtime.root, runtime.database, "0.0.0.0:0", runtime.workspace)
+  ];
+  const [leader, follower] = clients;
+  t.after(async () => {
+    for (const client of clients.reverse()) {
+      if (client.child.exitCode === null && client.child.signalCode === null) await client.kill();
+    }
+    await rm(runtime.root, { recursive: true, force: true });
+  });
+  await leader.discover();
+  await follower.discover();
+
+  const imported = await leader.tool("admin_import", {
+    project_folder: "plans/P01-imported-fixture",
+    expected_workspace_cursor: 0
+  });
+  assert.equal(imported.structuredContent.project_path, "P01");
+  await leader.tool("coordinator_edit", {
+    path: "P01",
+    expected_generation: 0,
+    document_operations: [{
+      operation: "insert",
+      parent_section_id: null,
+      ordinal: 2,
+      heading: "Node shared runtime reopen",
+      body: "Close and reopen the imported hierarchy through both clients.",
+      section_kind: "acceptance"
+    }],
+    dependency_operations: []
+  });
+  await leader.tool("coordinator_publish", { command: {
+    operation: "document_revision", path: "P01", expected_generation: 1
+  } });
+  await leader.tool("coordinator_publish", { command: {
+    operation: "planning_snapshot",
+    path: "P01",
+    revisions: [
+      "P01/V02", "P01/I01/V01", "P01/I01/S01/V01",
+      "P01/I01/S01/C01/V01", "P01/I01/S01/C01/T01/V01",
+      "P01/I01/S01/C01/T02/V01"
+    ]
+  } });
+  await leader.tool("coordinator_start", { path: "P01" });
+  const planning = await checkout(follower, "P01");
+  assert.equal(planning.stage, "planning_review");
+  await acceptReview(follower, planning, "planning");
+  await mkdir(path.join(runtime.workspace, "src"), { recursive: true });
+
+  for (const [taskPath, source] of [
+    ["P01/I01/S01/C01/T01", "src/node_direct_reopen_first.rs"],
+    ["P01/I01/S01/C01/T02", "src/node_direct_reopen_second.rs"]
+  ]) {
+    const worker = await checkout(leader, taskPath);
+    assert.equal(worker.stage, "implementation");
+    await leader.tool("worker_prompt", actionGuard(worker));
+    await writeFile(path.join(runtime.workspace, source), "pub fn node_direct_reopen_fixture() {}\n");
+    await run("git", ["add", "--", source], { cwd: runtime.workspace });
+    await run("git", ["commit", "-m", `test(runtime): implement ${taskPath}`], {
+      cwd: runtime.workspace
+    });
+    await leader.tool("worker_verify", actionGuard(worker));
+    await leader.tool("coordinator_verify", actionGuard(worker));
+    await leader.tool("coordinator_submit", {
+      ...actionGuard(worker), outcome: { disposition: "completed" }
+    });
+    const review = await checkout(follower, taskPath);
+    assert.equal(review.stage, "task_review");
+    await acceptReview(follower, review, "boundary");
+  }
+
+  let projectReview;
+  for (const [scope, stage] of [
+    ["P01/I01/S01/C01", "holistic_cycle_review"],
+    ["P01/I01", "initiative_sprawl_review"],
+    ["P01", "semver_classification"]
+  ]) {
+    const review = await checkout(follower, scope);
+    assert.equal(review.stage, stage);
+    await acceptReview(follower, review, "boundary");
+    if (scope === "P01") projectReview = review;
+  }
+
+  const generation = await checkout(leader, "P01");
+  assert.equal(generation.stage, "generated_planning_snapshot");
+  await leader.tool("coordinator_prompt", actionGuard(generation));
+  const preview = await leader.tool("coordinator_generate", {
+    path: "P01", mode: "preview", basis: null
+  });
+  const basis = generationBasis(preview.content[0].text);
+  await leader.tool("coordinator_generate", { path: "P01", mode: "apply", basis });
+  await leader.tool("coordinator_verify", actionGuard(generation));
+  await leader.tool("coordinator_submit", {
+    ...actionGuard(generation), outcome: { disposition: "completed" }
+  });
+
+  const publication = await checkout(leader, "P01");
+  assert.equal(publication.stage, "authorized_publication");
+  await leader.tool("coordinator_prompt", actionGuard(publication));
+  const prepared = await leader.tool("coordinator_publish", { command: {
+    operation: "publication_prepare",
+    path: "P01",
+    target: { target: "fsck" },
+    snapshot_digest: basis.snapshot_digest
+  } });
+  await leader.tool("coordinator_publish", { command: {
+    operation: "publication_attestation",
+    path: "P01",
+    target: { target: "fsck" },
+    snapshot_digest: basis.snapshot_digest,
+    expected_head: prepared.structuredContent.publication_preparation.expected_head,
+    prepared_operation_digest:
+      prepared.structuredContent.publication_preparation.prepared_operation_digest,
+    one_use_proof: "node-shared-runtime-direct-reopen"
+  } });
+  await leader.tool("coordinator_verify", actionGuard(publication));
+  await leader.tool("coordinator_submit", {
+    ...actionGuard(publication), outcome: { disposition: "completed" }
+  });
+
+  const stale = await follower.toolResult("coordinator_reopen", {
+    path: "P01",
+    expected_generation: projectReview.generation + 1,
+    reason: "Reject stale Node reopen"
+  });
+  assert.equal(stale.isError, true);
+  assert.equal(stale.structuredContent.code, "stale_generation");
+  assert.equal(stale.structuredContent.retryable, true);
+
+  const request = {
+    path: "P01",
+    expected_generation: projectReview.generation,
+    reason: "Reopen from Node shared runtime"
+  };
+  const leaderReceipt = await leader.tool("coordinator_reopen", request);
+  assert.equal(leaderReceipt.content.length, 0);
+  assert.deepEqual(Object.keys(leaderReceipt.structuredContent).sort(), [
+    "from_generation", "invalidated_reviews", "kind", "opened_reconciliation",
+    "operation", "path", "project_path", "reseeded_actions",
+    "retained_sibling_receipt_count", "to_generation", "workspace_cursor"
+  ]);
+  assert.equal(leaderReceipt.structuredContent.operation, "reopened");
+  assert.equal(leaderReceipt.structuredContent.kind, "project");
+  assert.equal(leaderReceipt.structuredContent.path, "P01");
+  assert.equal(leaderReceipt.structuredContent.project_path, "P01");
+  assert.equal(leaderReceipt.structuredContent.from_generation, projectReview.generation);
+  assert.equal(leaderReceipt.structuredContent.to_generation, projectReview.generation + 1);
+  for (const field of ["opened_reconciliation", "invalidated_reviews", "reseeded_actions"]) {
+    assert(Array.isArray(leaderReceipt.structuredContent[field]));
+  }
+  const followerRetry = await follower.tool("coordinator_reopen", request);
+  assert.deepEqual(followerRetry, leaderReceipt);
+
+  const changed = await follower.toolResult("coordinator_reopen", {
+    ...request, reason: "Changed Node reopen intent"
+  });
+  assert.equal(changed.isError, true);
+  assert.equal(changed.structuredContent.code, "coordination_rejected");
+  assert.equal(changed.structuredContent.retryable, false);
 });
 
 test("seventeen plugin processes converge on one recorded leader", async (t) => {

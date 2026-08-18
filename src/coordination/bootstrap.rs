@@ -395,6 +395,7 @@ pub(super) struct BootstrapPacket {
     // Only the legacy unit-fixture constructor can set this; production packets
     // always arrive through strict manifest-v2 normalization.
     #[cfg(test)]
+    #[serde(default)]
     synthesized_test_manifest: bool,
 }
 

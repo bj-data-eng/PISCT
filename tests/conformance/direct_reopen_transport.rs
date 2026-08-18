@@ -40,6 +40,30 @@ fn exercise_scope(path: &str, kind: &str, generation: u64, opened: &[&str]) -> R
         "expected_generation": generation,
         "reason": format!("Reopen the {kind} through raw stdio conformance")
     });
+    let before_stale = hierarchy_statuses(&mut scenario)?;
+    let stale = scenario.call_rejected(
+        "coordinator_reopen",
+        json!({
+            "path": path,
+            "expected_generation": generation + 2,
+            "reason": format!("Stale {kind} generation must not write")
+        }),
+    )?;
+    let failure = stale
+        .structured_tool_failure()
+        .map_err(|error| scenario.decorate(error))?;
+    if failure.get("code").and_then(Value::as_str) != Some("stale_generation") {
+        return Err(scenario.decorate(format!(
+            "stale direct reopen did not use the stale-generation partition: {failure}"
+        )));
+    }
+    let after_stale = hierarchy_statuses(&mut scenario)?;
+    if after_stale != before_stale {
+        return Err(scenario.decorate(format!(
+            "stale direct reopen changed hierarchy state: before={before_stale:?}, after={after_stale:?}"
+        )));
+    }
+
     let reopened = scenario.call("coordinator_reopen", request.clone())?;
     require_reopen_receipt(&scenario, &reopened, path, kind, generation, opened)?;
 
@@ -65,10 +89,23 @@ fn exercise_scope(path: &str, kind: &str, generation: u64, opened: &[&str]) -> R
         )));
     }
 
-    scenario.restart()?;
-    let restarted_retry = scenario.call("coordinator_reopen", request)?;
-    if restarted_retry != reopened {
-        return Err(scenario.decorate("restart changed the durable direct-reopen receipt"));
+    if kind == "task" {
+        reclose_task_in_fresh_order(&mut scenario)?;
+    }
+
+    let before_rebuild = hierarchy_statuses(&mut scenario)?;
+    scenario.rebuild_projections_and_restart()?;
+    let rebuilt = hierarchy_statuses(&mut scenario)?;
+    if rebuilt != before_rebuild {
+        return Err(scenario.decorate(format!(
+            "projection rebuild changed direct-reopen state: before={before_rebuild:?}, rebuilt={rebuilt:?}"
+        )));
+    }
+    let rebuilt_retry = scenario.call("coordinator_reopen", request)?;
+    if rebuilt_retry != reopened {
+        return Err(
+            scenario.decorate("projection rebuild changed the durable direct-reopen receipt")
+        );
     }
 
     if kind == "sequence" {
@@ -125,6 +162,98 @@ fn exercise_scope(path: &str, kind: &str, generation: u64, opened: &[&str]) -> R
         return Err(format!(
             "direct reopen cleanup retained resources: {cleanup:?}"
         ));
+    }
+    Ok(())
+}
+
+fn hierarchy_statuses(scenario: &mut LifecycleScenario) -> Result<Vec<Value>, String> {
+    [
+        PROJECT,
+        INITIATIVE,
+        SEQUENCE,
+        CYCLE,
+        FIRST_TASK,
+        SECOND_TASK,
+    ]
+    .into_iter()
+    .map(|path| scenario.status(path))
+    .collect()
+}
+
+fn reclose_task_in_fresh_order(scenario: &mut LifecycleScenario) -> Result<(), String> {
+    for blocked_ancestor in [CYCLE, INITIATIVE, PROJECT] {
+        require_no_scope_action(scenario, blocked_ancestor)?;
+    }
+
+    scenario.call(
+        "coordinator_edit",
+        json!({
+            "path": FIRST_TASK,
+            "expected_generation": 0,
+            "document_operations": [{
+                "operation": "insert",
+                "parent_section_id": null,
+                "ordinal": 2,
+                "heading": "Fresh direct reopen generation",
+                "body": "Reclose the selected task through fresh ordered checkpoints.",
+                "section_kind": "acceptance"
+            }],
+            "dependency_operations": []
+        }),
+    )?;
+    scenario.publish_revision(FIRST_TASK, 1)?;
+    scenario.publish_snapshot(
+        PROJECT,
+        &[
+            "P01/V02".into(),
+            "P01/I01/V01".into(),
+            "P01/I01/S01/V02".into(),
+            "P01/I01/S01/C01/V01".into(),
+            "P01/I01/S01/C01/T01/V02".into(),
+            "P01/I01/S01/C01/T02/V01".into(),
+        ],
+    )?;
+
+    let planning = scenario.next(PROJECT)?;
+    require_action(
+        scenario,
+        &planning,
+        PROJECT,
+        "reviewer",
+        "review",
+        "planning_review",
+    )?;
+    accept_review(scenario, &planning)?;
+    for blocked_ancestor in [CYCLE, INITIATIVE, PROJECT] {
+        require_no_scope_action(scenario, blocked_ancestor)?;
+    }
+
+    implement_and_review(scenario, FIRST_TASK, "src/direct_reopen_first_reclosed.rs")?;
+
+    for (scope, stage) in [
+        (CYCLE, "holistic_cycle_review"),
+        (INITIATIVE, "initiative_sprawl_review"),
+        (PROJECT, "semver_classification"),
+    ] {
+        let boundary = scenario.next(scope)?;
+        require_action(scenario, &boundary, scope, "reviewer", "review", stage)?;
+        accept_review(scenario, &boundary)?;
+    }
+    complete_generation_and_publication(scenario)
+}
+
+fn require_no_scope_action(scenario: &mut LifecycleScenario, path: &str) -> Result<(), String> {
+    let inspection = scenario.call(
+        "coordinator_next",
+        json!({"mode": "inspect", "scope": path}),
+    )?;
+    if !inspection
+        .pointer("/structuredContent/scope_action")
+        .is_some_and(Value::is_null)
+    {
+        return Err(scenario.decorate(format!(
+            "ancestor {path} became eligible before its fresh child checkpoint: {inspection}"
+        )));
     }
     Ok(())
 }
@@ -531,6 +660,12 @@ fn require_reopen_receipt(
 }
 
 fn purge_workspace(scenario: &mut LifecycleScenario) -> Result<(), String> {
+    let isolated_repository = scenario.add_repository("direct-reopen-purge-isolation")?;
+    scenario.create_project_from(
+        &isolated_repository,
+        PROJECT,
+        "Direct reopen purge isolation",
+    )?;
     let preview = scenario.call("admin_purge", json!({"path": PROJECT}))?;
     let confirmation = preview
         .pointer("/structuredContent/confirmation")
@@ -549,5 +684,33 @@ fn purge_workspace(scenario: &mut LifecycleScenario) -> Result<(), String> {
     if !text.contains("registered=false") || !text.contains("projects=0") {
         return Err(scenario.decorate(format!("purge retained direct reopen state: {status}")));
     }
+    let isolated = scenario.call_from(
+        &isolated_repository,
+        "coordinator_status",
+        json!({"concern": "workspace"}),
+    )?;
+    let isolated_text = isolated
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate("isolated workspace status omitted concise text"))?;
+    if !isolated_text.contains("registered=true") || !isolated_text.contains("projects=1") {
+        return Err(scenario.decorate(format!(
+            "primary purge changed the isolated workspace: {isolated}"
+        )));
+    }
+    let isolated_preview = scenario.call_from(
+        &isolated_repository,
+        "admin_purge",
+        json!({"path": PROJECT}),
+    )?;
+    let isolated_confirmation = isolated_preview
+        .pointer("/structuredContent/confirmation")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate("isolated purge preview omitted confirmation"))?;
+    scenario.call_from(
+        &isolated_repository,
+        "admin_purge",
+        json!({"path": PROJECT, "confirmation": isolated_confirmation}),
+    )?;
     Ok(())
 }

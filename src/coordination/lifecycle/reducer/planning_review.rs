@@ -179,11 +179,8 @@ async fn validate_common(
     )
     .await?
     .into_iter()
-    .map(|(revision_id, candidate, status)| {
-        if status != "candidate" {
-            return Err(LifecycleError::StaleContext);
-        }
-        Ok(
+    .filter_map(|(revision_id, candidate, status)| match status.as_str() {
+        "candidate" => Some(Ok(
             super::super::planning_review_orchestration::SequenceReviewBinding {
                 sequence_path: candidate.sequence_path,
                 generation: candidate.generation,
@@ -191,7 +188,9 @@ async fn validate_common(
                 revision_path: candidate.revision_path,
                 sequence_digest: candidate.sequence_digest,
             },
-        )
+        )),
+        "accepted" => None,
+        _ => Some(Err(LifecycleError::StaleContext)),
     })
     .collect::<Result<Vec<_>, _>>()?;
     if bindings.sequence_candidates != expected_sequence_candidates {
