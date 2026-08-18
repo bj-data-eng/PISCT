@@ -569,31 +569,80 @@ async fn validate_sequence_reopen_authority(
     let sequence_path = HierarchyPath::parse(&stored.sequence_path)?;
     let mut candidate_rows = connection
         .sql_query(
-            "SELECT candidate.sequence_path, candidate.generation,
-                    candidate.sequence_digest, candidate.candidate_json,
-                    candidate.review_status, revision.revision_path
-             FROM coordination_sequence_candidate_projection candidate
-             JOIN coordination_document_revisions revision
-               ON revision.workspace_id = candidate.workspace_id
-              AND revision.revision_id = candidate.revision_id
-             WHERE candidate.workspace_id = ? AND revision.revision_path = ? LIMIT 2",
+            "SELECT payload_json FROM coordination_events
+             WHERE workspace_id = ? AND kind = 'revision_published'
+               AND subject_path = ? ORDER BY sequence",
             vec![
                 Value::Text(workspace_id.to_string()),
-                Value::Text(reopen.accepted_revision_path.to_string()),
+                Value::Text(sequence_path.to_string()),
             ],
         )
         .await?;
-    let row = candidate_rows.next().await?.ok_or_else(|| {
+    let mut historical_candidate = None;
+    while let Some(row) = candidate_rows.next().await? {
+        let payload = serde_json::from_str::<super::planning_store::PlanningEventPayload>(
+            &row.get::<String>(0)?,
+        )?;
+        let super::planning_store::PlanningEventPayload::RevisionPublished(event) = payload else {
+            return Err(LifecycleError::Corrupt(
+                "sequence candidate row decoded a different planning event".into(),
+            ));
+        };
+        let Some(candidate) = event.sequence_candidate else {
+            continue;
+        };
+        if candidate.revision_path != reopen.accepted_revision_path {
+            continue;
+        }
+        if historical_candidate.is_some() {
+            return Err(LifecycleError::Corrupt(
+                "sequence reopen accepted candidate revision is ambiguous".into(),
+            ));
+        }
+        if event.workspace_id != workspace_id
+            || event.revision.entity_path != sequence_path
+            || event.revision.revision_path != candidate.revision_path
+        {
+            return Err(LifecycleError::Corrupt(
+                "sequence reopen candidate publication authority diverges".into(),
+            ));
+        }
+        historical_candidate = Some((event.revision.revision_id, candidate));
+    }
+    let (candidate_revision_id, candidate) = historical_candidate.ok_or_else(|| {
         LifecycleError::Corrupt(
-            "sequence reopen has no exact accepted candidate revision authority".into(),
+            "sequence reopen has no exact immutable candidate revision authority".into(),
         )
     })?;
-    if candidate_rows.next().await?.is_some() {
+    let acceptance = Box::pin(super::lifecycle::historical_sequence_acceptance_before(
+        connection,
+        &workspace_id,
+        &sequence_path,
+        stored.sequence,
+    ))
+    .await?
+    .ok_or_else(|| {
+        LifecycleError::Corrupt(
+            "sequence reopen has no historical accepted review authority".into(),
+        )
+    })?;
+    if acceptance.revision_id != candidate_revision_id
+        || acceptance
+            .bound_generation
+            .is_some_and(|generation| generation != reopen.from_generation)
+        || acceptance
+            .bound_revision_path
+            .as_ref()
+            .is_some_and(|revision| revision != &reopen.accepted_revision_path)
+        || acceptance
+            .bound_sequence_digest
+            .as_deref()
+            .is_some_and(|digest| digest != reopen.sequence_digest)
+    {
         return Err(LifecycleError::Corrupt(
-            "sequence reopen accepted candidate revision is ambiguous".into(),
+            "sequence reopen historical acceptance authority diverges".into(),
         ));
     }
-    let candidate = serde_json::from_str::<FrozenSequenceCandidate>(&row.get::<String>(3)?)?;
     let expected_markdown = crate::coordination::renderer::render_sequence_candidate_markdown(
         &candidate.sequence_path,
         candidate.generation,
@@ -605,12 +654,7 @@ async fn validate_sequence_reopen_authority(
     candidate
         .validate(&expected_markdown)
         .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
-    if row.get::<String>(0)? != stored.sequence_path
-        || from_i64(row.get::<i64>(1)?)? != reopen.from_generation
-        || row.get::<String>(2)? != reopen.sequence_digest
-        || row.get::<String>(4)? != "accepted"
-        || row.get::<String>(5)? != reopen.accepted_revision_path.to_string()
-        || candidate.sequence_path != sequence_path
+    if candidate.sequence_path != sequence_path
         || candidate.generation != reopen.from_generation
         || candidate.revision_path != reopen.accepted_revision_path
         || candidate.sequence_digest != reopen.sequence_digest
@@ -700,7 +744,7 @@ async fn validate_reopen_events(
     events: &[StoredSequenceEvent],
 ) -> Result<(), LifecycleError> {
     for event in events.iter().filter(|event| event.kind == "reopened") {
-        validate_sequence_reopen_authority(connection, event).await?;
+        Box::pin(validate_sequence_reopen_authority(connection, event)).await?;
     }
     Ok(())
 }
@@ -1278,7 +1322,7 @@ async fn read_events(
             fact_json: row.get::<String>(8)?,
         });
     }
-    validate_reopen_events(connection, &events).await?;
+    Box::pin(validate_reopen_events(connection, &events)).await?;
     Ok(events)
 }
 
@@ -1313,7 +1357,7 @@ async fn read_sequence_events(
             fact_json: row.get::<String>(8)?,
         });
     }
-    validate_reopen_events(connection, &events).await?;
+    Box::pin(validate_reopen_events(connection, &events)).await?;
     Ok(events)
 }
 

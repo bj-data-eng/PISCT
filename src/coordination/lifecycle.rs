@@ -2846,6 +2846,172 @@ pub(super) async fn validate_role_ledger_read_only(
         })
 }
 
+pub(in crate::coordination) struct HistoricalSequenceAcceptance {
+    pub(in crate::coordination) revision_id: DocumentRevisionId,
+    pub(in crate::coordination) bound_generation: Option<u64>,
+    pub(in crate::coordination) bound_revision_path: Option<super::path::RevisionPath>,
+    pub(in crate::coordination) bound_sequence_digest: Option<String>,
+}
+
+enum HistoricalSequenceReviewBinding {
+    Legacy,
+    Reviewed(Option<planning_review_orchestration::SequenceReviewBinding>),
+}
+
+pub(in crate::coordination) async fn historical_sequence_acceptance_before(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    sequence_path: &HierarchyPath,
+    before_event_sequence: u64,
+) -> Result<Option<HistoricalSequenceAcceptance>, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT payload_json FROM coordination_role_events
+             WHERE workspace_id = ? AND sequence < ?
+               AND command_kind IN (
+                   'planning_snapshot_accepted',
+                   'planning_snapshot_accepted_with_review'
+               )
+             ORDER BY sequence",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Integer(to_i64(before_event_sequence)?),
+            ],
+        )
+        .await?;
+    let mut latest = None;
+    while let Some(row) = rows.next().await? {
+        let payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(0)?)?;
+        let (snapshot, binding) = match payload {
+            RoleEventPayload::PlanningSnapshotAccepted {
+                candidate_snapshot, ..
+            } => (candidate_snapshot, HistoricalSequenceReviewBinding::Legacy),
+            RoleEventPayload::PlanningSnapshotAcceptedWithReview { decision } => {
+                let mut bindings = decision
+                    .bindings
+                    .sequence_candidates
+                    .iter()
+                    .filter(|binding| binding.sequence_path == *sequence_path);
+                let binding = bindings.next().cloned();
+                if bindings.next().is_some() {
+                    return Err(LifecycleError::Corrupt(
+                        "historical sequence acceptance repeats one sequence binding".into(),
+                    ));
+                }
+                (
+                    decision.candidate_snapshot.clone(),
+                    HistoricalSequenceReviewBinding::Reviewed(binding),
+                )
+            }
+            _ => {
+                return Err(LifecycleError::Corrupt(
+                    "historical sequence acceptance command decoded a different role event".into(),
+                ));
+            }
+        };
+        let Some(revision_id) = historical_snapshot_sequence_revision(
+            connection,
+            workspace_id,
+            &snapshot,
+            sequence_path,
+        )
+        .await?
+        else {
+            if matches!(binding, HistoricalSequenceReviewBinding::Reviewed(Some(_))) {
+                return Err(LifecycleError::Corrupt(
+                    "historical sequence review binding is absent from its immutable snapshot"
+                        .into(),
+                ));
+            }
+            continue;
+        };
+        if let HistoricalSequenceReviewBinding::Reviewed(binding) = binding {
+            let binding = binding.ok_or_else(|| {
+                LifecycleError::Corrupt(
+                    "historical reviewed sequence acceptance has no frozen candidate binding"
+                        .into(),
+                )
+            })?;
+            if binding.revision_id != revision_id {
+                return Err(LifecycleError::Corrupt(
+                    "historical sequence review binding selects a different snapshot revision"
+                        .into(),
+                ));
+            }
+            latest = Some(HistoricalSequenceAcceptance {
+                revision_id,
+                bound_generation: Some(binding.generation),
+                bound_revision_path: Some(binding.revision_path),
+                bound_sequence_digest: Some(binding.sequence_digest),
+            });
+        } else {
+            latest = Some(HistoricalSequenceAcceptance {
+                revision_id,
+                bound_generation: None,
+                bound_revision_path: None,
+                bound_sequence_digest: None,
+            });
+        }
+    }
+    Ok(latest)
+}
+
+async fn historical_snapshot_sequence_revision(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    snapshot_basis: &SnapshotBasis,
+    sequence_path: &HierarchyPath,
+) -> Result<Option<DocumentRevisionId>, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT payload_json FROM coordination_events
+             WHERE workspace_id = ? AND kind = 'snapshot_published' ORDER BY sequence",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await?;
+    let mut matched = None;
+    while let Some(row) = rows.next().await? {
+        let payload = serde_json::from_str::<super::planning_store::PlanningEventPayload>(
+            &row.get::<String>(0)?,
+        )?;
+        let super::planning_store::PlanningEventPayload::SnapshotPublished(snapshot) = payload
+        else {
+            return Err(LifecycleError::Corrupt(
+                "snapshot publication row decoded a different planning event".into(),
+            ));
+        };
+        if snapshot.workspace_id != *workspace_id || snapshot.snapshot_id != snapshot_basis.id {
+            continue;
+        }
+        if snapshot.content_digest != snapshot_basis.digest {
+            return Err(LifecycleError::Corrupt(
+                "historical planning acceptance snapshot digest diverges".into(),
+            ));
+        }
+        let mut selected = snapshot
+            .revisions
+            .into_iter()
+            .filter(|(path, _)| path == sequence_path);
+        let revision = selected.next().map(|(_, revision)| revision);
+        if selected.next().is_some() {
+            return Err(LifecycleError::Corrupt(
+                "historical snapshot repeats one sequence revision".into(),
+            ));
+        }
+        if matched.as_ref().is_some_and(|matched| matched != &revision) {
+            return Err(LifecycleError::Corrupt(
+                "historical planning acceptance has divergent immutable snapshot authority".into(),
+            ));
+        }
+        matched = Some(revision);
+    }
+    matched.ok_or_else(|| {
+        LifecycleError::Corrupt(
+            "historical planning acceptance has no prior immutable snapshot authority".into(),
+        )
+    })
+}
+
 async fn finish_deferred_role_read<T>(
     transaction: turso::transaction::Transaction<'_>,
     result: Result<T, LifecycleError>,
@@ -5400,6 +5566,53 @@ impl CoordinationStore {
         }
         .await;
         finish_deferred_role_read(transaction, result).await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn begin_sequence_reconciliation_for_test(
+        &self,
+        workspace_id: &WorkspaceId,
+        sequence_path: &HierarchyPath,
+    ) -> Result<u64, LifecycleError> {
+        let project_path = project_of(sequence_path);
+        let connection = self.database.connect()?;
+        if sequence_path.kind() != EntityKind::Sequence
+            || project_stage(&connection, workspace_id, &project_path).await?
+                != Some(LifecycleStage::Complete)
+            || scalar_u64(
+                &connection,
+                "SELECT COUNT(*) FROM coordination_direct_reopen_currentness_projection
+                 WHERE workspace_id = ? AND project_path = ? AND selected_path = ?
+                   AND selected_document_currentness = 'current'",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(project_path.to_string()),
+                    Value::Text(sequence_path.to_string()),
+                ],
+            )
+            .await?
+                != 1
+        {
+            return Err(LifecycleError::Corrupt(
+                "sequence reconciliation test transition has no exact direct-reopen authority"
+                    .into(),
+            ));
+        }
+        drop(connection);
+        let payload = RoleEventPayload::LifecycleTransitioned {
+            decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
+            project_path: project_path.clone(),
+            from: LifecycleStage::Complete,
+            to: LifecycleStage::Implementation,
+        };
+        self.append_role_event(
+            workspace_id,
+            "lifecycle_transitioned",
+            &project_path,
+            &payload,
+            &payload,
+        )
+        .await
     }
 
     pub(super) async fn checkout_receipt(

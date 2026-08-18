@@ -20,13 +20,14 @@ use super::{
     },
     review_graph_storage,
     role::{
-        CoordinatorCreateReference, SequenceEditInput,
+        CoordinatorCreateReference, SequenceEditInput, SubmissionOutcome,
         control_contract::PredecessorPublicationInput,
         direct_reopen_contract::{CoordinatorReopenRequest, CoordinatorReopenResult},
     },
     role_tests::{
-        PolicyRepository, complete_project, lifecycle_store_isolated_with_task_count,
-        lifecycle_store_with_task_count_and_dependencies, lifecycle_unstarted_store_from,
+        PolicyRepository, checkout_lifecycle_action, complete_project,
+        lifecycle_store_isolated_with_task_count, lifecycle_store_with_task_count_and_dependencies,
+        lifecycle_unstarted_store_from,
     },
     sequence::AuthoredSequenceEdits,
     sha256,
@@ -178,27 +179,7 @@ async fn accepted_sequence_fixture_from(
         .await
         .expect("start reviewed sequence lifecycle");
     complete_project(&store, &workspace, &project, &repository).await;
-    let connection = store
-        .database
-        .connect()
-        .expect("candidate acceptance connection");
-    assert_eq!(
-        connection
-            .sql_execute(
-                "UPDATE coordination_sequence_candidate_projection
-                 SET review_status = 'accepted'
-                 WHERE workspace_id = ? AND sequence_path = ?
-                   AND generation = 1 AND review_status = 'candidate'",
-                vec![
-                    Value::Text(workspace.to_string()),
-                    Value::Text(sequence.to_string()),
-                ],
-            )
-            .await
-            .expect("accept exact reviewed candidate"),
-        1
-    );
-    drop(connection);
+    transition_latest_accepted_sequence_candidates(&store, &workspace, &project).await;
     let identity = repository.path().join(".git").canonicalize().unwrap();
     let runtime = store
         .workspace_for_repository(&identity.to_string_lossy())
@@ -255,6 +236,54 @@ async fn accepted_sequence_fixture_from(
     }
 
     (store, workspace, project, repository, actor)
+}
+
+async fn transition_latest_accepted_sequence_candidates(
+    store: &CoordinationStore,
+    workspace: &WorkspaceId,
+    project: &HierarchyPath,
+) {
+    let connection = store
+        .database
+        .connect()
+        .expect("candidate acceptance connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT planning.accepted_snapshot_id, MAX(event.sequence)
+             FROM coordination_project_planning_projection planning
+             JOIN coordination_role_events event
+               ON event.workspace_id = planning.workspace_id
+              AND event.command_kind IN (
+                  'planning_snapshot_accepted',
+                  'planning_snapshot_accepted_with_review'
+              )
+             WHERE planning.workspace_id = ? AND planning.project_path = ?
+             GROUP BY planning.accepted_snapshot_id LIMIT 2",
+            vec![
+                Value::Text(workspace.to_string()),
+                Value::Text(project.to_string()),
+            ],
+        )
+        .await
+        .expect("accepted sequence snapshot authority query");
+    let row = rows
+        .next()
+        .await
+        .unwrap()
+        .expect("accepted sequence snapshot authority");
+    let snapshot_id = PlanningSnapshotId::parse(row.get::<String>(0).unwrap()).unwrap();
+    let event_sequence = u64::try_from(row.get::<i64>(1).unwrap()).unwrap();
+    assert!(rows.next().await.unwrap().is_none());
+    drop(rows);
+    super::sequence_storage::transition_snapshot_candidates(
+        &connection,
+        workspace,
+        &snapshot_id,
+        true,
+        event_sequence,
+    )
+    .await
+    .expect("apply accepted sequence candidate projection");
 }
 
 async fn completed_fixture(
@@ -1598,6 +1627,291 @@ pub(super) mod sequence {
             materialized_before,
             "materialization receipt, generation, and predecessor publication basis are immutable"
         );
+    }
+
+    #[tokio::test]
+    async fn accepted_reopened_sequence_preserves_historical_reopen_authority() {
+        let root = std::env::temp_dir().join(format!(
+            "surgeist-agent-accepted-sequence-reopen-{}",
+            uuid::Uuid::now_v7()
+        ));
+        std::fs::create_dir_all(&root).expect("accepted sequence reopen directory");
+        let database = root.join("accepted-sequence-reopen.db");
+        let (store, workspace, project, repository, actor) = accepted_sequence_fixture_from(
+            CoordinationStore::open_isolated(&database)
+                .await
+                .expect("file-backed accepted sequence store"),
+            false,
+        )
+        .await;
+        let request = CoordinatorReopenRequest {
+            path: "P02/I01/S01".into(),
+            expected_generation: 1,
+            reason: "reauthor only future unmaterialized sequence authority".into(),
+        };
+        let result = store
+            .direct_reopen(&actor, &workspace, request.clone())
+            .await
+            .expect("reopen accepted sequence");
+        assert!(
+            result
+                .opened_reconciliation
+                .iter()
+                .map(|row| row.path.as_str())
+                .eq(["P02", "P02/I01"])
+        );
+        assert!(
+            result
+                .reseeded_actions
+                .iter()
+                .all(|row| !row.path.contains("/C") && !row.path.contains("/T"))
+        );
+
+        CoordinationCommandBoundary::new(store.clone())
+            .publish_revision_in_workspace(
+                &workspace,
+                PublishDocumentRevision::new("P02/I01/S01".into(), result.to_generation),
+            )
+            .await
+            .expect("fresh immutable reopened candidate");
+        store
+            .begin_sequence_reconciliation_for_test(
+                &workspace,
+                &HierarchyPath::parse("P02/I01/S01").unwrap(),
+            )
+            .await
+            .expect("begin authorized later sequence reconciliation");
+        let accepted = store
+            .latest_snapshot(&workspace, &project)
+            .await
+            .expect("accepted planning snapshot");
+        let connection = store.database.connect().expect("acceptance connection");
+        let mut rows = connection
+            .sql_query(
+                "SELECT revision_path FROM coordination_document_revisions
+                 WHERE workspace_id = ? AND entity_path = 'P02/I01/S01'
+                 ORDER BY revision_number DESC LIMIT 2",
+                vec![Value::Text(workspace.to_string())],
+            )
+            .await
+            .expect("reopened candidate revision query");
+        let revision_path = rows
+            .next()
+            .await
+            .unwrap()
+            .expect("reopened candidate revision")
+            .get::<String>(0)
+            .unwrap();
+        assert!(rows.next().await.unwrap().is_some());
+        drop(rows);
+        drop(connection);
+        let mut revisions = accepted
+            .revisions()
+            .iter()
+            .map(|(path, revision)| {
+                if path.to_string() == "P02/I01/S01" {
+                    revision_path.clone()
+                } else {
+                    revision.to_string()
+                }
+            })
+            .collect::<Vec<_>>();
+        revisions.sort();
+        store
+            .publish_planning_snapshot(
+                NormalizedPublishSnapshot::new(
+                    CommandId::generate(),
+                    workspace.clone(),
+                    store.core_workspace_cursor(&workspace).await.unwrap(),
+                    project.clone(),
+                    revisions
+                        .into_iter()
+                        .map(|path| super::super::path::RevisionPath::parse(&path).unwrap())
+                        .collect(),
+                )
+                .unwrap(),
+            )
+            .await
+            .expect("publish reopened planning candidate");
+        let reviewer = store
+            .next_action(&workspace, &project)
+            .await
+            .expect("reopened sequence planning review");
+        let reviewer_context =
+            checkout_lifecycle_action(&store, &repository, reviewer.clone(), 200).await;
+        store
+            .transition_assignment(
+                &workspace,
+                &reviewer.target_path,
+                reviewer.generation,
+                &reviewer_context,
+                SubmissionOutcome::Completed,
+            )
+            .await
+            .expect("complete reopened sequence planning review");
+        store
+            .transition_assignment(
+                &workspace,
+                &reviewer.target_path,
+                reviewer.generation,
+                &reviewer_context,
+                SubmissionOutcome::Accepted,
+            )
+            .await
+            .expect("cleanly accept reconciled sequence candidate");
+        transition_latest_accepted_sequence_candidates(&store, &workspace, &project).await;
+        let states = accepted_candidate_states(&store, &workspace).await;
+        assert!(
+            states
+                .iter()
+                .any(|(generation, _, state)| { *generation == 1 && state == "superseded" })
+        );
+        assert!(
+            states
+                .iter()
+                .any(|(generation, _, state)| { *generation == 2 && state == "accepted" })
+        );
+        let committed = durable_state(&store, &workspace).await;
+        assert_eq!(
+            store
+                .direct_reopen(&actor, &workspace, request.clone())
+                .await
+                .expect("original reopen retry after accepted supersession"),
+            result
+        );
+        assert_eq!(durable_state(&store, &workspace).await, committed);
+        drop(store);
+        drop(repository);
+
+        let restarted = CoordinationStore::open_isolated(&database)
+            .await
+            .expect("restart after accepted sequence supersession");
+        assert_eq!(durable_state(&restarted, &workspace).await, committed);
+        assert_eq!(
+            restarted
+                .direct_reopen(&actor, &workspace, request)
+                .await
+                .expect("original reopen retry after restart"),
+            result
+        );
+        restarted
+            .rebuild_projections()
+            .await
+            .expect("full rebuild after accepted sequence supersession");
+        assert_eq!(
+            restarted
+                .direct_reopen(
+                    &actor,
+                    &workspace,
+                    CoordinatorReopenRequest {
+                        path: "P02/I01/S01".into(),
+                        expected_generation: 1,
+                        reason: "reauthor only future unmaterialized sequence authority".into(),
+                    }
+                )
+                .await
+                .expect("original reopen retry after full rebuild"),
+            result
+        );
+        let connection = restarted
+            .database
+            .connect()
+            .expect("historical acceptance corruption connection");
+        let mut snapshot_rows = connection
+            .sql_query(
+                "SELECT snapshot_id, content_digest FROM coordination_planning_snapshots
+                 WHERE workspace_id = ? ORDER BY published_sequence DESC LIMIT 1",
+                vec![Value::Text(workspace.to_string())],
+            )
+            .await
+            .expect("latest accepted snapshot query");
+        let snapshot_row = snapshot_rows
+            .next()
+            .await
+            .unwrap()
+            .expect("later accepted snapshot");
+        let later_snapshot_id = snapshot_row.get::<String>(0).unwrap();
+        let later_snapshot_digest = snapshot_row.get::<String>(1).unwrap();
+        drop(snapshot_rows);
+        let mut acceptance_rows = connection
+            .sql_query(
+                "SELECT sequence, payload_json FROM coordination_role_events
+                 WHERE workspace_id = ? AND command_kind = 'planning_snapshot_accepted'
+                 ORDER BY sequence LIMIT 1",
+                vec![Value::Text(workspace.to_string())],
+            )
+            .await
+            .expect("historical acceptance query");
+        let acceptance_row = acceptance_rows
+            .next()
+            .await
+            .unwrap()
+            .expect("historical sequence acceptance");
+        let acceptance_sequence = acceptance_row.get::<i64>(0).unwrap();
+        let mut acceptance =
+            serde_json::from_str::<serde_json::Value>(&acceptance_row.get::<String>(1).unwrap())
+                .unwrap();
+        drop(acceptance_rows);
+        acceptance["candidate_snapshot"]["id"] = later_snapshot_id.clone().into();
+        acceptance["candidate_snapshot"]["digest"] = later_snapshot_digest.clone().into();
+        acceptance["action"]["planning_snapshot_id"] = later_snapshot_id.into();
+        acceptance["action"]["planning_snapshot_digest"] = later_snapshot_digest.into();
+        let acceptance_json = serde_json::to_string(&acceptance).unwrap();
+        connection
+            .sql_execute_batch("DROP TRIGGER coordination_role_events_no_update;")
+            .await
+            .expect("drop immutable acceptance trigger for corruption test");
+        assert_eq!(
+            connection
+                .sql_execute(
+                    "UPDATE coordination_role_events
+                     SET command_json = ?, command_digest = ?, payload_json = ?
+                     WHERE sequence = ?",
+                    vec![
+                        Value::Text(acceptance_json.clone()),
+                        Value::Text(sha256::digest_hex(acceptance_json.as_bytes())),
+                        Value::Text(acceptance_json),
+                        Value::Integer(acceptance_sequence),
+                    ],
+                )
+                .await
+                .expect("coherently corrupt historical acceptance envelope"),
+            1
+        );
+        drop(connection);
+        let projection_before_corruption = durable_state(&restarted, &workspace).await;
+        restarted
+            .direct_reopen(
+                &actor,
+                &workspace,
+                CoordinatorReopenRequest {
+                    path: "P02/I01/S01".into(),
+                    expected_generation: 1,
+                    reason: "reauthor only future unmaterialized sequence authority".into(),
+                },
+            )
+            .await
+            .expect_err("corrupt historical acceptance must reject exact reopen retry");
+        assert_eq!(
+            durable_state(&restarted, &workspace).await,
+            projection_before_corruption,
+            "historical acceptance corruption must fail before projection mutation"
+        );
+        restarted
+            .rebuild_projections()
+            .await
+            .expect_err("corrupt historical acceptance must reject full rebuild");
+        assert_eq!(
+            durable_state(&restarted, &workspace).await,
+            projection_before_corruption,
+            "failed corrupt rebuild must leave projections unchanged"
+        );
+        drop(restarted);
+        assert!(
+            CoordinationStore::open_isolated(&database).await.is_err(),
+            "file restart must reject corrupt historical acceptance"
+        );
+        std::fs::remove_dir_all(root).expect("accepted sequence reopen cleanup");
     }
 
     #[tokio::test]
