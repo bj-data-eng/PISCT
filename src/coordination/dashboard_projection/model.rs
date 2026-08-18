@@ -286,7 +286,7 @@ mod tests {
             path: "P01".to_owned(),
             title: "Project".to_owned(),
             repository_root: "/workspace/project".to_owned(),
-            lifecycle_stage: Some("reauthoring".to_owned()),
+            lifecycle_stage: Some("implementation".to_owned()),
             reconciliation: Some(DashboardReconciliation {
                 selected_path: "P01/I01/S01/C01/T01".to_owned(),
                 selected_generation: MAX_SAFE_INTEGER + 3,

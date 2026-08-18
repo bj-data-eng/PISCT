@@ -29,6 +29,7 @@ mod git_publication;
 mod git_span;
 mod git_status;
 mod git_store;
+mod historical_parent_session;
 mod issue_mutation;
 #[cfg_attr(
     not(test),
@@ -49,16 +50,6 @@ mod mcp;
 mod mcp_support;
 #[cfg(test)]
 mod next_tests;
-#[allow(
-    dead_code,
-    reason = "historical P08 wire models are deserialized only to reject corrupt ledgers"
-)]
-mod parent_reauthoring;
-#[allow(
-    dead_code,
-    reason = "historical P08 projection validators are unreachable after fail-closed ledger decoding"
-)]
-mod parent_reauthoring_storage;
 mod path;
 mod planning_review;
 mod planning_store;
@@ -178,9 +169,6 @@ mod issue_tests;
 #[cfg(test)]
 #[path = "mcp_filter_tests.rs"]
 mod mcp_tests;
-// P09-C06-T02 removes the P08 parent-session authority. Its superseded
-// behavior tests remain as historical source until the direct transition
-// lands in T03, but they are no longer part of the executable catalog suite.
 #[cfg(test)]
 mod planning_review_replay_tests;
 #[cfg(test)]

@@ -2029,8 +2029,7 @@ fn derive_central_loop_facts(
                 None
             };
 
-            let selectable_state = assignment.state == "pending"
-                || (assignment.state == "returned" && assignment.stage != "reauthoring");
+            let selectable_state = assignment.state == "pending" || assignment.state == "returned";
             let precedence_satisfied = matches!(assignment.action.as_str(), "implement" | "review")
                 || payload.assignments.iter().all(|candidate| {
                     candidate.precedence >= assignment.precedence || candidate.state == "accepted"

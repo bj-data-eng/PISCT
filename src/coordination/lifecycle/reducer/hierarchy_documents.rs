@@ -82,8 +82,6 @@ pub(in crate::coordination::lifecycle) struct PlanningSnapshotProposalRef<'a> {
     pub(in crate::coordination::lifecycle) interrupted_stage: LifecycleStage,
     pub(in crate::coordination::lifecycle) planning_review: Option<&'a ActionRecord>,
     pub(in crate::coordination::lifecycle) lifecycle_advance: Option<&'a LifecycleAdvance>,
-    pub(in crate::coordination::lifecycle) parent_reauthoring:
-        Option<&'a super::super::FrozenParentReauthoringAuthority>,
 }
 
 pub(in crate::coordination::lifecycle) async fn apply_planning_snapshot_proposed(
@@ -101,7 +99,6 @@ pub(in crate::coordination::lifecycle) async fn apply_planning_snapshot_proposed
         proposal.interrupted_stage,
         proposal.planning_review,
         proposal.lifecycle_advance,
-        proposal.parent_reauthoring,
     )
     .await?;
     write_planning_projection(
@@ -111,27 +108,16 @@ pub(in crate::coordination::lifecycle) async fn apply_planning_snapshot_proposed
         &PlanningProjectionState {
             accepted: proposal.accepted_snapshot.cloned(),
             candidate: Some(proposal.candidate_snapshot.clone()),
-            interrupted_stage: Some(match proposal.interrupted_stage {
-                LifecycleStage::Reauthoring => LifecycleStage::Implementation,
-                stage => stage,
-            }),
+            interrupted_stage: Some(proposal.interrupted_stage),
             candidate_origin: Some(match proposal.interrupted_stage {
                 LifecycleStage::AuthoredPlanning => super::super::PlanningCandidateOrigin::Initial,
                 LifecycleStage::Implementation => {
                     super::super::PlanningCandidateOrigin::ActiveReplan
                 }
-                LifecycleStage::Reauthoring => {
-                    super::super::PlanningCandidateOrigin::ParentReauthoring
-                }
                 _ => unreachable!("validated planning proposal stage"),
             }),
-            resume_stage: proposal
-                .parent_reauthoring
-                .map(|authority| authority.interrupted_stage().get())
-                .or_else(|| {
-                    (proposal.interrupted_stage == LifecycleStage::Implementation)
-                        .then_some(LifecycleStage::Implementation)
-                }),
+            resume_stage: (proposal.interrupted_stage == LifecycleStage::Implementation)
+                .then_some(LifecycleStage::Implementation),
         },
         event_sequence,
     )

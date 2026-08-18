@@ -770,7 +770,6 @@ impl SubmissionMutationDecision {
                 LifecycleStage::PlanningReview => Self::ReturnPlanningReview,
                 LifecycleStage::Directive
                 | LifecycleStage::AuthoredPlanning
-                | LifecycleStage::Reauthoring
                 | LifecycleStage::Implementation
                 | LifecycleStage::TaskReview
                 | LifecycleStage::HolisticCycleReview
@@ -787,7 +786,6 @@ impl SubmissionMutationDecision {
                     LifecycleStage::AuthorizedPublication => Self::CompletePublication,
                     LifecycleStage::Directive
                     | LifecycleStage::AuthoredPlanning
-                    | LifecycleStage::Reauthoring
                     | LifecycleStage::PlanningReview
                     | LifecycleStage::Implementation
                     | LifecycleStage::TaskReview
@@ -3687,16 +3685,14 @@ impl CoordinationService {
                     .map_err(tool_error)?;
             }
             SubmissionMutationDecision::ReturnAndRelease => {
-                if action.stage != LifecycleStage::Reauthoring {
-                    let assignment_id = action
-                        .assignment_id
-                        .as_ref()
-                        .ok_or_else(|| invalid("assignment has no reservation"))?;
-                    self.store
-                        .release_git_reservation(assignment_id, ReservationRelease::CheckIn)
-                        .await
-                        .map_err(tool_error)?;
-                }
+                let assignment_id = action
+                    .assignment_id
+                    .as_ref()
+                    .ok_or_else(|| invalid("assignment has no reservation"))?;
+                self.store
+                    .release_git_reservation(assignment_id, ReservationRelease::CheckIn)
+                    .await
+                    .map_err(tool_error)?;
             }
             SubmissionMutationDecision::Block
             | SubmissionMutationDecision::ReturnPlanningReview

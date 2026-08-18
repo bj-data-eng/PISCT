@@ -380,53 +380,6 @@ async fn report_row_counts(
 }
 
 #[tokio::test]
-#[cfg(any())]
-async fn parent_candidate_structured_return_retries_and_rebuilds_with_session_binding() {
-    let (store, workspace, project, repository, _session_id) =
-        super::parent_reauthoring_tests::review::enter_candidate_review().await;
-    let reviewer = store.next_action(&workspace, &project).await.unwrap();
-    let context = crate::coordination::role_tests::checkout_lifecycle_action_with_git(
-        &store,
-        &repository,
-        reviewer.clone(),
-        805,
-    )
-    .await;
-    let report = changes_requested_report(
-        &store,
-        reviewer.planning_snapshot_id.as_ref().unwrap(),
-        "Correct the parent replacement",
-    )
-    .await;
-    let first = store
-        .transition_structured_planning_review(
-            &workspace,
-            &project,
-            reviewer.generation,
-            &context,
-            SubmissionOutcome::Returned,
-            report.clone(),
-        )
-        .await
-        .unwrap();
-    let retry = store
-        .transition_structured_planning_review(
-            &workspace,
-            &project,
-            reviewer.generation,
-            &context,
-            SubmissionOutcome::Returned,
-            report,
-        )
-        .await
-        .unwrap();
-    assert_eq!(retry, first);
-    let committed = store.role_projection_bytes().await.unwrap();
-    store.rebuild_projections().await.unwrap();
-    assert_eq!(store.role_projection_bytes().await.unwrap(), committed);
-}
-
-#[tokio::test]
 async fn structured_review_event_commits_report_and_reconciliation_atomically() {
     let (store, workspace_id, project, repository) = lifecycle_store().await;
     let action = store

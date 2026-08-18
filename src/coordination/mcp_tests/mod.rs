@@ -9,7 +9,6 @@ pub(crate) mod document_tools;
 pub(crate) mod evidence_reads;
 mod hierarchy_lifecycle;
 pub(crate) mod issue_tools;
-mod planning_review_recovery;
 mod planning_review_submit;
 mod planning_review_support;
 pub(crate) mod protocol_admission;

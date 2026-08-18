@@ -1785,26 +1785,6 @@ pub(super) async fn checkout_lifecycle_action(
     context
 }
 
-#[expect(
-    dead_code,
-    reason = "P08-only callers are excluded after direct reopen replaces parent sessions"
-)]
-pub(super) async fn checkout_lifecycle_action_with_git(
-    store: &CoordinationStore,
-    repository: &PolicyRepository,
-    action: super::lifecycle::ActionRecord,
-    index: usize,
-) -> ContextDigest {
-    let (context, frozen, authority) =
-        prepare_lifecycle_checkout(store, repository, &action, index).await;
-    reserve_lifecycle_git_assignment(store, repository, &action, &frozen).await;
-    store
-        .record_assignment_checkout(action, frozen, authority)
-        .await
-        .expect("assignment checkout");
-    context
-}
-
 async fn prepare_lifecycle_checkout(
     store: &CoordinationStore,
     repository: &PolicyRepository,

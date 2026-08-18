@@ -172,32 +172,3 @@ pub(super) async fn public_status(
         .expect("public review status");
     serde_json::to_value(status).expect("public review status JSON")
 }
-
-pub(super) async fn latest_role_event(
-    fixture: &PlanningReviewFixture,
-) -> (String, serde_json::Value) {
-    let connection = fixture
-        .service
-        .store
-        .database
-        .connect()
-        .expect("role event connection");
-    let mut rows = connection
-        .sql_query(
-            "SELECT command_kind, payload_json FROM coordination_role_events
-             WHERE workspace_id = ? ORDER BY workspace_sequence DESC LIMIT 1",
-            vec![Value::Text(fixture.workspace_id.to_string())],
-        )
-        .await
-        .expect("latest role event query");
-    let row = rows
-        .next()
-        .await
-        .expect("latest role event row")
-        .expect("latest role event exists");
-    (
-        row.get::<String>(0).expect("role command kind"),
-        serde_json::from_str(&row.get::<String>(1).expect("role payload"))
-            .expect("role payload JSON"),
-    )
-}

@@ -492,7 +492,6 @@ async fn compiled_registry_exposes_twenty_eight_tools() {
     let lifecycle_stages = BTreeSet::from([
         "directive",
         "authored_planning",
-        "reauthoring",
         "planning_review",
         "implementation",
         "task_review",

@@ -1,5 +1,7 @@
 use super::transaction_boundary::StoreSql as _;
 
+use std::fs;
+
 use turso::{Builder, Value};
 
 use super::check_policy::WorkingDirectory;
@@ -1169,6 +1171,53 @@ async fn canonical_v8_catalog_excludes_obsolete_parent_session_authority() {
     assert!(
         !catalog.contains("parent_reauthoring") && !catalog.contains("reauthoring"),
         "the greenfield C06 catalog must not admit obsolete P08 parent-session state"
+    );
+}
+
+#[test]
+fn compiled_source_limits_parent_session_facts_to_closed_detector() {
+    let coordination = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/coordination");
+    let allowed = coordination.join("historical_parent_session.rs");
+    let mut pending = vec![coordination];
+    let mut offenders = Vec::new();
+
+    while let Some(path) = pending.pop() {
+        for entry in fs::read_dir(&path).expect("read coordination source directory") {
+            let entry = entry.expect("read coordination source entry");
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            if path.extension().and_then(std::ffi::OsStr::to_str) != Some("rs")
+                || path == allowed
+                || path.components().any(|component| {
+                    component
+                        .as_os_str()
+                        .to_str()
+                        .is_some_and(|component| component.contains("tests"))
+                })
+            {
+                continue;
+            }
+
+            let source = fs::read_to_string(&path).expect("read coordination Rust source");
+            if source.contains("parent_reauthoring") || source.contains("ParentReauthoring") {
+                offenders.push(
+                    path.strip_prefix(env!("CARGO_MANIFEST_DIR"))
+                        .expect("repository-relative source path")
+                        .display()
+                        .to_string(),
+                );
+            }
+        }
+    }
+
+    offenders.sort();
+    assert!(
+        offenders.is_empty(),
+        "obsolete executable P08 parent-session authority remains compiled in: {}",
+        offenders.join(", ")
     );
 }
 

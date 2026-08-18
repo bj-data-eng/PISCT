@@ -402,24 +402,14 @@ pub(in crate::coordination::lifecycle) async fn apply_returned_with_review(
         .iter()
         .map(ToString::to_string)
         .collect::<Vec<_>>();
-    if decision.parent_reauthoring.is_some() {
-        super::parent_reauthoring::apply_review_returned(
-            connection,
-            workspace_id,
-            decision,
-            event_sequence,
-        )
-        .await?;
-    } else {
-        super::findings_reviews::apply_planning_snapshot_returned_preserving_findings(
-            connection,
-            workspace_id,
-            returned_ref(decision),
-            &preserved_finding_ids,
-            event_sequence,
-        )
-        .await?;
-    }
+    super::findings_reviews::apply_planning_snapshot_returned_preserving_findings(
+        connection,
+        workspace_id,
+        returned_ref(decision),
+        &preserved_finding_ids,
+        event_sequence,
+    )
+    .await?;
     Ok(())
 }
 
@@ -440,25 +430,6 @@ pub(in crate::coordination::lifecycle) async fn validate_returned_with_review(
     workspace_id: &WorkspaceId,
     decision: &PlanningSnapshotReturnedWithReview,
 ) -> Result<(), LifecycleError> {
-    if decision.parent_reauthoring.is_some() {
-        validate_common(
-            connection,
-            workspace_id,
-            &decision.command,
-            &decision.bindings,
-            &decision.result,
-            &decision.action,
-            &decision.candidate_snapshot,
-            SubmissionOutcome::Returned,
-        )
-        .await?;
-        return super::parent_reauthoring::validate_review_returned(
-            connection,
-            workspace_id,
-            decision,
-        )
-        .await;
-    }
     let returned = PlanningSnapshotReturnRef {
         action: &decision.action,
         accepted_snapshot: decision.accepted_snapshot.as_ref(),
@@ -507,15 +478,6 @@ pub(in crate::coordination::lifecycle) async fn apply_accepted_with_review(
     )
     .await?;
     apply_planning_snapshot_accepted(connection, workspace_id, accepted, event_sequence).await?;
-    if decision.parent_reauthoring.is_some() {
-        super::parent_reauthoring::apply_review_accepted(
-            connection,
-            workspace_id,
-            decision,
-            event_sequence,
-        )
-        .await?;
-    }
     Ok(())
 }
 
@@ -584,24 +546,6 @@ async fn validate_accepted_decision(
         ));
     }
     validate_planning_snapshot_accepted(connection, workspace_id, accepted).await?;
-    if decision.parent_reauthoring.is_some() {
-        super::parent_reauthoring::validate_review_accepted(connection, workspace_id, decision)
-            .await?;
-    } else {
-        let planning = super::super::planning_projection_state(
-            connection,
-            workspace_id,
-            &decision.action.project_path,
-        )
-        .await?;
-        if planning.candidate_origin
-            == Some(super::super::PlanningCandidateOrigin::ParentReauthoring)
-        {
-            return Err(LifecycleError::Corrupt(
-                "parent replacement acceptance lost its reconciliation binding".into(),
-            ));
-        }
-    }
     Ok(validated)
 }
 

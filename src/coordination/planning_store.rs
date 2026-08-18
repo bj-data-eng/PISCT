@@ -271,8 +271,6 @@ async fn prepare_edit(
     command: &NormalizedEditDocument,
     anticipated_event_sequence: u64,
 ) -> Result<PlanningEventPayload, CoordinationStoreError> {
-    require_reauthoring_document_authority(connection, command.workspace_id(), command.path())
-        .await?;
     let (document_id, draft) =
         load_document(connection, command.workspace_id(), command.path()).await?;
     let candidate = draft.edited(command.batch(), anticipated_event_sequence)?;
@@ -288,8 +286,6 @@ async fn prepare_revision(
     connection: &Connection,
     command: &NormalizedPublishRevision,
 ) -> Result<PlanningEventPayload, CoordinationStoreError> {
-    require_reauthoring_document_authority(connection, command.workspace_id(), command.path())
-        .await?;
     let (document_id, draft) =
         load_document(connection, command.workspace_id(), command.path()).await?;
     if draft.generation() != command.expected_document_generation() {
@@ -383,16 +379,6 @@ fn sequence_candidate_error(error: super::lifecycle::LifecycleError) -> Coordina
         }
         other => CoordinationStoreError::CorruptPlanningData(other.to_string()),
     }
-}
-
-async fn require_reauthoring_document_authority(
-    _connection: &Connection,
-    _workspace_id: &WorkspaceId,
-    _path: &HierarchyPath,
-) -> Result<(), CoordinationStoreError> {
-    // T02 removes the P08 session gate. T03 installs the direct reopen
-    // generation authority at this mutation boundary.
-    Ok(())
 }
 
 async fn prepare_snapshot(

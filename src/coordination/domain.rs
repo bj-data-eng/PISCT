@@ -489,9 +489,6 @@ pub(super) struct FrozenCoordinatorAuthority {
     pub(super) planning_snapshot_digest: ContentDigest,
     pub(super) repository_basis_digest: ContentDigest,
     pub(super) prompt_basis_digest: ContextDigest,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) parent_reauthoring:
-        Option<super::parent_reauthoring::FrozenParentReauthoringAuthority>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -983,7 +980,6 @@ pub enum GitObjectFormat {
 pub enum LifecycleStage {
     Directive,
     AuthoredPlanning,
-    Reauthoring,
     PlanningReview,
     Implementation,
     TaskReview,
