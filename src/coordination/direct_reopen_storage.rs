@@ -437,6 +437,16 @@ pub(super) async fn apply(
     }
 
     let result = receipt.result();
+    if receipt.command().path().kind() != EntityKind::Sequence {
+        super::planning_store::advance_reopened_document_generation(
+            connection,
+            workspace_id,
+            receipt.command().path(),
+            result.to_generation,
+            event_sequence,
+        )
+        .await?;
+    }
     connection
         .sql_execute(
             "INSERT INTO coordination_direct_reopen_document_projection (
@@ -677,6 +687,28 @@ async fn validate_event_projection(
         return Err(corrupt(
             event.sequence,
             "direct reopen authority and projection differ",
+        ));
+    }
+    let canonical_selected_count = scalar_u64(
+        connection,
+        "SELECT COUNT(*)
+         FROM coordination_document_projection AS document
+         JOIN coordination_entity_projection AS entity
+           ON entity.entity_id = document.entity_id
+          AND entity.workspace_id = document.workspace_id
+         WHERE document.workspace_id = ? AND entity.canonical_path = ?
+           AND entity.archived = 0 AND document.generation >= ?",
+        vec![
+            workspace.clone(),
+            Value::Text(event.receipt.result().path.clone()),
+            Value::Integer(to_i64(event.receipt.result().to_generation)?),
+        ],
+    )
+    .await?;
+    if canonical_selected_count != 1 {
+        return Err(corrupt(
+            event.sequence,
+            "direct reopen canonical document generation is stale",
         ));
     }
     for (index, row) in event

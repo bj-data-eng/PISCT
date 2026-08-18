@@ -1161,6 +1161,47 @@ pub(super) async fn advance_sequence_document_generation(
     Ok(())
 }
 
+pub(super) async fn advance_reopened_document_generation(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    path: &HierarchyPath,
+    reopened_generation: u64,
+    event_sequence: u64,
+) -> Result<(), CoordinationStoreError> {
+    let affected = connection
+        .sql_execute(
+            "UPDATE coordination_document_projection
+             SET generation = CASE
+                     WHEN generation < ? THEN ?
+                     ELSE generation
+                 END,
+                 last_sequence = CASE
+                     WHEN generation < ? THEN ?
+                     ELSE last_sequence
+                 END
+             WHERE workspace_id = ? AND entity_id = (
+                 SELECT entity_id FROM coordination_entity_projection
+                 WHERE workspace_id = ? AND canonical_path = ? AND archived = 0
+             )",
+            vec![
+                Value::Integer(to_i64(reopened_generation)?),
+                Value::Integer(to_i64(reopened_generation)?),
+                Value::Integer(to_i64(reopened_generation)?),
+                Value::Integer(to_i64(event_sequence)?),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(path.to_string()),
+            ],
+        )
+        .await?;
+    if affected != 1 {
+        return Err(CoordinationStoreError::CorruptPlanningData(format!(
+            "reopened document '{path}' has no canonical generation authority"
+        )));
+    }
+    Ok(())
+}
+
 async fn apply_revision(
     connection: &Connection,
     event: &RevisionPublishedEvent,
@@ -1980,10 +2021,6 @@ pub(super) fn validate_planning_replay(
             NormalizedCommand::Create(command),
             PlanningEventPayload::CanonicalEntityCreated(event),
         ) => {
-            let expected_session_origin = command
-                .authorization()
-                .and_then(|authorization| authorization.frozen.parent_reauthoring.as_ref())
-                .map(|authority| authority.session_id());
             let expected_path = match command.parent() {
                 Some(parent) => {
                     parent.child_with_code(u64::from(event.path().numeric_code().get()))
@@ -1997,8 +2034,7 @@ pub(super) fn validate_planning_replay(
                 command.as_ref() == event.intent()
                     && &expected_path == event.path()
                     && command.kind() == event.path().kind()
-                    && (command.kind() == EntityKind::Project) == event.repository_id().is_some()
-                    && event.parent_reauthoring_session_origin() == expected_session_origin,
+                    && (command.kind() == EntityKind::Project) == event.repository_id().is_some(),
             )
         }
         (NormalizedCommand::EditDocument(command), PlanningEventPayload::DocumentEdited(event)) => {

@@ -55,7 +55,7 @@ old generation and never exposes a second writer.
 
 The current schema identity is `surgeist-agent:coordination:v8`, with compiled
 schema contract digest
-`sha256:1d3020f917b32902b95f090dc4763444a200695ccd7eb09178d3b87f5646d633`.
+`sha256:a45948e25ae5e551178d251a81a181650c47559a899c4c716bdd6c970406de04`.
 Before any write-capable open, the primary database and its WAL/SHM sidecars are
 classified as one family. A completely absent family initializes directly as
 the exact v8 catalog. An exact catalog with matching identity and digest reopens

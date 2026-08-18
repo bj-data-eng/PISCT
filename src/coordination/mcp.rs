@@ -3547,30 +3547,6 @@ impl CoordinationService {
         let workspace_id = self.resolve_workspace(caller, &path).await?;
         let _planning_transition = self.store.planning_transition_guard().await;
         let context = parse_context(&context_digest)?;
-        if outcome == SubmissionOutcome::Returned
-            && review_report.is_none()
-            && let Some((_action, frozen, _cursor)) = self
-                .store
-                .retry_parent_reauthoring_return(&workspace_id, &path, generation, &context)
-                .await
-                .map_err(tool_error)?
-        {
-            require_same_worktree(&frozen, caller)?;
-            let cursor = self
-                .store
-                .workspace_cursor(&workspace_id)
-                .await
-                .map_err(tool_error)?;
-            return Ok(OperationResult {
-                path: path.to_string(),
-                operation: "coordinator_submit".into(),
-                workspace_cursor: cursor,
-                context_digest: Some(context.as_str().to_owned()),
-                detail: summary.unwrap_or_else(|| "Returned".into()),
-                review_report: None,
-                publication_preparation: None,
-            });
-        }
         let structured_report = review_report
             .map(|review_report| {
                 NormalizedPlanningReviewReport::for_submission(

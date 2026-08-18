@@ -923,7 +923,7 @@ async fn schema_base_catalog_sequence_and_review_graph_contract_are_exact_v8() {
     assert_eq!(metadata.len(), 2, "exact v8 has two metadata rows");
     let digest = catalog_digest(&connection).await;
     assert_eq!(
-        digest, "sha256:1d3020f917b32902b95f090dc4763444a200695ccd7eb09178d3b87f5646d633",
+        digest, "sha256:a45948e25ae5e551178d251a81a181650c47559a899c4c716bdd6c970406de04",
         "compiled exact-v8 catalog digest drifted"
     );
     assert_eq!(metadata[0], ("schema_contract_digest".to_owned(), digest));
@@ -1157,6 +1157,18 @@ async fn schema_base_catalog_sequence_and_review_graph_contract_are_exact_v8() {
             ("finding_id".to_owned(), "TEXT".to_owned(), 1, 0),
             ("ordinal".to_owned(), "INTEGER".to_owned(), 1, 1),
         ]
+    );
+}
+
+#[tokio::test]
+async fn canonical_v8_catalog_excludes_obsolete_parent_session_authority() {
+    let contract = CanonicalSchemaContract::compiled()
+        .await
+        .expect("compiled exact-v8 catalog");
+    let catalog = serde_json::to_string(contract.objects()).expect("catalog JSON");
+    assert!(
+        !catalog.contains("parent_reauthoring") && !catalog.contains("reauthoring"),
+        "the greenfield C06 catalog must not admit obsolete P08 parent-session state"
     );
 }
 

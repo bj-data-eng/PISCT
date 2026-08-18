@@ -49,14 +49,14 @@ mod mcp;
 mod mcp_support;
 #[cfg(test)]
 mod next_tests;
-#[expect(
+#[allow(
     dead_code,
-    reason = "parent reauthoring contracts precede their lifecycle and persistence consumers in later cycle tasks"
+    reason = "historical P08 wire models are deserialized only to reject corrupt ledgers"
 )]
 mod parent_reauthoring;
-#[expect(
+#[allow(
     dead_code,
-    reason = "the v8 parent-session catalog is removed before T03 replaces its remaining live-call compile coupling"
+    reason = "historical P08 projection validators are unreachable after fail-closed ledger decoding"
 )]
 mod parent_reauthoring_storage;
 mod path;

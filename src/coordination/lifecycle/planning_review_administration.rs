@@ -127,6 +127,11 @@ impl CoordinationStore {
             let project_path = action.project_path.clone();
             let planning_state =
                 planning_projection_state(&transaction, workspace_id, &project_path).await?;
+            if planning_state.candidate_origin == Some(PlanningCandidateOrigin::ParentReauthoring) {
+                return Err(LifecycleError::Corrupt(
+                    "obsolete P08 parent-session planning review cannot be returned".into(),
+                ));
+            }
             let candidate_snapshot = planning_state.candidate.clone().ok_or_else(|| {
                 LifecycleError::Corrupt("planning review has no candidate snapshot".into())
             })?;

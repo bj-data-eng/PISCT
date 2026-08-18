@@ -189,7 +189,7 @@ fn reclose_task_in_fresh_order(scenario: &mut LifecycleScenario) -> Result<(), S
         "coordinator_edit",
         json!({
             "path": FIRST_TASK,
-            "expected_generation": 0,
+            "expected_generation": 2,
             "document_operations": [{
                 "operation": "insert",
                 "parent_section_id": null,
@@ -201,7 +201,7 @@ fn reclose_task_in_fresh_order(scenario: &mut LifecycleScenario) -> Result<(), S
             "dependency_operations": []
         }),
     )?;
-    scenario.publish_revision(FIRST_TASK, 1)?;
+    scenario.publish_revision(FIRST_TASK, 3)?;
     scenario.publish_snapshot(
         PROJECT,
         &[

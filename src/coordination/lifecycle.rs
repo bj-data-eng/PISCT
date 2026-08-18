@@ -1680,6 +1680,33 @@ enum RoleEventPayload {
 }
 
 impl RoleEventPayload {
+    fn contains_obsolete_parent_session_authority(&self) -> bool {
+        match self {
+            Self::ParentReauthoringOpened { .. } | Self::ParentReauthoringReturned { .. } => true,
+            Self::AssignmentTransitioned {
+                parent_reauthoring_review,
+                ..
+            } => parent_reauthoring_review.is_some(),
+            Self::AssignmentSubmitted { submission } => {
+                submission.parent_reauthoring_review.is_some()
+                    || submission.parent_reauthoring_return.is_some()
+            }
+            Self::PlanningSnapshotProposed {
+                parent_reauthoring, ..
+            } => parent_reauthoring.is_some(),
+            Self::PlanningSnapshotReturnedWithReview { decision } => {
+                decision.parent_reauthoring.is_some()
+            }
+            Self::PlanningSnapshotAcceptedWithReview { decision } => {
+                decision.parent_reauthoring.is_some()
+            }
+            Self::PlanningSnapshotAdministrativelyReturned { recovery } => {
+                recovery.parent_reauthoring.is_some()
+            }
+            _ => false,
+        }
+    }
+
     const fn mutation_classification(&self) -> MutationClassification {
         match self {
             Self::ProjectStarted { .. } => MutationClassification::LifecycleProjectStarted,
@@ -3063,7 +3090,17 @@ async fn decode_role_events_in_transaction(
             )));
         }
         let payload_json = row.get::<String>(8)?;
+        if payload_json.contains("parent_reauthoring") || payload_json.contains("\"reauthoring\"") {
+            return Err(LifecycleError::Corrupt(format!(
+                "obsolete P08 parent-session authority at sequence {sequence}"
+            )));
+        }
         let payload = serde_json::from_str::<RoleEventPayload>(&payload_json)?;
+        if payload.contains_obsolete_parent_session_authority() {
+            return Err(LifecycleError::Corrupt(format!(
+                "obsolete P08 parent-session authority at sequence {sequence}"
+            )));
+        }
         let _historical_workspace_cursor_cache = from_i64(row.get::<i64>(9)?)?;
         match &payload {
             RoleEventPayload::AssignmentSubmitted { submission } => {
@@ -6369,73 +6406,12 @@ impl CoordinationStore {
             action_for_request(&connection, workspace_id, path, generation, context_digest).await?;
         validate_assignment_identity(&connection, &action, generation, context_digest).await?;
         require_action_mutation_allowed(&connection, &action).await?;
-        let from: AssignmentStateInput = action.state.into();
-        if action.stage == LifecycleStage::Reauthoring
-            && action.role == CoordinationRole::Coordinator
-            && action.action == StoredActionKind::Author
-        {
-            match outcome {
-                SubmissionOutcome::Returned => {
-                    let command = ParentReauthoringReturnCommand::new(
-                        workspace_id.clone(),
-                        path.clone(),
-                        generation,
-                        context_digest.clone(),
-                    )?;
-                    drop(connection);
-                    return self.return_parent_reauthoring(command).await;
-                }
-                SubmissionOutcome::Completed | SubmissionOutcome::Accepted => {}
-                SubmissionOutcome::Blocked => {}
-            }
+        if action.stage == LifecycleStage::Reauthoring {
+            return Err(LifecycleError::Corrupt(
+                "obsolete P08 parent-session assignment cannot transition".into(),
+            ));
         }
-        let parent_reauthoring_review = if action.stage == LifecycleStage::Reauthoring
-            && action.role == CoordinationRole::Coordinator
-            && action.action == StoredActionKind::Author
-            && matches!(
-                outcome,
-                SubmissionOutcome::Completed | SubmissionOutcome::Accepted
-            ) {
-            let planning =
-                planning_projection_state(&connection, workspace_id, &action.project_path).await?;
-            let candidate_snapshot = planning.candidate.ok_or_else(|| {
-                LifecycleError::InvalidParentReauthoringCandidate(
-                    "the session has no published candidate".into(),
-                )
-            })?;
-            if planning.candidate_origin != Some(PlanningCandidateOrigin::ParentReauthoring) {
-                return Err(LifecycleError::InvalidParentReauthoringCandidate(
-                    "the published candidate is not bound to the active session".into(),
-                ));
-            }
-            let authority = frozen_parent_reauthoring_authority(&connection, &action)
-                .await?
-                .ok_or_else(|| {
-                    LifecycleError::Corrupt(
-                        "reauthoring author has no parent-session binding".into(),
-                    )
-                })?;
-            if planning.resume_stage != Some(authority.interrupted_stage().get()) {
-                return Err(LifecycleError::InvalidParentReauthoringCandidate(
-                    "the candidate resume stage disagrees with the active session".into(),
-                ));
-            }
-            validate_parent_reauthoring_candidate(
-                &connection,
-                workspace_id,
-                &action.project_path,
-                planning.accepted.as_ref(),
-                &candidate_snapshot,
-                &authority,
-            )
-            .await?;
-            Some(ParentReauthoringReviewTransition {
-                authority,
-                candidate_snapshot,
-            })
-        } else {
-            None
-        };
+        let from: AssignmentStateInput = action.state.into();
         let next_state = transition_state(action.state, outcome)
             .ok_or(LifecycleError::InvalidTransition { from, to: outcome })?;
         if action.stage == LifecycleStage::PlanningReview
@@ -6522,44 +6498,14 @@ impl CoordinationStore {
                     .await?,
             );
         }
-        let lifecycle_advance = if let Some(binding) = parent_reauthoring_review.as_ref()
-            && action.state == StoredAssignmentState::Accepted
-        {
-            let generation = next_action_generation(
-                &connection,
-                workspace_id,
-                &action.project_path,
-                StoredActionKind::Review,
-            )
-            .await?;
-            derived_actions.push(planning_review_action(
-                workspace_id,
-                &action.project_path,
-                generation,
-                &binding.candidate_snapshot,
-            ));
-            Some(LifecycleAdvance {
-                decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
-                from: LifecycleStage::Reauthoring,
-                to: LifecycleStage::PlanningReview,
-                basis_digest: parent_reauthoring_review_basis_digest(
-                    &binding.authority,
-                    &binding.candidate_snapshot,
-                ),
-            })
-        } else {
-            lifecycle_advance_after(&connection, &action, &derived_actions, context_digest).await?
-        };
-        let parent_reauthoring_review = (action.state == StoredAssignmentState::Accepted)
-            .then_some(parent_reauthoring_review)
-            .flatten()
-            .map(Box::new);
+        let lifecycle_advance =
+            lifecycle_advance_after(&connection, &action, &derived_actions, context_digest).await?;
         let payload = RoleEventPayload::AssignmentTransitioned {
             action: action.clone(),
             derived_actions,
             invalidated_action_ids: Vec::new(),
             lifecycle_advance,
-            parent_reauthoring_review,
+            parent_reauthoring_review: None,
             review_decision,
         };
         let cursor = self
@@ -6634,6 +6580,11 @@ impl CoordinationStore {
                     .await?;
             validate_assignment_identity(&transaction, &action, generation, context_digest).await?;
             require_action_mutation_allowed(&transaction, &action).await?;
+            if action.stage == LifecycleStage::Reauthoring {
+                return Err(LifecycleError::Corrupt(
+                    "obsolete P08 parent-session assignment cannot be submitted".into(),
+                ));
+            }
             let is_review = is_boundary_review(&action)
                 || (action.stage == LifecycleStage::PlanningReview
                     && action.role == CoordinationRole::Reviewer
@@ -6648,9 +6599,6 @@ impl CoordinationStore {
                     "review assignments require a review decision".into(),
                 ));
             }
-            let is_parent_reauthoring = action.stage == LifecycleStage::Reauthoring
-                && action.role == CoordinationRole::Coordinator
-                && action.action == StoredActionKind::Author;
             let outcome = match disposition {
                 SubmissionDisposition::Blocked => SubmissionOutcome::Blocked,
                 SubmissionDisposition::ReturnedAssignment => SubmissionOutcome::Returned,
@@ -6660,75 +6608,18 @@ impl CoordinationStore {
                 }
             };
             let prior_action = action.clone();
-            let parent_reauthoring_return = if is_parent_reauthoring
-                && disposition == SubmissionDisposition::ReturnedAssignment
+            let from: AssignmentStateInput = action.state.into();
+            action.state = transition_state(action.state, outcome)
+                .ok_or(LifecycleError::InvalidTransition { from, to: outcome })?;
+            if disposition == SubmissionDisposition::Completed
+                && action.role == CoordinationRole::Coordinator
+                && matches!(
+                    action.stage,
+                    LifecycleStage::GeneratedPlanningSnapshot
+                        | LifecycleStage::AuthorizedPublication
+                )
             {
-                let command = ParentReauthoringReturnCommand::new(
-                    workspace_id.clone(),
-                    path.clone(),
-                    generation,
-                    context_digest.clone(),
-                )?;
-                let returning = parent_reauthoring_mutation::prepare_parent_reauthoring_return(
-                    &transaction,
-                    action,
-                    command,
-                )
-                .await?;
-                action = returning.action.clone();
-                Some(Box::new(returning))
-            } else {
-                let from: AssignmentStateInput = action.state.into();
-                action.state = transition_state(action.state, outcome)
-                    .ok_or(LifecycleError::InvalidTransition { from, to: outcome })?;
-                if disposition == SubmissionDisposition::Completed
-                    && action.role == CoordinationRole::Coordinator
-                    && matches!(
-                        action.stage,
-                        LifecycleStage::GeneratedPlanningSnapshot
-                            | LifecycleStage::AuthorizedPublication
-                    )
-                {
-                    action.state = StoredAssignmentState::Accepted;
-                }
-                None
-            };
-
-            if is_parent_reauthoring && disposition == SubmissionDisposition::Completed {
-                let planning =
-                    planning_projection_state(&transaction, workspace_id, &action.project_path)
-                        .await?;
-                let candidate_snapshot = planning.candidate.ok_or_else(|| {
-                    LifecycleError::InvalidParentReauthoringCandidate(
-                        "the session has no published candidate".into(),
-                    )
-                })?;
-                if planning.candidate_origin != Some(PlanningCandidateOrigin::ParentReauthoring) {
-                    return Err(LifecycleError::InvalidParentReauthoringCandidate(
-                        "the published candidate is not bound to the active session".into(),
-                    ));
-                }
-                let authority = frozen_parent_reauthoring_authority(&transaction, &action)
-                    .await?
-                    .ok_or_else(|| {
-                        LifecycleError::Corrupt(
-                            "reauthoring author has no parent-session binding".into(),
-                        )
-                    })?;
-                if planning.resume_stage != Some(authority.interrupted_stage().get()) {
-                    return Err(LifecycleError::InvalidParentReauthoringCandidate(
-                        "the candidate resume stage disagrees with the active session".into(),
-                    ));
-                }
-                validate_parent_reauthoring_candidate(
-                    &transaction,
-                    workspace_id,
-                    &action.project_path,
-                    planning.accepted.as_ref(),
-                    &candidate_snapshot,
-                    &authority,
-                )
-                .await?;
+                action.state = StoredAssignmentState::Accepted;
             }
 
             let assignment_id = action
@@ -6782,8 +6673,6 @@ impl CoordinationStore {
                     to: LifecycleStage::PlanningReview,
                     basis_digest: context_digest.clone(),
                 })
-            } else if parent_reauthoring_return.is_some() {
-                None
             } else {
                 lifecycle_advance_after(&transaction, &action, &derived_actions, context_digest)
                     .await?
@@ -6864,7 +6753,7 @@ impl CoordinationStore {
                 derived_actions,
                 lifecycle_advance,
                 parent_reauthoring_review: None,
-                parent_reauthoring_return,
+                parent_reauthoring_return: None,
                 complete_result,
             };
             let payload = RoleEventPayload::AssignmentSubmitted {
@@ -9658,6 +9547,11 @@ async fn apply_role_payload(
     event_sequence: u64,
     workspace_sequence: u64,
 ) -> Result<(), LifecycleError> {
+    if payload.contains_obsolete_parent_session_authority() {
+        return Err(LifecycleError::Corrupt(
+            "obsolete P08 parent-session authority cannot be applied".into(),
+        ));
+    }
     match payload {
         RoleEventPayload::ProjectStarted {
             decision_id,

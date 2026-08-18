@@ -977,7 +977,7 @@ CREATE TABLE coordination_project_planning_projection (
     ),
     candidate_origin TEXT CHECK (
         candidate_origin IS NULL
-        OR candidate_origin IN ('initial', 'active_replan', 'parent_reauthoring')
+        OR candidate_origin IN ('initial', 'active_replan')
     ),
     resume_stage TEXT CHECK (
         resume_stage IS NULL

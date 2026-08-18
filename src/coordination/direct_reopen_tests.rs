@@ -20,7 +20,7 @@ use super::{
     },
     review_graph_storage,
     role::{
-        CoordinatorCreateReference, SequenceEditInput, SubmissionOutcome,
+        CoordinatorCreateReference, CoordinatorEditRequest, SequenceEditInput, SubmissionOutcome,
         control_contract::PredecessorPublicationInput,
         direct_reopen_contract::{CoordinatorReopenRequest, CoordinatorReopenResult},
     },
@@ -356,6 +356,46 @@ pub(super) async fn document_generations(
     generations
 }
 
+async fn canonical_document_generation(
+    store: &CoordinationStore,
+    workspace: &WorkspaceId,
+    path: &str,
+) -> u64 {
+    let connection = store.database.connect().expect("generation connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT document.generation
+             FROM coordination_document_projection AS document
+             JOIN coordination_entity_projection AS entity
+               ON entity.entity_id = document.entity_id
+              AND entity.workspace_id = document.workspace_id
+             WHERE document.workspace_id = ? AND entity.canonical_path = ?
+             LIMIT 2",
+            vec![
+                Value::Text(workspace.to_string()),
+                Value::Text(path.to_owned()),
+            ],
+        )
+        .await
+        .expect("canonical generation query");
+    let generation = u64::try_from(
+        rows.next()
+            .await
+            .expect("canonical generation row")
+            .expect("canonical document")
+            .get::<i64>(0)
+            .expect("canonical generation"),
+    )
+    .expect("nonnegative canonical generation");
+    assert!(
+        rows.next()
+            .await
+            .expect("canonical generation uniqueness")
+            .is_none()
+    );
+    generation
+}
+
 async fn reopen(
     store: &CoordinationStore,
     workspace: &WorkspaceId,
@@ -445,6 +485,42 @@ pub(super) async fn durable_state(store: &CoordinationStore, workspace: &Workspa
         "documents": document_generations(store, workspace).await,
     }))
     .expect("durable state")
+}
+
+async fn projection_state_without_role_events(
+    store: &CoordinationStore,
+    workspace: &WorkspaceId,
+) -> Vec<u8> {
+    let connection = store.database.connect().expect("projection connection");
+    serde_json::to_vec(&serde_json::json!({
+        "assignments": String::from_utf8(
+            store
+                .assignment_projection_bytes()
+                .await
+                .expect("assignment projection bytes")
+        )
+        .expect("assignment projection UTF-8"),
+        "review": String::from_utf8(
+            review_graph_storage::projection_bytes(&store.database)
+                .await
+                .expect("review bytes")
+        )
+        .expect("review UTF-8"),
+        "reopen": String::from_utf8(
+            direct_reopen_storage::projection_bytes(&connection)
+                .await
+                .expect("reopen bytes")
+        )
+        .expect("reopen UTF-8"),
+        "sequence": String::from_utf8(
+            super::sequence_storage::projection_snapshot_bytes(&connection)
+                .await
+                .expect("sequence bytes")
+        )
+        .expect("sequence UTF-8"),
+        "documents": document_generations(store, workspace).await,
+    }))
+    .expect("projection state")
 }
 
 async fn action_prerequisites(
@@ -782,6 +858,118 @@ async fn assert_exact_action_currentness(
 
 pub(super) mod scope {
     use super::*;
+
+    #[tokio::test]
+    async fn direct_task_reopen_rejects_old_canonical_authoring_basis() {
+        let (store, workspace, _project, _repository, actor) = completed_fixture(1).await;
+        let selected = "P02/I01/S01/C01/T01";
+        let prior_canonical = canonical_document_generation(&store, &workspace, selected).await;
+        let generation = document_generations(&store, &workspace).await[selected];
+        let result = reopen(
+            &store,
+            &workspace,
+            &actor,
+            selected,
+            generation,
+            "advance the selected canonical authoring basis",
+        )
+        .await;
+
+        assert_eq!(
+            canonical_document_generation(&store, &workspace, selected).await,
+            result.to_generation,
+            "direct reopen must advance the canonical selected document generation"
+        );
+        let stale_edit = serde_json::from_value::<CoordinatorEditRequest>(serde_json::json!({
+            "path": selected,
+            "expected_generation": prior_canonical,
+            "document_operations": [{
+                "operation": "insert",
+                "parent_section_id": null,
+                "ordinal": 1,
+                "heading": "Reopened task",
+                "body": "Author only from the reopened generation.",
+                "section_kind": "objective"
+            }]
+        }))
+        .expect("stale edit request");
+        let before_stale = store.event_count().await.expect("event count");
+        assert!(
+            CoordinationCommandBoundary::new(store.clone())
+                .edit_in_workspace(&workspace, stale_edit)
+                .await
+                .is_err(),
+            "the pre-reopen canonical generation must be stale"
+        );
+        assert_eq!(
+            store.event_count().await.expect("event count"),
+            before_stale,
+            "a stale pre-reopen edit must write nothing"
+        );
+
+        let reopened_edit = serde_json::from_value::<CoordinatorEditRequest>(serde_json::json!({
+            "path": selected,
+            "expected_generation": result.to_generation,
+            "document_operations": [{
+                "operation": "insert",
+                "parent_section_id": null,
+                "ordinal": 1,
+                "heading": "Reopened task",
+                "body": "Author only from the reopened generation.",
+                "section_kind": "objective"
+            }]
+        }))
+        .expect("reopened edit request");
+        CoordinationCommandBoundary::new(store.clone())
+            .edit_in_workspace(&workspace, reopened_edit)
+            .await
+            .expect("reopened generation authoring");
+        assert_eq!(
+            canonical_document_generation(&store, &workspace, selected).await,
+            result.to_generation + 1
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_task_reopen_rejects_old_canonical_publication_basis() {
+        let (store, workspace, _project, _repository, actor) = completed_fixture(1).await;
+        let selected = "P02/I01/S01/C01/T01";
+        let prior_canonical = canonical_document_generation(&store, &workspace, selected).await;
+        let generation = document_generations(&store, &workspace).await[selected];
+        let result = reopen(
+            &store,
+            &workspace,
+            &actor,
+            selected,
+            generation,
+            "advance the selected canonical publication basis",
+        )
+        .await;
+        let boundary = CoordinationCommandBoundary::new(store.clone());
+        let before_stale = store.event_count().await.expect("event count");
+        assert!(
+            boundary
+                .publish_revision_in_workspace(
+                    &workspace,
+                    PublishDocumentRevision::new(selected.into(), prior_canonical),
+                )
+                .await
+                .is_err(),
+            "the pre-reopen canonical generation must not publish"
+        );
+        assert_eq!(
+            store.event_count().await.expect("event count"),
+            before_stale,
+            "a stale pre-reopen publication must write nothing"
+        );
+        boundary
+            .publish_revision_in_workspace(
+                &workspace,
+                PublishDocumentRevision::new(selected.into(), result.to_generation),
+            )
+            .await
+            .expect("publish reopened generation");
+    }
 
     #[tokio::test]
     async fn direct_pict_reopen_advances_only_selected_generation() {
@@ -1551,6 +1739,52 @@ pub(super) mod reclosure {
 
 pub(super) mod atomicity {
     use super::*;
+
+    #[tokio::test]
+    async fn obsolete_parent_session_ledger_facts_fail_closed_without_projection_writes() {
+        let (store, workspace, _project, _repository, _actor) = completed_fixture(1).await;
+        let before = projection_state_without_role_events(&store, &workspace).await;
+        let connection = store
+            .database
+            .connect()
+            .expect("obsolete ledger corruption connection");
+        connection
+            .sql_execute_batch("DROP TRIGGER coordination_role_events_no_update;")
+            .await
+            .expect("drop immutable role-event trigger for corruption test");
+        assert_eq!(
+            connection
+                .sql_execute(
+                    "UPDATE coordination_role_events
+                     SET payload_json = json_set(payload_json, '$.parent_reauthoring', json('{}'))
+                     WHERE sequence = (
+                         SELECT MIN(sequence) FROM coordination_role_events
+                         WHERE workspace_id = ?
+                     )",
+                    vec![Value::Text(workspace.to_string())],
+                )
+                .await
+                .expect("inject obsolete parent-session authority"),
+            1
+        );
+        drop(connection);
+
+        let error = store
+            .rebuild_projections()
+            .await
+            .expect_err("obsolete P08 authority must reject replay before mutation");
+        assert!(
+            error
+                .to_string()
+                .contains("obsolete P08 parent-session authority"),
+            "unexpected corruption error: {error}"
+        );
+        assert_eq!(
+            projection_state_without_role_events(&store, &workspace).await,
+            before,
+            "failed obsolete-ledger rebuild must preserve every projection"
+        );
+    }
 
     #[tokio::test]
     async fn reopen_retry_rollback_and_concurrent_sibling_progress_are_atomic() {
