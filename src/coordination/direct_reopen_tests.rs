@@ -1364,6 +1364,170 @@ pub(super) mod reclosure {
         assert_eq!(nested.from_generation, reopened.to_generation);
         assert_eq!(nested.to_generation, reopened.to_generation + 1);
     }
+
+    #[tokio::test]
+    async fn sequence_only_reclosure_accepts_i_p_then_generates_and_publishes() {
+        let root = std::env::temp_dir().join(format!(
+            "surgeist-agent-sequence-only-reclosure-{}",
+            uuid::Uuid::now_v7()
+        ));
+        std::fs::create_dir_all(&root).expect("sequence-only reclosure directory");
+        let database = root.join("sequence-only-reclosure.db");
+        let (store, workspace, project, repository, actor) = accepted_sequence_fixture_from(
+            CoordinationStore::open_isolated(&database)
+                .await
+                .expect("file-backed sequence-only reclosure store"),
+            false,
+        )
+        .await;
+        let sequence = HierarchyPath::parse("P02/I01/S01").unwrap();
+        let initiative = HierarchyPath::parse("P02/I01").unwrap();
+        let cycle_task_actions_before =
+            super::sequence::cycle_task_actions(&store, &workspace).await;
+        let request = CoordinatorReopenRequest {
+            path: sequence.to_string(),
+            expected_generation: 1,
+            reason: "reconcile only future sequence authority through initiative and project"
+                .into(),
+        };
+        let reopened = store
+            .direct_reopen(&actor, &workspace, request.clone())
+            .await
+            .expect("reopen reviewed sequence through production reducer");
+        assert!(
+            reopened
+                .reseeded_actions
+                .iter()
+                .all(|action| !action.path.contains("/C") && !action.path.contains("/T")),
+            "sequence reopen must seed no cycle or task work"
+        );
+
+        let edits = AuthoredSequenceEdits::new(vec![super::sequence::future_revision()])
+            .unwrap()
+            .normalize(&sequence)
+            .unwrap();
+        store
+            .edit_sequence(
+                &workspace,
+                &sequence,
+                reopened.to_generation,
+                None,
+                edits,
+                None,
+                Vec::new(),
+                Vec::new(),
+            )
+            .await
+            .expect("edit only future unmaterialized sequence authority");
+        accept_reopened_planning(
+            &store,
+            &workspace,
+            &project,
+            &repository,
+            &sequence,
+            reopened.to_generation,
+            2_200,
+        )
+        .await;
+
+        let initiative_review = store
+            .next_action(&workspace, &project)
+            .await
+            .expect("initiative review after accepted sequence planning");
+        assert_eq!(initiative_review.target_path, initiative);
+        assert_eq!(initiative_review.action, StoredActionKind::Review);
+        accept_review(&store, &workspace, &repository, &initiative, 2_201).await;
+        assert!(matches!(
+            store.next_action(&workspace, &project).await,
+            Ok(action)
+                if action.target_path == project && action.action == StoredActionKind::Review
+        ));
+        accept_review(&store, &workspace, &repository, &project, 2_202).await;
+
+        let generation = store
+            .next_action(&workspace, &project)
+            .await
+            .expect("generation after sequence-only initiative and project review");
+        assert_eq!(generation.action, StoredActionKind::Generate);
+        let generation_context =
+            checkout_lifecycle_action(&store, &repository, generation.clone(), 2_203).await;
+        store
+            .transition_assignment(
+                &workspace,
+                &project,
+                generation.generation,
+                &generation_context,
+                SubmissionOutcome::Completed,
+            )
+            .await
+            .expect("complete sequence-only generation");
+        store
+            .transition_assignment(
+                &workspace,
+                &project,
+                generation.generation,
+                &generation_context,
+                SubmissionOutcome::Accepted,
+            )
+            .await
+            .expect("accept sequence-only generation");
+        let publication = store
+            .next_action(&workspace, &project)
+            .await
+            .expect("explicit publication after sequence-only generation");
+        assert_eq!(publication.action, StoredActionKind::Publish);
+        let publication_context =
+            checkout_lifecycle_action(&store, &repository, publication.clone(), 2_204).await;
+        store
+            .transition_assignment(
+                &workspace,
+                &project,
+                publication.generation,
+                &publication_context,
+                SubmissionOutcome::Completed,
+            )
+            .await
+            .expect("complete explicit sequence-only publication");
+        store
+            .transition_assignment(
+                &workspace,
+                &project,
+                publication.generation,
+                &publication_context,
+                SubmissionOutcome::Accepted,
+            )
+            .await
+            .expect("accept explicit sequence-only publication");
+        assert_eq!(
+            super::sequence::cycle_task_actions(&store, &workspace).await,
+            cycle_task_actions_before,
+            "accepted S planning and reclosure must create no C/T work"
+        );
+
+        let reclosed = durable_state(&store, &workspace).await;
+        assert_eq!(
+            store
+                .direct_reopen(&actor, &workspace, request)
+                .await
+                .expect("exact sequence reopen retry after reclosure"),
+            reopened
+        );
+        assert_eq!(durable_state(&store, &workspace).await, reclosed);
+        drop(store);
+        drop(repository);
+
+        let restarted = CoordinationStore::open_isolated(&database)
+            .await
+            .expect("restart exact sequence-only reclosure state");
+        assert_eq!(durable_state(&restarted, &workspace).await, reclosed);
+        restarted
+            .rebuild_projections()
+            .await
+            .expect("rebuild exact sequence-only reclosure state");
+        assert_eq!(durable_state(&restarted, &workspace).await, reclosed);
+        drop(restarted);
+        std::fs::remove_dir_all(root).expect("sequence-only reclosure cleanup");
+    }
 }
 
 pub(super) mod atomicity {
@@ -1689,7 +1853,7 @@ pub(super) mod sequence {
         states
     }
 
-    async fn cycle_task_actions(
+    pub(super) async fn cycle_task_actions(
         store: &CoordinationStore,
         workspace: &WorkspaceId,
     ) -> Vec<Vec<String>> {
@@ -1717,7 +1881,7 @@ pub(super) mod sequence {
         actions
     }
 
-    fn future_revision() -> SequenceEditInput {
+    pub(super) fn future_revision() -> SequenceEditInput {
         serde_json::from_value(serde_json::json!({
             "operation": "revise_cycle",
             "path": "P02/I01/S01/C03",
@@ -2042,13 +2206,6 @@ pub(super) mod sequence {
             )
             .await
             .expect("fresh immutable reopened candidate");
-        store
-            .begin_sequence_reconciliation_for_test(
-                &workspace,
-                &HierarchyPath::parse("P02/I01/S01").unwrap(),
-            )
-            .await
-            .expect("begin authorized later sequence reconciliation");
         let accepted = store
             .latest_snapshot(&workspace, &project)
             .await

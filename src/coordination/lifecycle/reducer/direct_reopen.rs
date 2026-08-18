@@ -159,28 +159,26 @@ pub(in crate::coordination::lifecycle) async fn apply(
         }
         upsert_action(connection, replacement, event_sequence).await?;
     }
-    if receipt.command().path().kind() != crate::coordination::path::EntityKind::Sequence {
-        let project_path = HierarchyPath::parse(&result.project_path)?;
-        if project_stage(connection, workspace_id, &project_path).await?
-            != Some(LifecycleStage::Complete)
-        {
-            return Err(LifecycleError::Corrupt(
-                "direct reopen did not begin from a completed project".into(),
-            ));
-        }
-        super::lifecycle_generation::apply_lifecycle_transitioned(
-            connection,
-            workspace_id,
-            super::lifecycle_generation::LifecycleTransitionRef {
-                decision_id: event_id.as_str(),
-                project_path: &project_path,
-                from: LifecycleStage::Complete,
-                to: LifecycleStage::Implementation,
-            },
-            event_sequence,
-        )
-        .await?;
+    let project_path = HierarchyPath::parse(&result.project_path)?;
+    if project_stage(connection, workspace_id, &project_path).await?
+        != Some(LifecycleStage::Complete)
+    {
+        return Err(LifecycleError::Corrupt(
+            "direct reopen did not begin from a completed project".into(),
+        ));
     }
+    super::lifecycle_generation::apply_lifecycle_transitioned(
+        connection,
+        workspace_id,
+        super::lifecycle_generation::LifecycleTransitionRef {
+            decision_id: event_id.as_str(),
+            project_path: &project_path,
+            from: LifecycleStage::Complete,
+            to: LifecycleStage::Implementation,
+        },
+        event_sequence,
+    )
+    .await?;
     Ok(())
 }
 

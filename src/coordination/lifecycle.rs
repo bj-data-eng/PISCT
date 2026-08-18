@@ -4759,6 +4759,36 @@ async fn direct_reopen_planning_is_accepted(
         == 0)
 }
 
+async fn active_direct_reopen_selected_path(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+) -> Result<Option<HierarchyPath>, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT selected_path
+             FROM coordination_direct_reopen_currentness_projection
+             WHERE workspace_id = ? AND project_path = ?
+               AND selected_document_currentness = 'current'
+             ORDER BY reopen_receipt_id LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project_path.to_string()),
+            ],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    let selected = HierarchyPath::parse(&row.get::<String>(0)?)?;
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "project has more than one current direct reopen".into(),
+        ));
+    }
+    Ok(Some(selected))
+}
+
 #[cfg_attr(
     not(test),
     expect(
@@ -5616,53 +5646,6 @@ impl CoordinationStore {
         }
         .await;
         finish_deferred_role_read(transaction, result).await
-    }
-
-    #[cfg(test)]
-    pub(super) async fn begin_sequence_reconciliation_for_test(
-        &self,
-        workspace_id: &WorkspaceId,
-        sequence_path: &HierarchyPath,
-    ) -> Result<u64, LifecycleError> {
-        let project_path = project_of(sequence_path);
-        let connection = self.database.connect()?;
-        if sequence_path.kind() != EntityKind::Sequence
-            || project_stage(&connection, workspace_id, &project_path).await?
-                != Some(LifecycleStage::Complete)
-            || scalar_u64(
-                &connection,
-                "SELECT COUNT(*) FROM coordination_direct_reopen_currentness_projection
-                 WHERE workspace_id = ? AND project_path = ? AND selected_path = ?
-                   AND selected_document_currentness = 'current'",
-                vec![
-                    Value::Text(workspace_id.to_string()),
-                    Value::Text(project_path.to_string()),
-                    Value::Text(sequence_path.to_string()),
-                ],
-            )
-            .await?
-                != 1
-        {
-            return Err(LifecycleError::Corrupt(
-                "sequence reconciliation test transition has no exact direct-reopen authority"
-                    .into(),
-            ));
-        }
-        drop(connection);
-        let payload = RoleEventPayload::LifecycleTransitioned {
-            decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
-            project_path: project_path.clone(),
-            from: LifecycleStage::Complete,
-            to: LifecycleStage::Implementation,
-        };
-        self.append_role_event(
-            workspace_id,
-            "lifecycle_transitioned",
-            &project_path,
-            &payload,
-            &payload,
-        )
-        .await
     }
 
     pub(super) async fn checkout_receipt(
@@ -11465,6 +11448,9 @@ async fn prepare_planning_reconciliation(
     let actions = read_actions(connection, workspace_id, project_path).await?;
     let desired =
         seed_planned_actions(connection, workspace_id, project_path, replacement_snapshot).await?;
+    let sequence_only = active_direct_reopen_selected_path(connection, workspace_id, project_path)
+        .await?
+        .is_some_and(|path| path.kind() == EntityKind::Sequence);
     let parent_scope =
         parent_reauthoring_reconciliation_scope(connection, workspace_id, project_path).await?;
     let mut invalidated = BTreeSet::new();
@@ -11476,26 +11462,34 @@ async fn prepare_planning_reconciliation(
         if action.stage == LifecycleStage::PlanningReview {
             continue;
         }
-        let candidate = desired_contract_for(action, &desired);
-        let changed = match candidate {
-            Some(candidate) => {
-                let planning_inputs_changed = planning_action_inputs_changed(
-                    connection,
-                    workspace_id,
-                    action,
-                    &candidate,
-                    prior_snapshot,
-                    replacement_snapshot,
-                )
-                .await?;
-                let forced_parent_cycle_reseed = parent_scope.as_ref().is_some_and(|parent| {
-                    parent.kind() == EntityKind::Cycle
-                        && action.stage == LifecycleStage::HolisticCycleReview
-                        && action.target_path == *parent
-                });
-                planning_inputs_changed || forced_parent_cycle_reseed
+        let changed = if sequence_only
+            && matches!(
+                action.target_path.kind(),
+                EntityKind::Cycle | EntityKind::Task
+            ) {
+            false
+        } else {
+            let candidate = desired_contract_for(action, &desired);
+            match candidate {
+                Some(candidate) => {
+                    let planning_inputs_changed = planning_action_inputs_changed(
+                        connection,
+                        workspace_id,
+                        action,
+                        &candidate,
+                        prior_snapshot,
+                        replacement_snapshot,
+                    )
+                    .await?;
+                    let forced_parent_cycle_reseed = parent_scope.as_ref().is_some_and(|parent| {
+                        parent.kind() == EntityKind::Cycle
+                            && action.stage == LifecycleStage::HolisticCycleReview
+                            && action.target_path == *parent
+                    });
+                    planning_inputs_changed || forced_parent_cycle_reseed
+                }
+                None => true,
             }
-            None => true,
         };
         if changed {
             invalidated.insert(action.action_id.clone());
