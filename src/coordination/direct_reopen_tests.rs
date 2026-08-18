@@ -37,7 +37,7 @@ use super::{
     },
 };
 
-async fn accepted_sequence_fixture(
+pub(super) async fn accepted_sequence_fixture(
     materialize_first: bool,
 ) -> (
     CoordinationStore,
@@ -286,7 +286,7 @@ async fn transition_latest_accepted_sequence_candidates(
     .expect("apply accepted sequence candidate projection");
 }
 
-async fn completed_fixture(
+pub(super) async fn completed_fixture(
     task_count: usize,
 ) -> (
     CoordinationStore,
@@ -313,7 +313,7 @@ async fn completed_fixture(
     (store, workspace, project, repository, actor)
 }
 
-async fn document_generations(
+pub(super) async fn document_generations(
     store: &CoordinationStore,
     workspace: &WorkspaceId,
 ) -> BTreeMap<String, u64> {

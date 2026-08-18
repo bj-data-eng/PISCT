@@ -37,7 +37,7 @@ pub enum ToolName {
     CoordinatorCreate,
     #[cfg_attr(
         doc,
-        doc = "Opens one eligible completed parent for scoped reauthoring (`coordinator_reopen`)."
+        doc = "Directly reopens one closed P/I/S/C/T generation with selective reconciliation (`coordinator_reopen`)."
     )]
     CoordinatorReopen,
     #[cfg_attr(
@@ -378,11 +378,11 @@ const COORDINATOR_CREATE_USAGE: ToolUsage = ToolUsage::new(
     r#"{"operation":"allocate","parent":null,"title":"Project","expected_workspace_cursor":0,"authorization":null}"#,
 );
 const COORDINATOR_REOPEN_USAGE: ToolUsage = ToolUsage::new(
-    "One existing canonical project, initiative, sequence, or cycle path; tasks are invalid.",
-    "The submitted parent is active and complete, expected_generation matches its reopen status, and the project has no active reauthoring session or checked-out/blocked assignment.",
-    "Atomically opens one parent-scoped reauthoring session, pauses the project at reauthoring, and returns the unchanged allocation cursor with the fresh reopen generation.",
-    "Exact retries return the original result. After stale_generation or a retryable project conflict, re-read scoped coordinator_status before rebuilding the request.",
-    r#"{"path":"P01/I01/S01/C01","expected_generation":0,"reason":"Add one follow-up task"}"#,
+    "One existing canonical closed project, initiative, sequence, cycle, or task path.",
+    "expected_generation is the selected closed document generation, reason is normalized nonempty UTF-8, and no conflicting reconciliation is active.",
+    "Advances only the selected document generation, opens its applicable C/I/P reconciliation chain, selectively invalidates and reseeds affected actions, and returns the complete receipt.",
+    "Exact retries return the byte-equivalent receipt even after later progress. After stale_generation or reopen_unavailable, inspect fresh scoped status before rebuilding the request.",
+    r#"{"path":"P01/I01/S01/C01/T01","expected_generation":1,"reason":"Reuse this task generation"}"#,
 );
 const COORDINATOR_EDIT_USAGE: ToolUsage = ToolUsage::new(
     "Existing P/I/S/C/T document path; sequence operations apply only to S paths, and dependency operations remain task-only.",
@@ -683,6 +683,7 @@ mod tests {
         CoordinatorCreateRequest, CoordinatorNextRequest,
         CoordinatorSubmitRequest as FinalCoordinatorSubmitRequest,
     };
+    use crate::coordination::role::direct_reopen_contract::CoordinatorReopenRequest;
     use crate::coordination::role::issue_contract::{
         IssueCreateRequest, IssueReadRequest as FinalIssueReadRequest, IssueSearchRequest,
         IssueUpdateRequest,

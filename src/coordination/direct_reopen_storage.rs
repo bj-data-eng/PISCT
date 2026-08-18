@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
-use turso::{Connection, Value};
+use turso::{Connection, Rows, Value, transaction::Transaction};
 
 use super::{
     domain::{EventId, WorkspaceId, WorkspaceIncarnationId, WorkspaceProvenanceKey},
@@ -12,12 +12,36 @@ use super::{
     path::EntityKind,
     reopen_contracts::{NormalizedReopenCommand, ReopenModelError, StoredReopenReceipt},
     role::direct_reopen_contract::{
-        DirectReopenOperation, ReconciliationState, ReseededActionState,
+        CoordinatorReopenResult, CurrentReconciliationView, DirectReopenOperation,
+        MAX_REOPEN_CLOSURE_ROWS, MAX_REOPEN_PAYLOAD_BYTES, ReconciliationState,
+        ReseededActionState,
     },
     sha256,
     store::CoordinationStoreError,
     transaction_boundary::StoreSql as _,
 };
+
+const CURRENT_RECONCILIATION_SQL: &str = "SELECT receipt.result_json, receipt.result_digest,
+            currentness.selected_path, currentness.to_generation,
+            receipt.retained_sibling_receipt_count,
+            currentness.last_event_sequence, currentness.reopen_receipt_id
+       FROM coordination_direct_reopen_currentness_projection AS currentness
+       JOIN coordination_direct_reopen_receipt_projection AS receipt
+         ON receipt.workspace_id = currentness.workspace_id
+        AND receipt.receipt_id = currentness.reopen_receipt_id
+      WHERE currentness.workspace_id = ? AND currentness.project_path = ?
+        AND currentness.selected_document_currentness = 'current'
+      ORDER BY currentness.last_event_sequence DESC LIMIT 2";
+
+const CURRENT_RECONCILIATION_ACTIONS_SQL: &str =
+    "SELECT direct.action_id, direct.path, direct.action_generation
+       FROM coordination_direct_reopen_action_projection AS direct
+       JOIN coordination_action_projection AS current
+         ON current.workspace_id = direct.workspace_id
+        AND current.action_id = direct.action_id
+      WHERE direct.workspace_id = ? AND direct.reopen_receipt_id = ?
+        AND current.state = 'pending' AND current.invalidated_sequence IS NULL
+      ORDER BY direct.ordinal LIMIT 4097";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,13 +52,6 @@ pub(super) struct DirectReopenReceiptLookup {
     command: NormalizedReopenCommand,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the private direct-reopen service is connected to the public route in T06"
-    )
-)]
 impl DirectReopenReceiptLookup {
     pub(super) fn new(
         actor_workspace: WorkspaceProvenanceKey,
@@ -76,13 +93,6 @@ impl DirectReopenReceiptLookup {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the exact persisted retry seam is consumed by the T03 live direct-reopen transition"
-    )
-)]
 pub(super) async fn exact_receipt(
     connection: &Connection,
     lookup: &DirectReopenReceiptLookup,
@@ -175,6 +185,179 @@ pub(super) async fn exact_receipt(
     .await?;
     validate_read_only(connection).await?;
     Ok(Some(*receipt))
+}
+
+pub(super) async fn current_reconciliation_for_projection(
+    connection: &Connection,
+    workspace_id: &str,
+    project_path: &str,
+) -> Result<Option<CurrentReconciliationView>, CoordinationStoreError> {
+    let rows = connection
+        .sql_query(
+            CURRENT_RECONCILIATION_SQL,
+            vec![
+                Value::Text(workspace_id.to_owned()),
+                Value::Text(project_path.to_owned()),
+            ],
+        )
+        .await?;
+    let Some((receipt_id, result, sequence)) =
+        parse_current_reconciliation(rows, project_path).await?
+    else {
+        return Ok(None);
+    };
+    let action_rows = connection
+        .sql_query(
+            CURRENT_RECONCILIATION_ACTIONS_SQL,
+            vec![
+                Value::Text(workspace_id.to_owned()),
+                Value::Text(receipt_id),
+            ],
+        )
+        .await?;
+    current_reconciliation_view(
+        result,
+        parse_current_actions(action_rows, sequence).await?,
+        sequence,
+    )
+    .map(Some)
+}
+
+pub(super) async fn current_reconciliation_in_transaction(
+    transaction: &Transaction<'_>,
+    workspace_id: &WorkspaceId,
+    project_path: &str,
+) -> Result<Option<CurrentReconciliationView>, CoordinationStoreError> {
+    let rows = transaction
+        .sql_query(
+            CURRENT_RECONCILIATION_SQL,
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project_path.to_owned()),
+            ],
+        )
+        .await?;
+    let Some((receipt_id, result, sequence)) =
+        parse_current_reconciliation(rows, project_path).await?
+    else {
+        return Ok(None);
+    };
+    let action_rows = transaction
+        .sql_query(
+            CURRENT_RECONCILIATION_ACTIONS_SQL,
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(receipt_id),
+            ],
+        )
+        .await?;
+    current_reconciliation_view(
+        result,
+        parse_current_actions(action_rows, sequence).await?,
+        sequence,
+    )
+    .map(Some)
+}
+
+async fn parse_current_reconciliation(
+    mut rows: Rows,
+    project_path: &str,
+) -> Result<Option<(String, CoordinatorReopenResult, u64)>, CoordinationStoreError> {
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    let sequence = from_i64(row.get::<i64>(5)?, 0)?;
+    if rows.next().await?.is_some() {
+        return Err(corrupt(
+            sequence,
+            "more than one direct reconciliation is current for one project",
+        ));
+    }
+    let result_json = row.get::<String>(0)?;
+    if result_json.len() > MAX_REOPEN_PAYLOAD_BYTES {
+        return Err(corrupt(
+            sequence,
+            "current direct reconciliation result exceeds one MiB",
+        ));
+    }
+    let result =
+        serde_json::from_str::<CoordinatorReopenResult>(&result_json).map_err(|error| {
+            corrupt(
+                sequence,
+                format!("current direct reconciliation result is malformed: {error}"),
+            )
+        })?;
+    let canonical = serde_json::to_string(&result)?;
+    if canonical != result_json
+        || sha256::digest_hex(canonical.as_bytes()) != row.get::<String>(1)?
+        || result.project_path != project_path
+        || result.path != row.get::<String>(2)?
+        || result.to_generation != from_i64(row.get::<i64>(3)?, sequence)?
+        || result.retained_sibling_receipt_count != from_i64(row.get::<i64>(4)?, sequence)?
+        || result.opened_reconciliation.len() > MAX_REOPEN_CLOSURE_ROWS
+        || result.reseeded_actions.len() > MAX_REOPEN_CLOSURE_ROWS
+    {
+        return Err(corrupt(
+            sequence,
+            "current direct reconciliation disagrees with its receipt projection",
+        ));
+    }
+    Ok(Some((row.get::<String>(6)?, result, sequence)))
+}
+
+async fn parse_current_actions(
+    mut rows: Rows,
+    sequence: u64,
+) -> Result<Vec<(String, String, u64)>, CoordinationStoreError> {
+    let mut current = Vec::new();
+    while let Some(row) = rows.next().await? {
+        if current.len() == MAX_REOPEN_CLOSURE_ROWS {
+            return Err(corrupt(
+                sequence,
+                "current direct reconciliation action collection exceeds its bound",
+            ));
+        }
+        current.push((
+            row.get::<String>(0)?,
+            row.get::<String>(1)?,
+            from_i64(row.get::<i64>(2)?, sequence)?,
+        ));
+    }
+    Ok(current)
+}
+
+fn current_reconciliation_view(
+    result: CoordinatorReopenResult,
+    current_actions: Vec<(String, String, u64)>,
+    sequence: u64,
+) -> Result<CurrentReconciliationView, CoordinationStoreError> {
+    let mut affected_pending_actions = Vec::with_capacity(current_actions.len());
+    for (action_id, path, action_generation) in current_actions {
+        let row = result
+            .reseeded_actions
+            .iter()
+            .find(|row| row.action_id == action_id)
+            .ok_or_else(|| {
+                corrupt(
+                    sequence,
+                    "current direct reconciliation action is absent from its receipt",
+                )
+            })?;
+        if row.path != path || row.action_generation != action_generation {
+            return Err(corrupt(
+                sequence,
+                "current direct reconciliation action disagrees with its receipt",
+            ));
+        }
+        affected_pending_actions.push(row.clone());
+    }
+    Ok(CurrentReconciliationView {
+        selected_path: result.path,
+        selected_generation: result.to_generation,
+        opened_reconciliation: result.opened_reconciliation,
+        affected_pending_actions,
+        retained_sibling_receipt_count: result.retained_sibling_receipt_count,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -532,7 +532,7 @@ async fn compiled_registry_exposes_twenty_eight_tools() {
             "lifecycle_stage",
             "planning",
             "publication",
-            "reopen",
+            "reconciliation",
             "review_records",
             "scope",
         ])
@@ -574,10 +574,16 @@ async fn compiled_registry_exposes_twenty_eight_tools() {
     assert_eq!(
         object_property_names(&output),
         BTreeSet::from([
-            "generation",
+            "from_generation",
+            "invalidated_reviews",
+            "kind",
+            "opened_reconciliation",
             "operation",
             "path",
             "project_path",
+            "reseeded_actions",
+            "retained_sibling_receipt_count",
+            "to_generation",
             "workspace_cursor",
         ])
     );
@@ -591,19 +597,17 @@ async fn compiled_registry_exposes_twenty_eight_tools() {
         input["properties"]["expected_generation"]["maximum"],
         i64::MAX
     );
+    assert_eq!(input["properties"]["expected_generation"]["minimum"], 1);
     assert_eq!(input["properties"]["reason"]["maxLength"], 2_048);
-    assert!(contains_string_enum(
-        &output,
-        &BTreeSet::from(["parent_reopened"])
-    ));
+    assert!(contains_string_enum(&output, &BTreeSet::from(["reopened"])));
     let annotations = reopen.tool().annotations.as_ref().expect("annotations");
     assert_eq!(annotations.read_only_hint, Some(false));
     assert_eq!(annotations.destructive_hint, Some(false));
     assert_eq!(annotations.idempotent_hint, Some(true));
     assert_eq!(annotations.open_world_hint, Some(false));
     let help = reopen.compact();
-    assert!(help.contains("project, initiative, sequence, or cycle"));
-    assert!(help.contains("Exact retries return the original result"));
+    assert!(help.contains("project, initiative, sequence, cycle, or task"));
+    assert!(help.contains("byte-equivalent receipt"));
 }
 
 fn discriminator_values<'a>(

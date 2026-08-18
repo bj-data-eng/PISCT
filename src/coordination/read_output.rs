@@ -474,21 +474,38 @@ pub(super) fn render_scope_status(
         scope.current_clean_evidence_count,
         scope.current_changes_requested_evidence_count,
     );
-    if let Some(reopen) = &scope.reopen {
+    if let Some(reconciliation) = &scope.reconciliation {
         let _ = writeln!(
             rendered,
-            "reopen {} generation={} interrupted_stage={} opened_sequence={}",
-            enum_token(reopen.state),
-            reopen.generation,
-            reopen
-                .interrupted_stage
-                .map_or_else(|| "-".to_owned(), enum_token),
-            reopen
-                .opened_sequence
-                .map_or_else(|| "-".to_owned(), |value| value.to_string()),
+            "reconciliation selected={} generation={} opened={} pending_actions={} retained_sibling_receipts={}",
+            reconciliation.selected_path,
+            reconciliation.selected_generation,
+            reconciliation.opened_reconciliation.len(),
+            reconciliation.affected_pending_actions.len(),
+            reconciliation.retained_sibling_receipt_count,
         );
+        for opened in &reconciliation.opened_reconciliation {
+            let _ = writeln!(
+                rendered,
+                "opened_reconciliation {} generation={} state={}",
+                opened.path,
+                opened.document_generation,
+                enum_token(opened.state),
+            );
+        }
+        for action in &reconciliation.affected_pending_actions {
+            let _ = writeln!(
+                rendered,
+                "reconciliation_action {} generation={} action_id={} state={} waits_for={}",
+                action.path,
+                action.action_generation,
+                action.action_id,
+                enum_token(action.state),
+                action.waits_for.join(","),
+            );
+        }
     } else {
-        rendered.push_str("reopen -\n");
+        rendered.push_str("reconciliation -\n");
     }
     append_snapshot(&mut rendered, "accepted", scope.planning.accepted.as_ref());
     append_snapshot(
@@ -758,15 +775,18 @@ impl CompactRead for StatusView {
             "\n{} stage={:?}",
             scope.scope, scope.lifecycle_stage
         );
-        if let Some(reopen) = &scope.reopen {
-            let state = match reopen.state {
-                super::role::ParentReopenStateInput::Incomplete => "incomplete",
-                super::role::ParentReopenStateInput::Eligible => "eligible",
-                super::role::ParentReopenStateInput::Reauthoring => "reauthoring",
-            };
-            let _ = writeln!(output, "reopen={state} generation={}", reopen.generation);
+        if let Some(reconciliation) = &scope.reconciliation {
+            let _ = writeln!(
+                output,
+                "reconciliation={} generation={} opened={} pending_actions={} retained_sibling_receipts={}",
+                reconciliation.selected_path,
+                reconciliation.selected_generation,
+                reconciliation.opened_reconciliation.len(),
+                reconciliation.affected_pending_actions.len(),
+                reconciliation.retained_sibling_receipt_count,
+            );
         } else {
-            output.push_str("reopen=-\n");
+            output.push_str("reconciliation=-\n");
         }
         append_snapshot(&mut output, "accepted", scope.planning.accepted.as_ref());
         append_snapshot(&mut output, "candidate", scope.planning.candidate.as_ref());

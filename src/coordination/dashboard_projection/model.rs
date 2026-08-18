@@ -121,6 +121,7 @@ pub(in crate::coordination) struct DashboardProject {
     pub title: String,
     pub repository_root: String,
     pub lifecycle_stage: Option<String>,
+    pub reconciliation: Option<DashboardReconciliation>,
     pub cycle_declarations: Vec<DashboardCycleDeclaration>,
     pub entities: Vec<DashboardEntity>,
     pub assignments: Vec<DashboardAssignment>,
@@ -143,17 +144,35 @@ pub(in crate::coordination) struct DashboardEntity {
     pub archived: bool,
     pub generation: u64,
     pub revisions: Vec<String>,
-    pub reopen: Option<DashboardReopen>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub(in crate::coordination) struct DashboardReopen {
-    pub state: String,
+pub(in crate::coordination) struct DashboardReconciliation {
+    pub selected_path: String,
     #[serde(serialize_with = "serialize_u64_decimal")]
-    pub generation: u64,
-    pub interrupted_stage: Option<String>,
-    #[serde(serialize_with = "serialize_optional_u64_decimal")]
-    pub opened_sequence: Option<u64>,
+    pub selected_generation: u64,
+    pub opened_reconciliation: Vec<DashboardOpenedReconciliation>,
+    pub affected_pending_actions: Vec<DashboardReconciliationAction>,
+    #[serde(serialize_with = "serialize_u64_decimal")]
+    pub retained_sibling_receipt_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(in crate::coordination) struct DashboardOpenedReconciliation {
+    pub path: String,
+    #[serde(serialize_with = "serialize_u64_decimal")]
+    pub document_generation: u64,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(in crate::coordination) struct DashboardReconciliationAction {
+    pub path: String,
+    #[serde(serialize_with = "serialize_u64_decimal")]
+    pub action_generation: u64,
+    pub action_id: String,
+    pub state: String,
+    pub waits_for: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -261,13 +280,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn issue_and_reopen_u64_values_serialize_as_exact_decimal_strings() {
+    fn issue_and_reconciliation_u64_values_serialize_as_exact_decimal_strings() {
         const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
         let project = DashboardProject {
             path: "P01".to_owned(),
             title: "Project".to_owned(),
             repository_root: "/workspace/project".to_owned(),
             lifecycle_stage: Some("reauthoring".to_owned()),
+            reconciliation: Some(DashboardReconciliation {
+                selected_path: "P01/I01/S01/C01/T01".to_owned(),
+                selected_generation: MAX_SAFE_INTEGER + 3,
+                opened_reconciliation: Vec::new(),
+                affected_pending_actions: Vec::new(),
+                retained_sibling_receipt_count: MAX_SAFE_INTEGER + 4,
+            }),
             cycle_declarations: Vec::new(),
             entities: vec![DashboardEntity {
                 path: "P01".to_owned(),
@@ -277,12 +303,6 @@ mod tests {
                 archived: false,
                 generation: 0,
                 revisions: Vec::new(),
-                reopen: Some(DashboardReopen {
-                    state: "reauthoring".to_owned(),
-                    generation: MAX_SAFE_INTEGER + 3,
-                    interrupted_stage: Some("complete".to_owned()),
-                    opened_sequence: Some(MAX_SAFE_INTEGER + 4),
-                }),
             }],
             assignments: Vec::new(),
             findings: Vec::new(),
@@ -310,11 +330,11 @@ mod tests {
         assert_eq!(json["issues"][0]["comment_count"], "9007199254740992");
         assert_eq!(json["issues"][0]["updated_sequence"], "9007199254740993");
         assert_eq!(
-            json["entities"][0]["reopen"]["generation"],
+            json["reconciliation"]["selected_generation"],
             "9007199254740994"
         );
         assert_eq!(
-            json["entities"][0]["reopen"]["opened_sequence"],
+            json["reconciliation"]["retained_sibling_receipt_count"],
             "9007199254740995"
         );
     }

@@ -18,8 +18,6 @@ use super::{
 };
 use crate::coordination::{
     dashboard::DashboardServer,
-    path::HierarchyPath,
-    role_tests::{complete_project, lifecycle_store},
     store::{CoordinationStore, CoordinationStoreError},
     transaction_boundary::StoreSql as _,
 };
@@ -278,6 +276,76 @@ async fn dashboard_projects_current_eligible_review_and_materialization_facts_re
     assert_eq!(
         before, after,
         "dashboard projection must not write declaration state"
+    );
+}
+
+#[tokio::test]
+async fn dashboard_projection_exposes_bounded_current_reconciliation_read_only() {
+    use crate::coordination::{
+        direct_reopen_tests::{completed_fixture, document_generations},
+        role::direct_reopen_contract::CoordinatorReopenRequest,
+    };
+
+    let (store, workspace, _project, _repository, actor) = completed_fixture(2).await;
+    let selected = "P02/I01/S01/C01/T01";
+    let generation = document_generations(&store, &workspace).await[selected];
+    let receipt = store
+        .direct_reopen(
+            &actor,
+            &workspace,
+            CoordinatorReopenRequest {
+                path: selected.to_owned(),
+                expected_generation: generation,
+                reason: "dashboard reconciliation".to_owned(),
+            },
+        )
+        .await
+        .expect("direct reopen fixture");
+    let before = store
+        .role_projection_bytes()
+        .await
+        .expect("role bytes before");
+
+    let projected = serde_json::to_value(expect_snapshot(&store).await).expect("dashboard JSON");
+    let reconciliation = projected["workspaces"]
+        .as_array()
+        .expect("dashboard workspaces")
+        .iter()
+        .flat_map(|workspace| {
+            workspace["projects"]
+                .as_array()
+                .expect("dashboard projects")
+        })
+        .find(|project| project["path"] == "P02")
+        .expect("reconciliation project")
+        .get("reconciliation")
+        .expect("dashboard reconciliation");
+    assert_eq!(reconciliation["selected_path"], selected);
+    assert_eq!(
+        reconciliation["selected_generation"],
+        receipt.to_generation.to_string()
+    );
+    assert_eq!(
+        reconciliation["opened_reconciliation"]
+            .as_array()
+            .expect("opened reconciliation rows")
+            .len(),
+        receipt.opened_reconciliation.len()
+    );
+    assert_eq!(
+        reconciliation["affected_pending_actions"]
+            .as_array()
+            .expect("affected pending actions")
+            .len(),
+        receipt.reseeded_actions.len()
+    );
+    assert_eq!(
+        store
+            .role_projection_bytes()
+            .await
+            .expect("role bytes after"),
+        before,
+        "dashboard projection must remain read-only"
     );
 }
 
@@ -675,27 +743,6 @@ async fn dashboard_issue_projection_isolates_projects_and_hierarchy_scope() {
 }
 
 #[tokio::test]
-async fn dashboard_reopen_projection_matches_status_for_p_i_s_c_t() {
-    let (store, workspace, project, repository) = lifecycle_store().await;
-    let paths = [
-        "P02",
-        "P02/I01",
-        "P02/I01/S01",
-        "P02/I01/S01/C01",
-        "P02/I01/S01/C01/T01",
-    ];
-
-    for path in paths {
-        assert_dashboard_reopen_matches_status(&store, &workspace.to_string(), path).await;
-    }
-
-    complete_project(&store, &workspace, &project, &repository).await;
-    for path in paths {
-        assert_dashboard_reopen_matches_status(&store, &workspace.to_string(), path).await;
-    }
-}
-
-#[tokio::test]
 async fn dashboard_issue_projection_rejects_corrupt_rows_without_partial_output() {
     for corruption in ["issue_id", "path", "title", "revision"] {
         let store = empty_store_with_projects(1).await;
@@ -901,57 +948,6 @@ async fn dashboard_issue_projection_rejects_control_character_title_at_rank_101(
             CoordinationStoreError::CorruptPlanningData(_)
         ))
     ));
-}
-
-async fn assert_dashboard_reopen_matches_status(
-    store: &CoordinationStore,
-    workspace_id: &str,
-    path: &str,
-) {
-    let status = store
-        .lifecycle_status(
-            &crate::coordination::domain::WorkspaceId::parse(workspace_id.to_owned()).unwrap(),
-            &HierarchyPath::parse(path).unwrap(),
-        )
-        .await
-        .expect("scoped status");
-    let mut expected =
-        serde_json::to_value(status.scope.unwrap().reopen).expect("status reopen JSON");
-    if let Some(reopen) = expected.as_object_mut() {
-        reopen.insert(
-            "generation".to_owned(),
-            reopen["generation"].as_u64().unwrap().to_string().into(),
-        );
-        if let Some(opened_sequence) = reopen["opened_sequence"].as_u64() {
-            reopen.insert(
-                "opened_sequence".to_owned(),
-                opened_sequence.to_string().into(),
-            );
-        }
-    }
-    let entity = dashboard_entity_json(store, workspace_id, path).await;
-    assert_eq!(entity["reopen"], expected, "reopen mismatch for {path}");
-}
-
-async fn dashboard_entity_json(
-    store: &CoordinationStore,
-    workspace_id: &str,
-    path: &str,
-) -> serde_json::Value {
-    let snapshot = serde_json::to_value(expect_snapshot(store).await).expect("dashboard JSON");
-    snapshot["workspaces"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|workspace| workspace["workspace_id"] == workspace_id)
-        .unwrap()["projects"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .flat_map(|project| project["entities"].as_array().unwrap())
-        .find(|entity| entity["path"] == path)
-        .cloned()
-        .expect("dashboard entity")
 }
 
 #[tokio::test]

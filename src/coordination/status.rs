@@ -4,11 +4,13 @@ use serde::Serialize;
 use turso::{Database, Error as TursoError, Value, transaction::Transaction};
 
 use super::{
+    direct_reopen_storage,
     domain::WorkspaceId,
     path::HierarchyPath,
     role::control_contract::{
         RecoveryContinuationRequest, RecoveryPageInput, RecoveryRecordView, RecoveryStatusResult,
     },
+    role::direct_reopen_contract::CurrentReconciliationView,
     sha256,
     transaction_boundary::{StoreSql as _, begin_deferred_read},
 };
@@ -57,6 +59,7 @@ struct OrderedRecoveryRecord {
     kind: &'static str,
     path: String,
     detail: String,
+    reconciliation: Option<CurrentReconciliationView>,
 }
 
 pub(super) async fn read_recovery_status(
@@ -153,8 +156,10 @@ async fn read_in_transaction(
                 detail: record.detail.clone(),
             },
             "reconciliation" => RecoveryRecordView::Reconciliation {
-                path: record.path.clone(),
-                detail: record.detail.clone(),
+                reconciliation: record
+                    .reconciliation
+                    .clone()
+                    .expect("reconciliation recovery record carries its typed projection"),
             },
             _ => unreachable!("closed recovery kind"),
         })
@@ -270,19 +275,61 @@ async fn read_git_recoveries(
             },
             path: project.clone(),
             detail,
+            reconciliation: None,
         });
     }
     Ok(result)
 }
 
 async fn read_reconciliations(
-    _transaction: &Transaction<'_>,
-    _workspace_id: &WorkspaceId,
-    _path: &HierarchyPath,
+    transaction: &Transaction<'_>,
+    workspace_id: &WorkspaceId,
+    path: &HierarchyPath,
 ) -> Result<Vec<OrderedRecoveryRecord>, RecoveryReadError> {
-    // T02 has no public direct-reopen status projection. T06 will expose the
-    // bounded direct reconciliation view from the new authority.
-    Ok(Vec::new())
+    let project = project_path(path);
+    let Some(reconciliation) = direct_reopen_storage::current_reconciliation_in_transaction(
+        transaction,
+        workspace_id,
+        &project,
+    )
+    .await
+    .map_err(|error| match error {
+        super::store::CoordinationStoreError::Backend(error) => RecoveryReadError::Backend(error),
+        super::store::CoordinationStoreError::Serialize(error) => {
+            RecoveryReadError::Serialize(error)
+        }
+        error => RecoveryReadError::Corrupt(error.to_string()),
+    })?
+    else {
+        return Ok(Vec::new());
+    };
+    let mut rows = transaction
+        .sql_query(
+            "SELECT last_event_sequence
+             FROM coordination_direct_reopen_currentness_projection
+             WHERE workspace_id = ? AND project_path = ?
+               AND selected_document_currentness = 'current' LIMIT 2",
+            vec![Value::Text(workspace_id.to_string()), Value::Text(project)],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        RecoveryReadError::Corrupt(
+            "current reconciliation disappeared inside one read transaction".to_owned(),
+        )
+    })?;
+    let sequence = public_sequence(row.get::<i64>(0)?, "reconciliation recovery sequence")?;
+    if rows.next().await?.is_some() {
+        return Err(RecoveryReadError::Corrupt(
+            "more than one reconciliation recovery is current for one project".to_owned(),
+        ));
+    }
+    Ok(vec![OrderedRecoveryRecord {
+        sequence,
+        kind: "reconciliation",
+        path: reconciliation.selected_path.clone(),
+        detail: String::new(),
+        reconciliation: Some(reconciliation),
+    }])
 }
 
 fn recovery_cursor(records: &[OrderedRecoveryRecord]) -> Result<u64, RecoveryReadError> {

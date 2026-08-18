@@ -116,40 +116,6 @@ pub struct CoordinatorCreateResult {
     pub target_workspace: WorkspaceProvenanceKey,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CoordinatorReopenRequest {
-    /// Canonical project, initiative, sequence, or cycle path.
-    pub path: String,
-    /// Exact current reopen generation for this parent.
-    #[serde(deserialize_with = "deserialize_public_cursor")]
-    #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
-    pub expected_generation: u64,
-    /// Normalized nonempty reason, bounded to 2,048 UTF-8 bytes at runtime.
-    #[schemars(length(min = 1, max = 2_048))]
-    pub reason: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ParentReopenOperationView {
-    ParentReopened,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CoordinatorReopenResult {
-    pub path: String,
-    pub project_path: String,
-    #[serde(deserialize_with = "deserialize_public_positive")]
-    #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
-    pub generation: u64,
-    #[serde(deserialize_with = "deserialize_public_cursor")]
-    #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
-    pub workspace_cursor: u64,
-    pub operation: ParentReopenOperationView,
-}
-
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -782,6 +748,22 @@ pub(super) mod direct_reopen_contract {
         pub(crate) invalidated_reviews: Vec<InvalidatedReviewView>,
         #[schemars(length(max = 4_096))]
         pub(crate) reseeded_actions: Vec<ReseededActionView>,
+        #[serde(deserialize_with = "deserialize_public_cursor")]
+        #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) retained_sibling_receipt_count: u64,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct CurrentReconciliationView {
+        pub(crate) selected_path: String,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) selected_generation: u64,
+        #[schemars(length(max = 4_096))]
+        pub(crate) opened_reconciliation: Vec<OpenedReconciliationView>,
+        #[schemars(length(max = 4_096))]
+        pub(crate) affected_pending_actions: Vec<ReseededActionView>,
         #[serde(deserialize_with = "deserialize_public_cursor")]
         #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
         pub(crate) retained_sibling_receipt_count: u64,
@@ -1914,9 +1896,18 @@ pub(super) mod control_contract {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
     #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
     pub(crate) enum RecoveryRecordView {
-        Generation { path: String, detail: String },
-        Publication { path: String, detail: String },
-        Reconciliation { path: String, detail: String },
+        Generation {
+            path: String,
+            detail: String,
+        },
+        Publication {
+            path: String,
+            detail: String,
+        },
+        Reconciliation {
+            #[serde(flatten)]
+            reconciliation: super::direct_reopen_contract::CurrentReconciliationView,
+        },
     }
 }
 
@@ -3230,33 +3221,13 @@ pub struct GitOperationStatusView {
     pub attestation_state: Option<PublicationAttestationStateInput>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ParentReopenStateInput {
-    Incomplete,
-    Eligible,
-    Reauthoring,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ParentReopenStatusView {
-    pub state: ParentReopenStateInput,
-    #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
-    pub generation: u64,
-    #[schemars(required)]
-    pub interrupted_stage: Option<LifecycleStageInput>,
-    #[schemars(required, range(min = 1, max = 9_223_372_036_854_775_807_u64))]
-    pub opened_sequence: Option<u64>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScopedStatusView {
     pub scope: String,
     pub lifecycle_stage: LifecycleStageInput,
     #[schemars(required)]
-    pub reopen: Option<ParentReopenStatusView>,
+    pub reconciliation: Option<direct_reopen_contract::CurrentReconciliationView>,
     pub planning: PlanningStatusView,
     pub actions: Vec<ActionStatusView>,
     pub findings: Vec<FindingStatusView>,
@@ -3274,7 +3245,7 @@ pub struct ScopedStatusView {
 pub(super) struct ConcernScopeStatusView {
     pub(super) scope: String,
     pub(super) lifecycle_stage: LifecycleStageInput,
-    pub(super) reopen: Option<ParentReopenStatusView>,
+    pub(super) reconciliation: Option<direct_reopen_contract::CurrentReconciliationView>,
     pub(super) planning: PlanningStatusView,
     pub(super) actions: Vec<ActionStatusView>,
     pub(super) dependency_edges: Vec<DependencyEdgeView>,

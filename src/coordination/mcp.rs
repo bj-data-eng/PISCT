@@ -92,13 +92,12 @@ use super::{
         CoordinatorCreateResult as AllocatedCreateResult, CoordinatorCreationContext,
         CoordinatorEditRequest, CoordinatorEditResult, CoordinatorGenerateRequest,
         CoordinatorPromptRequest, CoordinatorPromptResult, CoordinatorPublishOperation,
-        CoordinatorPublishRequest, CoordinatorReopenRequest, CoordinatorReopenResult,
-        CoordinatorStartRequest, CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult,
-        DocumentReadInput, DocumentSearchInput, DocumentSectionView, DocumentView,
-        GenerationApplyBasis, GenerationMode, GenerationResult, GitEvidenceRequest, ImportResult,
-        OpenDashboardRequest, OperationResult, PromptEnvelope, PromptRequest,
-        PublicationPreparationView, PublicationTargetInput, PurgePreview, RepositoryBasisView,
-        RoleInput, StatusRequest, SubmissionOutcome, VerifyRequest,
+        CoordinatorPublishRequest, CoordinatorStartRequest, CoordinatorSubmitRequest,
+        DashboardInfo, DashboardOpenResult, DocumentReadInput, DocumentSearchInput,
+        DocumentSectionView, DocumentView, GenerationApplyBasis, GenerationMode, GenerationResult,
+        GitEvidenceRequest, ImportResult, OpenDashboardRequest, OperationResult, PromptEnvelope,
+        PromptRequest, PublicationPreparationView, PublicationTargetInput, PurgePreview,
+        RepositoryBasisView, RoleInput, StatusRequest, SubmissionOutcome, VerifyRequest,
         control_contract::{
             AllocationReceipt, AssignmentStateView, AssignmentSummaryView, AvailableCycleView,
             BoundaryChangesReportInput, ChangesRequestedReviewReportInput, CheckoutAffordanceView,
@@ -113,6 +112,7 @@ use super::{
             ReviewReceiptDisposition, ReviewReceiptKind, ReviewReceiptView, SubmissionDisposition,
             SubmissionOutcomeInput, SubmissionReceipt, SubmittedOperation, VerificationReceipt,
         },
+        direct_reopen_contract::{CoordinatorReopenRequest, CoordinatorReopenResult},
     },
     store::{CoordinationStore, CoordinationStoreError},
     tool_registry::{ToolHelpRequest, ToolHelpView, ToolName},
@@ -1751,7 +1751,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Open one eligible completed P/I/S/C parent for scoped additive reauthoring with an exact generation guard and receipt-backed retry.",
+        description = "Directly reopen one closed P/I/S/C/T generation, preserve unaffected siblings, and return the complete selective reconciliation receipt.",
         output_schema = read_output_schema::<CoordinatorReopenResult>(),
         annotations(
             read_only_hint = false,
@@ -1763,12 +1763,21 @@ impl CoordinationService {
     pub(super) async fn coordinator_reopen(
         &self,
         Parameters(request): Parameters<CoordinatorReopenRequest>,
-        _metadata: CallerMetadata,
-    ) -> Result<Json<CoordinatorReopenResult>, ToolError> {
-        let _ = request;
-        Err(invalid(
-            "direct reopen lifecycle transition is not installed until P09-C06-T03",
-        ))
+        metadata: CallerMetadata,
+    ) -> Result<CallToolResult, ToolError> {
+        let command = super::reopen_contracts::NormalizedReopenCommand::normalize(request.clone())
+            .map_err(|error| direct_reopen_error(error.into(), None))?;
+        let path = command.path().clone();
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(caller_workspace_error)?;
+        let runtime = self.resolve_workspace_runtime(&caller, &path).await?;
+        let result = self
+            .store
+            .direct_reopen(caller.provenance_key(), runtime.workspace_id(), request)
+            .await
+            .map_err(|error| direct_reopen_error(error, Some(&path)))?;
+        closed_structured_response(&result).map_err(ToolError::Protocol)
     }
 
     #[tool(
@@ -4340,6 +4349,16 @@ impl ServerHandler for CoordinationService {
                 return status_invalid_input_response(error).map(Into::into);
             }
         }
+        if request.name == "coordinator_reopen" {
+            let arguments = request.arguments.clone().unwrap_or_default();
+            if let Err(error) = serde_json::from_value::<CoordinatorReopenRequest>(
+                serde_json::Value::Object(arguments),
+            ) {
+                return direct_reopen_invalid_input(error)
+                    .into_call_tool_result()
+                    .map(Into::into);
+            }
+        }
         if !matches!(request.name.as_ref(), "commit_validate" | "tool_help") {
             let workspace = match CallerWorkspace::resolve(&admission).await {
                 Ok(workspace) => workspace,
@@ -5330,6 +5349,50 @@ fn control_failure(
         path: path.map(ToString::to_string),
         recovery,
     }))
+}
+
+fn direct_reopen_invalid_input(error: impl ToString) -> ToolError {
+    control_failure("invalid_input", error, false, None, None)
+}
+
+fn direct_reopen_error(error: LifecycleError, path: Option<&HierarchyPath>) -> ToolError {
+    match error {
+        LifecycleError::Reopen(error) => {
+            use super::role::direct_reopen_contract::ReopenFailureCode;
+
+            let (code, retryable, recovery) = match error.failure_code() {
+                ReopenFailureCode::InvalidInput => ("invalid_input", false, None),
+                ReopenFailureCode::StaleGeneration => {
+                    ("stale_generation", true, path.map(inspect_recovery))
+                }
+                ReopenFailureCode::ReopenUnavailable => {
+                    ("reopen_unavailable", true, path.map(inspect_recovery))
+                }
+                ReopenFailureCode::RequestTooLarge => ("request_too_large", false, None),
+                ReopenFailureCode::ResponseTooLarge => ("response_too_large", false, None),
+                ReopenFailureCode::BackendError => ("backend_error", true, None),
+                ReopenFailureCode::CorruptLedger => ("corrupt_ledger", false, None),
+            };
+            control_failure(code, error, retryable, path, recovery)
+        }
+        LifecycleError::Store(error) => create_store_error(error, path, None, None),
+        error @ LifecycleError::Backend(_) => {
+            control_failure("backend_error", error, true, path, None)
+        }
+        error @ (LifecycleError::Corrupt(_)
+        | LifecycleError::Serialize(_)
+        | LifecycleError::Model(_)
+        | LifecycleError::ReplayConflict) => {
+            control_failure("corrupt_ledger", error, false, path, None)
+        }
+        error => control_failure(
+            "reopen_unavailable",
+            error,
+            true,
+            path,
+            path.map(inspect_recovery),
+        ),
+    }
 }
 
 fn create_failure(

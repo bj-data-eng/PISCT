@@ -9,19 +9,22 @@ use super::{
     DashboardSnapshotError, ProjectionBudget, dashboard_u64, dashboard_workspace_key,
     model::{
         DashboardAssignment, DashboardCycleDeclaration, DashboardEntity, DashboardFinding,
-        DashboardGeneration, DashboardGit, DashboardIssue, DashboardProject, DashboardReopen,
+        DashboardGeneration, DashboardGit, DashboardIssue, DashboardOpenedReconciliation,
+        DashboardProject, DashboardReconciliation, DashboardReconciliationAction,
         DashboardSnapshot, DashboardWorkspace,
     },
 };
 use crate::coordination::{
-    domain::WorkspaceId,
+    direct_reopen_storage,
     issues::{
         IssueCommentCount, IssueCurrent, IssueCurrentStorage, IssueId, IssuePriority,
         IssueRevision, IssueSequence, IssueState, IssueTitle,
     },
-    lifecycle::{self, LifecycleError},
+    lifecycle,
     path::{EntityKind, HierarchyPath},
-    role::{LifecycleStageInput, ParentReopenStateInput, ParentReopenStatusView},
+    role::direct_reopen_contract::{
+        CurrentReconciliationView, ReconciliationState, ReseededActionState,
+    },
     store::CoordinationStoreError,
     transaction_boundary::StoreSql as _,
 };
@@ -187,6 +190,7 @@ struct SelectedProject {
 #[derive(Default)]
 struct ProjectPayload {
     lifecycle_stage: Option<String>,
+    reconciliation: Option<DashboardReconciliation>,
     accepted_reviews: BTreeMap<String, u64>,
     cycle_declarations: Vec<DashboardCycleDeclaration>,
     entities: Vec<DashboardEntity>,
@@ -243,6 +247,7 @@ impl Selection {
                     title: selected.title,
                     repository_root: selected.repository_root,
                     lifecycle_stage: payload.lifecycle_stage,
+                    reconciliation: payload.reconciliation,
                     cycle_declarations: payload.cycle_declarations,
                     entities: payload.entities,
                     assignments: payload.assignments,
@@ -548,7 +553,7 @@ pub(super) async fn load_snapshot(
     load_lifecycle_stages(&queries, &selection, &mut payloads, budget, field_budget).await?;
     derive_central_loop_facts(&mut payloads, field_budget)?;
     load_cycle_declarations(&queries, &selection, &mut payloads, budget, field_budget).await?;
-    load_reopen_states(&queries, &selection, &mut payloads, budget, field_budget).await?;
+    load_reconciliation_states(&queries, &selection, &mut payloads, budget, field_budget).await?;
     #[cfg(test)]
     if let Some(control) = control.as_mut() {
         control
@@ -633,7 +638,6 @@ async fn load_entities(
                 archived: row.get::<i64>(7)? != 0,
                 generation: dashboard_u64(row.get::<i64>(8)?, "document generation")?,
                 revisions: Vec::new(),
-                reopen: None,
             },
         });
     }
@@ -2206,54 +2210,39 @@ async fn load_cycle_declarations(
     Ok(())
 }
 
-fn reopen_state_text(state: ParentReopenStateInput) -> &'static str {
-    match state {
-        ParentReopenStateInput::Incomplete => "incomplete",
-        ParentReopenStateInput::Eligible => "eligible",
-        ParentReopenStateInput::Reauthoring => "reauthoring",
+fn dashboard_reconciliation(view: CurrentReconciliationView) -> DashboardReconciliation {
+    DashboardReconciliation {
+        selected_path: view.selected_path,
+        selected_generation: view.selected_generation,
+        opened_reconciliation: view
+            .opened_reconciliation
+            .into_iter()
+            .map(|row| DashboardOpenedReconciliation {
+                path: row.path,
+                document_generation: row.document_generation,
+                state: match row.state {
+                    ReconciliationState::OpenReconciliation => "open_reconciliation".to_owned(),
+                },
+            })
+            .collect(),
+        affected_pending_actions: view
+            .affected_pending_actions
+            .into_iter()
+            .map(|row| DashboardReconciliationAction {
+                path: row.path,
+                action_generation: row.action_generation,
+                action_id: row.action_id,
+                state: match row.state {
+                    ReseededActionState::Pending => "pending".to_owned(),
+                },
+                waits_for: row.waits_for,
+            })
+            .collect(),
+        retained_sibling_receipt_count: view.retained_sibling_receipt_count,
     }
 }
 
-fn lifecycle_stage_input_text(stage: LifecycleStageInput) -> &'static str {
-    match stage {
-        LifecycleStageInput::Directive => "directive",
-        LifecycleStageInput::AuthoredPlanning => "authored_planning",
-        LifecycleStageInput::Reauthoring => "reauthoring",
-        LifecycleStageInput::PlanningReview => "planning_review",
-        LifecycleStageInput::Implementation => "implementation",
-        LifecycleStageInput::TaskReview => "task_review",
-        LifecycleStageInput::HolisticCycleReview => "holistic_cycle_review",
-        LifecycleStageInput::InitiativeSprawlReview => "initiative_sprawl_review",
-        LifecycleStageInput::SemverClassification => "semver_classification",
-        LifecycleStageInput::GeneratedPlanningSnapshot => "generated_planning_snapshot",
-        LifecycleStageInput::AuthorizedPublication => "authorized_publication",
-        LifecycleStageInput::Complete => "complete",
-    }
-}
-
-fn dashboard_reopen(view: ParentReopenStatusView) -> DashboardReopen {
-    DashboardReopen {
-        state: reopen_state_text(view.state).to_owned(),
-        generation: view.generation,
-        interrupted_stage: view
-            .interrupted_stage
-            .map(lifecycle_stage_input_text)
-            .map(str::to_owned),
-        opened_sequence: view.opened_sequence,
-    }
-}
-
-fn lifecycle_projection_error(error: LifecycleError) -> DashboardSnapshotError {
-    match error {
-        LifecycleError::Backend(error) => error.into(),
-        LifecycleError::Store(error) => error.into(),
-        other => corrupt(format!(
-            "dashboard reopen projection disagrees with lifecycle status: {other}"
-        )),
-    }
-}
-
-async fn load_reopen_states(
+async fn load_reconciliation_states(
     queries: &ProjectionQueries<'_>,
     selection: &Selection,
     payloads: &mut [ProjectPayload],
@@ -2261,90 +2250,54 @@ async fn load_reopen_states(
     field_budget: &mut FieldByteBudget,
 ) -> Result<(), DashboardSnapshotError> {
     let sql = format!(
-        r#"{}
-        , latest_decisions AS (
-            SELECT decision.workspace_id, decision.project_path, decision.to_stage,
-                   ROW_NUMBER() OVER (
-                       PARTITION BY decision.workspace_id, decision.project_path
-                       ORDER BY decision.recorded_sequence DESC
-                   ) AS decision_row
-              FROM coordination_lifecycle_decisions decision
-        )
-        SELECT project.workspace_id, project.project_path, project.project_ordinal,
-               decision.to_stage
-          FROM selected_projects project
-          LEFT JOIN latest_decisions decision
-            ON decision.workspace_id = project.workspace_id
-           AND decision.project_path = project.project_path
-           AND decision.decision_row = 1
-         ORDER BY project.project_ordinal"#,
+        "{} SELECT workspace_id, project_path, project_ordinal
+             FROM selected_projects ORDER BY project_ordinal",
         payload_cte(),
     );
     let mut rows = queries
         .query(ProjectionQueryKind::Reopen, &sql, Vec::new())
         .await?;
-    let mut started_projects = BTreeSet::new();
     let mut covered_projects = BTreeSet::new();
     while let Some(row) = rows.next().await? {
         budget.check()?;
-        let project_index = selection.project_index(
-            row.get::<String>(0)?,
-            row.get::<String>(1)?,
-            row.get::<i64>(2)?,
-        )?;
+        let workspace = row.get::<String>(0)?;
+        let project = row.get::<String>(1)?;
+        let project_index =
+            selection.project_index(workspace.clone(), project.clone(), row.get::<i64>(2)?)?;
         if !covered_projects.insert(project_index) {
             return Err(corrupt(
-                "dashboard reopen projection selected a duplicate project",
+                "dashboard reconciliation projection selected a duplicate project",
             ));
         }
-        if let Some(stage) = row.get::<Option<String>>(3)? {
-            lifecycle::parse_stage(&stage).map_err(lifecycle_projection_error)?;
-            started_projects.insert(project_index);
-        }
+        payloads[project_index].reconciliation =
+            direct_reopen_storage::current_reconciliation_for_projection(
+                queries.connection,
+                &workspace,
+                &project,
+            )
+            .await?
+            .map(dashboard_reconciliation);
     }
     if covered_projects.len() != selection.projects.len() {
         return Err(corrupt(
-            "dashboard reopen projection does not cover every selected project",
+            "dashboard reconciliation projection does not cover every selected project",
         ));
     }
-    for (project_index, selected) in selection.projects.iter().enumerate() {
-        budget.check()?;
-        let started = started_projects.contains(&project_index);
-        let workspace_id = started
-            .then(|| WorkspaceId::parse(selected.identity.key.workspace.0.clone()))
-            .transpose()
-            .map_err(|error| {
-                corrupt(format!("dashboard workspace identity is invalid: {error}"))
-            })?;
-        for entity in &mut payloads[project_index].entities {
-            budget.check()?;
-            let path = parse_dashboard_path(&entity.path, "reopen", "entity path")?;
-            let reopen = if path.kind() == EntityKind::Task {
-                None
-            } else if started {
-                lifecycle::dashboard_parent_reopen_status_view(
-                    queries.connection,
-                    workspace_id
-                        .as_ref()
-                        .expect("started dashboard project has a parsed workspace identity"),
-                    &path,
-                )
-                .await
-                .map_err(lifecycle_projection_error)?
-                .map(dashboard_reopen)
-            } else {
-                Some(DashboardReopen {
-                    state: "incomplete".to_owned(),
-                    generation: 0,
-                    interrupted_stage: None,
-                    opened_sequence: None,
-                })
-            };
-            if let Some(reopen) = reopen.as_ref() {
-                field_budget.charge(&reopen.state)?;
-                field_budget.charge_optional(reopen.interrupted_stage.as_deref())?;
+    for payload in payloads.iter() {
+        if let Some(reconciliation) = &payload.reconciliation {
+            field_budget.charge(&reconciliation.selected_path)?;
+            for opened in &reconciliation.opened_reconciliation {
+                field_budget.charge(&opened.path)?;
+                field_budget.charge(&opened.state)?;
             }
-            entity.reopen = reopen;
+            for action in &reconciliation.affected_pending_actions {
+                field_budget.charge(&action.path)?;
+                field_budget.charge(&action.action_id)?;
+                field_budget.charge(&action.state)?;
+                for prerequisite in &action.waits_for {
+                    field_budget.charge(prerequisite)?;
+                }
+            }
         }
     }
     Ok(())

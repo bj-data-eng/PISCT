@@ -28,7 +28,7 @@ fn status_workspace_and_scope_rows_are_bounded_and_line_safe() {
     let scope = ConcernScopeStatusView {
         scope: "P01".to_owned(),
         lifecycle_stage: LifecycleStageInput::Implementation,
-        reopen: None,
+        reconciliation: None,
         planning: PlanningStatusView {
             accepted: None,
             candidate: None,

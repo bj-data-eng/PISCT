@@ -61,6 +61,18 @@ pub(super) mod coordinator_next {
     }
 }
 
+pub(super) mod coordinator_reopen {
+    #[tokio::test]
+    async fn coordinator_reopen_routes_all_pisct_and_returns_complete_receipt() {
+        crate::coordination::mcp::tests::coordinator_reopen::verify_coordinator_reopen_routes_all_pisct_and_returns_complete_receipt().await;
+    }
+
+    #[tokio::test]
+    async fn reopen_boundary_rejects_unknown_null_overflow_without_writes() {
+        crate::coordination::mcp::tests::coordinator_reopen::verify_reopen_boundary_rejects_unknown_null_overflow_without_writes().await;
+    }
+}
+
 pub(super) mod coordinator_create {
     use crate::{CoordinationService, ToolName};
 

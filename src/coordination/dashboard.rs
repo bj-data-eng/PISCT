@@ -15,6 +15,7 @@ use super::{
         ActionStatusView, CoordinatorEditRequest, DashboardInfo, DocumentReadRequest,
         FindingStatusView, GitEvidenceView, GitOperationStatusView, LifecycleStageInput,
         PlanningStatusView, ScopedStatusView, StatusView, WorkspaceStatusView,
+        direct_reopen_contract::CurrentReconciliationView,
     },
     store::CoordinationStore,
 };
@@ -278,6 +279,7 @@ struct DashboardStatusView {
 struct DashboardScopedStatusView {
     scope: String,
     lifecycle_stage: LifecycleStageInput,
+    reconciliation: Option<CurrentReconciliationView>,
     planning: PlanningStatusView,
     actions: Vec<ActionStatusView>,
     findings: Vec<FindingStatusView>,
@@ -293,7 +295,7 @@ impl From<StatusView> for DashboardStatusView {
             let ScopedStatusView {
                 scope,
                 lifecycle_stage,
-                reopen: _,
+                reconciliation,
                 planning,
                 actions,
                 findings,
@@ -309,6 +311,7 @@ impl From<StatusView> for DashboardStatusView {
             DashboardScopedStatusView {
                 scope,
                 lifecycle_stage,
+                reconciliation,
                 planning,
                 actions,
                 findings,
@@ -1573,6 +1576,7 @@ mod tests {
                 "lifecycle_stage",
                 "planning",
                 "publication",
+                "reconciliation",
                 "scope",
             ])
         );

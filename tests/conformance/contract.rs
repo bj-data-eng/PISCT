@@ -141,8 +141,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x034b_d0de_56ac_7808,
-        0x9550_bfad_0bb3_8c62,
+        0x21cb_749d_4e66_0369,
+        0x57fb_8bf5_5e28_0f56,
     ),
     expected_tool(
         "coordinator_start",

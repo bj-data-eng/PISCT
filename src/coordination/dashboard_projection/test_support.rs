@@ -1152,14 +1152,12 @@ pub(super) async fn store_with_canonical_width_boundary_field_bytes(
     ];
     let dependency_fields = [assignment_99.as_str(), assignment_100.as_str()];
     let lifecycle_fields = ["execution"];
-    let reopen_fields = ["incomplete", "incomplete", "incomplete"];
     let fixed_bytes = selection_fields
         .iter()
         .chain(&entity_fields)
         .chain(&assignment_fields)
         .chain(&dependency_fields)
         .chain(&lifecycle_fields)
-        .chain(&reopen_fields)
         .map(|value| value.len())
         .sum::<usize>();
     let filler_bytes = SNAPSHOT_FIELD_BYTE_BUDGET

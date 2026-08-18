@@ -65,10 +65,8 @@ use super::{
     issue_mutation::{IssueCreateBatchEvent, IssueUpdateBatchEvent},
     issues::{IssueId, IssueModelError},
     parent_reauthoring::{
-        AcceptedParentSnapshot, FrozenParentReauthoringAuthority, ParentCompletionEntity,
-        ParentCompletionEvaluator, ParentInterruptedStage, ParentReauthoringCandidateFacts,
-        ParentReauthoringCreatedEntity, ParentReauthoringGeneration,
-        ParentReauthoringGenerationCursor, ParentReauthoringOpenCommand,
+        FrozenParentReauthoringAuthority, ParentInterruptedStage, ParentReauthoringCandidateFacts,
+        ParentReauthoringCreatedEntity, ParentReauthoringGeneration, ParentReauthoringOpenCommand,
         ParentReauthoringReconciliation, ParentReauthoringReturnCommand, ParentReauthoringScope,
         ParentReauthoringSequence, ParentReauthoringSession, ParentReauthoringSessionId,
         ValidatedParentReauthoringCandidate,
@@ -90,11 +88,10 @@ use super::{
     role::{
         ActionInput, ActionStatusView, AssignmentStateInput, AssignmentView,
         ConcernScopeStatusView, DependencyEdgeView, GitOperationKindInput, GitOperationStateInput,
-        GitOperationStatusView, LifecycleStageInput, ParentReopenStateInput,
-        ParentReopenStatusView, PersistedGateView, PlanningReadbackView, PlanningStatusView,
-        PublicationAttestationStateInput, RecoveryStateInput, RepositoryBasisView,
-        ReservationStatusView, ReviewPageInput, RoleInput, ScopedStatusView, SnapshotBasisView,
-        StatusView, SubmissionOutcome, WorkspaceStatusView,
+        GitOperationStatusView, LifecycleStageInput, PersistedGateView, PlanningReadbackView,
+        PlanningStatusView, PublicationAttestationStateInput, RecoveryStateInput,
+        RepositoryBasisView, ReservationStatusView, ReviewPageInput, RoleInput, ScopedStatusView,
+        SnapshotBasisView, StatusView, SubmissionOutcome, WorkspaceStatusView,
         control_contract::{
             AssignmentStateView, AssignmentSummaryView, CheckoutDisposition,
             CheckoutResultAuthority, CoordinatorNextResult, InvalidatedReviewView,
@@ -4618,13 +4615,6 @@ pub(super) fn direct_reseed_action_id(
     )
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the private direct-reopen service is connected to the public route in T06"
-    )
-)]
 fn direct_reopen_affected_paths(path: &HierarchyPath) -> BTreeSet<HierarchyPath> {
     let mut affected = BTreeSet::from([path.clone()]);
     let mut ancestor = path.parent();
@@ -4640,13 +4630,6 @@ fn direct_reopen_affected_paths(path: &HierarchyPath) -> BTreeSet<HierarchyPath>
     affected
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the private direct-reopen service is connected to the public route in T06"
-    )
-)]
 async fn reject_changed_direct_reopen_retry(
     connection: &Connection,
     lookup: &DirectReopenReceiptLookup,
@@ -4675,13 +4658,6 @@ async fn reject_changed_direct_reopen_retry(
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the private direct-reopen service is connected to the public route in T06"
-    )
-)]
 async fn direct_closed_generation(
     connection: &Connection,
     workspace_id: &WorkspaceId,
@@ -4789,13 +4765,6 @@ async fn active_direct_reopen_selected_path(
     Ok(Some(selected))
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the private direct-reopen service is connected to the public route in T06"
-    )
-)]
 async fn prepare_direct_reopen_receipt(
     connection: &Connection,
     workspace_id: &WorkspaceId,
@@ -4973,13 +4942,6 @@ async fn prepare_direct_reopen_receipt(
 }
 
 impl CoordinationStore {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the private direct-reopen service is connected to the public route in T06"
-        )
-    )]
     pub(super) async fn direct_reopen(
         &self,
         actor_workspace: &WorkspaceProvenanceKey,
@@ -7948,13 +7910,10 @@ impl CoordinationStore {
         }
         let planning_state =
             planning_projection_state(&transaction, workspace_id, &project).await?;
-        let reopen = parent_reopen_status_view(
+        let reconciliation = super::direct_reopen_storage::current_reconciliation_in_transaction(
             &transaction,
             workspace_id,
-            scope,
-            &project,
-            stage,
-            &planning_state,
+            &project.to_string(),
         )
         .await?;
         let planning = planning_status_view(&planning_state);
@@ -7973,7 +7932,7 @@ impl CoordinationStore {
             scope: Some(ScopedStatusView {
                 scope: scope.to_string(),
                 lifecycle_stage: stage.into(),
-                reopen,
+                reconciliation,
                 planning,
                 actions: action_views,
                 findings: review_status.findings,
@@ -8018,13 +7977,10 @@ impl CoordinationStore {
         }
         let planning_state =
             planning_projection_state(&transaction, workspace_id, &project).await?;
-        let reopen = parent_reopen_status_view(
+        let reconciliation = super::direct_reopen_storage::current_reconciliation_in_transaction(
             &transaction,
             workspace_id,
-            scope,
-            &project,
-            stage,
-            &planning_state,
+            &project.to_string(),
         )
         .await?;
         let review_status = read_review_status_in_transaction(
@@ -8038,7 +7994,7 @@ impl CoordinationStore {
         let result = ConcernScopeStatusView {
             scope: scope.to_string(),
             lifecycle_stage: stage.into(),
-            reopen,
+            reconciliation,
             planning: planning_status_view(&planning_state),
             actions: action_views,
             dependency_edges,
@@ -14866,124 +14822,6 @@ async fn require_entity_exists(
     } else {
         Err(LifecycleError::UnknownScope(scope.clone()))
     }
-}
-
-async fn parent_reopen_status_view(
-    connection: &Connection,
-    workspace_id: &WorkspaceId,
-    scope: &HierarchyPath,
-    project: &HierarchyPath,
-    stage: LifecycleStage,
-    planning: &PlanningProjectionState,
-) -> Result<Option<ParentReopenStatusView>, LifecycleError> {
-    if scope.kind() == EntityKind::Task {
-        return Ok(None);
-    }
-
-    let mut entity_rows = connection
-        .sql_query(
-            "SELECT entity_id, archived FROM coordination_entity_projection
-             WHERE workspace_id = ? AND canonical_path = ? LIMIT 2",
-            vec![
-                Value::Text(workspace_id.to_string()),
-                Value::Text(scope.to_string()),
-            ],
-        )
-        .await?;
-    let entity_row = entity_rows
-        .next()
-        .await?
-        .ok_or_else(|| LifecycleError::UnknownScope(scope.clone()))?;
-    EntityId::parse(entity_row.get::<String>(0)?)?;
-    let archived = entity_row.get::<i64>(1)? != 0;
-    if entity_rows.next().await?.is_some() {
-        return Err(LifecycleError::Corrupt(
-            "parent reopen status target identity is ambiguous".into(),
-        ));
-    }
-
-    // P09-C06-T02 removes the P08 parent-session catalog before T03 installs
-    // the direct live transition. Until then status can report eligibility,
-    // but there is no executable session or generation authority to consult.
-    let current_generation = 0;
-    ParentReauthoringGenerationCursor::new(current_generation)?;
-
-    if scope.kind() == EntityKind::Project && stage != LifecycleStage::Complete {
-        return Ok(Some(ParentReopenStatusView {
-            state: ParentReopenStateInput::Incomplete,
-            generation: current_generation,
-            interrupted_stage: None,
-            opened_sequence: None,
-        }));
-    }
-
-    let accepted = if let Some(snapshot) = planning.accepted.as_ref() {
-        let mut member_rows = connection
-            .sql_query(
-                "SELECT entity_path FROM coordination_snapshot_revisions
-                 WHERE snapshot_id = ? ORDER BY entity_path",
-                vec![Value::Text(snapshot.id.to_string())],
-            )
-            .await?;
-        let mut members = Vec::new();
-        while let Some(member) = member_rows.next().await? {
-            members.push(HierarchyPath::parse(&member.get::<String>(0)?)?);
-        }
-        Some(
-            AcceptedParentSnapshot::new(
-                workspace_id.clone(),
-                snapshot.id.clone(),
-                snapshot.digest.clone(),
-                members,
-            )
-            .map_err(LifecycleError::ParentReauthoring)?,
-        )
-    } else {
-        None
-    };
-    let completion_actions =
-        parent_reauthoring_mutation::completion_actions(connection, workspace_id, project).await?;
-    let entity = ParentCompletionEntity::new(workspace_id.clone(), scope.clone(), archived);
-    let state = if ParentCompletionEvaluator::evaluate(
-        workspace_id,
-        scope,
-        Some(&entity),
-        accepted.as_ref(),
-        Some(stage),
-        &completion_actions,
-    )
-    .is_ok()
-    {
-        ParentReopenStateInput::Eligible
-    } else {
-        ParentReopenStateInput::Incomplete
-    };
-    Ok(Some(ParentReopenStatusView {
-        state,
-        generation: current_generation,
-        interrupted_stage: None,
-        opened_sequence: None,
-    }))
-}
-
-pub(in crate::coordination) async fn dashboard_parent_reopen_status_view(
-    connection: &Connection,
-    workspace_id: &WorkspaceId,
-    scope: &HierarchyPath,
-) -> Result<Option<ParentReopenStatusView>, LifecycleError> {
-    if scope.kind() == EntityKind::Task {
-        return Ok(None);
-    }
-    let project = project_of(scope);
-    let stage = project_stage(connection, workspace_id, &project)
-        .await?
-        .ok_or_else(|| {
-            LifecycleError::Corrupt(format!(
-                "dashboard reopen scope '{scope}' belongs to a started project without a lifecycle decision"
-            ))
-        })?;
-    let planning = planning_projection_state(connection, workspace_id, &project).await?;
-    parent_reopen_status_view(connection, workspace_id, scope, &project, stage, &planning).await
 }
 
 async fn workspace_status_by_id(
