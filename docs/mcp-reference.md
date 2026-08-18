@@ -85,7 +85,7 @@ resource/list results also carry `ttlMs: 0` and `cacheScope: "private"`.
 | `coordinator_next` | Return or reserve the next dependency-eligible action. |
 | `coordinator_prompt` | Compile the frozen coordinator prompt for one path. |
 | `coordinator_create` | Allocate one server-owned project or authorized child path. |
-| `coordinator_reopen` | Open one eligible completed P/I/S/C parent for scoped additive reauthoring with exact generation and retry guards. |
+| `coordinator_reopen` | Directly reuse one closed P/I/S/C/T generation with selective reconciliation and exact retry guards. |
 | `coordinator_edit` | Atomically edit structured sections and action dependencies. |
 | `coordinator_publish` | Publish a revision or snapshot, or prepare and attest a publication operation. |
 | `coordinator_verify` | Run and persist coordinator-owned verification evidence. |
@@ -164,42 +164,38 @@ a ready declaration's exact guarded `materialize_cycle` request for
 `coordinator_create`; the 28-tool catalog has no separate availability or
 materialization operation.
 
-## Completed-Parent Reauthoring
+## Direct PISCT Reuse
 
-`coordinator_reopen` accepts a closed request containing one canonical P/I/S/C
-`path`, the current nonnegative `expected_generation` from scoped
-`coordinator_status`, and a normalized nonempty `reason` of at most 2,048 UTF-8
-bytes. A task path, incomplete or archived parent, stale generation, foreign
-workspace, active reauthoring session, or checked-out/blocked project assignment
-is rejected without lifecycle, allocation, or session effect.
+`coordinator_reopen` accepts exactly one canonical P/I/S/C/T `path`, its current
+positive `expected_generation`, and a normalized nonempty `reason` of at most
+2,048 UTF-8 bytes. The result is one closed structured `reopened` receipt with
+`kind`, selected from/to generations, `opened_reconciliation`,
+`invalidated_reviews`, `reseeded_actions`, the exact
+`retained_sibling_receipt_count`, project path, and unchanged workspace cursor.
+The three bounded collections contain at most 4,096 rows each.
 
-Success opens one receipt-backed, parent-scoped reauthoring session, advances
-that parent's reopen generation once, sets project lifecycle to `reauthoring`,
-and returns `parent_reopened` with the unchanged hierarchy allocation cursor.
-Receipt lookup precedes live guards: an exact normalized retry returns the
-original byte-equivalent result even after later lifecycle progress, while a
-changed request must satisfy current state and a stale request returns
-`stale_generation` without effect.
+Direct reuse preserves immutable documents, reviews, Git spans, allocations,
+and publications. It makes only the selected current document generation stale,
+opens only containing C/I/P reconciliation, invalidates only the affected
+closure, and retains unrelated accepted sibling receipts. Task reuse reseeds
+fresh task-scoped implementation/review without parent implementation. Sequence
+reuse returns to reviewed graph authoring and rejects edits to materialized
+declarations; its next candidate must pass planning review.
 
-Call `coordinator_next` at the reopened parent or project and then
-`coordinator_prompt`. The frozen scope permits one complete additive descendant
-branch. P requires `I/S/C/T`, I requires `S/C/T`,
-S requires `C/T`, and C requires `T`. The author must publish a complete
-replacement planning snapshot. Replacement planning review and reconciliation
-preserve unaffected accepted history, create work for new tasks, and reopen the
-affected closure: cycle holistic review, containing initiative sprawl/SemVer,
-project generation, and authorized publication as applicable. Publication still
-requires its ordinary explicit authority; reopen and implementation operations
-cannot publish.
+Receipt lookup precedes live guards. Preserve the normalized request until its
+response is confirmed: an exact retry returns the original byte-equivalent
+receipt after progress and restart. A changed request for an occupied path and
+generation returns non-retryable `coordination_rejected`. A stale generation or
+currently conflicting reconciliation returns `stale_generation` or
+`reopen_unavailable` with a scoped inspection recovery. Invalid, foreign,
+archived, corrupt, oversized, or nonterminal requests write nothing.
 
-For repeated eligible one-task briefs, reuse one persistent project. Normalize
-the accepted brief, reopen the smallest appropriate completed P/I/S/C parent,
-author one complete single-task descendant branch, review the replacement,
-execute only new or affected work, and complete authorized publication. Prior
-briefs, revisions, reviews, Git evidence, allocations, and publications remain
-immutable history. An issue can inform this resolution, but issue text is not
-implementation authority; first resolve it into canonical planning or the
-eligible normalized brief.
+Reclosure uses ordinary fresh actions in dependency order: replacement planning
+review where required, selected task work and task review, containing cycle and
+initiative/project boundary reviews, generated planning, and explicit authorized publication.
+Direct reuse never implies authoring, implementation,
+review, or publication authority. Purge removes its ledger and projection rows
+with the workspace incarnation.
 
 ## First-Class Issues
 

@@ -329,12 +329,8 @@ async function main() {
     });
     assert.match(projectedIssue.updated_sequence, /^[1-9][0-9]*$/u);
     assert.equal(JSON.stringify(project.issues).includes("authored body"), false);
-    assert.deepEqual(project.entities[0].reopen, {
-      state: "incomplete",
-      generation: "0",
-      interrupted_stage: null,
-      opened_sequence: null
-    });
+    assert.equal(project.reconciliation, null);
+    assert.equal(JSON.stringify(project.entities).includes("reopen"), false);
     process.stdout.write(`${url}\n`);
   } finally {
     await cleanup();

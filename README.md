@@ -41,7 +41,7 @@ See [coordination authority](docs/coordination-authority.md), the
 
 The current local schema identity is `surgeist-agent:coordination:v8`, with
 compiled schema contract digest
-`sha256:17d9c371e8f6e8dbe0750bb18088c3312de7f9eb2823d8ece833e0c08f7d6306`.
+`sha256:1d3020f917b32902b95f090dc4763444a200695ccd7eb09178d3b87f5646d633`.
 A completely absent database family initializes directly as that exact catalog.
 Every pre-v8, partial, extra, altered, future, unavailable, or corrupt family
 fails closed without migration, reset, overwrite, or a published store/runtime
@@ -245,34 +245,34 @@ Creating, editing, commenting on, transitioning, or resolving an issue does not 
 block, reopen, invalidate, or otherwise drive lifecycle, assignment, planning
 review, finding, or action-eligibility state.
 
-### Completed-Parent Reauthoring
+### Direct PISCT Reuse And Selective Reclosure
 
-`coordinator_reopen` explicitly reopens one active completed project,
-initiative, sequence, or cycle for scoped additive planning. Tasks are never
-structural parents. The request uses the generation from scoped
-`coordinator_status`; an exact normalized retry returns the original
-byte-equivalent result, while a changed or stale request has no effect. A
-successful reopen creates one parent-scoped reauthoring session and makes the
-ordinary coordinator author action eligible.
+`coordinator_reopen` directly reuses exactly one closed project, initiative,
+sequence, cycle, or task generation. Its closed request is `path`, positive
+`expected_generation`, and a normalized nonempty `reason`. The complete
+structured receipt identifies the selected kind and generation, containing
+P/I/C reconciliation, invalidated reviews, deterministically reseeded actions,
+and the exact `retained_sibling_receipt_count`. It never allocates a hierarchy
+path, rewrites a document or Git object, or grants publication authority.
 
-Reauthoring must add a complete descendant branch beneath the reopened parent:
-`I/S/C/T` for P, `S/C/T` for I, `C/T` for S, or `T` for C. The author publishes
-a complete replacement planning snapshot, a planning reviewer decides that
-replacement, and reconciliation preserves unaffected accepted history while
-reopening only the affected closure. New or changed task work and the required
-cycle holistic, initiative sprawl/SemVer, generation, and authorized-publication
-actions then complete through the normal lifecycle. Publication authority is
-still explicit; reopening or implementation authority never grants it.
+History stays immutable. Direct reuse marks only the selected current document
+generation stale, opens only the containing C/I/P reconciliation required by
+that selection, invalidates the exact affected closure, and preserves unrelated
+accepted siblings. A reopened task returns to fresh task-scoped work; it does
+not create parent implementation. A reopened sequence returns to reviewed
+sequence authoring, may change only declarations that have not materialized,
+and must carry its next immutable candidate through planning review.
 
-For a continuing stream of eligible one-task briefs, keep one persistent
-project instead of replacing it. Normalize each accepted brief, reopen the
-smallest appropriate completed P/I/S/C parent, author one complete single-task
-descendant branch, review the replacement snapshot, execute and review the
-affected work, and complete authorized publication. Every earlier brief,
-revision, review, Git span, allocation, and publication remains immutable
-history.
+Use the exact generation from fresh scoped status. Preserve the normalized
+request until success is confirmed: an exact retry returns the byte-equivalent
+receipt even after restart or later progress. A changed occupied request returns
+non-retryable `coordination_rejected`; `stale_generation` or
+`reopen_unavailable` requires fresh scoped inspection before rebuilding intent.
+Reclose through fresh planning review where required, affected task and boundary
+reviews in dependency order, generation, and explicit authorized publication.
+Purge removes the whole workspace incarnation, including direct-reopen receipts.
 
-### Dashboard Issue And Reopen Readback
+### Dashboard Issue And Reconciliation Readback
 
 The dashboard projects current issue summaries separately from review findings.
 It sorts the complete selected set by state (`blocked`, `in_progress`, `open`,
@@ -283,11 +283,12 @@ exact pre-bound totals and truncation. Summaries contain attachment, title,
 state, priority, revision, comment count, and updated sequence; complete current
 content, mutation guards, and activity remain in `issue_read`.
 
-Selected P/I/S/C items show current reopen eligibility, generation, and active
-session state. Tasks and ineligible states are explicit and non-actionable.
-These issue and reopen views are loopback and read-only; issue/reopen writes
-remain MCP-only. The existing coordinator document edit and revision-publication
-dashboard routes are preserved and do not gain issue or reopen authority.
+The selected project shows bounded current reconciliation facts: selected path
+and generation, open ancestor reconciliation, affected pending actions, and the
+retained sibling count. It exposes no reopen eligibility or mutation affordance.
+These issue and reconciliation views are loopback and read-only;
+`coordinator_reopen` remains MCP-only. Existing coordinator document edit and
+revision-publication routes are preserved and gain no reopen authority.
 
 The `dashboard_open` tool returns a service-owned loopback URL. A scoped URL
 contains one full workspace provenance key, one project path, and one focus
@@ -321,7 +322,7 @@ cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 checks/conformance-comprehensive
 checks/conformance-stress
 checks/node-tests
-checks/guidance-validation 23a6fe515dcfaca4cfdc499bc336f6b3a9e25efa
+checks/guidance-validation 4ad37c5b1067d5e2ce530326991b0ed6f2fcf9d3
 checks/plugin-validation
 cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
 cargo build --offline --locked --release --bin surgeist-agent-mcp
@@ -359,4 +360,6 @@ bundled guidance, tests, and its independent `main` candidate. This change stays
 inside that crate boundary: it adds no product-facade composition, generated
 product API artifact, dependency, or later-cycle presentation conversion. The
 public exhaustive `ToolName` enum now exposes the exact 28-operation surface,
-including the four final issue operations.
+including the four issue operations and direct P/I/S/C/T reuse. Root Surgeist
+owns facade composition and generated product API artifacts; this standalone
+leaf changes neither.

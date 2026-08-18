@@ -113,8 +113,8 @@
     .search-result { padding: 9px; border-top: 1px solid var(--line); }
     .search-result:first-child { border-top: 0; }
     .search-result p { margin: 4px 0 0; color: var(--muted); }
-    .reopen-summary { margin-bottom: 10px; }
-    .reopen-summary .tool-body { display: grid; gap: 5px; }
+    .reconciliation-summary { margin-bottom: 10px; }
+    .reconciliation-summary .tool-body { display: grid; gap: 5px; }
     .issue-controls { flex-wrap: wrap; }
     .issue-controls label { min-width: 150px; display: flex; align-items: center; gap: 7px; }
     .issue-controls select { width: auto; min-width: 126px; }
@@ -394,10 +394,10 @@
           const presentation = statusLabel(active.state);
           refs.badges.append(badge(presentation.label, presentation.variant));
         }
-        if (entity) {
-          const reopen = routing.reopenPresentation(entity);
-          refs.badges.append(badge("Reopen · " + reopen.label, reopen.active ? "in_progress" : reopen.state));
-          if (reopen.generation !== null) refs.badges.append(badge("Generation " + reopen.generation));
+        const reconciliation = routing.reconciliationPresentation(state.project);
+        if (reconciliation.state === "reconciling") {
+          refs.badges.append(badge(reconciliation.label, "in_progress"));
+          refs.badges.append(badge("Selected generation " + reconciliation.selectedGeneration));
         }
       }
 
@@ -693,19 +693,26 @@
 
       function renderIssues() {
         const shell = el("div");
-        const entity = state.project.entities.find((item) => item.path === state.entityPath);
-        const reopen = routing.reopenPresentation(entity);
-        const reopenSummary = el("div", "surface reopen-summary");
-        const reopenToolbar = el("div", "toolbar");
-        reopenToolbar.append(el("strong", "", "Selected item reopening"));
-        reopenToolbar.append(el("span", "spacer"));
-        reopenToolbar.append(badge(reopen.label, reopen.active ? "in_progress" : reopen.state));
-        if (reopen.generation !== null) reopenToolbar.append(badge("Generation " + reopen.generation));
-        const reopenBody = el("div", "tool-body");
-        reopenBody.append(el("div", "", reopen.detail));
-        reopenBody.append(el("div", "code", "Read-only dashboard status · reopen mutations use MCP"));
-        reopenSummary.append(reopenToolbar, reopenBody);
-        shell.append(reopenSummary);
+        const reconciliation = routing.reconciliationPresentation(state.project);
+        const reconciliationSummary = el("div", "surface reconciliation-summary");
+        const reconciliationToolbar = el("div", "toolbar");
+        reconciliationToolbar.append(el("strong", "", "Direct-reopen reconciliation"));
+        reconciliationToolbar.append(el("span", "spacer"));
+        reconciliationToolbar.append(badge(
+          reconciliation.label,
+          reconciliation.state === "reconciling" ? "in_progress" : ""
+        ));
+        const reconciliationBody = el("div", "tool-body");
+        reconciliationBody.append(el("div", "", reconciliation.detail));
+        if (reconciliation.state === "reconciling") {
+          reconciliationBody.append(el("div", "code",
+            reconciliation.openedCount + " open ancestors · "
+            + reconciliation.pendingCount + " affected pending actions · "
+            + reconciliation.retainedSiblingCount + " retained sibling receipts"));
+        }
+        reconciliationBody.append(el("div", "code", "Bounded read-only recovery facts · mutations use MCP"));
+        reconciliationSummary.append(reconciliationToolbar, reconciliationBody);
+        shell.append(reconciliationSummary);
 
         const issueSurface = el("div", "surface");
         const controls = el("div", "toolbar issue-controls");

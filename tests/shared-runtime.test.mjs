@@ -294,6 +294,29 @@ test("two stdio clients share one coordination service and recover after leader 
     ].sort()
   );
   assert.equal(leaderTools.some((tool) => tool.name === "sequence_availability"), false);
+  const directReopen = leaderTools.find((tool) => tool.name === "coordinator_reopen");
+  assert.deepEqual(Object.keys(directReopen.inputSchema.properties).sort(), [
+    "expected_generation", "path", "reason"
+  ]);
+  assert.deepEqual(directReopen.inputSchema.required.sort(), [
+    "expected_generation", "path", "reason"
+  ]);
+  assert.equal(directReopen.inputSchema.additionalProperties, false);
+  assert.equal(directReopen.inputSchema.properties.expected_generation.minimum, 1);
+  assert.equal(directReopen.inputSchema.properties.expected_generation.maximum, 9223372036854776000);
+  assert.equal(directReopen.inputSchema.properties.reason.minLength, 1);
+  assert.equal(directReopen.inputSchema.properties.reason.maxLength, 2048);
+  assert.deepEqual(Object.keys(directReopen.outputSchema.properties).sort(), [
+    "from_generation", "invalidated_reviews", "kind", "opened_reconciliation",
+    "operation", "path", "project_path", "reseeded_actions",
+    "retained_sibling_receipt_count", "to_generation", "workspace_cursor"
+  ]);
+  assert.deepEqual(directReopen.outputSchema.required.sort(),
+    Object.keys(directReopen.outputSchema.properties).sort());
+  assert.equal(directReopen.outputSchema.additionalProperties, false);
+  for (const field of ["opened_reconciliation", "invalidated_reviews", "reseeded_actions"]) {
+    assert.equal(directReopen.outputSchema.properties[field].maxItems, 4096);
+  }
   assert.equal(leaderResources.length, 1);
   assert.deepEqual(followerResources, leaderResources);
   const resourceUri = leaderResources[0].uri;

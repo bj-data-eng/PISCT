@@ -56,16 +56,16 @@ remain owned by cursor-pinned
 `issue_read`.
 
 P/I/S/C/T selection filters issue summaries by parsed hierarchy scope without
-merging them into findings. Selected P/I/S/C lifecycle summaries show reopen
-eligibility, current generation, interrupted stage, and active-session sequence;
-tasks have no reopen state and ineligible states are non-actionable. The
-dashboard preserves numeric hierarchy order and renders the exact decimal
-counters supplied by the projection.
+merging them into findings. The selected project may expose one bounded current
+direct-reopen reconciliation: selected path/generation, open containing C/I/P
+rows, affected pending actions, and retained sibling-receipt count. Decimal
+counters remain strings so values above JavaScript's safe integer range render
+exactly. The dashboard exposes no reopen request or eligibility affordance.
 
-The issue and reopen presentation is read-only and loopback-only. It adds no
-issue or reopen mutation endpoint: `issue_create` and `issue_update` own atomic
+The issue and reconciliation presentation is read-only and loopback-only. It
+adds no issue or reopen mutation endpoint: `issue_create` and `issue_update` own atomic
 issue mutation,
-`coordinator_reopen` owns explicit completed-parent reopening, and neither is
+`coordinator_reopen` owns direct P/I/S/C/T reuse, and neither is
 available through dashboard HTTP. Existing coordinator document edit and
 revision-publication routes remain unchanged. `coordinator_reopen`,
 `issue_create`, `issue_search`, `issue_read`, and `issue_update` belong to the

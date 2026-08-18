@@ -47,7 +47,7 @@ const CONCISE_DOCUMENT_EVIDENCE_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=c
 const ATOMIC_ISSUE_LOG_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=atomic-issue-log-transport cargo test --offline --locked \
 --test mcp_conformance fast -- --exact --nocapture";
 
-const IMPERATIVE_OVERLAYS: [ImperativeScenario; 13] = [
+const IMPERATIVE_OVERLAYS: [ImperativeScenario; 14] = [
     ImperativeScenario {
         id: super::generated_lifecycle_runner::GENERATED_SCENARIO_ID,
         minimum_tier: super::scenario_model::Tier::Comprehensive,
@@ -78,6 +78,10 @@ const IMPERATIVE_OVERLAYS: [ImperativeScenario; 13] = [
     },
     ImperativeScenario {
         id: super::reviewed_sequence_transport::SCENARIO_ID,
+        minimum_tier: super::scenario_model::Tier::Fast,
+    },
+    ImperativeScenario {
+        id: super::direct_reopen_transport::SCENARIO_ID,
         minimum_tier: super::scenario_model::Tier::Fast,
     },
     ImperativeScenario {
@@ -208,6 +212,9 @@ fn run_imperative_overlay(_authority: &ValidatedDispatch, id: &str) {
         }
         super::reviewed_sequence_transport::SCENARIO_ID => {
             super::reviewed_sequence_transport::run().unwrap_or_else(|error| panic!("{error}"));
+        }
+        super::direct_reopen_transport::SCENARIO_ID => {
+            super::direct_reopen_transport::run().unwrap_or_else(|error| panic!("{error}"));
         }
         "legacy-comprehensive-observability" => {
             run_v8_observability_replacement();

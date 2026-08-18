@@ -5,6 +5,7 @@
 
 mod client;
 mod contract;
+mod direct_reopen_transport;
 mod error;
 mod fixture;
 mod fixture_authority;

@@ -65,60 +65,36 @@
     return viewportWidth <= 680 ? "narrow" : "wide";
   }
 
-  function reopenPresentation(entity) {
-    var kind = String(entity && entity.kind || "item").toLowerCase();
-    var reopen = entity && entity.reopen;
-    if (kind === "task" || !reopen) {
+  function reconciliationPresentation(project) {
+    var reconciliation = project && project.reconciliation;
+    if (!reconciliation) {
       return {
-        state: "not_available",
-        label: "Not available",
-        detail: kind === "task"
-          ? "Tasks are leaf items and cannot be reopened."
-          : "Reopen state is unavailable for this item.",
-        generation: null,
-        active: false
+        state: "current",
+        label: "No active reconciliation",
+        detail: "The project has no current direct-reopen reconciliation.",
+        selectedPath: null,
+        selectedGeneration: null,
+        openedCount: 0,
+        pendingCount: 0,
+        retainedSiblingCount: null
       };
     }
-    if (reopen.state === "incomplete") {
-      return {
-        state: "incomplete",
-        label: "Ineligible",
-        detail: "This " + kind + " is not complete and cannot be reopened.",
-        generation: reopen.generation,
-        active: false
-      };
-    }
-    if (reopen.state === "eligible") {
-      return {
-        state: "eligible",
-        label: "Eligible",
-        detail: "This " + kind
-          + " is complete and eligible for explicit reopening through MCP.",
-        generation: reopen.generation,
-        active: false
-      };
-    }
-    if (reopen.state === "reauthoring") {
-      var interrupted = reopen.interrupted_stage
-        ? String(reopen.interrupted_stage).replaceAll("_", " ")
-        : "its prior stage";
-      var sequence = reopen.opened_sequence === null
-        ? "an unknown role sequence"
-        : "role sequence " + reopen.opened_sequence;
-      return {
-        state: "reauthoring",
-        label: "Active session",
-        detail: "Reauthoring is active from " + interrupted + " at " + sequence + ".",
-        generation: reopen.generation,
-        active: true
-      };
-    }
+    var opened = Array.isArray(reconciliation.opened_reconciliation)
+      ? reconciliation.opened_reconciliation.length
+      : 0;
+    var pending = Array.isArray(reconciliation.affected_pending_actions)
+      ? reconciliation.affected_pending_actions.length
+      : 0;
     return {
-      state: "unknown",
-      label: "Unavailable",
-      detail: "Reopen state is unavailable for this item.",
-      generation: reopen.generation,
-      active: false
+      state: "reconciling",
+      label: "Reconciliation active",
+      detail: "Direct reuse selected " + reconciliation.selected_path
+        + " generation " + reconciliation.selected_generation + ".",
+      selectedPath: reconciliation.selected_path,
+      selectedGeneration: reconciliation.selected_generation,
+      openedCount: opened,
+      pendingCount: pending,
+      retainedSiblingCount: reconciliation.retained_sibling_receipt_count
     };
   }
 
@@ -173,7 +149,7 @@
     issueRowsForSelection: issueRowsForSelection,
     isCanonicalProjectPath: isCanonicalProjectPath,
     isWorkspaceProvenanceKey: isWorkspaceProvenanceKey,
-    reopenPresentation: reopenPresentation,
+    reconciliationPresentation: reconciliationPresentation,
     statusPresentation: statusPresentation
   };
 }));

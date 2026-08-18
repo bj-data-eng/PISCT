@@ -15,7 +15,7 @@ publication, purge, or direct-database authority.
 - The append-only command ledger owns accepted coordination history.
 - The local store uses exact `surgeist-agent:coordination:v8`, with compiled
   schema contract digest
-  `sha256:17d9c371e8f6e8dbe0750bb18088c3312de7f9eb2823d8ece833e0c08f7d6306`.
+  `sha256:1d3020f917b32902b95f090dc4763444a200695ccd7eb09178d3b87f5646d633`.
   A completely absent database family initializes directly as that exact
   catalog. Every pre-v8, partial, extra, altered, future, unavailable, or corrupt
   family fails closed without migration, reset, overwrite, or a published store
@@ -151,37 +151,34 @@ implementation. No issue mutation advances, blocks, reopens, invalidates, or
 otherwise changes lifecycle, assignments, action eligibility, planning-review
 evidence, or findings.
 
-## Completed-Parent Reauthoring
+## Direct PISCT Reuse
 
-Use `coordinator_reopen` only for one active completed project, initiative,
-sequence, or cycle. Read scoped `coordinator_status`, require `reopen.state` to
-be `eligible`, and submit its exact generation plus one normalized reason.
-Tasks, incomplete or archived parents, a stale generation, an active
-reauthoring session, and checked-out or blocked project assignments fail without
-effect. Preserve the normalized request until its response is confirmed: an
-exact retry returns the original byte-equivalent receipt, while a changed or
-stale request is a new intent and must satisfy current state.
+Use `coordinator_reopen` only to reuse one closed project, initiative, sequence,
+cycle, or task generation. Read fresh scoped `coordinator_status`, then submit
+the exact canonical `path`, positive `expected_generation`, and one normalized
+reason. Preserve that request until its response is confirmed. An exact retry
+returns the byte-equivalent receipt after progress or restart; a changed
+occupied request returns non-retryable `coordination_rejected`. After
+`stale_generation` or `reopen_unavailable`, inspect the returned scope and
+rebuild intent from current authority. Never guess a generation.
 
-After success, call `coordinator_next` at the reopened parent or project and
-then `coordinator_prompt`. Author one complete additive descendant branch inside
-the frozen scope. P requires `I/S/C/T`, I requires `S/C/T`, S requires
-`C/T`, and C requires `T`. Publish the complete replacement planning snapshot
-and obtain its replacement planning review. Reconciliation preserves unaffected
-accepted history and reopens only the affected closure. Complete every new or
-changed task and required task review, cycle holistic review, initiative
-sprawl/SemVer decision, generation, and authorized-publication action. Reopen,
-authoring, implementation, and review authority never imply publication
-authority.
+Read the complete receipt. `opened_reconciliation` contains only the necessary
+containing C/I/P ancestors, `invalidated_reviews` and `reseeded_actions` define
+the affected closure, and `retained_sibling_receipt_count` proves unrelated
+accepted work remains current. Direct reuse never allocates a path, rewrites
+immutable documents, reviews, Git spans, or publications, or grants another
+role. Task reuse creates only fresh task-scoped work, never parent
+implementation. Sequence reuse returns to reviewed graph authoring; do not
+revise or remove a declaration that has materialized as a cycle.
 
-For successive eligible one-task briefs, keep one persistent project and retain
-its history. Normalize each accepted brief, reopen the smallest appropriate
-completed P/I/S/C parent, add one complete single-task descendant branch,
-review the replacement snapshot, execute and review affected work, and complete
-authorized publication. Do not replace the project, rewrite a prior brief, or
-discard earlier revisions, reviews, Git spans, allocations, or publications.
-Issue text can trigger this resolution but is not implementation authority:
-first resolve accepted issue intent into canonical planning or the eligible
-normalized one-task brief.
+Inspect the smallest selected scope and follow only fresh guarded actions.
+Complete replacement planning review where required, affected implementation
+and task review, containing cycle and initiative/project boundary reviews in
+dependency order, generated planning, and explicit authorized publication.
+Reopen, authoring, implementation, review, and publication authority remain
+distinct. Keep reusable project history immutable; issue text can inform a new
+canonical planning decision or normalized one-task brief but is never direct
+implementation authority.
 
 ## Normal Coordinator Flow
 

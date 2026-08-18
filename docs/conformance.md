@@ -37,7 +37,7 @@ resource parity against the production binary.
 Fast conformance is part of the ordinary all-targets gate. It executes the
 registered fast cases and fast imperative behavior, including compiled
 stateless discovery/help parity, the exact 28-tool inventory, closed reopen and issue
-schemas, and structured planning-review, completed-parent reopening, and
+schemas, and structured planning-review, direct PISCT reuse, and
 first-class issue transport:
 
 ```sh
@@ -125,17 +125,17 @@ cover completed and archived P/I/S/C/T attachments, cursor-pinned paging, and no
 lifecycle, assignment, planning-review, or finding effect. The running router
 and observed responses, not issue prose, remain the contract authority.
 
-Completed-parent transport proves that `coordinator_reopen` opens a scoped
-complete P/I/S/C parent with exact retry, rejects changed/stale/wrong-scope
-requests without effect, authors a complete descendant branch, carries the
-replacement snapshot through changes-requested correction and clean review, and
-resumes the affected holistic/sprawl/SemVer/generation/authorized-publication
-closure to `complete`. The lifecycle oracle treats `complete` as inert until
-that explicit successful reopen; it never synthesizes an automatic transition.
+The `direct-pisct-reopen-transport` scenario proves direct P/I/S/C/T matrices,
+byte-equivalent retry across restart, changed occupied-intent rejection, sibling
+preservation, sequence materialization constraints, fresh selective reclosure through
+authorized-publication,
+purge isolation, and zero live processes over the shipped stdio binary. Its
+closed request/result schemas and error partition agree with compiled direct,
+runtime, follower, and Node evidence while the inventory remains exactly 28.
 Across the exact compiled 28-tool no-alias surface, `issue_create` and
 `issue_update` own atomic issue mutation, `issue_search` and `issue_read` own
 current search and expanded cursor-pinned readback, and
-`coordinator_reopen` owns completed-parent reauthoring. Compiled schemas,
+`coordinator_reopen` owns direct hierarchy reuse. Compiled schemas,
 annotations, compact/JSON help, CLI help, and real stdio must agree.
 
 ## Diagnostics And Cleanup

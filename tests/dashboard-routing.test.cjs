@@ -102,7 +102,7 @@ test("reports empty, exact-bound, and truncated project issue collections exactl
   });
 });
 
-test("presents issue and reopen counters above Number.MAX_SAFE_INTEGER without precision loss", () => {
+test("presents issue and reconciliation counters above Number.MAX_SAFE_INTEGER without precision loss", () => {
   const retained = [issue(1, "P01")];
   retained[0].revision = "9007199254740991";
   retained[0].comment_count = "9007199254740992";
@@ -124,20 +124,23 @@ test("presents issue and reopen counters above Number.MAX_SAFE_INTEGER without p
     )[0],
     retained[0]
   );
-  assert.deepEqual(routing.reopenPresentation({
-    kind: "project",
-    reopen: {
-      state: "reauthoring",
-      generation: "9007199254740994",
-      interrupted_stage: "complete",
-      opened_sequence: "9007199254740995"
+  assert.deepEqual(routing.reconciliationPresentation({
+    reconciliation: {
+      selected_path: "P01/I01/S01/C01/T01",
+      selected_generation: "9007199254740994",
+      opened_reconciliation: [{ path: "P01", document_generation: "9007199254740995" }],
+      affected_pending_actions: [{ path: "P01/I01/S01/C01/T01" }],
+      retained_sibling_receipt_count: "9007199254740996"
     }
   }), {
-    state: "reauthoring",
-    label: "Active session",
-    detail: "Reauthoring is active from complete at role sequence 9007199254740995.",
-    generation: "9007199254740994",
-    active: true
+    state: "reconciling",
+    label: "Reconciliation active",
+    detail: "Direct reuse selected P01/I01/S01/C01/T01 generation 9007199254740994.",
+    selectedPath: "P01/I01/S01/C01/T01",
+    selectedGeneration: "9007199254740994",
+    openedCount: 1,
+    pendingCount: 1,
+    retainedSiblingCount: "9007199254740996"
   });
 });
 
@@ -157,50 +160,35 @@ test("preserves escaped issue content as text and chooses a narrow issue layout 
   assert.equal(routing.issueLayout(320), "narrow");
 });
 
-test("presents selected-item reopen state explicitly and without an action", () => {
-  assert.deepEqual(routing.reopenPresentation({ kind: "task", reopen: null }), {
-    state: "not_available",
-    label: "Not available",
-    detail: "Tasks are leaf items and cannot be reopened.",
-    generation: null,
-    active: false
+test("presents only bounded read-only direct-reopen reconciliation facts", () => {
+  assert.deepEqual(routing.reconciliationPresentation({ reconciliation: null }), {
+    state: "current",
+    label: "No active reconciliation",
+    detail: "The project has no current direct-reopen reconciliation.",
+    selectedPath: null,
+    selectedGeneration: null,
+    openedCount: 0,
+    pendingCount: 0,
+    retainedSiblingCount: null
   });
-  assert.deepEqual(routing.reopenPresentation({
-    kind: "cycle",
-    reopen: {
-      state: "incomplete", generation: "2", interrupted_stage: null, opened_sequence: null
-    }
-  }), {
-    state: "incomplete",
-    label: "Ineligible",
-    detail: "This cycle is not complete and cannot be reopened.",
-    generation: "2",
-    active: false
+  const presented = routing.reconciliationPresentation({ reconciliation: {
+    selected_path: "P01/I01/S01",
+    selected_generation: "2",
+    opened_reconciliation: [{ path: "P01" }, { path: "P01/I01" }],
+    affected_pending_actions: [{ path: "P01" }, { path: "P01/I01" }, { path: "P01/I01/S01" }],
+    retained_sibling_receipt_count: "8"
+  }});
+  assert.deepEqual(presented, {
+    state: "reconciling",
+    label: "Reconciliation active",
+    detail: "Direct reuse selected P01/I01/S01 generation 2.",
+    selectedPath: "P01/I01/S01",
+    selectedGeneration: "2",
+    openedCount: 2,
+    pendingCount: 3,
+    retainedSiblingCount: "8"
   });
-  assert.deepEqual(routing.reopenPresentation({
-    kind: "initiative",
-    reopen: {
-      state: "eligible", generation: "3", interrupted_stage: null, opened_sequence: null
-    }
-  }), {
-    state: "eligible",
-    label: "Eligible",
-    detail: "This initiative is complete and eligible for explicit reopening through MCP.",
-    generation: "3",
-    active: false
-  });
-  assert.deepEqual(routing.reopenPresentation({
-    kind: "project",
-    reopen: {
-      state: "reauthoring", generation: "4", interrupted_stage: "complete", opened_sequence: "77"
-    }
-  }), {
-    state: "reauthoring",
-    label: "Active session",
-    detail: "Reauthoring is active from complete at role sequence 77.",
-    generation: "4",
-    active: true
-  });
+  assert.equal(JSON.stringify(presented).includes("request"), false);
 });
 
 test("presents bounded current central-loop facts without mutation affordances", () => {

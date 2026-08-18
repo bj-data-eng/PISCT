@@ -55,7 +55,7 @@ old generation and never exposes a second writer.
 
 The current schema identity is `surgeist-agent:coordination:v8`, with compiled
 schema contract digest
-`sha256:17d9c371e8f6e8dbe0750bb18088c3312de7f9eb2823d8ece833e0c08f7d6306`.
+`sha256:1d3020f917b32902b95f090dc4763444a200695ccd7eb09178d3b87f5646d633`.
 Before any write-capable open, the primary database and its WAL/SHM sidecars are
 classified as one family. A completely absent family initializes directly as
 the exact v8 catalog. An exact catalog with matching identity and digest reopens
@@ -107,11 +107,17 @@ materialization. It is derived from the accepted explicit edge graph and exact
 verified predecessor receipts, partitioning declarations into available,
 blocked, withdrawn, and already-created work without creating cycle entities.
 
-Canonical v8 contains durable parent reauthoring sessions and receipts plus one
-workspace issue cursor, current issue content, normalized labels, attributes,
-references, immutable issue activity, deterministic search projection, and
-create/update receipts. Exact `coordinator_reopen` retries continue to resolve
-their durable receipt before live generation guards. `issue_create` and
+Canonical v8 contains append-only direct-reopen command/receipt authority and
+rebuildable currentness, review-invalidation, reseed-lineage, reconciliation,
+and receipt projections plus one workspace issue cursor, current issue content,
+normalized labels, attributes, references, immutable issue activity,
+deterministic search projection, and create/update receipts. Exact
+`coordinator_reopen` retries resolve their durable canonical receipt before live
+generation guards; changed occupied intent fails closed. Replay validates the
+selected generation, containing C/I/P closure, affected action census, retained sibling count,
+exact Git/publication basis, and immutable replacement lineage.
+Whole-workspace purge removes every direct-reopen ledger/projection row before a
+new incarnation can reuse the path. `issue_create` and
 `issue_update` resolve exact complete
 receipts before live cursor/revision guards and mutate their whole bounded batch
 atomically. `issue_search` is the concise literal current-content search owner;
