@@ -5362,6 +5362,7 @@ fn direct_reopen_error(error: LifecycleError, path: Option<&HierarchyPath>) -> T
 
             let (code, retryable, recovery) = match error.failure_code() {
                 ReopenFailureCode::InvalidInput => ("invalid_input", false, None),
+                ReopenFailureCode::CoordinationRejected => ("coordination_rejected", false, None),
                 ReopenFailureCode::StaleGeneration => {
                     ("stale_generation", true, path.map(inspect_recovery))
                 }

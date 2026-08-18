@@ -69,6 +69,7 @@ pub(super) enum ReopenModelError {
     MismatchedClosure {
         field: &'static str,
     },
+    CoordinationRejected,
     StaleGeneration,
     ReopenUnavailable,
     RequestTooLarge {
@@ -91,6 +92,7 @@ pub(super) enum ReopenModelError {
 impl ReopenModelError {
     pub(super) const fn failure_code(&self) -> ReopenFailureCode {
         match self {
+            Self::CoordinationRejected => ReopenFailureCode::CoordinationRejected,
             Self::StaleGeneration => ReopenFailureCode::StaleGeneration,
             Self::ReopenUnavailable => ReopenFailureCode::ReopenUnavailable,
             Self::RequestTooLarge { .. } => ReopenFailureCode::RequestTooLarge,
@@ -162,6 +164,9 @@ impl fmt::Display for ReopenModelError {
                     formatter,
                     "{field} invalidation and reseed rows do not match"
                 )
+            }
+            Self::CoordinationRejected => {
+                formatter.write_str("reopen request was replayed with conflicting content")
             }
             Self::StaleGeneration => formatter.write_str("reopen generation is stale"),
             Self::ReopenUnavailable => formatter.write_str("direct reopen is unavailable"),
@@ -1207,6 +1212,11 @@ mod tests {
         assert_eq!(normalized.command_digest(), padded.command_digest());
 
         for (error, code, retryable) in [
+            (
+                super::ReopenModelError::CoordinationRejected,
+                super::ReopenFailureCode::CoordinationRejected,
+                false,
+            ),
             (
                 super::ReopenModelError::StaleGeneration,
                 super::ReopenFailureCode::StaleGeneration,

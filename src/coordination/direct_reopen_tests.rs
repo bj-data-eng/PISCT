@@ -419,7 +419,7 @@ async fn current_review_receipt(
     result
 }
 
-async fn durable_state(store: &CoordinationStore, workspace: &WorkspaceId) -> Vec<u8> {
+pub(super) async fn durable_state(store: &CoordinationStore, workspace: &WorkspaceId) -> Vec<u8> {
     let connection = store.database.connect().expect("reopen connection");
     serde_json::to_vec(&serde_json::json!({
         "role": String::from_utf8(store.role_projection_bytes().await.expect("role bytes"))
@@ -1640,7 +1640,12 @@ pub(super) mod atomicity {
                 },
             )
             .await;
-        assert!(matches!(changed, Err(LifecycleError::ReplayConflict)));
+        assert!(matches!(
+            changed,
+            Err(LifecycleError::Reopen(
+                super::super::reopen_contracts::ReopenModelError::CoordinationRejected
+            ))
+        ));
         assert_eq!(durable_state(&store, &workspace).await, committed);
 
         let conflicting = store

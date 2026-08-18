@@ -773,6 +773,7 @@ pub(super) mod direct_reopen_contract {
     #[serde(rename_all = "snake_case")]
     pub(crate) enum ReopenFailureCode {
         InvalidInput,
+        CoordinationRejected,
         StaleGeneration,
         ReopenUnavailable,
         RequestTooLarge,

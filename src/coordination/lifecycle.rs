@@ -4654,7 +4654,9 @@ async fn reject_changed_direct_reopen_retry(
     if count == 0 {
         Ok(())
     } else {
-        Err(LifecycleError::ReplayConflict)
+        Err(LifecycleError::Reopen(
+            ReopenModelError::CoordinationRejected,
+        ))
     }
 }
 

@@ -3,7 +3,9 @@ use super::*;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
 use crate::coordination::{
-    direct_reopen_tests::{accepted_sequence_fixture, completed_fixture, document_generations},
+    direct_reopen_tests::{
+        accepted_sequence_fixture, completed_fixture, document_generations, durable_state,
+    },
     role::direct_reopen_contract::{CoordinatorReopenRequest, DirectReopenKind},
 };
 
@@ -200,4 +202,59 @@ pub(crate) async fn verify_reopen_boundary_rejects_unknown_null_overflow_without
         before,
         "invalid raw requests must not mutate coordination state"
     );
+}
+
+pub(crate) async fn verify_changed_occupied_reopen_retry_is_coordination_rejected_without_writes() {
+    let (store, workspace, _project, repository, actor) = completed_fixture(1).await;
+    let path = "P02/I01/S01/C01/T01";
+    let generation = document_generations(&store, &workspace).await[path];
+    let original = request(path, generation);
+    store
+        .direct_reopen(&actor, &workspace, original.clone())
+        .await
+        .expect("occupy direct reopen retry key");
+    let committed = durable_state(&store, &workspace).await;
+    let changed = CoordinatorReopenRequest {
+        reason: "changed occupied retry".to_owned(),
+        ..original
+    };
+
+    let direct_error = store
+        .direct_reopen(&actor, &workspace, changed.clone())
+        .await
+        .expect_err("changed direct retry must reject");
+    assert_eq!(
+        durable_state(&store, &workspace).await,
+        committed,
+        "changed direct retry must not mutate the durable census"
+    );
+
+    let responses = raw_reopen(
+        service(store.clone()),
+        &repository.path().canonicalize().unwrap(),
+        &[serde_json::to_value(changed).expect("changed raw request")],
+    )
+    .await;
+    assert_eq!(
+        durable_state(&store, &workspace).await,
+        committed,
+        "changed raw retry must not mutate the durable census"
+    );
+    assert_eq!(responses[0]["result"]["resultType"], "complete");
+    assert_eq!(responses[0]["result"]["isError"], true);
+    assert_eq!(
+        responses[0]["result"]["structuredContent"]["code"],
+        "coordination_rejected"
+    );
+    assert_eq!(
+        responses[0]["result"]["structuredContent"]["message"],
+        direct_error.to_string(),
+        "direct and raw boundaries must preserve the same changed-retry reason"
+    );
+    assert_eq!(
+        responses[0]["result"]["structuredContent"]["retryable"],
+        false
+    );
+    assert_eq!(responses[0]["result"]["structuredContent"]["path"], path);
+    assert_eq!(responses[0]["result"]["content"], serde_json::json!([]));
 }

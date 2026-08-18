@@ -71,6 +71,11 @@ pub(super) mod coordinator_reopen {
     async fn reopen_boundary_rejects_unknown_null_overflow_without_writes() {
         crate::coordination::mcp::tests::coordinator_reopen::verify_reopen_boundary_rejects_unknown_null_overflow_without_writes().await;
     }
+
+    #[tokio::test]
+    async fn changed_occupied_reopen_retry_is_coordination_rejected_without_writes() {
+        crate::coordination::mcp::tests::coordinator_reopen::verify_changed_occupied_reopen_retry_is_coordination_rejected_without_writes().await;
+    }
 }
 
 pub(super) mod coordinator_create {
