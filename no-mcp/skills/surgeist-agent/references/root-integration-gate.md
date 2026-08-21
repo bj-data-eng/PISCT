@@ -1,0 +1,34 @@
+# Root Integration Gate
+
+Root is the known-good compatibility pinboard. Begin only from a complete crate candidate handoff.
+
+1. Reject any incomplete or feature-branch-only candidate report. Use the root authority remote already resolved from local `main@{upstream}`; a missing, ambiguous, or non-`main` upstream is a configuration blocker. Read the submodule URL directly from committed `.gitmodules`; resolve a relative value against that recorded root remote using Git's relative-submodule URL rules without running `submodule sync` or changing persistent config. Never trust the report or a nested checkout override.
+2. In the existing leaf submodule checkout, allocate a unique namespaced provenance ref such as `refs/surgeist/<resource-id>/leaf-main` and register that ref in the per-cycle resource ledger. Require the ref not to exist before use. Fetch authoritative leaf `main` directly from the URL resolved in step 1 into only that ref, without changing configuration, `FETCH_HEAD`, tags, remote-tracking refs, the index, or the worktree:
+
+   ```sh
+   if git -C <leaf-submodule-path> show-ref --verify --quiet <provenance-ref>; then exit 1; fi
+   git -C <leaf-submodule-path> fetch --no-tags --no-recurse-submodules --no-write-fetch-head --no-auto-maintenance --no-write-commit-graph <authoritative-url> refs/heads/main:<provenance-ref>
+   git -C <leaf-submodule-path> cat-file -e '<candidate>^{commit}'
+   git -C <leaf-submodule-path> merge-base --is-ancestor <candidate> <provenance-ref>
+   git ls-remote --exit-code <authoritative-url> refs/heads/main
+   ```
+
+   Require the fetched ref tip and freshly queried tip to match; retry the provenance snapshot up to three times if leaf `main` moves normally. A rewind or sidegrade is a remote-history blocker. Successful ancestry from the candidate to the freshly fetched authoritative tip is the fetchability proof; local object presence alone is not. Record candidate SHA separately from current leaf-main SHA; later descendants are not promoted implicitly. Compare-and-delete the provenance ref after the final post-publication reachability check.
+3. At candidate `C`, read its committed `AGENTS.md`, README/task runner, CI, manifest/features, and referenced policy. Require the report's exact command list to cover that policy plus this skill; otherwise reject the candidate back to the leaf. Do not substitute later leaf-tip policy. Root relies on complete leaf focused evidence and independently runs root workspace gates at `C`; rerun a leaf-only matrix only when the handoff directive or root integration environment names the exact additional platform-dependent command in the reviewed root cycle plan.
+4. Inspect root status, current pointer, candidate range, API delta, dependency implications, and cross-crate compatibility. Complete the planning pipeline in `planning-gate.md` for the root cycle: reuse the exact reviewed root specification and sequence when they already contain this promotion, or author and review the required root specification, sequence when multi-cycle or cross-repository, and current root cycle plan. Classify the pointer move as descendant advance, rewind, or sidegrade and justify the exact candidate. Rewind/sidegrade requires explicit user authorization. Candidate age alone never invalidates a pin; current compatibility evidence decides.
+5. The root coordinator may perform mechanical submodule checkout, root-owned generator execution, pointer/artifact staging, and fixes limited to those mechanical operations. Generated outputs from an unchanged root-owned generator use the `surgeist-root-integration-reviewer`, not an implementation worker. Any root Rust, facade, adapter, manifest, build/generator logic, or behavior-test change uses `implementation-gate.md` with `surgeist-worker` and `surgeist-task-reviewer`.
+6. Check out the exact candidate detached and update only the intended gitlink; never use remote-tracking checkout or `submodule update --remote`. Run the full root API artifact refresh after the pushed source is visible, then the full generator `--check`; targeted generation is iteration-only. Never hand-edit generated artifacts.
+7. Commit logical root planning, implementation, pointer, and generated-output changes on the candidate branch so an exact root range exists.
+8. Run the configured root gates. Baseline pointer-promotion evidence is:
+   - `cargo check --workspace`
+   - `cargo test --workspace`
+   - `cargo clippy --workspace --all-targets -- -F unsafe-code -D warnings`
+   - `cargo fmt --check`
+   - the configured full root API-artifact check from committed root policy, when applicable
+   - reviewed submodule log and clean status
+9. Assign a new separate `surgeist-root-integration-reviewer`, distinct from the coordinator, every task reviewer, implementation worker, and holistic reviewer, to inspect the exact full root range, `git diff --submodule=log`, generated deltas, facade surface, candidate provenance, and step 8 command evidence using the root integration rubric. Resolve every finding through the mechanical coordinator lane or `surgeist-worker` lane as classified above, then recommit, rerun step 8, and obtain a fresh root-integration review under another new `surgeist-root-integration-reviewer` identity.
+10. Dispatch a `surgeist-holistic-reviewer` distinct from the coordinator, workers, task reviewers, adjudicators, and root-integration reviewer over the exact committed root range and final command evidence. Prior planning-review experience is eligible only under this new custom-agent identity. Findings return through the owning lane and invalidate affected gates; repeat steps 8 through 10 after correction.
+11. Recheck leaf candidate reachability from authoritative leaf `main`, then land the committed root integration range on root `main`, rerun final root gates, and publish it with `publication-gate.md`.
+12. Require both the immutable published root candidate and the observed root-main tip to carry the intended leaf gitlink. If a concurrent root descendant changed that gitlink, mark this promotion superseded and do not claim the candidate is now pinned. Recheck leaf reachability once more after root readback, compare-and-delete every remaining provenance ref through its verified ledger entry, then emit the root promotion report.
+
+Do not advance a pointer on failing evidence. An explicit red-pointer request may waive only the named failing root integration command/finding and yields `COMPLETE_WITH_INTENTIONAL_RED_PIN`, never ordinary completion. It cannot waive unsafe absence, candidate provenance, remote-main publication, repository ownership, required planning/task review, exact-range review, or root publication. Record the user's authorization, exact failure, owning issue/handoff, and rationale; every other gate remains clean.
