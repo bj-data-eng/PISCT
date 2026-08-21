@@ -176,3 +176,203 @@ fn conformance_source_retains_no_inactive_legacy_transport_oracle() {
         );
     }
 }
+
+const FINAL_GUIDANCE: [(&str, &str); 19] = [
+    ("README.md", include_str!("../README.md")),
+    (
+        "docs/coordination-authority.md",
+        include_str!("../docs/coordination-authority.md"),
+    ),
+    (
+        "docs/conformance.md",
+        include_str!("../docs/conformance.md"),
+    ),
+    ("docs/dashboard.md", include_str!("../docs/dashboard.md")),
+    (
+        "docs/mcp-reference.md",
+        include_str!("../docs/mcp-reference.md"),
+    ),
+    ("docs/storage.md", include_str!("../docs/storage.md")),
+    (
+        "skills/coordination/SKILL.md",
+        include_str!("../skills/coordination/SKILL.md"),
+    ),
+    (
+        ".codex-plugin/plugin.json",
+        include_str!("../.codex-plugin/plugin.json"),
+    ),
+    (
+        "agent-profiles/surgeist-worker.toml",
+        include_str!("../agent-profiles/surgeist-worker.toml"),
+    ),
+    (
+        "agent-profiles/surgeist-planning-reviewer.toml",
+        include_str!("../agent-profiles/surgeist-planning-reviewer.toml"),
+    ),
+    (
+        "agent-profiles/surgeist-task-reviewer.toml",
+        include_str!("../agent-profiles/surgeist-task-reviewer.toml"),
+    ),
+    (
+        "agent-profiles/surgeist-holistic-reviewer.toml",
+        include_str!("../agent-profiles/surgeist-holistic-reviewer.toml"),
+    ),
+    (
+        "agent-profiles/surgeist-adjudicator.toml",
+        include_str!("../agent-profiles/surgeist-adjudicator.toml"),
+    ),
+    (
+        "agent-profiles/surgeist-root-integration-reviewer.toml",
+        include_str!("../agent-profiles/surgeist-root-integration-reviewer.toml"),
+    ),
+    (
+        "agent-profiles/surgeist-instruction-reviewer.toml",
+        include_str!("../agent-profiles/surgeist-instruction-reviewer.toml"),
+    ),
+    (
+        "agent-profiles/surgeist-sprawl-reviewer.toml",
+        include_str!("../agent-profiles/surgeist-sprawl-reviewer.toml"),
+    ),
+    (
+        "agent-profiles/surgeist-sprawl-sub-reviewer.toml",
+        include_str!("../agent-profiles/surgeist-sprawl-sub-reviewer.toml"),
+    ),
+    (
+        "checks/guidance-validation",
+        include_str!("../checks/guidance-validation"),
+    ),
+    ("Cargo.toml", include_str!("../Cargo.toml")),
+];
+
+#[test]
+fn final_guidance_matches_compiled_p09_contract() {
+    assert_eq!(CoordinationService::declared_tool_names(), EXPECTED_TOOLS);
+
+    let required_contract = [
+        "MCP `2026-07-28`",
+        "RMCP `=3.1.2`",
+        "surgeist-agent:coordination:v8",
+        "sha256:a45948e25ae5e551178d251a81a181650c47559a899c4c716bdd6c970406de04",
+        "28-tool",
+    ];
+    for (path, text) in FINAL_GUIDANCE.iter().copied().filter(|(path, _)| {
+        matches!(
+            *path,
+            "README.md"
+                | "docs/conformance.md"
+                | "docs/mcp-reference.md"
+                | "docs/storage.md"
+                | "skills/coordination/SKILL.md"
+        )
+    }) {
+        for claim in required_contract {
+            assert!(text.contains(claim), "{path} omitted final claim {claim:?}");
+        }
+    }
+
+    let readme = include_str!("../README.md")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for claim in [
+        "one canonical representation",
+        "Independent task roots",
+        "accepted review receipts",
+        "task, cycle, initiative, and project",
+        "reviewed sequence declaration",
+        "materialize_cycle",
+        "read-only",
+        "fresh-only",
+        "no migration",
+        "One elected leader",
+        "restart",
+        "rebuild",
+        "purge",
+        "requests no root work",
+    ] {
+        assert!(
+            readme.contains(claim),
+            "README omitted final P09 claim {claim:?}"
+        );
+    }
+
+    let dashboard = include_str!("../docs/dashboard.md")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(dashboard.contains("GET-only"));
+    assert!(dashboard.contains("task, cycle, initiative, and project review"));
+    for mutation_route in [
+        concat!("/api/coordinator/", "edit"),
+        concat!("/api/coordinator/", "publish-revision"),
+        concat!(
+            "typed section insertion/edit/move/",
+            "archive/restore actions"
+        ),
+    ] {
+        assert!(
+            !dashboard.contains(mutation_route),
+            "dashboard guidance retained mutation surface {mutation_route:?}"
+        );
+    }
+
+    let skill = include_str!("../skills/coordination/SKILL.md")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(skill.contains("accepted sequence planning review"));
+    assert!(skill.contains("Every declared predecessor"));
+    assert!(skill.contains("Independent ready cycles"));
+
+    let manifest = include_str!("../Cargo.toml");
+    for claim in [
+        "rust-version = \"1.97\"",
+        "license = \"MIT\"",
+        "version = \"=3.1.2\"",
+        "features = [\"server\", \"macros\", \"transport-io\", \"schemars\"]",
+    ] {
+        assert!(
+            manifest.contains(claim),
+            "manifest authority omitted {claim:?}"
+        );
+    }
+
+    for tool in ToolName::ALL {
+        let help = CoordinationService::describe_tool(tool)
+            .expect("compiled final tool descriptor")
+            .compact();
+        for obsolete in [
+            concat!("Read", "Format"),
+            concat!("presentation ", "selector"),
+            concat!("format ", "alternative"),
+        ] {
+            assert!(
+                !help.contains(obsolete),
+                "compiled help for {tool} retained {obsolete:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn source_inventory_contains_no_obsolete_p08_or_presentation_contract() {
+    let obsolete = [
+        concat!("Read", "Format"),
+        concat!("Summary is the ", "default"),
+        concat!("Detail ", "returns"),
+        concat!("v5 server ", "allocates"),
+        concat!("parent-scoped reauthoring ", "session"),
+        concat!("active reauthoring ", "session"),
+        concat!("completed-parent ", "reauthoring"),
+        concat!("P08 root ", "handoff"),
+        concat!("pointer ", "promotion"),
+    ];
+    for (path, text) in FINAL_GUIDANCE {
+        for marker in obsolete {
+            assert!(
+                !text.contains(marker),
+                "{path} retained obsolete authority {marker:?}"
+            );
+        }
+    }
+}

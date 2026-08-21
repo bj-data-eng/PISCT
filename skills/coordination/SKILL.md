@@ -98,10 +98,11 @@ distinct registered worktrees.
 
 ## Tool Discovery
 
-The finalized router and `tools/list` own exactly 28 tools with no aliases.
+The finalized router and `tools/list` own the exact 28-tool surface with no aliases.
 Treat any mismatch between discovery and an expected operation as a contract
-failure. Compact text is the default for reads; request typed JSON only when the
-current decision requires fields omitted from a transitional compact view.
+failure. Every operation has one fixed concise or structured representation;
+there is no caller-selected read format, alternate output, or transitional
+compact view. Copy the returned continuation or recovery exactly.
 
 When an operation or parameter is unclear, call `tool_help` with its exact tool
 name before acting. Its concise response states purpose, a minimal example,
@@ -263,9 +264,12 @@ assignment, or a file.
 
 Publish the S document revision to freeze one candidate identity containing the
 sequence generation, immutable revision, graph digest, and deterministic
-Markdown. Planning review evaluates that exact identity; a clean decision
+Markdown. The accepted sequence planning review evaluates that exact identity; a clean decision
 accepts it and revised authoring supersedes it. Availability is internal derived
 state from explicit accepted edges and exact verified predecessor receipts.
+Every declared predecessor must be published and remotely verified; numeric
+path order never creates an edge. Independent ready cycles may be selected and
+implemented in parallel paths without speculative future cycle detail.
 Inspection returns each ready declaration as an exact `materialize_cycle`
 request; copy it to `coordinator_create`. Exact retry returns the original
 receipt, while any stale generation, graph, predecessor, availability, or cursor
@@ -339,9 +343,9 @@ semantic `tool_help` have one concise text result and no structured mirror.
 representations where specified; verification, dashboard reads, recovery, and
 generation apply use their closed structured representations.
 
-Task review, cycle holistic review, initiative sprawl/SemVer review, and project
-closure are distinct review levels. A sequence is never reviewed independently:
-its frozen candidate is evidence in planning review. `completed` is forbidden
+Task, cycle, initiative, and project boundary reviews are distinct review levels.
+A sequence receives planning review of its frozen candidate but is never an
+additional boundary/code-review level. `completed` is forbidden
 for every review-decision assignment; accepted or changes-requested closes the
 decision atomically and returns its complete invalidation/reseed receipt.
 
@@ -387,7 +391,12 @@ from the task path, repository layout, prior work, or source implementation.
   confirmation contract is satisfied.
 
 Use `dashboard_open` for the loopback visual front end. It grants no alternate
-business rules, review authority, report-history surface, or direct SQL surface.
+business rules, review authority, report-history surface, direct SQL surface, or
+mutation route. The dashboard is bounded, current, GET-only, and read-only.
+
+This exact MCP uses RMCP `=3.1.2`, MCP `2026-07-28`, the v8 catalog and digest
+above, and the standalone leaf boundary. Pre-P09 stores have no migration or
+alias, and operating this plane requests no root or sibling work.
 
 If required tools are unavailable, the accepted Git basis conflicts with the
 requested scope, one worktree is already reserved, or a frozen result is stale,

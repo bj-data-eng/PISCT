@@ -23,6 +23,11 @@ The running router and public behavior are authority. Scenario source and the
 runner determine current membership; this guide does not duplicate a scenario
 registry, case total, digest, or planning ledger.
 
+The fresh-only catalog is `surgeist-agent:coordination:v8`, with compiled digest
+`sha256:a45948e25ae5e551178d251a81a181650c47559a899c4c716bdd6c970406de04`.
+The final MCP `2026-07-28` / RMCP `=3.1.2` contract has exactly one concise or
+structured representation per operation across the exact 28-tool inventory.
+
 Every harness request is self-describing MCP `2026-07-28`: it constructs fresh
 standard protocol and capability metadata, then adds one fresh worktree map only
 for a stateful tool. The clients call `server/discover` and never initialize a
@@ -82,6 +87,15 @@ The selectable central-loop case is:
 
 ```sh
 SURGEIST_CONFORMANCE_SCENARIO=selectable-multilevel-review-transport cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
+```
+
+The final standalone acceptance case covers every compiled operation once,
+removed presentation-selector rejection, reviewed sequence/JIT cycle flow,
+multilevel review, direct reopen, restart/rebuild/purge, and terminal process
+cleanup:
+
+```sh
+SURGEIST_CONFORMANCE_SCENARIO=final-standalone-contract cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 ```
 
 An unknown ID or a scenario assigned to another tier fails before a fixture or

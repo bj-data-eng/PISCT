@@ -1,6 +1,6 @@
 # Coordination Dashboard And Widget
 
-The dashboard does not redefine C03 concise reads. `document_search` and
+The dashboard does not redefine concise reads. `document_search` and
 `document_read` use copyable guarded selectors and exact UTF-8 frames through
 MCP; `git_evidence` selects one aggregation, and preview, validation, and semantic
 help have no structured mirror. Workspace, scope, and review-record status plus
@@ -11,15 +11,16 @@ and generation apply use their closed structured representations.
 `SURGEIST_DASHBOARD_ADDR` defaults to `127.0.0.1:0`, selecting an ephemeral
 port. A non-loopback address is rejected before binding.
 
-The HTTP surface is:
+The HTTP surface is GET-only:
 
 - `/` and `/dashboard` for the accessible application;
 - `/dashboard-routing.js` for the frozen status-presentation helper;
 - `/healthz` for local health;
 - `/api/snapshot`, `/api/document`, `/api/search`, and `/api/status` for typed
-  reads; and
-- `/api/coordinator/edit` and `/api/coordinator/publish-revision` for the
-  dashboard's coordinator-owned document actions.
+  current-fact reads.
+
+Every other route or method fails closed. The dashboard has no coordination
+mutation route.
 
 The page keeps workspace, project, and entity path explicit in the URL. A
 scoped route selects exactly one workspace and project with the full
@@ -38,9 +39,10 @@ refresh restore only that exact pair.
 
 The interface provides keyboard-operable tabs, roving focus, labeled tab
 panels, live status notices, workspace disclosure controls, responsive layout,
-typed section insertion/edit/move/archive/restore actions, immutable revision
-publication, bounded search, assignment and verification views, and Git and
-generation evidence. Dynamic content is written through DOM text properties.
+bounded search, assignment and verification views, and Git and generation
+evidence. Dynamic content is written through DOM text properties. It renders
+facts only and offers no checkout, materialization, reopen, submission,
+document-edit, or publication control.
 
 The Issues view is a bounded current-summary read model separate from Review
 findings. For every selected project, the projection sorts the complete selected
@@ -63,11 +65,9 @@ counters remain strings so values above JavaScript's safe integer range render
 exactly. The dashboard exposes no reopen request or eligibility affordance.
 
 The issue and reconciliation presentation is read-only and loopback-only. It
-adds no issue or reopen mutation endpoint: `issue_create` and `issue_update` own atomic
-issue mutation,
-`coordinator_reopen` owns direct P/I/S/C/T reuse, and neither is
-available through dashboard HTTP. Existing coordinator document edit and
-revision-publication routes remain unchanged. `coordinator_reopen`,
+adds no issue or reopen mutation endpoint: `issue_create` and `issue_update` own
+atomic issue mutation, `coordinator_reopen` owns direct P/I/S/C/T reuse, and
+neither is available through dashboard HTTP. `coordinator_reopen`,
 `issue_create`, `issue_search`, `issue_read`, and `issue_update` belong to the
 exact compiled 28-tool MCP
 surface; dashboard state is not lifecycle, review, or implementation authority,
@@ -75,8 +75,9 @@ and issue text must first become canonical planning or an eligible normalized
 one-task brief before implementation.
 
 The selected project projection also shows only bounded current central-loop
-facts: eligible action summaries, current review level/state, and whether a
-reviewed cycle declaration has already materialized. These are read-only hints
+facts: eligible action summaries; current task, cycle, initiative, and project review
+state; reviewed sequence declaration availability/materialization; and direct
+reopen reconciliation. These are read-only hints
 derived from the same server projection. The dashboard cannot inspect or
 checkout an action, accept a review, or materialize a cycle; those mutations
 remain exclusive to the guarded MCP operations.

@@ -97,7 +97,7 @@ remains ineligible until that task review is accepted.
 The exact no-alias 28-tool inventory is stated once in the
 [MCP reference](docs/mcp-reference.md) and checked against the compiled router.
 Requests and results are typed Rust models with generated, fully inlined MCP
-schemas. The C03 reads `document_search`, `document_read`, `git_evidence`,
+schemas. The concise reads `document_search`, `document_read`, `git_evidence`,
 generation preview, `commit_validate`, and `tool_help` have one concise text
 result and reject presentation selectors. Search emits copyable source/locator
 rows and one complete `--next` JSON request; read emits exact byte-counted UTF-8
@@ -106,11 +106,11 @@ body frames. `tools/list` remains the descriptor/schema authority, while
 and related tools without a structured mirror or prescriptive next action.
 Workspace, scope, and review-record status plus all three prompts are concise-only;
 recovery status, verification, dashboard reads, and generation apply are structured-only.
-Every successful operation has exactly one representation. The development binary exposes the same contract
+Every successful operation has one canonical representation. The development binary exposes the same contract
 through an operation name followed by `--help`. Role prompts and submissions retain their exact
 generation and context digest.
 
-`Cargo.toml` pins RMCP exactly at `=3.1.2`, disables default features, and enables
+`Cargo.toml` pins RMCP `=3.1.2`, disables default features, and enables
 only `server`, `macros`, `transport-io`, and `schemars`. MCP `2026-07-28` is the
 sole protocol. A client calls `server/discover`; `initialize`,
 `notifications/initialized`, legacy `ping`, and `prompts/list` are unavailable.
@@ -145,9 +145,10 @@ readers, leases, writers, and child processes are terminal. The v8 persistence
 catalog and all 28 tool semantics are identical through leaders and followers.
 
 At every review-decision boundary, `coordinator_submit` records one atomic
-decision from the checked-out assignment. Planning review has no sequence-level
-review action: it accepts or returns the frozen project planning snapshot and
-its sequence candidates. An accepted decision uses `outcome.disposition:
+decision from the checked-out assignment. A frozen sequence candidate receives
+planning review before its declaration graph can expose work; sequences do not
+add a boundary or code-review level beside task, cycle, initiative, and project
+review. An accepted decision uses `outcome.disposition:
 "accepted"` with a clean `planning` or `boundary` report; a changes-requested
 decision uses `outcome.disposition: "changes_requested"` with one through 64
 findings. `completed` is forbidden for review assignments. Each planning finding
@@ -182,11 +183,13 @@ The central loop is inspect, select, prompt, verify, submit, and inspect again.
 `coordinator_next` inspection is read-only and returns every bounded eligible
 task plus any current scope action and ready cycle-materialization affordance.
 Checkout revalidates and reserves only the copied selection. Independent task
-roots remain selectable while peers are in progress; task dependencies wait for
-accepted review receipts, not implementation completion. Boundary review closes
-at task, cycle, initiative, and project levels as applicable; sequences are
-planning evidence, never an independent review level. A ready sequence
-declaration becomes cycle work only through the exact `materialize_cycle`
+roots and independent ready cycles remain selectable while peers are in
+progress; task dependencies wait for accepted review receipts, not implementation
+completion. Boundary review closes at task, cycle, initiative, and project
+levels as applicable; sequences are accepted planning and dependency-graph
+authority, never an independent boundary-review level. A reviewed sequence
+declaration becomes ready only after every declared predecessor is published
+and remotely verified, then becomes cycle work through the exact `materialize_cycle`
 request returned by inspection. Exact retries return the original receipt;
 stale materialization bases write nothing and require fresh inspection.
 
@@ -286,9 +289,9 @@ content, mutation guards, and activity remain in `issue_read`.
 The selected project shows bounded current reconciliation facts: selected path
 and generation, open ancestor reconciliation, affected pending actions, and the
 retained sibling count. It exposes no reopen eligibility or mutation affordance.
-These issue and reconciliation views are loopback and read-only;
-`coordinator_reopen` remains MCP-only. Existing coordinator document edit and
-revision-publication routes are preserved and gain no reopen authority.
+These issue and reconciliation views are loopback and read-only. Every dashboard
+API route is a GET-only fact read; it exposes no issue, document, publication,
+review, materialization, or reopen mutation. `coordinator_reopen` remains MCP-only.
 
 The `dashboard_open` tool returns a service-owned loopback URL. A scoped URL
 contains one full workspace provenance key, one project path, and one focus
@@ -322,7 +325,7 @@ cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 checks/conformance-comprehensive
 checks/conformance-stress
 checks/node-tests
-checks/guidance-validation 4ad37c5b1067d5e2ce530326991b0ed6f2fcf9d3
+checks/guidance-validation 6da67c40de60c98c03f29597cbc91241e6da25d6
 checks/plugin-validation
 cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
 cargo build --offline --locked --release --bin surgeist-agent-mcp
@@ -355,11 +358,12 @@ planning ledger.
 
 ## Standalone Boundary
 
-This leaf repository owns the MCP implementation, local v8 storage contract,
-bundled guidance, tests, and its independent `main` candidate. This change stays
-inside that crate boundary: it adds no product-facade composition, generated
-product API artifact, dependency, or later-cycle presentation conversion. The
+This standalone, fresh-only leaf repository owns the MCP implementation, local
+v8 storage contract, bundled guidance, tests, and its independent `main`
+candidate. Pre-P09 database families have no migration, reset, alias, or
+compatibility mode. The leaf adds no product-facade composition, generated
+product API artifact, dependency, or alternate presentation. The
 public exhaustive `ToolName` enum now exposes the exact 28-operation surface,
 including the four issue operations and direct P/I/S/C/T reuse. Root Surgeist
 owns facade composition and generated product API artifacts; this standalone
-leaf changes neither.
+leaf changes neither and requests no root work.

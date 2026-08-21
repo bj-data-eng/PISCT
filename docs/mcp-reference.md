@@ -5,6 +5,10 @@ live in [`src/coordination/mcp.rs`](../src/coordination/mcp.rs); public request 
 are reexported by [`src/lib.rs`](../src/lib.rs). Every tool schema is fully
 inlined before discovery.
 
+The fresh-only store contract is `surgeist-agent:coordination:v8` with compiled
+digest `sha256:a45948e25ae5e551178d251a81a181650c47559a899c4c716bdd6c970406de04`.
+Pre-P09 databases have no migration, reset, or compatibility alias.
+
 ## Stateless Protocol
 
 The server uses exact RMCP `=3.1.2` with default features disabled and only
@@ -459,12 +463,16 @@ verification cancellation, and timeout retain ownership until every accepted
 peer, pipe reader, transaction, lease, writer, and child process is terminal.
 Successful replacement leaves no owner from the old runtime generation.
 
-## Read Modes And Errors
+## Canonical Results And Errors
 
-`coordinator_prompt`, `coordinator_status`, worker/reviewer prompts and
-verification, document reads/searches, Git evidence, commit validation,
-dashboard opening, and tool help accept `ReadFormat`. Summary is the default.
-JSON returns the complete typed result without duplicating it into text.
+Every operation has one canonical success representation. Prompts; workspace,
+scope, and review-record status; document search/read; issue search; Git
+evidence; generation preview; commit validation; and tool help are concise-only.
+Issue create/read/update, next/checkout, creation/materialization, reopen,
+editing, publication, verification, submission, recovery status, dashboard
+opening, generation apply, and administration are structured-only. No request
+accepts a presentation selector, and a success never duplicates semantic text
+with a structured mirror.
 
 Expected domain failures are structured tool errors with a stable code, message,
 retryability, path, provenance, and generation details where applicable.

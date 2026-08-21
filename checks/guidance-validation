@@ -59,16 +59,23 @@ def compiled_schema_contract():
 def validate_schema_claims(claims, schema_identity, schema_digest):
     schema_identity_pattern = re.compile(r"surgeist-agent:coordination:v[0-9]+")
     schema_digest_pattern = re.compile(r"sha256:[0-9a-f]{64}")
+    schema_claim_pattern = re.compile(
+        rf"({schema_identity_pattern.pattern})[\s\S]{{0,200}}?({schema_digest_pattern.pattern})"
+    )
     schema_claim_paths = [
         path for path in sorted(claims) if schema_identity_pattern.search(claims[path])
     ]
     for path in schema_claim_paths:
         identities = schema_identity_pattern.findall(claims[path])
-        digests = schema_digest_pattern.findall(claims[path])
+        pairs = schema_claim_pattern.findall(claims[path])
+        digests = [digest for _, digest in pairs]
         if (
             any(identity != schema_identity for identity in identities)
-            or not digests
-            or any(digest != schema_digest for digest in digests)
+            or not pairs
+            or any(
+                identity != schema_identity or digest != schema_digest
+                for identity, digest in pairs
+            )
         ):
             raise SystemExit(
                 f"schema contract claim mismatch in {path}: "
@@ -87,16 +94,29 @@ if sys.argv[1] == "--schema-claim-fixture":
 
 root = pathlib.Path.cwd().resolve()
 base = sys.argv[1]
-guidance_paths = {
+changed_guidance_paths = {
     ".codex-plugin/plugin.json",
     "README.md",
     "checks/guidance-validation",
     "docs/conformance.md",
+    "docs/coordination-authority.md",
     "docs/dashboard.md",
     "docs/mcp-reference.md",
     "docs/storage.md",
     "skills/coordination/SKILL.md",
 }
+profile_paths = {
+    "agent-profiles/surgeist-adjudicator.toml",
+    "agent-profiles/surgeist-holistic-reviewer.toml",
+    "agent-profiles/surgeist-instruction-reviewer.toml",
+    "agent-profiles/surgeist-planning-reviewer.toml",
+    "agent-profiles/surgeist-root-integration-reviewer.toml",
+    "agent-profiles/surgeist-sprawl-reviewer.toml",
+    "agent-profiles/surgeist-sprawl-sub-reviewer.toml",
+    "agent-profiles/surgeist-task-reviewer.toml",
+    "agent-profiles/surgeist-worker.toml",
+}
+guidance_paths = changed_guidance_paths | profile_paths
 
 changed = set(
     subprocess.run(
@@ -112,8 +132,8 @@ changed_owned = {
     path for path in changed
     if path in owned_singletons or path.startswith(owned_roots)
 }
-missing_owned = guidance_paths - changed_owned
-unexpected_owned = changed_owned - guidance_paths
+missing_owned = changed_guidance_paths - changed_owned
+unexpected_owned = changed_owned - changed_guidance_paths
 if missing_owned or unexpected_owned:
     raise SystemExit(
         "guidance artifact range mismatch from cycle base: "
@@ -225,6 +245,37 @@ plugin = json.loads(decoded[".codex-plugin/plugin.json"])
 if not isinstance(plugin, dict):
     raise SystemExit("plugin manifest root must be an object")
 print("PASS plugin JSON")
+
+expected_profiles = {
+    "surgeist-adjudicator": ("reviewer_prompt", "reviewer_verify"),
+    "surgeist-holistic-reviewer": ("reviewer_prompt", "reviewer_verify"),
+    "surgeist-instruction-reviewer": ("reviewer_prompt", "reviewer_verify"),
+    "surgeist-planning-reviewer": ("reviewer_prompt", "reviewer_verify"),
+    "surgeist-root-integration-reviewer": ("reviewer_prompt", "reviewer_verify"),
+    "surgeist-sprawl-reviewer": ("reviewer_prompt", "reviewer_verify"),
+    "surgeist-sprawl-sub-reviewer": ("reviewer_prompt", "reviewer_verify"),
+    "surgeist-task-reviewer": ("reviewer_prompt", "reviewer_verify"),
+    "surgeist-worker": ("worker_prompt", "worker_verify"),
+}
+observed_profiles = {}
+for path in sorted(profile_paths):
+    profile = tomllib.loads(decoded[path])
+    name = profile.get("name")
+    if name in observed_profiles or name not in expected_profiles:
+        raise SystemExit(f"unexpected or duplicate custom profile in {path}: {name}")
+    instructions = profile.get("developer_instructions", "")
+    prompt, verify = expected_profiles[name]
+    for anchor in [prompt, verify, "spawn another agent" if name not in {
+        "surgeist-instruction-reviewer",
+        "surgeist-sprawl-reviewer",
+        "surgeist-sprawl-sub-reviewer",
+    } else "remain read-only"]:
+        if anchor.lower() not in instructions.lower():
+            raise SystemExit(f"profile {name} omitted final role contract: {anchor}")
+    observed_profiles[name] = path
+if set(observed_profiles) != set(expected_profiles):
+    raise SystemExit(f"custom profile inventory mismatch: {sorted(observed_profiles)}")
+print("PASS custom profile contracts")
 
 manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
 package = manifest["package"]
@@ -396,7 +447,7 @@ required_anchors = {
         "28-tool no-alias surface",
         "MCP `2026-07-28`",
         "never exposes a second writer",
-        "C03 adds no relation or migration",
+        "Concise document and evidence reads add no relation or migration",
         "coordination_sequence_events",
         "reducer-supported `edited` event",
         "direct-reopen command/receipt authority",
@@ -411,7 +462,8 @@ required_anchors = {
         "updated role-event sequence",
         "canonical IssueId ascending",
         "read-only and loopback-only",
-        "Existing coordinator document edit",
+        "The HTTP surface is GET-only",
+        "Every other route or method fails closed.",
         "coordinator_reopen",
         "issue_create",
         "issue_search",
@@ -420,9 +472,19 @@ required_anchors = {
         "exact compiled 28-tool",
         "MCP `2026-07-28` discovery",
         "resultType: \"complete\"",
-        "dashboard does not redefine C03 concise reads",
+        "The dashboard does not redefine concise reads",
         "no reopen request",
         "direct-reopen reconciliation",
+    ],
+    "docs/coordination-authority.md": [
+        "exact v8 server",
+        "reviewed declaration and predecessor graph",
+        "not a boundary-review level",
+        "task, cycle, initiative, and project reviews",
+        "materializes it just in time",
+        "every declared predecessor publication is remotely",
+        "Every closed P/I/S/C/T generation is directly reusable",
+        "sibling receipts",
     ],
     "skills/coordination/SKILL.md": [
         schema_identity,
@@ -456,6 +518,9 @@ required_anchors = {
         "reviewer's one current",
         "Copy a complete `--next` JSON request unchanged",
         "Reviewed Sequence Declaration Flow",
+        "accepted sequence planning review",
+        "Every declared predecessor",
+        "Independent ready cycles",
         "materialize_cycle",
     ],
     "docs/conformance.md": [
@@ -485,6 +550,10 @@ required_anchors = {
         "reviewed-sequence-publication-availability",
         "reducer-supported `edited` event",
         "selectable-multilevel-review-transport",
+        "final-standalone-contract",
+        schema_identity,
+        schema_digest,
+        "RMCP `=3.1.2`",
     ],
 }
 for path, anchors in required_anchors.items():
@@ -575,6 +644,12 @@ stale_claims = [
     "active reauthoring " + "session",
     "parent_" + "reopened",
     "Tasks are leaf items and cannot be " + "reopened",
+    "Read" + "Format",
+    "Summary is the " + "default",
+    "Compact text is the default for " + "reads",
+    "/api/coordinator/" + "edit",
+    "/api/coordinator/" + "publish-revision",
+    "typed section insertion/edit/move/archive/restore " + "actions",
 ]
 for path, text in decoded.items():
     present = [claim for claim in stale_claims if claim in text]

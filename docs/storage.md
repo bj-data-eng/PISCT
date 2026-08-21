@@ -1,6 +1,6 @@
 # Coordination Storage
 
-C03 adds no relation or migration. Copyable document source tokens bind existing
+Concise document and evidence reads add no relation or migration. Copyable document source tokens bind existing
 draft generation/basis facts or immutable revision paths; continuations bind the
 same read snapshot and cursor. Dependency display and eligibility consume one
 validated stored graph, and selected Git evidence pages only captured immutable
@@ -59,7 +59,7 @@ schema contract digest
 Before any write-capable open, the primary database and its WAL/SHM sidecars are
 classified as one family. A completely absent family initializes directly as
 the exact v8 catalog. An exact catalog with matching identity and digest reopens
-read-only for validation before a handle is published. Every pre-v8, partial,
+read-only for validation before a handle is published. Every pre-P09/pre-v8, partial,
 extra, altered, future, unavailable, or corrupt family fails closed without
 migration, reset, overwrite, or service startup.
 

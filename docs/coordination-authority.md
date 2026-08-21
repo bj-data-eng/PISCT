@@ -12,10 +12,20 @@ P07/I01/S01/C01/T01
 ```
 
 The example grants no special behavior to P07 or any other project code. The
-v5 server allocates every ordinary path monotonically from the immediate
+exact v8 server allocates every ordinary path monotonically from the immediate
 owner's committed history. `coordinator_create` is the sole ordinary creation
 operation; callers supply a parent, title, allocation cursor, and current
 authorization when applicable, never the new path or code.
+
+A sequence is the reviewed declaration and predecessor graph between its
+cycles. It is not a boundary-review level. Accepted task review satisfies task
+dependencies; task, cycle, initiative, and project reviews close their exact
+child-receipt and Git-evidence boundaries. Independent task branches and cycle
+declarations remain eligible when their own explicit predecessors are satisfied.
+A reviewed declaration creates no cycle body or task; `coordinator_create`
+materializes it just in time only from the exact guarded affordance returned by
+`coordinator_next` after every declared predecessor publication is remotely
+verified.
 
 Each hierarchy entity owns one structured document. Draft sections have stable
 identities, typed semantic kinds, parent relationships, sibling ordinals, and a
@@ -43,6 +53,12 @@ one elected local service. The leader exclusively owns Turso and the dashboard;
 authenticated followers are transport proxies only. Runtime leases, discovery
 records, process identities, tokens, and generations do not confer coordination
 authority and are not part of the PISCT model.
+
+Every closed P/I/S/C/T generation is directly reusable. Reopen advances only
+the selected document generation, preserves immutable history and unaffected
+sibling receipts, opens the containing C/I/P reconciliation, and requires fresh
+affected task, cycle, initiative, and project review before generation and
+explicit publication can become current again.
 
 Git remains authoritative for repository facts. Checkout captures the exact
 repository/worktree, branch, base commit and tree, status digest, accepted check
