@@ -59,6 +59,7 @@ pub(crate) fn verify_compiled_source_contains_no_presentation_selector_authority
             "request.format",
             "read_response(",
             "_removed_presentation_selector",
+            "impl CompactRead for DashboardOpenResult",
         ] {
             assert!(
                 !source.contains(forbidden),

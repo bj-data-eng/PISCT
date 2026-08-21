@@ -73,7 +73,7 @@ use super::{
     planning_review::NormalizedPlanningReviewReport,
     prompt::compile_prompt,
     protocol_transport::StatelessIoTransport,
-    read_output::{CompactRead, concise_response, generation_preview_text},
+    read_output::{concise_response, generation_preview_text},
     renderer::GenerationPreview,
     request_workspace::{
         CallerMetadata, CallerWorkspace, CallerWorkspaceError, admit_request_context,
@@ -6355,17 +6355,6 @@ pub(super) fn invalid(error: impl ToString) -> ToolError {
         expected_generation: None,
         observed_generation: None,
     })
-}
-
-impl CompactRead for DashboardOpenResult {
-    fn compact(&self) -> String {
-        format!(
-            "[Open coordination dashboard]({})\nlocal_only={} project={}\n",
-            self.dashboard.dashboard_url,
-            self.dashboard.local_only,
-            self.project_path.as_deref().unwrap_or("-")
-        )
-    }
 }
 
 #[cfg(test)]
