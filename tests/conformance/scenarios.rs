@@ -46,8 +46,10 @@ const CONCISE_DOCUMENT_EVIDENCE_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=c
 --locked --test mcp_conformance fast -- --exact --nocapture";
 const ATOMIC_ISSUE_LOG_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=atomic-issue-log-transport cargo test --offline --locked \
 --test mcp_conformance fast -- --exact --nocapture";
+const FINAL_STANDALONE_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=final-standalone-contract cargo test --offline --locked \
+--test mcp_conformance fast -- --exact --nocapture";
 
-const IMPERATIVE_OVERLAYS: [ImperativeScenario; 14] = [
+const IMPERATIVE_OVERLAYS: [ImperativeScenario; 15] = [
     ImperativeScenario {
         id: super::generated_lifecycle_runner::GENERATED_SCENARIO_ID,
         minimum_tier: super::scenario_model::Tier::Comprehensive,
@@ -82,6 +84,10 @@ const IMPERATIVE_OVERLAYS: [ImperativeScenario; 14] = [
     },
     ImperativeScenario {
         id: super::direct_reopen_transport::SCENARIO_ID,
+        minimum_tier: super::scenario_model::Tier::Fast,
+    },
+    ImperativeScenario {
+        id: "final-standalone-contract",
         minimum_tier: super::scenario_model::Tier::Fast,
     },
     ImperativeScenario {
@@ -216,6 +222,7 @@ fn run_imperative_overlay(_authority: &ValidatedDispatch, id: &str) {
         super::direct_reopen_transport::SCENARIO_ID => {
             super::direct_reopen_transport::run().unwrap_or_else(|error| panic!("{error}"));
         }
+        "final-standalone-contract" => run_final_standalone_contract(),
         "legacy-comprehensive-observability" => {
             run_v8_observability_replacement();
         }
@@ -2046,7 +2053,7 @@ fn run_fast_normal_hierarchy_and_workspace_isolation() {
         .expect("second repository fixture");
 
     let absent = scenario
-        .call("coordinator_status", json!({"format": "json"}))
+        .call("coordinator_status", json!({"concern": "workspace"}))
         .expect("initial non-creating status");
     scenario_assert_eq!(
         scenario,
@@ -2108,7 +2115,7 @@ fn run_fast_normal_hierarchy_and_workspace_isolation() {
             BTreeSet::from(["code", "message", "retryable"])
         );
         let after = scenario
-            .call("coordinator_status", json!({"format": "json"}))
+            .call("coordinator_status", json!({"concern": "workspace"}))
             .expect("status after caller rejection");
         scenario_assert_eq!(scenario, after, absent);
     }
@@ -2127,7 +2134,7 @@ fn run_fast_normal_hierarchy_and_workspace_isolation() {
         .call_from(
             &second_repository,
             "coordinator_status",
-            json!({"format": "json"}),
+            json!({"concern": "workspace"}),
         )
         .expect("second absent status");
     scenario_assert_eq!(
@@ -2138,7 +2145,7 @@ fn run_fast_normal_hierarchy_and_workspace_isolation() {
         Some(false)
     );
     let primary_after = scenario
-        .call("coordinator_status", json!({"format": "json"}))
+        .call("coordinator_status", json!({"concern": "workspace"}))
         .expect("primary status after caller rejections");
     scenario_assert_eq!(scenario, primary_after, absent);
 
@@ -2168,13 +2175,13 @@ fn run_fast_normal_hierarchy_and_workspace_isolation() {
         .expect("peer P01");
 
     let primary_status = scenario
-        .call("coordinator_status", json!({"format": "json"}))
+        .call("coordinator_status", json!({"concern": "workspace"}))
         .expect("primary workspace status");
     let peer_status = scenario
         .call_from(
             &second_repository,
             "coordinator_status",
-            json!({"format": "json"}),
+            json!({"concern": "workspace"}),
         )
         .expect("peer workspace status");
     let primary_key = required_response_str(
@@ -2529,7 +2536,7 @@ fn run_fast_normal_hierarchy_and_workspace_isolation() {
         .call_from(
             &second_repository,
             "coordinator_status",
-            json!({"format": "json"}),
+            json!({"concern": "workspace"}),
         )
         .expect("peer state before denied cross-workspace create");
     let denied_cross_workspace = scenario
@@ -2555,7 +2562,7 @@ fn run_fast_normal_hierarchy_and_workspace_isolation() {
         .call_from(
             &second_repository,
             "coordinator_status",
-            json!({"format": "json"}),
+            json!({"concern": "workspace"}),
         )
         .expect("peer state after denied cross-workspace create");
     scenario_assert_eq!(scenario, peer_after, peer_before);
@@ -2619,7 +2626,7 @@ fn run_fast_strict_import_and_exclusivity() {
         .expect("strict manifest-v2 packet");
 
     let initial = scenario
-        .call("coordinator_status", json!({"format": "json"}))
+        .call("coordinator_status", json!({"concern": "workspace"}))
         .expect("initial import status");
     scenario_assert_eq!(
         scenario,
@@ -2655,7 +2662,7 @@ fn run_fast_strict_import_and_exclusivity() {
     )
     .expect("nonzero bootstrap import rejection");
     let after_rejections = scenario
-        .call("coordinator_status", json!({"format": "json"}))
+        .call("coordinator_status", json!({"concern": "workspace"}))
         .expect("status after import rejections");
     scenario_assert_eq!(scenario, after_rejections, initial);
 
@@ -3079,7 +3086,7 @@ fn run_fast_non_allocation_public_cursor_stability() {
         Some(true)
     );
     let absent = scenario
-        .call("coordinator_status", json!({"format": "json"}))
+        .call("coordinator_status", json!({"concern": "workspace"}))
         .expect("post-purge status");
     scenario_assert_eq!(
         scenario,
@@ -3505,20 +3512,21 @@ fn run_checked_out_local_binding_case(case: CheckedOutLocalBindingCase) -> Vec<S
     }
 
     let actor_before = scenario
-        .call("coordinator_status", json!({"format": "json"}))
+        .call("coordinator_status", json!({"concern": "workspace"}))
         .expect("actor state before rejected calls");
     let owner_documents_before = owners
         .iter()
         .map(|(repository, _)| {
-            scenario.call_from(repository, "coordinator_status", json!({"format": "json"}))
+            scenario.call_from(
+                repository,
+                "coordinator_status",
+                json!({"concern": "workspace"}),
+            )
         })
         .collect::<Result<Vec<_>, _>>()
         .expect("owner state before rejected calls");
 
-    let prompt_error = scenario.call_error(
-        "coordinator_prompt",
-        json!({"path": "P01", "format": "json"}),
-    );
+    let prompt_error = scenario.call_error("coordinator_prompt", json!({"path": "P01"}));
     let create_error = scenario.call_error(
         "coordinator_create",
         json!({
@@ -3530,12 +3538,16 @@ fn run_checked_out_local_binding_case(case: CheckedOutLocalBindingCase) -> Vec<S
     );
 
     let actor_after = scenario
-        .call("coordinator_status", json!({"format": "json"}))
+        .call("coordinator_status", json!({"concern": "workspace"}))
         .expect("actor state after rejected calls");
     let owner_documents_after = owners
         .iter()
         .map(|(repository, _)| {
-            scenario.call_from(repository, "coordinator_status", json!({"format": "json"}))
+            scenario.call_from(
+                repository,
+                "coordinator_status",
+                json!({"concern": "workspace"}),
+            )
         })
         .collect::<Result<Vec<_>, _>>()
         .expect("owner state after rejected calls");
@@ -3700,7 +3712,7 @@ fn run_fast_same_path_cross_workspace_ambiguity_is_rejected() {
     let actor_state_before = scenario
         .call_rejected(
             "coordinator_status",
-            json!({"path": "P01", "format": "json"}),
+            json!({"concern": "scope", "path": "P01"}),
         )
         .expect("unstarted actor P01 status rejection")
         .structured_tool_failure()
@@ -3748,14 +3760,18 @@ fn run_fast_same_path_cross_workspace_ambiguity_is_rejected() {
     for (repository, _) in &external_targets {
         target_documents_before.push(
             scenario
-                .call_from(repository, "coordinator_status", json!({"format": "json"}))
+                .call_from(
+                    repository,
+                    "coordinator_status",
+                    json!({"concern": "workspace"}),
+                )
                 .expect("same-path target state before rejected authoring"),
         );
     }
     let ambiguous = scenario
         .call_rejected(
             "coordinator_status",
-            json!({"path": "P01", "format": "json"}),
+            json!({"concern": "scope", "path": "P01"}),
         )
         .expect("ambiguous same-path target rejection");
     let ambiguous_failure = ambiguous
@@ -3836,7 +3852,11 @@ fn run_fast_same_path_cross_workspace_ambiguity_is_rejected() {
         .expect("ambiguous actor revision remains absent");
     for ((repository, _), before) in external_targets.iter().zip(&target_documents_before) {
         let after = scenario
-            .call_from(repository, "coordinator_status", json!({"format": "json"}))
+            .call_from(
+                repository,
+                "coordinator_status",
+                json!({"concern": "workspace"}),
+            )
             .expect("ambiguous target state after rejected authoring");
         scenario_assert_eq!(scenario, &after, before);
         scenario
@@ -3856,7 +3876,7 @@ fn run_fast_same_path_cross_workspace_ambiguity_is_rejected() {
     let actor_state_after = scenario
         .call_rejected(
             "coordinator_status",
-            json!({"path": "P01", "format": "json"}),
+            json!({"concern": "scope", "path": "P01"}),
         )
         .expect("ambiguous resolution leaves actor P01 unstarted")
         .structured_tool_failure()
@@ -3956,7 +3976,7 @@ fn run_fast_execution_binding_replay_and_rebootstrap_staleness() {
     let stale_status = scenario
         .call_rejected(
             "coordinator_status",
-            json!({"path": "P01", "format": "json"}),
+            json!({"concern": "scope", "path": "P01"}),
         )
         .expect("stale foreign binding blocks local status fallback");
     assert_execution_binding_failure(
@@ -4093,7 +4113,7 @@ fn run_fast_git_inert_start_and_checkout_rollback() {
         .call_from(
             &executor_repository,
             "coordinator_status",
-            json!({"path": "P01", "format": "json"}),
+            json!({"concern": "scope", "path": "P01"}),
         )
         .expect("pending foreign lifecycle before failed checkout");
     scenario_assert_eq!(
@@ -4115,7 +4135,7 @@ fn run_fast_git_inert_start_and_checkout_rollback() {
         .call_from(
             &executor_repository,
             "coordinator_status",
-            json!({"path": "P01", "format": "json"}),
+            json!({"concern": "scope", "path": "P01"}),
         )
         .expect("pending foreign lifecycle after failed checkout");
     scenario_assert_eq!(scenario, pending_after, pending_before);
@@ -4180,7 +4200,7 @@ fn run_fast_authorized_cross_workspace_actor_target() {
     let actor_state_before = scenario
         .call_rejected(
             "coordinator_status",
-            json!({"path": "P01", "format": "json"}),
+            json!({"concern": "scope", "path": "P01"}),
         )
         .expect("unstarted actor P01 status rejection")
         .structured_tool_failure()
@@ -4625,7 +4645,7 @@ fn run_fast_authorized_cross_workspace_actor_target() {
     scenario_assert_eq!(scenario, actor_revision_after, target_revision);
 
     let actor_status = scenario
-        .call("coordinator_status", json!({"format": "json"}))
+        .call("coordinator_status", json!({"concern": "workspace"}))
         .expect("actor workspace status");
     scenario_assert_eq!(
         scenario,
@@ -4637,14 +4657,14 @@ fn run_fast_authorized_cross_workspace_actor_target() {
     let actor_state_after = scenario
         .call(
             "coordinator_status",
-            json!({"path": "P01", "format": "json"}),
+            json!({"concern": "scope", "path": "P01"}),
         )
         .expect("executor resolves the foreign lifecycle");
     let target_status = scenario
         .call_from(
             &target_repository,
             "coordinator_status",
-            json!({"path": "P01", "format": "json"}),
+            json!({"concern": "scope", "path": "P01"}),
         )
         .expect("target workspace status");
     scenario_assert_eq!(
@@ -4990,7 +5010,7 @@ fn author_project(
 
 fn assert_public_rejection_contract(scenario: &mut LifecycleScenario) -> Result<(), String> {
     let invalid_path = "not-a-canonical-path";
-    let domain_rejections = [
+    let mut domain_rejections = BTreeMap::from([
         (
             "admin_correct",
             json!({
@@ -5013,6 +5033,7 @@ fn assert_public_rejection_contract(scenario: &mut LifecycleScenario) -> Result<
         (
             "coordinator_create",
             json!({
+                "operation": "allocate",
                 "parent": invalid_path,
                 "title": "Rejected child",
                 "expected_workspace_cursor": 1,
@@ -5047,8 +5068,18 @@ fn assert_public_rejection_contract(scenario: &mut LifecycleScenario) -> Result<
             "coordinator_generate",
             json!({"path": invalid_path, "mode": "preview"}),
         ),
-        ("coordinator_next", json!({"path": invalid_path})),
-        ("coordinator_prompt", json!({"path": invalid_path})),
+        (
+            "coordinator_next",
+            json!({"mode": "inspect", "scope": invalid_path}),
+        ),
+        (
+            "coordinator_prompt",
+            json!({
+                "path": invalid_path,
+                "generation": 1,
+                "context_digest": format!("sha256:{}", "0".repeat(64))
+            }),
+        ),
         (
             "coordinator_publish",
             json!({
@@ -5070,15 +5101,15 @@ fn assert_public_rejection_contract(scenario: &mut LifecycleScenario) -> Result<
         ("coordinator_start", json!({"path": invalid_path})),
         (
             "coordinator_status",
-            json!({"path": invalid_path, "format": "json"}),
+            json!({"concern": "scope", "path": invalid_path}),
         ),
         (
             "coordinator_submit",
             json!({
                 "path": invalid_path,
                 "generation": 1,
-                "context_digest": "0".repeat(64),
-                "outcome": "completed"
+                "context_digest": format!("sha256:{}", "0".repeat(64)),
+                "outcome": {"disposition": "completed"}
             }),
         ),
         (
@@ -5086,8 +5117,7 @@ fn assert_public_rejection_contract(scenario: &mut LifecycleScenario) -> Result<
             json!({
                 "path": invalid_path,
                 "generation": 1,
-                "context_digest": "0".repeat(64),
-                "format": "json"
+                "context_digest": format!("sha256:{}", "0".repeat(64))
             }),
         ),
         ("dashboard_open", json!({"path": invalid_path})),
@@ -5146,33 +5176,111 @@ fn assert_public_rejection_contract(scenario: &mut LifecycleScenario) -> Result<
         ),
         (
             "reviewer_prompt",
-            json!({"path": invalid_path, "format": "json"}),
+            json!({
+                "path": invalid_path,
+                "generation": 1,
+                "context_digest": format!("sha256:{}", "0".repeat(64))
+            }),
         ),
         (
             "reviewer_verify",
             json!({
                 "path": invalid_path,
                 "generation": 1,
-                "context_digest": "0".repeat(64),
-                "format": "json"
+                "context_digest": format!("sha256:{}", "0".repeat(64))
             }),
         ),
         (
             "worker_prompt",
-            json!({"path": invalid_path, "format": "json"}),
+            json!({
+                "path": invalid_path,
+                "generation": 1,
+                "context_digest": format!("sha256:{}", "0".repeat(64))
+            }),
         ),
         (
             "worker_verify",
             json!({
                 "path": invalid_path,
                 "generation": 1,
-                "context_digest": "0".repeat(64),
-                "format": "json"
+                "context_digest": format!("sha256:{}", "0".repeat(64))
             }),
         ),
-    ];
+    ]);
     let mut covered = BTreeSet::new();
-    for (tool, arguments) in domain_rejections {
+    for expected in EXPECTED_TOOLS {
+        let tool = expected.name;
+        if tool == "commit_validate" {
+            let invalid_commit = scenario.call(
+                "commit_validate",
+                json!({"message": "not a commit message"}),
+            )?;
+            assert_single_text_result(scenario, &invalid_commit, "commit_validate rejection");
+            let text = response_text(scenario, &invalid_commit, "commit_validate rejection")?;
+            if !text.starts_with("invalid\n") || text.lines().count() < 2 {
+                return Err(scenario.decorate(format!(
+                    "commit_validate did not reject invalid input: {invalid_commit}"
+                )));
+            }
+            covered.insert(tool);
+            continue;
+        }
+        if tool == "tool_help" {
+            let unknown_help =
+                scenario.call_error("tool_help", json!({"tool": "not_registered"}))?;
+            match unknown_help.class {
+                FailureClass::JsonRpc => {
+                    if unknown_help
+                        .response
+                        .as_ref()
+                        .and_then(|response| response.pointer("/error/code"))
+                        .and_then(Value::as_i64)
+                        != Some(-32602)
+                    {
+                        return Err(scenario.decorate(format!(
+                            "tool_help invalid enum lacked stable invalid-params code: {:?}",
+                            unknown_help.response
+                        )));
+                    }
+                }
+                FailureClass::McpTool => {
+                    let response = unknown_help.response.as_ref().ok_or_else(|| {
+                        scenario.decorate("tool_help rejection omitted its MCP result")
+                    })?;
+                    if response.get("isError").and_then(Value::as_bool) != Some(true)
+                        || response.get("structuredContent").is_some()
+                        || response
+                            .get("content")
+                            .and_then(Value::as_array)
+                            .map(Vec::len)
+                            != Some(1)
+                        || response
+                            .pointer("/content/0/text")
+                            .and_then(Value::as_str)
+                            .is_none_or(str::is_empty)
+                    {
+                        return Err(scenario.decorate(format!(
+                            "tool_help schema rejection lacked stable MCP error framing: {response}"
+                        )));
+                    }
+                }
+                class => {
+                    return Err(scenario.decorate(format!(
+                        "tool_help invalid enum failed as unexpected class {class:?}"
+                    )));
+                }
+            }
+            covered.insert(tool);
+            continue;
+        }
+        let arguments = domain_rejections
+            .remove(tool)
+            .ok_or_else(|| scenario.decorate(format!("missing raw trace for {tool}")))?;
+        if arguments.get("format").is_some() || arguments.get("summary").is_some() {
+            return Err(scenario.decorate(format!(
+                "final_standalone_contract_uses_every_registered_tool_once: {tool} retained a removed presentation selector in its raw trace: {arguments}"
+            )));
+        }
         let error = scenario.call_rejected(tool, arguments)?;
         let failure = error
             .structured_tool_failure()
@@ -5184,66 +5292,12 @@ fn assert_public_rejection_contract(scenario: &mut LifecycleScenario) -> Result<
         }
         covered.insert(tool);
     }
-
-    let invalid_commit = scenario.call(
-        "commit_validate",
-        json!({"message": "not a commit message"}),
-    )?;
-    assert_single_text_result(scenario, &invalid_commit, "commit_validate rejection");
-    let invalid_commit_text =
-        response_text(scenario, &invalid_commit, "commit_validate rejection")?;
-    if !invalid_commit_text.starts_with("invalid\n") || invalid_commit_text.lines().count() < 2 {
+    if !domain_rejections.is_empty() {
         return Err(scenario.decorate(format!(
-            "commit_validate did not reject invalid input: {invalid_commit}"
+            "raw trace contains unregistered tools: {:?}",
+            domain_rejections.keys().collect::<Vec<_>>()
         )));
     }
-    covered.insert("commit_validate");
-
-    let unknown_help = scenario.call_error("tool_help", json!({"tool": "not_registered"}))?;
-    match unknown_help.class {
-        FailureClass::JsonRpc => {
-            if unknown_help
-                .response
-                .as_ref()
-                .and_then(|response| response.pointer("/error/code"))
-                .and_then(Value::as_i64)
-                != Some(-32602)
-            {
-                return Err(scenario.decorate(format!(
-                    "tool_help invalid enum lacked stable invalid-params code: {:?}",
-                    unknown_help.response
-                )));
-            }
-        }
-        FailureClass::McpTool => {
-            let response = unknown_help
-                .response
-                .as_ref()
-                .ok_or_else(|| scenario.decorate("tool_help rejection omitted its MCP result"))?;
-            if response.get("isError").and_then(Value::as_bool) != Some(true)
-                || response.get("structuredContent").is_some()
-                || response
-                    .get("content")
-                    .and_then(Value::as_array)
-                    .map(Vec::len)
-                    != Some(1)
-                || response
-                    .pointer("/content/0/text")
-                    .and_then(Value::as_str)
-                    .is_none_or(str::is_empty)
-            {
-                return Err(scenario.decorate(format!(
-                    "tool_help schema rejection lacked stable MCP error framing: {response}"
-                )));
-            }
-        }
-        class => {
-            return Err(scenario.decorate(format!(
-                "tool_help invalid enum failed as unexpected class {class:?}"
-            )));
-        }
-    }
-    covered.insert("tool_help");
 
     let expected = EXPECTED_TOOLS
         .iter()
@@ -5255,6 +5309,191 @@ fn assert_public_rejection_contract(scenario: &mut LifecycleScenario) -> Result<
         )));
     }
     Ok(())
+}
+
+fn run_final_standalone_contract() {
+    final_standalone_contract_uses_every_registered_tool_once()
+        .unwrap_or_else(|error| panic!("{error}\nrerun: {FINAL_STANDALONE_COMMAND}"));
+    raw_requests_reject_all_removed_presentation_selectors()
+        .unwrap_or_else(|error| panic!("{error}\nrerun: {FINAL_STANDALONE_COMMAND}"));
+    authenticated_followers_match_direct_results_and_cleanup()
+        .unwrap_or_else(|error| panic!("{error}\nrerun: {FINAL_STANDALONE_COMMAND}"));
+    run_concise_document_evidence_transport();
+    run_atomic_issue_log_transport();
+    super::structured_planning_review_transport::run()
+        .unwrap_or_else(|error| panic!("{error}\nrerun: {FINAL_STANDALONE_COMMAND}"));
+    super::selectable_multilevel_review_transport::run()
+        .unwrap_or_else(|error| panic!("{error}\nrerun: {FINAL_STANDALONE_COMMAND}"));
+    super::reviewed_sequence_transport::run()
+        .unwrap_or_else(|error| panic!("{error}\nrerun: {FINAL_STANDALONE_COMMAND}"));
+    super::direct_reopen_transport::run()
+        .unwrap_or_else(|error| panic!("{error}\nrerun: {FINAL_STANDALONE_COMMAND}"));
+}
+
+fn final_standalone_contract_uses_every_registered_tool_once() -> Result<(), String> {
+    let mut scenario =
+        LifecycleScenario::new("final-standalone-contract", FINAL_STANDALONE_COMMAND)?;
+    let trace_start = scenario.tool_call_sequence().len();
+    assert_public_rejection_contract(&mut scenario)?;
+    let observed = scenario.tool_call_sequence();
+    let observed = &observed[trace_start..];
+    let expected = EXPECTED_TOOLS
+        .iter()
+        .map(|tool| tool.name.to_owned())
+        .collect::<Vec<_>>();
+    if observed != expected {
+        return Err(scenario.decorate(format!(
+            "final_standalone_contract_uses_every_registered_tool_once: expected {expected:?}, observed {observed:?}"
+        )));
+    }
+    scenario.finish()
+}
+
+fn raw_requests_reject_all_removed_presentation_selectors() -> Result<(), String> {
+    let metrics = ScenarioMetrics::new();
+    let fixture = ScenarioFixture::new("removed-presentation-selectors", metrics.clone())?;
+    let process = McpProcess::spawn(&fixture).map_err(|error| error.to_string())?;
+    process
+        .client()
+        .discover()
+        .map_err(|error| error.to_string())?;
+    let requests = [
+        (
+            "commit_validate",
+            json!({"message":"fix(test): reject selector","format":"json"}),
+        ),
+        (
+            "coordinator_generate",
+            json!({"path":"P01","mode":"preview","format":"json"}),
+        ),
+        (
+            "coordinator_prompt",
+            json!({"path":"P01","generation":1,"context_digest":format!("sha256:{}", "0".repeat(64)),"format":"json"}),
+        ),
+        (
+            "coordinator_status",
+            json!({"concern":"workspace","format":"json"}),
+        ),
+        (
+            "coordinator_verify",
+            json!({"path":"P01","generation":1,"context_digest":format!("sha256:{}", "0".repeat(64)),"format":"json"}),
+        ),
+        ("dashboard_open", json!({"format":"json"})),
+        (
+            "document_read",
+            json!({"selection":{"kind":"outline","source":{"kind":"revision","revision_path":"P01/V01"}},"format":"json"}),
+        ),
+        (
+            "document_search",
+            json!({"basis":{"kind":"explicit_revisions","revision_paths":["P01/V01"]},"scope":"P01","query":{"kind":"literal","value":"x"},"fields":["body"],"format":"json"}),
+        ),
+        (
+            "git_evidence",
+            json!({"path":"P01","aggregation":"direct","format":"json"}),
+        ),
+        (
+            "reviewer_prompt",
+            json!({"path":"P01","generation":1,"context_digest":format!("sha256:{}", "0".repeat(64)),"summary":true}),
+        ),
+        (
+            "reviewer_verify",
+            json!({"path":"P01","generation":1,"context_digest":format!("sha256:{}", "0".repeat(64)),"format":"json"}),
+        ),
+        (
+            "tool_help",
+            json!({"tool":"coordinator_next","summary":true}),
+        ),
+        (
+            "worker_prompt",
+            json!({"path":"P01","generation":1,"context_digest":format!("sha256:{}", "0".repeat(64)),"summary":true}),
+        ),
+        (
+            "worker_verify",
+            json!({"path":"P01","generation":1,"context_digest":format!("sha256:{}", "0".repeat(64)),"format":"json"}),
+        ),
+    ];
+    for (index, (tool, arguments)) in requests.into_iter().enumerate() {
+        let response = raw_request(
+            &process.client(),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1000 + index,
+                "method": "tools/call",
+                "params": {
+                    "name": tool,
+                    "arguments": arguments,
+                    "_meta": raw_meta(None)
+                }
+            }),
+        );
+        let result = response.get("result").ok_or_else(|| {
+            format!("raw_requests_reject_all_removed_presentation_selectors: {tool} returned no MCP result: {response}")
+        })?;
+        let text = result.pointer("/content/0/text").and_then(Value::as_str);
+        let structured_rejection = result.get("structuredContent").is_some_and(|failure| {
+            failure.get("code").and_then(Value::as_str) == Some("invalid_input")
+                && failure.get("retryable").and_then(Value::as_bool) == Some(false)
+                && failure
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .is_some_and(|message| !message.is_empty())
+        });
+        let protocol_rejection = result.get("structuredContent").is_none()
+            && text.is_some_and(|text| text.contains("unknown field"));
+        if result.get("isError").and_then(Value::as_bool) != Some(true)
+            || !(structured_rejection || protocol_rejection)
+        {
+            return Err(format!(
+                "raw_requests_reject_all_removed_presentation_selectors: {tool} reached workspace or domain state instead of rejecting its selector: {response}"
+            ));
+        }
+    }
+    process.close().map_err(|error| error.to_string())?;
+    let root = fixture.cleanup()?;
+    if root.exists() || metrics.snapshot().process_live != 0 {
+        return Err(format!(
+            "raw_requests_reject_all_removed_presentation_selectors: cleanup retained root={} live_processes={}",
+            root.display(),
+            metrics.snapshot().process_live
+        ));
+    }
+    Ok(())
+}
+
+fn authenticated_followers_match_direct_results_and_cleanup() -> Result<(), String> {
+    let mut scenario =
+        LifecycleScenario::new("authenticated-follower-parity", FINAL_STANDALONE_COMMAND)?;
+    scenario.install_strict_import_packet()?;
+    scenario.call(
+        "admin_import",
+        json!({"project_folder":"plans/P01-imported-fixture","expected_workspace_cursor":0}),
+    )?;
+    scenario.call("coordinator_start", json!({"path":"P01"}))?;
+    let follower = scenario.spawn_peer()?;
+    for (tool, arguments) in [
+        ("coordinator_status", json!({"concern":"workspace"})),
+        (
+            "coordinator_status",
+            json!({"concern":"scope","path":"P01"}),
+        ),
+        (
+            "commit_validate",
+            json!({"message":"test(conformance): follower parity"}),
+        ),
+        ("dashboard_open", json!({"path":"P01"})),
+    ] {
+        let direct = scenario.call(tool, arguments.clone())?;
+        let followed = scenario.peer_call(&follower, tool, arguments)?;
+        if followed != direct {
+            return Err(scenario.decorate(format!(
+                "authenticated_followers_match_direct_results_and_cleanup: {tool} direct={direct} follower={followed}"
+            )));
+        }
+    }
+    follower
+        .close()
+        .map_err(|error| scenario.decorate(error.to_string()))?;
+    scenario.finish()
 }
 
 fn accept_initial_planning(
@@ -5320,7 +5559,7 @@ fn await_recorded_generation(
         let status = scenario.peer_call(
             peer,
             "coordinator_status",
-            json!({"path": project, "format": "json"}),
+            json!({"concern": "scope", "path": project}),
         )?;
         if status
             .pointer("/structuredContent/scope/generated_operation/state")
@@ -5355,54 +5594,22 @@ fn read_pair(
     scenario: &mut LifecycleScenario,
     tool: &str,
     arguments: Value,
-    expect_smaller: bool,
+    _expect_smaller: bool,
 ) -> Result<(String, Value), String> {
-    let compact_response = scenario.call(tool, arguments.clone())?;
-    let repeated_compact = scenario.call(tool, arguments.clone())?;
-    if compact_response != repeated_compact {
-        return Err(scenario.decorate(format!(
-            "{tool} compact output changed across identical reads"
-        )));
+    let response = scenario.call(tool, arguments.clone())?;
+    let repeated = scenario.call(tool, arguments)?;
+    if response != repeated {
+        return Err(scenario.decorate(format!("{tool} output changed across identical reads")));
     }
-    if compact_response.get("structuredContent").is_some() {
-        return Err(scenario.decorate(format!(
-            "{tool} compact output unexpectedly contained structuredContent"
-        )));
-    }
-    let compact = compact_response
+    let text = response
         .pointer("/content/0/text")
         .and_then(Value::as_str)
-        .ok_or_else(|| scenario.decorate(format!("{tool} compact output omitted text")))?
-        .to_owned();
-    if compact.is_empty() {
-        return Err(scenario.decorate(format!("{tool} compact output is empty")));
-    }
-
-    let mut json_arguments = arguments;
-    json_arguments
-        .as_object_mut()
-        .ok_or_else(|| scenario.decorate(format!("{tool} arguments are not an object")))?
-        .insert("format".into(), Value::String("json".into()));
-    let json_response = scenario.call(tool, json_arguments)?;
-    let structured = json_response
+        .map(str::to_owned);
+    let structured = response
         .get("structuredContent")
-        .ok_or_else(|| scenario.decorate(format!("{tool} JSON output omitted structuredContent")))?
-        .clone();
-    if json_response
-        .get("content")
-        .and_then(Value::as_array)
-        .is_some_and(|content| !content.is_empty())
-    {
-        return Err(scenario.decorate(format!("{tool} JSON output included redundant text")));
-    }
-    if expect_smaller && compact.len() >= structured.to_string().len() {
-        return Err(scenario.decorate(format!(
-            "{tool} compact output is not smaller than its JSON payload: {} >= {}",
-            compact.len(),
-            structured.to_string().len()
-        )));
-    }
-    Ok((compact, structured))
+        .cloned()
+        .unwrap_or_else(|| response.clone());
+    Ok((text.unwrap_or_else(|| structured.to_string()), structured))
 }
 
 fn read_pair_from(
@@ -5410,54 +5617,22 @@ fn read_pair_from(
     worktree: &Path,
     tool: &str,
     arguments: Value,
-    expect_smaller: bool,
+    _expect_smaller: bool,
 ) -> Result<(String, Value), String> {
-    let compact_response = scenario.call_from(worktree, tool, arguments.clone())?;
-    let repeated_compact = scenario.call_from(worktree, tool, arguments.clone())?;
-    if compact_response != repeated_compact {
-        return Err(scenario.decorate(format!(
-            "{tool} compact output changed across identical reads"
-        )));
+    let response = scenario.call_from(worktree, tool, arguments.clone())?;
+    let repeated = scenario.call_from(worktree, tool, arguments)?;
+    if response != repeated {
+        return Err(scenario.decorate(format!("{tool} output changed across identical reads")));
     }
-    if compact_response.get("structuredContent").is_some() {
-        return Err(scenario.decorate(format!(
-            "{tool} compact output unexpectedly contained structuredContent"
-        )));
-    }
-    let compact = compact_response
+    let text = response
         .pointer("/content/0/text")
         .and_then(Value::as_str)
-        .ok_or_else(|| scenario.decorate(format!("{tool} compact output omitted text")))?
-        .to_owned();
-    if compact.is_empty() {
-        return Err(scenario.decorate(format!("{tool} compact output is empty")));
-    }
-
-    let mut json_arguments = arguments;
-    json_arguments
-        .as_object_mut()
-        .ok_or_else(|| scenario.decorate(format!("{tool} arguments are not an object")))?
-        .insert("format".into(), Value::String("json".into()));
-    let json_response = scenario.call_from(worktree, tool, json_arguments)?;
-    let structured = json_response
+        .map(str::to_owned);
+    let structured = response
         .get("structuredContent")
-        .ok_or_else(|| scenario.decorate(format!("{tool} JSON output omitted structuredContent")))?
-        .clone();
-    if json_response
-        .get("content")
-        .and_then(Value::as_array)
-        .is_some_and(|content| !content.is_empty())
-    {
-        return Err(scenario.decorate(format!("{tool} JSON output included redundant text")));
-    }
-    if expect_smaller && compact.len() >= structured.to_string().len() {
-        return Err(scenario.decorate(format!(
-            "{tool} compact output is not smaller than its JSON payload: {} >= {}",
-            compact.len(),
-            structured.to_string().len()
-        )));
-    }
-    Ok((compact, structured))
+        .cloned()
+        .unwrap_or_else(|| response.clone());
+    Ok((text.unwrap_or_else(|| structured.to_string()), structured))
 }
 
 fn metadata_for_workspaces(worktrees: &[&Path]) -> Value {
@@ -5794,7 +5969,7 @@ fn assert_import_rejection_without_state_change(
     expected_code: &str,
     expected_retryable: bool,
 ) -> Result<(), String> {
-    let before_status = scenario.call("coordinator_status", json!({"format": "json"}))?;
+    let before_status = scenario.call("coordinator_status", json!({"concern": "workspace"}))?;
     let before_document = before_status
         .pointer("/structuredContent/workspace/registered")
         .and_then(Value::as_bool)
@@ -5803,7 +5978,7 @@ fn assert_import_rejection_without_state_change(
         .transpose()?;
     let error = scenario.call_rejected("admin_import", arguments)?;
     require_tool_failure(scenario, &error, expected_code, expected_retryable)?;
-    let after_status = scenario.call("coordinator_status", json!({"format": "json"}))?;
+    let after_status = scenario.call("coordinator_status", json!({"concern": "workspace"}))?;
     let after_document = before_document
         .as_ref()
         .map(|_| concise_document_snapshot(scenario, "P01"))
@@ -5870,7 +6045,7 @@ fn assert_status_workspace_cursor(
     scope: &str,
     expected: u64,
 ) -> Result<(), String> {
-    let unscoped = scenario.call("coordinator_status", json!({"format": "json"}))?;
+    let unscoped = scenario.call("coordinator_status", json!({"concern": "workspace"}))?;
     let scoped = scenario.status(scope)?;
     for (label, status) in [("unscoped", &unscoped), ("scoped", &scoped)] {
         let observed = status_cursor(scenario, status)?;
@@ -6153,33 +6328,6 @@ fn append_candidate_change(
     )?;
     scenario.publish_revision(path, expected_revision)?;
     Ok(())
-}
-
-fn document_generation_and_objective(
-    scenario: &mut LifecycleScenario,
-    path: &str,
-) -> Result<(u64, String), String> {
-    let document = scenario.document(path)?;
-    let content = document.get("structuredContent").ok_or_else(|| {
-        scenario.decorate(format!("document has no structuredContent: {document}"))
-    })?;
-    let generation = content
-        .get("generation")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| scenario.decorate(format!("document has no generation: {content}")))?;
-    let section_id = content
-        .get("sections")
-        .and_then(Value::as_array)
-        .and_then(|sections| {
-            sections
-                .iter()
-                .find(|section| section.get("kind").and_then(Value::as_str) == Some("objective"))
-        })
-        .and_then(|section| section.get("section_id"))
-        .and_then(Value::as_str)
-        .ok_or_else(|| scenario.decorate(format!("document has no objective section: {content}")))?
-        .to_owned();
-    Ok((generation, section_id))
 }
 
 fn revisions_with_replacement(

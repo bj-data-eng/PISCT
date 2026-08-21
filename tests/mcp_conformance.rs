@@ -40,14 +40,14 @@ struct TestCase {
 
 const TESTS: [TestCase; 3] = [
     TestCase {
-        name: "comprehensive",
-        ignored: true,
-        run: conformance::run_comprehensive,
-    },
-    TestCase {
         name: "fast",
         ignored: false,
         run: conformance::run_fast,
+    },
+    TestCase {
+        name: "comprehensive",
+        ignored: true,
+        run: conformance::run_comprehensive,
     },
     TestCase {
         name: "stress",
@@ -105,6 +105,7 @@ fn main() {
         .iter()
         .filter(|test| matches(test) && test.ignored && !ignored_only && !include_ignored)
         .count();
+    let filtered = TESTS.len() - selected.len() - ignored;
 
     println!("running {} tests", selected.len());
     let mut passed = 0_usize;
@@ -128,7 +129,7 @@ fn main() {
         }
     }
     println!(
-        "\ntest result: {}. {passed} passed; {} failed; {ignored} ignored; 0 measured; 0 filtered out",
+        "\ntest result: {}. {passed} passed; {} failed; {ignored} ignored; 0 measured; {filtered} filtered out",
         if failed.is_empty() { "ok" } else { "FAILED" },
         failed.len(),
     );

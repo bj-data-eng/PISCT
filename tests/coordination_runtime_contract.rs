@@ -139,3 +139,25 @@ fn operation_discovery_exposes_names_descriptors_and_help() {
         "unknown MCP operation 'missing_operation'"
     );
 }
+
+#[test]
+fn custom_conformance_harness_registers_only_three_tiers_with_libtest_filters() {
+    let manifest = include_str!("../Cargo.toml");
+    let harness = include_str!("mcp_conformance.rs");
+    assert!(manifest.contains(
+        "name = \"mcp_conformance\"\npath = \"tests/mcp_conformance.rs\"\nharness = false"
+    ));
+    assert!(harness.contains("const TESTS: [TestCase; 3]"));
+    for tier in ["fast", "comprehensive", "stress"] {
+        assert_eq!(
+            harness.matches(&format!("name: \"{tier}\"")).count(),
+            1,
+            "custom harness registration drift for {tier}"
+        );
+    }
+    assert!(!harness.contains("#[test]"));
+    for flag in ["--exact", "--ignored", "--include-ignored", "--list"] {
+        assert!(harness.contains(flag), "custom harness omitted {flag}");
+    }
+    assert!(harness.contains("{filtered} filtered out"));
+}

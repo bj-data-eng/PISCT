@@ -224,7 +224,7 @@ async function main() {
     assert.equal(tools.resultType, "complete");
     assert.equal(tools.tools.length, 28);
     assert.equal(tools.tools.some((tool) => tool.name === "launch_dashboard"), false);
-    const emptyDashboard = await client.tool("dashboard_open", { format: "json" });
+    const emptyDashboard = await client.tool("dashboard_open", {});
     const emptyUrl = new URL(emptyDashboard.dashboard.dashboard_url);
     const emptySnapshot = await fetch(new URL("/api/snapshot", emptyUrl));
     assert.deepEqual((await emptySnapshot.json()).workspaces, []);
@@ -280,7 +280,7 @@ async function main() {
       limit: 1
     });
     assert.equal(issueRead.issue.body, "Dashboard summaries must omit this authored body.");
-    const opened = await client.tool("dashboard_open", { format: "json" });
+    const opened = await client.tool("dashboard_open", {});
     const url = opened.dashboard.dashboard_url;
     const dashboardUrl = new URL(url);
     assert.match(dashboardUrl.origin, /^http:\/\/127\.0\.0\.1:\d+$/u);

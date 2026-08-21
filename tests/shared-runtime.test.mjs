@@ -546,8 +546,8 @@ test("two stdio clients share one coordination service and recover after leader 
   assert.equal(help.structuredContent, undefined);
 
   const [leaderDashboard, followerDashboard] = await Promise.all([
-    leader.tool("dashboard_open", { format: "json" }),
-    follower.tool("dashboard_open", { format: "json" })
+    leader.tool("dashboard_open", {}),
+    follower.tool("dashboard_open", {})
   ]);
   assert.equal(
     followerDashboard.structuredContent.dashboard.dashboard_url,
@@ -835,7 +835,7 @@ test("seventeen plugin processes converge on one recorded leader", async (t) => 
   }
 
   const dashboards = await Promise.all(
-    clients.map((client) => client.tool("dashboard_open", { format: "json" }))
+    clients.map((client) => client.tool("dashboard_open", {}))
   );
   assert.equal(
     new Set(dashboards.map((result) => result.structuredContent.dashboard.binding)).size,

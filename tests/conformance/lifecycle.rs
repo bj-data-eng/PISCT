@@ -826,52 +826,6 @@ impl LifecycleScenario {
         Ok(())
     }
 
-    pub(crate) fn document(&mut self, path: &str) -> Result<Value, String> {
-        let result = self.call(
-            "coordinator_prompt",
-            json!({"path": path, "format": "json"}),
-        )?;
-        let structured = result
-            .get("structuredContent")
-            .ok_or_else(|| self.decorate("coordinator prompt omitted structured content"))?;
-        let prompt = structured.get("prompt").unwrap_or(structured);
-        let generation = prompt
-            .pointer("/return_contract/exact_generation")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| self.decorate("coordinator prompt omitted exact generation"))?;
-        let sections = prompt
-            .get("relevant_sections")
-            .and_then(Value::as_array)
-            .ok_or_else(|| self.decorate("coordinator prompt omitted relevant sections"))?
-            .iter()
-            .filter(|section| section.get("document_path").and_then(Value::as_str) == Some(path))
-            .map(|section| {
-                json!({
-                    "section_id": section.get("section_id").cloned().unwrap_or(Value::Null),
-                    "parent_section_id": Value::Null,
-                    "number": section.get("number").cloned().unwrap_or(Value::Null),
-                    "kind": section.get("kind").cloned().unwrap_or(Value::Null),
-                    "heading": section.get("heading").cloned().unwrap_or(Value::Null),
-                    "body": section.get("body").cloned().unwrap_or(Value::Null),
-                    "archived": false
-                })
-            })
-            .collect::<Vec<_>>();
-        Ok(json!({
-            "content": result.get("content").cloned().unwrap_or_else(|| json!([])),
-            "isError": false,
-            "structuredContent": {
-                "path": path,
-                "generation": generation,
-                "revision_path": Value::Null,
-                "title": path,
-                "planning": false,
-                "total_sections": sections.len(),
-                "sections": sections
-            }
-        }))
-    }
-
     pub(crate) fn replace_objective(
         &mut self,
         path: &str,

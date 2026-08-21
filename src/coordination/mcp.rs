@@ -4312,23 +4312,39 @@ impl ServerHandler for CoordinationService {
         mut context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let mut admission = admit_request_context(&context)?;
-        if request.name == "coordinator_status" {
-            let arguments = request.arguments.clone().unwrap_or_default();
-            if let Err(error) =
-                serde_json::from_value::<StatusRequest>(serde_json::Value::Object(arguments))
-            {
-                return status_invalid_input_response(error).map(Into::into);
-            }
+        let arguments = request.arguments.clone().unwrap_or_default();
+        macro_rules! reject_invalid_arguments {
+            ($request_type:ty) => {
+                if let Err(error) = serde_json::from_value::<$request_type>(
+                    serde_json::Value::Object(arguments.clone()),
+                ) {
+                    return status_invalid_input_response(error).map(Into::into);
+                }
+            };
         }
-        if request.name == "coordinator_reopen" {
-            let arguments = request.arguments.clone().unwrap_or_default();
-            if let Err(error) = serde_json::from_value::<CoordinatorReopenRequest>(
-                serde_json::Value::Object(arguments),
-            ) {
-                return direct_reopen_invalid_input(error)
-                    .into_call_tool_result()
-                    .map(Into::into);
+        match request.name.as_ref() {
+            "coordinator_generate" => reject_invalid_arguments!(CoordinatorGenerateRequest),
+            "coordinator_prompt" => reject_invalid_arguments!(CoordinatorPromptRequest),
+            "coordinator_status" => reject_invalid_arguments!(StatusRequest),
+            "coordinator_verify" | "reviewer_verify" | "worker_verify" => {
+                reject_invalid_arguments!(VerifyRequest);
             }
+            "dashboard_open" => reject_invalid_arguments!(OpenDashboardRequest),
+            "document_read" => reject_invalid_arguments!(DocumentReadInput),
+            "document_search" => reject_invalid_arguments!(DocumentSearchInput),
+            "git_evidence" => reject_invalid_arguments!(GitEvidenceRequest),
+            "issue_search" => reject_invalid_arguments!(IssueSearchRequest),
+            "reviewer_prompt" | "worker_prompt" => reject_invalid_arguments!(PromptRequest),
+            _ => {}
+        }
+        if request.name == "coordinator_reopen"
+            && let Err(error) = serde_json::from_value::<CoordinatorReopenRequest>(
+                serde_json::Value::Object(arguments.clone()),
+            )
+        {
+            return direct_reopen_invalid_input(error)
+                .into_call_tool_result()
+                .map(Into::into);
         }
         if !matches!(request.name.as_ref(), "commit_validate" | "tool_help") {
             let workspace = match CallerWorkspace::resolve(&admission).await {
