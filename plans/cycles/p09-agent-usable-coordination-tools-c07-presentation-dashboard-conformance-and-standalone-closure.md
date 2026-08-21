@@ -6,7 +6,7 @@
 - Status: `draft`
 - Cycle base: `6da67c40de60c98c03f29597cbc91241e6da25d6`
 - Reviewed specification: `plans/specs/p09-agent-usable-coordination-tools.md` at `9fdffbf7046c4fe4bf05e7ed17e72d4d49527aa8`, normalized SHA-256 `d84683b85cf8b676acc8a3d757beaa73606af89324198bd53c56731207fcfb7d`.
-- Specification sections: P09-S01-S04; P09-S05-S09 presentation and dashboard clauses; P09-S10.1-S10.4; P09-S11; all P09-S12 acceptance clauses.
+- Specification sections: P09-S01-S03; P09-S04.1-S04.4; P09-S05.1-S05.4; P09-S06.1-S06.5; P09-S07; P09-S08.1-S08.4; P09-S09.1-S09.3; P09-S10.1-S10.4; P09-S11; all P09-S12 acceptance clauses.
 - Reviewed sequence: `plans/sequences/p09-agent-usable-coordination-tools.md` at `ff302f566d9f9cf2441b51d16504553773e84c57`, normalized SHA-256 `7ad695363890cdf0b2c5342cefee1687a92b58ae9b5ce4ea1d337273b237fbf4`.
 - Sequence entry: P09-C07, Presentation, dashboard, conformance, and standalone closure.
 - Bounded outcome: remove the last obsolete presentation selector and `ReadFormat` authority, reconcile every changed tool with one canonical result, expose only bounded current read-only dashboard facts, and make Rust, MCP, raw/authenticated runtime, Node, conformance, help, documentation, plugin metadata, profiles, and bundled guidance agree on the final standalone P09 contract.
@@ -26,7 +26,7 @@
 - Dashboard opening returns only its closed structured loopback result. Dashboard projection and UI remain bounded, current, read-only, deterministic, and non-authoritative; no route or rendered control can checkout, materialize, reopen, submit, or mutate.
 - Final conformance uses real direct/raw/authenticated runtime operations, the exact compiled 28-tool registry, restart/rebuild/purge where applicable, and zero surviving process assertions. It retains no synthetic compatibility dispatcher or inactive legacy presentation oracle.
 - Complete normalized requests/results keep the P09 one-MiB limits and established error partitions. C07 does not reinterpret issue, document, sequence, review, reopen, storage, or Git authority.
-- Run one Cargo/check/MCP/Node process at a time to terminal exit and run the exact Process audit after every command and transition.
+- Run one Cargo/check/MCP/Node process at a time to terminal exit. Immediately after every numbered task/completion command and every worker, reviewer, final, publication, or cleanup transition, run the exact Process audit and require zero output before continuing.
 - All Surgeist-owned Rust `unsafe` constructs and allowances are absolutely prohibited.
 
 ### Non-goals
@@ -57,7 +57,7 @@ sh -c 'for tool in lsof ps sed tr; do command -v "$tool" >/dev/null || exit 2; d
 
 ## Tasks
 
-After each focused list, run `cargo fmt --check`, `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`, and the exact Process audit serially.
+Immediately after each numbered task command, run the exact Process audit. After each focused list, also run `cargo fmt --check`, the exact Process audit, `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`, and the exact Process audit in that order.
 
 ### P09-C07-T01. Remove presentation selectors and close canonical results
 
@@ -65,7 +65,7 @@ After each focused list, run `cargo fmt --check`, `cargo clippy --offline --lock
 - Intended behavior/outcome: remove `ReadFormat` and every remaining `format` authority; preserve the exact concise-versus-structured result assigned to each P09 tool.
 - RED evidence: add `public_tools_have_one_canonical_result_without_read_format`, `dashboard_open_is_structured_without_selector`, and `compiled_source_contains_no_presentation_selector_authority`; prove the current dashboard and private read model still accept or compile obsolete format selection.
 - Acceptance criteria:
-  - no public or internal semantic model, route, schema, example, or callable adapter contains `ReadFormat`, `format`, `summary`, or an equivalent caller-selected presentation switch;
+  - no public or internal presentation-authority model, route, schema, example, or callable adapter contains `ReadFormat`, a caller-selected `format`/`summary` field, or an equivalent presentation switch; semantic fields named `summary` remain where the reviewed contracts require them;
   - prompt tools are concise-only; verification, mutation, recovery, and dashboard opening are structured-only; status and generation retain only their reviewed tagged-operation distinctions;
   - dashboard opening rejects unknown/legacy fields before state access and returns the exact closed `DashboardOpenResult` without duplicate text;
   - complete request/result byte bounds and structured failure mappings remain intact; exact tool count remains 28; no persistence or dependency change.
@@ -132,7 +132,7 @@ After each focused list, run `cargo fmt --check`, `cargo clippy --offline --lock
 
 ## Completion and handoff
 
-Cycle acceptance requires all four task ranges task-reviewed CLEAN, status `complete` in a separate status-only commit, a fresh holistic CLEAN over `6da67c40..cycle_head`, and two green executions of this exact list around that holistic review:
+Cycle acceptance requires all four task ranges task-reviewed CLEAN, status `complete` in a separate status-only commit, a fresh holistic CLEAN over `6da67c40..cycle_head`, and two green executions of this exact list around that holistic review. Run the exact Process audit immediately after every command below and require zero output before the next command; the audit after command 23 is also the final completion-transition audit:
 
 1. `cargo fmt --check`
 2. `cargo test --offline --locked --all-targets`
@@ -157,7 +157,6 @@ Cycle acceptance requires all four task ranges task-reviewed CLEAN, status `comp
 21. `git diff --check`
 22. `git log --format='%H %P %s' --reverse 6da67c40de60c98c03f29597cbc91241e6da25d6..HEAD`
 23. `git diff --name-status 6da67c40de60c98c03f29597cbc91241e6da25d6..HEAD`
-24. the exact Process audit
 
 After holistic CLEAN and the repeated list, resolve `main@{upstream}`, fetch and compare tracking/remote `main`, require the observed remote to be an ancestor of the reviewed candidate, push only a lease-protected fast-forward, fetch/read back local/tracking/remote agreement, and allow at most three complete race reconciliations. A patch mismatch, conflict, non-containing remote, sidegrade, rewind, or fourth race returns to the publication gate.
 
