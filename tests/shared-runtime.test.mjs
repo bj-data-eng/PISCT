@@ -600,18 +600,28 @@ test("two stdio clients share one coordination service and recover after leader 
 
 test("leader and follower execute direct reopen against one closed hierarchy", async (t) => {
   const runtime = await temporaryRuntime("shared-direct-reopen", true);
-  const clients = [
-    new Client(runtime.root, runtime.database, "127.0.0.1:0", runtime.workspace),
-    new Client(runtime.root, runtime.database, "0.0.0.0:0", runtime.workspace)
-  ];
-  const [leader, follower] = clients;
+  const clients = [];
   t.after(async () => {
     for (const client of clients.reverse()) {
       if (client.child.exitCode === null && client.child.signalCode === null) await client.kill();
     }
     await rm(runtime.root, { recursive: true, force: true });
   });
+
+  const leader = new Client(
+    runtime.root, runtime.database, "127.0.0.1:0", runtime.workspace
+  );
+  clients.push(leader);
   await leader.discover();
+  const record = JSON.parse(
+    await readFile(`${runtime.database}.runtime.json`, "utf8")
+  );
+  assert.equal(record.process_id, leader.pid);
+
+  const follower = new Client(
+    runtime.root, runtime.database, "0.0.0.0:0", runtime.workspace
+  );
+  clients.push(follower);
   await follower.discover();
 
   const imported = await leader.tool("admin_import", {

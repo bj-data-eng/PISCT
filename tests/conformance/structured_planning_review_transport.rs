@@ -940,10 +940,11 @@ fn require_fields(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn success_is_error_accepts_only_absent_or_boolean_false() {
+        use super::has_valid_success_is_error;
+        use serde_json::{Value, json};
+
         assert!(has_valid_success_is_error(&json!({})));
         assert!(has_valid_success_is_error(&json!({"isError": false})));
 

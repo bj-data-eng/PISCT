@@ -349,7 +349,6 @@ pub(crate) fn verify_sequence_operation_schema_is_closed_bounded_and_exact() {
 
     #[derive(rmcp::schemars::JsonSchema)]
     #[schemars(deny_unknown_fields)]
-    #[expect(dead_code, reason = "schema-only fixture")]
     struct SequenceOperationsSchema {
         #[schemars(length(min = 1, max = 128))]
         sequence_operations: Vec<SequenceEditInput>,
@@ -361,6 +360,10 @@ pub(crate) fn verify_sequence_operation_schema_is_closed_bounded_and_exact() {
             .as_ref()
             .clone(),
     );
+    let schema_fixture = SequenceOperationsSchema {
+        sequence_operations: Vec::new(),
+    };
+    let _ = schema_fixture.sequence_operations;
     assert_eq!(
         schema.get("additionalProperties"),
         Some(&serde_json::json!(false))
