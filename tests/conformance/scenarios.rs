@@ -1850,7 +1850,7 @@ fn run_fast_contract_baseline() {
     let dashboard = client
         .call_tool(
             "dashboard_open",
-            json!({"path": "P01", "format": "json"}),
+            json!({"path": "P01"}),
             Some(metadata.clone()),
         )
         .expect("dashboard_open");
@@ -4825,7 +4825,7 @@ fn run_stress_imperative_overlay() {
         let dashboard = client
             .call_tool(
                 "dashboard_open",
-                json!({"path": "P01", "format": "json"}),
+                json!({"path": "P01"}),
                 Some(metadata.clone()),
             )
             .unwrap_or_else(|error| {
@@ -5048,10 +5048,7 @@ fn assert_public_rejection_contract(scenario: &mut LifecycleScenario) -> Result<
             json!({"path": invalid_path, "mode": "preview"}),
         ),
         ("coordinator_next", json!({"path": invalid_path})),
-        (
-            "coordinator_prompt",
-            json!({"path": invalid_path, "format": "json"}),
-        ),
+        ("coordinator_prompt", json!({"path": invalid_path})),
         (
             "coordinator_publish",
             json!({
@@ -5093,10 +5090,7 @@ fn assert_public_rejection_contract(scenario: &mut LifecycleScenario) -> Result<
                 "format": "json"
             }),
         ),
-        (
-            "dashboard_open",
-            json!({"path": invalid_path, "format": "json"}),
-        ),
+        ("dashboard_open", json!({"path": invalid_path})),
         (
             "document_read",
             json!({

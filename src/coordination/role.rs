@@ -3,14 +3,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{domain::WorkspaceProvenanceKey, path::EntityKind};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ReadFormat {
-    #[default]
-    Summary,
-    Json,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DashboardInfo {
     pub dashboard_url: String,
@@ -23,7 +15,6 @@ pub struct DashboardInfo {
 pub struct OpenDashboardRequest {
     /// Optional canonical project or descendant P/I/S/C/T focus.
     pub path: Option<String>,
-    pub format: Option<ReadFormat>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -2274,16 +2265,14 @@ pub struct GitEvidenceContinuationInput {
     pub next_commit_index: u32,
 }
 
-#[derive(Debug, Clone, JsonSchema)]
-#[schemars(deny_unknown_fields)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DocumentReadRequest {
     /// Canonical document or immutable revision path.
     pub path: String,
     pub offset: Option<u32>,
     pub limit: Option<u32>,
     pub body_limit_bytes: Option<u32>,
-    #[schemars(skip)]
-    pub format: Option<ReadFormat>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2335,31 +2324,6 @@ pub struct DocumentBodyContinuationInput {
     pub body_digest: String,
     #[schemars(range(max = 9_223_372_036_854_775_807_u64))]
     pub next_utf8_byte_offset: u64,
-}
-
-impl<'de> Deserialize<'de> for DocumentReadRequest {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct WireRequest {
-            path: String,
-            offset: Option<u32>,
-            limit: Option<u32>,
-            body_limit_bytes: Option<u32>,
-        }
-
-        let request = WireRequest::deserialize(deserializer)?;
-        Ok(Self {
-            path: request.path,
-            offset: request.offset,
-            limit: request.limit,
-            body_limit_bytes: request.body_limit_bytes,
-            format: None,
-        })
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

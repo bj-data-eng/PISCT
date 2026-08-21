@@ -468,7 +468,6 @@ pub(super) async fn prepare_revised_document_snapshot(
                 offset: None,
                 limit: None,
                 body_limit_bytes: None,
-                format: Some(ReadFormat::Json),
             },
         )
         .await

@@ -1612,7 +1612,6 @@ impl CoordinationCommandBoundary {
         workspace_key: &str,
         request: DocumentReadRequest,
     ) -> Result<DocumentView, ToolError> {
-        let _removed_presentation_selector = request.format;
         let (document_path, revision_path) = parse_document_address(&request.path)?;
         let workspace_id = self
             .resolve_workspace(workspace_key, &document_path)

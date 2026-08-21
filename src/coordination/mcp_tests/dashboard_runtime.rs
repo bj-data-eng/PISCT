@@ -256,10 +256,7 @@ async fn dashboard_open_scopes_widget_url_to_configured_non_first_workspace() {
 
     let structured = service
         .dashboard_open(
-            Parameters(OpenDashboardRequest {
-                path: None,
-                format: Some(ReadFormat::Json),
-            }),
+            Parameters(OpenDashboardRequest { path: None }),
             caller_metadata(&worktree_root),
         )
         .await
@@ -275,21 +272,6 @@ async fn dashboard_open_scopes_widget_url_to_configured_non_first_workspace() {
             },
             "project_path": "P02",
         }))
-    );
-
-    let summary = service
-        .dashboard_open(
-            Parameters(OpenDashboardRequest {
-                path: None,
-                format: Some(ReadFormat::Summary),
-            }),
-            caller_metadata(&worktree_root),
-        )
-        .await
-        .expect("summary dashboard output");
-    assert_eq!(
-        summary.content[0].as_text().expect("summary text").text,
-        format!("[Open coordination dashboard]({expected_url})\nlocal_only=true project=P02\n")
     );
 
     let snapshot = CoordinationCommandBoundary::new(store)
@@ -311,6 +293,42 @@ async fn dashboard_open_scopes_widget_url_to_configured_non_first_workspace() {
     assert_eq!(
         expected_url.rsplit_once("path=").map(|(_, path)| path),
         Some("P02")
+    );
+}
+
+pub(crate) async fn verify_dashboard_open_is_structured_without_selector() {
+    let dashboard = DashboardInfo {
+        dashboard_url: "http://127.0.0.1:1/dashboard".into(),
+        binding: "127.0.0.1:1".into(),
+        local_only: true,
+    };
+    let service = CoordinationService::open_memory_isolated(CoordinationServiceConfig {
+        dashboard: dashboard.clone(),
+    })
+    .await
+    .expect("coordination service");
+    let request = serde_json::from_value::<OpenDashboardRequest>(json!({"path": null}))
+        .expect("selector-free dashboard request");
+    assert!(
+        serde_json::from_value::<OpenDashboardRequest>(json!({"path": null, "format": "json"}))
+            .is_err(),
+        "legacy dashboard format selector must be rejected"
+    );
+
+    let opened = service
+        .dashboard_open(
+            Parameters(request),
+            caller_metadata(Path::new(env!("CARGO_MANIFEST_DIR"))),
+        )
+        .await
+        .expect("dashboard output");
+    assert!(opened.content.is_empty());
+    assert_eq!(
+        opened.structured_content,
+        Some(json!({
+            "dashboard": dashboard,
+            "project_path": null,
+        }))
     );
 }
 
@@ -352,10 +370,7 @@ async fn dashboard_open_requires_unambiguous_exact_focus() {
 
     let error = service
         .dashboard_open(
-            Parameters(OpenDashboardRequest {
-                path: None,
-                format: Some(ReadFormat::Json),
-            }),
+            Parameters(OpenDashboardRequest { path: None }),
             caller_metadata(&worktree_root),
         )
         .await
@@ -369,7 +384,6 @@ async fn dashboard_open_requires_unambiguous_exact_focus() {
         .dashboard_open(
             Parameters(OpenDashboardRequest {
                 path: Some("P02/I01".into()),
-                format: Some(ReadFormat::Json),
             }),
             caller_metadata(&worktree_root),
         )
@@ -396,7 +410,6 @@ async fn dashboard_open_requires_unambiguous_exact_focus() {
         .dashboard_open(
             Parameters(OpenDashboardRequest {
                 path: Some("P99".into()),
-                format: Some(ReadFormat::Json),
             }),
             caller_metadata(&worktree_root),
         )
@@ -430,10 +443,7 @@ async fn dashboard_open_preserves_bare_loopback_url_for_empty_plane() {
 
     let opened = service
         .dashboard_open(
-            Parameters(OpenDashboardRequest {
-                path: None,
-                format: Some(ReadFormat::Json),
-            }),
+            Parameters(OpenDashboardRequest { path: None }),
             caller_metadata(Path::new(env!("CARGO_MANIFEST_DIR"))),
         )
         .await

@@ -1,7 +1,11 @@
 use super::{
     concise_output::ResponseByteBudget,
     domain::WorkspaceProvenanceKey,
-    read_output::{render_review_status, render_scope_status, render_workspace_status},
+    mcp_support::closed_structured_response,
+    read_output::{
+        CompactRead, concise_response, render_review_status, render_scope_status,
+        render_workspace_status,
+    },
     review_status::ReviewStatusCapture,
     role::{
         ConcernScopeStatusView, FindingDispositionInput, FindingKindInput, FindingSeverityInput,
@@ -10,6 +14,41 @@ use super::{
         WorkspaceStatusView, control_contract::ReviewRecordsPageInput,
     },
 };
+
+#[test]
+fn public_tools_have_one_canonical_result_without_read_format() {
+    #[derive(serde::Serialize)]
+    struct StructuredResult {
+        state: &'static str,
+    }
+
+    struct ConciseResult;
+
+    impl CompactRead for ConciseResult {
+        fn compact(&self) -> String {
+            "one concise result\n".into()
+        }
+    }
+
+    let concise = concise_response(&ConciseResult).expect("concise result");
+    assert_eq!(concise.content.len(), 1);
+    assert!(concise.content[0].as_text().is_some());
+    assert!(concise.structured_content.is_none());
+
+    let structured = closed_structured_response(&StructuredResult { state: "ready" })
+        .expect("structured result");
+    assert!(structured.content.is_empty());
+    assert_eq!(
+        structured.structured_content,
+        Some(serde_json::json!({"state": "ready"}))
+    );
+
+    let role_source = include_str!("role.rs");
+    assert!(
+        !role_source.contains("pub enum ReadFormat"),
+        "the public role model still exposes caller-selected read formats"
+    );
+}
 
 #[test]
 fn status_workspace_and_scope_rows_are_bounded_and_line_safe() {

@@ -186,7 +186,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x0b78_1ca3_9f7d_f077,
+        0x6df7_9d7d_d040_d1d4,
         0xd3c2_4c7c_2ae5_880d,
     ),
     expected_tool(

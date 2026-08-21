@@ -58,7 +58,6 @@ pub(crate) async fn verify_sequence_review_accepts_only_exact_candidate() {
                 offset: None,
                 limit: None,
                 body_limit_bytes: None,
-                format: None,
             },
         )
         .await
@@ -321,7 +320,6 @@ pub(crate) async fn verify_sequence_review_accepts_only_exact_candidate() {
                 offset: None,
                 limit: None,
                 body_limit_bytes: None,
-                format: None,
             },
         )
         .await

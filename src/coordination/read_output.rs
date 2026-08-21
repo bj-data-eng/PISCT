@@ -21,7 +21,7 @@ use super::{
     role::{
         AssignmentView, ConcernScopeStatusView, CoordinatorPromptResult, DocumentReadView,
         DocumentSearchView, DocumentView, GitEvidenceReadView, GitEvidenceSetView, GitEvidenceView,
-        PromptEnvelope, ReadFormat, StatusView, VerificationBundle, WorkspaceStatusView,
+        PromptEnvelope, StatusView, VerificationBundle, WorkspaceStatusView,
         control_contract::{
             ConciseStatusResult, CoordinatorStatusRequest, ReviewRecordsConcern,
             ReviewRecordsPageInput, ReviewRecordsStatusRequest,
@@ -120,31 +120,6 @@ pub(super) fn render_issue_search_recovery(
         ResponseByteBudget::maximum(),
     )
     .map(|line| line.as_str().to_owned())
-}
-
-pub(super) fn read_response<T>(
-    format: Option<ReadFormat>,
-    result: &T,
-) -> Result<CallToolResult, ErrorData>
-where
-    T: CompactRead + Serialize,
-{
-    match format.unwrap_or_default() {
-        ReadFormat::Summary => Ok(CallToolResult::success(vec![ContentBlock::text(
-            result.compact(),
-        )])),
-        ReadFormat::Json => {
-            let value = serde_json::to_value(result).map_err(|error| {
-                ErrorData::internal_error(
-                    format!("failed to serialize coordination structured output: {error}"),
-                    None,
-                )
-            })?;
-            let mut response = CallToolResult::structured(value);
-            response.content.clear();
-            Ok(response)
-        }
-    }
 }
 
 pub(super) fn concise_response<T>(result: &T) -> Result<CallToolResult, ErrorData>

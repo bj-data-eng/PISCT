@@ -395,6 +395,18 @@ pub(super) mod router_schema {
             }
         }
     }
+
+    #[test]
+    fn compiled_source_contains_no_presentation_selector_authority() {
+        crate::coordination::mcp::tests::router_schema::verify_compiled_source_contains_no_presentation_selector_authority();
+    }
+}
+
+pub(super) mod dashboard_runtime {
+    #[tokio::test]
+    async fn dashboard_open_is_structured_without_selector() {
+        crate::coordination::mcp::tests::dashboard_runtime::verify_dashboard_open_is_structured_without_selector().await;
+    }
 }
 
 pub(super) mod document_tools {

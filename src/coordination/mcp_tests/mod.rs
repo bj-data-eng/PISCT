@@ -3,7 +3,7 @@ pub(super) use super::*;
 mod assignment_review;
 pub(crate) mod coordinator_next;
 pub(crate) mod coordinator_reopen;
-mod dashboard_runtime;
+pub(crate) mod dashboard_runtime;
 pub(crate) mod diagnostic_reads;
 pub(crate) mod document_tools;
 pub(crate) mod evidence_reads;
@@ -43,7 +43,7 @@ pub(super) use crate::coordination::git_store::GitStoreError;
 pub(super) use crate::coordination::lifecycle::StoredActionKind;
 pub(super) use crate::coordination::role::{
     AssignmentStateInput, CoordinatorCreateKind, DocumentEditInput, GitEvidenceAggregation,
-    LifecycleStageInput, ReadFormat, RoleInput, SectionKindInput,
+    LifecycleStageInput, RoleInput, SectionKindInput,
 };
 pub(super) use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},

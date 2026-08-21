@@ -222,7 +222,6 @@ async fn document_route(
                     offset: Some(0),
                     limit: Some(128),
                     body_limit_bytes: Some(16 * 1024),
-                    format: None,
                 },
             )
             .await,

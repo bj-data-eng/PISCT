@@ -42,6 +42,32 @@ fn invalid_dashboard_binding_preserves_parse_source_and_readable_display() {
     assert_eq!(source.to_string(), "invalid socket address syntax");
 }
 
+pub(crate) fn verify_compiled_source_contains_no_presentation_selector_authority() {
+    for (path, source) in [
+        ("role.rs", include_str!("../role.rs")),
+        ("read_output.rs", include_str!("../read_output.rs")),
+        ("mcp.rs", include_str!("../mcp.rs")),
+        (
+            "command_boundary.rs",
+            include_str!("../command_boundary.rs"),
+        ),
+        ("dashboard.rs", include_str!("../dashboard.rs")),
+    ] {
+        for forbidden in [
+            "ReadFormat",
+            "format: Option<",
+            "request.format",
+            "read_response(",
+            "_removed_presentation_selector",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "{path} retained presentation-selector authority {forbidden:?}"
+            );
+        }
+    }
+}
+
 fn object_property_names(value: &serde_json::Value) -> BTreeSet<&str> {
     value
         .get("properties")

@@ -73,7 +73,7 @@ use super::{
     planning_review::NormalizedPlanningReviewReport,
     prompt::compile_prompt,
     protocol_transport::StatelessIoTransport,
-    read_output::{CompactRead, concise_response, generation_preview_text, read_response},
+    read_output::{CompactRead, concise_response, generation_preview_text},
     renderer::GenerationPreview,
     request_workspace::{
         CallerMetadata, CallerWorkspace, CallerWorkspaceError, admit_request_context,
@@ -2333,7 +2333,6 @@ impl CoordinationService {
         Parameters(request): Parameters<OpenDashboardRequest>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, ToolError> {
-        let format = request.format;
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
@@ -2423,7 +2422,7 @@ impl CoordinationService {
             ),
             project_path,
         };
-        read_response(format, &result).map_err(ToolError::Protocol)
+        closed_structured_response(&result).map_err(ToolError::Protocol)
     }
 
     #[tool(

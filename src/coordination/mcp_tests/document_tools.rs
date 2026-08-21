@@ -179,7 +179,6 @@ async fn replace_objective_body(
                 offset: None,
                 limit: None,
                 body_limit_bytes: Some(16 * 1024),
-                format: None,
             },
         )
         .await
@@ -260,7 +259,6 @@ pub(crate) mod read {
                     offset: None,
                     limit: None,
                     body_limit_bytes: None,
-                    format: None,
                 },
             )
             .await
@@ -311,7 +309,6 @@ pub(crate) mod read {
                             offset: None,
                             limit: None,
                             body_limit_bytes: None,
-                            format: None,
                         },
                     )
                     .await
@@ -353,7 +350,6 @@ pub(crate) mod read {
                     offset: None,
                     limit: None,
                     body_limit_bytes: None,
-                    format: None,
                 },
             )
             .await

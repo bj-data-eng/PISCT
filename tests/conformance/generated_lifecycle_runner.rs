@@ -1720,7 +1720,7 @@ fn trace_public_operation(
             require_concise_contains(scenario, &result, "registered=true")?;
         }
         "dashboard_open" => {
-            let result = scenario.call(tool, json!({"path":"P01","format":"json"}))?;
+            let result = scenario.call(tool, json!({"path":"P01"}))?;
             let url = result
                 .pointer("/structuredContent/dashboard/dashboard_url")
                 .and_then(Value::as_str)

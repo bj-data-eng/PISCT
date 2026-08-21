@@ -1609,7 +1609,6 @@ async fn prompt_includes_only_direct_dependency_sections_and_frozen_revision() {
                     offset: None,
                     limit: None,
                     body_limit_bytes: None,
-                    format: Some(ReadFormat::Json),
                 },
             )
             .await
