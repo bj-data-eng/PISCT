@@ -161,3 +161,18 @@ fn custom_conformance_harness_registers_only_three_tiers_with_libtest_filters() 
     }
     assert!(harness.contains("{filtered} filtered out"));
 }
+
+#[test]
+fn conformance_source_retains_no_inactive_legacy_transport_oracle() {
+    let scenarios = include_str!("conformance/scenarios.rs");
+    for obsolete in [
+        "run_fast_normal_hierarchy_and_workspace_isolation",
+        "fn read_pair(",
+        "fn read_pair_from(",
+    ] {
+        assert!(
+            !scenarios.contains(obsolete),
+            "conformance source retained obsolete transport oracle {obsolete:?}"
+        );
+    }
+}
