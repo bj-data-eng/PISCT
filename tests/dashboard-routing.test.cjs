@@ -2,7 +2,17 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const path = require("node:path");
 const routing = require("../assets/dashboard-routing.js");
+
+test("dashboard asset exposes only read-only coordination controls", () => {
+  const html = readFileSync(path.join(__dirname, "../assets/dashboard.html"), "utf8");
+  assert.match(html, /Read only/u);
+  assert.doesNotMatch(html, /method:\s*["']POST["']/u);
+  assert.doesNotMatch(html, /\/api\/coordinator\/(?:edit|publish-revision|reopen)/u);
+  assert.doesNotMatch(html, /(?:Insert section|Apply edit|Publish revision)/u);
+});
 
 test("accepts only full workspace provenance and canonical project selectors", () => {
   const fullKey = `repo-sha256:${"a".repeat(64)}`;

@@ -562,7 +562,7 @@ async fn dashboard_publication(
 }
 
 #[tokio::test]
-async fn mcp_and_http_document_publication_have_exact_success_parity() {
+async fn mcp_document_publication_remains_available_while_dashboard_route_is_read_only() {
     let (mcp_service, mcp_caller) = publication_service().await;
     let mcp_result = mcp_service
         .publish(
@@ -578,16 +578,13 @@ async fn mcp_and_http_document_publication_have_exact_success_parity() {
         .expect("MCP publication");
     let (http_service, http_caller) = publication_service().await;
     let response = dashboard_publication(&http_service, http_caller.workspace_key(), 1).await;
-    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
-    let body = response.split_once("\r\n\r\n").expect("HTTP response").1;
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(body).expect("HTTP result"),
-        serde_json::to_value(mcp_result).expect("MCP result")
-    );
+    assert!(response.starts_with("HTTP/1.1 404 Not Found\r\n"));
+    assert_eq!(mcp_result.path, "P02");
+    assert_eq!(mcp_result.operation, "document_revision");
 }
 
 #[tokio::test]
-async fn mcp_and_http_document_publication_have_exact_stale_generation_parity() {
+async fn dashboard_publish_route_is_absent_for_stale_generation() {
     let (mcp_service, mcp_caller) = publication_service().await;
     let mcp_failure = mcp_service
         .publish(
@@ -604,10 +601,6 @@ async fn mcp_and_http_document_publication_have_exact_stale_generation_parity() 
         .into_failure();
     let (http_service, http_caller) = publication_service().await;
     let response = dashboard_publication(&http_service, http_caller.workspace_key(), 0).await;
-    assert!(response.starts_with("HTTP/1.1 409 Conflict\r\n"));
-    let body = response.split_once("\r\n\r\n").expect("HTTP response").1;
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(body).expect("HTTP failure"),
-        serde_json::to_value(mcp_failure).expect("MCP failure")
-    );
+    assert!(response.starts_with("HTTP/1.1 404 Not Found\r\n"));
+    assert_eq!(mcp_failure.code, "stale_generation");
 }

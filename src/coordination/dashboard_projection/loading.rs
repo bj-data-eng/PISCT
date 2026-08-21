@@ -15,7 +15,6 @@ use super::{
     },
 };
 use crate::coordination::{
-    direct_reopen_storage,
     issues::{
         IssueCommentCount, IssueCurrent, IssueCurrentStorage, IssueId, IssuePriority,
         IssueRevision, IssueSequence, IssueState, IssueTitle,
@@ -23,8 +22,10 @@ use crate::coordination::{
     lifecycle,
     path::{EntityKind, HierarchyPath},
     role::direct_reopen_contract::{
-        CurrentReconciliationView, ReconciliationState, ReseededActionState,
+        CoordinatorReopenResult, CurrentReconciliationView, MAX_REOPEN_CLOSURE_ROWS,
+        MAX_REOPEN_PAYLOAD_BYTES, ReconciliationState, ReseededActionState,
     },
+    sha256,
     store::CoordinationStoreError,
     transaction_boundary::StoreSql as _,
 };
@@ -91,6 +92,8 @@ pub(super) const CYCLE_DECLARATIONS_PER_PROJECT: SnapshotLimit =
     SnapshotLimit::new("reviewed cycle declarations per project", 256);
 pub(super) const CYCLE_DECLARATIONS_TOTAL: SnapshotLimit =
     SnapshotLimit::new("reviewed cycle declarations total", 1_024);
+pub(super) const RECONCILIATION_ACTIONS_TOTAL: SnapshotLimit =
+    SnapshotLimit::new("direct-reopen reconciliation actions total", 4_096);
 pub(super) const DEPENDENCIES_PER_ASSIGNMENT: SnapshotLimit =
     SnapshotLimit::new("dependencies per assignment", 64);
 pub(super) const DEPENDENCIES_TOTAL: SnapshotLimit =
@@ -131,7 +134,8 @@ pub(super) enum ProjectionQueryKind {
     GitSpans,
     Generation,
     LifecycleStage,
-    Reopen,
+    ReconciliationReceipts,
+    ReconciliationActions,
     CycleDeclarations,
 }
 
@@ -2090,6 +2094,16 @@ async fn load_cycle_declarations(
                    candidate.sequence_path, candidate.generation,
                    declaration.cycle_path, declaration.status,
                    declaration.materialized_cycle_generation,
+                   json_array_length(candidate.candidate_json, '$.declarations')
+                       AS reviewed_declaration_count,
+                   (
+                       SELECT COUNT(*)
+                         FROM coordination_sequence_declaration_projection projected
+                        WHERE projected.workspace_id = candidate.workspace_id
+                          AND projected.sequence_path = candidate.sequence_path
+                          AND projected.sequence_generation = candidate.generation
+                          AND projected.sequence_digest = candidate.sequence_digest
+                   ) AS projected_declaration_count,
                    ROW_NUMBER() OVER (
                        PARTITION BY project.workspace_id, project.project_path
                        ORDER BY candidate.sequence_path,
@@ -2124,7 +2138,7 @@ async fn load_cycle_declarations(
     let mut total = 0_usize;
     while let Some(row) = rows.next().await? {
         budget.check()?;
-        let rank = positive_ordinal(row.get::<i64>(8)?, "cycle declaration collection row")?;
+        let rank = positive_ordinal(row.get::<i64>(10)?, "cycle declaration collection row")?;
         if rank > CYCLE_DECLARATIONS_PER_PROJECT.maximum {
             return Err(CYCLE_DECLARATIONS_PER_PROJECT.exceeded());
         }
@@ -2136,6 +2150,13 @@ async fn load_cycle_declarations(
             row.get::<String>(1)?,
             row.get::<i64>(2)?,
         )?;
+        let reviewed_count = positive_ordinal(row.get::<i64>(8)?, "reviewed declaration count")?;
+        let projected_count = positive_ordinal(row.get::<i64>(9)?, "projected declaration count")?;
+        if reviewed_count != projected_count {
+            return Err(corrupt(
+                "dashboard accepted sequence and current declaration projection disagree",
+            ));
+        }
         let sequence_path = row.get::<String>(3)?;
         let sequence = parse_dashboard_path(
             &sequence_path,
@@ -2249,38 +2270,287 @@ async fn load_reconciliation_states(
     field_budget: &mut FieldByteBudget,
 ) -> Result<(), DashboardSnapshotError> {
     let sql = format!(
-        "{} SELECT workspace_id, project_path, project_ordinal
-             FROM selected_projects ORDER BY project_ordinal",
-        payload_cte(),
+        r#"{}
+        , reconciliation_candidates AS (
+            SELECT project.workspace_id, project.project_path, project.project_ordinal,
+                   currentness.reopen_receipt_id, receipt.result_json,
+                   receipt.result_digest, currentness.selected_path,
+                   currentness.to_generation, receipt.retained_sibling_receipt_count,
+                   currentness.last_event_sequence,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY project.workspace_id, project.project_path
+                       ORDER BY currentness.last_event_sequence DESC
+                   ) AS collection_row
+              FROM selected_projects project
+              LEFT JOIN coordination_direct_reopen_currentness_projection currentness
+                ON currentness.workspace_id = project.workspace_id
+               AND currentness.project_path = project.project_path
+               AND currentness.selected_document_currentness = 'current'
+              LEFT JOIN coordination_direct_reopen_receipt_projection receipt
+                ON receipt.workspace_id = currentness.workspace_id
+               AND receipt.receipt_id = currentness.reopen_receipt_id
+        )
+        SELECT * FROM reconciliation_candidates
+        ORDER BY project_ordinal, collection_row"#,
+        payload_cte()
     );
     let mut rows = queries
-        .query(ProjectionQueryKind::Reopen, &sql, Vec::new())
+        .query(
+            ProjectionQueryKind::ReconciliationReceipts,
+            &sql,
+            Vec::new(),
+        )
         .await?;
+    struct ReconciliationCandidate {
+        project_index: usize,
+        result: CoordinatorReopenResult,
+        sequence: u64,
+        projected_actions: usize,
+        current_actions: Vec<crate::coordination::role::direct_reopen_contract::ReseededActionView>,
+    }
+
+    let mut candidates = Vec::new();
+    let mut candidate_indices = BTreeMap::new();
     let mut covered_projects = BTreeSet::new();
     while let Some(row) = rows.next().await? {
         budget.check()?;
-        let workspace = row.get::<String>(0)?;
-        let project = row.get::<String>(1)?;
-        let project_index =
-            selection.project_index(workspace.clone(), project.clone(), row.get::<i64>(2)?)?;
-        if !covered_projects.insert(project_index) {
+        let workspace_id = row.get::<String>(0)?;
+        let project_path = row.get::<String>(1)?;
+        let project_index = selection.project_index(
+            workspace_id.clone(),
+            project_path.clone(),
+            row.get::<i64>(2)?,
+        )?;
+        let rank = positive_ordinal(row.get::<i64>(10)?, "reconciliation collection row")?;
+        if rank != 1 || !covered_projects.insert(project_index) {
             return Err(corrupt(
-                "dashboard reconciliation projection selected a duplicate project",
+                "dashboard selected multiple current direct reconciliations for one project",
             ));
         }
-        payloads[project_index].reconciliation =
-            direct_reopen_storage::current_reconciliation_for_projection(
-                queries.connection,
-                &workspace,
-                &project,
-            )
-            .await?
-            .map(dashboard_reconciliation);
+        let Some(receipt_id) = row.get::<Option<String>>(3)? else {
+            if row.get::<Option<String>>(4)?.is_some()
+                || row.get::<Option<String>>(5)?.is_some()
+                || row.get::<Option<String>>(6)?.is_some()
+                || row.get::<Option<i64>>(7)?.is_some()
+                || row.get::<Option<i64>>(8)?.is_some()
+                || row.get::<Option<i64>>(9)?.is_some()
+            {
+                return Err(corrupt(
+                    "dashboard empty reconciliation row contains projected receipt facts",
+                ));
+            }
+            continue;
+        };
+        let result_json = row.get::<Option<String>>(4)?.ok_or_else(|| {
+            corrupt("dashboard current reconciliation has no exact receipt result")
+        })?;
+        if result_json.len() > MAX_REOPEN_PAYLOAD_BYTES {
+            return Err(corrupt(
+                "dashboard current reconciliation result exceeds one MiB",
+            ));
+        }
+        let result =
+            serde_json::from_str::<CoordinatorReopenResult>(&result_json).map_err(|error| {
+                corrupt(format!(
+                    "dashboard reconciliation result is malformed: {error}"
+                ))
+            })?;
+        let canonical = serde_json::to_string(&result).map_err(|error| {
+            corrupt(format!(
+                "dashboard reconciliation result is not serializable: {error}"
+            ))
+        })?;
+        let sequence = dashboard_u64(
+            row.get::<Option<i64>>(9)?
+                .ok_or_else(|| corrupt("dashboard current reconciliation has no event sequence"))?,
+            "reconciliation event sequence",
+        )?;
+        if canonical != result_json
+            || row.get::<Option<String>>(5)?.as_deref()
+                != Some(sha256::digest_hex(canonical.as_bytes()).as_str())
+            || row.get::<Option<String>>(6)?.as_deref() != Some(result.path.as_str())
+            || row
+                .get::<Option<i64>>(7)?
+                .map(|value| dashboard_u64(value, "reconciliation generation"))
+                .transpose()?
+                != Some(result.to_generation)
+            || row
+                .get::<Option<i64>>(8)?
+                .map(|value| dashboard_u64(value, "retained sibling receipt count"))
+                .transpose()?
+                != Some(result.retained_sibling_receipt_count)
+            || result.project_path != project_path
+            || result.opened_reconciliation.len() > MAX_REOPEN_CLOSURE_ROWS
+            || result.reseeded_actions.len() > MAX_REOPEN_CLOSURE_ROWS
+        {
+            return Err(corrupt(format!(
+                "dashboard current reconciliation at sequence {sequence} disagrees with its receipt projection"
+            )));
+        }
+        let key = (workspace_id.clone(), receipt_id.clone());
+        if candidate_indices.insert(key, candidates.len()).is_some() {
+            return Err(corrupt(
+                "dashboard selected a duplicate current reconciliation receipt identity",
+            ));
+        }
+        candidates.push(ReconciliationCandidate {
+            project_index,
+            result,
+            sequence,
+            projected_actions: 0,
+            current_actions: Vec::new(),
+        });
     }
     if covered_projects.len() != selection.projects.len() {
         return Err(corrupt(
             "dashboard reconciliation projection does not cover every selected project",
         ));
+    }
+
+    let actions_sql = format!(
+        r#"{}
+        SELECT project.workspace_id, project.project_path, project.project_ordinal,
+               currentness.reopen_receipt_id, direct.ordinal, direct.action_id,
+               direct.path, direct.action_generation, direct.state,
+               COALESCE((
+                   SELECT json_group_array(prerequisite_receipt_id)
+                     FROM (
+                         SELECT prerequisite_receipt_id
+                           FROM coordination_direct_reopen_action_prerequisite_projection prerequisite
+                          WHERE prerequisite.workspace_id = direct.workspace_id
+                            AND prerequisite.reopen_receipt_id = direct.reopen_receipt_id
+                            AND prerequisite.action_ordinal = direct.ordinal
+                          ORDER BY prerequisite.prerequisite_ordinal
+                     )
+               ), '[]') AS prerequisites_json,
+               action.action_id, action.target_path, action.generation,
+               action.state, action.invalidated_sequence
+          FROM selected_projects project
+          JOIN coordination_direct_reopen_currentness_projection currentness
+            ON currentness.workspace_id = project.workspace_id
+           AND currentness.project_path = project.project_path
+           AND currentness.selected_document_currentness = 'current'
+          JOIN coordination_direct_reopen_action_projection direct
+            ON direct.workspace_id = currentness.workspace_id
+           AND direct.reopen_receipt_id = currentness.reopen_receipt_id
+          LEFT JOIN coordination_action_projection action
+            ON action.workspace_id = direct.workspace_id
+           AND action.action_id = direct.action_id
+         ORDER BY project.project_ordinal, direct.ordinal
+         LIMIT {}"#,
+        payload_cte(),
+        RECONCILIATION_ACTIONS_TOTAL.maximum + 1
+    );
+    let mut action_rows = queries
+        .query(
+            ProjectionQueryKind::ReconciliationActions,
+            &actions_sql,
+            Vec::new(),
+        )
+        .await?;
+    let mut action_total = 0_usize;
+    let mut seen_actions = BTreeSet::new();
+    while let Some(row) = action_rows.next().await? {
+        budget.check()?;
+        if action_total == RECONCILIATION_ACTIONS_TOTAL.maximum {
+            return Err(RECONCILIATION_ACTIONS_TOTAL.exceeded());
+        }
+        let workspace_id = row.get::<String>(0)?;
+        let project_index = selection.project_index(
+            workspace_id.clone(),
+            row.get::<String>(1)?,
+            row.get::<i64>(2)?,
+        )?;
+        let receipt_id = row.get::<String>(3)?;
+        let candidate_index = candidate_indices
+            .get(&(workspace_id, receipt_id))
+            .copied()
+            .ok_or_else(|| corrupt("dashboard reconciliation action has no current receipt"))?;
+        let candidate = &mut candidates[candidate_index];
+        if candidate.project_index != project_index {
+            return Err(corrupt(
+                "dashboard reconciliation action escaped its project",
+            ));
+        }
+        let ordinal = positive_ordinal(row.get::<i64>(4)?, "reconciliation action ordinal")?;
+        if ordinal != candidate.projected_actions + 1 || ordinal > MAX_REOPEN_CLOSURE_ROWS {
+            return Err(corrupt(
+                "dashboard reconciliation action ordinals are not exact and contiguous",
+            ));
+        }
+        let action_id = row.get::<String>(5)?;
+        if !seen_actions.insert((candidate_index, action_id.clone())) {
+            return Err(corrupt(
+                "dashboard selected a duplicate reconciliation action identity",
+            ));
+        }
+        let path = row.get::<String>(6)?;
+        let action_generation =
+            dashboard_u64(row.get::<i64>(7)?, "reconciliation action generation")?;
+        let prerequisites =
+            serde_json::from_str::<Vec<String>>(&row.get::<String>(9)?).map_err(|error| {
+                corrupt(format!(
+                    "dashboard reconciliation prerequisites are malformed: {error}"
+                ))
+            })?;
+        let receipt_action = candidate
+            .result
+            .reseeded_actions
+            .get(ordinal - 1)
+            .ok_or_else(|| corrupt("dashboard reconciliation projection has an extra action"))?;
+        if row.get::<String>(8)? != "pending"
+            || receipt_action.action_id != action_id
+            || receipt_action.path != path
+            || receipt_action.action_generation != action_generation
+            || receipt_action.waits_for != prerequisites
+        {
+            return Err(corrupt(format!(
+                "dashboard reconciliation action at sequence {} disagrees with its receipt",
+                candidate.sequence
+            )));
+        }
+        let current_action_id = row.get::<Option<String>>(10)?.ok_or_else(|| {
+            corrupt("dashboard reconciliation action has no exact current action identity")
+        })?;
+        let current_path = row
+            .get::<Option<String>>(11)?
+            .ok_or_else(|| corrupt("dashboard reconciliation action has no current path"))?;
+        let current_generation = row
+            .get::<Option<i64>>(12)?
+            .map(|value| dashboard_u64(value, "current reconciliation action generation"))
+            .transpose()?
+            .ok_or_else(|| corrupt("dashboard reconciliation action has no current generation"))?;
+        if current_action_id != action_id
+            || current_path != path
+            || current_generation != action_generation
+        {
+            return Err(corrupt(
+                "dashboard reconciliation action identity diverges from current action authority",
+            ));
+        }
+        if row.get::<Option<String>>(13)?.as_deref() == Some("pending")
+            && row.get::<Option<i64>>(14)?.is_none()
+        {
+            candidate.current_actions.push(receipt_action.clone());
+        }
+        candidate.projected_actions += 1;
+        action_total += 1;
+    }
+    for candidate in candidates {
+        if candidate.projected_actions != candidate.result.reseeded_actions.len() {
+            return Err(corrupt(format!(
+                "dashboard reconciliation at sequence {} is missing projected actions",
+                candidate.sequence
+            )));
+        }
+        let view = CurrentReconciliationView {
+            selected_path: candidate.result.path,
+            selected_generation: candidate.result.to_generation,
+            opened_reconciliation: candidate.result.opened_reconciliation,
+            affected_pending_actions: candidate.current_actions,
+            retained_sibling_receipt_count: candidate.result.retained_sibling_receipt_count,
+        };
+        payloads[candidate.project_index].reconciliation = Some(dashboard_reconciliation(view));
     }
     for payload in payloads.iter() {
         if let Some(reconciliation) = &payload.reconciliation {

@@ -2539,16 +2539,6 @@ impl From<OperationResult> for CoordinatorEditResult {
     }
 }
 
-#[cfg(test)]
-impl CoordinatorEditResult {
-    pub fn into_operation_result(self) -> Option<OperationResult> {
-        match self {
-            Self::Document(result) => Some(result),
-            Self::Sequence(_) => None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PlanningReviewReceiptView {

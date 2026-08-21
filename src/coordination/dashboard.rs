@@ -1,21 +1,17 @@
 use std::net::SocketAddr;
 
-use serde::Deserialize;
 use serde::Serialize;
 
 use super::{
-    command_boundary::{
-        CoordinationCommandBoundary, PublishDocumentRevision, SnapshotCommandError,
-    },
+    command_boundary::{CoordinationCommandBoundary, SnapshotCommandError},
     dashboard_projection::SerializedDashboardSnapshot,
     dashboard_transport::{DashboardTransport, HttpRequest, HttpResponse},
     domain::WorkspaceProvenanceKey,
     mcp::{ToolError, ToolFailure, invalid},
     role::{
-        ActionStatusView, CoordinatorEditRequest, DashboardInfo, DocumentReadRequest,
-        FindingStatusView, GitEvidenceView, GitOperationStatusView, LifecycleStageInput,
-        PlanningStatusView, ScopedStatusView, StatusView, WorkspaceStatusView,
-        direct_reopen_contract::CurrentReconciliationView,
+        ActionStatusView, DashboardInfo, DocumentReadRequest, FindingStatusView, GitEvidenceView,
+        GitOperationStatusView, LifecycleStageInput, PlanningStatusView, ScopedStatusView,
+        StatusView, WorkspaceStatusView, direct_reopen_contract::CurrentReconciliationView,
     },
     store::CoordinationStore,
 };
@@ -142,8 +138,6 @@ async fn route_request(
         "/api/document" => document_route(boundary, request).await,
         "/api/search" => search_route(boundary, request).await,
         "/api/status" => status_route(boundary, request).await,
-        "/api/coordinator/edit" => edit_route(boundary, request).await,
-        "/api/coordinator/publish-revision" => publish_revision_route(boundary, request).await,
         _ => HttpResponse::json(404, "Not Found", &failure("not_found", "route not found")),
     }
 }
@@ -327,88 +321,6 @@ fn dashboard_status_response(result: Result<StatusView, ToolError>) -> HttpRespo
     command_response(result.map(DashboardStatusView::from))
 }
 
-async fn edit_route(boundary: &CoordinationCommandBoundary, request: &HttpRequest) -> HttpResponse {
-    if let Some(response) = validate_json_post(request) {
-        return response;
-    }
-    let scope = match scope(request) {
-        Ok(scope) => scope,
-        Err(error) => return command_response::<()>(Err(error)),
-    };
-    let parsed = match serde_json::from_slice::<CoordinatorEditRequest>(&request.body) {
-        Ok(parsed) => parsed,
-        Err(error) => return invalid_json(&error),
-    };
-    if !path_belongs_to_project(&parsed.path, &scope.project) {
-        return command_response::<()>(Err(invalid("edit path is outside the selected project")));
-    }
-    command_response(boundary.edit(&scope.workspace, parsed).await)
-}
-
-async fn publish_revision_route(
-    boundary: &CoordinationCommandBoundary,
-    request: &HttpRequest,
-) -> HttpResponse {
-    if let Some(response) = validate_json_post(request) {
-        return response;
-    }
-    let scope = match scope(request) {
-        Ok(scope) => scope,
-        Err(error) => return command_response::<()>(Err(error)),
-    };
-    let parsed = match serde_json::from_slice::<PublishRevisionBody>(&request.body) {
-        Ok(parsed) => parsed,
-        Err(error) => return invalid_json(&error),
-    };
-    if !path_belongs_to_project(&parsed.path, &scope.project) {
-        return command_response::<()>(Err(invalid(
-            "revision path is outside the selected project",
-        )));
-    }
-    command_response(
-        boundary
-            .publish_revision(
-                &scope.workspace,
-                PublishDocumentRevision::new(parsed.path, parsed.expected_generation),
-            )
-            .await,
-    )
-}
-
-fn validate_json_post(request: &HttpRequest) -> Option<HttpResponse> {
-    if request.method != "POST" {
-        return Some(method_not_allowed());
-    }
-    if request
-        .content_type
-        .as_deref()
-        .is_some_and(valid_json_content_type)
-    {
-        None
-    } else {
-        Some(HttpResponse::json(
-            415,
-            "Unsupported Media Type",
-            &failure("unsupported_media_type", "application/json is required"),
-        ))
-    }
-}
-
-fn invalid_json(error: &serde_json::Error) -> HttpResponse {
-    HttpResponse::json(
-        400,
-        "Bad Request",
-        &failure("invalid_json", &format!("invalid JSON body: {error}")),
-    )
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PublishRevisionBody {
-    path: String,
-    expected_generation: u64,
-}
-
 #[derive(Debug)]
 struct Scope {
     workspace: String,
@@ -449,11 +361,6 @@ fn path_belongs_to_project(path: &str, project: &str) -> bool {
         || path
             .strip_prefix(project)
             .is_some_and(|suffix| suffix.starts_with('/'))
-}
-
-fn valid_json_content_type(value: &str) -> bool {
-    let normalized = value.to_ascii_lowercase();
-    normalized == "application/json" || normalized == "application/json; charset=utf-8"
 }
 
 fn command_response<T: Serialize>(result: Result<T, ToolError>) -> HttpResponse {
@@ -500,7 +407,7 @@ mod tests {
         dashboard_projection::DashboardSnapshotError,
         domain::{CanonicalRepositoryRoot, CommandId, NormalizedCommand, WorkspaceId},
         path::HierarchyPath,
-        role::{DocumentEditInput, SectionKindInput},
+        role::{CoordinatorEditRequest, DocumentEditInput, SectionKindInput},
         transaction_boundary::StoreSql as _,
     };
     use tokio::{
@@ -704,11 +611,11 @@ mod tests {
             b"POST /api/coordinator/edit?workspace=x&project=P07 HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n{}",
         )
         .await;
-        assert!(content_type.starts_with("HTTP/1.1 415 Unsupported Media Type\r\n"));
+        assert!(content_type.starts_with("HTTP/1.1 404 Not Found\r\n"));
     }
 
     #[tokio::test]
-    async fn issue_and_reopen_views_add_no_dashboard_mutation_routes() {
+    async fn dashboard_routes_expose_no_coordination_mutation() {
         let store = CoordinationStore::open_memory_isolated()
             .await
             .expect("store");
@@ -720,6 +627,8 @@ mod tests {
         for path in [
             "/api/coordinator/issue",
             "/api/coordinator/reopen",
+            "/api/coordinator/edit",
+            "/api/coordinator/publish-revision",
             "/api/issues",
             "/api/reopen",
         ] {
@@ -733,23 +642,10 @@ mod tests {
                 "unexpected dashboard mutation route {path}: {response}"
             );
         }
-
-        for path in ["/api/coordinator/edit", "/api/coordinator/publish-revision"] {
-            let request_bytes = format!(
-                "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\n\
-                 Content-Length: 2\r\nConnection: close\r\n\r\n{{}}"
-            );
-            let response = request(&server, request_bytes.as_bytes()).await;
-            assert!(
-                response.starts_with("HTTP/1.1 415 Unsupported Media Type\r\n"),
-                "existing dashboard route changed or disappeared for {path}: {response}"
-            );
-        }
     }
 
-    async fn same_repository_fixture() -> (CoordinationStore, WorkspaceProvenanceKey) {
-        let (store, _, provenance_key) = same_repository_projects(&["P02", "P03"]).await;
-        (store, provenance_key)
+    async fn same_repository_fixture() -> (CoordinationStore, WorkspaceId, WorkspaceProvenanceKey) {
+        same_repository_projects(&["P02", "P03"]).await
     }
 
     async fn same_repository_projects(
@@ -1160,8 +1056,6 @@ mod tests {
                 ("workspace".into(), "shared-workspace-a1b2c3d4e5f6".into()),
                 ("project".into(), "P02".into()),
             ],
-            content_type: None,
-            body: Vec::new(),
         };
         let failure = scope(&display_label_request)
             .expect_err("display labels must not establish dashboard authority")
@@ -1179,8 +1073,6 @@ mod tests {
                 ("workspace".into(), provenance_key.to_string()),
                 ("project".into(), "P02".into()),
             ],
-            content_type: None,
-            body: Vec::new(),
         };
         let parsed = scope(&exact_request).expect("full provenance plus project");
         assert_eq!(parsed.workspace, provenance_key.as_str());
@@ -1194,34 +1086,31 @@ mod tests {
             .expect("store");
         let (_alpha, alpha_key) =
             add_workspace_project(&store, "alpha-route", "Shared project").await;
-        let (_beta, beta_key) = add_workspace_project(&store, "beta-route", "Shared project").await;
+        let (beta, beta_key) = add_workspace_project(&store, "beta-route", "Shared project").await;
+        CoordinationCommandBoundary::new(store.clone())
+            .edit_in_workspace(
+                &beta,
+                CoordinatorEditRequest {
+                    path: "P02".into(),
+                    expected_generation: 0,
+                    document_operations: vec![DocumentEditInput::Insert {
+                        parent_section_id: None,
+                        ordinal: 1,
+                        heading: "Beta only".into(),
+                        body: "The full provenance route selected beta.".into(),
+                        section_kind: SectionKindInput::Purpose,
+                    }],
+                    dependency_operations: Vec::new(),
+                    sequence_operations: Vec::new(),
+                    expected_workspace_cursor: None,
+                },
+            )
+            .await
+            .expect("direct fixture edit");
         let server =
             DashboardServer::bind(store, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
                 .await
                 .expect("dashboard");
-
-        let body = serde_json::json!({
-            "path": "P02",
-            "expected_generation": 0,
-            "document_operations": [{
-                "operation": "insert",
-                "parent_section_id": null,
-                "ordinal": 1,
-                "heading": "Beta only",
-                "body": "The full provenance route selected beta.",
-                "section_kind": "purpose"
-            }],
-            "dependency_operations": []
-        })
-        .to_string();
-        let edit = format!(
-            "POST /api/coordinator/edit?workspace={beta_key}&project=P02 HTTP/1.1\r\nHost: \
-             localhost\r\nContent-Type: application/json\r\nContent-Length: \
-             {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        let edit_response = request(&server, edit.as_bytes()).await;
-        assert!(edit_response.starts_with("HTTP/1.1 200 OK\r\n"));
 
         for (workspace, expected_generation, expected_heading) in
             [(alpha_key, 0, None), (beta_key, 1, Some("Beta only"))]
@@ -1250,8 +1139,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dashboard_snapshot_and_edit_require_full_provenance_selector() {
-        let (store, provenance_key) = same_repository_fixture().await;
+    async fn dashboard_snapshot_uses_full_provenance_selector() {
+        let (store, _workspace_id, provenance_key) = same_repository_fixture().await;
         let boundary = CoordinationCommandBoundary::new(store);
         let snapshot = boundary.snapshot().await.expect("dashboard snapshot");
         let snapshot_workspace_key = snapshot
@@ -1260,38 +1149,6 @@ mod tests {
             .expect("dashboard workspace")
             .workspace_key
             .clone();
-        let edit = CoordinatorEditRequest {
-            path: "P02".into(),
-            expected_generation: 0,
-            document_operations: vec![DocumentEditInput::Insert {
-                parent_section_id: None,
-                ordinal: 1,
-                heading: "Purpose".into(),
-                body: "Provenance-selected boundary".into(),
-                section_kind: SectionKindInput::Purpose,
-            }],
-            dependency_operations: Vec::new(),
-            sequence_operations: Vec::new(),
-            expected_workspace_cursor: None,
-        };
-
-        let display_label_edit = boundary.edit("alpha", edit.clone()).await;
-        let provenance_edit = boundary.edit(provenance_key.as_str(), edit).await;
-        assert!(
-            display_label_edit.is_err(),
-            "test mode exposed workspace_key={snapshot_workspace_key:?}, accepted the display \
-             label edit as {display_label_edit:?}, and then observed full-key behavior \
-             {provenance_edit:?}"
-        );
-        let display_label_failure = display_label_edit
-            .expect_err("display label selector must be rejected")
-            .into_failure();
-        assert_eq!(display_label_failure.code, "corrupt_ledger");
-        assert!(
-            display_label_failure
-                .message
-                .contains("repository provenance key")
-        );
         assert_eq!(snapshot_workspace_key, provenance_key.as_str());
         let suffix = snapshot_workspace_key
             .strip_prefix("repo-sha256:")
@@ -1302,18 +1159,11 @@ mod tests {
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         );
-        let live_edit = provenance_edit.expect("full provenance selector edit");
-        let live_edit = live_edit
-            .into_operation_result()
-            .expect("document-only edit returned a sequence receipt");
-        assert_eq!(live_edit.path, "P02");
-        assert_eq!(live_edit.operation, "coordinator_edit");
-        assert_eq!(live_edit.detail, "typed edit applied");
     }
 
     #[tokio::test]
-    async fn multiple_same_repository_projects_and_stale_http_mcp_shapes_are_exact() {
-        let (store, provenance_key) = same_repository_fixture().await;
+    async fn multiple_same_repository_projects_keep_dashboard_read_only_after_stale_mcp_edit() {
+        let (store, workspace_id, provenance_key) = same_repository_fixture().await;
         let boundary = CoordinationCommandBoundary::new(store.clone());
         let edit = CoordinatorEditRequest {
             path: "P02".into(),
@@ -1330,11 +1180,11 @@ mod tests {
             expected_workspace_cursor: None,
         };
         boundary
-            .edit(provenance_key.as_str(), edit.clone())
+            .edit_in_workspace(&workspace_id, edit.clone())
             .await
             .expect("first edit");
         let direct_failure = boundary
-            .edit(provenance_key.as_str(), edit.clone())
+            .edit_in_workspace(&workspace_id, edit.clone())
             .await
             .expect_err("stale MCP-boundary edit")
             .into_failure();
@@ -1380,11 +1230,15 @@ mod tests {
             body.len()
         );
         let response = request(&server, raw.as_bytes()).await;
-        assert!(response.starts_with("HTTP/1.1 409 Conflict\r\n"));
+        assert!(response.starts_with("HTTP/1.1 404 Not Found\r\n"));
         let response_body = response.split_once("\r\n\r\n").expect("response").1;
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(response_body).expect("HTTP failure"),
-            serde_json::to_value(direct_failure).expect("MCP-boundary failure")
+            serde_json::json!({
+                "code": "not_found",
+                "message": "route not found",
+                "retryable": false
+            })
         );
     }
 

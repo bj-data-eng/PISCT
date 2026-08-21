@@ -116,7 +116,7 @@ async fn ordinary_fixture_preserves_dashboard_json_meaning_after_extraction() {
 }
 
 #[tokio::test]
-async fn dashboard_projects_current_eligible_review_and_materialization_facts_read_only() {
+async fn dashboard_projects_final_p09_facts_are_bounded_current_and_read_only() {
     let store = empty_store_with_projects(1).await;
     let connection = store.database.connect().expect("fixture connection");
     let first_declaration = serde_json::json!({
@@ -277,6 +277,10 @@ async fn dashboard_projects_current_eligible_review_and_materialization_facts_re
         before, after,
         "dashboard projection must not write declaration state"
     );
+    let (counted, queries) = record_projection_queries(non_expiring_snapshot(&store)).await;
+    counted.expect("fixed-query dashboard projection");
+    assert_eq!(queries.reconciliation_receipts, 1);
+    assert_eq!(queries.reconciliation_actions, 1);
 }
 
 #[tokio::test]
@@ -350,6 +354,55 @@ async fn dashboard_projection_exposes_bounded_current_reconciliation_read_only()
 }
 
 #[tokio::test]
+async fn dashboard_reconciliation_rejects_divergent_current_action_identity() {
+    use crate::coordination::{
+        direct_reopen_tests::{completed_fixture, document_generations},
+        role::direct_reopen_contract::CoordinatorReopenRequest,
+    };
+
+    let (store, workspace, _project, _repository, actor) = completed_fixture(2).await;
+    let selected = "P02/I01/S01/C01/T01";
+    let generation = document_generations(&store, &workspace).await[selected];
+    let receipt = store
+        .direct_reopen(
+            &actor,
+            &workspace,
+            CoordinatorReopenRequest {
+                path: selected.to_owned(),
+                expected_generation: generation,
+                reason: "dashboard identity validation".to_owned(),
+            },
+        )
+        .await
+        .expect("direct reopen fixture");
+    let action_id = receipt
+        .reseeded_actions
+        .first()
+        .expect("reseeded action")
+        .action_id
+        .clone();
+    store
+        .database
+        .connect()
+        .expect("corruption fixture connection")
+        .sql_execute(
+            "UPDATE coordination_action_projection
+                SET target_path = 'P02/I01/S01/C01/T99'
+              WHERE action_id = ?",
+            vec![Value::Text(action_id)],
+        )
+        .await
+        .expect("divergent current action fixture");
+
+    assert!(matches!(
+        non_expiring_snapshot(&store).await,
+        Err(DashboardSnapshotError::Store(
+            CoordinationStoreError::CorruptPlanningData(_)
+        ))
+    ));
+}
+
+#[tokio::test]
 async fn dashboard_reviewed_cycle_declarations_fail_at_first_excess_row() {
     let store = empty_store_with_projects(1).await;
     let connection = store.database.connect().expect("fixture connection");
@@ -415,6 +468,81 @@ async fn dashboard_reviewed_cycle_declarations_fail_at_first_excess_row() {
             collection: "reviewed cycle declarations per project",
             limit: 256,
         })
+    ));
+}
+
+#[tokio::test]
+async fn dashboard_rejects_projection_disagreement_without_history_inference() {
+    let store = empty_store_with_projects(1).await;
+    let connection = store.database.connect().expect("fixture connection");
+    let reviewed = serde_json::json!({
+        "path": "P01/I01/S01/C01",
+        "title": "Reviewed cycle",
+        "outcome": "Exact current projection",
+        "repository": "surgeist-agent",
+        "specification_sections": ["P09-S09.2"],
+        "entry_conditions": ["reviewed"],
+        "exit_evidence": ["materialized"],
+        "handoff": "none"
+    });
+    let extra = serde_json::json!({
+        "path": "P01/I01/S01/C02",
+        "title": "Unreviewed extra cycle",
+        "outcome": "Must fail closed",
+        "repository": "surgeist-agent",
+        "specification_sections": ["P09-S09.2"],
+        "entry_conditions": ["reviewed"],
+        "exit_evidence": ["materialized"],
+        "handoff": "none"
+    });
+    let digest = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+    let candidate = serde_json::json!({
+        "sequence_path": "P01/I01/S01",
+        "generation": 1,
+        "revision_path": "P01/I01/S01/V01",
+        "sequence_digest": digest,
+        "declarations": [reviewed],
+        "edges": [],
+        "markdown": "reviewed sequence"
+    });
+    connection
+        .sql_execute(
+            "INSERT INTO coordination_sequence_candidate_projection (
+                 workspace_id, sequence_path, generation, revision_id, sequence_digest,
+                 candidate_json, review_status, last_event_sequence
+             ) VALUES ('workspace-0000', 'P01/I01/S01', 1, 'sequence-revision', ?, ?,
+                       'accepted', 1)",
+            vec![
+                Value::Text(digest.to_owned()),
+                Value::Text(candidate.to_string()),
+            ],
+        )
+        .await
+        .expect("accepted sequence fixture");
+    for declaration in [&reviewed, &extra] {
+        connection
+            .sql_execute(
+                "INSERT INTO coordination_sequence_declaration_projection (
+                     workspace_id, sequence_path, cycle_path, declaration_json, status,
+                     sequence_generation, sequence_digest, materialized_cycle_generation,
+                     publication_basis_json, last_event_sequence
+                 ) VALUES ('workspace-0000', 'P01/I01/S01', ?, ?, 'declared', 1, ?,
+                           NULL, NULL, 1)",
+                vec![
+                    Value::Text(declaration["path"].as_str().unwrap().to_owned()),
+                    Value::Text(declaration.to_string()),
+                    Value::Text(digest.to_owned()),
+                ],
+            )
+            .await
+            .expect("declaration projection fixture");
+    }
+
+    assert!(matches!(
+        non_expiring_snapshot(&store).await,
+        Err(DashboardSnapshotError::Store(
+            CoordinationStoreError::CorruptPlanningData(_)
+        ))
     ));
 }
 
@@ -1024,9 +1152,10 @@ async fn selected_project_payload_query_count_is_fixed_at_maximum_population() {
             git_spans: 1,
             generation: 1,
             lifecycle_stage: 1,
-            reopen: 1,
+            reconciliation_receipts: 1,
+            reconciliation_actions: 1,
             cycle_declarations: 1,
-            payload_queries: 17,
+            payload_queries: 18,
         }
     );
     assert_eq!(one_queries, maximum_queries);

@@ -147,8 +147,6 @@ pub(super) struct HttpRequest {
     pub(super) method: String,
     pub(super) path: String,
     pub(super) query: Vec<(String, String)>,
-    pub(super) content_type: Option<String>,
-    pub(super) body: Vec<u8>,
 }
 
 #[derive(Debug)]
@@ -236,8 +234,6 @@ async fn read_request(
         method: parsed.method,
         path: path.to_owned(),
         query: parse_query(raw_query)?,
-        content_type: parsed.content_type,
-        body: bytes[header_end..].to_vec(),
     })
 }
 
@@ -292,7 +288,6 @@ struct ParsedHeaders {
     method: String,
     target: String,
     content_length: usize,
-    content_type: Option<String>,
 }
 
 fn parse_headers(bytes: &[u8]) -> Result<ParsedHeaders, RequestFailure> {
@@ -326,7 +321,6 @@ fn parse_headers(bytes: &[u8]) -> Result<ParsedHeaders, RequestFailure> {
     validate_target(&target)?;
 
     let mut content_length = None;
-    let mut content_type = None;
     for line in lines {
         let (name, value) = line.split_once(':').ok_or_else(|| {
             request_failure(
@@ -357,7 +351,6 @@ fn parse_headers(bytes: &[u8]) -> Result<ParsedHeaders, RequestFailure> {
                     )
                 })?);
             }
-            "content-type" => content_type = Some(value.to_owned()),
             "transfer-encoding" => {
                 return Err(request_failure(
                     400,
@@ -382,7 +375,6 @@ fn parse_headers(bytes: &[u8]) -> Result<ParsedHeaders, RequestFailure> {
         method,
         target,
         content_length,
-        content_type,
     })
 }
 
@@ -588,7 +580,7 @@ async fn write_response(
     }
     timeout_at(deadline, async {
         let headers = format!(
-            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store, max-age=0\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'\r\nCross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Resource-Policy: same-origin\r\nPermissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nAllow: GET, HEAD, POST\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store, max-age=0\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'\r\nCross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Resource-Policy: same-origin\r\nPermissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nAllow: GET, HEAD\r\nConnection: close\r\n\r\n",
             response.status,
             response.reason,
             response.content_type,

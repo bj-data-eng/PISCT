@@ -187,42 +187,6 @@ pub(super) async fn exact_receipt(
     Ok(Some(*receipt))
 }
 
-pub(super) async fn current_reconciliation_for_projection(
-    connection: &Connection,
-    workspace_id: &str,
-    project_path: &str,
-) -> Result<Option<CurrentReconciliationView>, CoordinationStoreError> {
-    let rows = connection
-        .sql_query(
-            CURRENT_RECONCILIATION_SQL,
-            vec![
-                Value::Text(workspace_id.to_owned()),
-                Value::Text(project_path.to_owned()),
-            ],
-        )
-        .await?;
-    let Some((receipt_id, result, sequence)) =
-        parse_current_reconciliation(rows, project_path).await?
-    else {
-        return Ok(None);
-    };
-    let action_rows = connection
-        .sql_query(
-            CURRENT_RECONCILIATION_ACTIONS_SQL,
-            vec![
-                Value::Text(workspace_id.to_owned()),
-                Value::Text(receipt_id),
-            ],
-        )
-        .await?;
-    current_reconciliation_view(
-        result,
-        parse_current_actions(action_rows, sequence).await?,
-        sequence,
-    )
-    .map(Some)
-}
-
 pub(super) async fn current_reconciliation_in_transaction(
     transaction: &Transaction<'_>,
     workspace_id: &WorkspaceId,

@@ -108,7 +108,8 @@ struct ProjectionQueryRecorder {
     git_spans: Cell<usize>,
     generation: Cell<usize>,
     lifecycle_stage: Cell<usize>,
-    reopen: Cell<usize>,
+    reconciliation_receipts: Cell<usize>,
+    reconciliation_actions: Cell<usize>,
     cycle_declarations: Cell<usize>,
     payload_queries: Cell<usize>,
 }
@@ -131,7 +132,8 @@ impl ProjectionQueryRecorder {
             ProjectionQueryKind::GitSpans => Some(&self.git_spans),
             ProjectionQueryKind::Generation => Some(&self.generation),
             ProjectionQueryKind::LifecycleStage => Some(&self.lifecycle_stage),
-            ProjectionQueryKind::Reopen => Some(&self.reopen),
+            ProjectionQueryKind::ReconciliationReceipts => Some(&self.reconciliation_receipts),
+            ProjectionQueryKind::ReconciliationActions => Some(&self.reconciliation_actions),
             ProjectionQueryKind::CycleDeclarations => Some(&self.cycle_declarations),
         };
         if let Some(category) = category {
@@ -157,7 +159,8 @@ pub(super) struct RecordedProjectionQueries {
     pub(super) git_spans: usize,
     pub(super) generation: usize,
     pub(super) lifecycle_stage: usize,
-    pub(super) reopen: usize,
+    pub(super) reconciliation_receipts: usize,
+    pub(super) reconciliation_actions: usize,
     pub(super) cycle_declarations: usize,
     pub(super) payload_queries: usize,
 }
@@ -196,7 +199,8 @@ where
                 git_spans: recorder.git_spans.get(),
                 generation: recorder.generation.get(),
                 lifecycle_stage: recorder.lifecycle_stage.get(),
-                reopen: recorder.reopen.get(),
+                reconciliation_receipts: recorder.reconciliation_receipts.get(),
+                reconciliation_actions: recorder.reconciliation_actions.get(),
                 cycle_declarations: recorder.cycle_declarations.get(),
                 payload_queries: recorder.payload_queries.get(),
             });

@@ -1438,6 +1438,7 @@ impl CoordinationCommandBoundary {
         }
     }
 
+    #[cfg(test)]
     pub(super) async fn edit(
         &self,
         workspace_key: &str,
@@ -1673,6 +1674,7 @@ impl CoordinationCommandBoundary {
         Ok(DocumentReadView { concise })
     }
 
+    #[cfg(test)]
     pub(super) async fn publish_revision(
         &self,
         workspace_key: &str,

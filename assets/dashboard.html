@@ -204,7 +204,7 @@
       const tabs = ["Document", "Search", "Issues", "Review", "Assignment", "Verification", "Git & Generation"];
       const state = {
         snapshot: null, workspace: null, project: null, entityPath: null,
-        tab: "Document", document: null, editor: null, search: null, issueState: "all", busy: false
+        tab: "Document", document: null, search: null, issueState: "all"
       };
       let documentRequestEpoch = 0;
       const refs = {
@@ -311,7 +311,7 @@
         if (selectedPath !== project.path
             && !project.entities.some((entity) => entity.path === selectedPath)) return;
         state.workspace = workspace; state.project = project;
-        state.entityPath = selectedPath; state.document = null; state.editor = null;
+        state.entityPath = selectedPath; state.document = null;
         replaceRoute();
         render();
         loadDocument(state.entityPath);
@@ -407,7 +407,7 @@
 
       function activateTab(name, focus) {
         if (!tabs.includes(name)) return;
-        state.tab = name; state.editor = null; setNotice("", "");
+        state.tab = name; setNotice("", "");
         renderTabs();
         renderContent();
         if (focus) {
@@ -460,159 +460,26 @@
 
       function renderDocument() {
         if (!state.document) return stateView("Loading document", "Reading the selected draft and ISO section tree.");
-        const split = el("div", "split");
-        const left = el("div");
+        const shell = el("div");
         const toolbar = el("div", "toolbar");
         toolbar.append(el("strong", "", state.document.path));
         toolbar.append(el("span", "badge", "Generation " + (state.document.generation ?? "immutable")));
-        const spacer = el("span", "spacer"); toolbar.append(spacer);
-        const insert = el("button", "", "Insert section");
-        insert.type = "button"; insert.addEventListener("click", () => {
-          state.editor = { operation: "insert", parent_section_id: null, ordinal: state.document.sections.filter((s) => s.parent_section_id === null).length + 1, heading: "", body: "", section_kind: "narrative" };
-          renderContent();
-        });
-        const publish = el("button", "primary", "Publish revision");
-        publish.type = "button"; publish.disabled = state.document.generation === null;
-        publish.addEventListener("click", publishRevision);
-        toolbar.append(insert, publish); left.append(toolbar);
+        toolbar.append(el("span", "spacer"), badge("Read only"));
+        shell.append(toolbar);
         const rows = el("div", "surface");
-        if (!state.document.sections.length) rows.append(el("div", "empty-inline", "No sections yet. Insert the first section."));
-        state.document.sections.forEach((section, index) => {
+        if (!state.document.sections.length) rows.append(el("div", "empty-inline", "No sections in this document."));
+        state.document.sections.forEach((section) => {
           const details = el("details", "section-row" + (section.archived ? " archived" : ""));
           const summary = el("summary", "section-summary");
           summary.append(el("span", "section-number", section.number || "—"));
           const heading = el("span", "section-heading", section.heading);
           heading.append(el("span", "section-kind", " · " + section.kind.replaceAll("_", " ")));
           summary.append(heading);
-          const actions = el("span", "section-actions");
-          ["Edit", "↑", "↓", section.archived ? "Restore" : "Archive"].forEach((label) => {
-            const button = el("button", label === "Archive" ? "danger" : "", label);
-            button.type = "button";
-            button.addEventListener("click", (event) => {
-              event.preventDefault(); event.stopPropagation();
-              sectionAction(label, section, index);
-            });
-            actions.append(button);
-          });
-          summary.append(actions);
           details.append(summary, el("div", "section-body", section.body || "No body content."));
           rows.append(details);
         });
-        left.append(rows);
-        split.append(left, renderEditor());
-        return split;
-      }
-
-      function renderEditor() {
-        const editor = el("form", "editor");
-        if (!state.editor) {
-          editor.append(el("h2", "", "Section authoring"), el("p", "subtitle", "Insert, edit, reorder, archive, or restore one stable section. Numbering is derived automatically."));
-          const preview = el("div", "surface");
-          preview.append(el("div", "empty-inline", "Choose a section action to begin."));
-          editor.append(preview); return editor;
-        }
-        editor.append(el("h2", "", state.editor.operation === "insert" ? "Insert section" : "Edit section"));
-        const heading = input("Heading", "text", state.editor.heading);
-        const kind = selectKind(state.editor.section_kind);
-        const body = textarea("Body", state.editor.body);
-        const ordinal = input("Sibling position", "number", String(state.editor.ordinal));
-        ordinal.control.min = "1";
-        const parent = input("Parent section ID", "text", state.editor.parent_section_id || "");
-        const grid = el("div", "form-grid"); grid.append(kind.wrapper, ordinal.wrapper);
-        editor.append(heading.wrapper, body.wrapper, grid, parent.wrapper);
-        const preview = el("div", "notice", "ISO preview updates after the atomic edit is accepted.");
-        editor.append(preview);
-        const actions = el("div", "form-actions");
-        const cancel = el("button", "", "Cancel"); cancel.type = "button";
-        cancel.addEventListener("click", () => { state.editor = null; renderContent(); });
-        const save = el("button", "primary", "Apply edit"); save.type = "submit";
-        actions.append(cancel, save); editor.append(actions);
-        editor.addEventListener("submit", (event) => {
-          event.preventDefault();
-          state.editor.heading = heading.control.value;
-          state.editor.body = body.control.value;
-          state.editor.section_kind = kind.control.value;
-          state.editor.ordinal = Number(ordinal.control.value);
-          state.editor.parent_section_id = parent.control.value.trim() || null;
-          if (!state.editor.heading.trim() || !Number.isInteger(state.editor.ordinal) || state.editor.ordinal < 1) {
-            setNotice("error", "Validation: heading and a positive sibling position are required.");
-            return;
-          }
-          applyEdit([editorOperation(state.editor)]);
-        });
-        return editor;
-      }
-
-      function input(labelText, type, value) {
-        const wrapper = el("label", "", labelText); const control = el("input");
-        control.type = type; control.value = value; wrapper.append(control); return { wrapper, control };
-      }
-      function textarea(labelText, value) {
-        const wrapper = el("label", "", labelText); const control = el("textarea");
-        control.value = value; wrapper.append(control); return { wrapper, control };
-      }
-      function selectKind(value) {
-        const wrapper = el("label", "", "Semantic kind"); const control = el("select");
-        ["purpose","objective","scope","constraint","acceptance","evidence","dependency","return_contract","narrative"].forEach((kind) => {
-          const option = el("option", "", kind.replaceAll("_", " ")); option.value = kind; option.selected = kind === value; control.append(option);
-        });
-        wrapper.append(control); return { wrapper, control };
-      }
-      function editorOperation(editor) {
-        if (editor.operation === "insert") return {
-          operation: "insert", parent_section_id: editor.parent_section_id, ordinal: editor.ordinal,
-          heading: editor.heading, body: editor.body, section_kind: editor.section_kind
-        };
-        return {
-          operation: "replace", section_id: editor.section_id, heading: editor.heading,
-          body: editor.body, section_kind: editor.section_kind
-        };
-      }
-
-      function sectionAction(action, section, index) {
-        if (action === "Edit") {
-          state.editor = { operation: "replace", section_id: section.section_id, heading: section.heading, body: section.body, section_kind: section.kind, ordinal: 1, parent_section_id: section.parent_section_id };
-          renderContent(); return;
-        }
-        if (action === "Archive") return applyEdit([{ operation: "archive", section_id: section.section_id }]);
-        if (action === "Restore") return applyEdit([{ operation: "restore", section_id: section.section_id, parent_section_id: section.parent_section_id, ordinal: 1 }]);
-        const siblings = state.document.sections.filter((item) => item.parent_section_id === section.parent_section_id && !item.archived);
-        const current = siblings.findIndex((item) => item.section_id === section.section_id);
-        const target = action === "↑" ? current : current + 2;
-        if ((action === "↑" && current === 0) || (action === "↓" && current === siblings.length - 1)) return;
-        applyEdit([{ operation: "move", section_id: section.section_id, parent_section_id: section.parent_section_id, ordinal: target }]);
-      }
-
-      async function applyEdit(operations) {
-        if (state.busy || state.document.generation === null) return;
-        state.busy = true; setNotice("", "");
-        try {
-          await jsonFetch(endpoint("/api/coordinator/edit"), {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ path: state.document.path, expected_generation: state.document.generation, document_operations: operations, dependency_operations: [] })
-          });
-          state.editor = null; setNotice("success", "Section edit accepted. Immutable revisions were not changed.");
-          await refresh();
-          await loadDocument(state.entityPath);
-        } catch (error) {
-          if (error.status === 409 && error.body.code === "stale_generation") {
-            setNotice("stale", "Stale generation conflict: the draft changed. Reload before applying this edit.");
-          } else if (error.status >= 500) setNotice("error", "Server error: " + error.message);
-          else setNotice("error", "Validation failed: " + error.message);
-        } finally { state.busy = false; }
-      }
-
-      async function publishRevision() {
-        try {
-          await jsonFetch(endpoint("/api/coordinator/publish-revision"), {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ path: state.document.path, expected_generation: state.document.generation })
-          });
-          setNotice("success", "Immutable revision published.");
-          await refresh(); await loadDocument(state.entityPath);
-        } catch (error) {
-          setNotice(error.status === 409 ? "stale" : "error", error.message);
-        }
+        shell.append(rows);
+        return shell;
       }
 
       function renderSearch() {
