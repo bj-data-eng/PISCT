@@ -1,5 +1,5 @@
 name = "pisct-sprawl-reviewer"
-description = "Owns a completed initiative's read-only whole-crate sprawl review, bounded leaf partitioning, and one reconciled result."
+description = "Owns a completed initiative's read-only whole-repository sprawl review, bounded leaf partitioning, and one reconciled result."
 model = "gpt-5.6-terra"
 model_reasoning_effort = "high"
 sandbox_mode = "workspace-write"

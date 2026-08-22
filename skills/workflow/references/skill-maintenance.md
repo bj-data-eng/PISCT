@@ -36,7 +36,7 @@ complete delivery workflow and states coordinator iron rules. Focused skills own
 standalone investigation, coordination-plane operations, worker execution,
 read-only review, Rust modeling, repository-guide authoring, Git commit messages,
 Clippy policy maintenance, post-initiative
-whole-crate sprawl review, initiative-boundary versioning, and instruction
+whole-repository sprawl review, initiative-boundary versioning, and instruction
 consistency. References contain shared detailed procedures and criteria. Do not
 duplicate a complete procedure or result contract across them.
 

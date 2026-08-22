@@ -475,6 +475,22 @@ for path in sorted(guidance_paths):
     present = [claim for claim in topology_assumptions if claim in decoded[path]]
     if present:
         raise SystemExit(f"fixed PISCT topology assumption in {path}: {present}")
+
+general_workflow_profile_paths = profile_paths | {
+    path
+    for path in guidance_paths
+    if path == "skills/workflow/SKILL.md"
+    or path.startswith("skills/workflow/references/")
+}
+crate_topology_pattern = re.compile(r"\bwhole[- ]crate\b", re.IGNORECASE)
+for path in sorted(general_workflow_profile_paths):
+    match = crate_topology_pattern.search(decoded[path])
+    if match:
+        line = decoded[path].count("\n", 0, match.start()) + 1
+        raise SystemExit(
+            f"crate-topology phrase remains in general workflow/profile scope: "
+            f"{path}:{line}: {match.group(0)}"
+        )
 print("PASS canonical PISCT distribution and project-agnostic authority")
 
 validate_schema_claims(decoded, schema_identity, schema_digest)
