@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 
 pub(crate) const EXPECTED_RESOURCE_URI: &str = "ui://pisct/dashboard-launcher.html";
 pub(crate) const EXPECTED_PROTOCOL_VERSION: &str = "2026-07-28";
-const EXPECTED_RESOURCE_TEXT_FINGERPRINT: u64 = 0x91bf_a1bd_e833_985d;
+const EXPECTED_RESOURCE_TEXT_FINGERPRINT: u64 = 0xbe30_921d_faf8_db4e;
 
 const EXPECTED_ANNOTATION_FIELDS: [&str; 4] = [
     "destructiveHint",
@@ -78,8 +78,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x7e51_0f46_66b8_7e11,
-        0x86ee_d321_c5bc_8555,
+        0x5ef0_879d_be54_2d12,
+        0x9393_d68d_e58a_2dc8,
     ),
     expected_tool(
         "coordinator_create",
@@ -97,7 +97,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         false,
         0x7df5_88c6_11d6_6a63,
-        0x3398_e981_46e7_d93a,
+        0x85a0_8db2_7eb5_6f63,
     ),
     expected_tool(
         "coordinator_generate",
@@ -186,7 +186,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x6df7_9d7d_d040_d1d4,
+        0x7ccc_46bd_0bdd_dfae,
         0xd3c2_4c7c_2ae5_880d,
     ),
     expected_tool(
@@ -1110,7 +1110,7 @@ fn expected_resource_descriptor() -> Value {
         "title": "PISCT coordination dashboard",
         "description": "Launches the local coordination coordination dashboard",
         "mimeType": "text/html;profile=mcp-app",
-        "size": 8535,
+        "size": 8526,
         "_meta": expected_resource_meta()
     })
 }
