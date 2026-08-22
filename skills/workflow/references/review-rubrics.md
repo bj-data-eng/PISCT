@@ -8,7 +8,7 @@
 4. Sequence-document review rubric
 5. Cycle-document review rubric
 6. Task implementation review rubric
-7. Holistic implementation-cycle review rubric
+7. Holistic implementation-boundary review rubric
 8. Root integration and pointer-promotion rubric
 9. Finding resolution and adjudication
 10. Instruction consistency review rubric
@@ -64,7 +64,9 @@ section `10`; editorial-only instruction changes use deterministic validation.
   authorized or already-present tooling.
 - Every actionable finding blocks. Severity prioritizes remediation; it never
   grants permission to defer.
-- Omit non-actionable commentary from the result.
+- Omit non-actionable commentary from the result by default. When a non-blocking
+  fact materially changes the next coordinator action, retain at most three
+  one-line observations; observations never change the verdict.
 
 An issue is **actionable** when evidence shows the reviewed scope introduced, retains, or fails to satisfy a concrete requirement, correctness property, boundary, test obligation, or quality invariant and a reasonable in-scope remediation exists.
 
@@ -178,22 +180,25 @@ scope. Return `CLEAN` only when all items pass:
 
 Do not approve merely because tests are green. Tests are one evidence source, not the full rubric.
 
-## 7. Holistic Implementation-Cycle Review Rubric
+## 7. Holistic Implementation-Boundary Review Rubric
 
-Inputs: the frozen cycle-review prompt containing selected
-cycle/specification/sequence revisions and relevant sections, the complete
-plane-derived cycle span, canonical task verdict evidence, final check evidence,
-and applicable invariants.
+Inputs: the frozen cycle, initiative, or project review prompt containing selected
+planning revisions and relevant sections, the complete plane-derived boundary
+span, accepted child-review evidence, final check evidence, and applicable
+invariants.
 
-This is the final implementation gate. It is holistic because it reviews the complete cycle as one composed result rather than revisiting individual worker steps. It is still strictly scoped to the supplied commit range and effects caused by that range—not to the entire repository backlog.
+This is the implementation gate for one containing boundary. It is holistic
+because it reviews the complete composed result rather than revisiting individual
+worker or child-review steps. It remains strictly scoped to the supplied Git
+evidence and effects caused by that boundary—not to the repository backlog.
 
 The reviewer may inspect any surrounding source, dependency, call path, or test needed to understand the range. Unrelated pre-existing defects go under observations or an owning-repo handoff.
 
 Return `CLEAN` only when all items pass:
 
-1. **Whole cycle objective:** the cycle outcome, every cycle-revision acceptance
-   criterion, and the applicable specification/sequence contract are satisfied
-   without claiming later-cycle work.
+1. **Whole boundary objective:** the selected cycle, initiative, or project
+   outcome, every applicable acceptance criterion, and its planning contract are
+   satisfied without claiming later work.
 2. **Composition:** task results fit together with no gaps, contradictions, duplicated interpretation, missed call sites, or ordering/lifecycle bugs.
 3. **Architectural discipline:** the full range improves or preserves crate ownership, dependency direction, adapter placement, typed boundaries, and host independence.
 4. **Model coherence:** phases, identities, units, symbolic values, conversions, state transitions, errors, commands, and capabilities remain coherent across changed modules.
@@ -202,11 +207,14 @@ Return `CLEAN` only when all items pass:
 7. **Verification quality:** tests collectively cover behavior and integration; the chosen command/feature matrix is sufficient; generators and artifacts are current.
 8. **Dependency and maintenance cost:** no avoidable coupling, dependency sink, cycle risk, unjustified dependency, or coordination burden was introduced.
 9. **Safety and discipline:** repository-wide evidence and the complete range contain no Surgeist-owned unsafe, source `allow` used as policy, stale or unsupported review marker, test weakening, generated hand-edit, or CI/policy bypass; the adopted Required Clippy command is clean and every applicable Advisory diagnostic and affected marker has been inspected.
-10. **Range integrity:** commits and final diff contain only intentional cycle
+10. **Range integrity:** commits and final diff contain only intentional boundary
     work, and the implementation matches the selected immutable planning
     revisions.
 
-Even a one-task cycle receives both its task review and this distinct holistic review because the lenses and scopes differ.
+Even a one-task cycle receives both its task review and distinct cycle review
+because the lenses and scopes differ. Initiative and project reviews occur only
+after every required child review below that boundary is accepted. Sequence
+candidate review remains planning review and never duplicates this rubric.
 
 ## 8. Root Integration And Pointer-Promotion Rubric
 
@@ -237,7 +245,8 @@ This rubric reviews root integration correctness. A different new clean-context 
 3. A newly spawned reviewer re-reviews the entire affected ordered task range, not only the newest span.
 4. If a coordinator believes a finding is false, irrelevant, or pre-existing, send the evidence and original finding to a newly spawned read-only `surgeist-adjudicator` using the same rubric. The coordinator may not silently waive it.
 5. A confirmed finding is fixed. A disproven or out-of-scope finding becomes a documented observation. A genuine requirement conflict becomes a blocker for the user.
-6. Any fix after holistic review requires another holistic review of the updated exact cycle range.
+6. Any fix after a boundary review requires fresh review of the updated affected
+   task and every invalidated containing boundary.
 7. Any rebase, merge-resolution edit, generator delta, formatter change, or check-driven source change invalidates the affected prior evidence and triggers the required re-review.
 
 ## 10. Instruction Consistency Review Rubric
@@ -277,9 +286,9 @@ Use the mandatory `surgeist-instruction-reviewer` profile governed by
    state belongs to rebuildable plane views; Git owns source topology.
    Administrative transitions create no planning edit or dedicated commit.
 9. **Preserved delivery:** hierarchy and sequence rules, mandatory coordination,
-   fresh task and holistic reviews, required named profiles, worker boundaries,
-   sprawl review, publication/readback, Cargo-led initiative versioning, and the
-   absolute unsafe prohibition remain effective.
+   fresh task and containing boundary reviews, required named profiles, worker
+   boundaries, sprawl review, publication/readback, Cargo-led initiative
+   versioning, and the absolute unsafe prohibition remain effective.
 10. **Validation evidence:** applicable skill, profile, reference, plan, and
     repository checks pass at the reviewed source state.
 

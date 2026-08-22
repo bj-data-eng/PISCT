@@ -6,7 +6,7 @@
 2. Planning and generation
 3. Action selection and isolation
 4. Implementation and task review
-5. Holistic review and correction
+5. Boundary review and correction
 6. Landing and publication
 7. Initiative closure
 8. Root integration
@@ -37,6 +37,13 @@ The coordinator is the sole plane writer. Workers and reviewers read frozen
 prompts and run read-only role verification. No role edits Turso or generated
 planning files.
 
+Read-only discovery may follow concrete evidence outside the initial file list,
+but it never expands mutation authority. Only the coordinator may revise a child
+assignment, and only inside the envelope's existing repositories, deliverables,
+mutation classes, and publication boundary. A useful tool, policy, script,
+mirror, cleanup, or enforcement mechanism remains out of scope when the envelope
+did not authorize that artifact class.
+
 ## 2. Planning And Generation
 
 Author project, initiative, sequence, cycle, and task semantics through typed
@@ -52,6 +59,12 @@ outcomes and dependencies without executable task choreography. Cycles and tasks
 contain the just-in-time implementation contract. The prompt compiler selects
 the smallest relevant section set; do not copy ancestor documents into child
 instructions.
+
+The reviewed sequence graph is the authority for cycle dependencies and
+materialization readiness. Author a dependent cycle and its tasks only after all
+declared predecessors are accepted, published, and remotely verified. Independent
+ready declarations may materialize in parallel worktrees. Never pre-author later
+detailed cycle or task bodies merely because their sequence entries exist.
 
 Generated plans are applied only from a clean reviewed snapshot through
 `coordinator_generate`. Preview drift first, then apply the exact journaled
@@ -121,13 +134,28 @@ evidence. It does not close the cycle. Any task that depends directly or
 transitively on that implementation remains ineligible until this task-review
 transition is accepted.
 
-## 5. Holistic Review And Correction
+## 5. Boundary Review And Correction
 
-After all active tasks are accepted, dispatch a fresh
-`surgeist-holistic-reviewer` with the canonical cycle-review path. The reviewer
-calls `reviewer_prompt`, verifies the recursively derived cycle Git evidence,
-reviews the exact integrated result against the cycle contract, reruns the
-required checks, and calls `reviewer_verify`.
+Each implementation level closes only after all reviews immediately below it are
+accepted:
+
+```text
+task implementation -> task review
+all task reviews in a cycle -> cycle review
+all cycle reviews in an initiative -> initiative review
+all initiative closures in a project -> project review
+project review -> generation -> publication
+```
+
+The plane selects the exact boundary action and supplies its frozen direct or
+recursive Git evidence. A sequence receives planning review of its frozen graph
+candidate but is never an additional boundary/code-review level.
+
+For each cycle, initiative, or project boundary, dispatch a fresh
+`surgeist-holistic-reviewer` with only the canonical review path. The reviewer
+calls `reviewer_prompt`, verifies the supplied Git evidence, reviews the exact
+composed result against that boundary contract, reruns required checks, and calls
+`reviewer_verify`.
 
 Any actionable finding is not clean:
 
@@ -136,7 +164,8 @@ Any actionable finding is not clean:
    bounded coordinator-authored integration work when the finding is not owned by
    an existing task;
 3. repeat every invalidated task review; and
-4. dispatch a fresh holistic reviewer over the updated complete cycle.
+4. repeat each invalidated containing boundary review with a fresh holistic
+   reviewer over its updated complete evidence.
 
 A disputed finding goes to a fresh `surgeist-adjudicator` at its canonical
 review-action path. The adjudicator decides only that finding against the
@@ -174,7 +203,8 @@ they are no longer needed and contain no unique work.
 
 ## 7. Initiative Closure
 
-After the final cycle is clean, published, and read back:
+After the initiative boundary review is accepted and its final cycle evidence is
+published and read back:
 
 1. Dispatch the fresh `surgeist-sprawl-reviewer` at the initiative's canonical
    sprawl action. It reviews the complete owning crate read-only, may delegate

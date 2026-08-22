@@ -11,14 +11,17 @@ decision; mutable task data comes from frozen coordination prompt envelopes.
 
 ## Establish Context
 
-1. Resolve the owning root or leaf repository from the user scope. Read its
-   `AGENTS.md`, manifest, public front door, directly relevant source, and
-   committed command policy. Repository placement in a parent workspace does not
+1. Resolve every root or leaf repository placed in the user scope. Read each
+   applicable `AGENTS.md`; read manifests, public front doors, command policy,
+   active planning, and directly relevant source only when they own a fact needed
+   by the current action. Repository placement in a parent workspace does not
    transfer ownership.
-2. Derive one immutable coordinator envelope: objective, repositories,
-   deliverables, allowed mutation classes, non-goals, publication boundary,
-   checks, and stop condition. Read-only discovery may follow concrete evidence;
-   mutation never widens with discovery.
+2. Derive one immutable coordinator envelope from the user's explicit request
+   and settled decisions: objective, owning repositories, deliverables, allowed
+   mutation classes, entry points, non-goals, publication boundary, checks, and
+   stop condition. A script, generator, mirror, CI rule, workflow file,
+   dependency, installation, policy change, or other new artifact class requires
+   authority inside that envelope.
 3. Inspect status only in scoped repositories and preserve unrelated work. If it
    cannot be isolated, stop with exact evidence.
 4. Load `references/invariants.md` and `references/canonical-gate.md`. Load
@@ -33,9 +36,23 @@ decision; mutable task data comes from frozen coordination prompt envelopes.
 
 This workflow has no dependency on another general development workflow.
 
+The coordinator may narrow or sequence work and resolve exact files inside an
+authorized mutation class. It may expand a child assignment only when concrete
+task evidence requires more in-envelope inspection or work. Neither discovery nor
+a worker or reviewer may add a repository, mutation class, deliverable,
+publication target, or other write objective.
+
+Explore from the exact action files or commit range, then direct callers,
+providers, and public surfaces. Expand farther only from concrete evidence of a
+violated requirement and record that trigger. Stop when every applicable decision
+has evidence; start another pass only for new evidence, an invalidated gate, or an
+unresolved finding.
+
 ## Route Focused Work
 
-- Read-only explanation or diagnosis: `$surgeist-agent:investigation`.
+- Read-only explanation: `$surgeist-agent:investigation`.
+- Defect diagnosis: `$surgeist-agent:investigation` plus
+  `references/debugging.md`; remain read-only until its root-cause gate closes.
 - Plane status, document, action, prompt, verification, generation, dashboard,
   or authorized administration: `$surgeist-agent:coordination`.
 - Rust type, API, state, ownership, conversion, or error modeling:
@@ -52,6 +69,10 @@ This workflow has no dependency on another general development workflow.
 - Clippy policy work: `$surgeist-agent:clippy`.
 - Repository-guide creation or normalization:
   `$surgeist-agent:agents-template`.
+
+Load only the references named by the current route. Add
+`references/testing.md` whenever implementation or review changes or evaluates
+behavior or tests. Do not preload later-phase gates or unrelated rubrics.
 
 Editing any skill or instruction surface requires
 `references/skill-maintenance.md`. Behavioral or structural changes require the
@@ -85,7 +106,8 @@ Use only these checked-in profiles:
 - `surgeist-planning-reviewer` for planning snapshots and documents;
 - `surgeist-task-reviewer` for one task result;
 - `surgeist-adjudicator` for one disputed finding;
-- `surgeist-holistic-reviewer` for one complete cycle;
+- `surgeist-holistic-reviewer` for one complete cycle, initiative, or project
+  implementation boundary;
 - `surgeist-instruction-reviewer` for instruction consistency;
 - `surgeist-sprawl-reviewer` for initiative-wide sprawl synthesis;
 - `surgeist-sprawl-sub-reviewer` only for one parent-assigned partition; and
@@ -95,6 +117,18 @@ Every assignment uses a fresh clean context and receives only one canonical path
 Completed identities receive no follow-up assignment. No generic-profile
 fallback is allowed. The sprawl parent is the sole delegation exception and may
 spawn only fresh sprawl sub-reviewers for bounded read-only partitions.
+
+Before the first dispatch, inspect the callable multi-agent namespace. With v2,
+select the exact profile through `agent_type`, use a unique `task_name`, set
+`fork_turns` to `"none"`, and provide only a self-contained canonical path. With
+v1, select the exact profile, disable context inheritance, and close the returned
+identity after consuming its terminal result. Never override the profile's model
+or reasoning configuration. If the exact profile is unavailable, return a
+tooling blocker instead of substituting a generic role.
+
+After dispatch, complete independent ready work or use the harness wait primitive
+with a 15-minute timeout. Process a result or newly unblocked work before waiting
+again. Do not replace the wait with short polling or reuse a completed identity.
 
 ## Iron Rules
 
@@ -119,8 +153,10 @@ spawn only fresh sprawl sub-reviewers for bounded read-only partitions.
 - Use `$surgeist-agent:git-commits` for every authored commit. Do not bypass
   hooks, rewrite published history, force-push, or infer publication authority.
 - Every actionable correctness finding blocks. Fixes use a fresh worker and the
-  complete affected scope receives a fresh review. Holistic review covers the
-  composed cycle result.
+  complete affected scope receives a fresh review. Boundary review covers the
+  composed task, cycle, initiative, or project result selected by the plane;
+  sequence review evaluates its frozen planning graph and is not another
+  implementation-review level.
 - Keep reviewer behavior read-only even when its sandbox permits commands.
 - Never claim complete, clean, integrated, generated, or published without
   current plane, command, and Git evidence.
@@ -128,7 +164,7 @@ spawn only fresh sprawl sub-reviewers for bounded read-only partitions.
 ## Completion
 
 Follow `references/canonical-gate.md` through planning review, implementation,
-task review, holistic cycle review, initiative sprawl review, SemVer
+task and containing boundary reviews, initiative sprawl review, SemVer
 classification, deterministic plan generation, and externally authorized
 publication. Publication must land the reviewed range on authority `main`, run
 the required checks there, push without rewriting history, read the remote back,
@@ -141,3 +177,9 @@ cycle unless already included in scope.
 When a genuine blocker remains, return the exact failed precondition and required
 coordinator action. Do not replace an incomplete transition with a roadmap or
 manual bookkeeping.
+
+Return the required state or verdict first, then its evidence or changed
+artifacts, then the next mandatory transition or blocker. Do not restate the
+workflow or add an unsolicited roadmap. Consolidate duplicate findings and omit
+non-actionable commentary by default; include at most three one-line observations
+only when they materially change the next action.

@@ -1,6 +1,6 @@
 ---
 name: review
-description: Use when acting as a Surgeist planning, task, holistic-cycle, adjudication, root-integration, or instruction-consistency reviewer for one canonical action path. Consumes a frozen reviewer prompt, applies the matching rubric read-only, and returns verification evidence without coordinating, implementing, or publishing.
+description: Use when acting as a Surgeist planning, task, holistic-boundary, adjudication, root-integration, or instruction-consistency reviewer for one canonical action path. Consumes a frozen reviewer prompt, applies the matching rubric read-only, and returns verification evidence without coordinating, implementing, or publishing.
 ---
 
 # Surgeist Review
@@ -24,14 +24,14 @@ the coordinator.
    `../workflow/references/review-rubrics.md`. Apply only the universal protocol
    and the section selected by the profile:
 
-   For task, holistic-cycle, or root-integration review involving behavior or
+   For task, holistic-boundary, or root-integration review involving behavior or
    test evidence, also load `../workflow/references/testing.md`.
 
 | Profile | Scope |
 | --- | --- |
 | `surgeist-planning-reviewer` | one planning snapshot or document action |
 | `surgeist-task-reviewer` | one task's complete derived implementation span |
-| `surgeist-holistic-reviewer` | one complete composed cycle span |
+| `surgeist-holistic-reviewer` | one complete composed cycle, initiative, or project boundary span |
 | `surgeist-root-integration-reviewer` | one root integration range |
 | `surgeist-adjudicator` | one disputed finding |
 | `surgeist-instruction-reviewer` | one instruction-system change |
@@ -59,6 +59,12 @@ the coordinator.
   to the narrowest source or stable section identity and state the violated
   contract, evidence, consequence, and smallest required correction. Omit style
   preferences and unrelated cleanup.
+
+Inspect the exact supplied range first, then affected direct callers, providers,
+and public surfaces. Expand only from concrete rubric evidence and name that
+trigger. Stop when every applicable rubric item has an evidence-backed decision.
+Another pass requires new evidence, an invalidated gate, or an unresolved
+finding.
 
 Return exactly the frozen envelope's return contract. A missing material input,
 uninspectable scope, stale envelope, malformed result, or actionable prose

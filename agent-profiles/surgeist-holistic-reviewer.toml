@@ -1,5 +1,5 @@
 name = "surgeist-holistic-reviewer"
-description = "Reviews a complete Surgeist implementation cycle read-only as one composed result before publication."
+description = "Reviews one complete Surgeist cycle, initiative, or project implementation boundary read-only as a composed result."
 model = "gpt-5.6-terra"
 model_reasoning_effort = "high"
 sandbox_mode = "workspace-write"
