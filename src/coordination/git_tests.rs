@@ -540,13 +540,12 @@ async fn strict_inspection_rejects_noncanonical_non_repository_and_bare_paths() 
     let repository = TestRepository::with_base();
     let alias = repository
         .path()
-        .with_file_name(format!("surgeist-agent-t05-alias-{}", Uuid::now_v7()));
+        .with_file_name(format!("pisct-t05-alias-{}", Uuid::now_v7()));
     symlink(repository.path(), &alias).expect("repository alias");
     assert!(inspect_worktree(&alias).await.is_err());
     fs::remove_file(alias).expect("remove alias");
 
-    let non_repository =
-        std::env::temp_dir().join(format!("surgeist-agent-t05-nonrepo-{}", Uuid::now_v7()));
+    let non_repository = std::env::temp_dir().join(format!("pisct-t05-nonrepo-{}", Uuid::now_v7()));
     fs::create_dir(&non_repository).expect("non-repository directory");
     let non_repository = non_repository
         .canonicalize()
@@ -554,7 +553,7 @@ async fn strict_inspection_rejects_noncanonical_non_repository_and_bare_paths() 
     assert!(inspect_worktree(&non_repository).await.is_err());
     fs::remove_dir(&non_repository).expect("remove non-repository");
 
-    let bare = std::env::temp_dir().join(format!("surgeist-agent-t05-bare-{}", Uuid::now_v7()));
+    let bare = std::env::temp_dir().join(format!("pisct-t05-bare-{}", Uuid::now_v7()));
     fs::create_dir(&bare).expect("bare directory");
     git(&bare, &["init", "--bare"]);
     let bare = bare.canonicalize().expect("canonical bare");
@@ -1048,7 +1047,7 @@ pub(super) struct TestRepository {
 
 impl TestRepository {
     pub(super) fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("surgeist-agent-t05-{}", Uuid::now_v7()));
+        let root = std::env::temp_dir().join(format!("pisct-t05-{}", Uuid::now_v7()));
         fs::create_dir(&root).expect("create repository");
         git(&root, &["init", "--initial-branch=main"]);
         git(&root, &["config", "user.name", "T05 Test"]);
@@ -1067,8 +1066,7 @@ impl TestRepository {
     }
 
     fn independent_clone(source: &Self) -> Self {
-        let root =
-            std::env::temp_dir().join(format!("surgeist-agent-t05-clone-{}", Uuid::now_v7()));
+        let root = std::env::temp_dir().join(format!("pisct-t05-clone-{}", Uuid::now_v7()));
         let output = Command::new("git")
             .args([
                 "clone",

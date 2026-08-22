@@ -550,7 +550,7 @@ impl CreateRequestKey {
                 context_digest,
             });
         let material = RequestKeyMaterial {
-            schema: "surgeist-agent:coordination:create-request-key:v1",
+            schema: "pisct:coordination:create-request-key:v1",
             actor_repository,
             parent,
             project_root: parent.is_none(),

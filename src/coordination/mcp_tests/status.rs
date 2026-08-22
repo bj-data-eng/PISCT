@@ -122,7 +122,7 @@ async fn coordinator_status_raw_invalid_inputs_are_structured_and_side_effect_fr
 
 pub(crate) async fn verify_raw_status_invalid_inputs_are_structured_and_side_effect_free() {
     let (repository, service, _, project) =
-        submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+        submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let events_before = service.store.event_count().await.expect("event count");
     let project = project.to_string();
     let cases = [
@@ -202,7 +202,7 @@ async fn coordinator_status_rejects_recovery_cursor_overflow_without_rows_or_wri
 pub(crate) async fn verify_coordinator_status_rejects_recovery_cursor_overflow_without_rows_or_writes()
  {
     let (repository, service, _, project) =
-        submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+        submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let events_before = service.store.event_count().await.expect("event count");
     let overflow = u64::try_from(i64::MAX).expect("public integer bound") + 1;
 

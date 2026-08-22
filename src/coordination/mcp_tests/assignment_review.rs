@@ -1465,7 +1465,7 @@ async fn accepted_candidate_invalidates_ancestor_and_dependency_closures() {
 #[tokio::test]
 async fn authored_planning_accepts_the_snapshot_published_by_its_own_checkout() {
     let (repository, service, workspace_id, project) =
-        submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+        submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
     let author =
         return_imported_candidate_for_authoring(&service, &workspace_id, &project, &caller).await;
@@ -2331,7 +2331,7 @@ async fn finding_recovery_is_path_scoped_for_planning_and_implementation() {
 #[tokio::test]
 async fn resolving_reserved_planning_finding_requests_authored_correction() {
     let (repository, service, workspace_id, project) =
-        submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+        submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
     let review = service
         .store

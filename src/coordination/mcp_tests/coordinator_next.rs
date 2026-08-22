@@ -25,7 +25,7 @@ fn declaration(path: &str, title: &str) -> StoredSequenceDeclaration {
         path: path.to_owned(),
         title: title.to_owned(),
         outcome: format!("Deliver {title}"),
-        repository: "surgeist-agent".into(),
+        repository: "pisct".into(),
         specification_sections: vec!["P09-S06.2".into()],
         entry_conditions: vec!["Reviewed sequence".into()],
         exit_evidence: vec!["Focused checks pass".into()],
@@ -119,7 +119,7 @@ async fn fixture() -> (
     HierarchyPath,
 ) {
     let (repository, service, workspace_id, project) = submit_project_fixture_with_entries(
-        include_bytes!("../../../.surgeist/checks.json"),
+        include_bytes!("../../../.pisct/checks.json"),
         independent_task_entries(),
     )
     .await;
@@ -710,7 +710,7 @@ async fn corrupt_checkout_receipt_fails_closed_on_retry_rebuild_and_startup() {
         CheckoutReceiptTestCorruption::EligibilityDigest,
     ] {
         let root = std::env::temp_dir().join(format!(
-            "surgeist-agent-checkout-receipt-corrupt-{}",
+            "pisct-checkout-receipt-corrupt-{}",
             uuid::Uuid::now_v7()
         ));
         std::fs::create_dir_all(&root).expect("corrupt receipt test directory");
@@ -786,7 +786,7 @@ async fn corrupt_checkout_receipt_fails_closed_on_retry_rebuild_and_startup() {
 
 pub(crate) async fn verify_checkout_receipt_survives_reopen_and_rejects_foreign_caller_collision() {
     let root = std::env::temp_dir().join(format!(
-        "surgeist-agent-checkout-receipt-reopen-{}",
+        "pisct-checkout-receipt-reopen-{}",
         uuid::Uuid::now_v7()
     ));
     std::fs::create_dir_all(&root).expect("checkout receipt test directory");
@@ -861,7 +861,7 @@ pub(crate) async fn verify_checkout_receipt_survives_reopen_and_rejects_foreign_
     assert_eq!(mutation_census(&service).await, before_retry);
 
     let foreign = SubmitRepository::new();
-    foreign.write_policy(include_bytes!("../../../.surgeist/checks.json"));
+    foreign.write_policy(include_bytes!("../../../.pisct/checks.json"));
     foreign.commit_all("foreign checkout caller");
     let before_foreign = mutation_census(&service).await;
     let foreign_result = service

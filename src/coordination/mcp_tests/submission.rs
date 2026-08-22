@@ -435,7 +435,7 @@ async fn simple_submission_corrupt_receipt_fails_closed() {
 #[tokio::test]
 async fn simple_submission_exact_retry_survives_restart() {
     let root = std::env::temp_dir().join(format!(
-        "surgeist-agent-simple-submission-restart-{}",
+        "pisct-simple-submission-restart-{}",
         uuid::Uuid::now_v7()
     ));
     std::fs::create_dir_all(&root).expect("restart directory");
@@ -965,7 +965,7 @@ async fn boundary_canonical_submission_receipt_corruption_fails_live_restart_and
         SubmissionReceiptTestCorruption::RowOmission,
     ] {
         let root = std::env::temp_dir().join(format!(
-            "surgeist-agent-boundary-row-restart-{}",
+            "pisct-boundary-row-restart-{}",
             uuid::Uuid::now_v7()
         ));
         std::fs::create_dir_all(&root).expect("boundary row directory");
@@ -1053,7 +1053,7 @@ async fn boundary_canonical_submission_receipt_corruption_fails_live_restart_and
     }
 
     let root = std::env::temp_dir().join(format!(
-        "surgeist-agent-boundary-receipt-startup-{}",
+        "pisct-boundary-receipt-startup-{}",
         uuid::Uuid::now_v7()
     ));
     std::fs::create_dir_all(&root).expect("boundary receipt directory");

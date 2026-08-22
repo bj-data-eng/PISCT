@@ -11,7 +11,7 @@ use super::sha256;
 
 use super::domain::{ContentDigest, ModelError, RepositoryRelativePath};
 
-const STATUS_DIGEST_FRAME: &[u8] = b"surgeist-agent:coordination:git-status:v1";
+const STATUS_DIGEST_FRAME: &[u8] = b"pisct:coordination:git-status:v1";
 
 #[derive(Debug)]
 pub(super) enum StatusError {

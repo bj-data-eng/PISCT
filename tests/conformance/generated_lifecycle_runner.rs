@@ -15,10 +15,10 @@ use super::{
 
 pub(super) const GENERATED_SCENARIO_ID: &str = "generated-lifecycle-model";
 pub(super) const GENERATED_SEED: &str = "5040342d47454e32";
-const SEED_VARIABLE: &str = "SURGEIST_CONFORMANCE_GENERATED_SEED";
-const PREFIX_VARIABLE: &str = "SURGEIST_CONFORMANCE_GENERATED_PREFIX";
+const SEED_VARIABLE: &str = "PISCT_CONFORMANCE_GENERATED_SEED";
+const PREFIX_VARIABLE: &str = "PISCT_CONFORMANCE_GENERATED_PREFIX";
 const MAXIMUM_PROGRAMS: usize = 64;
-const RERUN: &str = "SURGEIST_CONFORMANCE_SCENARIO=generated-lifecycle-model \
+const RERUN: &str = "PISCT_CONFORMANCE_SCENARIO=generated-lifecycle-model \
 cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -418,7 +418,7 @@ impl fmt::Display for GeneratedRunError {
 
 pub(super) fn rerun_command(prefix: usize) -> String {
     format!(
-        "SURGEIST_CONFORMANCE_SCENARIO={GENERATED_SCENARIO_ID} \
+        "PISCT_CONFORMANCE_SCENARIO={GENERATED_SCENARIO_ID} \
          {SEED_VARIABLE}={GENERATED_SEED} {PREFIX_VARIABLE}={prefix} \
          cargo test --offline --locked --test mcp_conformance comprehensive \
          -- --ignored --exact --nocapture"
@@ -2134,7 +2134,7 @@ fn require_verification_result(scenario: &LifecycleScenario, result: &Value) -> 
 
 fn declaration(title: &str) -> Value {
     json!({"operation":"declare_cycle","title":title,
-        "outcome":"Execute generated lifecycle coverage","repository":"surgeist-agent",
+        "outcome":"Execute generated lifecycle coverage","repository":"pisct",
         "specification_sections":["P09-S09.2"],"entry_conditions":["Reviewed sequence"],
         "exit_evidence":["Observed public state"],"handoff":"Generated successor"})
 }

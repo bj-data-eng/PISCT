@@ -846,7 +846,7 @@ impl TestDatabaseFamily {
     fn new(label: &str) -> Self {
         Self {
             database: std::env::temp_dir().join(format!(
-                "surgeist-agent-direct-reopen-{label}-{}.db",
+                "pisct-direct-reopen-{label}-{}.db",
                 uuid::Uuid::now_v7()
             )),
         }

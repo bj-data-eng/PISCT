@@ -818,7 +818,7 @@ impl FileBackedDatabase {
     fn new(label: &str) -> Self {
         Self {
             root: std::env::temp_dir()
-                .join(format!("surgeist-review-graph-{label}-{}", Uuid::now_v7())),
+                .join(format!("pisct-review-graph-{label}-{}", Uuid::now_v7())),
         }
     }
 

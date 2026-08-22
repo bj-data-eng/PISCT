@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "surgeist-coordination": {
+    "pisct-coordination": {
       "command": "cargo",
       "args": [
         "run",
@@ -10,14 +10,14 @@
         "--manifest-path",
         "./Cargo.toml",
         "--bin",
-        "surgeist-agent-mcp",
+        "pisct-mcp",
         "--",
         "serve"
       ],
       "cwd": ".",
       "env_vars": [
-        "SURGEIST_COORDINATION_DB",
-        "SURGEIST_DASHBOARD_ADDR"
+        "PISCT_COORDINATION_DB",
+        "PISCT_DASHBOARD_ADDR"
       ],
       "tool_timeout_sec": 120
     }

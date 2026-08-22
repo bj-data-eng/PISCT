@@ -152,7 +152,7 @@ async fn direct_state_writer_rejects_worker_completion_without_required_gate() {
 
 #[tokio::test]
 async fn direct_publication_attestation_rejects_a_non_frozen_snapshot_without_writing() {
-    let policy = include_bytes!("../../../.surgeist/checks.json");
+    let policy = include_bytes!("../../../.pisct/checks.json");
     let (repository, service, workspace_id, project) = submit_project_fixture(policy).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
     accept_planning_actions(&service, &workspace_id, &project, &caller).await;

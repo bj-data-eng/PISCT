@@ -2,7 +2,7 @@
 
 use std::{error::Error, str::FromStr as _};
 
-use surgeist_agent::{
+use pisct::{
     CoordinationRuntime, CoordinationRuntimeConfig, CoordinationService, ToolName,
     default_database_path,
 };
@@ -10,7 +10,7 @@ use surgeist_agent::{
 #[tokio::main]
 async fn main() {
     if let Err(error) = run().await {
-        eprintln!("surgeist-agent: {error}");
+        eprintln!("pisct: {error}");
         std::process::exit(1);
     }
 }
@@ -45,13 +45,13 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
 fn print_root_help() {
     println!(
-        "surgeist-agent-mcp [serve|print-path]\n\n\
+        "pisct-mcp [serve|print-path]\n\n\
          Development commands:\n\
          serve       Run the stateless MCP 2026-07-28 stdio server and local dashboard\n\
          print-path  Print the local Turso database path\n\n\
          Protocol: RMCP 3.1.2, server/discover, and request-local metadata\n\n\
          MCP operation help:\n\
-         surgeist-agent-mcp <operation> --help"
+         pisct-mcp <operation> --help"
     );
     for tool in ToolName::ALL {
         println!("  {tool}");
@@ -62,13 +62,13 @@ fn print_command_help(command: &str) -> Result<(), Box<dyn Error>> {
     match command {
         "serve" => {
             println!(
-                "surgeist-agent-mcp serve\n\nRun the shared stateless MCP 2026-07-28 stdio server and local dashboard. Clients call server/discover and send fresh protocol metadata with every request."
+                "pisct-mcp serve\n\nRun the shared stateless MCP 2026-07-28 stdio server and local dashboard. Clients call server/discover and send fresh protocol metadata with every request."
             );
             Ok(())
         }
         "print-path" => {
             println!(
-                "surgeist-agent-mcp print-path\n\nPrint the local Turso database path without starting the service."
+                "pisct-mcp print-path\n\nPrint the local Turso database path without starting the service."
             );
             Ok(())
         }

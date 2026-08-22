@@ -23,30 +23,30 @@ use super::{
 };
 use serde_json::{Value, json};
 
-const FAST_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=legacy-fast-production-boundary \
+const FAST_COMMAND: &str = "PISCT_CONFORMANCE_SCENARIO=legacy-fast-production-boundary \
 cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture";
-const STATELESS_PROTOCOL_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=stateless-protocol-transport cargo test --offline --locked \
+const STATELESS_PROTOCOL_COMMAND: &str = "PISCT_CONFORMANCE_SCENARIO=stateless-protocol-transport cargo test --offline --locked \
 --test mcp_conformance fast -- --exact --nocapture";
-const OBSERVABILITY_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=legacy-comprehensive-observability \
+const OBSERVABILITY_COMMAND: &str = "PISCT_CONFORMANCE_SCENARIO=legacy-comprehensive-observability \
 cargo test --offline --locked --test mcp_conformance comprehensive \
 -- --ignored --exact --nocapture";
-const TOPOLOGY_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=legacy-comprehensive-topology \
+const TOPOLOGY_COMMAND: &str = "PISCT_CONFORMANCE_SCENARIO=legacy-comprehensive-topology \
 cargo test --offline --locked --test mcp_conformance comprehensive \
 -- --ignored --exact --nocapture";
-const REPLANNING_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=legacy-comprehensive-replanning \
+const REPLANNING_COMMAND: &str = "PISCT_CONFORMANCE_SCENARIO=legacy-comprehensive-replanning \
 cargo test --offline --locked --test mcp_conformance comprehensive \
 -- --ignored --exact --nocapture";
-const DEPENDENCY_TOPOLOGY_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology \
+const DEPENDENCY_TOPOLOGY_COMMAND: &str = "PISCT_CONFORMANCE_SCENARIO=replanning-dependency-topology \
 cargo test --offline --locked --test mcp_conformance comprehensive \
 -- --ignored --exact --nocapture";
-const STRESS_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=legacy-stress-seventeen-processes \
+const STRESS_COMMAND: &str = "PISCT_CONFORMANCE_SCENARIO=legacy-stress-seventeen-processes \
 cargo test --offline --locked --test mcp_conformance stress -- --ignored --exact --nocapture";
 
-const CONCISE_DOCUMENT_EVIDENCE_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=concise-document-evidence-transport cargo test --offline \
+const CONCISE_DOCUMENT_EVIDENCE_COMMAND: &str = "PISCT_CONFORMANCE_SCENARIO=concise-document-evidence-transport cargo test --offline \
 --locked --test mcp_conformance fast -- --exact --nocapture";
-const ATOMIC_ISSUE_LOG_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=atomic-issue-log-transport cargo test --offline --locked \
+const ATOMIC_ISSUE_LOG_COMMAND: &str = "PISCT_CONFORMANCE_SCENARIO=atomic-issue-log-transport cargo test --offline --locked \
 --test mcp_conformance fast -- --exact --nocapture";
-const FINAL_STANDALONE_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=final-standalone-contract cargo test --offline --locked \
+const FINAL_STANDALONE_COMMAND: &str = "PISCT_CONFORMANCE_SCENARIO=final-standalone-contract cargo test --offline --locked \
 --test mcp_conformance fast -- --exact --nocapture";
 
 const IMPERATIVE_OVERLAYS: [ImperativeScenario; 15] = [
@@ -160,11 +160,11 @@ fn run_named_tier(runner: RunnerTier) {
     let registry = ScenarioRegistry::checked_in(&IMPERATIVE_OVERLAYS)
         .unwrap_or_else(|error| panic!("scenario registry validation failed: {error}"));
     let authority = ValidatedDispatch::after_registry_validation();
-    let selected = match std::env::var("SURGEIST_CONFORMANCE_SCENARIO") {
+    let selected = match std::env::var("PISCT_CONFORMANCE_SCENARIO") {
         Ok(value) => Some(value),
         Err(std::env::VarError::NotPresent) => None,
         Err(error) => panic!(
-            "SURGEIST_CONFORMANCE_SCENARIO is not valid Unicode for runner {}: {error}",
+            "PISCT_CONFORMANCE_SCENARIO is not valid Unicode for runner {}: {error}",
             runner.as_str()
         ),
     };
@@ -174,7 +174,7 @@ fn run_named_tier(runner: RunnerTier) {
     for entry in membership {
         let filter = exact_filter(runner, &entry.id);
         eprintln!(
-            "SURGEIST_CONFORMANCE_FILTER runner={} scenario={} command={filter}",
+            "PISCT_CONFORMANCE_FILTER runner={} scenario={} command={filter}",
             runner.as_str(),
             entry.id
         );
@@ -296,7 +296,7 @@ fn run_stateless_protocol_transport() {
                 "version": "1.0.0",
                 "title": "Raw conformance client",
                 "description": "Exercises stateless request metadata",
-                "websiteUrl": "https://surgeist.invalid/client",
+                "websiteUrl": "https://pisct.invalid/client",
                 "icons": [{"src": "data:image/png;base64,AA==", "mimeType": "image/png"}],
                 "io.modelcontextprotocol/clientLabel": {"value": "raw"}
             })))}
@@ -2004,15 +2004,11 @@ fn run_fast_contract_baseline() {
     );
 
     let unknown_method = client
-        .request("surgeist/unknown", json!({}))
+        .request("pisct/unknown", json!({}))
         .expect_err("unknown JSON-RPC method");
     assert_eq!(unknown_method.class, FailureClass::JsonRpc);
     let unknown_tool = client
-        .call_tool(
-            "surgeist_unknown",
-            json!({}),
-            Some(fixture.caller_metadata()),
-        )
+        .call_tool("pisct_unknown", json!({}), Some(fixture.caller_metadata()))
         .expect_err("unknown tool");
     assert_eq!(unknown_tool.class, FailureClass::JsonRpc);
 
@@ -3512,7 +3508,7 @@ fn run_fast_git_inert_start_and_checkout_rollback() {
 
     scenario
         .commit_implementation(
-            Path::new(".surgeist/checks.json"),
+            Path::new(".pisct/checks.json"),
             "{invalid-owner-policy",
             "invalidate owner policy",
         )
@@ -3520,7 +3516,7 @@ fn run_fast_git_inert_start_and_checkout_rollback() {
     scenario
         .commit_implementation_from(
             &executor_repository,
-            Path::new(".surgeist/checks.json"),
+            Path::new(".pisct/checks.json"),
             "{invalid-executor-policy",
             "invalidate executor policy",
         )
@@ -3570,8 +3566,8 @@ fn run_fast_git_inert_start_and_checkout_rollback() {
     scenario
         .commit_implementation_from(
             &executor_repository,
-            Path::new(".surgeist/checks.json"),
-            include_str!("../../.surgeist/checks.json"),
+            Path::new(".pisct/checks.json"),
+            include_str!("../../.pisct/checks.json"),
             "repair executor policy",
         )
         .expect("valid executor policy commit");

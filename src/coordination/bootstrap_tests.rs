@@ -23,7 +23,7 @@ fn v1_manifest_is_rejected_without_a_compatibility_path() {
     let mut entries = strict_entries("P01", vec![project_entry("P01")], Vec::new());
     mutate_manifest(&mut entries, |manifest| {
         manifest["schema_version"] =
-            serde_json::json!("surgeist-agent:coordination:generated-plans-manifest:v1");
+            serde_json::json!("pisct:coordination:generated-plans-manifest:v1");
     });
 
     assert!(
@@ -567,10 +567,8 @@ fn bootstrap_markdown_rejects_noncanonical_line_endings_and_padding() {
 
 #[test]
 fn missing_manifest_is_reported_for_a_synthetic_folder() {
-    let temporary_root = std::env::temp_dir().join(format!(
-        "surgeist-agent-missing-bootstrap-{}",
-        uuid::Uuid::now_v7()
-    ));
+    let temporary_root =
+        std::env::temp_dir().join(format!("pisct-missing-bootstrap-{}", uuid::Uuid::now_v7()));
     let folder = temporary_root.join("P02-coordination-plane");
     fs::create_dir_all(&folder).expect("synthetic bootstrap folder");
     fs::write(
@@ -1120,8 +1118,8 @@ fn test_manifest(packet: &BootstrapPacket, retired: Vec<(&str, &str)>) -> TestMa
         })
         .collect();
     TestManifest {
-        schema_version: "surgeist-agent:coordination:generated-plans-manifest:v2",
-        renderer_version: "surgeist-agent:coordination:planning-renderer:v1",
+        schema_version: "pisct:coordination:generated-plans-manifest:v2",
+        renderer_version: "pisct:coordination:planning-renderer:v1",
         project_path: packet.project_path().clone(),
         project_folder,
         snapshot_content_digest: test_snapshot_digest(packet.project_path(), &mut selections),
@@ -1138,10 +1136,7 @@ fn test_snapshot_digest(
     selections
         .sort_by(|left, right| (&left.0, &left.1, &left.2).cmp(&(&right.0, &right.1, &right.2)));
     let mut framed = Vec::new();
-    append_test_digest_part(
-        &mut framed,
-        b"surgeist-agent:coordination:planning-snapshot:v1",
-    );
+    append_test_digest_part(&mut framed, b"pisct:coordination:planning-snapshot:v1");
     append_test_digest_part(&mut framed, scope.to_string().as_bytes());
     framed.extend_from_slice(
         &u64::try_from(selections.len())
@@ -1567,8 +1562,7 @@ pub(super) fn canonical_project_intent(
 
 #[cfg(unix)]
 fn temporary_project_folder() -> (PathBuf, PathBuf) {
-    let temporary_root =
-        std::env::temp_dir().join(format!("surgeist-agent-t02-{}", uuid::Uuid::now_v7()));
+    let temporary_root = std::env::temp_dir().join(format!("pisct-t02-{}", uuid::Uuid::now_v7()));
     let project = temporary_root.join("P02-coordination-plane");
     (temporary_root, project)
 }

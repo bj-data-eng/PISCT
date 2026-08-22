@@ -701,7 +701,7 @@ struct FileBackedDatabase {
 impl FileBackedDatabase {
     fn new() -> Self {
         Self {
-            root: std::env::temp_dir().join(format!("surgeist-issue-restart-{}", Uuid::now_v7())),
+            root: std::env::temp_dir().join(format!("pisct-issue-restart-{}", Uuid::now_v7())),
         }
     }
 
@@ -916,7 +916,7 @@ fn legacy_create_request_key(path: &str, title: &str, detail: &str, priority: &s
     }
 
     let mut material = Vec::new();
-    field(&mut material, "contract", b"surgeist.issue.request.v1");
+    field(&mut material, "contract", b"pisct:issue:request:v1");
     field(&mut material, "operation", b"create");
     field(&mut material, "path", path.as_bytes());
     field(&mut material, "cursor", &0_u64.to_be_bytes());

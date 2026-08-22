@@ -635,7 +635,7 @@ fn check_policy_validates_typed_clippy_levels() {
 #[tokio::test]
 async fn accepted_tree_policy_is_immune_to_worktree_edits() {
     let repository = PolicyRepository::new();
-    let policy = include_bytes!("../../.surgeist/checks.json");
+    let policy = include_bytes!("../../.pisct/checks.json");
     repository.write_policy(policy);
     repository.commit("accepted policy");
     let head = repository.head();
@@ -658,10 +658,10 @@ async fn accepted_tree_policy_is_immune_to_worktree_edits() {
 fn every_process_provider_maps_to_fixed_non_shell_arguments() {
     use std::os::unix::fs::PermissionsExt;
 
-    let policy = CheckPolicy::parse(include_bytes!("../../.surgeist/checks.json"))
+    let policy = CheckPolicy::parse(include_bytes!("../../.pisct/checks.json"))
         .expect("repository check policy");
     let repository = PolicyRepository::new();
-    repository.write_policy(include_bytes!("../../.surgeist/checks.json"));
+    repository.write_policy(include_bytes!("../../.pisct/checks.json"));
     fs::create_dir_all(repository.path().join("checks")).expect("checks directory");
     for (path, bytes) in [
         (
@@ -747,7 +747,7 @@ fn every_process_provider_maps_to_fixed_non_shell_arguments() {
             "--offline",
             "--locked",
             "--bin",
-            "surgeist-agent-mcp",
+            "pisct-mcp",
             "--release"
         ]
     );
@@ -1418,14 +1418,11 @@ pub(super) struct PolicyRepository {
 
 impl PolicyRepository {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "surgeist-agent-t04-policy-{}",
-            uuid::Uuid::now_v7()
-        ));
-        fs::create_dir_all(root.join(".surgeist")).expect("policy test directory");
+        let root = std::env::temp_dir().join(format!("pisct-t04-policy-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(root.join(".pisct")).expect("policy test directory");
         git(&root, &["init", "-b", "main"]);
-        git(&root, &["config", "user.name", "Surgeist Test"]);
-        git(&root, &["config", "user.email", "surgeist@example.invalid"]);
+        git(&root, &["config", "user.name", "PISCT Test"]);
+        git(&root, &["config", "user.email", "pisct@example.invalid"]);
         Self { root }
     }
 
@@ -1434,11 +1431,11 @@ impl PolicyRepository {
     }
 
     fn write_policy(&self, bytes: &[u8]) {
-        fs::write(self.root.join(".surgeist/checks.json"), bytes).expect("write policy");
+        fs::write(self.root.join(".pisct/checks.json"), bytes).expect("write policy");
     }
 
     fn commit(&self, message: &str) {
-        git(&self.root, &["add", "--", ".surgeist/checks.json"]);
+        git(&self.root, &["add", "--", ".pisct/checks.json"]);
         git(&self.root, &["commit", "-m", message]);
     }
 
@@ -2129,13 +2126,13 @@ struct Res03FailureEnvelope {
     interruption: &'static str,
 }
 
-const RES03_REQUEST_ENV: &str = "SURGEIST_RES03_REQUEST";
-const RES03_PRE_ARTIFACT_ENV: &str = "SURGEIST_RES03_PRE_ARTIFACT";
-const RES03_RELEASE_ENV: &str = "SURGEIST_RES03_RELEASE";
-const RES03_OBSERVATION_ENV: &str = "SURGEIST_RES03_OBSERVATION";
-const RES03_REQUEST_SCHEMA: &str = "surgeist-agent:test:res03-request:v1";
-const RES03_PRE_SCHEMA: &str = "surgeist-agent:test:res03-pre:v1";
-const RES03_OBSERVATION_SCHEMA: &str = "surgeist-agent:test:res03-observation:v1";
+const RES03_REQUEST_ENV: &str = "PISCT_RES03_REQUEST";
+const RES03_PRE_ARTIFACT_ENV: &str = "PISCT_RES03_PRE_ARTIFACT";
+const RES03_RELEASE_ENV: &str = "PISCT_RES03_RELEASE";
+const RES03_OBSERVATION_ENV: &str = "PISCT_RES03_OBSERVATION";
+const RES03_REQUEST_SCHEMA: &str = "pisct:test:res03-request:v1";
+const RES03_PRE_SCHEMA: &str = "pisct:test:res03-pre:v1";
+const RES03_OBSERVATION_SCHEMA: &str = "pisct:test:res03-observation:v1";
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]

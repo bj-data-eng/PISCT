@@ -17,10 +17,10 @@ mod tests {
 
     fn repository() -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!(
-            "surgeist-agent-cycle-materialization-{}",
+            "pisct-cycle-materialization-{}",
             uuid::Uuid::now_v7()
         ));
-        fs::create_dir_all(path.join(".surgeist")).expect("test repository");
+        fs::create_dir_all(path.join(".pisct")).expect("test repository");
         let status = Command::new("git")
             .args(["init", "-b", "main"])
             .current_dir(&path)
@@ -29,8 +29,8 @@ mod tests {
         assert!(status.success());
         fs::write(path.join("README.md"), "# materialization test\n").expect("test file");
         for arguments in [
-            ["config", "user.name", "Surgeist Test"].as_slice(),
-            ["config", "user.email", "surgeist@example.invalid"].as_slice(),
+            ["config", "user.name", "PISCT Test"].as_slice(),
+            ["config", "user.email", "pisct@example.invalid"].as_slice(),
             ["add", "--all"].as_slice(),
             ["commit", "-m", "test repository"].as_slice(),
         ] {

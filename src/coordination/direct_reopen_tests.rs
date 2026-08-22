@@ -78,7 +78,7 @@ async fn accepted_sequence_fixture_from(
             "operation": "declare_cycle",
             "title": title,
             "outcome": "Implement the reviewed future cycle",
-            "repository": "surgeist-agent",
+            "repository": "pisct",
             "specification_sections": ["P09-S09.2"],
             "entry_conditions": ["Reviewed predecessor authority"],
             "exit_evidence": ["Published immutable candidate"],
@@ -1051,7 +1051,7 @@ pub(super) mod scope {
     #[tokio::test]
     async fn reopened_task_recloses_with_fresh_ordered_ancestor_receipts_once() {
         let root = std::env::temp_dir().join(format!(
-            "surgeist-agent-direct-reopen-reclosure-{}",
+            "pisct-direct-reopen-reclosure-{}",
             uuid::Uuid::now_v7()
         ));
         std::fs::create_dir_all(&root).expect("reclosure test directory");
@@ -1556,7 +1556,7 @@ pub(super) mod reclosure {
     #[tokio::test]
     async fn sequence_only_reclosure_accepts_i_p_then_generates_and_publishes() {
         let root = std::env::temp_dir().join(format!(
-            "surgeist-agent-sequence-only-reclosure-{}",
+            "pisct-sequence-only-reclosure-{}",
             uuid::Uuid::now_v7()
         ));
         std::fs::create_dir_all(&root).expect("sequence-only reclosure directory");
@@ -2145,7 +2145,7 @@ pub(super) mod sequence {
             "path": "P02/I01/S01/C03",
             "title": "Reconciled future reviewed cycle",
             "outcome": "Implement only future reviewed authority",
-            "repository": "surgeist-agent",
+            "repository": "pisct",
             "specification_sections": ["P09-S09.2", "P09-S09.3"],
             "entry_conditions": ["Reviewed predecessor remains immutable"],
             "exit_evidence": ["Fresh sequence candidate accepted"],
@@ -2156,10 +2156,8 @@ pub(super) mod sequence {
 
     #[tokio::test]
     async fn sequence_reopen_copies_exact_reviewed_graph() {
-        let root = std::env::temp_dir().join(format!(
-            "surgeist-agent-sequence-reopen-{}",
-            uuid::Uuid::now_v7()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("pisct-sequence-reopen-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&root).expect("sequence reopen directory");
         let database = root.join("sequence-reopen.db");
         let (store, workspace, _project, repository, actor) = accepted_sequence_fixture_from(
@@ -2382,7 +2380,7 @@ pub(super) mod sequence {
                 "path": "P02/I01/S01/C02",
                 "title": "Forbidden materialized rewrite",
                 "outcome": "Must fail",
-                "repository": "surgeist-agent",
+                "repository": "pisct",
                 "specification_sections": ["P09-S09.2"],
                 "entry_conditions": ["Materialized"],
                 "exit_evidence": ["No mutation"],
@@ -2422,7 +2420,7 @@ pub(super) mod sequence {
     #[tokio::test]
     async fn accepted_reopened_sequence_preserves_historical_reopen_authority() {
         let root = std::env::temp_dir().join(format!(
-            "surgeist-agent-accepted-sequence-reopen-{}",
+            "pisct-accepted-sequence-reopen-{}",
             uuid::Uuid::now_v7()
         ));
         std::fs::create_dir_all(&root).expect("accepted sequence reopen directory");

@@ -58,9 +58,9 @@ const expectedDiscovery = {
   },
   _meta: {
     "io.modelcontextprotocol/serverInfo": {
-      name: "surgeist-agent-coordination",
-      version: "0.8.0",
-      title: "Surgeist Coordination Plane",
+      name: "pisct-coordination",
+      version: "0.9.0",
+      title: "PISCT Coordination Plane",
       description: "Local path-driven role coordination and verification"
     }
   },
@@ -89,8 +89,8 @@ class Client {
       cwd: root,
       env: {
         ...process.env,
-        SURGEIST_DASHBOARD_ADDR: dashboardAddress,
-        SURGEIST_COORDINATION_DB: database
+        PISCT_DASHBOARD_ADDR: dashboardAddress,
+        PISCT_COORDINATION_DB: database
       },
       stdio: ["pipe", "pipe", "pipe"]
     });
@@ -133,7 +133,7 @@ class Client {
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
         "io.modelcontextprotocol/clientCapabilities": {},
         "io.modelcontextprotocol/clientInfo": {
-          name: "surgeist-shared-runtime-test",
+          name: "pisct-shared-runtime-test",
           version: "1.0.0"
         }
       }
@@ -230,14 +230,14 @@ class Client {
 }
 
 async function temporaryRuntime(label, withImportFixture = false) {
-  const root = await mkdtemp(path.join(tmpdir(), `surgeist-${label}-`));
+  const root = await mkdtemp(path.join(tmpdir(), `pisct-${label}-`));
   const workspacePath = path.join(root, "repository");
   const workspace = await realpath(await mkdir(workspacePath, { recursive: true }).then(() => workspacePath));
-  await mkdir(path.join(workspace, ".surgeist"), { recursive: true });
+  await mkdir(path.join(workspace, ".pisct"), { recursive: true });
   await writeFile(path.join(workspace, "AGENTS.md"), await readFile(path.join(repository, "AGENTS.md")));
   await writeFile(
-    path.join(workspace, ".surgeist", "checks.json"),
-    await readFile(path.join(repository, ".surgeist", "checks.json"))
+    path.join(workspace, ".pisct", "checks.json"),
+    await readFile(path.join(repository, ".pisct", "checks.json"))
   );
   if (withImportFixture) {
     await cp(
@@ -245,7 +245,7 @@ async function temporaryRuntime(label, withImportFixture = false) {
       path.join(workspace, "plans"),
       { recursive: true }
     );
-    await writeFile(path.join(workspace, ".surgeist", "checks.json"), JSON.stringify({
+    await writeFile(path.join(workspace, ".pisct", "checks.json"), JSON.stringify({
       schema: 1,
       checks: [{
         id: "git-connectivity",
@@ -260,7 +260,7 @@ async function temporaryRuntime(label, withImportFixture = false) {
     }));
   }
   await run("git", ["init", "--initial-branch=main"], { cwd: workspace });
-  await run("git", ["config", "user.name", "Surgeist Node Test"], { cwd: workspace });
+  await run("git", ["config", "user.name", "PISCT Node Test"], { cwd: workspace });
   await run("git", ["config", "user.email", "node-test@example.invalid"], { cwd: workspace });
   await run("git", ["add", "--all"], { cwd: workspace });
   await run("git", ["commit", "-m", "test fixture"], { cwd: workspace });

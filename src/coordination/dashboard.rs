@@ -523,7 +523,7 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(body).expect("snapshot JSON"),
             serde_json::json!({
-                "schema": "surgeist-agent:coordination:dashboard:v1",
+                "schema": "pisct:coordination:dashboard:v1",
                 "workspaces": [],
             })
         );
@@ -559,9 +559,7 @@ mod tests {
         assert!(snapshot.contains("\r\nCache-Control: no-store, max-age=0\r\n"));
         assert!(snapshot.contains("\r\nContent-Security-Policy: "));
         assert!(
-            snapshot.ends_with(
-                r#"{"schema":"surgeist-agent:coordination:dashboard:v1","workspaces":[]}"#
-            )
+            snapshot.ends_with(r#"{"schema":"pisct:coordination:dashboard:v1","workspaces":[]}"#)
         );
 
         let health = request(

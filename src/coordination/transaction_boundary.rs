@@ -313,7 +313,7 @@ pub(super) async fn enter_projection_rebuild_guard(
     let installed = connection
         .sql_execute(
             "INSERT INTO coordination_purge_guard (workspace_id)
-             SELECT 'surgeist-projection-rebuild'
+             SELECT 'pisct-projection-rebuild'
              WHERE NOT EXISTS (SELECT 1 FROM coordination_purge_guard)",
             Vec::<turso::Value>::new(),
         )

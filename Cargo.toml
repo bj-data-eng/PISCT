@@ -1,18 +1,18 @@
 [package]
-name = "surgeist-agent"
-version = "0.8.0"
+name = "pisct"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.97"
 license = "MIT"
-description = "Local coordination plane for Surgeist agents"
-repository = "https://github.com/bj-data-eng/surgeist-agent"
+description = "Local coordination plane for PISCT agents"
+repository = "https://github.com/bj-data-eng/pisct"
 
 [lib]
-name = "surgeist_agent"
+name = "pisct"
 path = "src/lib.rs"
 
 [[bin]]
-name = "surgeist-agent-mcp"
+name = "pisct-mcp"
 path = "src/main.rs"
 
 [[test]]

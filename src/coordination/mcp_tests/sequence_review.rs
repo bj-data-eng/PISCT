@@ -19,7 +19,7 @@ async fn sequence_review_accepts_only_exact_candidate() {
 
 pub(crate) async fn verify_sequence_review_accepts_only_exact_candidate() {
     let (repository, service, workspace_id, project) =
-        submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+        submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
     let author =
         return_imported_candidate_for_authoring(&service, &workspace_id, &project, &caller).await;
@@ -332,7 +332,7 @@ fn declaration(title: &str) -> SequenceEditInput {
         "operation": "declare_cycle",
         "title": title,
         "outcome": "Implement the bounded cycle",
-        "repository": "surgeist-agent",
+        "repository": "pisct",
         "specification_sections": ["P09-S09.2"],
         "entry_conditions": ["Reviewed sequence"],
         "exit_evidence": ["Published candidate"],
@@ -347,7 +347,7 @@ fn revise_declaration(path: &str) -> SequenceEditInput {
         "path": path,
         "title": "Semantically revised declaration",
         "outcome": "Implement the revised bounded cycle",
-        "repository": "surgeist-agent",
+        "repository": "pisct",
         "specification_sections": ["P09-S09.2"],
         "entry_conditions": ["Rejected candidate retained"],
         "exit_evidence": ["Replacement candidate accepted"],

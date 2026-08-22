@@ -85,17 +85,17 @@ pub(crate) struct ScenarioFixture {
 
 impl ScenarioFixture {
     pub(super) fn new(label: &str, cleanup_metrics: ScenarioMetrics) -> Result<Self, String> {
-        let retain_failures = match std::env::var("SURGEIST_CONFORMANCE_RETAIN_FAILURES") {
+        let retain_failures = match std::env::var("PISCT_CONFORMANCE_RETAIN_FAILURES") {
             Ok(value) if value == "1" => true,
             Ok(value) => {
                 return Err(format!(
-                    "SURGEIST_CONFORMANCE_RETAIN_FAILURES must be exactly 1 when set, got {value:?}"
+                    "PISCT_CONFORMANCE_RETAIN_FAILURES must be exactly 1 when set, got {value:?}"
                 ));
             }
             Err(std::env::VarError::NotPresent) => false,
             Err(error) => {
                 return Err(format!(
-                    "SURGEIST_CONFORMANCE_RETAIN_FAILURES is not valid Unicode: {error}"
+                    "PISCT_CONFORMANCE_RETAIN_FAILURES is not valid Unicode: {error}"
                 ));
             }
         };
@@ -107,10 +107,8 @@ impl ScenarioFixture {
         retain_failures: bool,
         cleanup_metrics: ScenarioMetrics,
     ) -> Result<Self, String> {
-        let root = std::env::temp_dir().join(format!(
-            "surgeist-mcp-conformance-{label}-{}",
-            Uuid::now_v7()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("pisct-mcp-conformance-{label}-{}", Uuid::now_v7()));
         fs::create_dir(&root).map_err(|error| {
             format!("failed to create fixture root {}: {error}", root.display())
         })?;
@@ -319,14 +317,14 @@ impl ScenarioFixture {
 
     fn initialize_repository_at(repository: &Path) -> Result<String, String> {
         Self::git_at(repository, ["init", "--initial-branch=main"])?;
-        Self::git_at(repository, ["config", "user.name", "Surgeist Conformance"])?;
+        Self::git_at(repository, ["config", "user.name", "PISCT Conformance"])?;
         Self::git_at(
             repository,
             ["config", "user.email", "conformance@example.invalid"],
         )?;
-        fs::create_dir_all(repository.join(".surgeist"))
+        fs::create_dir_all(repository.join(".pisct"))
             .map_err(|error| format!("failed to create fixture policy directory: {error}"))?;
-        fs::write(repository.join(".surgeist/checks.json"), CHECK_POLICY)
+        fs::write(repository.join(".pisct/checks.json"), CHECK_POLICY)
             .map_err(|error| format!("failed to write fixture check policy: {error}"))?;
         fs::write(
             repository.join("AGENTS.md"),
@@ -397,7 +395,7 @@ impl Drop for ScenarioFixture {
         }
         if self.retain_failures && (self.failed || std::thread::panicking()) {
             eprintln!(
-                "SURGEIST_CONFORMANCE_RETAINED path={} regular_file_bytes={} reason=failure",
+                "PISCT_CONFORMANCE_RETAINED path={} regular_file_bytes={} reason=failure",
                 self.root.display(),
                 regular_file_bytes(&self.root)
             );
@@ -406,7 +404,7 @@ impl Drop for ScenarioFixture {
         let process_live = self.cleanup_metrics.snapshot().process_live;
         if process_live > 0 {
             eprintln!(
-                "SURGEIST_CONFORMANCE_RETAINED path={} regular_file_bytes={} \
+                "PISCT_CONFORMANCE_RETAINED path={} regular_file_bytes={} \
 reason=process_reaper_pending process_live={process_live}",
                 self.root.display(),
                 regular_file_bytes(&self.root)
@@ -415,7 +413,7 @@ reason=process_reaper_pending process_live={process_live}",
         }
         if let Err(error) = self.remove_root() {
             eprintln!(
-                "SURGEIST_CONFORMANCE_CLEANUP_FAILED path={} error={error}",
+                "PISCT_CONFORMANCE_CLEANUP_FAILED path={} error={error}",
                 self.root.display()
             );
         }

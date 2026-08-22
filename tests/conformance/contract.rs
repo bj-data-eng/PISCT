@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 
-pub(crate) const EXPECTED_RESOURCE_URI: &str = "ui://surgeist/dashboard-launcher.html";
+pub(crate) const EXPECTED_RESOURCE_URI: &str = "ui://pisct/dashboard-launcher.html";
 pub(crate) const EXPECTED_PROTOCOL_VERSION: &str = "2026-07-28";
 const EXPECTED_RESOURCE_TEXT_FINGERPRINT: u64 = 0x91bf_a1bd_e833_985d;
 
@@ -314,9 +314,9 @@ pub(crate) fn validate_server_discovery(result: &Value) -> Result<(), String> {
         },
         "_meta": {
             "io.modelcontextprotocol/serverInfo": {
-                "name": "surgeist-agent-coordination",
-                "version": "0.8.0",
-                "title": "Surgeist Coordination Plane",
+                "name": "pisct-coordination",
+                "version": "0.9.0",
+                "title": "PISCT Coordination Plane",
                 "description": "Local path-driven role coordination and verification"
             }
         },
@@ -1106,8 +1106,8 @@ fn require_required_names(schema: &Value, expected: &[&str], label: &str) -> Res
 fn expected_resource_descriptor() -> Value {
     json!({
         "uri": EXPECTED_RESOURCE_URI,
-        "name": "surgeist-coordination-dashboard-launcher",
-        "title": "Surgeist coordination dashboard",
+        "name": "pisct-coordination-dashboard-launcher",
+        "title": "PISCT coordination dashboard",
         "description": "Launches the local coordination coordination dashboard",
         "mimeType": "text/html;profile=mcp-app",
         "size": 8535,
@@ -1121,7 +1121,7 @@ fn expected_resource_meta() -> Value {
                 "connect_domains": [],
                 "resource_domains": []
             },
-            "openai/widgetDescription": "Opens the local Surgeist coordination dashboard.",
+            "openai/widgetDescription": "Opens the local PISCT coordination dashboard.",
             "openai/widgetPrefersBorder": true,
             "ui": {
                 "csp": {

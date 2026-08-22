@@ -35,7 +35,7 @@ fn prompt_is_concise_and_points_to_exact_guarded_calls() {
             disposition: CheckDispositionInput::Required,
             provider: "cargo".into(),
         }],
-        required_skills: vec!["surgeist-agent:worker".into()],
+        required_skills: vec!["pisct:worker".into()],
         profile: "worker".into(),
         return_contract: ReturnContract {
             required_fields: vec!["path".into(), "generation".into(), "context_digest".into()],

@@ -1245,7 +1245,7 @@ fn materialization_affordance_binds_complete_availability_basis() {
         path: "P01/I01/S01/C10".to_owned(),
         title: "Cycle ten".to_owned(),
         outcome: "Outcome".to_owned(),
-        repository: "surgeist-agent".to_owned(),
+        repository: "pisct".to_owned(),
         specification_sections: vec!["P09-S09.2".to_owned()],
         entry_conditions: vec!["Reviewed sequence".to_owned()],
         exit_evidence: vec!["Published main".to_owned()],

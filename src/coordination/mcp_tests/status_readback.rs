@@ -40,11 +40,9 @@ async fn fixture() -> StatusFixture {
         "initiatives/P02-I02-sibling.md".into(),
         b"# P02/I02 Sibling\n\n## 01. Objective\n\nStay isolated.\n".to_vec(),
     ));
-    let (repository, service, workspace_id, project) = submit_project_fixture_with_entries(
-        include_bytes!("../../../.surgeist/checks.json"),
-        entries,
-    )
-    .await;
+    let (repository, service, workspace_id, project) =
+        submit_project_fixture_with_entries(include_bytes!("../../../.pisct/checks.json"), entries)
+            .await;
     StatusFixture {
         repository,
         service,

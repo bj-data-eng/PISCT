@@ -6,7 +6,7 @@ use super::LifecycleScenario;
 
 pub(super) const SCENARIO_ID: &str = "selectable-multilevel-review-transport";
 
-const RERUN: &str = "SURGEIST_CONFORMANCE_SCENARIO=selectable-multilevel-review-transport \
+const RERUN: &str = "PISCT_CONFORMANCE_SCENARIO=selectable-multilevel-review-transport \
 cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture";
 
 pub(super) fn run() -> Result<(), String> {

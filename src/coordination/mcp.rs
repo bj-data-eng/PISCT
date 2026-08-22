@@ -160,8 +160,8 @@ fn server_capabilities() -> ServerCapabilities {
 }
 
 fn server_implementation() -> Implementation {
-    Implementation::new("surgeist-agent-coordination", env!("CARGO_PKG_VERSION"))
-        .with_title("Surgeist Coordination Plane")
+    Implementation::new("pisct-coordination", env!("CARGO_PKG_VERSION"))
+        .with_title("PISCT Coordination Plane")
         .with_description("Local path-driven role coordination and verification")
 }
 
@@ -2302,7 +2302,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Validate a Surgeist commit message statelessly as one concise result.",
+        description = "Validate a PISCT commit message statelessly as one concise result.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -4389,8 +4389,8 @@ impl ServerHandler for CoordinationService {
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
         admit_request_context(&context)?;
-        let resource = Resource::new(WIDGET_URI, "surgeist-coordination-dashboard-launcher")
-            .with_title("Surgeist coordination dashboard")
+        let resource = Resource::new(WIDGET_URI, "pisct-coordination-dashboard-launcher")
+            .with_title("PISCT coordination dashboard")
             .with_description("Launches the local coordination coordination dashboard")
             .with_mime_type(WIDGET_MIME_TYPE)
             .with_size(WIDGET_HTML.len().try_into().unwrap_or(u64::MAX))
@@ -4581,7 +4581,7 @@ fn default_write_set() -> Result<AuthorizedWriteSet, ToolError> {
     [
         "src",
         "tests",
-        ".surgeist",
+        ".pisct",
         "plans",
         "assets",
         ".codex",

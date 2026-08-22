@@ -1462,7 +1462,7 @@ fn prepared_digest(
     expected_head: &GitObjectId,
     drift_digest: &ContentDigest,
 ) -> Result<ContentDigest, GitOperationError> {
-    let mut framed = b"surgeist-agent:coordination:generated-operation:v1".to_vec();
+    let mut framed = b"pisct:coordination:generated-operation:v1".to_vec();
     for value in [
         operation_id.as_str(),
         candidate_digest.as_str(),

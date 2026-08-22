@@ -123,7 +123,7 @@
       "kind": "mcp_call",
       "client": "primary",
       "tool": "resources/read",
-      "arguments": {"uri": "ui://surgeist/unknown-resource.html"},
+      "arguments": {"uri": "ui://pisct/unknown-resource.html"},
       "expected": "protocol_error",
       "assertions": [{"kind": "pointer_equals", "pointer": "/error/code", "value": -32602}],
       "captures": [],

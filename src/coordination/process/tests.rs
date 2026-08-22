@@ -57,10 +57,8 @@ struct FixtureReadinessFile(PathBuf);
 impl FixtureReadinessFile {
     fn new(label: &str) -> Self {
         let sequence = FIXTURE_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "surgeist-agent-{label}-{}-{sequence}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("pisct-{label}-{}-{sequence}", std::process::id()));
         let _ = fs::remove_file(&path);
         Self(path)
     }
@@ -295,7 +293,7 @@ fn cancellation_fixture_with_deadline(
                  printf '%s %s\\n' $$ \"$descendant\" > \"$1\"; \
                  while :; do :; done",
             ),
-            OsString::from("surgeist-cancellation-fixture"),
+            OsString::from("pisct-cancellation-fixture"),
             readiness.as_os_str().to_owned(),
         ],
         PathBuf::from(env!("CARGO_MANIFEST_DIR")),

@@ -119,7 +119,7 @@ impl TrackedTestProcess {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().starts_with("SURGEIST_") {
+            if name.to_string_lossy().starts_with("PISCT_") {
                 command.env_remove(name);
             }
         }
@@ -144,7 +144,7 @@ impl TrackedTestProcess {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().starts_with("SURGEIST_") {
+            if name.to_string_lossy().starts_with("PISCT_") {
                 command.env_remove(name);
             }
         }
@@ -617,7 +617,7 @@ impl McpProcess {
         metrics: ScenarioMetrics,
     ) -> Result<Self, HarnessError> {
         let spawned_at = Instant::now();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_surgeist-agent-mcp"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pisct-mcp"));
         command
             .arg("serve")
             .current_dir(working_directory)
@@ -625,13 +625,13 @@ impl McpProcess {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().starts_with("SURGEIST_") {
+            if name.to_string_lossy().starts_with("PISCT_") {
                 command.env_remove(name);
             }
         }
         command
-            .env("SURGEIST_COORDINATION_DB", database)
-            .env("SURGEIST_DASHBOARD_ADDR", "127.0.0.1:0");
+            .env("PISCT_COORDINATION_DB", database)
+            .env("PISCT_DASHBOARD_ADDR", "127.0.0.1:0");
 
         let mut child = command.spawn().map_err(|error| {
             HarnessError::new(

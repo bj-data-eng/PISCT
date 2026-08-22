@@ -11,7 +11,7 @@ use crate::coordination::{
     role::{OperationResult, PlanningReviewReceiptView, PlanningReviewReportInput},
 };
 
-const RETRY_FRAME: &[u8] = b"surgeist-agent:planning-review-submit:v1";
+const RETRY_FRAME: &[u8] = b"pisct:planning-review-submit:v1";
 const RETURNED_COMMAND_KIND: &str = "planning_snapshot_returned_with_review";
 const ACCEPTED_COMMAND_KIND: &str = "planning_snapshot_accepted_with_review";
 

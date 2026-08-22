@@ -104,9 +104,9 @@ pub(crate) async fn verify_server_discover_matches_modern_closed_contract() {
                 },
                 "_meta": {
                     "io.modelcontextprotocol/serverInfo": {
-                        "name": "surgeist-agent-coordination",
-                        "version": "0.8.0",
-                        "title": "Surgeist Coordination Plane",
+                        "name": "pisct-coordination",
+                        "version": "0.9.0",
+                        "title": "PISCT Coordination Plane",
                         "description": "Local path-driven role coordination and verification"
                     }
                 },
@@ -178,7 +178,7 @@ pub(crate) async fn verify_existing_registry_results_add_only_complete_result_ty
     })
     .into_call_tool_result()
     .expect("domain failure result");
-    let resource = Resource::new(WIDGET_URI, "surgeist-coordination-dashboard-launcher");
+    let resource = Resource::new(WIDGET_URI, "pisct-coordination-dashboard-launcher");
     let resource_list = ListResourcesResult::with_all_items(vec![resource]);
     let resource_read =
         ReadResourceResult::new(vec![ResourceContents::text(WIDGET_HTML, WIDGET_URI)]);

@@ -30,7 +30,7 @@ use super::{
 };
 
 const RUNTIME_SCHEMA: u32 = 1;
-const RUNTIME_PROTOCOL: &str = "SURGEIST-COORDINATION";
+const RUNTIME_PROTOCOL: &str = "PISCT-COORDINATION";
 const MAX_HANDSHAKE_BYTES: usize = 512;
 const MAX_RUNTIME_CONNECTIONS: usize = 32;
 // The election window must cover the old generation's full five-second owned
@@ -354,7 +354,7 @@ fn observe_peer_completion(
     completed: Option<Result<Result<(), SharedRuntimeError>, tokio::task::JoinError>>,
 ) {
     if let Some(Ok(Err(error))) = completed {
-        eprintln!("surgeist-agent: rejected shared runtime connection: {error}");
+        eprintln!("pisct: rejected shared runtime connection: {error}");
     }
 }
 

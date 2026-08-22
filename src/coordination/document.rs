@@ -673,7 +673,7 @@ impl DocumentDraft {
             })
             .collect();
         let bytes = serde_json::to_vec(&CanonicalDocument {
-            framing: "surgeist-agent:coordination:document-content:v1",
+            framing: "pisct:coordination:document-content:v1",
             title: self.title.as_str(),
             sections,
         })

@@ -23,7 +23,7 @@ use super::{
     store::{CoordinationStore, CoordinationStoreError},
 };
 
-const CANDIDATE_DIGEST_FRAME: &[u8] = b"surgeist-agent:coordination:generated-project-candidate:v1";
+const CANDIDATE_DIGEST_FRAME: &[u8] = b"pisct:coordination:generated-project-candidate:v1";
 
 pub(super) fn render_sequence_candidate_markdown(
     sequence_path: &HierarchyPath,

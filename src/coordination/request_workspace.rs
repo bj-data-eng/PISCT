@@ -586,8 +586,8 @@ mod tests {
         assert_eq!(caller.worktree_root(), root);
         assert_eq!(caller.provenance_key().as_str().len(), 76);
         assert!(caller.provenance_key().as_str().starts_with("repo-sha256:"));
-        assert!(caller.display_label().starts_with("surgeist-agent-"));
-        assert_eq!(caller.workspace_title(), "surgeist-agent");
+        assert!(caller.display_label().starts_with("pisct-"));
+        assert_eq!(caller.workspace_title(), "pisct");
     }
 
     #[tokio::test]
@@ -617,10 +617,8 @@ mod tests {
             Err(CallerWorkspaceError::InvalidWorktreePath)
         ));
 
-        let non_git = std::env::temp_dir().join(format!(
-            "surgeist-request-workspace-{}",
-            uuid::Uuid::now_v7()
-        ));
+        let non_git =
+            std::env::temp_dir().join(format!("pisct-request-workspace-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir(&non_git).expect("non-Git workspace");
         let result = CallerWorkspace::resolve(&CallerMetadata::for_worktree(&non_git)).await;
         std::fs::remove_dir(&non_git).expect("remove non-Git workspace");

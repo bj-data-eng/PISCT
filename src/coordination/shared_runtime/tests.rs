@@ -56,7 +56,7 @@ fn test_config(root: &Path) -> CoordinationRuntimeConfig {
 }
 
 fn temporary_root(label: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("surgeist-{label}-{}", Uuid::now_v7()))
+    std::env::temp_dir().join(format!("pisct-{label}-{}", Uuid::now_v7()))
 }
 
 fn write_owner_only(path: &Path, bytes: &[u8]) {
@@ -306,7 +306,7 @@ async fn fail_closed_repository_admission_retains_runtime_authority() {
 #[test]
 fn user_local_database_boundary_requires_strict_normalized_descendant() {
     let user_local = temporary_root("user-local-boundary");
-    let descendant = user_local.join("surgeist-agent").join("coordination.db");
+    let descendant = user_local.join("pisct").join("coordination.db");
     let sibling = user_local.with_file_name(format!(
         "{}-shared",
         user_local
@@ -314,10 +314,7 @@ fn user_local_database_boundary_requires_strict_normalized_descendant() {
             .expect("user-local directory name")
             .to_string_lossy()
     ));
-    let traversing = user_local
-        .join("surgeist-agent")
-        .join("..")
-        .join("coordination.db");
+    let traversing = user_local.join("pisct").join("..").join("coordination.db");
 
     assert!(require_strict_normalized_descendant(&descendant, &user_local).is_ok());
     assert!(matches!(

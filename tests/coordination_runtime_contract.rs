@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use surgeist_agent::{CoordinationService, ToolName};
+use pisct::{CoordinationService, ToolName};
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
     process::{Child, ChildStdin, ChildStdout},
@@ -55,10 +55,10 @@ struct DirectLeaderProcess {
 
 impl DirectLeaderProcess {
     fn spawn() -> Self {
-        let root = std::env::temp_dir().join(format!("surgeist-direct-leader-{}", Uuid::now_v7()));
+        let root = std::env::temp_dir().join(format!("pisct-direct-leader-{}", Uuid::now_v7()));
         std::fs::create_dir(&root).expect("direct leader test root");
         let database = root.join("coordination.db");
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_surgeist-agent-mcp"));
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pisct-mcp"));
         command
             .arg("serve")
             .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -67,13 +67,13 @@ impl DirectLeaderProcess {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().starts_with("SURGEIST_") {
+            if name.to_string_lossy().starts_with("PISCT_") {
                 command.env_remove(name);
             }
         }
         command
-            .env("SURGEIST_COORDINATION_DB", &database)
-            .env("SURGEIST_DASHBOARD_ADDR", "127.0.0.1:0");
+            .env("PISCT_COORDINATION_DB", &database)
+            .env("PISCT_DASHBOARD_ADDR", "127.0.0.1:0");
 
         let mut child = command.spawn().expect("spawn direct production leader");
         let stdin = child.stdin.take().expect("direct leader stdin");
@@ -224,7 +224,7 @@ async fn direct_leader_stdio_rejects_first_byte_past_limit() {
 
 #[test]
 fn binary_has_one_runtime_owner_command() {
-    let implicit = Command::new(env!("CARGO_BIN_EXE_surgeist-agent-mcp"))
+    let implicit = Command::new(env!("CARGO_BIN_EXE_pisct-mcp"))
         .output()
         .expect("missing-command result");
     assert!(!implicit.status.success());
@@ -234,17 +234,18 @@ fn binary_has_one_runtime_owner_command() {
             .contains("missing command; use --help")
     );
 
-    let help = Command::new(env!("CARGO_BIN_EXE_surgeist-agent-mcp"))
+    let help = Command::new(env!("CARGO_BIN_EXE_pisct-mcp"))
         .arg("--help")
         .output()
         .expect("binary help");
     assert!(help.status.success());
     let help = String::from_utf8(help.stdout).expect("UTF-8 help");
+    assert!(help.starts_with("pisct-mcp "));
     assert!(help.contains("[serve|print-path]"));
     assert!(!help.contains("(default)"));
     assert!(!help.contains("dashboard   "));
 
-    let dashboard = Command::new(env!("CARGO_BIN_EXE_surgeist-agent-mcp"))
+    let dashboard = Command::new(env!("CARGO_BIN_EXE_pisct-mcp"))
         .arg("dashboard")
         .output()
         .expect("removed dashboard command");
@@ -259,7 +260,7 @@ fn binary_has_one_runtime_owner_command() {
 #[test]
 fn every_mcp_operation_has_pure_cli_help() {
     for tool in EXPECTED_TOOLS {
-        let output = Command::new(env!("CARGO_BIN_EXE_surgeist-agent-mcp"))
+        let output = Command::new(env!("CARGO_BIN_EXE_pisct-mcp"))
             .args([tool, "--help"])
             .output()
             .expect("operation help");
@@ -291,7 +292,7 @@ fn every_mcp_operation_has_pure_cli_help() {
 
 #[test]
 fn mcp_operation_names_cannot_start_a_cli_runtime() {
-    let output = Command::new(env!("CARGO_BIN_EXE_surgeist-agent-mcp"))
+    let output = Command::new(env!("CARGO_BIN_EXE_pisct-mcp"))
         .arg("worker_prompt")
         .output()
         .expect("rejected MCP operation");

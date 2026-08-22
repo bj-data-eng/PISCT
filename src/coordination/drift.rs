@@ -110,7 +110,7 @@ impl DriftPreview {
     }
 
     pub(super) fn digest(&self) -> ContentDigest {
-        let mut framed = b"surgeist-agent:coordination:generated-drift:v1".to_vec();
+        let mut framed = b"pisct:coordination:generated-drift:v1".to_vec();
         for (kind, entries) in [
             ("added", self.added()),
             ("removed", self.removed()),

@@ -109,7 +109,7 @@ async fn ordinary_fixture_preserves_dashboard_json_meaning_after_extraction() {
     assert_eq!(
         routed,
         serde_json::json!({
-            "schema": "surgeist-agent:coordination:dashboard:v1",
+            "schema": "pisct:coordination:dashboard:v1",
             "workspaces": [],
         })
     );
@@ -123,7 +123,7 @@ async fn dashboard_projects_final_p09_facts_are_bounded_current_and_read_only() 
         "path": "P01/I01/S01/C01",
         "title": "Awaiting materialization",
         "outcome": "First outcome",
-        "repository": "surgeist-agent",
+        "repository": "pisct",
         "specification_sections": ["P09-S04"],
         "entry_conditions": ["reviewed"],
         "exit_evidence": ["materialized"],
@@ -133,7 +133,7 @@ async fn dashboard_projects_final_p09_facts_are_bounded_current_and_read_only() 
         "path": "P01/I01/S01/C02",
         "title": "Already materialized",
         "outcome": "Second outcome",
-        "repository": "surgeist-agent",
+        "repository": "pisct",
         "specification_sections": ["P09-S04"],
         "entry_conditions": ["reviewed"],
         "exit_evidence": ["materialized"],
@@ -412,7 +412,7 @@ async fn dashboard_reviewed_cycle_declarations_fail_at_first_excess_row() {
             "path": format!("P01/I01/S01/C{number:02}"),
             "title": format!("Cycle {number}"),
             "outcome": "Bounded dashboard projection",
-            "repository": "surgeist-agent",
+            "repository": "pisct",
             "specification_sections": ["P09-S04"],
             "entry_conditions": ["reviewed"],
             "exit_evidence": ["materialized"],
@@ -479,7 +479,7 @@ async fn dashboard_rejects_projection_disagreement_without_history_inference() {
         "path": "P01/I01/S01/C01",
         "title": "Reviewed cycle",
         "outcome": "Exact current projection",
-        "repository": "surgeist-agent",
+        "repository": "pisct",
         "specification_sections": ["P09-S09.2"],
         "entry_conditions": ["reviewed"],
         "exit_evidence": ["materialized"],
@@ -489,7 +489,7 @@ async fn dashboard_rejects_projection_disagreement_without_history_inference() {
         "path": "P01/I01/S01/C02",
         "title": "Unreviewed extra cycle",
         "outcome": "Must fail closed",
-        "repository": "surgeist-agent",
+        "repository": "pisct",
         "specification_sections": ["P09-S09.2"],
         "entry_conditions": ["reviewed"],
         "exit_evidence": ["materialized"],

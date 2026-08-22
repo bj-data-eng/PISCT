@@ -11,7 +11,7 @@ use super::{
 
 pub(super) const SCENARIO_ID: &str = "structured-planning-review-transport";
 
-const RERUN: &str = "SURGEIST_CONFORMANCE_SCENARIO=structured-planning-review-transport \
+const RERUN: &str = "PISCT_CONFORMANCE_SCENARIO=structured-planning-review-transport \
 cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture";
 
 #[derive(Debug, Clone)]

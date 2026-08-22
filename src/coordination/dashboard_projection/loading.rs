@@ -288,7 +288,7 @@ impl Selection {
             })
             .collect();
         DashboardSnapshot {
-            schema: "surgeist-agent:coordination:dashboard:v1",
+            schema: "pisct:coordination:dashboard:v1",
             workspaces,
         }
     }

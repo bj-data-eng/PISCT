@@ -22,10 +22,9 @@ use super::{
     path::{EntityKind, HierarchyPath, RevisionPath},
 };
 
-pub(super) const MANIFEST_SCHEMA_VERSION: &str =
-    "surgeist-agent:coordination:generated-plans-manifest:v2";
-pub(super) const RENDERER_VERSION: &str = "surgeist-agent:coordination:planning-renderer:v1";
-const SNAPSHOT_DIGEST_FRAME: &[u8] = b"surgeist-agent:coordination:planning-snapshot:v1";
+pub(super) const MANIFEST_SCHEMA_VERSION: &str = "pisct:coordination:generated-plans-manifest:v2";
+pub(super) const RENDERER_VERSION: &str = "pisct:coordination:planning-renderer:v1";
+const SNAPSHOT_DIGEST_FRAME: &[u8] = b"pisct:coordination:planning-snapshot:v1";
 const MAX_PACKET_ENTRIES: usize = 4_096;
 const MAX_PACKET_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PACKET_BYTES: u64 = 64 * 1024 * 1024;
@@ -1608,10 +1607,7 @@ impl NormalizedBootstrapImport {
 
     pub(super) fn request_key(&self) -> String {
         let mut framed = Vec::new();
-        append_digest_part(
-            &mut framed,
-            b"surgeist-agent:coordination:import-request:v1",
-        );
+        append_digest_part(&mut framed, b"pisct:coordination:import-request:v1");
         append_digest_part(&mut framed, self.provenance_key.as_str().as_bytes());
         append_digest_part(&mut framed, self.canonical_repository.as_str().as_bytes());
         append_digest_part(&mut framed, self.packet.digest().as_str().as_bytes());

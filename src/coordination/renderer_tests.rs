@@ -326,12 +326,12 @@ async fn manifest_is_typed_path_ordered_and_excludes_internal_identity_and_runti
 
     assert_eq!(
         manifest["schema_version"],
-        "surgeist-agent:coordination:generated-plans-manifest:v2"
+        "pisct:coordination:generated-plans-manifest:v2"
     );
     assert_eq!(manifest["retired_allocations"], serde_json::json!([]));
     assert_eq!(
         manifest["renderer_version"],
-        "surgeist-agent:coordination:planning-renderer:v1"
+        "pisct:coordination:planning-renderer:v1"
     );
     assert_eq!(manifest["project_path"], "P02");
     assert_eq!(manifest["project_folder"], PROJECT_FOLDER);
@@ -417,7 +417,7 @@ async fn renderer_emits_exact_v2_with_sorted_retired_allocations() {
 
     assert_eq!(
         manifest["schema_version"],
-        "surgeist-agent:coordination:generated-plans-manifest:v2"
+        "pisct:coordination:generated-plans-manifest:v2"
     );
     assert_eq!(
         manifest["retired_allocations"],
@@ -831,8 +831,7 @@ fn filesystem_fingerprint(root: &Path) -> Vec<(String, String, bool, Vec<u8>)> {
 }
 
 fn temporary_project_folder() -> (PathBuf, PathBuf) {
-    let temporary_root =
-        std::env::temp_dir().join(format!("surgeist-agent-t03-{}", uuid::Uuid::now_v7()));
+    let temporary_root = std::env::temp_dir().join(format!("pisct-t03-{}", uuid::Uuid::now_v7()));
     let project = temporary_root.join("P02-coordination-plane");
     (temporary_root, project)
 }

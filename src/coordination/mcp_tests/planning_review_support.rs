@@ -36,11 +36,9 @@ pub(super) async fn planning_review_fixture_with_sections(
         );
     project_markdown.pop();
     entries[0].1 = project_markdown.into_bytes();
-    let (repository, service, workspace_id, project) = submit_project_fixture_with_entries(
-        include_bytes!("../../../.surgeist/checks.json"),
-        entries,
-    )
-    .await;
+    let (repository, service, workspace_id, project) =
+        submit_project_fixture_with_entries(include_bytes!("../../../.pisct/checks.json"), entries)
+            .await;
     let caller = caller_workspace(&repository.canonical_path()).await;
     let review = service
         .store

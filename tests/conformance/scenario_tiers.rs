@@ -166,7 +166,7 @@ fn validate_id(id: &str) -> Result<(), String> {
 
 pub(crate) fn exact_filter(runner: RunnerTier, scenario_id: &str) -> String {
     format!(
-        "SURGEIST_CONFORMANCE_SCENARIO={scenario_id} cargo test --offline --locked --test \
+        "PISCT_CONFORMANCE_SCENARIO={scenario_id} cargo test --offline --locked --test \
 mcp_conformance {}",
         runner.cargo_arguments()
     )

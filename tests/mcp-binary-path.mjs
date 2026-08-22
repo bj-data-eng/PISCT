@@ -1,7 +1,7 @@
 import { accessSync, constants, statSync } from "node:fs";
 import path from "node:path";
 
-const VARIABLE = "SURGEIST_AGENT_MCP_BINARY";
+const VARIABLE = "PISCT_MCP_BINARY";
 
 export function requireMcpBinary(environment = process.env) {
   const candidate = environment[VARIABLE];

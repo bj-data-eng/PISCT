@@ -14,7 +14,7 @@ async fn mcp_dependency_and_sequence_edit_batch_is_rejected_without_writes() {
 
 pub(crate) async fn verify_dependency_and_sequence_edit_batch_is_rejected_without_writes() {
     let (repository, service, workspace_id, _) =
-        submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+        submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let cursor = service.store.workspace_cursor(&workspace_id).await.unwrap();
     let (section_id, heading) = sequence_section(&service, &workspace_id).await;
     let mut request = sequence_request(
@@ -51,7 +51,7 @@ pub(crate) async fn verify_dependency_and_sequence_edit_batch_is_rejected_withou
 
 pub(crate) async fn verify_sequence_edit_route_returns_exact_receipt_and_closed_stale_error() {
     let (repository, service, workspace_id, _) =
-        submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+        submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let cursor = service.store.workspace_cursor(&workspace_id).await.unwrap();
     let (section_id, heading) = sequence_section(&service, &workspace_id).await;
     let request = sequence_request(
@@ -145,7 +145,7 @@ fn sequence_request(
             "operation": "declare_cycle",
             "title": title,
             "outcome": "Implement the bounded cycle",
-            "repository": "surgeist-agent",
+            "repository": "pisct",
             "specification_sections": ["P09-S09.2"],
             "entry_conditions": ["Reviewed sequence"],
             "exit_evidence": ["Published candidate"],

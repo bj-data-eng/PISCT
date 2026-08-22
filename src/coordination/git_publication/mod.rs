@@ -335,7 +335,7 @@ impl PublicationAttestation {
     }
 
     fn digest(&self) -> Result<ContentDigest, PublicationError> {
-        let mut framed = b"surgeist-agent:coordination:publication-attestation:v1".to_vec();
+        let mut framed = b"pisct:coordination:publication-attestation:v1".to_vec();
         for value in [
             self.project_path.to_string(),
             self.target.kind().to_owned(),
@@ -1721,7 +1721,7 @@ fn publication_prepared_digest(
     snapshot_digest: &ContentDigest,
     expected_head: &GitObjectId,
 ) -> Result<ContentDigest, PublicationError> {
-    let mut framed = b"surgeist-agent:coordination:publication-operation:v1".to_vec();
+    let mut framed = b"pisct:coordination:publication-operation:v1".to_vec();
     for value in [
         operation_id.as_str(),
         &project_path.to_string(),

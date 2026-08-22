@@ -146,10 +146,10 @@ async function main() {
   const mode = process.argv[2] || "verify";
   assert.match(mode, /^(serve|verify)$/u);
   const directory = await realpath(
-    await mkdtemp(path.join(tmpdir(), "surgeist-coordination-dashboard-"))
+    await mkdtemp(path.join(tmpdir(), "pisct-coordination-dashboard-"))
   );
   const database = path.join(directory, "coordination.db");
-  const fixtureRepository = path.join(directory, "surgeist-agent");
+  const fixtureRepository = path.join(directory, "pisct");
   try {
     await prepareFixtureRepository(fixtureRepository);
   } catch (error) {
@@ -171,8 +171,8 @@ async function main() {
     cwd: directory,
     env: {
       ...process.env,
-      SURGEIST_COORDINATION_DB: database,
-      SURGEIST_DASHBOARD_ADDR: "127.0.0.1:0"
+      PISCT_COORDINATION_DB: database,
+      PISCT_DASHBOARD_ADDR: "127.0.0.1:0"
     },
     stdio: ["pipe", "pipe", "inherit"]
   });
@@ -300,7 +300,7 @@ async function main() {
       body.workspaces[0].workspace_key,
       dashboardUrl.searchParams.get("workspace")
     );
-    assert.equal(body.workspaces[0].title, "surgeist-agent");
+    assert.equal(body.workspaces[0].title, "pisct");
     const project = body.workspaces[0].projects[0];
     assert.equal(project.path, "P01");
     assert.ok(project.assignments.every((assignment) =>

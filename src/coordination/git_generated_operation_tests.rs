@@ -971,7 +971,7 @@ async fn assert_unproven_generated_cleanup_is_fail_closed(owner_loss: bool) {
         backup_path,
         repository
             .canonical_path()
-            .join(format!("plans/.surgeist-backup-{}", prepared.id().as_str()))
+            .join(format!("plans/.pisct-backup-{}", prepared.id().as_str()))
     );
     assert_filesystem_recovery_bytes(
         &candidate_path.join("P02-generated-directive.md"),

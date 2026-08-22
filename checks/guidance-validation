@@ -38,7 +38,7 @@ import tomllib
 
 def compiled_schema_contract():
     evidence_lines = re.findall(
-        r"^SURGEIST_GUIDANCE_SCHEMA_CONTRACT=(\{.*\})$",
+        r"^PISCT_GUIDANCE_SCHEMA_CONTRACT=(\{.*\})$",
         os.environ["schema_contract_evidence"],
         re.MULTILINE,
     )
@@ -49,7 +49,7 @@ def compiled_schema_contract():
         raise SystemExit(f"compiled schema contract evidence is malformed: {contract}")
     identity = contract["schema_identity"]
     digest = contract["schema_contract_digest"]
-    if not re.fullmatch(r"surgeist-agent:coordination:v[0-9]+", identity):
+    if not re.fullmatch(r"pisct:coordination:v[0-9]+", identity):
         raise SystemExit(f"compiled schema identity is malformed: {identity}")
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         raise SystemExit(f"compiled schema digest is malformed: {digest}")
@@ -57,7 +57,7 @@ def compiled_schema_contract():
 
 
 def validate_schema_claims(claims, schema_identity, schema_digest):
-    schema_identity_pattern = re.compile(r"surgeist-agent:coordination:v[0-9]+")
+    schema_identity_pattern = re.compile(r"pisct:coordination:v[0-9]+")
     schema_digest_pattern = re.compile(r"sha256:[0-9a-f]{64}")
     schema_claim_pattern = re.compile(
         rf"({schema_identity_pattern.pattern})[\s\S]{{0,200}}?({schema_digest_pattern.pattern})"

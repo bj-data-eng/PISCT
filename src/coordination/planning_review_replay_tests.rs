@@ -550,7 +550,7 @@ async fn structured_review_retry_recovers_exact_receipt_before_state_validation(
 async fn structured_review_retry_uses_the_historical_allocation_cursor_after_later_allocation() {
     for outcome in [SubmissionOutcome::Accepted, SubmissionOutcome::Returned] {
         let root = std::env::temp_dir().join(format!(
-            "surgeist-agent-planning-historical-cursor-{}",
+            "pisct-planning-historical-cursor-{}",
             uuid::Uuid::now_v7()
         ));
         std::fs::create_dir_all(&root).unwrap();
@@ -667,7 +667,7 @@ async fn structured_review_retry_uses_the_historical_allocation_cursor_after_lat
 #[tokio::test]
 async fn structured_review_retry_uses_causal_cursor_when_later_event_id_sorts_first() {
     let root = std::env::temp_dir().join(format!(
-        "surgeist-agent-planning-causal-cursor-{}",
+        "pisct-planning-causal-cursor-{}",
         uuid::Uuid::now_v7()
     ));
     std::fs::create_dir_all(&root).unwrap();
@@ -892,7 +892,7 @@ async fn structured_review_retry_uses_causal_cursor_when_later_event_id_sorts_fi
 #[tokio::test]
 async fn structured_review_retry_rejects_a_coherent_nonhistorical_cursor_without_mutation() {
     let root = std::env::temp_dir().join(format!(
-        "surgeist-agent-planning-wrong-historical-cursor-{}",
+        "pisct-planning-wrong-historical-cursor-{}",
         uuid::Uuid::now_v7()
     ));
     std::fs::create_dir_all(&root).unwrap();
@@ -1110,7 +1110,7 @@ async fn planning_canonical_submission_receipt_corruption_fails_live_restart_and
     }
 
     let root = std::env::temp_dir().join(format!(
-        "surgeist-agent-planning-receipt-startup-{}",
+        "pisct-planning-receipt-startup-{}",
         uuid::Uuid::now_v7()
     ));
     std::fs::create_dir_all(&root).unwrap();

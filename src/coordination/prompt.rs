@@ -215,7 +215,7 @@ pub(super) async fn compile_prompt(
         None
     };
     let inputs = ContextInputs {
-        frame: "surgeist-agent:coordination:assignment-context:v2",
+        frame: "pisct:coordination:assignment-context:v2",
         action,
         summary: &summary,
         repository_basis: &repository_basis,
@@ -324,7 +324,7 @@ fn finish_planning_context(
     revisions: Vec<SelectedPlanningRevision>,
 ) -> Result<PlanningContextSelection, PromptError> {
     let inputs = PlanningContextInputs {
-        frame: "surgeist-agent:coordination:planning-context:v1",
+        frame: "pisct:coordination:planning-context:v1",
         revisions: &revisions,
         sections: &sections,
         sequence_candidates: &sequence_candidates,
@@ -425,13 +425,10 @@ fn repository_basis(basis: &AssignmentGitBasis) -> RepositoryBasisView {
 
 fn profile(action: &ActionRecord, sections: &[PromptSection]) -> (String, Vec<String>) {
     match action.role {
-        CoordinationRole::Coordinator => (
-            "coordinator".into(),
-            vec!["surgeist-agent:coordination".into()],
-        ),
-        CoordinationRole::Reviewer => ("reviewer".into(), vec!["surgeist-agent:review".into()]),
+        CoordinationRole::Coordinator => ("coordinator".into(), vec!["pisct:coordination".into()]),
+        CoordinationRole::Reviewer => ("reviewer".into(), vec!["pisct:review".into()]),
         CoordinationRole::Worker => {
-            let mut skills = vec!["surgeist-agent:worker".into()];
+            let mut skills = vec!["pisct:worker".into()];
             if action.action == StoredActionKind::Implement
                 && sections.iter().any(|section| {
                     let body = section.body.to_ascii_lowercase();
@@ -440,7 +437,7 @@ fn profile(action: &ActionRecord, sections: &[PromptSection]) -> (String, Vec<St
                         || body.contains("public api")
                 })
             {
-                skills.push("surgeist-agent:rust-modeling".into());
+                skills.push("pisct:rust-modeling".into());
             }
             ("worker".into(), skills)
         }

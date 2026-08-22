@@ -6,7 +6,7 @@ use super::{Action, LifecycleScenario, validate_discovery};
 
 pub(super) const SCENARIO_ID: &str = "direct-pisct-reopen-transport";
 
-const RERUN: &str = "SURGEIST_CONFORMANCE_SCENARIO=direct-pisct-reopen-transport \
+const RERUN: &str = "PISCT_CONFORMANCE_SCENARIO=direct-pisct-reopen-transport \
 cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture";
 
 const PROJECT: &str = "P01";
@@ -348,7 +348,7 @@ fn prepare_closed_hierarchy(scenario: &mut LifecycleScenario) -> Result<(), Stri
                 "operation": "declare_cycle",
                 "title": "Reviewed direct reopen follow-up",
                 "outcome": "Prove direct sequence reopen over accepted graph authority",
-                "repository": "surgeist-agent",
+                "repository": "pisct",
                 "specification_sections": ["P09-S09.2"],
                 "entry_conditions": ["Reviewed direct reopen conformance"],
                 "exit_evidence": ["Durable direct sequence reopen receipt"],

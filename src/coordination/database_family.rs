@@ -843,7 +843,7 @@ mod tests {
         store::{CoordinationStore, CoordinationStoreError},
     };
 
-    const V4_IDENTITY: &str = "surgeist-agent:coordination:v4";
+    const V4_IDENTITY: &str = "pisct:coordination:v4";
     const BACKEND_ERROR: &str = "backend_error";
     const SCHEMA_MISMATCH: &str = "schema_mismatch";
     const INSPECT_RECOVERY: &str = "inspect_database_family";
@@ -857,7 +857,7 @@ mod tests {
 
     impl TestRoot {
         fn new(label: &str) -> Self {
-            let path = std::env::temp_dir().join(format!("surgeist-{label}-{}", Uuid::now_v7()));
+            let path = std::env::temp_dir().join(format!("pisct-{label}-{}", Uuid::now_v7()));
             fs::create_dir(&path).expect("database-family test root");
             Self { path }
         }
@@ -1106,8 +1106,8 @@ mod tests {
         let cli_address = unbound_loopback_address();
         let output = Command::new(binary_path())
             .arg("serve")
-            .env("SURGEIST_COORDINATION_DB", &database)
-            .env("SURGEIST_DASHBOARD_ADDR", cli_address.to_string())
+            .env("PISCT_COORDINATION_DB", &database)
+            .env("PISCT_DASHBOARD_ADDR", cli_address.to_string())
             .stdin(Stdio::null())
             .output()
             .expect("rejected oversized-identity server process");
@@ -1115,7 +1115,7 @@ mod tests {
         assert!(output.stdout.is_empty(), "rejection emitted an MCP frame");
         let stderr = String::from_utf8(output.stderr).expect("UTF-8 startup diagnostic");
         let diagnostic = stderr
-            .strip_prefix("surgeist-agent: ")
+            .strip_prefix("pisct: ")
             .expect("single startup diagnostic prefix")
             .strip_suffix('\n')
             .expect("single startup diagnostic line");
@@ -1195,9 +1195,9 @@ mod tests {
                 .expect("occupied dashboard fixture");
         let output = Command::new(binary_path())
             .arg("serve")
-            .env("SURGEIST_COORDINATION_DB", database)
+            .env("PISCT_COORDINATION_DB", database)
             .env(
-                "SURGEIST_DASHBOARD_ADDR",
+                "PISCT_DASHBOARD_ADDR",
                 occupied_dashboard
                     .local_addr()
                     .expect("occupied dashboard address")
@@ -1210,7 +1210,7 @@ mod tests {
         assert!(output.stdout.is_empty(), "{state} emitted an MCP frame");
         let stderr = String::from_utf8(output.stderr).expect("UTF-8 startup diagnostic");
         let diagnostic = stderr
-            .strip_prefix("surgeist-agent: ")
+            .strip_prefix("pisct: ")
             .expect("single startup diagnostic prefix")
             .strip_suffix('\n')
             .expect("single startup diagnostic line");
@@ -1290,8 +1290,8 @@ mod tests {
         let cli_address = unbound_loopback_address();
         let output = Command::new(binary_path())
             .arg("serve")
-            .env("SURGEIST_COORDINATION_DB", database)
-            .env("SURGEIST_DASHBOARD_ADDR", cli_address.to_string())
+            .env("PISCT_COORDINATION_DB", database)
+            .env("PISCT_DASHBOARD_ADDR", cli_address.to_string())
             .stdin(Stdio::null())
             .output()
             .expect("rejected corrupt-ledger server process");
@@ -1302,7 +1302,7 @@ mod tests {
         );
         let stderr = String::from_utf8(output.stderr).expect("UTF-8 startup diagnostic");
         let diagnostic = stderr
-            .strip_prefix("surgeist-agent: ")
+            .strip_prefix("pisct: ")
             .expect("single startup diagnostic prefix")
             .strip_suffix('\n')
             .expect("single startup diagnostic line");
@@ -1325,10 +1325,7 @@ mod tests {
             .parent()
             .and_then(Path::parent)
             .expect("Cargo target profile");
-        profile.join(format!(
-            "surgeist-agent-mcp{}",
-            std::env::consts::EXE_SUFFIX
-        ))
+        profile.join(format!("pisct-mcp{}", std::env::consts::EXE_SUFFIX))
     }
 
     async fn schema_objects(connection: &Connection) -> Vec<SchemaObject> {
@@ -1563,7 +1560,7 @@ mod tests {
                 "operation": "declare_cycle",
                 "title": "Receipt integrity cycle",
                 "outcome": "Canonical receipt",
-                "repository": "surgeist-agent",
+                "repository": "pisct",
                 "specification_sections": ["P09-S09.2"],
                 "entry_conditions": ["Reviewed plan"],
                 "exit_evidence": ["Focused tests"],
@@ -1669,7 +1666,7 @@ mod tests {
                 "operation": "declare_cycle",
                 "title": "Predecessor",
                 "outcome": "Published predecessor",
-                "repository": "surgeist-agent",
+                "repository": "pisct",
                 "specification_sections": ["P09-S09.2"],
                 "entry_conditions": ["Reviewed sequence"],
                 "exit_evidence": ["Published candidate"],
@@ -1680,7 +1677,7 @@ mod tests {
                 "operation": "declare_cycle",
                 "title": "Dependent",
                 "outcome": "Dependent cycle",
-                "repository": "surgeist-agent",
+                "repository": "pisct",
                 "specification_sections": ["P09-S09.2"],
                 "entry_conditions": ["Published predecessor"],
                 "exit_evidence": ["Materialized candidate"],
@@ -2427,7 +2424,7 @@ mod tests {
             .collect::<BTreeSet<_>>();
 
         assert_eq!(metadata.len(), 2);
-        assert_eq!(metadata[1][1], "surgeist-agent:coordination:v8");
+        assert_eq!(metadata[1][1], "pisct:coordination:v8");
         for required in [
             "coordination_issue_events",
             "coordination_issue_current",
@@ -2482,9 +2479,9 @@ mod tests {
     #[tokio::test]
     async fn pre_p09_catalogs_fail_without_reset_or_mutation() {
         for (label, identity) in [
-            ("p09-c02-t02-reject-v7", "surgeist-agent:coordination:v7"),
-            ("p09-c02-t02-reject-v6", "surgeist-agent:coordination:v6"),
-            ("p09-c02-t02-reject-v5", "surgeist-agent:coordination:v5"),
+            ("p09-c02-t02-reject-v7", "pisct:coordination:v7"),
+            ("p09-c02-t02-reject-v6", "pisct:coordination:v6"),
+            ("p09-c02-t02-reject-v5", "pisct:coordination:v5"),
         ] {
             let root = TestRoot::new(label);
             let database = root.database();
@@ -2517,7 +2514,7 @@ mod tests {
             ),
             (
                 "p09-c02-t02-future",
-                "surgeist-agent:coordination:v9",
+                "pisct:coordination:v9",
                 "identity_mismatch",
             ),
         ] {
@@ -3298,7 +3295,7 @@ mod tests {
 
         let output = Command::new(binary_path())
             .arg("print-path")
-            .env("SURGEIST_COORDINATION_DB", &database)
+            .env("PISCT_COORDINATION_DB", &database)
             .output()
             .expect("print-path process");
         assert!(output.status.success());

@@ -279,7 +279,7 @@ fn prepare_candidate_swap(
         "project folder has no parent",
     ))?;
     super::ensure_directory_chain(&operation.worktree_root, parent)?;
-    let staging = parent.join(format!(".surgeist-stage-{}", operation.id));
+    let staging = parent.join(format!(".pisct-stage-{}", operation.id));
     super::ensure_absent(&staging)?;
     super::ensure_absent(&backup)?;
     fs::create_dir(&staging).map_err(|source| io_error(&staging, source))?;
@@ -366,7 +366,7 @@ pub(super) fn generated_swap_paths(
     let parent = target.parent().ok_or(GitOperationError::InvalidCandidate(
         "project folder has no parent",
     ))?;
-    let backup = parent.join(format!(".surgeist-backup-{}", operation.id));
+    let backup = parent.join(format!(".pisct-backup-{}", operation.id));
     Ok((target, backup))
 }
 
@@ -642,7 +642,7 @@ fn generated_index_path(
     git_directory: &Path,
     operation_id: &crate::coordination::domain::GitOperationId,
 ) -> PathBuf {
-    git_directory.join(format!("surgeist-index-{}", operation_id.as_str()))
+    git_directory.join(format!("pisct-index-{}", operation_id.as_str()))
 }
 
 async fn write_generated_candidate_tree(

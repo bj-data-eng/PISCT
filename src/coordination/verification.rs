@@ -460,7 +460,7 @@ pub(super) fn verification_bundle_digest(
         .map(|result| result.cleanup)
         .collect::<Vec<_>>();
     let digest_input = serde_json::to_vec(&(
-        "surgeist-agent:verification-bundle:v2",
+        "pisct:verification-bundle:v2",
         &bundle.workspace_id,
         &bundle.path,
         bundle.generation,
@@ -1152,10 +1152,8 @@ fn executable_for_run(
         return Ok((spec.executable.clone(), None));
     };
     validate_worktree_executable(&spec.repository_root, &spec.executable, accepted)?;
-    let directory = std::env::temp_dir().join(format!(
-        "surgeist-agent-repository-task-{}",
-        uuid::Uuid::now_v7()
-    ));
+    let directory =
+        std::env::temp_dir().join(format!("pisct-repository-task-{}", uuid::Uuid::now_v7()));
     fs::create_dir(&directory)
         .map_err(|error| format!("cannot create repository-task materialization: {error}"))?;
     let executable = directory.join("accepted-task");
@@ -1336,7 +1334,7 @@ mod tests {
     #[tokio::test]
     async fn non_zero_exit_is_classified_as_failed() {
         let result = run_process_check(
-            process_fixture("git", &["surgeist-no-such-subcommand"], fixture_root()),
+            process_fixture("git", &["pisct-no-such-subcommand"], fixture_root()),
             &process_definition(2_000, 1_024),
             VerificationExecution::Platform,
         )
@@ -1369,7 +1367,7 @@ mod tests {
     #[tokio::test]
     async fn absent_executable_is_classified_as_spawn_failed() {
         let result = run_process_check(
-            process_fixture("surgeist-t03-no-such-program", &[], fixture_root()),
+            process_fixture("pisct-t03-no-such-program", &[], fixture_root()),
             &process_definition(1_000, 256),
             VerificationExecution::Platform,
         )
@@ -1913,7 +1911,7 @@ mod tests {
         use std::os::unix::fs::{PermissionsExt, symlink};
 
         let outside = std::env::temp_dir().join(format!(
-            "surgeist-agent-t03-committed-symlink-{}",
+            "pisct-t03-committed-symlink-{}",
             uuid::Uuid::now_v7()
         ));
         fs::write(&outside, "#!/bin/sh\nprintf escaped\n").expect("outside executable");
@@ -1935,7 +1933,7 @@ mod tests {
         use std::os::unix::fs::{PermissionsExt, symlink};
 
         let outside = std::env::temp_dir().join(format!(
-            "surgeist-agent-t03-worktree-symlink-{}",
+            "pisct-t03-worktree-symlink-{}",
             uuid::Uuid::now_v7()
         ));
         fs::write(&outside, "#!/bin/sh\nprintf escaped\n").expect("outside executable");
@@ -2482,14 +2480,12 @@ mod tests {
 
     impl VerificationRepository {
         fn new() -> Self {
-            let root = std::env::temp_dir().join(format!(
-                "surgeist-agent-t04-verification-{}",
-                uuid::Uuid::now_v7()
-            ));
-            fs::create_dir_all(root.join(".surgeist")).expect("verification repository");
+            let root = std::env::temp_dir()
+                .join(format!("pisct-t04-verification-{}", uuid::Uuid::now_v7()));
+            fs::create_dir_all(root.join(".pisct")).expect("verification repository");
             git(&root, &["init", "-b", "main"]);
-            git(&root, &["config", "user.name", "Surgeist Test"]);
-            git(&root, &["config", "user.email", "surgeist@example.invalid"]);
+            git(&root, &["config", "user.name", "PISCT Test"]);
+            git(&root, &["config", "user.email", "pisct@example.invalid"]);
             Self { root }
         }
 
@@ -2506,7 +2502,7 @@ mod tests {
         }
 
         fn write_policy(&self, bytes: &[u8]) {
-            fs::write(self.root.join(".surgeist/checks.json"), bytes).expect("write policy");
+            fs::write(self.root.join(".pisct/checks.json"), bytes).expect("write policy");
         }
 
         fn commit_all(&self, message: &str) {

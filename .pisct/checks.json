@@ -140,7 +140,7 @@
         "operation": "build",
         "target": {
           "kind": "binary",
-          "name": "surgeist-agent-mcp"
+          "name": "pisct-mcp"
         },
         "profile": "release",
         "offline": true,

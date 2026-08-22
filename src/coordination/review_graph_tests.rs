@@ -536,7 +536,7 @@ async fn boundary_changes_requested_rejects_a_later_current_task_absent_from_the
 async fn corrupted_multilevel_finding_absent_from_the_frozen_basis_rejects_restart_and_rebuild_without_projection_mutation()
  {
     let root = std::env::temp_dir().join(format!(
-        "surgeist-agent-frozen-finding-corruption-{}",
+        "pisct-frozen-finding-corruption-{}",
         uuid::Uuid::now_v7()
     ));
     std::fs::create_dir_all(&root).expect("corruption directory");
@@ -1059,10 +1059,8 @@ async fn boundary_changes_requested_full_rebuild_is_byte_equivalent() {
 
 #[tokio::test]
 async fn boundary_changes_requested_file_restart_preserves_byte_equivalent_receipt() {
-    let root = std::env::temp_dir().join(format!(
-        "surgeist-agent-boundary-restart-{}",
-        uuid::Uuid::now_v7()
-    ));
+    let root =
+        std::env::temp_dir().join(format!("pisct-boundary-restart-{}", uuid::Uuid::now_v7()));
     std::fs::create_dir_all(&root).expect("restart directory");
     let database_path = root.join("coordination.db");
     let (store, workspace_id, project, repository) =

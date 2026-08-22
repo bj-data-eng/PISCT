@@ -5,7 +5,7 @@ use super::*;
 async fn start_decisions_preserve_wire_result_and_execution_binding() {
     for explicit in [false, true] {
         let owner_repository = SubmitRepository::new();
-        owner_repository.write_policy(include_bytes!("../../../.surgeist/checks.json"));
+        owner_repository.write_policy(include_bytes!("../../../.pisct/checks.json"));
         owner_repository.commit_all("owner workspace");
         let service = provenance_bound_test_service().await;
         let owner = caller_workspace(&owner_repository.canonical_path()).await;
@@ -16,7 +16,7 @@ async fn start_decisions_preserve_wire_result_and_execution_binding() {
 
         let execution_repository = explicit.then(|| {
             let repository = SubmitRepository::new();
-            repository.write_policy(include_bytes!("../../../.surgeist/checks.json"));
+            repository.write_policy(include_bytes!("../../../.pisct/checks.json"));
             repository.commit_all("execution workspace");
             repository
         });
@@ -349,12 +349,12 @@ async fn caller_failure_for(
 #[tokio::test]
 async fn cross_workspace_result_and_retry_survive_assignment_advancement() {
     let (actor_repository, service, _actor_workspace_id, project) =
-        submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+        submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let actor_worktree = actor_repository.add_worktree();
     let actor = caller_workspace(&actor_worktree).await;
 
     let target_repository = SubmitRepository::new();
-    target_repository.write_policy(include_bytes!("../../../.surgeist/checks.json"));
+    target_repository.write_policy(include_bytes!("../../../.pisct/checks.json"));
     target_repository.commit_all("cross-workspace target");
     let target = caller_workspace(&target_repository.canonical_path()).await;
     let target_workspace_id = service
@@ -1115,11 +1115,11 @@ async fn purge_invalidates_old_import_receipt_and_preserves_other_workspace() {
 #[tokio::test]
 async fn linked_worktrees_share_full_provenance_and_repositories_do_not() {
     let first = SubmitRepository::new();
-    first.write_policy(include_bytes!("../../../.surgeist/checks.json"));
+    first.write_policy(include_bytes!("../../../.pisct/checks.json"));
     first.commit_all("first repository");
     let linked = first.add_worktree();
     let second = SubmitRepository::new();
-    second.write_policy(include_bytes!("../../../.surgeist/checks.json"));
+    second.write_policy(include_bytes!("../../../.pisct/checks.json"));
     second.commit_all("second repository");
 
     let primary = caller_workspace(&first.canonical_path()).await;
@@ -1145,7 +1145,7 @@ async fn linked_worktrees_share_full_provenance_and_repositories_do_not() {
 #[tokio::test]
 async fn full_key_collision_is_corrupt_and_display_label_is_not_authority() {
     let (repository, service, _workspace_id, _project) =
-        submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+        submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
     let events_before = service.store.event_count().await.expect("events before");
 
@@ -1173,7 +1173,7 @@ async fn full_key_collision_is_corrupt_and_display_label_is_not_authority() {
     assert!(!status.contains(caller.display_label()));
 
     let colliding_repository = SubmitRepository::new();
-    colliding_repository.write_policy(include_bytes!("../../../.surgeist/checks.json"));
+    colliding_repository.write_policy(include_bytes!("../../../.pisct/checks.json"));
     colliding_repository.commit_all("colliding identity");
     let colliding_caller = caller_workspace(&colliding_repository.canonical_path()).await;
     let connection = service
@@ -1259,10 +1259,8 @@ async fn caller_failures_are_stable_and_have_no_state_effect() {
         ("workspace_untrusted", false)
     );
 
-    let non_git = std::env::temp_dir().join(format!(
-        "surgeist-agent-non-git-worktree-{}",
-        uuid::Uuid::now_v7()
-    ));
+    let non_git =
+        std::env::temp_dir().join(format!("pisct-non-git-worktree-{}", uuid::Uuid::now_v7()));
     fs::create_dir(&non_git).expect("non-Git worktree");
     let non_git_failure = caller_failure_for(
         &service,
@@ -1275,10 +1273,7 @@ async fn caller_failures_are_stable_and_have_no_state_effect() {
         ("workspace_untrusted", false)
     );
 
-    let bare = std::env::temp_dir().join(format!(
-        "surgeist-agent-bare-worktree-{}",
-        uuid::Uuid::now_v7()
-    ));
+    let bare = std::env::temp_dir().join(format!("pisct-bare-worktree-{}", uuid::Uuid::now_v7()));
     let bare_output = Command::new("git")
         .args(["init", "--bare"])
         .arg(&bare)
@@ -1298,7 +1293,7 @@ async fn caller_failures_are_stable_and_have_no_state_effect() {
     );
 
     let detached_repository = SubmitRepository::new();
-    detached_repository.write_policy(include_bytes!("../../../.surgeist/checks.json"));
+    detached_repository.write_policy(include_bytes!("../../../.pisct/checks.json"));
     detached_repository.commit_all("detached caller");
     git(&detached_repository.root, &["checkout", "--detach"]);
     let detached = caller_failure_for(
@@ -1322,10 +1317,8 @@ async fn caller_failures_are_stable_and_have_no_state_effect() {
         ("workspace_untrusted", false)
     );
 
-    let unavailable_path = std::env::temp_dir().join(format!(
-        "surgeist-agent-missing-worktree-{}",
-        uuid::Uuid::now_v7()
-    ));
+    let unavailable_path =
+        std::env::temp_dir().join(format!("pisct-missing-worktree-{}", uuid::Uuid::now_v7()));
     let transient =
         caller_failure_for(&service, CallerMetadata::for_worktree(&unavailable_path)).await;
     assert_eq!(
@@ -1366,7 +1359,7 @@ async fn high_cardinality_prompt_filters_unrelated_authorities_before_bound() {
 
     for index in 0..257 {
         let repository = SubmitRepository::new();
-        repository.write_policy(include_bytes!("../../../.surgeist/checks.json"));
+        repository.write_policy(include_bytes!("../../../.pisct/checks.json"));
         repository.commit_all("accepted policy");
         let caller = caller_workspace(&repository.canonical_path()).await;
         assert!(
@@ -1484,7 +1477,7 @@ async fn high_cardinality_prompt_filters_unrelated_authorities_before_bound() {
 #[tokio::test]
 async fn live_cursor_refresh_preserves_authorization_and_stale_prompt_fails() {
     let (repository, service, workspace_id, project) =
-        submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+        submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
     let action =
         return_imported_candidate_for_authoring(&service, &workspace_id, &project, &caller).await;
@@ -1710,7 +1703,7 @@ async fn live_cursor_refresh_preserves_authorization_and_stale_prompt_fails() {
 #[tokio::test]
 async fn same_and_cross_workspace_authority_are_exact_and_ambiguity_is_denied() {
     let (actor_repository, service, actor_workspace_id, project) =
-        submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+        submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let actor = caller_workspace(&actor_repository.canonical_path()).await;
     let same_action =
         return_imported_candidate_for_authoring(&service, &actor_workspace_id, &project, &actor)
@@ -1747,7 +1740,7 @@ async fn same_and_cross_workspace_authority_are_exact_and_ambiguity_is_denied() 
     );
 
     let target_repository = SubmitRepository::new();
-    target_repository.write_policy(include_bytes!("../../../.surgeist/checks.json"));
+    target_repository.write_policy(include_bytes!("../../../.pisct/checks.json"));
     target_repository.commit_all("target repository");
     let target = caller_workspace(&target_repository.canonical_path()).await;
     let target_workspace_id = service
@@ -1782,7 +1775,7 @@ async fn same_and_cross_workspace_authority_are_exact_and_ambiguity_is_denied() 
         .expect("cross-workspace checkout");
 
     let ambiguous_target_repository = SubmitRepository::new();
-    ambiguous_target_repository.write_policy(include_bytes!("../../../.surgeist/checks.json"));
+    ambiguous_target_repository.write_policy(include_bytes!("../../../.pisct/checks.json"));
     ambiguous_target_repository.commit_all("ambiguous target repository");
     let ambiguous_target = caller_workspace(&ambiguous_target_repository.canonical_path()).await;
     let ambiguous_workspace_id = service
@@ -1925,7 +1918,7 @@ async fn same_and_cross_workspace_authority_are_exact_and_ambiguity_is_denied() 
 #[tokio::test]
 async fn frozen_authority_digest_mismatch_is_corrupt_ledger() {
     let (repository, service, workspace_id, project) =
-        submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+        submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
     let action =
         return_imported_candidate_for_authoring(&service, &workspace_id, &project, &caller).await;
@@ -2120,10 +2113,8 @@ fn bootstrap_project_folder_is_confined_to_caller_plans() {
         .expect("committed project folder");
     assert_eq!(accepted.parent(), Some(root.join("plans").as_path()));
 
-    let outside = std::env::temp_dir().join(format!(
-        "surgeist-bootstrap-outside-{}",
-        uuid::Uuid::now_v7()
-    ));
+    let outside =
+        std::env::temp_dir().join(format!("pisct-bootstrap-outside-{}", uuid::Uuid::now_v7()));
     fs::create_dir(&outside).expect("outside folder");
     let rejected = canonical_project_folder(&root, &outside.to_string_lossy())
         .expect_err("outside project folder");
@@ -2433,7 +2424,7 @@ async fn accepted_and_finding_recovery_require_the_frozen_worktree() {
 async fn git_evidence_rejects_a_workspace_key_collision_from_an_unregistered_repository() {
     let (_repository, service, workspace_id, _, assignment) = stale_submit_fixture().await;
     let unregistered = SubmitRepository::new();
-    unregistered.write_policy(include_bytes!("../../../.surgeist/checks.json"));
+    unregistered.write_policy(include_bytes!("../../../.pisct/checks.json"));
     unregistered.commit_all("unregistered caller");
     let unregistered_caller = caller_workspace(&unregistered.canonical_path()).await;
     let connection = service.store.database.connect().expect("connection");

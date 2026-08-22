@@ -405,7 +405,7 @@ async fn author_graph_results(
                     "path": format!("{sequence}/C02"),
                     "title": "Second revised",
                     "outcome": "Outcome",
-                    "repository": "surgeist-agent",
+                    "repository": "pisct",
                     "specification_sections": ["P09-S09.2"],
                     "entry_conditions": ["Reviewed plan"],
                     "exit_evidence": ["Focused tests"],
@@ -433,7 +433,7 @@ fn declaration(title: &str) -> SequenceEditInput {
         "operation": "declare_cycle",
         "title": title,
         "outcome": "Outcome",
-        "repository": "surgeist-agent",
+        "repository": "pisct",
         "specification_sections": ["P09-S09.2"],
         "entry_conditions": ["Reviewed plan"],
         "exit_evidence": ["Focused tests"],
@@ -607,7 +607,7 @@ struct TestDatabaseFamily {
 impl TestDatabaseFamily {
     fn new(label: &str) -> Self {
         let database = std::env::temp_dir().join(format!(
-            "surgeist-agent-sequence-{label}-{}.db",
+            "pisct-sequence-{label}-{}.db",
             uuid::Uuid::now_v7()
         ));
         Self { database }

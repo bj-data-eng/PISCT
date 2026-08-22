@@ -140,7 +140,7 @@ impl ScenarioMetrics {
     pub(super) fn report(&self, scenario: &str) -> String {
         let snapshot = self.snapshot();
         format!(
-            "SURGEIST_CONFORMANCE_METRICS scenario={scenario} seed=none \
+            "PISCT_CONFORMANCE_METRICS scenario={scenario} seed=none \
 duration_ms={} startup_count={} startup_us_total={} startup_us_max={} \
 requests={} tool_calls={} sent_bytes={} received_bytes={} \
 process_total={} process_peak={} process_live={}",

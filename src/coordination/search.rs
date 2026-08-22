@@ -1016,7 +1016,7 @@ impl CoordinationStore {
     }
 }
 
-const SNAPSHOT_DIGEST_FRAME: &[u8] = b"surgeist-agent:coordination:planning-snapshot:v1";
+const SNAPSHOT_DIGEST_FRAME: &[u8] = b"pisct:coordination:planning-snapshot:v1";
 
 async fn snapshot_header(
     connection: &turso::Connection,
@@ -1544,10 +1544,7 @@ fn closed_basis_digest(
     sources: &[ResolvedClosedSource],
 ) -> Result<ContentDigest, CoordinationStoreError> {
     let mut framed = Vec::new();
-    append_digest_part(
-        &mut framed,
-        b"surgeist-agent:coordination:document-search-basis:v1",
-    );
+    append_digest_part(&mut framed, b"pisct:coordination:document-search-basis:v1");
     for source in sources {
         append_digest_part(&mut framed, source.entity_path.to_string().as_bytes());
         match (
@@ -1697,10 +1694,7 @@ async fn bounded_draft_basis_digest(
         )
         .await?;
     let mut framed = Vec::new();
-    append_digest_part(
-        &mut framed,
-        b"surgeist-agent:coordination:document-search-basis:v1",
-    );
+    append_digest_part(&mut framed, b"pisct:coordination:document-search-basis:v1");
     let mut candidates = 0_usize;
     let mut identity_bytes = 0_usize;
     while let Some(row) = rows.next().await? {
@@ -1738,10 +1732,7 @@ fn document_read_basis_digest(
     sources: &BTreeMap<String, ResolvedClosedSource>,
 ) -> Result<ContentDigest, CoordinationStoreError> {
     let mut framed = Vec::new();
-    append_digest_part(
-        &mut framed,
-        b"surgeist-agent:coordination:document-read-basis:v1",
-    );
+    append_digest_part(&mut framed, b"pisct:coordination:document-read-basis:v1");
     append_digest_part(&mut framed, first_page_digest.as_str().as_bytes());
     for source in ordered_sources {
         let token = source.token()?;

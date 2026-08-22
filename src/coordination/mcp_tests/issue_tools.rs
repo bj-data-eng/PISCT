@@ -141,7 +141,7 @@ pub(crate) mod schemas {
 
 async fn issue_service_fixture() -> (SubmitRepository, CoordinationService, WorkspaceId) {
     let repository = SubmitRepository::new();
-    repository.write_policy(include_bytes!("../../../.surgeist/checks.json"));
+    repository.write_policy(include_bytes!("../../../.pisct/checks.json"));
     repository.commit_all("issue transport fixture");
     let service = provenance_bound_test_service().await;
     let caller = caller_workspace(&repository.canonical_path()).await;
@@ -523,7 +523,7 @@ pub(crate) async fn verify_issue_public_pages_copy_guards_without_mirrors() {
     );
 
     let follower = SubmitRepository::new();
-    follower.write_policy(include_bytes!("../../../.surgeist/checks.json"));
+    follower.write_policy(include_bytes!("../../../.pisct/checks.json"));
     follower.commit_all("issue follower fixture");
     let follower_caller = caller_workspace(&follower.canonical_path()).await;
     service

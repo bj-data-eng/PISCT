@@ -138,7 +138,7 @@ impl McpClient {
         request_meta.insert(
             "io.modelcontextprotocol/clientInfo".into(),
             json!({
-                "name": "surgeist-rust-conformance",
+                "name": "pisct-rust-conformance",
                 "version": "1.0.0"
             }),
         );

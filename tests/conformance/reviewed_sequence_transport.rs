@@ -10,7 +10,7 @@ use super::{
 
 pub(super) const SCENARIO_ID: &str = "reviewed-sequence-publication-availability";
 
-const RERUN: &str = "SURGEIST_CONFORMANCE_SCENARIO=reviewed-sequence-publication-availability \
+const RERUN: &str = "PISCT_CONFORMANCE_SCENARIO=reviewed-sequence-publication-availability \
 cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture";
 
 pub(super) fn run() -> Result<(), String> {
@@ -149,7 +149,7 @@ pub(super) fn run() -> Result<(), String> {
                 "path": "P01/I01/S01/C03",
                 "title": "Availability closure after replay",
                 "outcome": "Prove exact receipt-backed readiness partitions",
-                "repository": "surgeist-agent",
+                "repository": "pisct",
                 "specification_sections": ["P09-S09.2"],
                 "entry_conditions": ["Reviewed predecessor graph"],
                 "exit_evidence": ["Verified publication basis"],
@@ -331,7 +331,7 @@ fn declaration(title: &str, handoff: &str) -> Value {
         "operation": "declare_cycle",
         "title": title,
         "outcome": "Implement one bounded reviewed cycle",
-        "repository": "surgeist-agent",
+        "repository": "pisct",
         "specification_sections": ["P09-S09.2"],
         "entry_conditions": ["Reviewed declaration graph"],
         "exit_evidence": ["Published authority main"],

@@ -473,7 +473,7 @@ pub(super) struct IssueRequestKey(String);
 impl IssueRequestKey {
     pub(super) fn for_create_request(canonical_request_json: &str) -> Self {
         let mut material = RequestKeyMaterial::new();
-        material.field("contract", b"surgeist.issue.create.v2");
+        material.field("contract", b"pisct:issue:create:v2");
         material.field("operation", b"create");
         material.field("request", canonical_request_json.as_bytes());
         Self(sha256::digest_hex(&material.0))
@@ -481,7 +481,7 @@ impl IssueRequestKey {
 
     pub(super) fn for_update_request(canonical_request_json: &str) -> Self {
         let mut material = RequestKeyMaterial::new();
-        material.field("contract", b"surgeist.issue.update.v2");
+        material.field("contract", b"pisct:issue:update:v2");
         material.field("operation", b"update");
         material.field("request", canonical_request_json.as_bytes());
         Self(sha256::digest_hex(&material.0))

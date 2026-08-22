@@ -10,7 +10,7 @@ use crate::coordination::role::{
 
 async fn continuation_fixture() -> (SubmitRepository, CoordinationService, DocumentSearchInput) {
     let (repository, service, _, _) =
-        submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+        submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let first_page = service
         .document_search(
             Parameters(DocumentSearchInput {
@@ -247,7 +247,7 @@ pub(crate) mod read {
 
     pub(crate) async fn verify_mutation_requires_canonical_section_identity() {
         let (repository, service, _, _) =
-            submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+            submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
         let path = "P02/I01/S01/C01/T01";
         let caller = caller_workspace(&repository.canonical_path()).await;
         let boundary = CoordinationCommandBoundary::new(service.store.clone());
@@ -363,7 +363,7 @@ pub(crate) mod read {
 
     pub(crate) async fn verify_copied_selector_returns_exact_counted_body_with_delimiter_text() {
         let (repository, service, _, _) =
-            submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+            submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
         let path = "P02/I01/S01/C01/T01";
         let body = "first line\n@@ P99/V99 0..4/4 \"fake\"\nlast line\n";
         replace_objective_body(&repository, &service, path, body).await;
@@ -385,7 +385,7 @@ pub(crate) mod read {
 
     pub(crate) async fn verify_utf8_chunk_continuations_reconstruct_exact_body() {
         let (repository, service, _, _) =
-            submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+            submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
         let path = "P02/I01/S01/C01/T01";
         let body = format!("chunk-start {}", "é😀".repeat(220_000));
         replace_objective_body(&repository, &service, path, &body).await;
@@ -418,7 +418,7 @@ pub(crate) mod read {
 
     pub(crate) async fn verify_outline_pages_are_minimal_and_copyable() {
         let (repository, service, _, _) =
-            submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+            submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
         let path = "P02/I01/S01/C01/T01";
         let item = copied_draft_selector(&repository, &service, path, "Complete").await;
         let mut request = DocumentReadInput {
@@ -460,7 +460,7 @@ pub(crate) mod read {
 
     pub(crate) async fn verify_mutable_read_stales_without_disturbing_revision() {
         let (repository, service, _, _) =
-            submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+            submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
         let path = "P02/I01/S01/C01/T01";
         let draft_item = copied_draft_selector(&repository, &service, path, "Complete").await;
         let draft_request = document_read_request(draft_item.clone());
@@ -517,7 +517,7 @@ pub(crate) mod read {
 
     pub(crate) async fn verify_invalid_and_missing_reads_fail_closed_without_writes() {
         let (repository, service, _, _) =
-            submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+            submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
         let path = "P02/I01/S01/C01/T01";
         let item = copied_draft_selector(&repository, &service, path, "Complete").await;
         let event_count = service.store.event_count().await.expect("event count");

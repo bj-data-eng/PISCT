@@ -16,7 +16,7 @@ use super::{
     path::HierarchyPath,
 };
 
-pub(super) const CHECK_POLICY_PATH: &str = ".surgeist/checks.json";
+pub(super) const CHECK_POLICY_PATH: &str = ".pisct/checks.json";
 const MAX_CHECKS: usize = 128;
 const MAX_CHECK_ID_BYTES: usize = 64;
 const MAX_ARGUMENTS: usize = 64;

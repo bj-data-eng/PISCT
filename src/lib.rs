@@ -1,4 +1,4 @@
-//! Local coordination runtime and compiled operation discovery for Surgeist agents.
+//! Local coordination runtime and compiled operation discovery for PISCT agents.
 //!
 //! [`CoordinationRuntime`] owns the local MCP service and loopback dashboard used
 //! by an installed agent process. [`CoordinationRuntimeConfig`] configures that

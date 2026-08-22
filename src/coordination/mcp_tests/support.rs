@@ -325,7 +325,7 @@ pub(super) async fn stale_submit_fixture() -> (
     HierarchyPath,
     AssignmentView,
 ) {
-    stale_submit_fixture_with_policy(include_bytes!("../../../.surgeist/checks.json")).await
+    stale_submit_fixture_with_policy(include_bytes!("../../../.pisct/checks.json")).await
 }
 
 pub(super) async fn stale_submit_fixture_with_policy(
@@ -796,14 +796,11 @@ pub(super) struct SubmitRepository {
 
 impl SubmitRepository {
     pub(super) fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "surgeist-agent-t04-submit-{}",
-            uuid::Uuid::now_v7()
-        ));
-        fs::create_dir_all(root.join(".surgeist")).expect("repository");
+        let root = std::env::temp_dir().join(format!("pisct-t04-submit-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(root.join(".pisct")).expect("repository");
         git(&root, &["init", "-b", "main"]);
-        git(&root, &["config", "user.name", "Surgeist Test"]);
-        git(&root, &["config", "user.email", "surgeist@example.invalid"]);
+        git(&root, &["config", "user.name", "PISCT Test"]);
+        git(&root, &["config", "user.email", "pisct@example.invalid"]);
         Self { root }
     }
 
@@ -816,7 +813,7 @@ impl SubmitRepository {
     }
 
     pub(super) fn write_policy(&self, bytes: &[u8]) {
-        fs::write(self.root.join(".surgeist/checks.json"), bytes).expect("policy");
+        fs::write(self.root.join(".pisct/checks.json"), bytes).expect("policy");
     }
 
     pub(super) fn write_project_entries(
@@ -846,10 +843,8 @@ impl SubmitRepository {
     }
 
     pub(super) fn add_worktree(&self) -> PathBuf {
-        let linked = std::env::temp_dir().join(format!(
-            "surgeist-agent-linked-submit-{}",
-            uuid::Uuid::now_v7()
-        ));
+        let linked =
+            std::env::temp_dir().join(format!("pisct-linked-submit-{}", uuid::Uuid::now_v7()));
         let output = Command::new("git")
             .args(["worktree", "add", "-b"])
             .arg(format!("linked-{}", uuid::Uuid::now_v7()))

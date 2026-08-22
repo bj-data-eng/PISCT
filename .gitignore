@@ -1,6 +1,6 @@
 /target/
 /tmp/
-/.surgeist-agent/
+/pisct/
 .DS_Store
 *.db
 *.db-log

@@ -1116,10 +1116,8 @@ where
     let removal_parent = path.parent().ok_or_else(|| {
         SharedRuntimeError::InvalidRecord("runtime record path has no parent".into())
     })?;
-    let removal_directory = removal_parent.join(format!(
-        ".surgeist-record-remove-{}",
-        Uuid::now_v7().simple()
-    ));
+    let removal_directory =
+        removal_parent.join(format!(".pisct-record-remove-{}", Uuid::now_v7().simple()));
     fs::create_dir(&removal_directory)?;
     let quarantined = removal_directory.join("record");
     checkpoint(path);

@@ -925,7 +925,7 @@ async fn schema_base_catalog_sequence_and_review_graph_contract_are_exact_v8() {
     assert_eq!(metadata.len(), 2, "exact v8 has two metadata rows");
     let digest = catalog_digest(&connection).await;
     assert_eq!(
-        digest, "sha256:b63a85cd149be8a15099263666e6990b6c33ed78efe8c8f481c430f1812a6047",
+        digest, "sha256:de7c07be2e8b4b022b9844dfed5fbcdbe3aa03c47c1c9e6f0c3987c018e37d7b",
         "compiled exact-v8 catalog digest drifted"
     );
     assert_eq!(metadata[0], ("schema_contract_digest".to_owned(), digest));
@@ -933,7 +933,7 @@ async fn schema_base_catalog_sequence_and_review_graph_contract_are_exact_v8() {
         metadata[1],
         (
             "schema_identity".to_owned(),
-            "surgeist-agent:coordination:v8".to_owned()
+            "pisct:coordination:v8".to_owned()
         )
     );
     assert_eq!(store.schema_tables().await.expect("schema tables"), TABLES);
@@ -1235,7 +1235,7 @@ async fn guidance_schema_contract_evidence_is_compiled() {
         ["schema_contract_digest", "schema_identity"]
     );
     println!(
-        "SURGEIST_GUIDANCE_SCHEMA_CONTRACT={}",
+        "PISCT_GUIDANCE_SCHEMA_CONTRACT={}",
         serde_json::to_string(&metadata).expect("schema contract evidence JSON")
     );
 }
@@ -1251,10 +1251,10 @@ async fn guidance_schema_claim_mismatches_are_rejected() {
         .collect::<std::collections::BTreeMap<_, _>>();
     let schema_identity = &metadata["schema_identity"];
     let schema_digest = &metadata["schema_contract_digest"];
-    let stale_identity = if schema_identity == "surgeist-agent:coordination:v0" {
-        "surgeist-agent:coordination:v1"
+    let stale_identity = if schema_identity == "pisct:coordination:v0" {
+        "pisct:coordination:v1"
     } else {
-        "surgeist-agent:coordination:v0"
+        "pisct:coordination:v0"
     };
     let zero_digest = format!("sha256:{}", "0".repeat(64));
     let one_digest = format!("sha256:{}", "1".repeat(64));
@@ -1264,7 +1264,7 @@ async fn guidance_schema_claim_mismatches_are_rejected() {
         &zero_digest
     };
     let compiled_evidence = format!(
-        "SURGEIST_GUIDANCE_SCHEMA_CONTRACT={}",
+        "PISCT_GUIDANCE_SCHEMA_CONTRACT={}",
         serde_json::to_string(&metadata).expect("schema contract evidence JSON")
     );
 
@@ -1323,7 +1323,7 @@ async fn schema_exact_c02_catalog_contains_bounded_issue_storage() {
             ),
             (
                 "schema_identity".to_owned(),
-                "surgeist-agent:coordination:v8".to_owned(),
+                "pisct:coordination:v8".to_owned(),
             ),
         ]
     );

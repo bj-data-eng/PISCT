@@ -214,7 +214,7 @@ pub(crate) async fn verify_sequence_edit_interruption_rolls_back_event_allocatio
         "operation": "declare_cycle",
         "title": "Atomic",
         "outcome": "Outcome",
-        "repository": "surgeist-agent",
+        "repository": "pisct",
         "specification_sections": ["P09-S09.2"],
         "entry_conditions": ["Reviewed plan"],
         "exit_evidence": ["Focused tests"],

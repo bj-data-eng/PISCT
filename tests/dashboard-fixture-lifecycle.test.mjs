@@ -300,7 +300,7 @@ async function waitForProcessGroupExit(pid, milliseconds = SHUTDOWN_DEADLINE_MS)
 
 test("verify mode executes dashboard assertions and removes its disposable resources", async (t) => {
   const temporaryRoot = await mkdtemp(
-    path.join(tmpdir(), "surgeist-coordination-dashboard-verify-test-")
+    path.join(tmpdir(), "pisct-coordination-dashboard-verify-test-")
   );
   assert.deepEqual(await readdir(temporaryRoot), []);
 
@@ -366,7 +366,7 @@ test(
   { skip: process.platform === "win32" ? "requires Unix signal and process-group behavior" : false },
   async (t) => {
     const temporaryRoot = await mkdtemp(
-      path.join(tmpdir(), "surgeist-coordination-dashboard-lifecycle-test-")
+      path.join(tmpdir(), "pisct-coordination-dashboard-lifecycle-test-")
     );
     assert.deepEqual(await readdir(temporaryRoot), []);
 
@@ -401,10 +401,10 @@ test(
     );
     const { databasePath, fixtureDirectory } = fixture;
     assert.equal(
-      fixture.entries.filter((entry) => /^surgeist-coordination-dashboard-/u.test(entry)).length,
+      fixture.entries.filter((entry) => /^pisct-coordination-dashboard-/u.test(entry)).length,
       1
     );
-    assert.match(path.basename(fixtureDirectory), /^surgeist-coordination-dashboard-/u);
+    assert.match(path.basename(fixtureDirectory), /^pisct-coordination-dashboard-/u);
     assert.equal(processGroupExists(child.pid), true);
 
     const closed = withTimeout(
@@ -447,7 +447,7 @@ test(
   { skip: process.platform !== "win32" ? "requires Windows taskkill.exe lifecycle behavior" : false },
   async (t) => {
     const temporaryRoot = await mkdtemp(
-      path.join(tmpdir(), "surgeist-coordination-dashboard-windows-tree-test-")
+      path.join(tmpdir(), "pisct-coordination-dashboard-windows-tree-test-")
     );
     const child = spawn(process.execPath, [FIXTURE, "serve"], {
       detached: true,
@@ -500,7 +500,7 @@ test(
   { skip: process.platform !== "win32" ? "requires Windows process lifecycle behavior" : false },
   async (t) => {
     const temporaryRoot = await mkdtemp(
-      path.join(tmpdir(), "surgeist-coordination-dashboard-windows-failure-test-")
+      path.join(tmpdir(), "pisct-coordination-dashboard-windows-failure-test-")
     );
     const marker = path.join(temporaryRoot, "descendant-ready");
     const child = spawn(process.execPath, [WINDOWS_TREE_FIXTURE, "parent", marker], {
@@ -554,7 +554,7 @@ test(
 
     const cleanup = await terminateWindowsOwnedTree(
       child,
-      "surgeist-test-missing-taskkill.exe"
+      "pisct-test-missing-taskkill.exe"
     );
 
     assert.equal(cleanup.completion, "incomplete");

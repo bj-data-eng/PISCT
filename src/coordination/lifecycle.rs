@@ -803,7 +803,7 @@ fn assignment_submission_request_digest(
     summary: Option<&str>,
 ) -> Result<String, LifecycleError> {
     Ok(sha256::digest_hex(&serde_json::to_vec(&(
-        "surgeist-agent:coordination:assignment-submission-request:v1",
+        "pisct:coordination:assignment-submission-request:v1",
         disposition,
         summary,
     ))?))
@@ -818,7 +818,7 @@ fn assignment_submission_retry_key(
     request_digest: &str,
 ) -> Result<String, LifecycleError> {
     Ok(sha256::digest_hex(&serde_json::to_vec(&(
-        "surgeist-agent:coordination:assignment-submission-retry:v1",
+        "pisct:coordination:assignment-submission-retry:v1",
         workspace_id,
         incarnation,
         path,
@@ -926,7 +926,7 @@ impl CheckoutReceiptRequest {
 
     fn request_key(&self) -> Result<String, LifecycleError> {
         Ok(sha256::digest_hex(&serde_json::to_vec(&(
-            "surgeist-agent:coordination:checkout-receipt:v1",
+            "pisct:coordination:checkout-receipt:v1",
             self,
         ))?))
     }
@@ -1002,7 +1002,7 @@ pub(super) fn checkout_eligibility_digest(
 ) -> Result<String, LifecycleError> {
     Ok(sha256::digest_hex(&serde_json::to_vec(
         &CheckoutEligibilityDigestBasis {
-            frame: "surgeist-agent:coordination:checkout-affordance:v1",
+            frame: "pisct:coordination:checkout-affordance:v1",
             actor_workspace: context.actor_workspace.as_str(),
             actor_repository: context.actor_repository.as_str(),
             actor_worktree: context.actor_worktree.as_str(),
@@ -2748,7 +2748,7 @@ fn validate_historical_boundary_accepted(
     )
     .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
     let receipt_id = sha256::digest_hex(&serde_json::to_vec(&(
-        "surgeist-agent:coordination:boundary-review-receipt:v1",
+        "pisct:coordination:boundary-review-receipt:v1",
         workspace_id,
         &decision.action.action_id,
         &basis.basis_digest,
@@ -3825,7 +3825,7 @@ pub(super) fn direct_reseed_action_id(
         "direct-action:{}",
         sha256::digest_hex(
             format!(
-                "surgeist-agent:coordination:direct-reseed:v1:{}:{action_id}",
+                "pisct:coordination:direct-reseed:v1:{}:{action_id}",
                 command.command_digest()
             )
             .as_bytes()
@@ -4114,7 +4114,7 @@ async fn prepare_direct_reopen_receipt(
         "direct-reopen:{}",
         sha256::digest_hex(
             format!(
-                "surgeist-agent:coordination:direct-reopen-receipt:v1:{}:{}:{}:{}",
+                "pisct:coordination:direct-reopen-receipt:v1:{}:{}:{}:{}",
                 actor_workspace,
                 runtime.provenance_key(),
                 runtime.incarnation_id(),
@@ -5976,11 +5976,11 @@ impl CoordinationStore {
         let attempt = async {
             let runtime = workspace_runtime_by_id(&transaction, workspace_id).await?;
             let request_digest = sha256::digest_hex(&serde_json::to_vec(&(
-                "surgeist-agent:coordination:boundary-submission-request:v1",
+                "pisct:coordination:boundary-submission-request:v1",
                 SubmissionDisposition::Accepted,
             ))?);
             let retry_key = sha256::digest_hex(&serde_json::to_vec(&(
-                "surgeist-agent:coordination:boundary-submission-retry:v1",
+                "pisct:coordination:boundary-submission-retry:v1",
                 workspace_id,
                 runtime.incarnation_id(),
                 path,
@@ -6179,7 +6179,7 @@ impl CoordinationStore {
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let receipt_id = sha256::digest_hex(&serde_json::to_vec(&(
-                "surgeist-agent:coordination:boundary-review-changes-receipt:v1",
+                "pisct:coordination:boundary-review-changes-receipt:v1",
                 workspace_id,
                 &action.action_id,
                 &basis.basis_digest,
@@ -6228,14 +6228,14 @@ impl CoordinationStore {
                     .filter(|receipt| prior_invalidated_receipts.insert(receipt.clone()))
                     .collect::<Vec<_>>();
                 let reason_digest = sha256::digest_hex(&serde_json::to_vec(&(
-                    "surgeist-agent:coordination:boundary-review-correction:v1",
+                    "pisct:coordination:boundary-review-correction:v1",
                     &event_id,
                     task_path,
                     task_generation,
                     &invalidated_receipt_ids,
                 ))?);
                 let invalidation_id = sha256::digest_hex(&serde_json::to_vec(&(
-                    "surgeist-agent:coordination:boundary-review-invalidation:v1",
+                    "pisct:coordination:boundary-review-invalidation:v1",
                     &event_id,
                     index,
                 ))?);
@@ -9880,7 +9880,7 @@ fn authored_planning_action(
 
 fn unpublished_planning_digest() -> ContentDigest {
     ContentDigest::parse(sha256::digest_hex(
-        b"surgeist-agent:coordination:unpublished-planning:v1",
+        b"pisct:coordination:unpublished-planning:v1",
     ))
     .expect("sha256 helper emits a content digest")
 }
@@ -10595,7 +10595,7 @@ fn reconciliation_basis_digest(
 ) -> ContextDigest {
     ContextDigest::parse(sha256::digest_hex(
         format!(
-            "surgeist-agent:coordination:planning-reconciliation:v1:{}:{}:{}:{}",
+            "pisct:coordination:planning-reconciliation:v1:{}:{}:{}:{}",
             prior.id,
             prior.digest.as_str(),
             replacement.id,
@@ -10614,7 +10614,7 @@ fn candidate_review_basis_digest(
     let accepted = accepted.map_or("none", |snapshot| snapshot.id.as_str());
     ContextDigest::parse(sha256::digest_hex(
         format!(
-            "surgeist-agent:coordination:planning-candidate-review:v1:{accepted}:{}:{outcome}",
+            "pisct:coordination:planning-candidate-review:v1:{accepted}:{}:{outcome}",
             candidate.id
         )
         .as_bytes(),
@@ -11066,12 +11066,12 @@ fn normalize_boundary_changes_command(
         ));
     }
     let request_digest = sha256::digest_hex(&serde_json::to_vec(&(
-        "surgeist-agent:coordination:boundary-submission-request:v1",
+        "pisct:coordination:boundary-submission-request:v1",
         SubmissionDisposition::ChangesRequested,
         &findings,
     ))?);
     let retry_key = sha256::digest_hex(&serde_json::to_vec(&(
-        "surgeist-agent:coordination:boundary-submission-retry:v1",
+        "pisct:coordination:boundary-submission-retry:v1",
         workspace_id,
         incarnation,
         review_path,
@@ -11808,7 +11808,7 @@ async fn freeze_accepted_review_decision(
     )
     .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
     let receipt_id = sha256::digest_hex(&serde_json::to_vec(&(
-        "surgeist-agent:coordination:boundary-review-receipt:v1",
+        "pisct:coordination:boundary-review-receipt:v1",
         workspace_id,
         &action.action_id,
         &basis.basis_digest,
@@ -11871,13 +11871,13 @@ async fn invalidate_reconciled_review_receipts(
         )
         .await?;
         let reason_digest = sha256::digest_hex(&serde_json::to_vec(&(
-            "surgeist-agent:coordination:planning-reconciliation-review-invalidation:v1",
+            "pisct:coordination:planning-reconciliation-review-invalidation:v1",
             event_id,
             &action.action_id,
             &invalidated_receipt_ids,
         ))?);
         let invalidation_id = sha256::digest_hex(&serde_json::to_vec(&(
-            "surgeist-agent:coordination:review-invalidation-identity:v1",
+            "pisct:coordination:review-invalidation-identity:v1",
             event_id,
             index,
         ))?);
@@ -12706,7 +12706,7 @@ fn repository_basis_digest(
     repository_basis: &RepositoryBasisView,
 ) -> Result<ContentDigest, LifecycleError> {
     ContentDigest::parse(sha256::digest_hex(&serde_json::to_vec(&(
-        "surgeist-agent:coordination:repository-basis:v1",
+        "pisct:coordination:repository-basis:v1",
         repository_basis,
     ))?))
     .map_err(LifecycleError::Model)
@@ -12716,7 +12716,7 @@ pub(super) fn assignment_authority_context_digest(
     authority: &FrozenCoordinatorAuthority,
 ) -> Result<ContextDigest, LifecycleError> {
     ContextDigest::parse(sha256::digest_hex(&serde_json::to_vec(&(
-        "surgeist-agent:coordination:assignment-authority:v1",
+        "pisct:coordination:assignment-authority:v1",
         authority,
     ))?))
     .map_err(LifecycleError::Model)
@@ -13886,10 +13886,8 @@ fn require_exact_historical_workspace_cursor(
 }
 
 fn empty_context_digest() -> ContextDigest {
-    ContextDigest::parse(sha256::digest_hex(
-        b"surgeist-agent:coordination:lifecycle-empty:v1",
-    ))
-    .expect("sha256 helper emits a context digest")
+    ContextDigest::parse(sha256::digest_hex(b"pisct:coordination:lifecycle-empty:v1"))
+        .expect("sha256 helper emits a context digest")
 }
 
 const fn role_text(role: CoordinationRole) -> &'static str {

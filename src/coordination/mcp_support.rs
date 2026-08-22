@@ -5,7 +5,7 @@ use rmcp::{
 use serde::Serialize;
 use serde_json::{Value as JsonValue, json};
 
-pub(super) const WIDGET_URI: &str = "ui://surgeist/dashboard-launcher.html";
+pub(super) const WIDGET_URI: &str = "ui://pisct/dashboard-launcher.html";
 pub(super) const WIDGET_MIME_TYPE: &str = "text/html;profile=mcp-app";
 pub(super) const WIDGET_HTML: &str = include_str!("../../assets/widget.html");
 
@@ -85,7 +85,7 @@ pub(super) fn widget_meta() -> MetaObject {
     );
     meta.0.insert(
         "openai/widgetDescription".into(),
-        json!("Opens the local Surgeist coordination dashboard."),
+        json!("Opens the local PISCT coordination dashboard."),
     );
     meta.0
         .insert("openai/widgetPrefersBorder".into(), json!(true));

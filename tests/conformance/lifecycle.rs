@@ -113,7 +113,7 @@ impl LifecycleScenario {
             "initial-basis",
             &json!({
                 "message": "test fixture",
-                "files": [".surgeist/checks.json", "AGENTS.md", "fixture.txt"]
+                "files": [".pisct/checks.json", "AGENTS.md", "fixture.txt"]
             }),
             &json!({"commit": fixture.initial_commit()}),
             None,
@@ -1258,7 +1258,7 @@ fn discover_client(client: &McpClient, trace: &mut Vec<String>) -> Result<Value,
             "io.modelcontextprotocol/protocolVersion": "2026-07-28",
             "io.modelcontextprotocol/clientCapabilities": {},
             "io.modelcontextprotocol/clientInfo": {
-                "name": "surgeist-rust-conformance",
+                "name": "pisct-rust-conformance",
                 "version": "1.0.0"
             }
         }

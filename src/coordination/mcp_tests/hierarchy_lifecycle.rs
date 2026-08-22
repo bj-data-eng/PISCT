@@ -4,7 +4,7 @@ use super::*;
 #[tokio::test]
 async fn parentless_p01_p02_retry_and_changed_intent_are_atomic() {
     let repository = SubmitRepository::new();
-    repository.write_policy(include_bytes!("../../../.surgeist/checks.json"));
+    repository.write_policy(include_bytes!("../../../.pisct/checks.json"));
     repository.commit_all("canonical parentless create");
     let service = provenance_bound_test_service().await;
 
@@ -198,7 +198,7 @@ async fn imported_path_and_allocation_counts(
 #[tokio::test]
 async fn child_kind_contiguous_allocation_and_authorization_errors_are_exact() {
     let (repository, service, workspace_id, project) =
-        submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+        submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
     let (_assignment, creation) =
         authoring_context_for(&service, &repository, &workspace_id, &project).await;
@@ -355,7 +355,7 @@ async fn child_kind_contiguous_allocation_and_authorization_errors_are_exact() {
 #[tokio::test]
 async fn rollback_code_and_cursor_exhaustion_have_no_effect() {
     let repository = SubmitRepository::new();
-    repository.write_policy(include_bytes!("../../../.surgeist/checks.json"));
+    repository.write_policy(include_bytes!("../../../.pisct/checks.json"));
     repository.commit_all("creation failure atomicity");
     let service = provenance_bound_test_service().await;
     let first = create_hierarchy_item(&service, &repository, None, "First", 0, None)
@@ -681,7 +681,7 @@ async fn request_bounds_and_start_existing_only_are_enforced() {
     );
 
     let repository = SubmitRepository::new();
-    repository.write_policy(include_bytes!("../../../.surgeist/checks.json"));
+    repository.write_policy(include_bytes!("../../../.pisct/checks.json"));
     repository.commit_all("start existing only");
     let service = provenance_bound_test_service().await;
     let stale_workspace = create_hierarchy_item(
@@ -750,7 +750,7 @@ async fn request_bounds_and_start_existing_only_are_enforced() {
 #[tokio::test]
 async fn imported_candidate_start_seeds_only_review_and_replays_stably() {
     let repository = SubmitRepository::new();
-    repository.write_policy(include_bytes!("../../../.surgeist/checks.json"));
+    repository.write_policy(include_bytes!("../../../.pisct/checks.json"));
     repository.write_project_entries(
         "P01-strict-import",
         super::super::super::bootstrap_tests::strict_entries(
@@ -856,7 +856,7 @@ async fn imported_candidate_start_seeds_only_review_and_replays_stably() {
 #[tokio::test]
 async fn rejected_imported_planning_preserves_paths_and_allocation_history() {
     let (repository, service, workspace_id, project) =
-        submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+        submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
     let review = service
         .store
@@ -984,7 +984,7 @@ async fn rejected_imported_planning_preserves_paths_and_allocation_history() {
 #[tokio::test]
 async fn coordinator_prompt_wraps_creation_context_and_status_cursor() {
     let (repository, service, workspace_id, project) =
-        submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+        submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
     let action =
         return_imported_candidate_for_authoring(&service, &workspace_id, &project, &caller).await;
@@ -1100,7 +1100,7 @@ async fn coordinator_prompt_wraps_creation_context_and_status_cursor() {
 #[tokio::test]
 async fn unpublished_project_author_action_compiles_before_first_revision() {
     let repository = SubmitRepository::new();
-    repository.write_policy(include_bytes!("../../../.surgeist/checks.json"));
+    repository.write_policy(include_bytes!("../../../.pisct/checks.json"));
     repository.commit_all("accepted policy");
     let repository_path = repository.canonical_path();
     let service = CoordinationService::open_memory_isolated(CoordinationServiceConfig {

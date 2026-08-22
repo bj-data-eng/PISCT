@@ -13,7 +13,7 @@ async fn sequence_availability_read_is_deterministic_public_and_has_no_write() {
 
 pub(crate) async fn verify_sequence_availability_read_is_deterministic_public_and_has_no_write() {
     let (repository, service, workspace_id, _project) =
-        submit_project_fixture(include_bytes!("../../../.surgeist/checks.json")).await;
+        submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let sequence = HierarchyPath::parse("P02/I01/S01").unwrap();
     let before = read_census(&service, &workspace_id).await;
     let repository_path = repository.canonical_path();

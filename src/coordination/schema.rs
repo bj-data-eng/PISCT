@@ -7,8 +7,8 @@ use turso::{Builder, Connection, Error as TursoError, Value};
 
 use super::sha256;
 
-pub(super) const CANONICAL_SCHEMA_IDENTITY: &str = "surgeist-agent:coordination:v8";
-pub(super) const PROJECTION_SCHEMA_IDENTITY: &str = "surgeist-agent:coordination:projection:v1";
+pub(super) const CANONICAL_SCHEMA_IDENTITY: &str = "pisct:coordination:v8";
+pub(super) const PROJECTION_SCHEMA_IDENTITY: &str = "pisct:coordination:projection:v1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(super) struct SchemaObject {
@@ -548,7 +548,7 @@ CREATE TABLE coordination_projection_metadata (
     last_workspace_sequence INTEGER NOT NULL CHECK (last_workspace_sequence >= 0),
     last_event_sequence INTEGER NOT NULL CHECK (last_event_sequence >= 0),
     schema_identity TEXT NOT NULL CHECK (
-        schema_identity = 'surgeist-agent:coordination:projection:v1'
+        schema_identity = 'pisct:coordination:projection:v1'
     )
 );
 

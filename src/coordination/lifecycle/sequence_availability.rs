@@ -681,7 +681,7 @@ fn availability_digest(
         predecessor_publications: &'a [PredecessorPublicationReceipt],
     }
     let bytes = serde_json::to_vec(&Basis {
-        framing: "surgeist-agent:coordination:sequence-availability:v1",
+        framing: "pisct:coordination:sequence-availability:v1",
         cycle_path,
         sequence_path,
         sequence_generation,
@@ -1772,7 +1772,7 @@ pub(in crate::coordination) mod tests {
             }
             let incarnation = WorkspaceIncarnationId::generate();
             let repository =
-                CanonicalRepositoryRoot::normalize("/tmp/surgeist-materialization").unwrap();
+                CanonicalRepositoryRoot::normalize("/tmp/pisct-materialization").unwrap();
             let provenance = WorkspaceProvenanceKey::for_repository(&repository);
             let cursor = crate::coordination::domain::WorkspaceAllocationCursor::new(4).unwrap();
             let allocation_event_id = EventId::generate();
@@ -2241,7 +2241,7 @@ pub(in crate::coordination) mod tests {
             let workspace = WorkspaceId::generate();
             let incarnation = WorkspaceIncarnationId::generate();
             let repository = CanonicalRepositoryRoot::normalize(format!(
-                "/tmp/surgeist-materialization-retarget-{}",
+                "/tmp/pisct-materialization-retarget-{}",
                 uuid::Uuid::now_v7()
             ))
             .unwrap();
@@ -3163,7 +3163,7 @@ pub(in crate::coordination) mod tests {
             path: path.into(),
             title: format!("Declared {path}"),
             outcome: "Outcome".into(),
-            repository: "surgeist-agent".into(),
+            repository: "pisct".into(),
             specification_sections: vec!["P09-S09.2".into()],
             entry_conditions: vec!["Reviewed plan".into()],
             exit_evidence: vec!["Focused tests".into()],
