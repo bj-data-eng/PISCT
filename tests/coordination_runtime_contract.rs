@@ -482,12 +482,13 @@ fn final_guidance_matches_compiled_p09_contract() {
             "README omitted final P09 claim {claim:?}"
         );
     }
+    assert!(readme.contains("read-only `GET`/`HEAD` fact surface"));
 
     let dashboard = include_str!("../docs/dashboard.md")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    assert!(dashboard.contains("GET-only"));
+    assert!(dashboard.contains("HTTP surface is read-only and supports `GET` and `HEAD`:"));
     assert!(dashboard.contains("task, cycle, initiative, and project review"));
     for mutation_route in [
         concat!("/api/coordinator/", "edit"),
@@ -510,6 +511,7 @@ fn final_guidance_matches_compiled_p09_contract() {
     assert!(skill.contains("accepted sequence planning review"));
     assert!(skill.contains("Every declared predecessor"));
     assert!(skill.contains("Independent ready cycles"));
+    assert!(skill.contains("read-only `GET`/`HEAD` surface"));
 
     let manifest = include_str!("../Cargo.toml");
     for claim in [

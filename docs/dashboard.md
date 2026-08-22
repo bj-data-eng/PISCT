@@ -11,7 +11,7 @@ and generation apply use their closed structured representations.
 `SURGEIST_DASHBOARD_ADDR` defaults to `127.0.0.1:0`, selecting an ephemeral
 port. A non-loopback address is rejected before binding.
 
-The HTTP surface is GET-only:
+The HTTP surface is read-only and supports `GET` and `HEAD`:
 
 - `/` and `/dashboard` for the accessible application;
 - `/dashboard-routing.js` for the frozen status-presentation helper;

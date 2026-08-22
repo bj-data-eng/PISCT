@@ -584,6 +584,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn head_matches_get_headers_without_body() {
+        let store = CoordinationStore::open_memory_isolated()
+            .await
+            .expect("store");
+        let server =
+            DashboardServer::bind(store, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+                .await
+                .expect("dashboard");
+
+        let get = request(
+            &server,
+            b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let head = request(
+            &server,
+            b"HEAD /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+
+        let (get_headers, get_body) = get.split_once("\r\n\r\n").expect("GET response");
+        let (head_headers, head_body) = head.split_once("\r\n\r\n").expect("HEAD response");
+        assert_eq!(head_headers, get_headers);
+        assert!(get_headers.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(get_headers.contains("\r\nContent-Type: application/json; charset=utf-8\r\n"));
+        for header in [
+            "Cache-Control: no-store, max-age=0",
+            "Cross-Origin-Opener-Policy: same-origin",
+            "Cross-Origin-Resource-Policy: same-origin",
+            "Referrer-Policy: no-referrer",
+            "X-Content-Type-Options: nosniff",
+            "X-Frame-Options: DENY",
+            "Allow: GET, HEAD",
+        ] {
+            assert!(get_headers.lines().any(|line| line == header));
+        }
+        assert!(
+            get_headers
+                .lines()
+                .any(|line| line.starts_with("Content-Security-Policy: "))
+        );
+        assert!(
+            get_headers
+                .lines()
+                .any(|line| line.starts_with("Permissions-Policy: "))
+        );
+        let content_length = get_headers
+            .lines()
+            .find_map(|line| line.strip_prefix("Content-Length: "))
+            .expect("content length")
+            .parse::<usize>()
+            .expect("numeric content length");
+        assert_eq!(content_length, get_body.len());
+        assert_eq!(
+            get_body,
+            r#"{"local_only":true,"plane":"coordination","status":"ok"}"#
+        );
+        assert!(head_body.is_empty());
+    }
+
+    #[tokio::test]
     async fn rejects_traversal_unknown_commands_and_wrong_content_type() {
         let store = CoordinationStore::open_memory_isolated()
             .await

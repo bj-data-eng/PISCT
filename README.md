@@ -290,8 +290,9 @@ The selected project shows bounded current reconciliation facts: selected path
 and generation, open ancestor reconciliation, affected pending actions, and the
 retained sibling count. It exposes no reopen eligibility or mutation affordance.
 These issue and reconciliation views are loopback and read-only. Every dashboard
-API route is a GET-only fact read; it exposes no issue, document, publication,
-review, materialization, or reopen mutation. `coordinator_reopen` remains MCP-only.
+API route is a read-only `GET`/`HEAD` fact surface; it exposes no issue, document,
+publication, review, materialization, or reopen mutation. `coordinator_reopen`
+remains MCP-only.
 
 The `dashboard_open` tool returns a service-owned loopback URL. A scoped URL
 contains one full workspace provenance key, one project path, and one focus

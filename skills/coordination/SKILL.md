@@ -392,7 +392,8 @@ from the task path, repository layout, prior work, or source implementation.
 
 Use `dashboard_open` for the loopback visual front end. It grants no alternate
 business rules, review authority, report-history surface, direct SQL surface, or
-mutation route. The dashboard is bounded, current, GET-only, and read-only.
+mutation route. The dashboard is bounded, current, and a read-only `GET`/`HEAD`
+surface.
 
 This exact MCP uses RMCP `=3.1.2`, MCP `2026-07-28`, the v8 catalog and digest
 above, and the standalone leaf boundary. Pre-P09 stores have no migration or
