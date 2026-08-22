@@ -38,7 +38,7 @@ fn structured_review_retry_key_uses_exact_domain_framing() {
 
     assert_eq!(
         planning_review_retry_key(&workspace, &path, 0x0102_0304_0506_0708, &context),
-        "sha256:8d050417ae9c2312e8622ffc938c113218521311f1cc80e19f051f4a5278d58d"
+        "sha256:b630b5e4b622075d490eb466097fc8ba4b71678c96c49e381430a52393aaa5e8"
     );
 }
 

@@ -583,11 +583,19 @@ mod tests {
         let caller = CallerWorkspace::resolve(&CallerMetadata::for_worktree(&root))
             .await
             .expect("caller workspace");
+        let repository_title = root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("repository title");
         assert_eq!(caller.worktree_root(), root);
         assert_eq!(caller.provenance_key().as_str().len(), 76);
         assert!(caller.provenance_key().as_str().starts_with("repo-sha256:"));
-        assert!(caller.display_label().starts_with("pisct-"));
-        assert_eq!(caller.workspace_title(), "pisct");
+        assert!(
+            caller
+                .display_label()
+                .starts_with(&format!("{repository_title}-"))
+        );
+        assert_eq!(caller.workspace_title(), repository_title);
     }
 
     #[tokio::test]
