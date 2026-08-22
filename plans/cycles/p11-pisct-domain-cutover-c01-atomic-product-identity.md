@@ -2,8 +2,8 @@
 
 ## Header
 
-- Cycle ID: P11-C01
-- Owning repository: current PISCT source repository
+- Cycle ID: C01
+- Owning repository: `surgeist-agent`
 - Status: `draft`
 - Cycle base: `ee3837a1ab47cbc59769a9aef97b69f6ab1a4d8e`
 - Reviewed specification: `plans/specs/p11-pisct-domain-cutover.md` at
@@ -88,6 +88,8 @@
   6. `checks/node-tests`
   7. `cargo fmt --check`
   8. `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`
+  9. `cargo run --offline --locked --bin pisct-mcp -- --help`
+  10. `cargo run --offline --locked --bin pisct-mcp -- print-path`
 - Dependencies: reviewed P11-C01 plan only.
 - Intended commit: `refactor(identity)!: cut runtime and protocol to pisct`
 
@@ -109,6 +111,8 @@
   - plugin name, version core, future repository URLs, default prompts, bundled
     skill calls, profile filenames/roles/prompts, UI copy, current guidance, and
     commands use only PISCT;
+  - the plugin version has core `0.9.0` and a cachebuster different from the
+    cycle-base manifest;
   - bundled general workflow guidance derives arbitrary repository facts from
     that repository and contains no Surgeist root/crate/sibling assumptions;
   - specialized Rust/Clippy guidance remains explicitly optional and scoped;
@@ -121,8 +125,10 @@
   2. `checks/guidance-validation ee3837a1ab47cbc59769a9aef97b69f6ab1a4d8e`
   3. `cargo test --offline --locked --test coordination_runtime_contract -- --nocapture`
   4. `checks/node-tests`
-  5. `sh -c 'paths=$(git ls-files | rg -v "^(plans/|no-mcp/)"); test -n "$paths"; ! rg -n "surgeist|Surgeist|SURGEIST" $paths'`
-  6. `git diff --check`
+  5. `sh -c 'paths=$(git ls-files | rg -v "^(plans/|no-mcp/)"); test -n "$paths"; ! printf "%s\n" "$paths" | rg "surgeist|Surgeist|SURGEIST"; ! git grep -n -I -e surgeist -e Surgeist -e SURGEIST -- ":!plans/**" ":!no-mcp/**"'`
+  6. `sh -c 'test -z "$(git diff --name-only ee3837a1ab47cbc59769a9aef97b69f6ab1a4d8e..HEAD -- no-mcp/)"; test -z "$(git diff --name-only ee3837a1ab47cbc59769a9aef97b69f6ab1a4d8e..HEAD -- plans/ | rg -v "^plans/(specs/p11-pisct-domain-cutover.md|cycles/p11-pisct-domain-cutover-c01-atomic-product-identity.md)$" || true)"'`
+  7. `sh -c 'base_version=$(git show ee3837a1ab47cbc59769a9aef97b69f6ab1a4d8e:.codex-plugin/plugin.json | sed -n "s/.*\\\"version\\\": \\\"\\([^\\\"]*\\)\\\".*/\\1/p"); current_version=$(sed -n "s/.*\\\"version\\\": \\\"\\([^\\\"]*\\)\\\".*/\\1/p" .codex-plugin/plugin.json); test "$base_version" != "$current_version"; printf "%s\\n" "$current_version" | rg "^0\\.9\\.0\\+codex\\.[0-9]{14}$"'`
+  8. `git diff --check`
 - Dependencies: P11-C01-T01 task-clean.
 - Intended commit: `refactor(distribution)!: cut roles and guidance to pisct`
 
@@ -143,10 +149,14 @@ after these commands:
 8. `checks/plugin-validation`
 9. `checks/guidance-validation ee3837a1ab47cbc59769a9aef97b69f6ab1a4d8e`
 10. `cargo metadata --offline --locked --format-version 1`
-11. `sh -c 'paths=$(git ls-files | rg -v "^(plans/|no-mcp/)"); test -n "$paths"; ! rg -n "surgeist|Surgeist|SURGEIST" $paths'`
-12. `git diff --check`
-13. `sh -c 'files=$( { git ls-files "*.rs"; git ls-files --others --exclude-standard "*.rs"; } | sort -u); test -n "$files"; ! rg -n --pcre2 '\''#\s*\[\s*(?:unsafe\s*\(|no_mangle\b|export_name\b)|\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)|\bstatic\s+mut\b|\bextern\s*(?:"[^\"]*")?\s*\{'\'' $files'`
-14. `git status --short --branch`
+11. `cargo run --offline --locked --bin pisct-mcp -- --help`
+12. `cargo run --offline --locked --bin pisct-mcp -- print-path`
+13. `sh -c 'paths=$(git ls-files | rg -v "^(plans/|no-mcp/)"); test -n "$paths"; ! printf "%s\n" "$paths" | rg "surgeist|Surgeist|SURGEIST"; ! git grep -n -I -e surgeist -e Surgeist -e SURGEIST -- ":!plans/**" ":!no-mcp/**"'`
+14. `sh -c 'test -z "$(git diff --name-only ee3837a1ab47cbc59769a9aef97b69f6ab1a4d8e..HEAD -- no-mcp/)"; test -z "$(git diff --name-only ee3837a1ab47cbc59769a9aef97b69f6ab1a4d8e..HEAD -- plans/ | rg -v "^plans/(specs/p11-pisct-domain-cutover.md|cycles/p11-pisct-domain-cutover-c01-atomic-product-identity.md)$" || true)"'`
+15. `sh -c 'base_version=$(git show ee3837a1ab47cbc59769a9aef97b69f6ab1a4d8e:.codex-plugin/plugin.json | sed -n "s/.*\\\"version\\\": \\\"\\([^\\\"]*\\)\\\".*/\\1/p"); current_version=$(sed -n "s/.*\\\"version\\\": \\\"\\([^\\\"]*\\)\\\".*/\\1/p" .codex-plugin/plugin.json); test "$base_version" != "$current_version"; printf "%s\\n" "$current_version" | rg "^0\\.9\\.0\\+codex\\.[0-9]{14}$"'`
+16. `git diff --check`
+17. `sh -c 'files=$( { git ls-files "*.rs"; git ls-files --others --exclude-standard "*.rs"; } | sort -u); test -n "$files"; ! rg -n --pcre2 '\''#\s*\[\s*(?:unsafe\s*\(|no_mangle\b|export_name\b)|\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)|\bstatic\s+mut\b|\bextern\s*(?:"[^\"]*")?\s*\{'\'' $files'`
+18. `git status --short --branch`
 
 The reviewed candidate is published to the currently configured `origin/main`
 and read back there. The completion handoff records the immutable PISCT candidate
