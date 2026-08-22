@@ -232,8 +232,8 @@ fn reclose_task_in_fresh_order(scenario: &mut LifecycleScenario) -> Result<(), S
 
     for (scope, stage) in [
         (CYCLE, "holistic_cycle_review"),
-        (INITIATIVE, "initiative_sprawl_review"),
-        (PROJECT, "semver_classification"),
+        (INITIATIVE, "initiative_review"),
+        (PROJECT, "project_review"),
     ] {
         let boundary = scenario.next(scope)?;
         require_action(scenario, &boundary, scope, "reviewer", "review", stage)?;
@@ -387,8 +387,8 @@ fn prepare_closed_hierarchy(scenario: &mut LifecycleScenario) -> Result<(), Stri
 
     for (scope, stage) in [
         (CYCLE, "holistic_cycle_review"),
-        (INITIATIVE, "initiative_sprawl_review"),
-        (PROJECT, "semver_classification"),
+        (INITIATIVE, "initiative_review"),
+        (PROJECT, "project_review"),
     ] {
         let boundary = scenario.next(scope)?;
         require_action(scenario, &boundary, scope, "reviewer", "review", stage)?;

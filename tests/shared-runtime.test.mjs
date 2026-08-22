@@ -685,8 +685,8 @@ test("leader and follower execute direct reopen against one closed hierarchy", a
   let projectReview;
   for (const [scope, stage] of [
     ["P01/I01/S01/C01", "holistic_cycle_review"],
-    ["P01/I01", "initiative_sprawl_review"],
-    ["P01", "semver_classification"]
+    ["P01/I01", "initiative_review"],
+    ["P01", "project_review"]
   ]) {
     const review = await checkout(follower, scope);
     assert.equal(review.stage, stage);

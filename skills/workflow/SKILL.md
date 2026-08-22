@@ -164,8 +164,8 @@ again. Do not replace the wait with short polling or reuse a completed identity.
 ## Completion
 
 Follow `references/canonical-gate.md` through planning review, implementation,
-task and containing boundary reviews, initiative sprawl review, SemVer
-classification, deterministic plan generation, and externally authorized
+task and containing boundary reviews, initiative review, project review,
+deterministic plan generation, and externally authorized
 publication. Publication must land the reviewed range on authority `main`, run
 the required checks there, push without rewriting history, read the remote back,
 and prove the expected local and remote state.

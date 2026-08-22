@@ -2050,8 +2050,8 @@ fn review_scope(level: ReviewLevel) -> &'static str {
 fn review_stage(level: ReviewLevel) -> &'static str {
     match level {
         ReviewLevel::Cycle => "holistic_cycle_review",
-        ReviewLevel::Initiative => "initiative_sprawl_review",
-        ReviewLevel::Project => "semver_classification",
+        ReviewLevel::Initiative => "initiative_review",
+        ReviewLevel::Project => "project_review",
         ReviewLevel::Planning => "planning_review",
         ReviewLevel::Task => "task_review",
     }

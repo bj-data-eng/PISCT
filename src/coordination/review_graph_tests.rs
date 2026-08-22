@@ -798,7 +798,7 @@ async fn changes_requested_targets_only_exact_current_tasks() {
              WHERE workspace_id = ? AND invalidated_sequence IS NULL
                AND lifecycle_stage IN (
                    'implementation', 'task_review', 'holistic_cycle_review',
-                   'initiative_sprawl_review', 'semver_classification',
+                   'initiative_review', 'project_review',
                    'generated_planning_snapshot', 'authorized_publication'
                )
              ORDER BY action_id",

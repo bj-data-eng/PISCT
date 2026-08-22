@@ -558,7 +558,7 @@ fn cargo_policy_with_lint_levels(
                 "lint_levels": lint_levels
             },
             "roles": ["reviewer"],
-            "stages": ["initiative_sprawl_review"],
+            "stages": ["initiative_review"],
             "disposition": disposition,
             "working_directory": {"kind": "repository_root"},
             "timeout_ms": 1000,
@@ -1070,7 +1070,7 @@ const LIFECYCLE_STEPS: [LifecycleStep; 8] = [
     },
     LifecycleStep {
         project_stage: LifecycleStage::Implementation,
-        action_stage: LifecycleStage::InitiativeSprawlReview,
+        action_stage: LifecycleStage::InitiativeReview,
         role: CoordinationRole::Reviewer,
         action: StoredActionKind::Review,
         target: "P02/I01",
@@ -1079,7 +1079,7 @@ const LIFECYCLE_STEPS: [LifecycleStep; 8] = [
     },
     LifecycleStep {
         project_stage: LifecycleStage::Implementation,
-        action_stage: LifecycleStage::SemverClassification,
+        action_stage: LifecycleStage::ProjectReview,
         role: CoordinationRole::Reviewer,
         action: StoredActionKind::Review,
         target: "P02",

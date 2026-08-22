@@ -24,7 +24,7 @@ runner determine current membership; this guide does not duplicate a scenario
 registry, case total, digest, or planning ledger.
 
 The fresh-only catalog is `surgeist-agent:coordination:v8`, with compiled digest
-`sha256:a45948e25ae5e551178d251a81a181650c47559a899c4c716bdd6c970406de04`.
+`sha256:b63a85cd149be8a15099263666e6990b6c33ed78efe8c8f481c430f1812a6047`.
 The final MCP `2026-07-28` / RMCP `=3.1.2` contract has exactly one concise or
 structured representation per operation across the exact 28-tool inventory.
 

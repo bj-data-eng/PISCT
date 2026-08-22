@@ -2791,7 +2791,7 @@ fn validate_historical_boundary_accepted(
         accepted_implementation.state = StoredAssignmentState::Accepted;
         expected_derived.push(accepted_implementation);
     }
-    let expected_advance = (decision.action.stage == LifecycleStage::SemverClassification
+    let expected_advance = (decision.action.stage == LifecycleStage::ProjectReview
         && decision.action.action == StoredActionKind::Review
         && decision.action.target_path.kind() == EntityKind::Project)
         .then(|| LifecycleAdvance {
@@ -4030,8 +4030,8 @@ async fn prepare_direct_reopen_receipt(
                     LifecycleStage::Implementation
                         | LifecycleStage::TaskReview
                         | LifecycleStage::HolisticCycleReview
-                        | LifecycleStage::InitiativeSprawlReview
-                        | LifecycleStage::SemverClassification
+                        | LifecycleStage::InitiativeReview
+                        | LifecycleStage::ProjectReview
                         | LifecycleStage::GeneratedPlanningSnapshot
                         | LifecycleStage::AuthorizedPublication
                 ))
@@ -9731,7 +9731,7 @@ async fn seed_planned_actions(
             review_generation,
             CoordinationRole::Reviewer,
             StoredActionKind::Review,
-            LifecycleStage::InitiativeSprawlReview,
+            LifecycleStage::InitiativeReview,
             7,
             Some(snapshot.id.clone()),
             Some(snapshot.digest.clone()),
@@ -9751,7 +9751,7 @@ async fn seed_planned_actions(
         project_review_generation,
         CoordinationRole::Reviewer,
         StoredActionKind::Review,
-        LifecycleStage::SemverClassification,
+        LifecycleStage::ProjectReview,
         8,
         Some(snapshot.id.clone()),
         Some(snapshot.digest.clone()),
@@ -11010,8 +11010,8 @@ fn is_boundary_review(action: &ActionRecord) -> bool {
             action.stage,
             LifecycleStage::TaskReview
                 | LifecycleStage::HolisticCycleReview
-                | LifecycleStage::InitiativeSprawlReview
-                | LifecycleStage::SemverClassification
+                | LifecycleStage::InitiativeReview
+                | LifecycleStage::ProjectReview
         )
 }
 
@@ -12463,8 +12463,8 @@ fn action_is_current_for_project_stage(
                 LifecycleStage::Implementation,
                 LifecycleStage::TaskReview
                     | LifecycleStage::HolisticCycleReview
-                    | LifecycleStage::InitiativeSprawlReview
-                    | LifecycleStage::SemverClassification
+                    | LifecycleStage::InitiativeReview
+                    | LifecycleStage::ProjectReview
             )
         )
 }
@@ -12612,8 +12612,8 @@ async fn lifecycle_advance_after(
         LifecycleStage::Implementation => false,
         LifecycleStage::TaskReview
         | LifecycleStage::HolisticCycleReview
-        | LifecycleStage::InitiativeSprawlReview
-        | LifecycleStage::SemverClassification => false,
+        | LifecycleStage::InitiativeReview
+        | LifecycleStage::ProjectReview => false,
         LifecycleStage::PlanningReview => action.state == StoredAssignmentState::Accepted,
         LifecycleStage::GeneratedPlanningSnapshot | LifecycleStage::AuthorizedPublication => {
             action.state == StoredAssignmentState::Accepted
@@ -12693,9 +12693,9 @@ const fn next_lifecycle_stage(stage: LifecycleStage) -> Option<LifecycleStage> {
         LifecycleStage::PlanningReview => Some(LifecycleStage::Implementation),
         LifecycleStage::Implementation => Some(LifecycleStage::HolisticCycleReview),
         LifecycleStage::TaskReview => Some(LifecycleStage::HolisticCycleReview),
-        LifecycleStage::HolisticCycleReview => Some(LifecycleStage::InitiativeSprawlReview),
-        LifecycleStage::InitiativeSprawlReview => Some(LifecycleStage::SemverClassification),
-        LifecycleStage::SemverClassification => Some(LifecycleStage::GeneratedPlanningSnapshot),
+        LifecycleStage::HolisticCycleReview => Some(LifecycleStage::InitiativeReview),
+        LifecycleStage::InitiativeReview => Some(LifecycleStage::ProjectReview),
+        LifecycleStage::ProjectReview => Some(LifecycleStage::GeneratedPlanningSnapshot),
         LifecycleStage::GeneratedPlanningSnapshot => Some(LifecycleStage::AuthorizedPublication),
         LifecycleStage::AuthorizedPublication => Some(LifecycleStage::Complete),
         LifecycleStage::Complete => None,
@@ -13917,8 +13917,8 @@ pub(super) const fn stage_text(stage: LifecycleStage) -> &'static str {
         LifecycleStage::Implementation => "implementation",
         LifecycleStage::TaskReview => "task_review",
         LifecycleStage::HolisticCycleReview => "holistic_cycle_review",
-        LifecycleStage::InitiativeSprawlReview => "initiative_sprawl_review",
-        LifecycleStage::SemverClassification => "semver_classification",
+        LifecycleStage::InitiativeReview => "initiative_review",
+        LifecycleStage::ProjectReview => "project_review",
         LifecycleStage::GeneratedPlanningSnapshot => "generated_planning_snapshot",
         LifecycleStage::AuthorizedPublication => "authorized_publication",
         LifecycleStage::Complete => "complete",
@@ -13933,8 +13933,8 @@ pub(super) fn parse_stage(value: &str) -> Result<LifecycleStage, LifecycleError>
         "implementation" => Ok(LifecycleStage::Implementation),
         "task_review" => Ok(LifecycleStage::TaskReview),
         "holistic_cycle_review" => Ok(LifecycleStage::HolisticCycleReview),
-        "initiative_sprawl_review" => Ok(LifecycleStage::InitiativeSprawlReview),
-        "semver_classification" => Ok(LifecycleStage::SemverClassification),
+        "initiative_review" => Ok(LifecycleStage::InitiativeReview),
+        "project_review" => Ok(LifecycleStage::ProjectReview),
         "generated_planning_snapshot" => Ok(LifecycleStage::GeneratedPlanningSnapshot),
         "authorized_publication" => Ok(LifecycleStage::AuthorizedPublication),
         "complete" => Ok(LifecycleStage::Complete),
@@ -14087,8 +14087,8 @@ impl From<LifecycleStage> for LifecycleStageInput {
             LifecycleStage::Implementation => Self::Implementation,
             LifecycleStage::TaskReview => Self::TaskReview,
             LifecycleStage::HolisticCycleReview => Self::HolisticCycleReview,
-            LifecycleStage::InitiativeSprawlReview => Self::InitiativeSprawlReview,
-            LifecycleStage::SemverClassification => Self::SemverClassification,
+            LifecycleStage::InitiativeReview => Self::InitiativeReview,
+            LifecycleStage::ProjectReview => Self::ProjectReview,
             LifecycleStage::GeneratedPlanningSnapshot => Self::GeneratedPlanningSnapshot,
             LifecycleStage::AuthorizedPublication => Self::AuthorizedPublication,
             LifecycleStage::Complete => Self::Complete,

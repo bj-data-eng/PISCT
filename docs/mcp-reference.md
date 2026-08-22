@@ -6,7 +6,7 @@ are reexported by [`src/lib.rs`](../src/lib.rs). Every tool schema is fully
 inlined before discovery.
 
 The fresh-only store contract is `surgeist-agent:coordination:v8` with compiled
-digest `sha256:a45948e25ae5e551178d251a81a181650c47559a899c4c716bdd6c970406de04`.
+digest `sha256:b63a85cd149be8a15099263666e6990b6c33ed78efe8c8f481c430f1812a6047`.
 Pre-P09 databases have no migration, reset, or compatibility alias.
 
 ## Stateless Protocol

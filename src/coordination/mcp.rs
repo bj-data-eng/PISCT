@@ -773,8 +773,8 @@ impl SubmissionMutationDecision {
                 | LifecycleStage::Implementation
                 | LifecycleStage::TaskReview
                 | LifecycleStage::HolisticCycleReview
-                | LifecycleStage::InitiativeSprawlReview
-                | LifecycleStage::SemverClassification
+                | LifecycleStage::InitiativeReview
+                | LifecycleStage::ProjectReview
                 | LifecycleStage::GeneratedPlanningSnapshot
                 | LifecycleStage::AuthorizedPublication
                 | LifecycleStage::Complete => Self::ReturnAndRelease,
@@ -790,8 +790,8 @@ impl SubmissionMutationDecision {
                     | LifecycleStage::Implementation
                     | LifecycleStage::TaskReview
                     | LifecycleStage::HolisticCycleReview
-                    | LifecycleStage::InitiativeSprawlReview
-                    | LifecycleStage::SemverClassification
+                    | LifecycleStage::InitiativeReview
+                    | LifecycleStage::ProjectReview
                     | LifecycleStage::Complete => Self::CompleteAndRelease,
                 },
             },
@@ -3299,8 +3299,8 @@ impl CoordinationService {
                     action.stage,
                     LifecycleStage::TaskReview
                         | LifecycleStage::HolisticCycleReview
-                        | LifecycleStage::InitiativeSprawlReview
-                        | LifecycleStage::SemverClassification
+                        | LifecycleStage::InitiativeReview
+                        | LifecycleStage::ProjectReview
                 );
             if !is_boundary_review {
                 return Err(invalid(
@@ -3337,8 +3337,8 @@ impl CoordinationService {
                     action.stage,
                     LifecycleStage::TaskReview
                         | LifecycleStage::HolisticCycleReview
-                        | LifecycleStage::InitiativeSprawlReview
-                        | LifecycleStage::SemverClassification
+                        | LifecycleStage::InitiativeReview
+                        | LifecycleStage::ProjectReview
                 );
             if !is_boundary_review {
                 return Err(invalid(
@@ -3380,8 +3380,8 @@ impl CoordinationService {
                 LifecycleStage::PlanningReview
                     | LifecycleStage::TaskReview
                     | LifecycleStage::HolisticCycleReview
-                    | LifecycleStage::InitiativeSprawlReview
-                    | LifecycleStage::SemverClassification
+                    | LifecycleStage::InitiativeReview
+                    | LifecycleStage::ProjectReview
             );
         let planning_review = action.stage == LifecycleStage::PlanningReview;
 

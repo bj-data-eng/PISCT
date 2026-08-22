@@ -444,7 +444,7 @@ async fn coherent_fixture_receipt(
                AND action.target_path IN (SELECT value FROM json_each(?))
                AND action.lifecycle_stage IN (
                    'implementation', 'task_review', 'holistic_cycle_review',
-                   'initiative_sprawl_review', 'semver_classification',
+                   'initiative_review', 'project_review',
                    'generated_planning_snapshot', 'authorized_publication'
                )
              ORDER BY action.target_path, action.generation, action.action_id",

@@ -273,8 +273,8 @@ pub(super) fn run() -> Result<(), String> {
             "review",
             "holistic_cycle_review",
         ),
-        ("P01/I01", "reviewer", "review", "initiative_sprawl_review"),
-        ("P01", "reviewer", "review", "semver_classification"),
+        ("P01/I01", "reviewer", "review", "initiative_review"),
+        ("P01", "reviewer", "review", "project_review"),
     ] {
         let boundary = checkout_scope_from(&mut scenario, &second_worktree, scope)?;
         require_action(&scenario, &boundary, role, operation, expected_stage)?;

@@ -1995,10 +1995,7 @@ fn action_stage_is_current(project_stage: &str, action_stage: &str) -> bool {
         || (project_stage == "implementation"
             && matches!(
                 action_stage,
-                "task_review"
-                    | "holistic_cycle_review"
-                    | "initiative_sprawl_review"
-                    | "semver_classification"
+                "task_review" | "holistic_cycle_review" | "initiative_review" | "project_review"
             ))
 }
 

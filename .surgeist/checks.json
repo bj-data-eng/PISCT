@@ -125,7 +125,7 @@
         ]
       },
       "roles": ["reviewer", "coordinator"],
-      "stages": ["initiative_sprawl_review"],
+      "stages": ["initiative_review"],
       "disposition": "advisory",
       "working_directory": {
         "kind": "repository_root"

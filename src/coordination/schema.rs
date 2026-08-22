@@ -983,8 +983,8 @@ CREATE TABLE coordination_project_planning_projection (
         resume_stage IS NULL
         OR resume_stage IN (
             'directive', 'authored_planning', 'planning_review', 'implementation',
-            'task_review', 'holistic_cycle_review', 'initiative_sprawl_review',
-            'semver_classification', 'generated_planning_snapshot',
+            'task_review', 'holistic_cycle_review', 'initiative_review',
+            'project_review', 'generated_planning_snapshot',
             'authorized_publication', 'complete'
         )
     ),

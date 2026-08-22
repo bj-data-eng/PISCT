@@ -114,7 +114,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x7ac4_1ff2_9d3d_d2e1,
+        0x1876_6dfd_61f0_092e,
         0x68b6_0419_3c8e_a2cc,
     ),
     expected_tool(
@@ -168,7 +168,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         false,
         false,
-        0xb798_7c5f_a0f4_ad4e,
+        0x0edb_50a8_eaad_eb64,
         0x874a_96bd_ca4c_21c5,
     ),
     expected_tool(
@@ -177,7 +177,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x7e45_0393_0112_79e5,
+        0x6411_b483_a867_c95e,
         0x8a99_ac48_220f_1b59,
     ),
     expected_tool(
@@ -267,7 +267,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0xe34f_b9e6_f68b_593c,
+        0x3a7d_d248_6c61_9beb,
         0x9382_d64d_2758_3f2a,
     ),
     expected_tool(
@@ -294,7 +294,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0xfa22_f1f8_864a_c016,
+        0xa1d9_48d2_cce2_7749,
         0x97d0_1e4e_4260_a2c0,
     ),
 ];

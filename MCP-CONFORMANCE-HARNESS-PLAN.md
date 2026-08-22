@@ -559,8 +559,8 @@ Cover the complete path from accepted planning through:
 
 - implementation and immediate task reviews;
 - holistic cycle review;
-- initiative sprawl review;
-- SemVer classification;
+- initiative review;
+- project review;
 - generated planning snapshot;
 - authorized publication; and
 - complete.

@@ -15,7 +15,7 @@
 ### Current evidence and authority
 
 - Authority `main`, `origin/main`, and cycle base are identical. P09-C02 and P09-C06 and all of their declared predecessors are published and remotely verified.
-- The exact greenfield catalog is `surgeist-agent:coordination:v8` with digest `sha256:a45948e25ae5e551178d251a81a181650c47559a899c4c716bdd6c970406de04`; the compiled MCP inventory has 28 tools; RMCP is `=3.1.2` with only `server|macros|transport-io|schemars`; MCP is `2026-07-28`.
+- The exact greenfield catalog is `surgeist-agent:coordination:v8` with digest `sha256:b63a85cd149be8a15099263666e6990b6c33ed78efe8c8f481c430f1812a6047`; the compiled MCP inventory has 28 tools; RMCP is `=3.1.2` with only `server|macros|transport-io|schemars`; MCP is `2026-07-28`.
 - Most P09 tool contracts already have their final representation. Remaining `ReadFormat` authority is concentrated in dashboard opening and private legacy document/dashboard adapters, while inactive conformance helpers and reference text still encode obsolete `format` calls or dual-output assumptions.
 - Dashboard projections already expose issues, review/declaration readiness, and direct-reopen reconciliation facts. C07 proves their complete bounded current read model and removes any duplicate, stale, or mutation-shaped presentation residue.
 

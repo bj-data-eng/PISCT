@@ -155,7 +155,7 @@ dependency_feature_effect: <none or exact delta/matrix>
 generated_artifact_effect: <none or root-owned follow-up>
 docs_examples_effect: <none or details>
 unsafe_check: no Surgeist-owned unsafe
-initiative_sprawl_review:
+initiative_review:
   status: <not-final | CLEAN | REPORT>
   reviewed_sha: <full final-cycle candidate SHA or not applicable>
   parent_reviewer_id: <fresh parent ID or not applicable>

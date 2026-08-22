@@ -181,7 +181,7 @@ async fn direct_publication_attestation_rejects_a_non_frozen_snapshot_without_wr
                     ?, '{}', 1, NULL, 10000
              FROM coordination_action_projection
              WHERE workspace_id = ? AND target_path = ?
-               AND action_kind = 'review' AND lifecycle_stage = 'semver_classification'
+               AND action_kind = 'review' AND lifecycle_stage = 'project_review'
                AND invalidated_sequence IS NULL",
             vec![
                 Value::Text(format!("sha256:{}", "d".repeat(64))),
