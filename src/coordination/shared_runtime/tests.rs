@@ -28,6 +28,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
+use crate::coordination::protocol_transport::BoundedLineReader;
 use crate::coordination::runtime::CoordinationRuntimeConfig;
 use crate::coordination::store::RetainedRepositoryMutationDiagnostic;
 

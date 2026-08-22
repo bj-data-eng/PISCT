@@ -1,4 +1,9 @@
-use std::sync::Arc;
+use std::{
+    io,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+};
 
 use rmcp::{
     RoleServer,
@@ -10,12 +15,14 @@ use serde::de::Visitor;
 
 use super::request_workspace::{admit_request_meta_value, validate_cancelled_notification_params};
 use tokio::{
-    io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader},
+    io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader, ReadBuf},
     sync::Mutex,
 };
 
+const MAX_MCP_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
+
 pub(super) struct StatelessIoTransport<R, W> {
-    read: BufReader<R>,
+    read: BufReader<BoundedLineReader<R>>,
     line: Vec<u8>,
     write: Arc<Mutex<Option<W>>>,
 }
@@ -27,7 +34,7 @@ where
 {
     pub(super) fn new(read: R, write: W) -> Self {
         Self {
-            read: BufReader::new(read),
+            read: BufReader::new(BoundedLineReader::new(read, MAX_MCP_MESSAGE_BYTES)),
             line: Vec::new(),
             write: Arc::new(Mutex::new(Some(write))),
         }
@@ -66,6 +73,13 @@ where
                 Ok(raw) => raw,
                 Err(_) => {
                     self.line.clear();
+                    let error = TxJsonRpcMessage::<RoleServer>::error(
+                        ErrorData::parse_error("Parse error", None),
+                        None,
+                    );
+                    if write_message(Arc::clone(&self.write), error).await.is_err() {
+                        return None;
+                    }
                     continue;
                 }
             };
@@ -126,6 +140,60 @@ where
             write.shutdown().await?;
         }
         Ok(())
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct BoundedLineReader<R> {
+    inner: R,
+    bytes_since_newline: usize,
+    max_line_bytes: usize,
+}
+
+impl<R> BoundedLineReader<R> {
+    pub(super) const fn new(inner: R, max_line_bytes: usize) -> Self {
+        Self {
+            inner,
+            bytes_since_newline: 0,
+            max_line_bytes,
+        }
+    }
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for BoundedLineReader<R> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        output: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        if output.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        let mut scratch = [0_u8; 8192];
+        let writable = output.remaining().min(scratch.len());
+        let mut scratch_buffer = ReadBuf::new(&mut scratch[..writable]);
+        match Pin::new(&mut this.inner).poll_read(context, &mut scratch_buffer) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+            Poll::Ready(Ok(())) => {
+                for byte in scratch_buffer.filled() {
+                    if *byte == b'\n' {
+                        this.bytes_since_newline = 0;
+                    } else {
+                        this.bytes_since_newline = this.bytes_since_newline.saturating_add(1);
+                        if this.bytes_since_newline > this.max_line_bytes {
+                            return Poll::Ready(Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "shared MCP message exceeds its byte bound",
+                            )));
+                        }
+                    }
+                }
+                output.put_slice(scratch_buffer.filled());
+                Poll::Ready(Ok(()))
+            }
+        }
     }
 }
 

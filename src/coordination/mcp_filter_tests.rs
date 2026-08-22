@@ -35,6 +35,11 @@ pub(super) mod protocol_admission {
     async fn cancellation_uses_distinct_notification_metadata() {
         crate::coordination::mcp::tests::protocol_admission::verify_cancellation_uses_distinct_notification_metadata().await;
     }
+
+    #[tokio::test]
+    async fn malformed_json_returns_parse_error_and_preserves_session() {
+        crate::coordination::mcp::tests::protocol_admission::verify_malformed_json_returns_parse_error_and_preserves_session().await;
+    }
 }
 
 pub(super) mod workspace_admission {

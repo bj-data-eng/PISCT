@@ -3,13 +3,7 @@ mod leader;
 #[cfg(test)]
 mod tests;
 
-use std::{
-    fmt, io,
-    pin::Pin,
-    sync::Arc,
-    task::{Context, Poll},
-    time::Duration,
-};
+use std::{fmt, io, sync::Arc, time::Duration};
 
 pub(super) use authority::RuntimeLease;
 #[cfg(not(windows))]
@@ -22,7 +16,7 @@ use authority::{
 use authority::{normalize_database_candidate_path, validate_windows_user_local_database};
 use leader::{LeaderRuntime, PeerShutdownDeadlines, PeerTaskSetExit};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf},
+    io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::{Semaphore, oneshot, watch},
     task::JoinSet,
@@ -38,7 +32,6 @@ use super::{
 const RUNTIME_SCHEMA: u32 = 1;
 const RUNTIME_PROTOCOL: &str = "SURGEIST-COORDINATION";
 const MAX_HANDSHAKE_BYTES: usize = 512;
-const MAX_MCP_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_RUNTIME_CONNECTIONS: usize = 32;
 // The election window must cover the old generation's full five-second owned
 // shutdown before declaring the shared runtime unavailable.
@@ -389,7 +382,6 @@ async fn serve_authenticated_peer(
     #[cfg(test)]
     peer_control.pause_after_authentication().await;
     let (read, write) = stream.into_split();
-    let read = BoundedLineReader::new(read, MAX_MCP_MESSAGE_BYTES);
     let running = service
         .serve((read, write))
         .await
@@ -409,60 +401,6 @@ async fn serve_authenticated_peer(
                 .await
                 .map(|_| ())
                 .map_err(|error| SharedRuntimeError::Mcp(error.to_string()))
-        }
-    }
-}
-
-#[derive(Debug)]
-struct BoundedLineReader<R> {
-    inner: R,
-    bytes_since_newline: usize,
-    max_line_bytes: usize,
-}
-
-impl<R> BoundedLineReader<R> {
-    const fn new(inner: R, max_line_bytes: usize) -> Self {
-        Self {
-            inner,
-            bytes_since_newline: 0,
-            max_line_bytes,
-        }
-    }
-}
-
-impl<R: AsyncRead + Unpin> AsyncRead for BoundedLineReader<R> {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        context: &mut Context<'_>,
-        output: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let this = self.get_mut();
-        if output.remaining() == 0 {
-            return Poll::Ready(Ok(()));
-        }
-        let mut scratch = [0_u8; 8192];
-        let writable = output.remaining().min(scratch.len());
-        let mut scratch_buffer = ReadBuf::new(&mut scratch[..writable]);
-        match Pin::new(&mut this.inner).poll_read(context, &mut scratch_buffer) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
-            Poll::Ready(Ok(())) => {
-                for byte in scratch_buffer.filled() {
-                    if *byte == b'\n' {
-                        this.bytes_since_newline = 0;
-                    } else {
-                        this.bytes_since_newline = this.bytes_since_newline.saturating_add(1);
-                        if this.bytes_since_newline > this.max_line_bytes {
-                            return Poll::Ready(Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "shared MCP message exceeds its byte bound",
-                            )));
-                        }
-                    }
-                }
-                output.put_slice(scratch_buffer.filled());
-                Poll::Ready(Ok(()))
-            }
         }
     }
 }
