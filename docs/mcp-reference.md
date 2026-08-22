@@ -5,8 +5,8 @@ live in [`src/coordination/mcp.rs`](../src/coordination/mcp.rs); public request 
 are reexported by [`src/lib.rs`](../src/lib.rs). Every tool schema is fully
 inlined before discovery.
 
-The fresh-only store contract is `surgeist-agent:coordination:v8` with compiled
-digest `sha256:b63a85cd149be8a15099263666e6990b6c33ed78efe8c8f481c430f1812a6047`.
+The fresh-only store contract is `pisct:coordination:v8` with compiled
+digest `sha256:de7c07be2e8b4b022b9844dfed5fbcdbe3aa03c47c1c9e6f0c3987c018e37d7b`.
 Pre-P09 databases have no migration, reset, or compatibility alias.
 
 ## Stateless Protocol
@@ -36,9 +36,9 @@ result, with object field order immaterial:
   },
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
-      "name": "surgeist-agent-coordination",
-      "version": "0.8.0",
-      "title": "Surgeist Coordination Plane",
+      "name": "pisct-coordination",
+      "version": "0.9.0",
+      "title": "PISCT Coordination Plane",
       "description": "Local path-driven role coordination and verification"
     }
   },
@@ -66,7 +66,7 @@ exactly `{"requested":"received-version","supported":["2026-07-28"]}`, where
 `MissingRequiredClientCapability` (`-32021`) case.
 
 Discovery, `tools/list`, `resources/list`, read of
-`ui://surgeist/dashboard-launcher.html`, `commit_validate`, and `tool_help` are
+`ui://pisct/dashboard-launcher.html`, `commit_validate`, and `tool_help` are
 context-free after request-metadata admission. Every other tool independently requires
 the one-worktree product metadata described below. A valid earlier call
 supplies nothing to a later request.
@@ -107,7 +107,7 @@ resource/list results also carry `ttlMs: 0` and `cacheScope: "private"`.
 | `issue_read` | Read one issue's complete current content, mutation guard, and bounded immutable activity. |
 | `issue_update` | Atomically apply one bounded ordered issue update batch after complete authority and receipt preflight. |
 | `git_evidence` | Read one selected direct or recursive captured Git aggregation. |
-| `commit_validate` | Validate a Surgeist commit message without reading Git or Turso. |
+| `commit_validate` | Validate a PISCT commit message without reading Git or Turso. |
 | `dashboard_open` | Return the service-owned loopback dashboard URL. |
 | `tool_help` | Describe one operation from the exact finalized MCP router. |
 | `admin_correct` | Apply one modeled recovery transition. |
@@ -137,7 +137,7 @@ prompts are also concise-only. Recovery status, verification, dashboard reads,
 and generation apply stay structured-only.
 
 For development of this crate, pass one operation name followed by `--help` to
-`surgeist-agent-mcp`. The binary renders the same compact contract without
+`pisct-mcp`. The binary renders the same compact contract without
 opening Turso or starting the runtime. An operation name without `--help` is
 rejected.
 
@@ -491,7 +491,7 @@ cannot become eligible from an unreviewed completion.
 The server advertises one MCP application resource:
 
 ```text
-ui://surgeist/dashboard-launcher.html
+ui://pisct/dashboard-launcher.html
 ```
 
 Its MIME type is `text/html;profile=mcp-app`. `dashboard_open` carries the

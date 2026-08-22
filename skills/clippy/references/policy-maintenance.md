@@ -1,4 +1,4 @@
-# Surgeist Clippy Policy Maintenance
+# PISCT Clippy Policy Maintenance
 
 This reference owns initial baseline creation, per-crate evaluation, retained
 evidence, steady-state use, and catalog-diff maintenance. The invoking
@@ -21,7 +21,7 @@ There is no `scoped` class, audit class, rejection class, or special historical
 class.
 
 The adopted Cargo and Clippy settings own current per-crate values. A future
-universal Surgeist baseline may own shared minimum classifications only after
+universal PISCT baseline may own shared minimum classifications only after
 every affected crate has a current comparable evaluation. Local policy may be
 stricter but cannot silently weaken a universal row.
 

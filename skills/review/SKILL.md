@@ -1,9 +1,9 @@
 ---
 name: review
-description: Use when acting as a Surgeist planning, task, holistic-boundary, adjudication, root-integration, or instruction-consistency reviewer for one canonical action path. Consumes a frozen reviewer prompt, applies the matching rubric read-only, and returns verification evidence without coordinating, implementing, or publishing.
+description: Use when acting as a PISCT planning, task, holistic-boundary, adjudication, root-integration, or instruction-consistency reviewer for one canonical action path. Consumes a frozen reviewer prompt, applies the matching rubric read-only, and returns verification evidence without coordinating, implementing, or publishing.
 ---
 
-# Surgeist Review
+# PISCT Review
 
 Review exactly one canonical action path under the checked-in profile selected by
 the coordinator.
@@ -29,12 +29,12 @@ the coordinator.
 
 | Profile | Scope |
 | --- | --- |
-| `surgeist-planning-reviewer` | one planning snapshot or document action |
-| `surgeist-task-reviewer` | one task's complete derived implementation span |
-| `surgeist-holistic-reviewer` | one complete composed cycle, initiative, or project boundary span |
-| `surgeist-root-integration-reviewer` | one root integration range |
-| `surgeist-adjudicator` | one disputed finding |
-| `surgeist-instruction-reviewer` | one instruction-system change |
+| `pisct-planning-reviewer` | one planning snapshot or document action |
+| `pisct-task-reviewer` | one task's complete derived implementation span |
+| `pisct-holistic-reviewer` | one complete composed cycle, initiative, or project boundary span |
+| `pisct-root-integration-reviewer` | one root integration range |
+| `pisct-adjudicator` | one disputed finding |
+| `pisct-instruction-reviewer` | one instruction-system change |
 
 ## Review
 

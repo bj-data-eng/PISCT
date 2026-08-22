@@ -1,6 +1,6 @@
-# Surgeist Agent Skill Maintenance
+# PISCT Skill Maintenance
 
-Use this protocol when changing the `surgeist-agent` plugin or any of its focused
+Use this protocol when changing the `pisct` plugin or any of its focused
 skills. It validates decisions and workflow outcomes from canonical text rather
 than preferred wording.
 
@@ -16,7 +16,7 @@ Classify every proposed edit before making it:
 
 Treat an edit as behavioral when uncertain. Every edit receives deterministic
 validation. Behavioral or structural instruction-system changes also receive an
-independent `surgeist-instruction-reviewer` review. Editorial-only spelling or
+independent `pisct-instruction-reviewer` review. Editorial-only spelling or
 formatting changes require deterministic validation without independent review.
 Canonical planning artifacts, implementation/coding ranges, and completed
 initiatives retain their separate role-specific reviews at their owning gates.
@@ -104,10 +104,10 @@ Run all applicable checks:
    review, Clippy policy, modeling, repository-guide, Git-commit, and
    initiative-version tasks trigger their focused skills;
 3. validate every `agents/openai.yaml` and require its default prompt to invoke
-   that directory's fully qualified `$surgeist-agent:<skill>` name;
+   that directory's fully qualified `$pisct:<skill>` name;
 4. confirm every custom worker and reviewer profile invokes its focused skill,
-   including the distinct `surgeist-sprawl-reviewer` parent and
-   `surgeist-sprawl-sub-reviewer` leaf; require their checked-in review
+   including the distinct `pisct-sprawl-reviewer` parent and
+   `pisct-sprawl-sub-reviewer` leaf; require their checked-in review
    configuration, one-level parent-to-leaf delegation only, and behaviorally
    read-only parent, leaf, and instruction-reviewer roles despite
    command-capable reviewer sandboxes;
@@ -125,7 +125,7 @@ Run all applicable checks:
 ## 7. Review Boundary
 
 After deterministic validation, dispatch the mandatory
-`surgeist-instruction-reviewer` for every behavioral or structural instruction
+`pisct-instruction-reviewer` for every behavioral or structural instruction
 change. Give it the inputs required by
 [`review-rubrics.md`](review-rubrics.md#10-instruction-consistency-review-rubric)
 and require the canonical result owned by

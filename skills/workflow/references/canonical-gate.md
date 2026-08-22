@@ -1,4 +1,4 @@
-# Canonical Surgeist Delivery Gate
+# Canonical PISCT Delivery Gate
 
 ## Contents
 
@@ -9,7 +9,7 @@
 5. Boundary review and correction
 6. Landing and publication
 7. Initiative closure
-8. Root integration
+8. Integration-root work
 9. Recovery and completion
 
 ## 1. Authority And Scope
@@ -103,7 +103,7 @@ Reviewer sandboxes may execute checks but review behavior remains read-only.
 ## 4. Implementation And Task Review
 
 Every implementation, focused correction, or authorized diagnostic change uses a
-fresh `surgeist-worker` governed by `$surgeist-agent:worker`.
+fresh `pisct-worker` governed by `$pisct:worker`.
 
 1. The worker calls `worker_prompt`, verifies the frozen Git basis and scope, and
    reads only task-local repository guidance.
@@ -111,18 +111,18 @@ fresh `surgeist-worker` governed by `$surgeist-agent:worker`.
    complete GREEN. Documentation, mechanical configuration, and generated output
    use their authoritative deterministic check.
 3. The worker runs every envelope check with already-present tooling in offline,
-   locked, frozen, or no-fetch mode. Required Clippy diagnostics are fixed;
-   Advisory output and review markers are inspected under the repository policy.
-   No role changes lint policy merely to pass.
+   locked, frozen, or no-fetch mode. For Rust repositories with configured
+   Clippy policy, Required diagnostics are fixed and Advisory output and review
+   markers are inspected. No role changes lint policy merely to pass.
 4. The worker calls `worker_verify`, inspects the complete diff and status,
-   validates one logical authored commit through `$surgeist-agent:git-commits`,
+   validates one logical authored commit through `$pisct:git-commits`,
    and returns the envelope's result. It never pushes or mutates the plane.
 5. The coordinator validates the returned context and invokes
    `coordinator_verify` when persisted coordinator-gate evidence is required.
    `coordinator_submit` reopens the reserved worktree, validates ancestry and
    exact write scope, and derives changed paths, commits, parents, trees, and
    attribution. Agents do not supply those facts.
-6. A fresh `surgeist-task-reviewer` receives only the canonical task-review path,
+6. A fresh `pisct-task-reviewer` receives only the canonical task-review path,
    calls `reviewer_prompt`, verifies the plane-derived task span in Git, applies
    the task rubric, calls `reviewer_verify`, and returns its frozen contract.
 7. Any actionable finding returns to a fresh worker for the smallest complete
@@ -152,7 +152,7 @@ recursive Git evidence. A sequence receives planning review of its frozen graph
 candidate but is never an additional boundary/code-review level.
 
 For each cycle, initiative, or project boundary, dispatch a fresh
-`surgeist-holistic-reviewer` with only the canonical review path. The reviewer
+`pisct-holistic-reviewer` with only the canonical review path. The reviewer
 calls `reviewer_prompt`, verifies the supplied Git evidence, reviews the exact
 composed result against that boundary contract, reruns required checks, and calls
 `reviewer_verify`.
@@ -167,7 +167,7 @@ Any actionable finding is not clean:
 4. repeat each invalidated containing boundary review with a fresh holistic
    reviewer over its updated complete evidence.
 
-A disputed finding goes to a fresh `surgeist-adjudicator` at its canonical
+A disputed finding goes to a fresh `pisct-adjudicator` at its canonical
 review-action path. The adjudicator decides only that finding against the
 original evidence and rubric; it does not implement or replace the complete
 review.
@@ -206,15 +206,15 @@ they are no longer needed and contain no unique work.
 After the initiative boundary review is accepted and its final cycle evidence is
 published and read back:
 
-1. Dispatch the fresh `surgeist-sprawl-reviewer` at the initiative's canonical
-   sprawl action. It reviews the complete owning crate read-only, may delegate
-   only bounded evidence partitions to fresh `surgeist-sprawl-sub-reviewer`
+1. Dispatch the fresh `pisct-sprawl-reviewer` at the initiative's canonical
+   sprawl action. It reviews the complete owning repository read-only, may delegate
+   only bounded evidence partitions to fresh `pisct-sprawl-sub-reviewer`
    profiles, and returns one reconciled result through the frozen reviewer
    contract. Opportunities are intake evidence; correctness escalations return to
    a newly planned and reviewed cycle.
-2. Use `$surgeist-agent:versioning` for the plane-selected SemVer action. Cargo is
-   authoritative; synchronize the lockfile and plugin manifest when applicable.
-   Any non-version change returns to the implementation gate.
+2. Use `$pisct:versioning` for the plane-selected SemVer action. Resolve version
+   authority and coupled lockfiles or plugin manifests from current repository
+   policy. Any non-version change returns to the implementation gate.
 3. Run the complete final checks and use the externally attested publication
    transition for the version commit.
 4. Generate the final reviewed planning snapshot deterministically and verify
@@ -223,18 +223,20 @@ published and read back:
    lifecycle action after publication readback and all dependent evidence remain
    current.
 
-## 8. Root Integration
+## 8. Integration-Root Work
 
-A leaf returns a candidate only after its authority `main` publication is
-read back and the commit is fetchable. Root integration is a separate root
-project/cycle unless already in the coordinator envelope.
+When current committed evidence establishes an integration repository, a source
+repository returns a candidate only after its authority `main` publication is
+read back and the commit is fetchable. Integration-root work is a separate
+owning-repository project/cycle unless already in the coordinator envelope.
 
-The root coordinator validates the immutable leaf candidate, updates only
-root-owned adapters, gitlinks, integration tests, and generated API artifacts,
-and uses normal worker/task-review gates for behavior changes. A fresh
-`surgeist-root-integration-reviewer` reviews the exact root integration span,
-followed by a fresh holistic reviewer for the complete root cycle. Root
-publication then follows the same attestation and readback requirements.
+The integration coordinator validates each immutable candidate and changes only
+artifacts that current policy assigns to the integration repository, such as
+adapters, dependency pins, integration tests, or generated outputs. Normal
+worker/task-review gates apply to behavior changes. A fresh
+`pisct-root-integration-reviewer` reviews the exact integration-root span,
+followed by a fresh holistic reviewer for the complete owning cycle. Publication
+then follows the same attestation and readback requirements.
 
 Use `handoff-contracts.md` for durable cross-repository payloads. The plane's
 prompt and submission paths carry their current lifecycle; agents do not maintain

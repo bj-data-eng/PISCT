@@ -11,7 +11,7 @@ Generation preview remains side-effect-free concise text and apply stays
 an exact-basis structured mutation. Status concerns and prompts use their
 specified concise-only forms; recovery and verification remain structured-only.
 
-The conformance harness starts the production `surgeist-agent-mcp serve`
+The conformance harness starts the production `pisct-mcp serve`
 binary, speaks JSON-RPC over stdio, supplies real caller metadata, and observes
 coordination state only through public MCP responses. It creates isolated local
 Turso storage, Git repositories, and child processes for each case. Harness
@@ -23,8 +23,8 @@ The running router and public behavior are authority. Scenario source and the
 runner determine current membership; this guide does not duplicate a scenario
 registry, case total, digest, or planning ledger.
 
-The fresh-only catalog is `surgeist-agent:coordination:v8`, with compiled digest
-`sha256:b63a85cd149be8a15099263666e6990b6c33ed78efe8c8f481c430f1812a6047`.
+The fresh-only catalog is `pisct:coordination:v8`, with compiled digest
+`sha256:de7c07be2e8b4b022b9844dfed5fbcdbe3aa03c47c1c9e6f0c3987c018e37d7b`.
 The final MCP `2026-07-28` / RMCP `=3.1.2` contract has exactly one concise or
 structured representation per operation across the exact 28-tool inventory.
 
@@ -68,25 +68,25 @@ wrapper files rather than copied here.
 
 ## Exact Filtering
 
-Set `SURGEIST_CONFORMANCE_SCENARIO` to one registered stable scenario ID. The
-selected runner validates membership, prints `SURGEIST_CONFORMANCE_FILTER` with
+Set `PISCT_CONFORMANCE_SCENARIO` to one registered stable scenario ID. The
+selected runner validates membership, prints `PISCT_CONFORMANCE_FILTER` with
 the exact reproduction command, and executes only that case after its runner
 foundation succeeds. For the stateless protocol transport case:
 
 ```sh
-SURGEIST_CONFORMANCE_SCENARIO=stateless-protocol-transport cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
+PISCT_CONFORMANCE_SCENARIO=stateless-protocol-transport cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 ```
 
 The final issue-log transport case can be selected independently:
 
 ```sh
-SURGEIST_CONFORMANCE_SCENARIO=atomic-issue-log-transport cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
+PISCT_CONFORMANCE_SCENARIO=atomic-issue-log-transport cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 ```
 
 The selectable central-loop case is:
 
 ```sh
-SURGEIST_CONFORMANCE_SCENARIO=selectable-multilevel-review-transport cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
+PISCT_CONFORMANCE_SCENARIO=selectable-multilevel-review-transport cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 ```
 
 The final standalone acceptance case covers every compiled operation once,
@@ -95,7 +95,7 @@ multilevel review, direct reopen, restart/rebuild/purge, and terminal process
 cleanup:
 
 ```sh
-SURGEIST_CONFORMANCE_SCENARIO=final-standalone-contract cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
+PISCT_CONFORMANCE_SCENARIO=final-standalone-contract cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 ```
 
 An unknown ID or a scenario assigned to another tier fails before a fixture or
@@ -162,10 +162,10 @@ are bounded by harness source.
 To retain only a failing fixture for inspection, set the exact opt-in value:
 
 ```sh
-SURGEIST_CONFORMANCE_RETAIN_FAILURES=1 cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
+PISCT_CONFORMANCE_RETAIN_FAILURES=1 cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 ```
 
-The harness prints `SURGEIST_CONFORMANCE_RETAINED` with the literal retained
+The harness prints `PISCT_CONFORMANCE_RETAINED` with the literal retained
 path. Successful cases always stop or reap every owned server and remove their
 fixture roots, even when retention is enabled. A pending reaper makes cleanup
 fail closed; the harness never deletes a fixture while an owned process remains.
@@ -193,7 +193,7 @@ declaration-without-cycle-work, and the absence of a public availability surface
 Run only that raw stdio scenario with:
 
 ```sh
-SURGEIST_CONFORMANCE_SCENARIO=reviewed-sequence-publication-availability cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
+PISCT_CONFORMANCE_SCENARIO=reviewed-sequence-publication-availability cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 ```
 
 Full projection-rebuild equivalence is separate focused Rust evidence. The

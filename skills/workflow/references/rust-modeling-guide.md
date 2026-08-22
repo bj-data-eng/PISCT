@@ -1,24 +1,25 @@
-# Surgeist Rust Modeling Guide
+# PISCT Rust Modeling Guide
 
-This guide governs Rust model design, review, and refactoring across Surgeist.
+This optional guide governs Rust model design, review, and refactoring when the
+current repository contains Rust and the focused Rust-modeling trigger applies.
 Its canonical distribution is bundled at
 `workflow/references/rust-modeling-guide.md`. Do not require or create
 repository copies unless the user-defined/discussed goal explicitly includes one.
 
-Repository policy and source provide crate-specific facts and may impose stricter
+Repository policy and source provide package-specific facts and may impose stricter
 constraints. They cannot weaken this guide, the dependency rules, or the absolute
-prohibition on Surgeist-owned `unsafe`.
+prohibition on PISCT-owned `unsafe`.
 
 The objective is not more types. The objective is a model whose owner, phase,
 valid states, transitions, conversions, and failures are evident from its API and
-testable in the owning crate.
+testable in the owning package or component.
 
 ## 1. Required Modeling Decision
 
 Before adding or materially changing a model, record these decisions in the
 specification or one-task brief:
 
-1. **Owner:** the one crate that owns the concept and its invariants.
+1. **Owner:** the one package or component that owns the concept and its invariants.
 2. **Phase:** authored, normalized, resolved, algorithm, runtime, backend, or
    fixture.
 3. **Observable behavior:** what callers may construct, request, observe, and
@@ -39,17 +40,16 @@ The owner defines intrinsic validation, constructors, state transitions, semanti
 errors, and the public front door. Callers request behavior through that contract;
 they do not reconstruct its rules.
 
-- A leaf crate owns its domain model and backend-local adapters for backends in its
-  domain.
-- Root `surgeist` owns Surgeist-to-Surgeist composition and lowering.
+- Derive package, component, adapter, and integration ownership from the current
+  repository's committed architecture and manifests.
 - A consumer may choose policy, but it does not duplicate producer invariants.
-- A test crate may own fixtures and harness schemas; it does not become the owner
+- A test package may own fixtures and harness schemas; it does not become the owner
   of production semantics.
 
-Repeated matches, validation, or conversion in multiple crates indicate missing
-owner behavior or a missing root adapter. A small feature that requires coordinated
-model edits across many crates is a boundary warning. Resolve ownership before
-adding a shared convenience type or dependency.
+Repeated matches, validation, or conversion in multiple packages indicate
+missing owner behavior or a missing adapter. A small feature that requires
+coordinated model edits across many packages is a boundary warning. Resolve
+ownership before adding a shared convenience type or dependency.
 
 ## 3. Name Phases Explicitly
 
@@ -323,7 +323,7 @@ For every public change:
 7. run configured API or semver checks.
 
 Avoid broad prelude reexports, public fields, common grab-bag modules, half-modeled
-feature states, and sibling access through private paths.
+feature states, and access to another component through private paths.
 
 ## 17. Required Test Evidence
 
@@ -350,15 +350,16 @@ tests and concrete failure cases.
 ## 18. Apply Repository-Owned Architecture
 
 Before applying this guide, read the owning repository's committed policy and
-manifest. For cross-repository work, also read root's committed policy, manifest,
-and submodule declarations at the reviewed root revision. Those versioned sources
-own the current crate roster, crate-specific roles, allowed dependency edges,
-features, generator paths, and configured checks; do not cache that mutable map in
-this guide.
+manifest. For cross-repository work, read the committed policy, manifests, and
+integration declarations in every explicitly scoped repository at the reviewed
+revisions. Those versioned sources own the current package inventory, roles,
+allowed dependency edges, features, generator paths, and configured checks; do
+not cache that mutable map in this guide.
 
-The stable boundary remains: root owns Surgeist-to-Surgeist composition and
-lowering, each leaf owns its domain and any backend-local lowering inside that
-domain, and dependencies remain directional and acyclic.
+The stable boundary is evidence-based ownership: each package owns the domain
+and adapters assigned by current source, cross-repository composition belongs to
+the repository that current architecture assigns it to, and dependencies remain
+directional and acyclic.
 
 ## 19. Review Stop Condition
 
@@ -376,7 +377,7 @@ specification without relying on convention:
 - Is the public compatibility effect intentional and verified?
 - Does the model preserve dependency and adapter direction without `unsafe`?
 - Do focused tests prove normal, edge, invalid, and failure behavior?
-- Does this boundary reduce future cross-crate coordination rather than relocate it?
+- Does this boundary reduce future cross-package coordination rather than relocate it?
 
 If any answer is missing, return a modeling finding. Do not approve a loose model
 because current tests happen to pass.

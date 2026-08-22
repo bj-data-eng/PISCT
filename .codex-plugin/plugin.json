@@ -1,16 +1,16 @@
 {
-  "name": "surgeist-agent",
-  "version": "0.8.0+codex.20260811120000",
+  "name": "pisct",
+  "version": "0.9.0+codex.20260822152321",
   "description": "Fresh-only standalone MCP 2026-07-28 coordination with exact reviewed PISCT work and read-only dashboard facts.",
   "author": {
     "name": "bj-data-eng",
     "url": "https://github.com/bj-data-eng"
   },
-  "homepage": "https://github.com/bj-data-eng/surgeist-agent",
-  "repository": "https://github.com/bj-data-eng/surgeist-agent",
+  "homepage": "https://github.com/bj-data-eng/pisct",
+  "repository": "https://github.com/bj-data-eng/pisct",
   "keywords": [
     "codex",
-    "surgeist",
+    "pisct",
     "workflow",
     "rust",
     "code-review"
@@ -18,9 +18,9 @@
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",
   "interface": {
-    "displayName": "Surgeist Agent",
+    "displayName": "PISCT",
     "shortDescription": "Coordinate reviewed PISCT paths",
-    "longDescription": "Use the exact fresh-only local v8 coordination plane through stateless MCP 2026-07-28 and RMCP 3.1.2 with fresh request metadata and the compiled 28-tool contract. Inspect bounded eligible work without mutation, checkout one copied selection, consume the frozen prompt, verify, submit one atomic outcome, and inspect again. Independent roots remain selectable; dependencies wait for accepted reviews. Review task, cycle, initiative, and project boundaries, never a sequence boundary. Directly reuse one closed P/I/S/C/T generation through coordinator_reopen, preserve immutable history and unrelated sibling receipts, reconcile only containing C/I/P ancestors, and complete fresh affected actions through explicit publication. Author reviewed sequence declarations atomically and materialize ready cycles only from the exact inspected guarded request. Copy status and search continuations exactly and preserve each operation's single concise or structured representation. Dashboard state remains bounded read-only presentation with no reopen affordance, never selection or mutation authority. This standalone leaf owns coordination implementation and guidance; root owns facade composition and generated product API artifacts.",
+    "longDescription": "Use the exact fresh-only local v8 coordination plane through stateless MCP 2026-07-28 and RMCP 3.1.2 with fresh request metadata and the compiled 28-tool contract. Inspect bounded eligible work without mutation, checkout one copied selection, consume the frozen prompt, verify, submit one atomic outcome, and inspect again. Independent work roots remain selectable; dependencies wait for accepted reviews. Review task, cycle, initiative, and project boundaries, never a sequence boundary. Directly reuse one closed P/I/S/C/T generation through coordinator_reopen, preserve immutable history and unrelated receipts, reconcile only containing C/I/P ancestors, and complete fresh affected actions through explicit publication. Author reviewed sequence declarations atomically and materialize ready cycles only from the exact inspected guarded request. Copy status and search continuations exactly and preserve each operation's single concise or structured representation. Dashboard state remains bounded read-only presentation with no reopen affordance, never selection or mutation authority. PISCT derives product, language, package, workspace, integration, generator, and hosting facts from the current repository's committed policy, manifests, source, and configured checks.",
     "developerName": "bj-data-eng",
     "category": "Developer Tools",
     "capabilities": [
@@ -31,9 +31,9 @@
       "Interactive"
     ],
     "defaultPrompt": [
-      "Use $surgeist-agent:workflow to plan and deliver this repository change through the coordination plane.",
-      "Use $surgeist-agent:coordination to operate the coordination plane by canonical path.",
-      "Use $surgeist-agent:review to review one canonical Surgeist action read-only."
+      "Use $pisct:workflow to plan and deliver this repository change through the coordination plane.",
+      "Use $pisct:coordination to operate the coordination plane by canonical path.",
+      "Use $pisct:review to review one canonical PISCT action read-only."
     ]
   }
 }

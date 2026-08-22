@@ -1,7 +1,7 @@
-# Surgeist Design Resolution And Authoritative Writing
+# PISCT Design Resolution And Authoritative Writing
 
 Use this reference before a specification when material design decisions are not
-already settled, and whenever writing normative Surgeist guidance, requirements,
+already settled, and whenever writing normative PISCT guidance, requirements,
 or workflow policy. Design resolution is a bounded input to the specification,
 not another persistent planning layer.
 
@@ -19,13 +19,15 @@ For each unresolved material decision:
    controls.
 2. Gather only the evidence needed to decide it: the user objective and non-goals,
    affected source and callers, existing public contracts, repository precedent,
-   crate ownership, dependency direction, modeling guidance, and test evidence.
+   repository and component ownership, dependency direction, modeling guidance,
+   and test evidence.
 3. Form at most three viable alternatives. Do not include an option that violates
    a hard requirement, ownership rule, dependency rule, compatibility constraint,
    the unsafe prohibition, or the immutable coordinator envelope.
 4. Compare the remaining alternatives in this order:
    - satisfaction of stated behavior and acceptance criteria;
-   - preservation of crate ownership, dependency direction, and model invariants;
+   - preservation of repository and component ownership, dependency direction,
+     and model invariants;
    - consistency with existing public contracts and observed repository precedent;
    - strength of focused test evidence and failure semantics;
    - size of irreversible public commitment and cross-repository coordination;
@@ -51,7 +53,7 @@ design document that competes with the specification.
 
 Design resolution is complete only when the specification can state all
 applicable behavior, ownership, API/model, state, conversion, error, capability,
-test, dependency, artifact, migration, and root-integration decisions without a
+test, dependency, artifact, migration, and cross-repository decisions without a
 worker inventing one during coding.
 
 If evidence exposes more than one independently releasable initiative, split at a
@@ -108,8 +110,8 @@ defines how to resolve them.
 - One artifact owns each rule. Other documents link to it; they do not restate it
   with slightly different wording.
 - The skill owns workflow and stable engineering invariants. Committed repository
-  policy and source own mutable product facts such as the crate roster, dependency
-  map, paths, features, and configured commands.
+  policy and source own mutable product facts such as component inventory,
+  dependency maps, paths, features, and configured commands.
 - Do not create or update a copied policy, mirror, synchronization mechanism, or
   enforcement artifact unless it is inside the immutable coordinator envelope.
 - Planning references remain one hop deep. A required decision cannot be hidden
@@ -122,9 +124,9 @@ reference, handoff, or other repository-owned documentation:
 
 1. normalize UTF-8 text to LF endings, remove trailing whitespace, and retain
    exactly one final newline;
-2. scan for unresolved placeholders such as `TODO`, `TBD`, `FIXME`, `???`, template
-   brackets, missing links, or example values presented as final facts;
-3. check every named path, command, crate, phase, and authority against current
+2. scan for unresolved unfinished-work or question markers, template brackets,
+   missing links, or example values presented as final facts;
+3. check every named path, command, package or component, phase, and authority against current
    source;
 4. inspect the complete changed-artifact inventory and diff against the immutable
    coordinator envelope and the single-authority rules above;

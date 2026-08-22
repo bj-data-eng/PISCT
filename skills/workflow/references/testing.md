@@ -1,4 +1,4 @@
-# Surgeist Test Evidence
+# PISCT Test Evidence
 
 Use this reference whenever implementation adds or changes behavior or tests.
 Tests assert product contracts, never plan, task, review, or publication state.

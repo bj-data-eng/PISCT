@@ -1,17 +1,17 @@
 ---
 name: workflow
-description: Use for coordinating a complete Surgeist planning-to-publication workflow or cross-repository/root integration through the path-driven coordination plane. For one standalone investigation, coordination operation, worker assignment, review, sprawl review, Rust model, repository guide, commit message, Clippy policy, or version transition, use the corresponding focused skill.
+description: Use for coordinating a complete PISCT planning-to-publication workflow or evidence-backed cross-repository integration through the path-driven coordination plane. For one standalone investigation, coordination operation, worker assignment, review, sprawl review, Rust model, repository guide, commit message, Clippy policy, or version transition, use the corresponding focused skill.
 ---
 
-# Surgeist Workflow
+# PISCT Workflow
 
-Coordinate one bounded Surgeist change from semantic planning through verified
-publication. Use `$surgeist-agent:coordination` for every persisted lifecycle
+Coordinate one bounded PISCT change from semantic planning through verified
+publication. Use `$pisct:coordination` for every persisted lifecycle
 decision; mutable task data comes from frozen coordination prompt envelopes.
 
 ## Establish Context
 
-1. Resolve every root or leaf repository placed in the user scope. Read each
+1. Resolve every repository placed in the user scope. Read each
    applicable `AGENTS.md`; read manifests, public front doors, command policy,
    active planning, and directly relevant source only when they own a fact needed
    by the current action. Repository placement in a parent workspace does not
@@ -50,25 +50,25 @@ unresolved finding.
 
 ## Route Focused Work
 
-- Read-only explanation: `$surgeist-agent:investigation`.
-- Defect diagnosis: `$surgeist-agent:investigation` plus
+- Read-only explanation: `$pisct:investigation`.
+- Defect diagnosis: `$pisct:investigation` plus
   `references/debugging.md`; remain read-only until its root-cause gate closes.
 - Plane status, document, action, prompt, verification, generation, dashboard,
-  or authorized administration: `$surgeist-agent:coordination`.
+  or authorized administration: `$pisct:coordination`.
 - Rust type, API, state, ownership, conversion, or error modeling:
-  `$surgeist-agent:rust-modeling`.
+  `$pisct:rust-modeling`.
 - One implementation, focused fix, or authorized diagnostic assignment:
-  `surgeist-worker` governed by `$surgeist-agent:worker`.
-- Planning, task, holistic, adjudication, root-integration, or instruction
-  review: the exact named reviewer governed by `$surgeist-agent:review` or
-  `$surgeist-agent:instruction-review`.
-- Completed-initiative whole-crate mechanical review:
-  `surgeist-sprawl-reviewer` governed by `$surgeist-agent:sprawl-review`.
-- Initiative-closing SemVer transition: `$surgeist-agent:versioning`.
-- Commit message work: `$surgeist-agent:git-commits`.
-- Clippy policy work: `$surgeist-agent:clippy`.
+  `pisct-worker` governed by `$pisct:worker`.
+- Planning, task, holistic, adjudication, integration-root, or instruction
+  review: the exact named reviewer governed by `$pisct:review` or
+  `$pisct:instruction-review`.
+- Completed-initiative whole-repository mechanical review:
+  `pisct-sprawl-reviewer` governed by `$pisct:sprawl-review`.
+- Initiative-closing SemVer transition: `$pisct:versioning`.
+- Commit message work: `$pisct:git-commits`.
+- Clippy policy work: `$pisct:clippy`.
 - Repository-guide creation or normalization:
-  `$surgeist-agent:agents-template`.
+  `$pisct:agents-template`.
 
 Load only the references named by the current route. Add
 `references/testing.md` whenever implementation or review changes or evaluates
@@ -76,7 +76,7 @@ behavior or tests. Do not preload later-phase gates or unrelated rubrics.
 
 Editing any skill or instruction surface requires
 `references/skill-maintenance.md`. Behavioral or structural changes require the
-fresh `surgeist-instruction-reviewer`; editorial changes stop after deterministic
+fresh `pisct-instruction-reviewer`; editorial changes stop after deterministic
 validation.
 
 ## Path-First Execution
@@ -102,16 +102,17 @@ validation.
 
 Use only these checked-in profiles:
 
-- `surgeist-worker` for implementation, fixes, and authorized instrumentation;
-- `surgeist-planning-reviewer` for planning snapshots and documents;
-- `surgeist-task-reviewer` for one task result;
-- `surgeist-adjudicator` for one disputed finding;
-- `surgeist-holistic-reviewer` for one complete cycle, initiative, or project
+- `pisct-worker` for implementation, fixes, and authorized instrumentation;
+- `pisct-planning-reviewer` for planning snapshots and documents;
+- `pisct-task-reviewer` for one task result;
+- `pisct-adjudicator` for one disputed finding;
+- `pisct-holistic-reviewer` for one complete cycle, initiative, or project
   implementation boundary;
-- `surgeist-instruction-reviewer` for instruction consistency;
-- `surgeist-sprawl-reviewer` for initiative-wide sprawl synthesis;
-- `surgeist-sprawl-sub-reviewer` only for one parent-assigned partition; and
-- `surgeist-root-integration-reviewer` for root integration.
+- `pisct-instruction-reviewer` for instruction consistency;
+- `pisct-sprawl-reviewer` for initiative-wide sprawl synthesis;
+- `pisct-sprawl-sub-reviewer` only for one parent-assigned partition; and
+- `pisct-root-integration-reviewer` for an integration-root range when current
+  repository evidence establishes that topology.
 
 Every assignment uses a fresh clean context and receives only one canonical path.
 Completed identities receive no follow-up assignment. No generic-profile
@@ -132,13 +133,13 @@ again. Do not replace the wait with short polling or reuse a completed identity.
 
 ## Iron Rules
 
-- Never add, retain, propose, or approve `unsafe` in Surgeist-owned code.
+- Never add, retain, propose, or approve `unsafe` in PISCT-owned Rust code.
 - Never install, download for execution, bootstrap, update, vendor, or enable
   external software without explicit user permission for that exact acquisition.
   Use already-present tooling in offline, locked, frozen, or no-fetch mode.
-- Never edit implementation in the wrong repository, cross a leaf/root ownership
-  boundary for convenience, discard unrelated work, or widen the coordinator
-  envelope.
+- Never edit implementation in the wrong repository, cross a repository
+  ownership boundary for convenience, discard unrelated work, or widen the
+  coordinator envelope.
 - The coordinator is the sole plane writer. Workers and reviewers remain
   read-only plane clients. No role directly edits Turso or generated plans.
 - One canonical worktree has at most one active assignment. Parallel work
@@ -150,7 +151,7 @@ again. Do not replace the wait with short polling or reuse a completed identity.
 - Use test-first RED/GREEN evidence for behavior changes. Pure documentation,
   generated output, and mechanical configuration use their authoritative
   deterministic check.
-- Use `$surgeist-agent:git-commits` for every authored commit. Do not bypass
+- Use `$pisct:git-commits` for every authored commit. Do not bypass
   hooks, rewrite published history, force-push, or infer publication authority.
 - Every actionable correctness finding blocks. Fixes use a fresh worker and the
   complete affected scope receives a fresh review. Boundary review covers the
@@ -170,9 +171,10 @@ publication. Publication must land the reviewed range on authority `main`, run
 the required checks there, push without rewriting history, read the remote back,
 and prove the expected local and remote state.
 
-A leaf candidate is ready for root only when its final commit is on the leaf's
-authority `main` and fetchable. Root pointer promotion is a separate root-owned
-cycle unless already included in scope.
+A repository candidate is ready for cross-repository integration only when its
+final commit is on that repository's authority `main` and fetchable. An
+integration-pointer change is a separate owning-repository cycle unless already
+included in scope and supported by current repository policy.
 
 When a genuine blocker remains, return the exact failed precondition and required
 coordinator action. Do not replace an incomplete transition with a roadmap or

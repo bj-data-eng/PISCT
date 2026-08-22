@@ -14,3 +14,33 @@ for skill in skills/*; do
         python3 "$skill_validator" "$skill"
     fi
 done
+
+python3 <<'PY'
+import json
+import pathlib
+import re
+
+manifest = json.loads(pathlib.Path(".codex-plugin/plugin.json").read_text(encoding="utf-8"))
+expected_url = "https://github.com/bj-data-eng/pisct"
+if manifest.get("name") != "pisct":
+    raise SystemExit("plugin name must be pisct")
+if not re.fullmatch(r"0\.9\.0\+codex\.[0-9]{14}", str(manifest.get("version", ""))):
+    raise SystemExit("plugin version must use core 0.9.0 and a 14-digit cachebuster")
+if manifest.get("homepage") != expected_url or manifest.get("repository") != expected_url:
+    raise SystemExit("plugin repository URLs must use the future PISCT URL")
+interface = manifest.get("interface", {})
+if interface.get("displayName") != "PISCT":
+    raise SystemExit("plugin display name must be PISCT")
+prompts = interface.get("defaultPrompt")
+if not isinstance(prompts, list) or not prompts:
+    raise SystemExit("plugin default prompts must be a non-empty list")
+if any(not re.search(r"\$pisct:[a-z][a-z0-9-]*", prompt) for prompt in prompts):
+    raise SystemExit("every plugin default prompt must invoke a focused $pisct skill")
+forbidden = ("sur" + "geist", "Sur" + "geist", "SUR" + "GEIST")
+encoded = json.dumps(manifest, sort_keys=True)
+if any(token in encoded for token in forbidden):
+    raise SystemExit("plugin manifest retains a former-domain token")
+if manifest.get("skills") != "./skills/" or manifest.get("mcpServers") != "./.mcp.json":
+    raise SystemExit("plugin distribution paths drifted")
+print("PASS canonical PISCT plugin contract")
+PY

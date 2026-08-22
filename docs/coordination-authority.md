@@ -1,6 +1,6 @@
 # Coordination Authority
 
-Surgeist Agent provides one local, path-driven coordination plane. Canonical
+PISCT provides one local, path-driven coordination plane. Canonical
 paths identify a project, initiative, sequence, cycle, or task. For example:
 
 ```text

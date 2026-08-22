@@ -1,16 +1,16 @@
 ---
 name: git-commits
-description: Use whenever composing, creating, amending, or validating an authored Git commit message in a Surgeist repository. Standardizes type and scope tags, summaries, bodies, trailers, and correction checks without loading delivery workflow or defining CI behavior.
+description: Use whenever composing, creating, amending, or validating an authored Git commit message in a PISCT repository. Standardizes type and scope tags, summaries, bodies, trailers, and correction checks without loading delivery workflow or defining CI behavior.
 ---
 
-# Surgeist Git Commits
+# PISCT Git Commits
 
 Produce concise commit messages that are consistent for humans and cheap for
 future automation to parse. This skill governs message structure only.
 
 ## Authority
 
-- The caller's active Surgeist skill or explicit user request owns permission to
+- The caller's active PISCT skill or explicit user request owns permission to
   stage, commit, amend, rewrite, or publish. Invoking this skill grants none of
   those actions.
 - `references/commit-convention.md` owns the allowed types, required scope,
@@ -72,7 +72,7 @@ For message-only composition, return the proposed subject, body requirement,
 and trailers. For an authorized commit or validation, return:
 
 ```text
-SURGEIST_COMMIT_RESULT
+PISCT_COMMIT_RESULT
 status: VALID | INVALID | BLOCKED
 sha: full object ID or not-created
 subject: exact first line

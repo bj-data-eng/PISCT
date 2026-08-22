@@ -1,4 +1,4 @@
 interface:
-  display_name: "Surgeist Rust Modeling"
+  display_name: "PISCT Rust Modeling"
   short_description: "Apply focused Rust modeling guidance"
-  default_prompt: "Use $surgeist-agent:rust-modeling to model this Rust API or domain state."
+  default_prompt: "Use $pisct:rust-modeling to model this Rust API or domain state."

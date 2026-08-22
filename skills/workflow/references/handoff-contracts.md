@@ -1,313 +1,174 @@
-# Surgeist Handoff Contracts
+# PISCT Cross-Repository Handoff Contracts
+
+Use these contracts only when the coordinator envelope explicitly includes more
+than one repository or requires a durable transfer to another repository owner.
+PISCT assumes no fixed repository family, package layout, integration model,
+dependency mechanism, generator, or hosting arrangement. Derive all such facts
+from current committed policy, manifests, source, and configured checks.
 
 ## Contents
 
-1. Handoff rules
-2. Root-to-crate work directive
-3. Worker result inside one repository
-4. Crate candidate report
-5. Blocker report
-6. Root promotion report
-7. Validation rules
+1. Transfer rules
+2. Work directive
+3. Repository candidate
+4. Blocker
+5. Integration promotion
 
-## 1. Handoff Rules
+## 1. Transfer Rules
 
-- A handoff transfers a bounded contract and evidence, not conversational history.
-- Use stable repository identities, full Git SHAs, exact commands, and stable handoff IDs. Include an absolute repository path when sender and receiver share a filesystem; otherwise include the authoritative remote URL.
-- Root sends leaf implementation to a coordinator or worker whose assignment names that leaf as its owning repository and grants it write scope inside the immutable coordinator envelope. The execution surface may be a standalone Codex project, another task, or an authorized parent workspace; merely naming a leaf directory never transfers repository ownership.
-- A leaf returns a published candidate; it never changes root pointers or sibling code.
-- Root may coordinate independent leaf directives concurrently. Each leaf still
-  runs its own complete task, review, landing, and publication gate; concurrency
-  requires dependency independence, distinct registered worktrees, and
-  non-overlapping write ownership under `canonical-gate.md`.
-- Root chooses compatibility pins deliberately. A pointer need not follow every later leaf commit, but the selected SHA must remain fetchable and reviewed.
-- If cross-project messaging is unavailable, produce the complete directive/report for the receiving coordinator. Do not cross the repository boundary as a workaround.
+- Every write assignment names one owning repository and its exact authorized
+  paths. Access through a parent workspace does not transfer ownership.
+- A source repository returns an immutable published candidate; it never edits
+  another repository's dependency pointer, adapter, generated output, or code.
+- An integration repository exists only when current committed evidence says it
+  does. Its coordinator selects candidates deliberately and owns only the
+  integration artifacts assigned by that evidence.
+- Plane state carries lifecycle; Git carries source provenance. A handoff records
+  immutable transfer evidence and never becomes a second lifecycle ledger.
+- Use full Git object IDs, exact revisions, exact checks, and exact repository
+  identities. A local object alone is not publication evidence.
+- Do not include credentials, secrets, transient paths that another actor cannot
+  resolve, unbounded logs, or copied source trees.
 
-### Coordination Plane Recording
+## 2. Work Directive
 
-Represent cross-project dependencies and handoff semantics in structured Turso
-documents at their canonical paths. Publish immutable revisions before dependent
-work begins. `coordinator_next` selects the resulting action, the frozen prompt
-supplies the exact issuer, recipient, repository basis, and acceptance contract,
-and `coordinator_submit` records its bounded outcome and derives Git evidence.
-
-Logical projects may share a repository but remain separate planning scopes.
-Cross-project execution still uses distinct registered worktrees. A receiving
-coordinator independently verifies the candidate under clause `7` before
-acceptance or root integration. Plane state never substitutes for candidate
-fetchability, Git ancestry, review, or command evidence.
-
-## 2. Root-To-Crate Work Directive
-
-Use this exact shape:
+The issuing coordinator sends one self-contained directive:
 
 ```text
-SURGEIST_HANDOFF: WORK_DIRECTIVE
-handoff_path: <canonical receiving project/cycle/task path>
-status: READY_TO_START
+PISCT_HANDOFF: WORK_DIRECTIVE
+handoff_id: stable unique identifier
+canonical_path: Pxx/Ixx/Sxx/Cxx/Txx
+issuer_repository: repository identity and absolute path when shared
+issuer_base_sha: full issuer SHA
+owning_repository: repository identity and absolute path when shared
+owning_base_sha: full owning-repository SHA
+authority_remote: remote name, URL, and publication branch
 
-issuer_repository: <root repository identity and absolute path when shared>
-issuer_base_sha: <full root SHA>
-owning_repository: <leaf repository identity and absolute path when shared>
-owning_crate: <crate name>
-target_branch: main
-authority_remote: <remote configured by local main upstream>
-authority_remote_url: <recorded URL>
-publication_required: true
-coordinator_envelope: <fixed user-defined/discussed goal, repositories, deliverables, and allowed mutation classes>
+objective:
+- one bounded observable outcome
 
-objective: <observable outcome>
-planning_snapshot: <canonical source project/snapshot digest>
-planning_revisions:
-- <canonical source PISCT revision path and stable relevant section identities>
-requested_cycle_path: <complete canonical receiving cycle path>
-expected_leaf_base: <full SHA or current remote main>
-root_compatibility_pins: <relevant crate=SHA entries>
+write_scope:
+- exact owned files or directories
 
-owned_scope:
-- <leaf-owned API/module/behavior>
+read_only_context:
+- exact external files, revisions, or public contracts needed for evidence
 
-excluded_scope:
-- <root/sibling work the leaf must not perform>
+non_goals:
+- nearest work that remains outside this assignment
 
-required_contract:
-- <public front-door types/functions/events/errors>
+planning_packet:
+- exact specification, sequence, and cycle revisions and relevant sections
 
-acceptance_criteria:
-- <observable criterion>
+acceptance:
+- observable predicates
 
-required_evidence:
-- <focused RED/GREEN behavior evidence>
-- <exact crate commands and feature matrix>
-- planning review CLEAN for the exact snapshot
-- task review CLEAN
-- holistic review CLEAN for exact cycle range
-- whole-crate sprawl review `CLEAN` or published valid `REPORT` when this closes
-  the initiative
-- clean local main == authority tracking ref == observed remote main
+commands:
+- exact owning-repository checks
 
-api_classification_expected: <additive|breaking|internal-only|to-determine>
-dependency_feature_constraints: <constraints>
-generated_artifact_rule: <owner and command, or none>
-unsafe_policy: prohibited without exception
-
-root_follow_up_expected:
-- <pointer, adapter, API artifact, docs, integration tests>
-
-return_contract: CRATE_CANDIDATE or BLOCKER
+publication_boundary: commit-only | publish owning candidate
+stop_condition: exact expected result or blocker
 ```
 
-The directive must contain enough domain detail for the receiving plane documents
-to preserve root's integration intent without copying the complete source
-project. The crate coordinator still verifies assumptions against its source.
+The recipient validates every mutable fact against its current repository before
+editing. A contradiction or stale base returns a blocker; it never authorizes a
+silent scope expansion.
 
-## 3. Worker Result Inside One Repository
+## 3. Repository Candidate
 
-Workers return the exact contract in their frozen prompt. This handoff reference
-does not restate or reinterpret it.
-
-`IMPLEMENTED` means ready for coordinator submission and task review, not
-complete. Submission derives the assignment span from the reserved worktree; a
-fresh reviewer receives only the canonical review path.
-
-## 4. Crate Candidate Report
-
-Return this only after automated landing, push, remote readback, and cleanup:
+After the owning repository's required reviews, checks, publication, and remote
+readback, return:
 
 ```text
-SURGEIST_HANDOFF: CRATE_CANDIDATE
-handoff_path: <matching canonical receiving path>
-status: READY_FOR_ROOT
+PISCT_HANDOFF: REPOSITORY_CANDIDATE
+handoff_id: stable unique identifier
+canonical_path: Pxx/Ixx/Sxx/Cxx
+repository: exact identity
+candidate_sha: full immutable reviewed SHA
+authority_remote: remote name and URL
+publication_branch: exact branch
+observed_remote_sha: full readback SHA
+candidate_reachable: yes
 
-repository: <leaf repository identity and absolute path when shared>
-crate: <crate name>
-authority_remote: <remote configured by local main upstream>
-authority_remote_url: <recorded URL>
-branch: main
-cycle_base_sha: <full final-base SHA>
-cycle_head_sha: <full reviewed implementation-cycle head SHA>
-candidate_sha: <cycle head, or initiative version-closure SHA when final>
-remote_main_at_push_sha: <full remote tip accepted or observed by push>
-remote_main_at_readback_sha: <full read-back tip; candidate or later descendant>
-commits:
-- <SHA subject>
+planning_evidence:
+- exact reviewed revisions and relevant sections
 
-objective_result: <what now works>
-planning_snapshot: <canonical project/snapshot digest>
-planning_revisions:
-- <canonical PISCT revision path and relevant stable section identities>
-derived_git_evidence:
-- <canonical task path and plane-derived exact span>
+task_and_boundary_reviews:
+- exact role verdict identities and covered Git spans
 
-behavior_evidence:
-- <RED command and expected failure>
-- <GREEN command and success>
-final_checks:
-- <exact command: PASS, exit 0>
+verification:
+- exact commands and outcomes
+
+public_or_behavioral_effect:
+- exact compatibility and observable effect
+
+integration_requirements:
+- none, or evidence-backed adapters, dependency pins, generated outputs, docs,
+  or checks owned by the receiving repository
+
+safety:
+- applicable repository-wide safety evidence
+
+working_tree: clean
+```
+
+The receiving coordinator re-fetches the configured authority and proves the
+candidate remains reachable. A later descendant does not replace the immutable
+candidate named by the handoff.
+
+## 4. Blocker
+
+Return a blocker only after exhausting safe in-scope evidence and alternatives:
+
+```text
+PISCT_HANDOFF: BLOCKER
+handoff_id: stable unique identifier
+canonical_path: exact blocked path
+owning_repository: exact identity
+observed_state: concrete evidence
+failed_precondition: one exact requirement
+commands_or_artifacts: exact supporting evidence
+required_owner: user | repository coordinator | integration coordinator | external system
+required_transition: smallest action that can unblock work
+preserved_state: branch, worktree, commit, and residue status
+```
+
+Routine Git timing, merge method, cleanup, or a preference is not a blocker.
+Never turn missing authority for another repository into permission to edit it.
+
+## 5. Integration Promotion
+
+Use this only when current source establishes a separate integration repository
+and the integration cycle is explicitly in scope:
+
+```text
+PISCT_HANDOFF: INTEGRATION_PROMOTION
+handoff_id: stable unique identifier
+canonical_path: exact integration path
+integration_repository: exact identity
+integration_candidate_sha: full immutable reviewed SHA
+observed_remote_sha: full readback SHA
+
+source_candidates:
+- repository: immutable candidate SHA and candidate handoff ID
+
+integration_changes:
+- exact dependency pins, adapters, generated outputs, docs, tests, or pointer-only
+
+verification:
+- exact configured integration commands and outcomes
 
 reviews:
-- planning snapshot: CLEAN
-- task <id>: CLEAN
-- holistic <cycle_base..cycle_head>: CLEAN
+- task review: CLEAN
+- pisct-root-integration-reviewer: CLEAN
+- holistic review: CLEAN
 
-public_api_effect: <additive|breaking|internal-only plus entry points>
-dependency_feature_effect: <none or exact delta/matrix>
-generated_artifact_effect: <none or root-owned follow-up>
-docs_examples_effect: <none or details>
-unsafe_check: no Surgeist-owned unsafe
-initiative_review:
-  status: <not-final | CLEAN | REPORT>
-  reviewed_sha: <full final-cycle candidate SHA or not applicable>
-  parent_reviewer_id: <fresh parent ID or not applicable>
-  leaf_reviewer_ids: <ordered fresh leaf IDs, none, or not applicable>
-  evidence_digest: <none for CLEAN, plane result digest for REPORT, or not applicable>
-  escalations: <none or not applicable>
-initiative_version:
-  status: <not-final or versioned>
-  previous: <version or not applicable>
-  next: <version or not applicable>
-  classification: <major|minor|patch|pre-1.0-incompatible|pre-1.0-compatible or not applicable>
-  reason: <actual package impact or not applicable>
-  closure_commit: <full SHA or not applicable>
+publication:
+- authority remote, branch, push result, and readback evidence
 
-publication_proof:
-- working tree clean
-- exact candidate SHA was pushed to or already present on remote main
-- local main == authority tracking ref == observed remote main == <read-back SHA>
-- candidate == or is an ancestor of <read-back SHA>
-- every per-cycle temporary-resource-ledger entry safely removed
-
-root_actions_required:
-- <pointer update>
-- <adapter/API artifact/docs/test work>
-
-known_nonblocking_observations:
-- <none or explicitly out-of-scope notes>
+working_tree: clean
 ```
 
-The cycle goal is complete at this point. The initiative is complete only when
-its final candidate includes a valid whole-crate sprawl result and version
-closure. `CLEAN` carries literal `none` evidence; `REPORT` carries its retained
-plane evidence digest. A later descendant on leaf `main` does not replace
-the immutable candidate. Root integration is a new root-owned cycle unless the
-user's top-level request explicitly includes both and the root coordinator
-remains active.
-
-## 5. Blocker Report
-
-Use a blocker instead of editing the wrong repo, introducing unsafe, guessing product behavior, or claiming partial completion:
-
-```text
-SURGEIST_HANDOFF: BLOCKER
-handoff_path: <related canonical path>
-status: BLOCKED
-reporting_repository: <absolute path>
-owning_repository: <absolute path or external owner>
-blocked_objective: <objective/task>
-
-blocker_type: <boundary|scope-authority|requirements|git-state|merge-conflict|remote|remote-contention|tooling|unsafe-prohibition>
-summary: <one sentence>
-reproduction:
-1. <step>
-expected: <behavior>
-observed: <behavior/error>
-evidence:
-- <file/API/command/output/SHA>
-impact: <why safe progress cannot continue>
-attempted_safe_resolution:
-- <what was checked or retried>
-required_resolution: <specific missing decision, contract, access, or upstream fix>
-preserved_state: <branch/SHA/status and confirmation no unrelated work changed>
-```
-
-Do not present routine Git disposition choices as blockers. If the blocker belongs to a sibling crate, its report must be actionable without rediscovery.
-
-## 6. Root Promotion Report
-
-After root lands and publishes the integration cycle, emit:
-
-```text
-SURGEIST_HANDOFF: ROOT_PROMOTION
-handoff_path: <canonical root integration path>
-status: COMPLETE
-
-root_repository: <root repository identity and absolute path when shared>
-root_cycle_base_sha: <full SHA>
-root_cycle_head_sha: <full immutable root candidate SHA>
-root_remote_main_at_readback_sha: <candidate or later descendant>
-planning_snapshot: <canonical root project/snapshot digest>
-planning_revisions:
-- <canonical root PISCT revision path and stable relevant section identities>
-derived_git_evidence:
-- <canonical task/cycle path and plane-derived exact span>
-behavior_evidence:
-- <RED/GREEN command and result, or not applicable for pointer-only work>
-
-promoted_candidates:
-- <crate>: <old pointer> -> <new exact candidate>; leaf main observed at <possibly later SHA>; candidate handoff <id>
-
-root_owned_changes:
-- <facade/adapter/artifact/docs/tests or pointer-only>
-api_artifacts:
-- <generator command and expected delta>
-public_api_effect: <additive|breaking|internal-only plus entry points>
-dependency_feature_effect: <none or exact delta/matrix>
-docs_examples_effect: <none or details>
-unsafe_check: no Surgeist-owned unsafe; <scan/compiler evidence>
-
-root_checks:
-- cargo check --workspace: PASS
-- cargo test --workspace: PASS
-- <configured warning-denied Required Clippy command>: PASS
-- <configured non-denying Advisory Clippy command>: REVIEWED | none before adoption
-- cargo fmt --check: PASS
-- <configured full root API-artifact check from committed root policy>: PASS | NOT APPLICABLE with reason
-- <additional configured checks>
-
-reviews:
-- planning snapshot: CLEAN
-- task <id>: CLEAN | not applicable for pointer-only work
-- root integration: CLEAN | NOT CLEAN (authorized red: <finding-id>)
-- holistic <root range>: CLEAN | NOT CLEAN (authorized red: <same finding-id>)
-
-authorized_red: <not applicable, or user authorization + single finding id + exact waived command/failure>
-
-publication_proof:
-- root working tree clean
-- root candidate <SHA> pushed to or reachable from remote main
-- local main == authority tracking ref == observed remote main == <SHA or descendant>
-- immutable root candidate gitlink for <crate> == <exact leaf candidate SHA>
-- observed root-main gitlink for <crate> == <exact leaf candidate SHA>
-- leaf candidate remains reachable after root readback
-- every per-cycle temporary-resource-ledger entry safely removed
-
-compatibility_result: <known-good set now pinned>
-nonblocking_observations: <none or explicit list>
-```
-
-If a command is not applicable, replace `PASS` with `NOT APPLICABLE` and an evidence-based reason. A failure is never rendered as not applicable. For an explicit red pointer, use `status: COMPLETE_WITH_INTENTIONAL_RED_PIN`; set each affected review to `NOT CLEAN (authorized red: <finding-id>)`, keep exactly that finding in `authorized_red`, and record the coordinator's mapping from the user's authorization to the special state. Every other review/gate remains clean. Red authorization cannot waive unsafe, provenance, ownership, review execution, or publication.
-
-## 7. Validation Rules
-
-Reject a handoff as incomplete when any applies:
-
-- a SHA is abbreviated, local-only, or not fetchable;
-- the candidate is only on a feature branch;
-- local/remote `main` equality was asserted without readback, or candidate ancestry was omitted when remote main later advanced;
-- command names or results are summarized rather than listed;
-- the reviewed planning snapshot, canonical revision paths, or stable relevant
-  section identities are omitted;
-- review says “approved with” an actionable issue, or actionable content appears under a `CLEAN` token;
-- holistic review lacks the exact cycle range;
-- a final-initiative candidate omits sprawl status, parent or leaf reviewer IDs,
-  reviewed SHA, no-escalation result, or status-valid evidence digest;
-- a `CLEAN` candidate uses anything except literal `none` for its evidence
-  digest;
-- a `REPORT` candidate lacks its retained plane evidence digest;
-- public API, dependencies/features, generated artifacts, or unsafe status is omitted;
-- required root follow-up or owning boundary is unclear;
-- a per-cycle temporary-resource-ledger entry remains without a blocker;
-- an intentional-red report lacks the exact `NOT CLEAN` review, single authorized finding, user authorization, and special-state mapping;
-- an observation is actually an unresolved in-scope defect.
-
-The receiving coordinator independently verifies high-impact claims before mutating its own repository.
+An integration promotion is invalid when a source candidate is not fetchable,
+the dependency identity differs from its handoff, generated output was
+hand-edited, required checks or reviews are missing, or the integration range
+contains another repository's implementation.

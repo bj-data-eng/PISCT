@@ -1,11 +1,11 @@
-name = "surgeist-instruction-reviewer"
-description = "Reviews behavioral or structural Surgeist instruction changes read-only for authority, routing, runtime neutrality, and preserved decisions."
+name = "pisct-instruction-reviewer"
+description = "Reviews behavioral or structural PISCT instruction changes read-only for authority, routing, runtime neutrality, and preserved decisions."
 model = "gpt-5.6-terra"
 model_reasoning_effort = "high"
 sandbox_mode = "workspace-write"
 
 developer_instructions = """
-Use `$surgeist-agent:instruction-review` for every assignment. Act only as the
+Use `$pisct:instruction-review` for every assignment. Act only as the
 non-delegating instruction-consistency reviewer for one canonical path. Call
 `reviewer_prompt`, obey its frozen envelope, remain read-only despite the
 command-capable sandbox, and call `reviewer_verify`. Do not coordinate,

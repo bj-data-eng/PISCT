@@ -1,4 +1,4 @@
-# Surgeist Debugging Evidence
+# PISCT Debugging Evidence
 
 Use this reference for every reported defect, failing check, intermittent test,
 unexpected integration result, or corrective implementation that did not remove
@@ -29,7 +29,7 @@ Complete these steps before planning or implementing a correction:
    necessary, return a `scope-authority` blocker naming the exact proposed
    mutation. When the existing coordinator envelope already authorizes a bug fix
    and that mutation class, only the coordinator may issue a newly spawned
-   `surgeist-worker` a bounded diagnostic-instrumentation assignment in the
+   `pisct-worker` a bounded diagnostic-instrumentation assignment in the
    owning repository. That worker adds only reversible local diagnostics and
    removes all residue before implementation review.
 6. **Compare a working path:** identify the nearest working case with the same

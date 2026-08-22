@@ -390,40 +390,40 @@ const FINAL_GUIDANCE: [(&str, &str); 19] = [
         include_str!("../.codex-plugin/plugin.json"),
     ),
     (
-        "agent-profiles/surgeist-worker.toml",
-        include_str!("../agent-profiles/surgeist-worker.toml"),
+        "agent-profiles/pisct-worker.toml",
+        include_str!("../agent-profiles/pisct-worker.toml"),
     ),
     (
-        "agent-profiles/surgeist-planning-reviewer.toml",
-        include_str!("../agent-profiles/surgeist-planning-reviewer.toml"),
+        "agent-profiles/pisct-planning-reviewer.toml",
+        include_str!("../agent-profiles/pisct-planning-reviewer.toml"),
     ),
     (
-        "agent-profiles/surgeist-task-reviewer.toml",
-        include_str!("../agent-profiles/surgeist-task-reviewer.toml"),
+        "agent-profiles/pisct-task-reviewer.toml",
+        include_str!("../agent-profiles/pisct-task-reviewer.toml"),
     ),
     (
-        "agent-profiles/surgeist-holistic-reviewer.toml",
-        include_str!("../agent-profiles/surgeist-holistic-reviewer.toml"),
+        "agent-profiles/pisct-holistic-reviewer.toml",
+        include_str!("../agent-profiles/pisct-holistic-reviewer.toml"),
     ),
     (
-        "agent-profiles/surgeist-adjudicator.toml",
-        include_str!("../agent-profiles/surgeist-adjudicator.toml"),
+        "agent-profiles/pisct-adjudicator.toml",
+        include_str!("../agent-profiles/pisct-adjudicator.toml"),
     ),
     (
-        "agent-profiles/surgeist-root-integration-reviewer.toml",
-        include_str!("../agent-profiles/surgeist-root-integration-reviewer.toml"),
+        "agent-profiles/pisct-root-integration-reviewer.toml",
+        include_str!("../agent-profiles/pisct-root-integration-reviewer.toml"),
     ),
     (
-        "agent-profiles/surgeist-instruction-reviewer.toml",
-        include_str!("../agent-profiles/surgeist-instruction-reviewer.toml"),
+        "agent-profiles/pisct-instruction-reviewer.toml",
+        include_str!("../agent-profiles/pisct-instruction-reviewer.toml"),
     ),
     (
-        "agent-profiles/surgeist-sprawl-reviewer.toml",
-        include_str!("../agent-profiles/surgeist-sprawl-reviewer.toml"),
+        "agent-profiles/pisct-sprawl-reviewer.toml",
+        include_str!("../agent-profiles/pisct-sprawl-reviewer.toml"),
     ),
     (
-        "agent-profiles/surgeist-sprawl-sub-reviewer.toml",
-        include_str!("../agent-profiles/surgeist-sprawl-sub-reviewer.toml"),
+        "agent-profiles/pisct-sprawl-sub-reviewer.toml",
+        include_str!("../agent-profiles/pisct-sprawl-sub-reviewer.toml"),
     ),
     (
         "checks/guidance-validation",
@@ -433,14 +433,14 @@ const FINAL_GUIDANCE: [(&str, &str); 19] = [
 ];
 
 #[test]
-fn final_guidance_matches_compiled_p09_contract() {
+fn final_guidance_matches_compiled_pisct_contract() {
     assert_eq!(CoordinationService::declared_tool_names(), EXPECTED_TOOLS);
 
     let required_contract = [
         "MCP `2026-07-28`",
         "RMCP `=3.1.2`",
-        "surgeist-agent:coordination:v8",
-        "sha256:b63a85cd149be8a15099263666e6990b6c33ed78efe8c8f481c430f1812a6047",
+        "pisct:coordination:v8",
+        "sha256:de7c07be2e8b4b022b9844dfed5fbcdbe3aa03c47c1c9e6f0c3987c018e37d7b",
         "28-tool",
     ];
     for (path, text) in FINAL_GUIDANCE.iter().copied().filter(|(path, _)| {
@@ -476,7 +476,7 @@ fn final_guidance_matches_compiled_p09_contract() {
         "restart",
         "rebuild",
         "purge",
-        "requests no root work",
+        "requests no work in another repository",
     ] {
         assert!(
             readme.contains(claim),

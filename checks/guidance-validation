@@ -94,27 +94,43 @@ if sys.argv[1] == "--schema-claim-fixture":
 
 root = pathlib.Path.cwd().resolve()
 base = sys.argv[1]
-changed_guidance_paths = {
-    ".codex-plugin/plugin.json",
+distribution_roots = (
+    ".codex-plugin/",
+    "agent-profiles/",
+    "assets/",
+    "docs/",
+    "skills/",
+)
+distribution_singletons = {
+    "AGENTS.md",
+    "MCP-CONFORMANCE-HARNESS-PLAN.md",
     "README.md",
     "checks/guidance-validation",
-    "docs/conformance.md",
-    "docs/coordination-authority.md",
-    "docs/dashboard.md",
-    "docs/mcp-reference.md",
-    "docs/storage.md",
-    "skills/coordination/SKILL.md",
+    "checks/plugin-validation",
+}
+tracked_paths = set(
+    subprocess.run(
+        ["git", "ls-files"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+)
+changed_guidance_paths = {
+    path
+    for path in tracked_paths
+    if path in distribution_singletons or path.startswith(distribution_roots)
 }
 profile_paths = {
-    "agent-profiles/surgeist-adjudicator.toml",
-    "agent-profiles/surgeist-holistic-reviewer.toml",
-    "agent-profiles/surgeist-instruction-reviewer.toml",
-    "agent-profiles/surgeist-planning-reviewer.toml",
-    "agent-profiles/surgeist-root-integration-reviewer.toml",
-    "agent-profiles/surgeist-sprawl-reviewer.toml",
-    "agent-profiles/surgeist-sprawl-sub-reviewer.toml",
-    "agent-profiles/surgeist-task-reviewer.toml",
-    "agent-profiles/surgeist-worker.toml",
+    "agent-profiles/pisct-adjudicator.toml",
+    "agent-profiles/pisct-holistic-reviewer.toml",
+    "agent-profiles/pisct-instruction-reviewer.toml",
+    "agent-profiles/pisct-planning-reviewer.toml",
+    "agent-profiles/pisct-root-integration-reviewer.toml",
+    "agent-profiles/pisct-sprawl-reviewer.toml",
+    "agent-profiles/pisct-sprawl-sub-reviewer.toml",
+    "agent-profiles/pisct-task-reviewer.toml",
+    "agent-profiles/pisct-worker.toml",
 }
 guidance_paths = changed_guidance_paths | profile_paths
 
@@ -126,8 +142,8 @@ changed = set(
         text=True,
     ).stdout.splitlines()
 )
-owned_roots = (".codex-plugin/", "docs/", "skills/coordination/")
-owned_singletons = {"README.md", "checks/guidance-validation"}
+owned_roots = distribution_roots
+owned_singletons = distribution_singletons
 changed_owned = {
     path for path in changed
     if path in owned_singletons or path.startswith(owned_roots)
@@ -145,6 +161,36 @@ print("PASS cycle-base guidance artifact range")
 print("ARTIFACT INVENTORY")
 for path in sorted(guidance_paths):
     print(path)
+
+forbidden_domain_tokens = ("sur" + "geist", "Sur" + "geist", "SUR" + "GEIST")
+active_paths = [
+    path for path in sorted(tracked_paths)
+    if not path.startswith(("plans/", "no-mcp/"))
+]
+for path in active_paths:
+    if any(token in path for token in forbidden_domain_tokens):
+        raise SystemExit(f"former-domain token remains in active tracked path: {path}")
+domain_scan = subprocess.run(
+    [
+        "git",
+        "grep",
+        "-n",
+        "-I",
+        *sum((["-e", token] for token in forbidden_domain_tokens), []),
+        "--",
+        ":!plans/**",
+        ":!no-mcp/**",
+    ],
+    check=False,
+    capture_output=True,
+    text=True,
+)
+if domain_scan.returncode not in {0, 1}:
+    raise SystemExit(domain_scan.stderr.strip() or "active-domain scan failed")
+if domain_scan.returncode == 0:
+    raise SystemExit("former-domain token remains in active tracked content:\n" + domain_scan.stdout)
+print("PASS active PISCT domain")
+
 for path in guidance_paths:
     if (root / path).is_symlink() or not (root / path).is_file():
         raise SystemExit(f"required artifact is not a file: {path}")
@@ -174,6 +220,17 @@ value_markers = [
     "example" + ".invalid",
 ]
 angle_marker = re.compile(r"<[A-Za-z][A-Za-z0-9_-]*(?: [A-Za-z0-9_-]+)*>")
+template_paths = {
+    "MCP-CONFORMANCE-HARNESS-PLAN.md",
+    "assets/dashboard.html",
+    "assets/widget.html",
+    "checks/guidance-validation",
+    "skills/agents-template/references/repository-guide-template.md",
+    "skills/git-commits/references/commit-convention.md",
+    "skills/versioning/SKILL.md",
+    "skills/workflow/references/handoff-contracts.md",
+    "skills/workflow/references/skill-maintenance.md",
+}
 for path, text in decoded.items():
     for marker in word_markers:
         if re.search(rf"\b{re.escape(marker)}\b", text, re.IGNORECASE):
@@ -183,15 +240,22 @@ for path, text in decoded.items():
     for marker in value_markers:
         if marker.lower() in text.lower():
             raise SystemExit(f"unresolved value marker in {path}: {marker}")
-    match = angle_marker.search(text)
-    if match:
-        raise SystemExit(f"unresolved template bracket in {path}: {match.group(0)}")
-    if re.search(r"\[[^]]+\]\(\s*\)", text):
+    if path not in template_paths:
+        match = angle_marker.search(text)
+        if match:
+            raise SystemExit(f"unresolved template bracket in {path}: {match.group(0)}")
+    if pathlib.Path(path).suffix == ".md" and re.search(r"\[[^]]+\]\(\s*\)", text):
         raise SystemExit(f"missing Markdown link target in {path}")
 print("PASS placeholders")
 
 markdown_link = re.compile(r"(?<!!)\[[^]]+\]\(([^)]+)\)")
 for path, text in decoded.items():
+    if pathlib.Path(path).suffix != ".md" and path not in {
+        "AGENTS.md",
+        "MCP-CONFORMANCE-HARNESS-PLAN.md",
+        "README.md",
+    }:
+        continue
     source_dir = (root / path).parent
     for raw_target in markdown_link.findall(text):
         target = raw_target.strip()
@@ -214,7 +278,7 @@ print("PASS links")
 code_span = re.compile(r"`([^`\n]+)`")
 path_prefixes = (
     ".codex-plugin/",
-    ".surgeist/",
+    ".pisct/",
     "agent-profiles/",
     "assets/",
     "checks/",
@@ -224,16 +288,26 @@ path_prefixes = (
     "tests/",
 )
 standalone_paths = {".mcp.json", "Cargo.lock", "Cargo.toml"}
+planned_path_exceptions = {
+    "MCP-CONFORMANCE-HARNESS-PLAN.md": {
+        "tests/conformance/fixtures/check-helper.rs",
+    },
+}
 named_checks: set[str] = set()
 for path, text in decoded.items():
     named_checks.update(re.findall(r"(?<![A-Za-z0-9_.-])(checks/[a-z0-9-]+)", text))
     for token in code_span.findall(text):
+        if path in template_paths and "[[" in token:
+            continue
         candidate = token.rstrip("/.,:;")
         if not (candidate.startswith(path_prefixes) or candidate in standalone_paths):
             continue
         if any(character in candidate for character in "*?{}[]"):
             raise SystemExit(f"documented repository path is not exact in {path}: {candidate}")
-        if not (root / candidate).exists():
+        if (
+            not (root / candidate).exists()
+            and candidate not in planned_path_exceptions.get(path, set())
+        ):
             raise SystemExit(f"documented repository path does not exist in {path}: {candidate}")
 for check in named_checks:
     target = root / check
@@ -247,15 +321,15 @@ if not isinstance(plugin, dict):
 print("PASS plugin JSON")
 
 expected_profiles = {
-    "surgeist-adjudicator": ("reviewer_prompt", "reviewer_verify"),
-    "surgeist-holistic-reviewer": ("reviewer_prompt", "reviewer_verify"),
-    "surgeist-instruction-reviewer": ("reviewer_prompt", "reviewer_verify"),
-    "surgeist-planning-reviewer": ("reviewer_prompt", "reviewer_verify"),
-    "surgeist-root-integration-reviewer": ("reviewer_prompt", "reviewer_verify"),
-    "surgeist-sprawl-reviewer": ("reviewer_prompt", "reviewer_verify"),
-    "surgeist-sprawl-sub-reviewer": ("reviewer_prompt", "reviewer_verify"),
-    "surgeist-task-reviewer": ("reviewer_prompt", "reviewer_verify"),
-    "surgeist-worker": ("worker_prompt", "worker_verify"),
+    "pisct-adjudicator": ("reviewer_prompt", "reviewer_verify"),
+    "pisct-holistic-reviewer": ("reviewer_prompt", "reviewer_verify"),
+    "pisct-instruction-reviewer": ("reviewer_prompt", "reviewer_verify"),
+    "pisct-planning-reviewer": ("reviewer_prompt", "reviewer_verify"),
+    "pisct-root-integration-reviewer": ("reviewer_prompt", "reviewer_verify"),
+    "pisct-sprawl-reviewer": ("reviewer_prompt", "reviewer_verify"),
+    "pisct-sprawl-sub-reviewer": ("reviewer_prompt", "reviewer_verify"),
+    "pisct-task-reviewer": ("reviewer_prompt", "reviewer_verify"),
+    "pisct-worker": ("worker_prompt", "worker_verify"),
 }
 observed_profiles = {}
 for path in sorted(profile_paths):
@@ -263,12 +337,18 @@ for path in sorted(profile_paths):
     name = profile.get("name")
     if name in observed_profiles or name not in expected_profiles:
         raise SystemExit(f"unexpected or duplicate custom profile in {path}: {name}")
+    if path != f"agent-profiles/{name}.toml":
+        raise SystemExit(f"profile filename/name mismatch in {path}: {name}")
     instructions = profile.get("developer_instructions", "")
+    if not re.search(r"\$pisct:[a-z][a-z0-9-]*", instructions):
+        raise SystemExit(f"profile {name} omitted its focused $pisct skill")
+    if profile.get("sandbox_mode") != "workspace-write":
+        raise SystemExit(f"profile {name} changed sandbox contract")
     prompt, verify = expected_profiles[name]
     for anchor in [prompt, verify, "spawn another agent" if name not in {
-        "surgeist-instruction-reviewer",
-        "surgeist-sprawl-reviewer",
-        "surgeist-sprawl-sub-reviewer",
+        "pisct-instruction-reviewer",
+        "pisct-sprawl-reviewer",
+        "pisct-sprawl-sub-reviewer",
     } else "remain read-only"]:
         if anchor.lower() not in instructions.lower():
             raise SystemExit(f"profile {name} omitted final role contract: {anchor}")
@@ -280,14 +360,14 @@ print("PASS custom profile contracts")
 manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
 package = manifest["package"]
 expected_package = {
-    "name": "surgeist-agent",
-    "version": "0.8.0",
+    "name": "pisct",
+    "version": "0.9.0",
     "edition": "2024",
     "rust-version": "1.97",
 }
 if {key: package.get(key) for key in expected_package} != expected_package:
     raise SystemExit("Cargo package authority changed; reconcile guidance")
-if manifest.get("bin") != [{"name": "surgeist-agent-mcp", "path": "src/main.rs"}]:
+if manifest.get("bin") != [{"name": "pisct-mcp", "path": "src/main.rs"}]:
     raise SystemExit("compiled binary target changed; reconcile guidance")
 rmcp = manifest.get("dependencies", {}).get("rmcp")
 if not isinstance(rmcp, dict):
@@ -301,9 +381,9 @@ if (
     raise SystemExit("RMCP version/default/features drifted from the stateless contract")
 
 mcp_registration = json.loads((root / ".mcp.json").read_text(encoding="utf-8"))
-server = mcp_registration.get("mcpServers", {}).get("surgeist-coordination")
+server = mcp_registration.get("mcpServers", {}).get("pisct-coordination")
 if not isinstance(server, dict):
-    raise SystemExit("MCP registration omitted surgeist-coordination")
+    raise SystemExit("MCP registration omitted pisct-coordination")
 if (
     server.get("command") != "cargo"
     or server.get("cwd") != "."
@@ -316,12 +396,86 @@ if (
         "--manifest-path",
         "./Cargo.toml",
         "--bin",
-        "surgeist-agent-mcp",
+        "pisct-mcp",
         "--",
         "serve",
     ]
 ):
     raise SystemExit("MCP registration command drifted from the compiled stdio server")
+
+expected_url = "https://github.com/bj-data-eng/pisct"
+if plugin.get("name") != "pisct":
+    raise SystemExit("plugin name is not canonical PISCT")
+if plugin.get("homepage") != expected_url or plugin.get("repository") != expected_url:
+    raise SystemExit("plugin repository URLs are not canonical PISCT")
+if plugin.get("interface", {}).get("displayName") != "PISCT":
+    raise SystemExit("plugin display name is not canonical PISCT")
+prompts = plugin.get("interface", {}).get("defaultPrompt")
+if not isinstance(prompts, list) or not prompts or any(
+    not re.search(r"\$pisct:[a-z][a-z0-9-]*", prompt) for prompt in prompts
+):
+    raise SystemExit("plugin prompts must invoke focused $pisct skills")
+
+asset_anchors = {
+    "assets/dashboard.html": [
+        "<title>PISCT Coordination</title>",
+        'class="brand">PISCT Coordination</div>',
+        "globalThis.PISCTDashboardRouting",
+    ],
+    "assets/dashboard-routing.js": ["root.PISCTDashboardRouting = api"],
+    "assets/widget.html": [
+        "<title>Open PISCT Coordination</title>",
+        "<h1>PISCT coordination</h1>",
+        'name: "pisct-coordination-dashboard"',
+    ],
+}
+for path, anchors in asset_anchors.items():
+    missing = [anchor for anchor in anchors if anchor not in decoded[path]]
+    if missing:
+        raise SystemExit(f"canonical PISCT UI anchors missing from {path}: {missing}")
+
+project_agnostic_anchors = {
+    "AGENTS.md": [
+        "project-agnostic local coordination plane",
+        "derives target-repository facts",
+        "does not assume a particular",
+        "does not claim that PISCT is installed",
+    ],
+    "skills/agents-template/SKILL.md": [
+        "facts come from the target repository",
+        "without assuming a language, package manager, workspace topology, or integration model",
+    ],
+    "skills/agents-template/references/repository-guide-template.md": [
+        "one project-agnostic `AGENTS.md` layout",
+        "never infer a package family, workspace topology",
+    ],
+    "skills/workflow/SKILL.md": [
+        "Resolve every repository placed in the user scope",
+        "derive one immutable coordinator envelope",
+    ],
+    "skills/workflow/references/invariants.md": [
+        "current target repository supplies product, architecture, language",
+        "PISCT has no fixed repository family or integration topology",
+    ],
+}
+for path, anchors in project_agnostic_anchors.items():
+    normalized = re.sub(r"\s+", " ", decoded[path])
+    missing = [anchor for anchor in anchors if anchor.casefold() not in normalized.casefold()]
+    if missing:
+        raise SystemExit(f"project-agnostic authority missing from {path}: {missing}")
+
+topology_assumptions = [
+    "Root `" + "pisct`",
+    "`pisct-" + "*` leaf",
+    "PISCT-to-" + "PISCT",
+    "standalone " + "leaf owns",
+    "root owns " + "facade",
+]
+for path in sorted(guidance_paths):
+    present = [claim for claim in topology_assumptions if claim in decoded[path]]
+    if present:
+        raise SystemExit(f"fixed PISCT topology assumption in {path}: {present}")
+print("PASS canonical PISCT distribution and project-agnostic authority")
 
 validate_schema_claims(decoded, schema_identity, schema_digest)
 print("PASS compiled schema contract claims")
@@ -360,7 +514,7 @@ required_anchors = {
     "README.md": [
         schema_identity,
         schema_digest,
-        "surgeist-agent 0.8.0",
+        "pisct 0.9.0",
         "Rust 1.97",
         "edition 2024",
         "review_receipt",
@@ -387,7 +541,7 @@ required_anchors = {
         "server/discover",
         "resultType: \"complete\"",
         "The other 26 tools",
-        "Standalone Boundary",
+        "Repository Boundary",
         "exact 28-operation surface",
         "one complete `--next` JSON request",
         "The central loop is inspect, select, prompt, verify, submit, and inspect again.",
@@ -462,7 +616,7 @@ required_anchors = {
         "updated role-event sequence",
         "canonical IssueId ascending",
         "read-only and loopback-only",
-        "The HTTP surface is GET-only",
+        "The HTTP surface is read-only and supports `GET` and `HEAD`",
         "Every other route or method fails closed.",
         "coordinator_reopen",
         "issue_create",
@@ -600,7 +754,7 @@ for anchor in [
     "bounded read-only presentation",
     "Directly reuse one closed P/I/S/C/T generation",
     "no reopen affordance",
-    "standalone leaf owns coordination implementation",
+    "derives product, language, package, workspace, integration, generator, and hosting facts",
 ]:
     if anchor not in long_description:
         raise SystemExit(f"plugin authority description missing: {anchor}")
@@ -617,7 +771,7 @@ if tool_rows != expected_tools:
     raise SystemExit(f"MCP reference inventory mismatch: {tool_rows}")
 
 stale_claims = [
-    "surgeist-agent:coordination:" + "v7",
+    "pisct:coordination:" + "v7",
     "compiled " + "26-tool contract",
     "exact no-alias " + "26-tool inventory",
     "exact compiled " + "26-tool",
@@ -674,21 +828,21 @@ cargo test --offline --locked --lib \
     coordination::mcp_tests::protocol_admission::cancellation_uses_distinct_notification_metadata \
     -- --exact --nocapture
 cargo test --offline --locked --test coordination_runtime_contract -- --nocapture
-SURGEIST_CONFORMANCE_SCENARIO=atomic-issue-log-transport \
+PISCT_CONFORMANCE_SCENARIO=atomic-issue-log-transport \
     cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 
-root_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- --help)
-search_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- document_search --help)
-read_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- document_read --help)
-git_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- git_evidence --help)
-generate_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_generate --help)
-validation_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- commit_validate --help)
-semantic_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- tool_help --help)
-issue_create_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- issue_create --help)
-issue_search_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- issue_search --help)
-issue_read_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- issue_read --help)
-issue_update_help=$(cargo run --offline --locked --bin surgeist-agent-mcp -- issue_update --help)
-database_path=$(cargo run --offline --locked --bin surgeist-agent-mcp -- print-path)
+root_help=$(cargo run --offline --locked --bin pisct-mcp -- --help)
+search_help=$(cargo run --offline --locked --bin pisct-mcp -- document_search --help)
+read_help=$(cargo run --offline --locked --bin pisct-mcp -- document_read --help)
+git_help=$(cargo run --offline --locked --bin pisct-mcp -- git_evidence --help)
+generate_help=$(cargo run --offline --locked --bin pisct-mcp -- coordinator_generate --help)
+validation_help=$(cargo run --offline --locked --bin pisct-mcp -- commit_validate --help)
+semantic_help=$(cargo run --offline --locked --bin pisct-mcp -- tool_help --help)
+issue_create_help=$(cargo run --offline --locked --bin pisct-mcp -- issue_create --help)
+issue_search_help=$(cargo run --offline --locked --bin pisct-mcp -- issue_search --help)
+issue_read_help=$(cargo run --offline --locked --bin pisct-mcp -- issue_read --help)
+issue_update_help=$(cargo run --offline --locked --bin pisct-mcp -- issue_update --help)
+database_path=$(cargo run --offline --locked --bin pisct-mcp -- print-path)
 
 export root_help
 python3 <<'PY'

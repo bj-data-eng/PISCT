@@ -5,7 +5,7 @@
   if (typeof module === "object" && module.exports) {
     module.exports = api;
   } else {
-    root.SurgeistDashboardRouting = api;
+    root.PISCTDashboardRouting = api;
   }
 }(typeof globalThis === "object" ? globalThis : this, function () {
   "use strict";

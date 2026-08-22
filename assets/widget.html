@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'">
-  <title>Open Surgeist Coordination</title>
+  <title>Open PISCT Coordination</title>
   <style>
     :root { color-scheme: light dark; font: 13px/1.35 ui-sans-serif, system-ui, sans-serif; }
     * { box-sizing: border-box; }
@@ -27,7 +27,7 @@
 <body>
   <main>
     <div>
-      <h1>Surgeist coordination</h1>
+      <h1>PISCT coordination</h1>
       <p id="status" role="status" aria-live="polite">Waiting for dashboard URL</p>
     </div>
     <a id="openDashboard" href="#" aria-disabled="true">Open dashboard</a>
@@ -157,7 +157,7 @@
       async function initialize() {
         const result = await request("ui/initialize", {
           appCapabilities: { openLinks: {} },
-          appInfo: { name: "surgeist-coordination-dashboard", version: "1.0.0" },
+          appInfo: { name: "pisct-coordination-dashboard", version: "1.0.0" },
           protocolVersion
         });
         if (!isRecord(result) || result.protocolVersion !== protocolVersion) {

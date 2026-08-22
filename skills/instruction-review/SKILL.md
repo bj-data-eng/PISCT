@@ -1,11 +1,11 @@
 ---
 name: instruction-review
-description: Use for independent read-only review of one behavioral or structural Surgeist instruction-system change at a canonical action path. Checks authority, routing, profile registration, path-first role behavior, and preserved delivery decisions without coordinating, implementing, publishing, or delegating.
+description: Use for independent read-only review of one behavioral or structural PISCT instruction-system change at a canonical action path. Checks authority, routing, profile registration, path-first role behavior, and preserved delivery decisions without coordinating, implementing, publishing, or delegating.
 ---
 
-# Surgeist Instruction Review
+# PISCT Instruction Review
 
-Act only under the `surgeist-instruction-reviewer` profile.
+Act only under the `pisct-instruction-reviewer` profile.
 
 1. Call `reviewer_prompt` with the supplied canonical path and obey its frozen
    scope, revisions, repository basis, checks, and return contract.

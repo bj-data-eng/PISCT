@@ -1,20 +1,20 @@
 ---
 name: sprawl-review
-description: Use for the initiative-closure whole-crate review that finds evidence-backed mechanical refactor opportunities after the final cycle is published. The parent reviewer may delegate bounded read-only evidence partitions, reconciles one verdict, and never implements, coordinates, publishes, or writes the plane.
+description: Use for the initiative-closure whole-repository review that finds evidence-backed mechanical refactor opportunities after the final cycle is published. The parent reviewer may delegate bounded read-only evidence partitions, reconciles one verdict, and never implements, coordinates, publishes, or writes the plane.
 ---
 
-# Surgeist Sprawl Review
+# PISCT Sprawl Review
 
-Review one completed initiative's entire owning crate after the plane selects its
+Review one completed initiative's entire owning repository after the plane selects its
 sprawl-review action. This is mechanical opportunity review, not correctness
 review or permission to implement.
 
 ## Roles
 
-- `surgeist-sprawl-reviewer` is the parent and sole verdict owner.
-- `surgeist-sprawl-sub-reviewer` is a read-only evidence gatherer for one bounded
+- `pisct-sprawl-reviewer` is the parent and sole verdict owner.
+- `pisct-sprawl-sub-reviewer` is a read-only evidence gatherer for one bounded
   parent-defined partition.
-- The parent is the only delegation exception in the Surgeist role system and may
+- The parent is the only delegation exception in the PISCT role system and may
   spawn only fresh sprawl sub-reviewers. Leaves never delegate.
 
 Both roles remain behaviorally read-only despite command-capable sandboxes. They
@@ -27,7 +27,7 @@ or implement an opportunity.
 2. Call `reviewer_prompt` with that path and obey its frozen snapshot, accepted
    initiative Git evidence, repository basis, checks, constraints, and return
    contract.
-3. Read repository policy, the complete owning crate, and the accepted final
+3. Read repository policy, the complete owning repository, and the accepted final
    source. Read `../clippy/references/policy-maintenance.md` only for Required,
    Advisory, Disabled, Pending, and review-marker meaning.
 4. Call `reviewer_verify` with the exact path, generation, and context digest for
@@ -35,7 +35,7 @@ or implement an opportunity.
 
 ## Complete Coverage
 
-Inventory every tracked Surgeist-owned behavior-bearing surface: production
+Inventory every tracked PISCT-owned behavior-bearing surface: production
 code, tests, fixtures, examples, benches, build scripts, generators, local UI,
 and repository tools. Generated output, dependencies, vendored roots, and build
 caches are not refactor targets; inspect their owned source instead.

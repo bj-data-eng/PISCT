@@ -1,6 +1,6 @@
-# Surgeist Agent Coordination Plane
+# PISCT Coordination Plane
 
-`surgeist-agent` is the local coordination plane for Surgeist work. It
+`pisct` is the local coordination plane for PISCT work. It
 serves typed MCP operations over stdio, stores structured PISCT documents and
 current coordination state in local Turso, binds decisions to authoritative Git
 observations, and serves one loopback dashboard and MCP widget.
@@ -39,9 +39,9 @@ See [coordination authority](docs/coordination-authority.md), the
 
 ## Server-Owned Hierarchy
 
-The current local schema identity is `surgeist-agent:coordination:v8`, with
+The current local schema identity is `pisct:coordination:v8`, with
 compiled schema contract digest
-`sha256:b63a85cd149be8a15099263666e6990b6c33ed78efe8c8f481c430f1812a6047`.
+`sha256:de7c07be2e8b4b022b9844dfed5fbcdbe3aa03c47c1c9e6f0c3987c018e37d7b`.
 A completely absent database family initializes directly as that exact catalog.
 Every pre-v8, partial, extra, altered, future, unavailable, or corrupt family
 fails closed without migration, reset, overwrite, or a published store/runtime
@@ -297,7 +297,7 @@ remains MCP-only.
 The `dashboard_open` tool returns a service-owned loopback URL. A scoped URL
 contains one full workspace provenance key, one project path, and one focus
 path. The single MCP widget resource,
-`ui://surgeist/dashboard-launcher.html`, opens only a validated loopback URL
+`ui://pisct/dashboard-launcher.html`, opens only a validated loopback URL
 through the host link capability.
 
 The package manifests are product source: `.mcp.json` registers the MCP server,
@@ -313,7 +313,7 @@ display label, and project code provide no caller authority.
 
 ## Verification
 
-The package is `surgeist-agent 0.8.0`, compiled with Rust 1.97 and edition 2024.
+The package is `pisct 0.9.0`, compiled with Rust 1.97 and edition 2024.
 `Cargo.toml` is authoritative for these values.
 
 All commands use the checked-in lockfile and already-present dependencies:
@@ -321,7 +321,7 @@ All commands use the checked-in lockfile and already-present dependencies:
 ```sh
 cargo fmt --check
 cargo test --offline --locked --all-targets
-SURGEIST_CONFORMANCE_SCENARIO=atomic-issue-log-transport cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
+PISCT_CONFORMANCE_SCENARIO=atomic-issue-log-transport cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 checks/conformance-comprehensive
 checks/conformance-stress
@@ -329,20 +329,20 @@ checks/node-tests
 checks/guidance-validation 6da67c40de60c98c03f29597cbc91241e6da25d6
 checks/plugin-validation
 cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
-cargo build --offline --locked --release --bin surgeist-agent-mcp
-cargo run --offline --locked --bin surgeist-agent-mcp -- --help
-cargo run --offline --locked --bin surgeist-agent-mcp -- coordinator_reopen --help
-cargo run --offline --locked --bin surgeist-agent-mcp -- issue_create --help
-cargo run --offline --locked --bin surgeist-agent-mcp -- issue_search --help
-cargo run --offline --locked --bin surgeist-agent-mcp -- issue_read --help
-cargo run --offline --locked --bin surgeist-agent-mcp -- issue_update --help
-cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
+cargo build --offline --locked --release --bin pisct-mcp
+cargo run --offline --locked --bin pisct-mcp -- --help
+cargo run --offline --locked --bin pisct-mcp -- coordinator_reopen --help
+cargo run --offline --locked --bin pisct-mcp -- issue_create --help
+cargo run --offline --locked --bin pisct-mcp -- issue_search --help
+cargo run --offline --locked --bin pisct-mcp -- issue_read --help
+cargo run --offline --locked --bin pisct-mcp -- issue_update --help
+cargo run --offline --locked --bin pisct-mcp -- print-path
 cargo doc --offline --locked --no-deps
 ```
 
 `checks/node-tests` performs the locked offline release build, verifies the
 current workspace executable, exports its absolute
-`SURGEIST_AGENT_MCP_BINARY` path, and then runs the Node suite. Direct Node test
+`PISCT_MCP_BINARY` path, and then runs the Node suite. Direct Node test
 invocations must provide that variable explicitly.
 
 `checks/conformance-comprehensive` and `checks/conformance-stress` are fixed
@@ -350,21 +350,23 @@ locked offline gates for their corresponding ignored integration tests. The
 accepted check policy requires each gate separately during holistic cycle review
 and authorized publication.
 
-Surgeist-owned Rust forbids `unsafe` code.
+PISCT-owned Rust forbids `unsafe` code.
 
 The conformance guide documents current runner tiers, exact filtering, bounded
 diagnostics, and cleanup from the executable harness. Scenario membership and
 expected behavior come from current harness source, not a copied catalog or
 planning ledger.
 
-## Standalone Boundary
+## Repository Boundary
 
-This standalone, fresh-only leaf repository owns the MCP implementation, local
-v8 storage contract, bundled guidance, tests, and its independent `main`
-candidate. Pre-P09 database families have no migration, reset, alias, or
-compatibility mode. The leaf adds no product-facade composition, generated
-product API artifact, dependency, or alternate presentation. The
-public exhaustive `ToolName` enum now exposes the exact 28-operation surface,
-including the four issue operations and direct P/I/S/C/T reuse. Root Surgeist
-owns facade composition and generated product API artifacts; this standalone
-leaf changes neither and requests no root work.
+This standalone, fresh-only repository owns the MCP implementation, local v8
+storage contract, bundled guidance, profiles, UI assets, focused tests, and its
+independent `main` candidate. Pre-P09 database families have no migration,
+reset, alias, or compatibility mode. The repository adds no target-product
+implementation, dependency, generated product API artifact, or alternate
+presentation. The public exhaustive `ToolName` enum exposes the exact 28-operation surface,
+including the four issue operations and direct P/I/S/C/T
+reuse. PISCT derives product, language, package, workspace, integration,
+generator, and hosting facts from each target repository's committed policy,
+manifests, source, and configured checks; operating this plane requests no work
+in another repository.

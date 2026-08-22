@@ -8,7 +8,7 @@ role prompts are concise-only; recovery, verification, issue detail, dashboard,
 and generation apply use their closed structured representations.
 
 `CoordinationRuntime` binds the dashboard only to a loopback address.
-`SURGEIST_DASHBOARD_ADDR` defaults to `127.0.0.1:0`, selecting an ephemeral
+`PISCT_DASHBOARD_ADDR` defaults to `127.0.0.1:0`, selecting an ephemeral
 port. A non-loopback address is rejected before binding.
 
 The HTTP surface is read-only and supports `GET` and `HEAD`:
@@ -83,7 +83,7 @@ checkout an action, accept a review, or materialize a cycle; those mutations
 remain exclusive to the guarded MCP operations.
 
 The MCP widget is served as
-`ui://surgeist/dashboard-launcher.html`. It accepts a bare canonical loopback
+`ui://pisct/dashboard-launcher.html`. It accepts a bare canonical loopback
 dashboard URL or a route with one complete full-provenance workspace/project
 scope from `dashboard_open`, then asks the MCP host to open that link. It
 rejects partial, duplicate, label-based, and non-loopback routes and does not

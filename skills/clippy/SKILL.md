@@ -1,9 +1,9 @@
 ---
 name: clippy
-description: Use when creating, evaluating, adopting, comparing, or revising a Surgeist Rust workspace's Clippy baseline; classifying lints; retaining a per-crate evaluation; or auditing a Rust/Clippy toolchain change. Do not use for an ordinary warning fix, Rust modeling decision, correctness review, or sprawl verdict.
+description: Use only for a Rust repository when creating, evaluating, adopting, comparing, or revising its Clippy baseline; classifying lints; retaining a per-package evaluation; or auditing a Rust/Clippy toolchain change. Do not use for general PISCT coordination, an ordinary warning fix, Rust modeling decision, correctness review, or sprawl verdict.
 ---
 
-# Surgeist Clippy Policy
+# PISCT Clippy Policy
 
 Maintain one explicit lint policy without confusing context-dependent advice
 with invariant violations.
@@ -26,7 +26,7 @@ with invariant violations.
   resolution succeeds. An unowned effective configuration blocks. Required,
   adopted Advisory, correctness-review, and sprawl-review commands never use a
   candidate configuration.
-- One crate's evaluation cannot establish a universal Surgeist baseline.
+- One package's evaluation cannot establish a workspace-wide baseline.
 - A lint group is an inventory convenience, not a policy class. Never place
   unclassified `pedantic`, `nursery`, `restriction`, or `cargo` members behind
   a warning-denied Required gate. `clippy::too_many_lines` is Advisory and must
@@ -64,7 +64,7 @@ Load [references/policy-maintenance.md](references/policy-maintenance.md) for
 the complete applicable procedure:
 
 - **Initial baseline:** inventory and classify the exact active catalog once.
-- **Per-crate evaluation:** gather revision-exact evidence and, when tracked,
+- **Per-package evaluation:** gather revision-exact evidence and, when tracked,
   retain the canonical report.
 - **Steady-state work:** reuse settled classes; inspect new Advisory diagnostics
   and affected existing markers.
@@ -72,9 +72,9 @@ the complete applicable procedure:
 - **Policy migration:** use current reports and a separately planned
   implementation; never combine read-only evaluation and migration.
 
-Ordinary implementation remains governed by `$surgeist-agent:worker`.
-Correctness review remains governed by `$surgeist-agent:review`. Whole-crate
-mechanical judgment remains governed by `$surgeist-agent:sprawl-review`; it
+Ordinary implementation remains governed by `$pisct:worker`.
+Correctness review remains governed by `$pisct:review`. Whole-repository
+mechanical judgment remains governed by `$pisct:sprawl-review`; it
 consults the reference only for lint-class and review-marker meaning.
 
 ## Require Exact Evidence

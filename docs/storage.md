@@ -9,7 +9,7 @@ write or structured mirror. Status concerns and prompts use their specified
 concise-only forms; recovery and verification remain structured-only.
 
 The coordination plane uses the local `turso` Rust crate. The runtime opens
-`coordination.db`; `SURGEIST_COORDINATION_DB` is the explicit path override. No cloud
+`coordination.db`; `PISCT_COORDINATION_DB` is the explicit path override. No cloud
 URL, token, replica, synchronization, or upload path is configured.
 
 Codex may launch multiple stdio MCP processes for the same database. Exactly one
@@ -53,9 +53,9 @@ runtime ownership until accepted peers, pipe readers, transactions, children,
 and the one writer are terminal. Successful replacement leaves no owner from the
 old generation and never exposes a second writer.
 
-The current schema identity is `surgeist-agent:coordination:v8`, with compiled
+The current schema identity is `pisct:coordination:v8`, with compiled
 schema contract digest
-`sha256:b63a85cd149be8a15099263666e6990b6c33ed78efe8c8f481c430f1812a6047`.
+`sha256:de7c07be2e8b4b022b9844dfed5fbcdbe3aa03c47c1c9e6f0c3987c018e37d7b`.
 Before any write-capable open, the primary database and its WAL/SHM sidecars are
 classified as one family. A completely absent family initializes directly as
 the exact v8 catalog. An exact catalog with matching identity and digest reopens

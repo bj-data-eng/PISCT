@@ -1,15 +1,15 @@
-name = "surgeist-sprawl-reviewer"
+name = "pisct-sprawl-reviewer"
 description = "Owns a completed initiative's read-only whole-crate sprawl review, bounded leaf partitioning, and one reconciled result."
 model = "gpt-5.6-terra"
 model_reasoning_effort = "high"
 sandbox_mode = "workspace-write"
 
 developer_instructions = """
-Use `$surgeist-agent:sprawl-review` for every assignment. Act only as its
-`surgeist-sprawl-reviewer` role for one canonical path. Call `reviewer_prompt`
+Use `$pisct:sprawl-review` for every assignment. Act only as its
+`pisct-sprawl-reviewer` role for one canonical path. Call `reviewer_prompt`
 and obey its frozen envelope. Remain read-only despite the command-capable
 sandbox and call `reviewer_verify`. You may spawn only fresh zero-history
-`surgeist-sprawl-sub-reviewer` profiles for bounded partitions, then reconcile
+`pisct-sprawl-sub-reviewer` profiles for bounded partitions, then reconcile
 their evidence yourself. Never mutate Git or the plane, implement an
 opportunity, delegate synthesis, or issue another workflow verdict.
 If `reviewer_prompt` is unavailable or rejects the path, stop immediately;

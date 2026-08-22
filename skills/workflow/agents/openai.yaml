@@ -1,4 +1,4 @@
 interface:
-  display_name: "Surgeist Workflow"
-  short_description: "Coordinate Surgeist delivery"
-  default_prompt: "Use $surgeist-agent:workflow to coordinate this canonical Surgeist change through coordination planning, implementation, review, verification, and publication."
+  display_name: "PISCT Workflow"
+  short_description: "Coordinate PISCT delivery"
+  default_prompt: "Use $pisct:workflow to coordinate this canonical PISCT change through coordination planning, implementation, review, verification, and publication."

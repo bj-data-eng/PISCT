@@ -1,13 +1,13 @@
-# Surgeist Commit Convention
+# PISCT Commit Convention
 
 This convention extends
 [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/)
-with a closed Surgeist type set, a required scope, and Git-native trailers. Git's
+with a closed PISCT type set, a required scope, and Git-native trailers. Git's
 [`git commit`](https://git-scm.com/docs/git-commit),
 [`git interpret-trailers`](https://git-scm.com/docs/git-interpret-trailers), and
 [`pretty-formats`](https://git-scm.com/docs/pretty-formats) define the underlying
 creation, trailer, and readback mechanisms. The stricter
-`commit_validate` MCP contract owns Surgeist acceptance.
+`commit_validate` MCP contract owns PISCT acceptance.
 
 ## Contents
 
@@ -88,10 +88,10 @@ These scopes have fixed cross-repository meanings:
 | `agents` | `AGENTS.md`, plugin skills, agent profiles, or agent policy. |
 | `api` | Public API definitions or generated API audit artifacts. |
 | `deps` | Dependency declarations or lockfile resolution. |
-| `integration` | Root facade composition or one indivisible cross-crate integration. |
+| `integration` | One indivisible cross-component or cross-repository integration. |
 | `msrv` | Rust version or toolchain compatibility. |
 | `plan` | Specifications, sequences, cycle plans, task briefs, or plan state. |
-| `pointer` | Root submodule pointer movement without another primary change. |
+| `pointer` | Dependency-pointer movement without another primary change. |
 | `release` | Version and release metadata. |
 | `review` | Review findings, adjudication, or review evidence documents. |
 | `repo` | A truly repository-wide change with no narrower stable owner. |
@@ -211,11 +211,11 @@ checks cannot be inferred from message syntax alone.
 feat(coordination): support modeled assignment correction
 fix(layout): preserve native worktree paths
 refactor(text): model inline alignment explicitly
-test(parity): cover explicit root fixtures
+test(parity): cover explicit integration fixtures
 docs(plan): define atomic layout generation cycle
 docs(agents): codify repository guide layout
 build(msrv): raise Rust version to 1.97
-chore(pointer): advance surgeist-render
+chore(pointer): advance render dependency
 docs(api): refresh public API audit
 ```
 

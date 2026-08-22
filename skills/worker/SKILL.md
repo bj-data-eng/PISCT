@@ -1,9 +1,9 @@
 ---
 name: worker
-description: Use when acting as a Surgeist implementation worker for one exact coordination task path, focused fix, or authorized diagnostic-instrumentation assignment. Consumes a frozen worker prompt, applies strict code and test discipline, commits only the assigned scope, and returns role verification evidence without coordinating or reviewing.
+description: Use when acting as a PISCT implementation worker for one exact coordination task path, focused fix, or authorized diagnostic-instrumentation assignment. Consumes a frozen worker prompt, applies strict code and test discipline, commits only the assigned scope, and returns role verification evidence without coordinating or reviewing.
 ---
 
-# Surgeist Worker
+# PISCT Worker
 
 Implement exactly one canonical action path in its owning repository.
 
@@ -21,7 +21,7 @@ Implement exactly one canonical action path in its owning repository.
    `../workflow/references/invariants.md`; for defects also load
    `../workflow/references/debugging.md`; whenever behavior or tests change,
    load `../workflow/references/testing.md`. Use
-   `$surgeist-agent:rust-modeling` when the envelope requires Rust model or API
+   `$pisct:rust-modeling` when the envelope requires Rust model or API
    work.
 4. Confirm the worktree, base, status, and write scope match the envelope before
    editing. The exact enforced roots are
@@ -33,10 +33,10 @@ Implement exactly one canonical action path in its owning repository.
 
 - Preserve unrelated work. Never reset, discard, stash, rewrite, commit, or
   publish anything outside the envelope.
-- Never add, retain, propose, or approve `unsafe` in Surgeist-owned code.
+- Never add, retain, propose, or approve `unsafe` in PISCT-owned code.
 - Never acquire external software without explicit permission for that exact
   acquisition. Use present tools in offline, locked, frozen, or no-fetch mode.
-- Do not coordinate, review, adjudicate, publish, push, merge, update root
+- Do not coordinate, review, adjudicate, publish, push, merge, update integration
   pointers, spawn agents, choose another action, or mutate the coordination
   plane.
 - Do not edit generated planning files. Mutable planning belongs to the plane.
@@ -59,7 +59,7 @@ Implement exactly one canonical action path in its owning repository.
    accepted-tree bounded evidence. It is read-only and does not persist state.
 6. Inspect status, diff, and changed-file inventory. Remove only
    assignment-created residue.
-7. Compose and validate the message with `$surgeist-agent:git-commits`, create one
+7. Compose and validate the message with `$pisct:git-commits`, create one
    logical commit unless the envelope requires a focused correction commit, and
    validate Git readback. Do not push.
 

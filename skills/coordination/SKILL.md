@@ -1,9 +1,9 @@
 ---
 name: coordination
-description: "Use for live path-driven Surgeist coordination: starting or inspecting a project, selecting the next action, compiling role prompts, editing and publishing planning documents, running registered verification, submitting outcomes, generating plans, opening the dashboard, or performing an explicitly authorized administrative operation."
+description: "Use for live path-driven PISCT coordination: starting or inspecting a project, selecting the next action, compiling role prompts, editing and publishing planning documents, running registered verification, submitting outcomes, generating plans, opening the dashboard, or performing an explicitly authorized administrative operation."
 ---
 
-# Surgeist Coordination Plane
+# PISCT Coordination Plane
 
 Operate the local coordination MCP server by canonical `Pxx/Ixx/Sxx/Cxx/Txx` paths. This
 skill owns plane operation only. It grants no product-code, review-verdict,
@@ -13,9 +13,9 @@ publication, purge, or direct-database authority.
 
 - Turso documents and their immutable revisions own planning semantics.
 - The append-only command ledger owns accepted coordination history.
-- The local store uses exact `surgeist-agent:coordination:v8`, with compiled
+- The local store uses exact `pisct:coordination:v8`, with compiled
   schema contract digest
-  `sha256:b63a85cd149be8a15099263666e6990b6c33ed78efe8c8f481c430f1812a6047`.
+  `sha256:de7c07be2e8b4b022b9844dfed5fbcdbe3aa03c47c1c9e6f0c3987c018e37d7b`.
   A completely absent database family initializes directly as that exact
   catalog. Every pre-v8, partial, extra, altered, future, unavailable, or corrupt
   family fails closed without migration, reset, overwrite, or a published store
@@ -27,7 +27,7 @@ publication, purge, or direct-database authority.
 - Git owns source objects, topology, repository history, and commit identity.
 - `plans/Pxx-*` is a deterministic Git projection of one reviewed planning
   snapshot, never an editing surface or mutable status record.
-- Repository policy and the accepted-tree `.surgeist/checks.json` own available
+- Repository policy and the accepted-tree `.pisct/checks.json` own available
   verification.
 - Focused skills own stable role discipline; frozen prompt envelopes own current
   task data, Git basis, checks, and return contracts.
@@ -396,8 +396,8 @@ mutation route. The dashboard is bounded, current, and a read-only `GET`/`HEAD`
 surface.
 
 This exact MCP uses RMCP `=3.1.2`, MCP `2026-07-28`, the v8 catalog and digest
-above, and the standalone leaf boundary. Pre-P09 stores have no migration or
-alias, and operating this plane requests no root or sibling work.
+above, and the standalone repository boundary. Pre-P09 stores have no migration
+or alias, and operating this plane requests no work in another repository.
 
 If required tools are unavailable, the accepted Git basis conflicts with the
 requested scope, one worktree is already reserved, or a frozen result is stale,

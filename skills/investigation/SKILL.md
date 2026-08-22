@@ -1,19 +1,20 @@
 ---
 name: investigation
-description: Use for standalone read-only investigation, explanation, diagnosis, or evidence gathering in a Surgeist root or leaf repository when no implementation, review verdict, coordination-plane mutation, or publication is requested.
+description: Use for standalone read-only investigation, explanation, diagnosis, or evidence gathering in a repository when no implementation, review verdict, coordination-plane mutation, or publication is requested.
 ---
 
-# Surgeist Investigation
+# PISCT Investigation
 
-Investigate one bounded question in the owning Surgeist repository and return
+Investigate one bounded question in the owning repository and return
 source-backed evidence. Remain read-only; this skill does not authorize planning
 artifacts, implementation, coordination-plane writes, commits, publication, or
-root integration.
+cross-repository integration.
 
 ## Scope
 
-1. Resolve the exact root or `surgeist-*` leaf repository in scope. Repository
-   ownership is independent of the current folder or parent workspace.
+1. Resolve the exact repository in scope and derive its role and relationships
+   from current committed evidence. Repository ownership is independent of the
+   current folder or parent workspace.
 2. Read applicable `AGENTS.md`, manifests, and directly relevant source, tests,
    local documentation, and Git evidence. Treat committed repository policy and
    manifests as authority for mutable product facts.
@@ -30,7 +31,7 @@ For a failure, intermittent test, or unexpected result, load
 gate. If a probe requires mutation, return the exact proposed
 mutation as a scope-authority blocker for the coordinator. For Rust type, state,
 conversion, ownership, or error-model analysis, use
-`$surgeist-agent:rust-modeling`.
+`$pisct:rust-modeling`.
 
 ## Return
 

@@ -1,4 +1,4 @@
 interface:
-  display_name: "Surgeist Review"
+  display_name: "PISCT Review"
   short_description: "Review one frozen coordination action read-only"
-  default_prompt: "Use $surgeist-agent:review to review this canonical action path from its frozen reviewer prompt."
+  default_prompt: "Use $pisct:review to review this canonical action path from its frozen reviewer prompt."

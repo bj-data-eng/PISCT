@@ -4,7 +4,7 @@
 
 ## 01. Purpose
 
-Build a deterministic test harness that exercises the Surgeist coordination
+Build a deterministic test harness that exercises the PISCT coordination
 server through its real MCP stdio boundary using the same tool discovery,
 metadata, requests, results, and errors available to Codex agents.
 
@@ -67,7 +67,7 @@ The harness will not:
 
 ## 04. Governing Test Boundary
 
-The production `surgeist-agent-mcp` binary is the system under test.
+The production `pisct-mcp` binary is the system under test.
 
 Every black-box scenario must:
 
@@ -151,7 +151,7 @@ criterion and retain the lower-level invariant in private Rust tests.
 
 Implement a test-only Rust MCP driver that:
 
-- spawns `env!("CARGO_BIN_EXE_surgeist-agent-mcp")`;
+- spawns `env!("CARGO_BIN_EXE_pisct-mcp")`;
 - keeps stdin, stdout, and stderr separate;
 - writes one JSON-RPC message per line;
 - rejects non-JSON output on stdout;
@@ -193,8 +193,8 @@ Database paths must be unique across concurrently running tests. A scenario may
 share its database between processes only when shared-runtime behavior is the
 subject of that scenario.
 
-Before spawn, remove inherited `SURGEIST_*` runtime variables and set the exact
-fixture database path plus `SURGEIST_DASHBOARD_ADDR=127.0.0.1:0`. Preserve only
+Before spawn, remove inherited `PISCT_*` runtime variables and set the exact
+fixture database path plus `PISCT_DASHBOARD_ADDR=127.0.0.1:0`. Preserve only
 the ordinary host variables required for the already-installed Git, Cargo,
 Rust, temporary-directory, and platform runtime. Every leader candidate and
 follower in one scenario receives the same database and loopback settings;
@@ -212,7 +212,7 @@ The repository fixture must create real Git repositories with:
 
 - a deterministic initial branch;
 - configured local author and committer identity;
-- committed `AGENTS.md`, `.surgeist/checks.json`, and minimal project files;
+- committed `AGENTS.md`, `.pisct/checks.json`, and minimal project files;
 - controllable clean and dirty states;
 - controllable commits, branches, ancestry, and changed paths;
 - optional linked worktrees sharing one Git common directory; and
@@ -596,7 +596,7 @@ download dependencies or access the network.
 
 Use three concrete accepted-tree fixture profiles:
 
-1. **Git-only:** a committed `.surgeist/checks.json` containing only Git
+1. **Git-only:** a committed `.pisct/checks.json` containing only Git
    integrity providers. This is the smallest fixture for basis, ancestry,
    connectivity, and worktree-scope cases.
 2. **Cargo:** a committed dependency-free Cargo workspace with `Cargo.toml`,
@@ -615,7 +615,7 @@ The runner verifies that the accepted commit contains the policy and exact
 repository-task executable before starting the action. It then alters the
 mutable worktree copies in dedicated cases to prove verification still uses the
 accepted-tree policy and executable. Fixtures never inherit the host
-repository's `.surgeist/checks.json`.
+repository's `.pisct/checks.json`.
 
 Repository-task success, failure, timeout, and output-limit scenarios are
 Unix-only because the current product contract rejects this provider on
@@ -1279,7 +1279,7 @@ The integration-test target and exact function names `mcp_conformance`,
 `comprehensive`, and `stress` are stable command contracts. A later rename must
 update this document, the registered check, and command-contract tests in the
 same reviewed change. Any repository-task wrapper must forward arguments
-without shell evaluation and must be registered in `.surgeist/checks.json`
+without shell evaluation and must be registered in `.pisct/checks.json`
 according to its actual stage and cost.
 
 The ordinary repository gates remain:
@@ -1288,7 +1288,7 @@ The ordinary repository gates remain:
 cargo fmt --check
 cargo test --offline --locked --all-targets
 cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
-cargo build --offline --locked --release --bin surgeist-agent-mcp
+cargo build --offline --locked --release --bin pisct-mcp
 ```
 
 ## 21. Diagnostics And Reproduction

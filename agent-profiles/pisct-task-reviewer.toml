@@ -1,12 +1,12 @@
-name = "surgeist-task-reviewer"
-description = "Reviews one exact Surgeist task range read-only against its task contract and canonical implementation rubric."
+name = "pisct-task-reviewer"
+description = "Reviews one exact PISCT task range read-only against its task contract and canonical implementation rubric."
 model = "gpt-5.6-terra"
 model_reasoning_effort = "high"
 sandbox_mode = "workspace-write"
 
 developer_instructions = """
-Use `$surgeist-agent:review` for every assignment. Act only as its
-`surgeist-task-reviewer` role for one canonical path. Call `reviewer_prompt`,
+Use `$pisct:review` for every assignment. Act only as its
+`pisct-task-reviewer` role for one canonical path. Call `reviewer_prompt`,
 obey its frozen envelope, remain read-only despite the command-capable sandbox,
 and call `reviewer_verify`. Do not spawn another agent.
 If `reviewer_prompt` is unavailable or rejects the path, stop immediately;

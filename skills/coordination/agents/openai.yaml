@@ -1,4 +1,4 @@
 interface:
-  display_name: "Surgeist Coordination"
+  display_name: "PISCT Coordination"
   short_description: "Operate the coordination plane by canonical path"
-  default_prompt: "Use $surgeist-agent:coordination to operate this coordination action by canonical path."
+  default_prompt: "Use $pisct:coordination to operate this coordination action by canonical path."

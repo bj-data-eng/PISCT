@@ -1,4 +1,4 @@
 interface:
-  display_name: "Surgeist Investigation"
-  short_description: "Investigate Surgeist code read-only"
-  default_prompt: "Use $surgeist-agent:investigation to investigate this Surgeist question read-only."
+  display_name: "PISCT Investigation"
+  short_description: "Investigate PISCT code read-only"
+  default_prompt: "Use $pisct:investigation to investigate this PISCT question read-only."
