@@ -4,7 +4,7 @@
 
 - Cycle ID: C01
 - Owning repository: `surgeist-agent`
-- Status: `reviewed`
+- Status: `in_progress`
 - Cycle base: `ee3837a1ab47cbc59769a9aef97b69f6ab1a4d8e`
 - Reviewed specification: `plans/specs/p11-pisct-domain-cutover.md` at
   `d0a95dc21968983372abef706eba39a924ba7404`, normalized SHA-256
