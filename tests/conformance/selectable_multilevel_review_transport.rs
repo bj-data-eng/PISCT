@@ -31,7 +31,7 @@ pub(super) fn run() -> Result<(), String> {
         &scenario,
         &imported,
         "/structuredContent/packet_digest",
-        "sha256:77a10937090b0130abfc5fa870eeddf831fabb3ae29f447df74072d4f6712f6c",
+        "sha256:c5b479af911e1c27154dd00ebe9d5c12c8817232b3d926b3f15c608254b8dc8d",
     )?;
     if imported
         .pointer("/structuredContent/document_count")

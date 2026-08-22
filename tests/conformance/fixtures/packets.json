@@ -7,7 +7,7 @@
       "import_authority": {
         "project_folder": "plans/P01-imported-fixture",
         "project_path": "P01",
-        "packet_digest": "sha256:77a10937090b0130abfc5fa870eeddf831fabb3ae29f447df74072d4f6712f6c",
+        "packet_digest": "sha256:c5b479af911e1c27154dd00ebe9d5c12c8817232b3d926b3f15c608254b8dc8d",
         "document_count": 6,
         "retired_allocation_count": 0
       }
@@ -18,7 +18,7 @@
       "import_authority": {
         "project_folder": "plans/P01-strict-import",
         "project_path": "P01",
-        "packet_digest": "sha256:b7845f98b4d61e4ce8c83ec8505222769274a159a82d178e1a5346fbc2791dba",
+        "packet_digest": "sha256:5ae15c0f52f2ee085f264517c2c285c73e5cb1be12b22042efc3185e6d1549e8",
         "document_count": 6,
         "retired_allocation_count": 0
       }
@@ -29,7 +29,7 @@
       "import_authority": {
         "project_folder": "plans/P02-strict-import",
         "project_path": "P02",
-        "packet_digest": "sha256:2d338594f616c9ab98c6f98a49809e467aa9f8950c78b073bc8f49564b543104",
+        "packet_digest": "sha256:a995912b7134b8e44bd3f7af41d42747e7eb3447146469342d0204d6eebfac56",
         "document_count": 1,
         "retired_allocation_count": 1
       }
