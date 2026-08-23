@@ -7,8 +7,8 @@ use super::{
     direct_reopen_storage,
     document::NormalizedPublishSnapshot,
     domain::{
-        CanonicalRepositoryRoot, CommandId, PlanningSnapshotId, WorkspaceAllocationCursor,
-        WorkspaceId, WorkspaceProvenanceKey,
+        CanonicalRepositoryRoot, CommandId, ContentDigest, ContextDigest, PlanningSnapshotId,
+        WorkspaceAllocationCursor, WorkspaceId, WorkspaceProvenanceKey,
     },
     lifecycle::{
         LifecycleError, StoredActionKind, sequence_materialization::AuthoredCycleMaterialization,
@@ -29,6 +29,7 @@ use super::{
         PolicyRepository, checkout_lifecycle_action, complete_project,
         lifecycle_store_isolated_with_task_count, lifecycle_store_with_task_count_and_dependencies,
         lifecycle_unstarted_store_from, record_passed_lifecycle_verification_with_id,
+        return_lifecycle_action,
     },
     sequence::AuthoredSequenceEdits,
     sha256,
@@ -37,6 +38,50 @@ use super::{
         InterruptionPoint, MutationClassification, StoreSql as _, with_interruption,
     },
 };
+
+async fn publish_guarded_planning_snapshot(
+    store: &CoordinationStore,
+    workspace: &WorkspaceId,
+    project: &HierarchyPath,
+    repository: &PolicyRepository,
+    command: NormalizedPublishSnapshot,
+) -> Result<super::store::CommandResult, LifecycleError> {
+    let identity = repository
+        .path()
+        .join(".git")
+        .canonicalize()
+        .expect("canonical planning repository identity");
+    let runtime = store
+        .workspace_for_repository(&identity.to_string_lossy())
+        .await?
+        .ok_or_else(|| LifecycleError::Corrupt("planning repository is not registered".into()))?;
+    let worktree = CanonicalRepositoryRoot::normalize(
+        repository
+            .path()
+            .canonicalize()
+            .expect("canonical planning worktree")
+            .to_string_lossy(),
+    )?;
+    let session = store
+        .open_planning_session(
+            workspace,
+            project,
+            runtime.canonical_repository(),
+            &worktree,
+        )
+        .await?;
+    let context_digest = ContextDigest::parse(&session.context_digest)?;
+    let repository_basis_digest = ContentDigest::parse(&session.repository_basis_digest)?;
+    store
+        .publish_planning_candidate(
+            command,
+            &session.session_id,
+            session.generation,
+            &context_digest,
+            &repository_basis_digest,
+        )
+        .await
+}
 
 pub(super) async fn accepted_sequence_fixture(
     materialize_first: bool,
@@ -68,6 +113,15 @@ async fn accepted_sequence_fixture_from(
 ) {
     let (store, workspace, project, repository) =
         lifecycle_unstarted_store_from(store, 1, false).await;
+    store
+        .start_project_lifecycle(&workspace, &project)
+        .await
+        .expect("start imported sequence lifecycle");
+    let imported_review = store
+        .next_action(&workspace, &project)
+        .await
+        .expect("initial imported planning review");
+    return_lifecycle_action(&store, &workspace, &repository, imported_review, 0).await;
     let sequence = HierarchyPath::parse("P02/I01/S01").expect("sequence path");
     let cursor = store
         .workspace_cursor(&workspace)
@@ -159,26 +213,25 @@ async fn accepted_sequence_fixture_from(
         })
         .collect::<Vec<_>>();
     revisions.sort();
-    store
-        .publish_planning_snapshot(
-            NormalizedPublishSnapshot::new(
-                CommandId::generate(),
-                workspace.clone(),
-                store.core_workspace_cursor(&workspace).await.unwrap(),
-                project.clone(),
-                revisions
-                    .into_iter()
-                    .map(|path| super::path::RevisionPath::parse(&path).unwrap())
-                    .collect(),
-            )
-            .unwrap(),
+    publish_guarded_planning_snapshot(
+        &store,
+        &workspace,
+        &project,
+        &repository,
+        NormalizedPublishSnapshot::new(
+            CommandId::generate(),
+            workspace.clone(),
+            store.core_workspace_cursor(&workspace).await.unwrap(),
+            project.clone(),
+            revisions
+                .into_iter()
+                .map(|path| super::path::RevisionPath::parse(&path).unwrap())
+                .collect(),
         )
-        .await
-        .expect("reviewed planning snapshot");
-    store
-        .start_project_lifecycle(&workspace, &project)
-        .await
-        .expect("start reviewed sequence lifecycle");
+        .unwrap(),
+    )
+    .await
+    .expect("reviewed planning snapshot");
     complete_project(&store, &workspace, &project, &repository).await;
     transition_latest_accepted_sequence_candidates(&store, &workspace, &project).await;
     let identity = repository.path().join(".git").canonicalize().unwrap();
@@ -1349,22 +1402,25 @@ pub(super) mod reclosure {
             })
             .collect::<Vec<_>>();
         revisions.sort();
-        store
-            .publish_planning_snapshot(
-                NormalizedPublishSnapshot::new(
-                    CommandId::generate(),
-                    workspace.clone(),
-                    store.core_workspace_cursor(workspace).await.unwrap(),
-                    project.clone(),
-                    revisions
-                        .into_iter()
-                        .map(|revision| super::super::path::RevisionPath::parse(&revision).unwrap())
-                        .collect(),
-                )
-                .unwrap(),
+        publish_guarded_planning_snapshot(
+            store,
+            workspace,
+            project,
+            repository,
+            NormalizedPublishSnapshot::new(
+                CommandId::generate(),
+                workspace.clone(),
+                store.core_workspace_cursor(workspace).await.unwrap(),
+                project.clone(),
+                revisions
+                    .into_iter()
+                    .map(|revision| super::super::path::RevisionPath::parse(&revision).unwrap())
+                    .collect(),
             )
-            .await
-            .expect("publish reopened planning snapshot");
+            .unwrap(),
+        )
+        .await
+        .expect("publish reopened planning snapshot");
         let review = store
             .next_action(workspace, project)
             .await
@@ -2590,22 +2646,25 @@ pub(super) mod sequence {
             })
             .collect::<Vec<_>>();
         revisions.sort();
-        store
-            .publish_planning_snapshot(
-                NormalizedPublishSnapshot::new(
-                    CommandId::generate(),
-                    workspace.clone(),
-                    store.core_workspace_cursor(&workspace).await.unwrap(),
-                    project.clone(),
-                    revisions
-                        .into_iter()
-                        .map(|path| super::super::path::RevisionPath::parse(&path).unwrap())
-                        .collect(),
-                )
-                .unwrap(),
+        publish_guarded_planning_snapshot(
+            &store,
+            &workspace,
+            &project,
+            &repository,
+            NormalizedPublishSnapshot::new(
+                CommandId::generate(),
+                workspace.clone(),
+                store.core_workspace_cursor(&workspace).await.unwrap(),
+                project.clone(),
+                revisions
+                    .into_iter()
+                    .map(|path| super::super::path::RevisionPath::parse(&path).unwrap())
+                    .collect(),
             )
-            .await
-            .expect("publish reopened planning candidate");
+            .unwrap(),
+        )
+        .await
+        .expect("publish reopened planning candidate");
         let reviewer = store
             .next_action(&workspace, &project)
             .await

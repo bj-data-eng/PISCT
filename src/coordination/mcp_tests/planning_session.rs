@@ -1,5 +1,56 @@
 use super::support::*;
 use super::*;
+use crate::coordination::{
+    document::NormalizedPublishSnapshot,
+    domain::{CommandId, ContentDigest, ContextDigest},
+    role::PlanningSessionView,
+    sha256,
+};
+
+#[derive(Debug, PartialEq, Eq)]
+struct PlanningPublicationAtomicState {
+    core_cursor: u64,
+    planning_event_count: u64,
+    planning_projection: Vec<u8>,
+    role_projection: Vec<u8>,
+    assignment_projection: Vec<u8>,
+    session: Option<PlanningSessionView>,
+}
+
+impl PlanningPublicationAtomicState {
+    async fn capture(
+        store: &CoordinationStore,
+        workspace_id: &WorkspaceId,
+        project: &HierarchyPath,
+    ) -> Self {
+        Self {
+            core_cursor: store
+                .core_workspace_cursor(workspace_id)
+                .await
+                .expect("planning publication core cursor"),
+            planning_event_count: store
+                .event_count()
+                .await
+                .expect("planning publication event count"),
+            planning_projection: store
+                .planning_state_bytes()
+                .await
+                .expect("planning publication projection"),
+            role_projection: store
+                .role_projection_bytes()
+                .await
+                .expect("planning publication role projection"),
+            assignment_projection: store
+                .assignment_projection_bytes()
+                .await
+                .expect("planning publication assignment projection"),
+            session: store
+                .planning_session_view(workspace_id, project)
+                .await
+                .expect("planning publication session"),
+        }
+    }
+}
 
 async fn started_planning_fixture() -> (
     SubmitRepository,
@@ -542,6 +593,216 @@ async fn returned_planning_session_archives_only_session_allocations_and_keeps_h
 }
 
 #[tokio::test]
+async fn planning_publication_requires_current_guard_and_preserves_retry_atomicity() {
+    let (repository, service, workspace_id, project) =
+        submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
+    let caller = caller_workspace(&repository.canonical_path()).await;
+    accept_planning_actions(&service, &workspace_id, &project, &caller).await;
+    let snapshot = service
+        .store
+        .latest_snapshot(&workspace_id, &project)
+        .await
+        .expect("accepted planning snapshot");
+    let revisions = snapshot
+        .revisions()
+        .iter()
+        .map(|(_, revision)| revision.clone())
+        .collect::<Vec<_>>();
+    let absent_command = NormalizedPublishSnapshot::new(
+        CommandId::generate(),
+        workspace_id.clone(),
+        service
+            .store
+            .core_workspace_cursor(&workspace_id)
+            .await
+            .expect("planning publication cursor"),
+        project.clone(),
+        revisions.clone(),
+    )
+    .expect("planning publication command");
+    let absent_before =
+        PlanningPublicationAtomicState::capture(&service.store, &workspace_id, &project).await;
+    let absent = service
+        .store
+        .publish_planning_candidate(
+            absent_command,
+            "missing-planning-session",
+            1,
+            &ContextDigest::parse(sha256::digest_hex(b"missing planning context"))
+                .expect("missing planning context digest"),
+            &ContentDigest::parse(sha256::digest_hex(b"missing repository basis"))
+                .expect("missing repository basis digest"),
+        )
+        .await;
+    assert!(matches!(absent, Err(LifecycleError::StaleContext)));
+    assert_eq!(
+        PlanningPublicationAtomicState::capture(&service.store, &workspace_id, &project).await,
+        absent_before
+    );
+
+    let session = service
+        .store
+        .open_planning_session(
+            &workspace_id,
+            &project,
+            caller.repository_directory(),
+            caller.observation().worktree_root(),
+        )
+        .await
+        .expect("current planning session");
+    let context_digest =
+        ContextDigest::parse(&session.context_digest).expect("current planning context");
+    let repository_basis = ContentDigest::parse(&session.repository_basis_digest)
+        .expect("current planning repository basis");
+    let revisions = prepare_revised_document_snapshot(
+        &service,
+        &caller,
+        &workspace_id,
+        &project,
+        "P02/I01/S01/C01/T01",
+        "Guarded planning publication replacement.",
+    )
+    .await
+    .into_iter()
+    .map(|revision| RevisionPath::parse(&revision).expect("replacement revision path"))
+    .collect::<Vec<_>>();
+    let command_id = CommandId::generate();
+    let command = NormalizedPublishSnapshot::new(
+        command_id.clone(),
+        workspace_id.clone(),
+        service
+            .store
+            .core_workspace_cursor(&workspace_id)
+            .await
+            .expect("guarded publication cursor"),
+        project.clone(),
+        revisions.clone(),
+    )
+    .expect("guarded planning publication command");
+    let guarded_before =
+        PlanningPublicationAtomicState::capture(&service.store, &workspace_id, &project).await;
+    let stale = service
+        .store
+        .publish_planning_candidate(
+            command.clone(),
+            &session.session_id,
+            session.generation + 1,
+            &context_digest,
+            &repository_basis,
+        )
+        .await;
+    assert!(matches!(stale, Err(LifecycleError::StaleContext)));
+    assert_eq!(
+        PlanningPublicationAtomicState::capture(&service.store, &workspace_id, &project).await,
+        guarded_before
+    );
+    let wrong_basis = service
+        .store
+        .publish_planning_candidate(
+            command.clone(),
+            &session.session_id,
+            session.generation,
+            &context_digest,
+            &ContentDigest::parse(sha256::digest_hex(b"wrong repository basis"))
+                .expect("wrong repository basis digest"),
+        )
+        .await;
+    assert!(matches!(wrong_basis, Err(LifecycleError::StaleContext)));
+    assert_eq!(
+        PlanningPublicationAtomicState::capture(&service.store, &workspace_id, &project).await,
+        guarded_before
+    );
+
+    let published = service
+        .store
+        .publish_planning_candidate(
+            command.clone(),
+            &session.session_id,
+            session.generation,
+            &context_digest,
+            &repository_basis,
+        )
+        .await
+        .expect("guarded planning publication");
+    let published_state =
+        PlanningPublicationAtomicState::capture(&service.store, &workspace_id, &project).await;
+    let exact_retry = service
+        .store
+        .publish_planning_candidate(
+            command,
+            &session.session_id,
+            session.generation,
+            &context_digest,
+            &repository_basis,
+        )
+        .await
+        .expect("exact planning publication retry");
+    assert_eq!(exact_retry, published);
+    assert_eq!(
+        PlanningPublicationAtomicState::capture(&service.store, &workspace_id, &project).await,
+        published_state
+    );
+
+    let duplicate = NormalizedPublishSnapshot::new(
+        CommandId::generate(),
+        workspace_id.clone(),
+        service
+            .store
+            .core_workspace_cursor(&workspace_id)
+            .await
+            .expect("duplicate publication cursor"),
+        project.clone(),
+        revisions.clone(),
+    )
+    .expect("duplicate planning publication command");
+    let duplicate = service
+        .store
+        .publish_planning_candidate(
+            duplicate,
+            &session.session_id,
+            session.generation,
+            &context_digest,
+            &repository_basis,
+        )
+        .await;
+    assert!(matches!(
+        duplicate,
+        Err(LifecycleError::PlanningCandidateActive(_))
+    ));
+    assert_eq!(
+        PlanningPublicationAtomicState::capture(&service.store, &workspace_id, &project).await,
+        published_state
+    );
+
+    let changed = NormalizedPublishSnapshot::new(
+        command_id,
+        workspace_id.clone(),
+        guarded_before.core_cursor,
+        project.clone(),
+        revisions[..revisions.len() - 1].to_vec(),
+    )
+    .expect("changed planning publication retry");
+    assert!(
+        service
+            .store
+            .publish_planning_candidate(
+                changed,
+                &session.session_id,
+                session.generation,
+                &context_digest,
+                &repository_basis,
+            )
+            .await
+            .is_err(),
+        "changed occupied retry must fail"
+    );
+    assert_eq!(
+        PlanningPublicationAtomicState::capture(&service.store, &workspace_id, &project).await,
+        published_state
+    );
+}
+
+#[tokio::test]
 async fn planning_candidate_publish_requires_project_quiescence() {
     let (repository, service, workspace_id, project) =
         submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
@@ -571,6 +832,8 @@ async fn planning_candidate_publish_requires_project_quiescence() {
         .latest_snapshot(&workspace_id, &project)
         .await
         .expect("accepted snapshot");
+    let active_before =
+        PlanningPublicationAtomicState::capture(&service.store, &workspace_id, &project).await;
     let blocked = service
         .publish(
             CoordinatorPublishRequest {
@@ -597,6 +860,10 @@ async fn planning_candidate_publish_requires_project_quiescence() {
             .expect("failure message")
             .contains("quiescence")
     );
+    assert_eq!(
+        PlanningPublicationAtomicState::capture(&service.store, &workspace_id, &project).await,
+        active_before
+    );
     let current = service
         .store
         .current_action_any_role(
@@ -612,6 +879,8 @@ async fn planning_candidate_publish_requires_project_quiescence() {
     submit_outcome(&service, &assignment, SubmissionOutcome::Blocked)
         .await
         .expect("record blocked assignment");
+    let blocked_before =
+        PlanningPublicationAtomicState::capture(&service.store, &workspace_id, &project).await;
     let blocked_again = service
         .publish(
             CoordinatorPublishRequest {
@@ -637,6 +906,10 @@ async fn planning_candidate_publish_requires_project_quiescence() {
             .as_str()
             .expect("blocked failure message")
             .contains("blocked")
+    );
+    assert_eq!(
+        PlanningPublicationAtomicState::capture(&service.store, &workspace_id, &project).await,
+        blocked_before
     );
     let current = service
         .store

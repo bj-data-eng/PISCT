@@ -5149,12 +5149,12 @@ impl CoordinationStore {
     ) -> Result<CommandResult, LifecycleError> {
         self.publish_planning_snapshot_inner(
             command,
-            Some(PlanningPublicationGuard {
+            PlanningPublicationGuard {
                 session_id,
                 generation,
                 context_digest,
                 repository_basis_digest,
-            }),
+            },
         )
         .await
     }
@@ -5241,6 +5241,23 @@ async fn planning_publication_blockers_in(
     Ok(blockers)
 }
 
+async fn planning_publication_command_receipt_exists(
+    connection: &Connection,
+    command: &NormalizedCommand,
+) -> Result<bool, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT 1 FROM coordination_command_receipts
+             WHERE workspace_id = ? AND command_id = ? LIMIT 1",
+            vec![
+                Value::Text(command.workspace_id().to_string()),
+                Value::Text(command.command_id().to_string()),
+            ],
+        )
+        .await?;
+    Ok(rows.next().await?.is_some())
+}
+
 async fn session_allocated_paths(
     connection: &Connection,
     workspace_id: &WorkspaceId,
@@ -5288,18 +5305,10 @@ fn planning_session_return_basis(
 }
 
 impl CoordinationStore {
-    #[cfg(test)]
-    pub(super) async fn publish_planning_snapshot(
-        &self,
-        command: NormalizedPublishSnapshot,
-    ) -> Result<CommandResult, LifecycleError> {
-        self.publish_planning_snapshot_inner(command, None).await
-    }
-
     async fn publish_planning_snapshot_inner(
         &self,
         command: NormalizedPublishSnapshot,
-        planning_guard: Option<PlanningPublicationGuard<'_>>,
+        planning_guard: PlanningPublicationGuard<'_>,
     ) -> Result<CommandResult, LifecycleError> {
         let workspace_id = command.workspace_id().clone();
         let project_path = command.scope().clone();
@@ -5314,41 +5323,34 @@ impl CoordinationStore {
         )
         .await?;
         let attempt = async {
-            let mut guarded_session = if let Some(guard) = planning_guard {
-                let session =
-                    read_current_planning_session(&transaction, &workspace_id, &project_path)
-                        .await?
-                        .ok_or(LifecycleError::StaleContext)?;
-                if session.session_id != guard.session_id
-                    || session.generation != guard.generation
-                    || session.context_digest != *guard.context_digest
-                    || session.repository_basis_digest != *guard.repository_basis_digest
-                    || !matches!(
-                        session.state,
-                        PlanningSessionStateInput::Drafting
-                            | PlanningSessionStateInput::CandidateReview
-                    )
-                {
-                    return Err(LifecycleError::StaleContext);
+            let mut guarded_session =
+                read_current_planning_session(&transaction, &workspace_id, &project_path)
+                    .await?
+                    .ok_or(LifecycleError::StaleContext)?;
+            if guarded_session.session_id != planning_guard.session_id
+                || guarded_session.generation != planning_guard.generation
+                || guarded_session.context_digest != *planning_guard.context_digest
+                || guarded_session.repository_basis_digest
+                    != *planning_guard.repository_basis_digest
+                || !matches!(
+                    guarded_session.state,
+                    PlanningSessionStateInput::Drafting
+                        | PlanningSessionStateInput::CandidateReview
+                )
+            {
+                return Err(LifecycleError::StaleContext);
+            }
+            if guarded_session.state == PlanningSessionStateInput::Drafting {
+                let blockers =
+                    planning_publication_blockers_in(&transaction, &workspace_id, &project_path)
+                        .await?;
+                if !blockers.is_empty() {
+                    return Err(LifecycleError::AuthorizationDenied(format!(
+                        "planning publication requires project quiescence: {}",
+                        blockers.join(", ")
+                    )));
                 }
-                if session.state == PlanningSessionStateInput::Drafting {
-                    let blockers = planning_publication_blockers_in(
-                        &transaction,
-                        &workspace_id,
-                        &project_path,
-                    )
-                    .await?;
-                    if !blockers.is_empty() {
-                        return Err(LifecycleError::AuthorizationDenied(format!(
-                            "planning publication requires project quiescence: {}",
-                            blockers.join(", ")
-                        )));
-                    }
-                }
-                Some(session)
-            } else {
-                None
-            };
+            }
             let interrupted_stage =
                 project_stage(&transaction, &workspace_id, &project_path).await?;
             let planning_state = match interrupted_stage {
@@ -5367,6 +5369,13 @@ impl CoordinationStore {
             {
                 return Err(LifecycleError::ReplanningUnavailable(stage));
             }
+            if guarded_session.state == PlanningSessionStateInput::CandidateReview
+                && !planning_publication_command_receipt_exists(&transaction, &normalized).await?
+            {
+                return Err(LifecycleError::PlanningCandidateActive(
+                    project_path.clone(),
+                ));
+            }
             let result = execute_in_transaction(&transaction, &normalized).await?;
             let (candidate_id, candidate_digest) =
                 published_snapshot_for_result(&transaction, &result).await?;
@@ -5374,10 +5383,8 @@ impl CoordinationStore {
                 id: candidate_id,
                 digest: candidate_digest,
             };
-            if let Some(session) = guarded_session.as_ref()
-                && session.state == PlanningSessionStateInput::CandidateReview
-            {
-                if session.candidate_snapshot.as_ref() == Some(&candidate_snapshot) {
+            if guarded_session.state == PlanningSessionStateInput::CandidateReview {
+                if guarded_session.candidate_snapshot.as_ref() == Some(&candidate_snapshot) {
                     return Ok(result);
                 }
                 return Err(LifecycleError::PlanningCandidateActive(
@@ -5468,22 +5475,20 @@ impl CoordinationStore {
                 &payload,
             )
             .await?;
-            if let Some(session) = guarded_session.as_mut() {
-                session.state = PlanningSessionStateInput::CandidateReview;
-                session.candidate_snapshot = Some(candidate_snapshot);
-                let session_payload = RoleEventPayload::PlanningSessionRecorded {
-                    session: session.clone(),
-                };
-                append_role_event_in_transaction(
-                    &transaction,
-                    &workspace_id,
-                    "planning_session_recorded",
-                    &project_path,
-                    &session_payload,
-                    &session_payload,
-                )
-                .await?;
-            }
+            guarded_session.state = PlanningSessionStateInput::CandidateReview;
+            guarded_session.candidate_snapshot = Some(candidate_snapshot);
+            let session_payload = RoleEventPayload::PlanningSessionRecorded {
+                session: guarded_session,
+            };
+            append_role_event_in_transaction(
+                &transaction,
+                &workspace_id,
+                "planning_session_recorded",
+                &project_path,
+                &session_payload,
+                &session_payload,
+            )
+            .await?;
             Ok(result)
         }
         .await;

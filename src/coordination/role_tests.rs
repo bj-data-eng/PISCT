@@ -15,8 +15,8 @@ use super::{
         SectionPlacement,
     },
     domain::{
-        ActionKind, AssignmentId, Body, CanonicalRepositoryRoot, CommandId, ContextDigest,
-        CoordinationRole, FrozenCoordinatorAuthority, GitObjectId, LifecycleStage,
+        ActionKind, AssignmentId, Body, CanonicalRepositoryRoot, CommandId, ContentDigest,
+        ContextDigest, CoordinationRole, FrozenCoordinatorAuthority, GitObjectId, LifecycleStage,
         NormalizedCommand, RepositoryRelativePath, SectionId, Title, WorkspaceId,
         WorkspaceProvenanceKey,
     },
@@ -1812,6 +1812,32 @@ pub(super) async fn checkout_lifecycle_action(
     context
 }
 
+pub(super) async fn return_lifecycle_action(
+    store: &CoordinationStore,
+    workspace: &WorkspaceId,
+    repository: &PolicyRepository,
+    action: super::lifecycle::ActionRecord,
+    index: usize,
+) {
+    let (context, frozen, authority) =
+        prepare_lifecycle_checkout(store, repository, &action, index).await;
+    reserve_lifecycle_git_assignment(store, repository, &action, &frozen).await;
+    store
+        .record_assignment_checkout(action.clone(), frozen, authority)
+        .await
+        .expect("returned assignment checkout");
+    store
+        .transition_assignment(
+            workspace,
+            &action.target_path,
+            action.generation,
+            &context,
+            SubmissionOutcome::Returned,
+        )
+        .await
+        .expect("return lifecycle assignment");
+}
+
 async fn prepare_lifecycle_checkout(
     store: &CoordinationStore,
     repository: &PolicyRepository,
@@ -2348,31 +2374,37 @@ async fn prove_res03_proposal_rollback() -> (Res03ObservationArtifact, PathBuf) 
         assert_eq!(implementation.role, CoordinationRole::Worker);
         assert_eq!(implementation.action, StoredActionKind::Implement);
         assert_eq!(implementation.stage, LifecycleStage::Implementation);
-        let (context, frozen, authority) =
-            prepare_lifecycle_checkout(&store, &repository, &implementation, 603).await;
-        reserve_lifecycle_git_assignment(&store, &repository, &implementation, &frozen).await;
-        store
-            .record_assignment_checkout(implementation.clone(), frozen.clone(), authority)
+        let identity = repository
+            .path()
+            .join(".git")
+            .canonicalize()
+            .expect("RES-03 canonical repository identity");
+        let runtime = store
+            .workspace_for_repository(&identity.to_string_lossy())
             .await
-            .expect("RES-03 implementation checkout");
-        let implementation = store
-            .current_action_for_request(
+            .expect("RES-03 repository lookup")
+            .expect("RES-03 registered repository");
+        let worktree = CanonicalRepositoryRoot::normalize(
+            repository
+                .path()
+                .canonicalize()
+                .expect("RES-03 canonical worktree")
+                .to_string_lossy(),
+        )
+        .expect("RES-03 normalized worktree");
+        let session = store
+            .open_planning_session(
                 &workspace_id,
-                &implementation.target_path,
-                implementation.generation,
-                &context,
+                &project,
+                runtime.canonical_repository(),
+                &worktree,
             )
             .await
-            .expect("RES-03 checked-out implementation")
-            .0;
-        record_passed_lifecycle_verification(
-            &store,
-            &workspace_id,
-            &repository,
-            &implementation,
-            &frozen,
-        )
-        .await;
+            .expect("RES-03 guarded planning session");
+        let session_context =
+            ContextDigest::parse(&session.context_digest).expect("RES-03 planning context digest");
+        let session_repository_basis = ContentDigest::parse(&session.repository_basis_digest)
+            .expect("RES-03 planning repository basis");
         let command = replacement_snapshot_command_with_task_count(&store, &workspace_id, 4).await;
         let pre_state = Res03DurableState::capture(&store, &workspace_id, &project).await;
         let scope = pre_state
@@ -2387,12 +2419,8 @@ async fn prove_res03_proposal_rollback() -> (Res03ObservationArtifact, PathBuf) 
         assert!(scope.actions.iter().any(|action| {
             action.role == super::role::RoleInput::Worker
                 && action.action == super::role::ActionInput::Implement
-                && action.state == super::role::AssignmentStateInput::CheckedOut
-                && action.assignment.is_some()
-                && action
-                    .reservation
-                    .as_ref()
-                    .is_some_and(|reservation| reservation.active)
+                && action.state == super::role::AssignmentStateInput::Pending
+                && action.assignment.is_none()
         }));
 
         if let Some(bridge) = &bridge {
@@ -2402,7 +2430,13 @@ async fn prove_res03_proposal_rollback() -> (Res03ObservationArtifact, PathBuf) 
         let error = with_interruption(
             MutationClassification::LifecyclePlanningSnapshotProposed,
             InterruptionPoint::BeforeCommit,
-            store.publish_planning_snapshot(command.clone()),
+            store.publish_planning_candidate(
+                command.clone(),
+                &session.session_id,
+                session.generation,
+                &session_context,
+                &session_repository_basis,
+            ),
         )
         .await
         .expect_err("RES-03 proposal must fail before commit");
@@ -2426,7 +2460,13 @@ async fn prove_res03_proposal_rollback() -> (Res03ObservationArtifact, PathBuf) 
         assert_eq!(post_state, pre_state);
 
         store
-            .publish_planning_snapshot(command)
+            .publish_planning_candidate(
+                command,
+                &session.session_id,
+                session.generation,
+                &session_context,
+                &session_repository_basis,
+            )
             .await
             .expect("RES-03 exact retry must perform the first commit");
         let retry_state = Res03DurableState::capture(&store, &workspace_id, &project).await;
@@ -2436,7 +2476,7 @@ async fn prove_res03_proposal_rollback() -> (Res03ObservationArtifact, PathBuf) 
         );
         assert_eq!(
             retry_state.role_event_count,
-            post_state.role_event_count + 1
+            post_state.role_event_count + 2
         );
         let retry_scope = retry_state
             .public
@@ -2490,7 +2530,7 @@ async fn prove_res03_proposal_rollback() -> (Res03ObservationArtifact, PathBuf) 
             post_state,
             retry_state,
             retry_planning_event_delta: 1,
-            retry_role_event_delta: 1,
+            retry_role_event_delta: 2,
             internal_fixture_exists_after_drop: fixture_root.exists(),
         }
     };
@@ -2510,7 +2550,7 @@ async fn res03_private_execution_emits_observation_artifact() {
     assert_eq!(artifact.failure.interruption, "before_commit");
     assert_eq!(artifact.pre_state, artifact.post_state);
     assert_eq!(artifact.retry_planning_event_delta, 1);
-    assert_eq!(artifact.retry_role_event_delta, 1);
+    assert_eq!(artifact.retry_role_event_delta, 2);
     assert!(!artifact.internal_fixture_exists_after_drop);
     assert!(!fixture_root.exists());
 }
