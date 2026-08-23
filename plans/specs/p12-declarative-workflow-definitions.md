@@ -152,14 +152,14 @@ The least-powerful closed enums are:
 
 | Concept | Required existing semantic choices |
 | --- | --- |
-| Engine primitive | planning authoring, planning review, task implementation, boundary review, planning generation, publication, terminal |
+| Engine primitive | symbolic, planning authoring, planning review, task implementation, boundary review, planning generation, publication, terminal |
 | Activation | project creation, accepted planning snapshot, task implementation completion, normal stage acceptance, replanning, direct reopen |
 | Target selector | project, every task, every cycle, every initiative, completed task |
 | Dependency selector | none, declared task predecessors, descendant tasks, descendant cycles, descendant initiatives, same-task implementation, project boundary |
 | Review kind | none, planning, boundary |
 | Submission policy | normal release, planning-review return, worker Git completion, generated-planning completion, publication completion |
 | Invalidation class | none, planning, execution, boundary, generation, publication |
-| Transition trigger | project created, snapshot published, stage accepted, planning resumed, replanning requested, changes requested, direct reopen |
+| Transition trigger | `project_started`, `authoring_completed`, `planning_review_accepted`, `stage_accepted`, `replanning_requested`, `planning_review_returned`, `planning_finding_corrected`, `boundary_changes_requested`, `accepted_task_review_reopened`, `direct_reopen` |
 | Transition predicate | always, snapshot absent/present, candidate published/accepted, all current actions accepted, preserved execution accepted, project boundary accepted, exact interrupted stage, exact observed stage |
 
 Names may differ in source when a narrower representation expresses the same
@@ -190,12 +190,16 @@ Validation must reject every definition with any of these properties:
 
 1. invalid or duplicate definition/stage identity;
 2. empty stage or transition collections;
-3. zero or multiple `unstarted` entry destinations;
+3. no `unstarted` transition, overlapping `unstarted` predicates, or an
+   `unstarted` predicate set that does not select exactly one entry for every
+   supported startup context;
 4. zero terminal stages, or a terminal stage with an outgoing normal transition
    or action;
 5. a dangling stage, active-project-stage, or transition reference;
 6. an action stage active under a stage that is not a project stage;
-7. an unreachable stage or a nonterminal stage that cannot reach a terminal;
+7. an unreachable routed/action stage or a nonterminal routed stage that cannot
+   reach a terminal; a `symbolic` stage is intentionally exempt and must have no
+   action or transition;
 8. duplicate or ambiguous `(source, trigger, predicate)` transitions, including
    two predicates that can be true for the same normalized context;
 9. a normal transition cycle; cycles are legal only when every back edge is
@@ -223,7 +227,7 @@ relationships:
 
 | Stage | Active project stage | Primitive/action owner | Precedence |
 | --- | --- | --- | ---: |
-| `directive` | `directive` | entry state; no selectable action | — |
+| `directive` | `directive` | symbolic schema/status compatibility; never a persisted project state and no selectable action | — |
 | `authored_planning` | `authored_planning` | coordinator authoring on project | 2 |
 | `planning_review` | `planning_review` | reviewer planning report on project | 3 |
 | `implementation` | `implementation` | worker implementation on every task | 5 |
@@ -235,10 +239,10 @@ relationships:
 | `authorized_publication` | `authorized_publication` | coordinator publication on project | 10 |
 | `complete` | `complete` | terminal state; no selectable action | — |
 
-The current normal project progression remains:
+The current persisted normal project progression remains:
 
 ```text
-directive
+unstarted
   -> authored_planning
   -> planning_review
   -> implementation
@@ -251,6 +255,15 @@ Task review, holistic cycle review, initiative review, and project review remain
 ordered action stages active under the `implementation` project stage. A project
 cannot advance from implementation until the existing dependency, accepted-review,
 and project-boundary predicates are satisfied.
+
+`directive` remains a valid serialized/MCP stage symbol because removing it would
+change the production vocabulary, but baseline project startup never persists it:
+`ProjectStarted` records `from = None` and selects `authored_planning` when no
+snapshot exists or `planning_review` when one exists. The definition therefore
+classifies `directive` with the closed `symbolic` engine primitive. Symbolic stages
+participate in identity, serialization, JSON Schema, canonical digest, and unknown
+stage rejection, but never in routing, action activation, reachability, or
+persistence as a project stage.
 
 Existing exceptional routes remain exact:
 
@@ -275,37 +288,52 @@ Existing exceptional routes remain exact:
 without emitting a lifecycle-advance event. Predicates receive only the frozen
 typed facts named below; they cannot query arbitrary state or execute callbacks.
 
-| Source | Trigger | Predicate | Destination | Recovery |
+| Source | Canonical trigger | Predicate | Destination | Recovery |
 | --- | --- | --- | --- | --- |
-| unstarted | project started | no published snapshot exists | `authored_planning` | no |
-| unstarted | project started | a published snapshot exists | `planning_review` | no |
-| `authored_planning` | authoring completed | author action completed and its candidate snapshot is published | `planning_review` | no |
-| `planning_review` | planning review accepted | candidate snapshot accepted through the specialized planning-review decision | `implementation` | no |
-| `planning_review` | stage accepted | all current actions accepted and preserved implementation plus task-review actions are accepted | `holistic_cycle_review` | no |
-| `planning_review` | stage accepted | all current actions accepted and the preserved-execution shortcut is false | `implementation` | no |
-| `implementation` | project boundary accepted | accepted current project-target boundary review | `generated_planning_snapshot` | no |
-| `generated_planning_snapshot` | stage accepted | accepted generation action and all current actions accepted | `authorized_publication` | no |
-| `authorized_publication` | stage accepted | accepted publication action and all current actions accepted | `complete` | no |
-| `implementation` | replanning requested | accepted snapshot exists and a replacement candidate is published | `planning_review` | yes |
-| `planning_review` | planning review returned | interrupted stage is `authored_planning` | `authored_planning` | yes |
-| `planning_review` | planning review returned | interrupted stage is `implementation` | `implementation` | yes |
-| `planning_review` | planning finding corrected | interrupted stage is `authored_planning` | `authored_planning` | yes |
-| `planning_review` | planning finding corrected | interrupted stage is `implementation` | `implementation` | yes |
-| `implementation` | boundary changes requested | observed stage is `implementation` | stay | yes |
-| `implementation` | accepted task review reopened | observed stage is `implementation` | stay | yes |
-| `holistic_cycle_review` | boundary changes requested | observed stage is the source | `implementation` | yes |
-| `initiative_review` | boundary changes requested | observed stage is the source | `implementation` | yes |
-| `project_review` | boundary changes requested | observed stage is the source | `implementation` | yes |
-| `generated_planning_snapshot` | boundary changes requested | observed stage is the source | `implementation` | yes |
-| `authorized_publication` | boundary changes requested | observed stage is the source | `implementation` | yes |
-| `complete` | boundary changes requested | observed stage is the source | `implementation` | yes |
-| `holistic_cycle_review` | accepted task review reopened | observed stage is the source | `implementation` | yes |
-| `initiative_review` | accepted task review reopened | observed stage is the source | `implementation` | yes |
-| `project_review` | accepted task review reopened | observed stage is the source | `implementation` | yes |
-| `generated_planning_snapshot` | accepted task review reopened | observed stage is the source | `implementation` | yes |
-| `authorized_publication` | accepted task review reopened | observed stage is the source | `implementation` | yes |
-| `complete` | accepted task review reopened | observed stage is the source | `implementation` | yes |
-| `complete` | direct reopen | exact completed project and frozen reopen closure validated | `implementation` | yes |
+| unstarted | `project_started` | no published snapshot exists | `authored_planning` | no |
+| unstarted | `project_started` | a published snapshot exists | `planning_review` | no |
+| `authored_planning` | `authoring_completed` | author action completed and its candidate snapshot is published | `planning_review` | no |
+| `planning_review` | `planning_review_accepted` | candidate snapshot accepted through the specialized planning-review decision | `implementation` | no |
+| `planning_review` | `stage_accepted` | all current actions accepted and preserved implementation plus task-review actions are accepted | `holistic_cycle_review` | no |
+| `planning_review` | `stage_accepted` | all current actions accepted and the preserved-execution shortcut is false | `implementation` | no |
+| `implementation` | `stage_accepted` | accepted current project-target boundary review | `generated_planning_snapshot` | no |
+| `generated_planning_snapshot` | `stage_accepted` | accepted generation action and all current actions accepted | `authorized_publication` | no |
+| `authorized_publication` | `stage_accepted` | accepted publication action and all current actions accepted | `complete` | no |
+| `implementation` | `replanning_requested` | accepted snapshot exists and a replacement candidate is published | `planning_review` | yes |
+| `planning_review` | `planning_review_returned` | interrupted stage is `authored_planning` | `authored_planning` | yes |
+| `planning_review` | `planning_review_returned` | interrupted stage is `implementation` | `implementation` | yes |
+| `planning_review` | `planning_finding_corrected` | interrupted stage is `authored_planning` | `authored_planning` | yes |
+| `planning_review` | `planning_finding_corrected` | interrupted stage is `implementation` | `implementation` | yes |
+| `implementation` | `boundary_changes_requested` | observed stage is `implementation` | stay | yes |
+| `implementation` | `accepted_task_review_reopened` | observed stage is `implementation` | stay | yes |
+| `holistic_cycle_review` | `boundary_changes_requested` | observed stage is the source | `implementation` | yes |
+| `initiative_review` | `boundary_changes_requested` | observed stage is the source | `implementation` | yes |
+| `project_review` | `boundary_changes_requested` | observed stage is the source | `implementation` | yes |
+| `generated_planning_snapshot` | `boundary_changes_requested` | observed stage is the source | `implementation` | yes |
+| `authorized_publication` | `boundary_changes_requested` | observed stage is the source | `implementation` | yes |
+| `complete` | `boundary_changes_requested` | observed stage is the source | `implementation` | yes |
+| `holistic_cycle_review` | `accepted_task_review_reopened` | observed stage is the source | `implementation` | yes |
+| `initiative_review` | `accepted_task_review_reopened` | observed stage is the source | `implementation` | yes |
+| `project_review` | `accepted_task_review_reopened` | observed stage is the source | `implementation` | yes |
+| `generated_planning_snapshot` | `accepted_task_review_reopened` | observed stage is the source | `implementation` | yes |
+| `authorized_publication` | `accepted_task_review_reopened` | observed stage is the source | `implementation` | yes |
+| `complete` | `accepted_task_review_reopened` | observed stage is the source | `implementation` | yes |
+| `complete` | `direct_reopen` | exact completed project and frozen reopen closure validated | `implementation` | yes |
+
+The trigger-to-reducer/event mapping is exact:
+
+| Trigger | Existing normalized reducer/event boundary |
+| --- | --- |
+| `project_started` | `RoleEventPayload::ProjectStarted` / `project_started` |
+| `authoring_completed` | completed authored-planning `AssignmentSubmitted` with a published candidate |
+| `planning_review_accepted` | `RoleEventPayload::PlanningSnapshotAccepted` / `planning_snapshot_accepted` |
+| `stage_accepted` | accepted current action handled by `lifecycle_advance_after` or accepted project boundary decision |
+| `replanning_requested` | `RoleEventPayload::PlanningSnapshotProposed` carrying the implementation-to-review advance |
+| `planning_review_returned` | `RoleEventPayload::PlanningSnapshotReturned` / `planning_snapshot_returned` |
+| `planning_finding_corrected` | `RoleEventPayload::FindingResolved` carrying `PlanningReviewCorrection` |
+| `boundary_changes_requested` | `RoleEventPayload::BoundaryReviewChangesRequested` |
+| `accepted_task_review_reopened` | `RoleEventPayload::AcceptedReopened` |
+| `direct_reopen` | direct-reopen command/receipt reducer applying complete-to-implementation |
 
 Planning-candidate currentness rejects boundary correction or accepted-task
 reopen while the project is in `planning_review`; this remains the reducer-owned
@@ -416,13 +444,13 @@ bytes, stored as `sha256:` followed by 64 hexadecimal characters.
 The required canonical fixture is:
 
 ```json
-["pisct:coordination:workflow-definition:v1","fixture_v1",[["start","start","planning_authoring",["project_created","project","coordinator","author",1,"none"],"none","normal_release","planning",false],["done","done","terminal",null,"none","terminal","none",true]],[[null,"project_created","no_published_snapshot","start",false],["start","stage_accepted","all_active_actions_accepted","done",false]]]
+["pisct:coordination:workflow-definition:v1","fixture_v1",[["start","start","planning_authoring",["project_created","project","coordinator","author",1,"none"],"none","normal_release","planning",false],["done","done","terminal",null,"none","terminal","none",true]],[[null,"project_started","no_published_snapshot","start",false],["start","stage_accepted","all_active_actions_accepted","done",false]]]
 ```
 
 It is exactly 399 bytes and its required digest is:
 
 ```text
-sha256:8b6f2b1a1440bcdbcf118bf540778aa73321afb21519c38bbd1333990cf8b09c
+sha256:c34912da8a8bec8dccad19eb4780435119f5610f7a6a917afe44da9b7f4bc38d
 ```
 
 SQL stores canonical stage text but no longer enumerates the complete lifecycle
