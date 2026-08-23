@@ -1511,6 +1511,7 @@ pub(super) mod control_contract {
         pub(crate) planning_snapshot_digest: String,
         pub(crate) policy_blob: String,
         pub(crate) policy_digest: String,
+        pub(crate) workflow_contract_digest: String,
         pub(crate) repository_basis: RepositoryBasisView,
         #[schemars(length(max = 256))]
         pub(crate) results: Vec<super::CheckResult>,
@@ -2791,6 +2792,7 @@ pub struct VerificationBundle {
     pub planning_snapshot_digest: String,
     pub policy_blob: String,
     pub policy_digest: String,
+    pub workflow_contract_digest: String,
     pub repository_basis: RepositoryBasisView,
     pub role: RoleInput,
     pub stage: LifecycleStageInput,

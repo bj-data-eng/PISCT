@@ -11,7 +11,7 @@ use turso::{Connection, Error as TursoError, Value};
 use super::sha256;
 
 use super::{
-    check_policy::{AcceptedCheckPolicy, CheckDisposition},
+    check_policy::{AcceptedCheckPolicy, CheckDisposition, CheckPolicyError},
     domain::{Body, ContextDigest, CoordinationRole, SectionKind, WorkspaceId},
     git_span::AssignmentGitBasis,
     lifecycle::{ActionRecord, StoredActionKind, dependency_edges_from_body},
@@ -34,6 +34,7 @@ pub(super) enum PromptError {
     InvalidSectionGraph,
     SequenceCandidate(String),
     Git(super::git_store::GitStoreError),
+    Policy(CheckPolicyError),
 }
 
 impl fmt::Display for PromptError {
@@ -56,6 +57,7 @@ impl fmt::Display for PromptError {
             }
             Self::SequenceCandidate(reason) => write!(formatter, "{reason}"),
             Self::Git(error) => error.fmt(formatter),
+            Self::Policy(error) => error.fmt(formatter),
         }
     }
 }
@@ -83,6 +85,12 @@ impl From<super::domain::ModelError> for PromptError {
 impl From<super::git_store::GitStoreError> for PromptError {
     fn from(error: super::git_store::GitStoreError) -> Self {
         Self::Git(error)
+    }
+}
+
+impl From<CheckPolicyError> for PromptError {
+    fn from(error: CheckPolicyError) -> Self {
+        Self::Policy(error)
     }
 }
 
@@ -191,7 +199,7 @@ pub(super) async fn compile_prompt(
         .collect::<Vec<_>>();
     let checks = policy
         .policy()
-        .applicable(action.role, action.stage)
+        .applicable(action.role, action.stage)?
         .into_iter()
         .map(|definition| PromptCheck {
             id: definition.id().to_owned(),

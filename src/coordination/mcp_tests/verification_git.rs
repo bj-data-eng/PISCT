@@ -19,7 +19,7 @@ impl SubmitRepository {
 
 fn failing_required_policy() -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({
-        "schema": 1,
+        "schema": 2,
         "checks": [{
             "id": "required-cargo-test",
             "provider": {
@@ -36,7 +36,7 @@ fn failing_required_policy() -> Vec<u8> {
                 "lint_levels": []
             },
             "roles": ["worker"],
-            "stages": ["implementation"],
+            "profiles": ["task_focused"],
             "disposition": "required",
             "working_directory": {
                 "kind": "repository_root"
@@ -600,7 +600,7 @@ async fn direct_state_writer_rejects_every_wrong_verification_binding() {
         .expect("role events before wrong bindings");
     let git_events_before = table_count(&service.store, "coordination_git_events").await;
 
-    for wrong in 0..7 {
+    for wrong in 0..8 {
         let mut bundle = original.clone();
         match wrong {
             0 => bundle.workspace_id = "wrong-workspace".into(),
@@ -610,6 +610,7 @@ async fn direct_state_writer_rejects_every_wrong_verification_binding() {
             4 => bundle.policy_blob = "wrong-policy-blob".into(),
             5 => bundle.policy_digest = "sha256:wrong-policy".into(),
             6 => bundle.repository_basis.base_commit = "wrong-git-basis".into(),
+            7 => bundle.workflow_contract_digest = "sha256:wrong-workflow".into(),
             _ => unreachable!("bounded wrong binding"),
         }
         bundle.bundle_digest =

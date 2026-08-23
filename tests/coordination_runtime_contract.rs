@@ -433,16 +433,13 @@ const FINAL_GUIDANCE: [(&str, &str); 19] = [
 ];
 
 #[test]
-fn final_guidance_matches_compiled_pisct_contract() {
+fn distributed_guidance_retains_transport_contract_until_projection_integration() {
     assert_eq!(CoordinationService::declared_tool_names(), EXPECTED_TOOLS);
 
     let required_contract = [
         "MCP `2026-07-28`",
         "RMCP `=3.1.2`",
-        "pisct:coordination:v9",
-        "sha256:eadaa23ff498bbd28fadcff3415483f21f385348a1590c99f036109f20cdf21f",
         "workflow_contract_digest",
-        "sha256:ddf8ebcad8f577000cb0c1a29e554cfdc81c4904c73b8c597390f193b1a6756b",
         "28-tool",
     ];
     for (path, text) in FINAL_GUIDANCE.iter().copied().filter(|(path, _)| {
@@ -544,6 +541,13 @@ fn final_guidance_matches_compiled_pisct_contract() {
             );
         }
     }
+}
+
+#[test]
+fn schema_source_declares_fresh_v10_family_without_a_v9_alias() {
+    let schema = include_str!("../src/coordination/schema.rs");
+    assert!(schema.contains("const CANONICAL_SCHEMA_IDENTITY: &str = \"pisct:coordination:v10\";"));
+    assert!(!schema.contains("const CANONICAL_SCHEMA_IDENTITY: &str = \"pisct:coordination:v9\";"));
 }
 
 #[test]

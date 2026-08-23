@@ -7208,12 +7208,17 @@ impl CoordinationStore {
         bundle: &super::role::VerificationBundle,
         git_observation: &RepositoryObservation,
     ) -> Result<u64, LifecycleError> {
+        let workflow_contract_digest = active_workflow()
+            .map_err(|error| LifecycleError::Corrupt(error.to_string()))?
+            .contract_digest()
+            .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
         if bundle.workspace_id != workspace_id.to_string()
             || bundle.path != action.target_path.to_string()
             || bundle.generation != action.generation
             || bundle.context_digest != context.context_digest.as_str()
             || bundle.policy_blob != context.policy_blob_id
             || bundle.policy_digest != context.policy_digest.as_str()
+            || bundle.workflow_contract_digest != workflow_contract_digest
             || bundle.repository_basis != context.repository_basis
             || bundle.role != action.role.into()
             || bundle.stage != action.stage.into()
@@ -7309,6 +7314,7 @@ impl CoordinationStore {
         let required_check_ids = accepted
             .policy()
             .applicable(action.role, action.stage)
+            .map_err(|_| LifecycleError::IncompleteVerificationGate)?
             .into_iter()
             .filter(|definition| definition.disposition() == CheckDisposition::Required)
             .map(|definition| definition.id().to_owned())
@@ -7362,6 +7368,10 @@ impl CoordinationStore {
             &bundle.results,
             &bundle.omitted_checks,
         );
+        let workflow_contract_digest = active_workflow()
+            .map_err(|error| LifecycleError::Corrupt(error.to_string()))?
+            .contract_digest()
+            .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
         if stored_context != context.context_digest.as_str()
             || stored_policy_blob != context.policy_blob_id
             || stored_policy_digest != context.policy_digest.as_str()
@@ -7372,6 +7382,7 @@ impl CoordinationStore {
             || bundle.context_digest != context.context_digest.as_str()
             || bundle.policy_blob != context.policy_blob_id
             || bundle.policy_digest != context.policy_digest.as_str()
+            || bundle.workflow_contract_digest != workflow_contract_digest
             || bundle.repository_basis != context.repository_basis
             || bundle.role != action.role.into()
             || bundle.stage != action.stage.into()

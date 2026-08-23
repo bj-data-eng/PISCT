@@ -11,9 +11,10 @@ use super::sha256;
 use super::{
     domain::{
         CargoOperation, ContentDigest, CoordinationRole, GeneratedPlansMode, GitIntegrityOperation,
-        GitObjectId, LifecycleStage, RepositoryRelativePath,
+        GitObjectId, RepositoryRelativePath,
     },
     path::HierarchyPath,
+    workflow::{VerificationProfileId, active_workflow},
 };
 
 pub(super) const CHECK_POLICY_PATH: &str = ".pisct/checks.json";
@@ -87,7 +88,7 @@ impl CheckPolicy {
     }
 
     fn validate(&self) -> Result<(), CheckPolicyError> {
-        if self.schema != 1 {
+        if self.schema != 2 {
             return Err(CheckPolicyError::Invalid("schema version"));
         }
         if self.checks.is_empty() || self.checks.len() > MAX_CHECKS {
@@ -115,12 +116,31 @@ impl CheckPolicy {
     pub(super) fn applicable(
         &self,
         role: CoordinationRole,
-        stage: LifecycleStage,
+        stage: super::domain::LifecycleStage,
+    ) -> Result<Vec<&CheckDefinition>, CheckPolicyError> {
+        let workflow =
+            active_workflow().map_err(|_| CheckPolicyError::Invalid("workflow definition"))?;
+        let profile = workflow
+            .verification_profile(stage)
+            .ok_or(CheckPolicyError::Invalid("workflow stage"))?;
+        Ok(self.applicable_profile(role, profile))
+    }
+
+    pub(super) fn applicable_profile(
+        &self,
+        role: CoordinationRole,
+        profile: VerificationProfileId,
     ) -> Vec<&CheckDefinition> {
         let mut selected = self
             .checks
             .iter()
-            .filter(|check| check.roles.contains(&role) && check.stages.contains(&stage))
+            .filter(|check| {
+                check.roles.contains(&role)
+                    && check
+                        .profiles
+                        .iter()
+                        .any(|candidate| candidate == profile.as_str())
+            })
             .collect::<Vec<_>>();
         selected.sort_by(|left, right| left.id.as_bytes().cmp(right.id.as_bytes()));
         selected
@@ -154,7 +174,7 @@ pub(super) struct CheckDefinition {
     id: String,
     provider: CheckProvider,
     roles: Vec<CoordinationRole>,
-    stages: Vec<LifecycleStage>,
+    profiles: Vec<String>,
     disposition: CheckDisposition,
     working_directory: WorkingDirectory,
     timeout_ms: u64,
@@ -178,11 +198,20 @@ impl CheckDefinition {
             return Err(CheckPolicyError::Invalid("check ID"));
         }
         if self.roles.is_empty()
-            || self.stages.is_empty()
+            || self.profiles.is_empty()
             || !all_unique(&self.roles)
-            || !all_unique(&self.stages)
+            || !all_unique_refs(&self.profiles)
         {
-            return Err(CheckPolicyError::Invalid("role/stage applicability"));
+            return Err(CheckPolicyError::Invalid("role/profile applicability"));
+        }
+        let workflow =
+            active_workflow().map_err(|_| CheckPolicyError::Invalid("workflow definition"))?;
+        if self
+            .profiles
+            .iter()
+            .any(|profile| workflow.verification_profile_named(profile).is_none())
+        {
+            return Err(CheckPolicyError::Invalid("verification profile"));
         }
         if !(MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS).contains(&self.timeout_ms) {
             return Err(CheckPolicyError::Invalid("timeout"));
@@ -218,10 +247,19 @@ impl CheckDefinition {
     pub(super) const fn output_limit_bytes(&self) -> u64 {
         self.output_limit_bytes
     }
+
+    #[cfg(test)]
+    pub(super) fn profiles(&self) -> &[String] {
+        &self.profiles
+    }
 }
 
 fn all_unique<T: Ord + Copy>(values: &[T]) -> bool {
     values.iter().copied().collect::<BTreeSet<_>>().len() == values.len()
+}
+
+fn all_unique_refs(values: &[String]) -> bool {
+    values.iter().collect::<BTreeSet<_>>().len() == values.len()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -550,4 +588,58 @@ fn load_accepted_policy_blocking(
         digest,
         policy,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn schema_two_policy(profile: &str) -> Vec<u8> {
+        format!(
+            r#"{{
+              "schema": 2,
+              "checks": [{{
+                "id": "fixture-check",
+                "provider": {{
+                  "kind": "git_integrity",
+                  "operation": "object_connectivity"
+                }},
+                "roles": ["worker"],
+                "profiles": ["{profile}"],
+                "disposition": "required",
+                "working_directory": {{"kind": "repository_root"}},
+                "timeout_ms": 1000,
+                "output_limit_bytes": 1024
+              }}]
+            }}"#
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn schema_two_check_policy_accepts_declared_profiles() {
+        let policy = CheckPolicy::parse(&schema_two_policy("task_focused"))
+            .expect("schema 2 declared verification profile");
+        assert_eq!(policy.checks()[0].profiles(), ["task_focused"]);
+    }
+
+    #[test]
+    fn schema_two_check_policy_rejects_unknown_profile() {
+        assert!(matches!(
+            CheckPolicy::parse(&schema_two_policy("missing_profile")),
+            Err(CheckPolicyError::Invalid("verification profile"))
+        ));
+    }
+
+    #[test]
+    fn repository_check_policy_uses_schema_two_declared_profiles() {
+        let policy = CheckPolicy::parse(include_bytes!("../../.pisct/checks.json"))
+            .expect("repository schema 2 check policy");
+        assert!(
+            policy
+                .checks()
+                .iter()
+                .all(|check| { check.profiles().iter().all(|profile| profile != "none") })
+        );
+    }
 }

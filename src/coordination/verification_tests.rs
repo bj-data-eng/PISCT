@@ -41,6 +41,7 @@ fn verification_returns_passed_failed_incomplete_or_unsafe_cleanup() {
         planning_snapshot_digest: format!("sha256:{}", "b".repeat(64)),
         policy_blob: "blob".into(),
         policy_digest: format!("sha256:{}", "c".repeat(64)),
+        workflow_contract_digest: format!("sha256:{}", "0".repeat(64)),
         repository_basis: RepositoryBasisView {
             repository_root: "/repo/.git".into(),
             worktree_root: "/repo".into(),

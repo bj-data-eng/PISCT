@@ -1,5 +1,5 @@
 {
-  "schema": 1,
+  "schema": 2,
   "checks": [
     {
       "id": "rust-format",
@@ -8,7 +8,7 @@
         "check": true
       },
       "roles": ["worker", "reviewer", "coordinator"],
-      "stages": ["implementation", "task_review", "holistic_cycle_review"],
+      "profiles": ["task_focused", "cycle_unit", "initiative_full"],
       "disposition": "required",
       "working_directory": {
         "kind": "repository_root"
@@ -32,7 +32,7 @@
         "lint_levels": []
       },
       "roles": ["worker", "reviewer", "coordinator"],
-      "stages": ["implementation", "task_review", "holistic_cycle_review"],
+      "profiles": ["task_focused", "cycle_unit", "initiative_full"],
       "disposition": "required",
       "working_directory": {
         "kind": "repository_root"
@@ -48,7 +48,7 @@
         "arguments": []
       },
       "roles": ["reviewer", "coordinator"],
-      "stages": ["holistic_cycle_review", "authorized_publication"],
+      "profiles": ["initiative_full"],
       "disposition": "required",
       "working_directory": {
         "kind": "repository_root"
@@ -64,7 +64,7 @@
         "arguments": []
       },
       "roles": ["reviewer", "coordinator"],
-      "stages": ["holistic_cycle_review", "authorized_publication"],
+      "profiles": ["initiative_full"],
       "disposition": "required",
       "working_directory": {
         "kind": "repository_root"
@@ -88,7 +88,7 @@
         "lint_levels": []
       },
       "roles": ["worker", "reviewer", "coordinator"],
-      "stages": ["implementation", "task_review", "holistic_cycle_review"],
+      "profiles": ["task_focused", "cycle_unit", "initiative_full"],
       "disposition": "required",
       "working_directory": {
         "kind": "repository_root"
@@ -125,7 +125,7 @@
         ]
       },
       "roles": ["reviewer", "coordinator"],
-      "stages": ["initiative_review"],
+      "profiles": ["initiative_full"],
       "disposition": "advisory",
       "working_directory": {
         "kind": "repository_root"
@@ -150,7 +150,7 @@
         "lint_levels": []
       },
       "roles": ["reviewer", "coordinator"],
-      "stages": ["holistic_cycle_review", "authorized_publication"],
+      "profiles": ["initiative_full", "project_finalization"],
       "disposition": "required",
       "working_directory": {
         "kind": "repository_root"
@@ -166,7 +166,7 @@
         "mode": "verify"
       },
       "roles": ["reviewer", "coordinator"],
-      "stages": ["generated_planning_snapshot", "authorized_publication"],
+      "profiles": ["project_finalization"],
       "disposition": "required",
       "working_directory": {
         "kind": "repository_root"
@@ -181,7 +181,7 @@
         "operation": "object_connectivity"
       },
       "roles": ["reviewer", "coordinator"],
-      "stages": ["task_review", "holistic_cycle_review", "authorized_publication"],
+      "profiles": ["task_focused", "cycle_unit", "initiative_full", "project_finalization"],
       "disposition": "required",
       "working_directory": {
         "kind": "repository_root"
@@ -197,7 +197,7 @@
         "arguments": []
       },
       "roles": ["reviewer", "coordinator"],
-      "stages": ["holistic_cycle_review", "authorized_publication"],
+      "profiles": ["initiative_full"],
       "disposition": "required",
       "working_directory": {
         "kind": "repository_root"
@@ -213,7 +213,23 @@
         "arguments": []
       },
       "roles": ["reviewer", "coordinator"],
-      "stages": ["holistic_cycle_review", "authorized_publication"],
+      "profiles": ["initiative_full"],
+      "disposition": "required",
+      "working_directory": {
+        "kind": "repository_root"
+      },
+      "timeout_ms": 120000,
+      "output_limit_bytes": 1048576
+    },
+    {
+      "id": "guidance-validation",
+      "provider": {
+        "kind": "repository_task",
+        "executable": "checks/guidance-validation",
+        "arguments": ["8ffeeb70b6dcecca7035db2ecb20cef0813c83db"]
+      },
+      "roles": ["reviewer", "coordinator"],
+      "profiles": ["initiative_full"],
       "disposition": "required",
       "working_directory": {
         "kind": "repository_root"

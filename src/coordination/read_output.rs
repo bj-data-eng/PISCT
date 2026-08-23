@@ -1003,6 +1003,7 @@ mod tests {
                 planning_snapshot_digest: "sha256:snapshot".into(),
                 policy_blob: "policy-blob".into(),
                 policy_digest: "sha256:policy".into(),
+                workflow_contract_digest: "sha256:workflow".into(),
                 repository_basis: super::super::role::RepositoryBasisView {
                     repository_root: "/repo/.git".into(),
                     worktree_root: "/repo".into(),
@@ -1046,6 +1047,7 @@ mod tests {
             planning_snapshot_digest: "sha256:snapshot".into(),
             policy_blob: "policy-blob".into(),
             policy_digest: "sha256:policy".into(),
+            workflow_contract_digest: "sha256:workflow".into(),
             repository_basis: super::super::role::RepositoryBasisView {
                 repository_root: "/repo/.git".into(),
                 worktree_root: "/repo".into(),

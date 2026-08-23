@@ -37,6 +37,7 @@ use super::{
         },
     },
     store::CoordinationStore,
+    workflow::{EnginePrimitive, PublicationKind, VerificationProfileId, active_workflow},
 };
 
 #[derive(Debug)]
@@ -47,6 +48,7 @@ pub(super) enum VerificationError {
     EmptyCheckSelection,
     DuplicateCheck(String),
     UnknownCheck(String),
+    Workflow(String),
     StalePolicy,
     Cancelled,
     CancelledCleanupIncomplete,
@@ -68,6 +70,9 @@ impl fmt::Display for VerificationError {
                 write!(formatter, "check '{id}' is requested more than once")
             }
             Self::UnknownCheck(id) => write!(formatter, "check '{id}' is not applicable"),
+            Self::Workflow(error) => {
+                write!(formatter, "workflow profile selection failed: {error}")
+            }
             Self::StalePolicy => {
                 formatter.write_str("accepted check policy no longer matches the frozen assignment")
             }
@@ -382,6 +387,10 @@ pub(super) async fn verify_assignment(
     .await?;
     let (selected_passed, required_gate) =
         verification_outcome(selected.required_check_count, &results, &omitted_checks);
+    let workflow_contract_digest = active_workflow()
+        .map_err(|error| VerificationError::Workflow(error.to_string()))?
+        .contract_digest()
+        .map_err(|error| VerificationError::Workflow(error.to_string()))?;
     let required_check_count = u32::try_from(selected.required_check_count)
         .map_err(|_| VerificationError::Internal("required check count overflow".into()))?;
     let mut bundle = VerificationBundle {
@@ -392,6 +401,7 @@ pub(super) async fn verify_assignment(
         planning_snapshot_digest: frozen.snapshot_digest.as_str().to_owned(),
         policy_blob: accepted.blob_id().as_str().to_owned(),
         policy_digest: accepted.digest().as_str().to_owned(),
+        workflow_contract_digest,
         repository_basis: frozen.repository_basis.clone(),
         role: action.role.into(),
         stage: action.stage.into(),
@@ -446,21 +456,13 @@ fn omitted_check(definition: &CheckDefinition) -> OmittedCheck {
 pub(super) fn verification_bundle_digest(
     bundle: &VerificationBundle,
 ) -> Result<String, serde_json::Error> {
-    if bundle
-        .results
-        .iter()
-        .all(|result| result.cleanup == VerificationCleanupState::NotApplicable)
-        && bundle.omitted_checks.is_empty()
-    {
-        return legacy_verification_bundle_digest(bundle);
-    }
     let cleanup = bundle
         .results
         .iter()
         .map(|result| result.cleanup)
         .collect::<Vec<_>>();
     let digest_input = serde_json::to_vec(&(
-        "pisct:verification-bundle:v2",
+        "pisct:verification-bundle:v3",
         &bundle.workspace_id,
         &bundle.path,
         bundle.generation,
@@ -468,30 +470,11 @@ pub(super) fn verification_bundle_digest(
         &bundle.planning_snapshot_digest,
         &bundle.policy_blob,
         &bundle.policy_digest,
+        &bundle.workflow_contract_digest,
         &bundle.repository_basis,
         &bundle.results,
         cleanup,
         &bundle.omitted_checks,
-        bundle.selected_passed,
-        bundle.required_check_count,
-        bundle.required_gate,
-    ))?;
-    Ok(sha256::digest_hex(&digest_input))
-}
-
-fn legacy_verification_bundle_digest(
-    bundle: &VerificationBundle,
-) -> Result<String, serde_json::Error> {
-    let digest_input = serde_json::to_vec(&(
-        &bundle.workspace_id,
-        &bundle.path,
-        bundle.generation,
-        &bundle.context_digest,
-        &bundle.planning_snapshot_digest,
-        &bundle.policy_blob,
-        &bundle.policy_digest,
-        &bundle.repository_basis,
-        &bundle.results,
         bundle.selected_passed,
         bundle.required_check_count,
         bundle.required_gate,
@@ -544,6 +527,7 @@ pub(super) fn verification_receipt(bundle: &VerificationBundle) -> VerificationR
             planning_snapshot_digest: bundle.planning_snapshot_digest.clone(),
             policy_blob: bundle.policy_blob.clone(),
             policy_digest: bundle.policy_digest.clone(),
+            workflow_contract_digest: bundle.workflow_contract_digest.clone(),
             repository_basis: bundle.repository_basis.clone(),
             results: bundle.results.clone(),
             omitted_checks: bundle.omitted_checks.clone(),
@@ -562,6 +546,10 @@ pub(super) fn verification_receipt(bundle: &VerificationBundle) -> VerificationR
             VerificationGuardView {
                 name: "check_policy".into(),
                 digest: bundle.policy_digest.clone(),
+            },
+            VerificationGuardView {
+                name: "workflow_definition".into(),
+                digest: bundle.workflow_contract_digest.clone(),
             },
         ],
         submission,
@@ -632,7 +620,8 @@ fn select_checks<'a>(
     action: &ActionRecord,
     check_ids: Option<&[String]>,
 ) -> Result<SelectedChecks<'a>, VerificationError> {
-    let applicable = accepted.policy().applicable(action.role, action.stage);
+    let profile = verification_profile(action)?;
+    let applicable = accepted.policy().applicable_profile(action.role, profile);
     let required = applicable
         .iter()
         .filter(|definition| definition.disposition() == CheckDisposition::Required)
@@ -674,6 +663,29 @@ fn select_checks<'a>(
             .collect(),
         required_check_count: required.len(),
     })
+}
+
+fn verification_profile(action: &ActionRecord) -> Result<VerificationProfileId, VerificationError> {
+    let workflow =
+        active_workflow().map_err(|error| VerificationError::Workflow(error.to_string()))?;
+    let stage = workflow
+        .stage(action.stage)
+        .ok_or_else(|| VerificationError::Workflow(format!("unknown stage '{}'", action.stage)))?;
+    if stage.engine_primitive == EnginePrimitive::Publication {
+        let kind = match action.target_path.kind() {
+            super::path::EntityKind::Cycle => PublicationKind::Cycle,
+            super::path::EntityKind::Project => PublicationKind::Project,
+            _ => {
+                return Err(VerificationError::Workflow(
+                    "publication target has no verification profile".into(),
+                ));
+            }
+        };
+        return workflow.publication_profile(kind).ok_or_else(|| {
+            VerificationError::Workflow("publication profile is undeclared".into())
+        });
+    }
+    Ok(stage.verification_profile())
 }
 
 async fn run_definition(
@@ -1661,6 +1673,60 @@ mod tests {
     }
 
     #[test]
+    fn verification_profiles_select_task_cycle_initiative_and_project_gates() {
+        let cases = [
+            (
+                LifecycleStage::Implementation,
+                "P02/I01/S01/C01/T01",
+                "task_focused",
+            ),
+            (
+                LifecycleStage::HolisticCycleReview,
+                "P02/I01/S01/C01",
+                "cycle_unit",
+            ),
+            (
+                LifecycleStage::InitiativeReview,
+                "P02/I01",
+                "initiative_full",
+            ),
+            (LifecycleStage::ProjectReview, "P02", "project_finalization"),
+            (
+                LifecycleStage::AuthorizedPublication,
+                "P02",
+                "project_finalization",
+            ),
+        ];
+
+        for (stage, path, expected) in cases {
+            let mut action = action(CoordinationRole::Coordinator, stage);
+            action.target_path = HierarchyPath::parse(path).expect("profile target path");
+            assert_eq!(
+                verification_profile(&action)
+                    .expect("selected verification profile")
+                    .as_str(),
+                expected
+            );
+        }
+
+        let workflow = active_workflow().expect("production workflow");
+        assert_eq!(
+            workflow
+                .publication_profile(PublicationKind::Cycle)
+                .expect("cycle publication profile")
+                .as_str(),
+            "cycle_unit"
+        );
+        assert_eq!(
+            workflow
+                .publication_profile(PublicationKind::Project)
+                .expect("project publication profile")
+                .as_str(),
+            "project_finalization"
+        );
+    }
+
+    #[test]
     fn zero_required_checks_do_not_pass_a_required_gate() {
         assert_eq!(
             verification_outcome(0, &[], &[]),
@@ -1745,15 +1811,15 @@ mod tests {
     #[test]
     fn corrected_bundle_digest_is_domain_separated_and_orders_omissions() {
         let mut bundle = digest_fixture_bundle();
-        let legacy = verification_bundle_digest(&bundle).expect("legacy digest");
+        let baseline = verification_bundle_digest(&bundle).expect("baseline digest");
         assert_eq!(
-            verification_bundle_digest(&bundle).expect("repeat legacy digest"),
-            legacy
+            verification_bundle_digest(&bundle).expect("repeat baseline digest"),
+            baseline
         );
 
         bundle.results[0].cleanup = VerificationCleanupState::Complete;
         let corrected = verification_bundle_digest(&bundle).expect("corrected digest");
-        assert_ne!(corrected, legacy);
+        assert_ne!(corrected, baseline);
         assert_eq!(
             verification_bundle_digest(&bundle).expect("repeat corrected digest"),
             corrected
@@ -1774,6 +1840,13 @@ mod tests {
         assert_ne!(
             verification_bundle_digest(&bundle).expect("reordered omissions digest"),
             ordered
+        );
+
+        let before_workflow_change = verification_bundle_digest(&bundle).expect("workflow basis");
+        bundle.workflow_contract_digest = super::sha256::digest_hex(b"changed workflow");
+        assert_ne!(
+            verification_bundle_digest(&bundle).expect("changed workflow digest"),
+            before_workflow_change
         );
     }
 
@@ -1826,6 +1899,10 @@ mod tests {
             planning_snapshot_digest: frozen.snapshot_digest.as_str().to_owned(),
             policy_blob: frozen.policy_blob_id.clone(),
             policy_digest: frozen.policy_digest.as_str().to_owned(),
+            workflow_contract_digest: active_workflow()
+                .expect("workflow")
+                .contract_digest()
+                .expect("workflow digest"),
             repository_basis: frozen.repository_basis.clone(),
             role: RoleInput::Worker,
             stage: LifecycleStage::Implementation.into(),
@@ -2049,7 +2126,7 @@ mod tests {
 
     fn selection_policy() -> &'static [u8] {
         br#"{
-          "schema": 1,
+          "schema": 2,
           "checks": [
             {
               "id": "required",
@@ -2058,7 +2135,7 @@ mod tests {
                 "operation": "object_connectivity"
               },
               "roles": ["worker"],
-              "stages": ["implementation"],
+              "profiles": ["task_focused"],
               "disposition": "required",
               "working_directory": {"kind": "repository_root"},
               "timeout_ms": 1000,
@@ -2071,7 +2148,7 @@ mod tests {
                 "operation": "worktree_scope"
               },
               "roles": ["worker"],
-              "stages": ["implementation"],
+              "profiles": ["task_focused"],
               "disposition": "advisory",
               "working_directory": {"kind": "repository_root"},
               "timeout_ms": 1000,
@@ -2125,6 +2202,7 @@ mod tests {
             planning_snapshot_digest: super::sha256::digest_hex(b"snapshot"),
             policy_blob: "1111111111111111111111111111111111111111".into(),
             policy_digest: super::sha256::digest_hex(b"policy"),
+            workflow_contract_digest: super::sha256::digest_hex(b"workflow"),
             repository_basis: RepositoryBasisView {
                 repository_root: "/repo/.git".into(),
                 worktree_root: "/repo".into(),
@@ -2152,7 +2230,7 @@ mod tests {
     fn repository_task_definition() -> CheckDefinition {
         CheckPolicy::parse(
             br#"{
-              "schema": 1,
+              "schema": 2,
               "checks": [{
                 "id": "repository-task",
                 "provider": {
@@ -2161,7 +2239,7 @@ mod tests {
                   "arguments": []
                 },
                 "roles": ["worker"],
-                "stages": ["implementation"],
+                "profiles": ["task_focused"],
                 "disposition": "required",
                 "working_directory": {"kind": "repository_root"},
                 "timeout_ms": 1000,
@@ -2180,7 +2258,7 @@ mod tests {
         CheckPolicy::parse(
             format!(
                 r#"{{
-                  "schema": 1,
+                  "schema": 2,
                   "checks": [{{
                     "id": "process-fixture",
                     "provider": {{
@@ -2188,7 +2266,7 @@ mod tests {
                       "operation": "object_connectivity"
                     }},
                     "roles": ["worker"],
-                    "stages": ["implementation"],
+                    "profiles": ["task_focused"],
                     "disposition": "required",
                     "working_directory": {{"kind": "repository_root"}},
                     "timeout_ms": {timeout_ms},
@@ -2225,7 +2303,7 @@ mod tests {
         repository.commit_all("executor owner-loss fixture");
         let policy = CheckPolicy::parse(
             br#"{
-              "schema": 1,
+              "schema": 2,
               "checks": [
                 {
                   "id": "a-owner-loss",
@@ -2234,7 +2312,7 @@ mod tests {
                     "operation": "object_connectivity"
                   },
                   "roles": ["worker"],
-                  "stages": ["implementation"],
+                  "profiles": ["task_focused"],
                   "disposition": "required",
                   "working_directory": {"kind": "repository_root"},
                   "timeout_ms": 1000,
@@ -2247,7 +2325,7 @@ mod tests {
                     "operation": "worktree_scope"
                   },
                   "roles": ["worker"],
-                  "stages": ["implementation"],
+                  "profiles": ["task_focused"],
                   "disposition": "required",
                   "working_directory": {"kind": "repository_root"},
                   "timeout_ms": 1000,
@@ -2306,7 +2384,7 @@ mod tests {
         let policy = CheckPolicy::parse(
             format!(
                 r#"{{
-                  "schema": 1,
+                  "schema": 2,
                   "checks": [
                     {{
                       "id": "a-incomplete",
@@ -2316,7 +2394,7 @@ mod tests {
                         "arguments": []
                       }},
                       "roles": ["worker"],
-                      "stages": ["implementation"],
+                      "profiles": ["task_focused"],
                       "disposition": "{first_disposition}",
                       "working_directory": {{"kind": "repository_root"}},
                       "timeout_ms": 100,
@@ -2330,7 +2408,7 @@ mod tests {
                         "arguments": []
                       }},
                       "roles": ["worker"],
-                      "stages": ["implementation"],
+                      "profiles": ["task_focused"],
                       "disposition": "required",
                       "working_directory": {{"kind": "repository_root"}},
                       "timeout_ms": 1000,

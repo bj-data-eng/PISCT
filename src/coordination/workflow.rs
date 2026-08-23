@@ -14,8 +14,8 @@ use super::{
     sha256,
 };
 
-const DOMAIN_SEPARATOR: &str = "pisct:coordination:workflow-definition:v1";
-const PRODUCTION_DEFINITION_ID: &str = "pisct_default_workflow_v1";
+const DOMAIN_SEPARATOR: &str = "pisct:coordination:workflow-definition:v2";
+const PRODUCTION_DEFINITION_ID: &str = "pisct_default_workflow_v2";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EnginePrimitive {
@@ -86,6 +86,84 @@ pub(super) enum InvalidationClass {
     Publication,
 }
 
+macro_rules! definition_id {
+    ($name:ident) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub(super) struct $name(&'static str);
+
+        impl $name {
+            const fn new(value: &'static str) -> Self {
+                Self(value)
+            }
+
+            #[must_use]
+            pub(super) const fn as_str(self) -> &'static str {
+                self.0
+            }
+        }
+    };
+}
+
+definition_id!(VerificationProfileId);
+definition_id!(CapabilityId);
+definition_id!(PrerequisiteId);
+definition_id!(ReviewProtocolId);
+definition_id!(SubmissionPolicyId);
+definition_id!(InvalidationPolicyId);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum PublicationKind {
+    Cycle,
+    Project,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct VerificationProfileDefinition {
+    id: VerificationProfileId,
+    required_evidence: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CapabilityDefinition {
+    id: CapabilityId,
+    role: CoordinationRole,
+    target_selector: TargetSelector,
+    draft_concurrency: bool,
+    publication_quiescence: bool,
+    frozen_repository_basis: bool,
+    git_span_forbidden: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PrerequisiteDefinition {
+    id: PrerequisiteId,
+    selector: DependencySelector,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReviewProtocolDefinition {
+    id: ReviewProtocolId,
+    kind: ReviewKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SubmissionPolicyDefinition {
+    id: SubmissionPolicyId,
+    policy: SubmissionPolicy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct InvalidationPolicyDefinition {
+    id: InvalidationPolicyId,
+    class: InvalidationClass,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PublicationProfileDefinition {
+    kind: PublicationKind,
+    profile: VerificationProfileId,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ActionDefinition {
     pub(super) activation: Activation,
@@ -93,6 +171,7 @@ pub(super) struct ActionDefinition {
     pub(super) role: CoordinationRole,
     pub(super) action_kind: ActionKind,
     pub(super) precedence: u16,
+    prerequisite: PrerequisiteId,
     pub(super) dependency_selector: DependencySelector,
 }
 
@@ -115,8 +194,13 @@ struct AuthoredStageDefinition {
     active_project_stage: AuthoredStageId,
     engine_primitive: EnginePrimitive,
     action: Option<ActionDefinition>,
+    verification_profile: VerificationProfileId,
+    capabilities: &'static [CapabilityId],
+    review_protocol: ReviewProtocolId,
     review_kind: ReviewKind,
+    submission_policy_id: SubmissionPolicyId,
     submission_policy: SubmissionPolicy,
+    invalidation_policy: InvalidationPolicyId,
     invalidation_class: InvalidationClass,
     terminal: bool,
 }
@@ -127,63 +211,51 @@ pub(super) struct StageDefinition {
     active_project_stage: DefinitionStageId,
     pub(super) engine_primitive: EnginePrimitive,
     pub(super) action: Option<ActionDefinition>,
+    verification_profile: VerificationProfileId,
+    capabilities: &'static [CapabilityId],
+    review_protocol: ReviewProtocolId,
     pub(super) review_kind: ReviewKind,
+    submission_policy_id: SubmissionPolicyId,
     pub(super) submission_policy: SubmissionPolicy,
+    invalidation_policy: InvalidationPolicyId,
     pub(super) invalidation_class: InvalidationClass,
     pub(super) terminal: bool,
 }
 
-macro_rules! declare_stages {
-    ($( $variant:ident => $text:literal, $active:ident, $primitive:ident,
-        $action:expr, $review:ident, $submission:ident, $invalidation:ident, $terminal:literal; )+) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        enum StaticStageId { $($variant),+ }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct LifecycleStage(&'static str);
 
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub(super) struct LifecycleStage(StaticStageId);
+#[expect(
+    non_upper_case_globals,
+    reason = "compatibility names preserve existing internal stage references"
+)]
+impl LifecycleStage {
+    pub(super) const Directive: Self = Self("directive");
+    pub(super) const AuthoredPlanning: Self = Self("authored_planning");
+    pub(super) const PlanningReview: Self = Self("planning_review");
+    pub(super) const Implementation: Self = Self("implementation");
+    pub(super) const TaskReview: Self = Self("task_review");
+    pub(super) const HolisticCycleReview: Self = Self("holistic_cycle_review");
+    pub(super) const InitiativeReview: Self = Self("initiative_review");
+    pub(super) const ProjectReview: Self = Self("project_review");
+    pub(super) const GeneratedPlanningSnapshot: Self = Self("generated_planning_snapshot");
+    pub(super) const AuthorizedPublication: Self = Self("authorized_publication");
+    pub(super) const Complete: Self = Self("complete");
 
-        #[expect(
-            non_upper_case_globals,
-            reason = "generated compatibility names preserve existing internal stage references"
-        )]
-        impl LifecycleStage {
-            $(pub(super) const $variant: Self = Self(StaticStageId::$variant);)+
+    #[must_use]
+    pub(super) const fn as_str(self) -> &'static str {
+        self.0
+    }
 
-            #[must_use]
-            pub(super) const fn as_str(self) -> &'static str {
-                match self.0 { $(StaticStageId::$variant => $text),+ }
-            }
+    fn from_authored(value: AuthoredStageId) -> Option<Self> {
+        valid_identifier(value.as_str()).then_some(Self(value.as_str()))
+    }
 
-            fn from_authored(value: AuthoredStageId) -> Option<Self> {
-                match value.as_str() {
-                    $($text => Some(Self::$variant),)+
-                    _ => None,
-                }
-            }
-
-            pub(super) fn parse(value: &str) -> Result<Self, LifecycleStageParseError> {
-                active_workflow()
-                    .map_err(|error| LifecycleStageParseError::Definition(error.to_string()))?
-                    .stages()
-                    .iter()
-                    .find(|row| row.stage.as_str() == value)
-                    .and_then(|row| row.stage.lifecycle_stage())
-                    .ok_or_else(|| LifecycleStageParseError::Unknown(value.to_owned()))
-            }
-        }
-
-        const PRODUCTION_STAGES: &[AuthoredStageDefinition] = &[
-            $(AuthoredStageDefinition {
-                stage: AuthoredStageId::new($text),
-                active_project_stage: AuthoredStageId::new(LifecycleStage::$active.as_str()),
-                engine_primitive: EnginePrimitive::$primitive,
-                action: $action,
-                review_kind: ReviewKind::$review,
-                submission_policy: SubmissionPolicy::$submission,
-                invalidation_class: InvalidationClass::$invalidation,
-                terminal: $terminal,
-            }),+
-        ];
+    pub(super) fn parse(value: &str) -> Result<Self, LifecycleStageParseError> {
+        active_workflow()
+            .map_err(|error| LifecycleStageParseError::Definition(error.to_string()))?
+            .lifecycle_stage_named(value)
+            .ok_or_else(|| LifecycleStageParseError::Unknown(value.to_owned()))
     }
 }
 
@@ -229,6 +301,178 @@ impl From<LifecycleStage> for WorkflowStage {
     }
 }
 
+const PROFILE_TASK_FOCUSED: VerificationProfileId = VerificationProfileId::new("task_focused");
+const PROFILE_CYCLE_UNIT: VerificationProfileId = VerificationProfileId::new("cycle_unit");
+const PROFILE_INITIATIVE_FULL: VerificationProfileId =
+    VerificationProfileId::new("initiative_full");
+const PROFILE_PROJECT_FINALIZATION: VerificationProfileId =
+    VerificationProfileId::new("project_finalization");
+const PROFILE_NONE: VerificationProfileId = VerificationProfileId::new("none");
+const CAPABILITY_PLANNING_UPDATE: CapabilityId = CapabilityId::new("planning_update");
+
+const VERIFICATION_PROFILES: &[VerificationProfileDefinition] = &[
+    VerificationProfileDefinition {
+        id: PROFILE_TASK_FOCUSED,
+        required_evidence: "exact task red green and deterministic checks",
+    },
+    VerificationProfileDefinition {
+        id: PROFILE_CYCLE_UNIT,
+        required_evidence: "affected unit checks and focused integration",
+    },
+    VerificationProfileDefinition {
+        id: PROFILE_INITIATIVE_FULL,
+        required_evidence: "complete configured repository gate",
+    },
+    VerificationProfileDefinition {
+        id: PROFILE_PROJECT_FINALIZATION,
+        required_evidence: "version manifest artifact git and publication checks",
+    },
+    VerificationProfileDefinition {
+        id: PROFILE_NONE,
+        required_evidence: "no executable gate",
+    },
+];
+
+const CAPABILITIES: &[CapabilityDefinition] = &[CapabilityDefinition {
+    id: CAPABILITY_PLANNING_UPDATE,
+    role: CoordinationRole::Coordinator,
+    target_selector: TargetSelector::Project,
+    draft_concurrency: true,
+    publication_quiescence: true,
+    frozen_repository_basis: true,
+    git_span_forbidden: true,
+}];
+
+const PREREQUISITES: &[PrerequisiteDefinition] = &[
+    PrerequisiteDefinition {
+        id: PrerequisiteId::new("none"),
+        selector: DependencySelector::None,
+    },
+    PrerequisiteDefinition {
+        id: PrerequisiteId::new("declared_task_predecessors"),
+        selector: DependencySelector::DeclaredTaskPredecessors,
+    },
+    PrerequisiteDefinition {
+        id: PrerequisiteId::new("descendant_tasks"),
+        selector: DependencySelector::DescendantTasks,
+    },
+    PrerequisiteDefinition {
+        id: PrerequisiteId::new("descendant_cycles"),
+        selector: DependencySelector::DescendantCycles,
+    },
+    PrerequisiteDefinition {
+        id: PrerequisiteId::new("descendant_initiatives"),
+        selector: DependencySelector::DescendantInitiatives,
+    },
+    PrerequisiteDefinition {
+        id: PrerequisiteId::new("same_task_implementation"),
+        selector: DependencySelector::SameTaskImplementation,
+    },
+    PrerequisiteDefinition {
+        id: PrerequisiteId::new("project_boundary"),
+        selector: DependencySelector::ProjectBoundary,
+    },
+];
+
+const REVIEW_PROTOCOLS: &[ReviewProtocolDefinition] = &[
+    ReviewProtocolDefinition {
+        id: ReviewProtocolId::new("none"),
+        kind: ReviewKind::None,
+    },
+    ReviewProtocolDefinition {
+        id: ReviewProtocolId::new("planning"),
+        kind: ReviewKind::Planning,
+    },
+    ReviewProtocolDefinition {
+        id: ReviewProtocolId::new("boundary"),
+        kind: ReviewKind::Boundary,
+    },
+];
+
+const SUBMISSION_POLICIES: &[SubmissionPolicyDefinition] = &[
+    SubmissionPolicyDefinition {
+        id: SubmissionPolicyId::new("normal_release"),
+        policy: SubmissionPolicy::NormalRelease,
+    },
+    SubmissionPolicyDefinition {
+        id: SubmissionPolicyId::new("planning_review_return"),
+        policy: SubmissionPolicy::PlanningReviewReturn,
+    },
+    SubmissionPolicyDefinition {
+        id: SubmissionPolicyId::new("worker_git_completion"),
+        policy: SubmissionPolicy::WorkerGitCompletion,
+    },
+    SubmissionPolicyDefinition {
+        id: SubmissionPolicyId::new("generated_planning_completion"),
+        policy: SubmissionPolicy::GeneratedPlanningCompletion,
+    },
+    SubmissionPolicyDefinition {
+        id: SubmissionPolicyId::new("publication_completion"),
+        policy: SubmissionPolicy::PublicationCompletion,
+    },
+    SubmissionPolicyDefinition {
+        id: SubmissionPolicyId::new("terminal"),
+        policy: SubmissionPolicy::Terminal,
+    },
+];
+
+const INVALIDATION_POLICIES: &[InvalidationPolicyDefinition] = &[
+    InvalidationPolicyDefinition {
+        id: InvalidationPolicyId::new("none"),
+        class: InvalidationClass::None,
+    },
+    InvalidationPolicyDefinition {
+        id: InvalidationPolicyId::new("planning"),
+        class: InvalidationClass::Planning,
+    },
+    InvalidationPolicyDefinition {
+        id: InvalidationPolicyId::new("execution"),
+        class: InvalidationClass::Execution,
+    },
+    InvalidationPolicyDefinition {
+        id: InvalidationPolicyId::new("boundary"),
+        class: InvalidationClass::Boundary,
+    },
+    InvalidationPolicyDefinition {
+        id: InvalidationPolicyId::new("generation"),
+        class: InvalidationClass::Generation,
+    },
+    InvalidationPolicyDefinition {
+        id: InvalidationPolicyId::new("publication"),
+        class: InvalidationClass::Publication,
+    },
+];
+
+const PUBLICATION_PROFILES: &[PublicationProfileDefinition] = &[
+    PublicationProfileDefinition {
+        kind: PublicationKind::Cycle,
+        profile: PROFILE_CYCLE_UNIT,
+    },
+    PublicationProfileDefinition {
+        kind: PublicationKind::Project,
+        profile: PROFILE_PROJECT_FINALIZATION,
+    },
+];
+
+const PLANNING_UPDATE: &[CapabilityId] = &[CAPABILITY_PLANNING_UPDATE];
+const NO_CAPABILITIES: &[CapabilityId] = &[];
+
+const fn prerequisite_id(selector: DependencySelector) -> PrerequisiteId {
+    PrerequisiteId::new(dependency_text(selector))
+}
+
+const fn review_protocol_id(kind: ReviewKind) -> ReviewProtocolId {
+    ReviewProtocolId::new(review_text(kind))
+}
+
+const fn submission_policy_id(policy: SubmissionPolicy) -> SubmissionPolicyId {
+    SubmissionPolicyId::new(submission_text(policy))
+}
+
+const fn invalidation_policy_id(class: InvalidationClass) -> InvalidationPolicyId {
+    InvalidationPolicyId::new(invalidation_text(class))
+}
+
 const fn action(
     activation: Activation,
     target_selector: TargetSelector,
@@ -243,49 +487,241 @@ const fn action(
         role,
         action_kind,
         precedence,
+        prerequisite: prerequisite_id(dependency_selector),
         dependency_selector,
     })
 }
 
-declare_stages! {
-    Directive => "directive", Directive, Symbolic, None, None, NormalRelease, None, false;
-    AuthoredPlanning => "authored_planning", AuthoredPlanning, PlanningAuthoring,
-        action(Activation::ProjectCreated, TargetSelector::Project, CoordinationRole::Coordinator,
-            ActionKind::Author, 2, DependencySelector::None), None, NormalRelease, Planning, false;
-    PlanningReview => "planning_review", PlanningReview, PlanningReview,
-        action(Activation::AcceptedPlanningSnapshot, TargetSelector::Project,
-            CoordinationRole::Reviewer, ActionKind::Review, 3, DependencySelector::None),
-        Planning, PlanningReviewReturn, Planning, false;
-    Implementation => "implementation", Implementation, TaskImplementation,
-        action(Activation::AcceptedPlanningSnapshot, TargetSelector::EveryTask,
-            CoordinationRole::Worker, ActionKind::Implement, 5,
-            DependencySelector::DeclaredTaskPredecessors), None, WorkerGitCompletion, Execution, false;
-    TaskReview => "task_review", Implementation, BoundaryReview,
-        action(Activation::TaskImplementationCompleted, TargetSelector::CompletedTask,
-            CoordinationRole::Reviewer, ActionKind::Review, 4,
-            DependencySelector::SameTaskImplementation), Boundary, NormalRelease, Boundary, false;
-    HolisticCycleReview => "holistic_cycle_review", Implementation, BoundaryReview,
-        action(Activation::AcceptedPlanningSnapshot, TargetSelector::EveryCycle,
-            CoordinationRole::Reviewer, ActionKind::Review, 6, DependencySelector::DescendantTasks),
-        Boundary, NormalRelease, Boundary, false;
-    InitiativeReview => "initiative_review", Implementation, BoundaryReview,
-        action(Activation::AcceptedPlanningSnapshot, TargetSelector::EveryInitiative,
-            CoordinationRole::Reviewer, ActionKind::Review, 7, DependencySelector::DescendantCycles),
-        Boundary, NormalRelease, Boundary, false;
-    ProjectReview => "project_review", Implementation, BoundaryReview,
-        action(Activation::AcceptedPlanningSnapshot, TargetSelector::Project,
-            CoordinationRole::Reviewer, ActionKind::Review, 8,
-            DependencySelector::DescendantInitiatives), Boundary, NormalRelease, Boundary, false;
-    GeneratedPlanningSnapshot => "generated_planning_snapshot", GeneratedPlanningSnapshot,
-        PlanningGeneration, action(Activation::AcceptedPlanningSnapshot, TargetSelector::Project,
-            CoordinationRole::Coordinator, ActionKind::Generate, 9,
-            DependencySelector::ProjectBoundary), None, GeneratedPlanningCompletion, Generation, false;
-    AuthorizedPublication => "authorized_publication", AuthorizedPublication, Publication,
-        action(Activation::AcceptedPlanningSnapshot, TargetSelector::Project,
-            CoordinationRole::Coordinator, ActionKind::Publish, 10,
-            DependencySelector::ProjectBoundary), None, PublicationCompletion, Publication, false;
-    Complete => "complete", Complete, Terminal, None, None, Terminal, None, true;
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one const constructor mirrors the complete validated stage declaration row"
+)]
+const fn stage(
+    stage: LifecycleStage,
+    active_project_stage: LifecycleStage,
+    engine_primitive: EnginePrimitive,
+    action: Option<ActionDefinition>,
+    verification_profile: VerificationProfileId,
+    capabilities: &'static [CapabilityId],
+    review_kind: ReviewKind,
+    submission_policy: SubmissionPolicy,
+    invalidation_class: InvalidationClass,
+    terminal: bool,
+) -> AuthoredStageDefinition {
+    AuthoredStageDefinition {
+        stage: AuthoredStageId::new(stage.as_str()),
+        active_project_stage: AuthoredStageId::new(active_project_stage.as_str()),
+        engine_primitive,
+        action,
+        verification_profile,
+        capabilities,
+        review_protocol: review_protocol_id(review_kind),
+        review_kind,
+        submission_policy_id: submission_policy_id(submission_policy),
+        submission_policy,
+        invalidation_policy: invalidation_policy_id(invalidation_class),
+        invalidation_class,
+        terminal,
+    }
 }
+
+const PRODUCTION_STAGES: &[AuthoredStageDefinition] = &[
+    stage(
+        LifecycleStage::Directive,
+        LifecycleStage::Directive,
+        EnginePrimitive::Symbolic,
+        None,
+        PROFILE_NONE,
+        NO_CAPABILITIES,
+        ReviewKind::None,
+        SubmissionPolicy::NormalRelease,
+        InvalidationClass::None,
+        false,
+    ),
+    stage(
+        LifecycleStage::AuthoredPlanning,
+        LifecycleStage::AuthoredPlanning,
+        EnginePrimitive::PlanningAuthoring,
+        action(
+            Activation::ProjectCreated,
+            TargetSelector::Project,
+            CoordinationRole::Coordinator,
+            ActionKind::Author,
+            2,
+            DependencySelector::None,
+        ),
+        PROFILE_NONE,
+        PLANNING_UPDATE,
+        ReviewKind::None,
+        SubmissionPolicy::NormalRelease,
+        InvalidationClass::Planning,
+        false,
+    ),
+    stage(
+        LifecycleStage::PlanningReview,
+        LifecycleStage::PlanningReview,
+        EnginePrimitive::PlanningReview,
+        action(
+            Activation::AcceptedPlanningSnapshot,
+            TargetSelector::Project,
+            CoordinationRole::Reviewer,
+            ActionKind::Review,
+            3,
+            DependencySelector::None,
+        ),
+        PROFILE_NONE,
+        PLANNING_UPDATE,
+        ReviewKind::Planning,
+        SubmissionPolicy::PlanningReviewReturn,
+        InvalidationClass::Planning,
+        false,
+    ),
+    stage(
+        LifecycleStage::Implementation,
+        LifecycleStage::Implementation,
+        EnginePrimitive::TaskImplementation,
+        action(
+            Activation::AcceptedPlanningSnapshot,
+            TargetSelector::EveryTask,
+            CoordinationRole::Worker,
+            ActionKind::Implement,
+            5,
+            DependencySelector::DeclaredTaskPredecessors,
+        ),
+        PROFILE_TASK_FOCUSED,
+        PLANNING_UPDATE,
+        ReviewKind::None,
+        SubmissionPolicy::WorkerGitCompletion,
+        InvalidationClass::Execution,
+        false,
+    ),
+    stage(
+        LifecycleStage::TaskReview,
+        LifecycleStage::Implementation,
+        EnginePrimitive::BoundaryReview,
+        action(
+            Activation::TaskImplementationCompleted,
+            TargetSelector::CompletedTask,
+            CoordinationRole::Reviewer,
+            ActionKind::Review,
+            4,
+            DependencySelector::SameTaskImplementation,
+        ),
+        PROFILE_TASK_FOCUSED,
+        PLANNING_UPDATE,
+        ReviewKind::Boundary,
+        SubmissionPolicy::NormalRelease,
+        InvalidationClass::Boundary,
+        false,
+    ),
+    stage(
+        LifecycleStage::HolisticCycleReview,
+        LifecycleStage::Implementation,
+        EnginePrimitive::BoundaryReview,
+        action(
+            Activation::AcceptedPlanningSnapshot,
+            TargetSelector::EveryCycle,
+            CoordinationRole::Reviewer,
+            ActionKind::Review,
+            6,
+            DependencySelector::DescendantTasks,
+        ),
+        PROFILE_CYCLE_UNIT,
+        PLANNING_UPDATE,
+        ReviewKind::Boundary,
+        SubmissionPolicy::NormalRelease,
+        InvalidationClass::Boundary,
+        false,
+    ),
+    stage(
+        LifecycleStage::InitiativeReview,
+        LifecycleStage::Implementation,
+        EnginePrimitive::BoundaryReview,
+        action(
+            Activation::AcceptedPlanningSnapshot,
+            TargetSelector::EveryInitiative,
+            CoordinationRole::Reviewer,
+            ActionKind::Review,
+            7,
+            DependencySelector::DescendantCycles,
+        ),
+        PROFILE_INITIATIVE_FULL,
+        PLANNING_UPDATE,
+        ReviewKind::Boundary,
+        SubmissionPolicy::NormalRelease,
+        InvalidationClass::Boundary,
+        false,
+    ),
+    stage(
+        LifecycleStage::ProjectReview,
+        LifecycleStage::Implementation,
+        EnginePrimitive::BoundaryReview,
+        action(
+            Activation::AcceptedPlanningSnapshot,
+            TargetSelector::Project,
+            CoordinationRole::Reviewer,
+            ActionKind::Review,
+            8,
+            DependencySelector::DescendantInitiatives,
+        ),
+        PROFILE_PROJECT_FINALIZATION,
+        PLANNING_UPDATE,
+        ReviewKind::Boundary,
+        SubmissionPolicy::NormalRelease,
+        InvalidationClass::Boundary,
+        false,
+    ),
+    stage(
+        LifecycleStage::GeneratedPlanningSnapshot,
+        LifecycleStage::GeneratedPlanningSnapshot,
+        EnginePrimitive::PlanningGeneration,
+        action(
+            Activation::AcceptedPlanningSnapshot,
+            TargetSelector::Project,
+            CoordinationRole::Coordinator,
+            ActionKind::Generate,
+            9,
+            DependencySelector::ProjectBoundary,
+        ),
+        PROFILE_PROJECT_FINALIZATION,
+        PLANNING_UPDATE,
+        ReviewKind::None,
+        SubmissionPolicy::GeneratedPlanningCompletion,
+        InvalidationClass::Generation,
+        false,
+    ),
+    stage(
+        LifecycleStage::AuthorizedPublication,
+        LifecycleStage::AuthorizedPublication,
+        EnginePrimitive::Publication,
+        action(
+            Activation::AcceptedPlanningSnapshot,
+            TargetSelector::Project,
+            CoordinationRole::Coordinator,
+            ActionKind::Publish,
+            10,
+            DependencySelector::ProjectBoundary,
+        ),
+        PROFILE_PROJECT_FINALIZATION,
+        PLANNING_UPDATE,
+        ReviewKind::None,
+        SubmissionPolicy::PublicationCompletion,
+        InvalidationClass::Publication,
+        false,
+    ),
+    stage(
+        LifecycleStage::Complete,
+        LifecycleStage::Complete,
+        EnginePrimitive::Terminal,
+        None,
+        PROFILE_NONE,
+        NO_CAPABILITIES,
+        ReviewKind::None,
+        SubmissionPolicy::Terminal,
+        InvalidationClass::None,
+        true,
+    ),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum TransitionSource {
@@ -728,7 +1164,9 @@ impl fmt::Display for WorkflowDefinitionError {
                 write!(formatter, "invalid or duplicate {kind} identity '{value}'")
             }
             Self::Empty(name) => write!(formatter, "workflow {name} is empty"),
-            Self::Reference { kind, stage } => write!(formatter, "dangling {kind} stage '{stage}'"),
+            Self::Reference { kind, stage } => {
+                write!(formatter, "dangling {kind} reference '{stage}'")
+            }
             Self::Reachability(stage) => write!(
                 formatter,
                 "stage '{stage}' is unreachable or cannot terminate"
@@ -813,6 +1251,13 @@ impl JsonSchema for LifecycleStage {
 #[derive(Debug, Clone)]
 pub(super) struct WorkflowDefinition {
     definition_id: &'static str,
+    verification_profiles: Vec<VerificationProfileDefinition>,
+    capabilities: Vec<CapabilityDefinition>,
+    prerequisites: Vec<PrerequisiteDefinition>,
+    review_protocols: Vec<ReviewProtocolDefinition>,
+    submission_policies: Vec<SubmissionPolicyDefinition>,
+    invalidation_policies: Vec<InvalidationPolicyDefinition>,
+    publication_profiles: Vec<PublicationProfileDefinition>,
     stages: Vec<StageDefinition>,
     transitions: Vec<TransitionDefinition>,
 }
@@ -835,6 +1280,27 @@ impl WorkflowDefinition {
         if authored_transitions.is_empty() {
             return Err(WorkflowDefinitionError::Empty("transitions"));
         }
+        validate_declaration_ids(
+            "verification-profile",
+            VERIFICATION_PROFILES.iter().map(|row| row.id.as_str()),
+        )?;
+        validate_declaration_ids("capability", CAPABILITIES.iter().map(|row| row.id.as_str()))?;
+        validate_declaration_ids(
+            "prerequisite",
+            PREREQUISITES.iter().map(|row| row.id.as_str()),
+        )?;
+        validate_declaration_ids(
+            "review-protocol",
+            REVIEW_PROTOCOLS.iter().map(|row| row.id.as_str()),
+        )?;
+        validate_declaration_ids(
+            "submission-policy",
+            SUBMISSION_POLICIES.iter().map(|row| row.id.as_str()),
+        )?;
+        validate_declaration_ids(
+            "invalidation-policy",
+            INVALIDATION_POLICIES.iter().map(|row| row.id.as_str()),
+        )?;
 
         let mut authored_ids = BTreeSet::new();
         let mut stages = Vec::with_capacity(authored_stages.len());
@@ -854,14 +1320,41 @@ impl WorkflowDefinition {
             }
             let active_project_stage =
                 normalize_stage_reference(authored.active_project_stage, "active-project")?;
+            resolve_profile(authored.verification_profile)?;
+            for capability in authored.capabilities {
+                resolve_capability(*capability)?;
+            }
+            let review_kind = resolve_review_protocol(authored.review_protocol)?;
+            let submission_policy = resolve_submission_policy(authored.submission_policy_id)?;
+            let invalidation_class = resolve_invalidation_policy(authored.invalidation_policy)?;
+            if review_kind != authored.review_kind
+                || submission_policy != authored.submission_policy
+                || invalidation_class != authored.invalidation_class
+            {
+                return Err(WorkflowDefinitionError::Authority(authored_id.to_owned()));
+            }
+            if let Some(action) = authored.action {
+                let dependency_selector = resolve_prerequisite(action.prerequisite)?;
+                if dependency_selector != action.dependency_selector {
+                    return Err(WorkflowDefinitionError::Action {
+                        stage: authored_id.to_owned(),
+                        reason: "prerequisite selector conflicts with its declaration",
+                    });
+                }
+            }
             stages.push(StageDefinition {
                 stage,
                 active_project_stage,
                 engine_primitive: authored.engine_primitive,
                 action: authored.action,
-                review_kind: authored.review_kind,
-                submission_policy: authored.submission_policy,
-                invalidation_class: authored.invalidation_class,
+                verification_profile: authored.verification_profile,
+                capabilities: authored.capabilities,
+                review_protocol: authored.review_protocol,
+                review_kind,
+                submission_policy_id: authored.submission_policy_id,
+                submission_policy,
+                invalidation_policy: authored.invalidation_policy,
+                invalidation_class,
                 terminal: authored.terminal,
             });
         }
@@ -965,8 +1458,29 @@ impl WorkflowDefinition {
         }
         validate_graph(&stages, &transitions, &by_stage)?;
 
+        let mut publication_kinds = BTreeSet::new();
+        for publication in PUBLICATION_PROFILES {
+            if !publication_kinds.insert(publication.kind) {
+                return Err(WorkflowDefinitionError::Identity {
+                    kind: "publication-kind",
+                    value: publication_kind_text(publication.kind).to_owned(),
+                });
+            }
+            resolve_profile(publication.profile)?;
+        }
+        if publication_kinds != BTreeSet::from([PublicationKind::Cycle, PublicationKind::Project]) {
+            return Err(WorkflowDefinitionError::Empty("publication profiles"));
+        }
+
         let definition = Self {
             definition_id,
+            verification_profiles: VERIFICATION_PROFILES.to_vec(),
+            capabilities: CAPABILITIES.to_vec(),
+            prerequisites: PREREQUISITES.to_vec(),
+            review_protocols: REVIEW_PROTOCOLS.to_vec(),
+            submission_policies: SUBMISSION_POLICIES.to_vec(),
+            invalidation_policies: INVALIDATION_POLICIES.to_vec(),
+            publication_profiles: PUBLICATION_PROFILES.to_vec(),
             stages,
             transitions,
         };
@@ -988,8 +1502,40 @@ impl WorkflowDefinition {
         self.stages.iter().find(|row| row.stage.as_str() == stage)
     }
     #[must_use]
+    pub(super) fn lifecycle_stage_named(&self, stage: &str) -> Option<LifecycleStage> {
+        self.stage_named(stage)
+            .and_then(|row| row.stage.lifecycle_stage())
+    }
+    #[must_use]
     pub(super) fn transitions(&self) -> &[TransitionDefinition] {
         &self.transitions
+    }
+    #[must_use]
+    pub(super) fn verification_profile_named(
+        &self,
+        profile: &str,
+    ) -> Option<VerificationProfileId> {
+        self.verification_profiles
+            .iter()
+            .find(|row| row.id.as_str() == profile)
+            .map(|row| row.id)
+    }
+    #[must_use]
+    pub(super) fn verification_profile(
+        &self,
+        stage: LifecycleStage,
+    ) -> Option<VerificationProfileId> {
+        self.stage(stage).map(|row| row.verification_profile)
+    }
+    #[must_use]
+    pub(super) fn publication_profile(
+        &self,
+        kind: PublicationKind,
+    ) -> Option<VerificationProfileId> {
+        self.publication_profiles
+            .iter()
+            .find(|row| row.kind == kind)
+            .map(|row| row.profile)
     }
     #[must_use]
     pub(super) fn stage(&self, stage: LifecycleStage) -> Option<&StageDefinition> {
@@ -1110,13 +1656,69 @@ impl WorkflowDefinition {
     }
 
     pub(super) fn canonical_bytes(&self) -> Result<Vec<u8>, WorkflowDefinitionError> {
+        let profiles = self
+            .verification_profiles
+            .iter()
+            .map(|row| json!([row.id.as_str(), row.required_evidence]))
+            .collect::<Vec<_>>();
+        let capabilities = self
+            .capabilities
+            .iter()
+            .map(|row| {
+                json!([
+                    row.id.as_str(),
+                    role_text(row.role),
+                    target_text(row.target_selector),
+                    row.draft_concurrency,
+                    row.publication_quiescence,
+                    row.frozen_repository_basis,
+                    row.git_span_forbidden,
+                ])
+            })
+            .collect::<Vec<_>>();
+        let prerequisites = self
+            .prerequisites
+            .iter()
+            .map(|row| json!([row.id.as_str(), dependency_text(row.selector)]))
+            .collect::<Vec<_>>();
+        let review_protocols = self
+            .review_protocols
+            .iter()
+            .map(|row| json!([row.id.as_str(), review_text(row.kind)]))
+            .collect::<Vec<_>>();
+        let submission_policies = self
+            .submission_policies
+            .iter()
+            .map(|row| json!([row.id.as_str(), submission_text(row.policy)]))
+            .collect::<Vec<_>>();
+        let invalidation_policies = self
+            .invalidation_policies
+            .iter()
+            .map(|row| json!([row.id.as_str(), invalidation_text(row.class)]))
+            .collect::<Vec<_>>();
+        let publication_profiles = self
+            .publication_profiles
+            .iter()
+            .map(|row| json!([publication_kind_text(row.kind), row.profile.as_str()]))
+            .collect::<Vec<_>>();
         let stages = self.stages.iter().map(stage_frame).collect::<Vec<_>>();
         let transitions = self
             .transitions
             .iter()
             .map(transition_frame)
             .collect::<Vec<_>>();
-        canonical_bytes(self.definition_id, stages, transitions)
+        canonical_bytes(
+            self.definition_id,
+            profiles,
+            capabilities,
+            prerequisites,
+            review_protocols,
+            submission_policies,
+            invalidation_policies,
+            publication_profiles,
+            stages,
+            transitions,
+        )
     }
 
     pub(super) fn contract_digest(&self) -> Result<String, WorkflowDefinitionError> {
@@ -1133,6 +1735,11 @@ impl StageDefinition {
     #[must_use]
     pub(super) const fn active_project_stage(&self) -> WorkflowStage {
         WorkflowStage(self.active_project_stage)
+    }
+
+    #[must_use]
+    pub(super) const fn verification_profile(&self) -> VerificationProfileId {
+        self.verification_profile
     }
 }
 
@@ -1199,6 +1806,103 @@ impl TransitionDefinition {
             }
         }
     }
+}
+
+fn validate_declaration_ids(
+    kind: &'static str,
+    values: impl Iterator<Item = &'static str>,
+) -> Result<(), WorkflowDefinitionError> {
+    let mut observed = BTreeSet::new();
+    for value in values {
+        if !valid_identifier(value) || !observed.insert(value) {
+            return Err(WorkflowDefinitionError::Identity {
+                kind,
+                value: value.to_owned(),
+            });
+        }
+    }
+    if observed.is_empty() {
+        return Err(WorkflowDefinitionError::Empty(kind));
+    }
+    Ok(())
+}
+
+fn resolve_profile(
+    profile: VerificationProfileId,
+) -> Result<VerificationProfileDefinition, WorkflowDefinitionError> {
+    VERIFICATION_PROFILES
+        .iter()
+        .copied()
+        .find(|row| row.id == profile)
+        .ok_or_else(|| WorkflowDefinitionError::Reference {
+            kind: "verification-profile",
+            stage: profile.as_str().to_owned(),
+        })
+}
+
+fn resolve_capability(
+    capability: CapabilityId,
+) -> Result<CapabilityDefinition, WorkflowDefinitionError> {
+    CAPABILITIES
+        .iter()
+        .copied()
+        .find(|row| row.id == capability)
+        .ok_or_else(|| WorkflowDefinitionError::Reference {
+            kind: "capability",
+            stage: capability.as_str().to_owned(),
+        })
+}
+
+fn resolve_prerequisite(
+    prerequisite: PrerequisiteId,
+) -> Result<DependencySelector, WorkflowDefinitionError> {
+    PREREQUISITES
+        .iter()
+        .find(|row| row.id == prerequisite)
+        .map(|row| row.selector)
+        .ok_or_else(|| WorkflowDefinitionError::Reference {
+            kind: "prerequisite",
+            stage: prerequisite.as_str().to_owned(),
+        })
+}
+
+fn resolve_review_protocol(
+    protocol: ReviewProtocolId,
+) -> Result<ReviewKind, WorkflowDefinitionError> {
+    REVIEW_PROTOCOLS
+        .iter()
+        .find(|row| row.id == protocol)
+        .map(|row| row.kind)
+        .ok_or_else(|| WorkflowDefinitionError::Reference {
+            kind: "review-protocol",
+            stage: protocol.as_str().to_owned(),
+        })
+}
+
+fn resolve_submission_policy(
+    policy: SubmissionPolicyId,
+) -> Result<SubmissionPolicy, WorkflowDefinitionError> {
+    SUBMISSION_POLICIES
+        .iter()
+        .find(|row| row.id == policy)
+        .map(|row| row.policy)
+        .ok_or_else(|| WorkflowDefinitionError::Reference {
+            kind: "submission-policy",
+            stage: policy.as_str().to_owned(),
+        })
+}
+
+fn resolve_invalidation_policy(
+    policy: InvalidationPolicyId,
+) -> Result<InvalidationClass, WorkflowDefinitionError> {
+    INVALIDATION_POLICIES
+        .iter()
+        .find(|row| row.id == policy)
+        .map(|row| row.class)
+        .ok_or_else(|| WorkflowDefinitionError::Reference {
+            kind: "invalidation-policy",
+            stage: policy.as_str().to_owned(),
+        })
 }
 
 fn normalize_stage_reference(
@@ -1837,9 +2541,15 @@ fn stage_frame(stage: &StageDefinition) -> Value {
         stage.active_project_stage.as_str(),
         primitive_text(stage.engine_primitive),
         stage.action.map(action_frame),
-        review_text(stage.review_kind),
-        submission_text(stage.submission_policy),
-        invalidation_text(stage.invalidation_class),
+        stage.verification_profile.as_str(),
+        stage
+            .capabilities
+            .iter()
+            .map(|capability| capability.as_str())
+            .collect::<Vec<_>>(),
+        stage.review_protocol.as_str(),
+        stage.submission_policy_id.as_str(),
+        stage.invalidation_policy.as_str(),
         stage.terminal,
     ])
 }
@@ -1851,7 +2561,7 @@ fn action_frame(value: ActionDefinition) -> Value {
         role_text(value.role),
         action_kind_text(value.action_kind),
         value.precedence,
-        dependency_text(value.dependency_selector),
+        value.prerequisite.as_str(),
     ])
 }
 
@@ -1871,14 +2581,32 @@ fn transition_frame(row: &TransitionDefinition) -> Value {
     ])
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "canonical framing keeps every ordered definition section explicit"
+)]
 fn canonical_bytes(
     definition_id: &str,
+    profiles: Vec<Value>,
+    capabilities: Vec<Value>,
+    prerequisites: Vec<Value>,
+    review_protocols: Vec<Value>,
+    submission_policies: Vec<Value>,
+    invalidation_policies: Vec<Value>,
+    publication_profiles: Vec<Value>,
     stages: Vec<Value>,
     transitions: Vec<Value>,
 ) -> Result<Vec<u8>, WorkflowDefinitionError> {
     serde_json::to_vec(&json!([
         DOMAIN_SEPARATOR,
         definition_id,
+        profiles,
+        capabilities,
+        prerequisites,
+        review_protocols,
+        submission_policies,
+        invalidation_policies,
+        publication_profiles,
         stages,
         transitions
     ]))
@@ -1952,6 +2680,12 @@ const fn invalidation_text(value: InvalidationClass) -> &'static str {
         InvalidationClass::Boundary => "boundary",
         InvalidationClass::Generation => "generation",
         InvalidationClass::Publication => "publication",
+    }
+}
+const fn publication_kind_text(value: PublicationKind) -> &'static str {
+    match value {
+        PublicationKind::Cycle => "cycle",
+        PublicationKind::Project => "project",
     }
 }
 const fn role_text(value: CoordinationRole) -> &'static str {
@@ -2055,11 +2789,11 @@ pub(super) fn declarative_consumer_fixture(include_boundary_stage: bool) -> Work
     let implementation_destination = if include_boundary_stage {
         stages.insert(
             1,
-            AuthoredStageDefinition {
-                stage: fixture_stage,
-                active_project_stage: fixture_stage,
-                engine_primitive: EnginePrimitive::BoundaryReview,
-                action: action(
+            stage(
+                LifecycleStage(fixture_stage.as_str()),
+                LifecycleStage(fixture_stage.as_str()),
+                EnginePrimitive::BoundaryReview,
+                action(
                     Activation::AcceptedPlanningSnapshot,
                     TargetSelector::EveryCycle,
                     CoordinationRole::Reviewer,
@@ -2067,11 +2801,13 @@ pub(super) fn declarative_consumer_fixture(include_boundary_stage: bool) -> Work
                     6,
                     DependencySelector::DescendantTasks,
                 ),
-                review_kind: ReviewKind::Boundary,
-                submission_policy: SubmissionPolicy::NormalRelease,
-                invalidation_class: InvalidationClass::Boundary,
-                terminal: false,
-            },
+                PROFILE_CYCLE_UNIT,
+                PLANNING_UPDATE,
+                ReviewKind::Boundary,
+                SubmissionPolicy::NormalRelease,
+                InvalidationClass::Boundary,
+                false,
+            ),
         );
         fixture_stage
     } else {
@@ -2439,11 +3175,11 @@ mod tests {
             let mut inserted = two_stage_authored_fixture();
             inserted.stages.insert(
                 1,
-                AuthoredStageDefinition {
-                    stage: fixture_id,
-                    active_project_stage: fixture_id,
-                    engine_primitive: EnginePrimitive::BoundaryReview,
-                    action: action(
+                stage(
+                    LifecycleStage(fixture_id.as_str()),
+                    LifecycleStage(fixture_id.as_str()),
+                    EnginePrimitive::BoundaryReview,
+                    action(
                         Activation::AcceptedPlanningSnapshot,
                         TargetSelector::EveryCycle,
                         CoordinationRole::Reviewer,
@@ -2451,11 +3187,13 @@ mod tests {
                         6,
                         DependencySelector::DescendantTasks,
                     ),
-                    review_kind: ReviewKind::Boundary,
-                    submission_policy: SubmissionPolicy::NormalRelease,
-                    invalidation_class: InvalidationClass::Boundary,
-                    terminal: false,
-                },
+                    PROFILE_CYCLE_UNIT,
+                    PLANNING_UPDATE,
+                    ReviewKind::Boundary,
+                    SubmissionPolicy::NormalRelease,
+                    InvalidationClass::Boundary,
+                    false,
+                ),
             );
             inserted.transitions[2].destination = AuthoredTransitionDestination::Stage(fixture_id);
             inserted.transitions.push(AuthoredTransitionDefinition {
@@ -2476,7 +3214,10 @@ mod tests {
             .expect("private fixture stage is a valid static definition ID");
             let fixture_stage =
                 DefinitionStageId::from_authored(fixture_id).expect("static fixture ID");
-            assert_eq!(fixture_stage.lifecycle_stage(), None);
+            assert_eq!(
+                fixture_stage.lifecycle_stage().map(LifecycleStage::as_str),
+                Some(fixture_id.as_str())
+            );
             assert!(normalized.stage_by_id(fixture_stage).is_some_and(|row| {
                 row.active_project_stage == row.stage
                     && row.engine_primitive == EnginePrimitive::BoundaryReview
@@ -2532,54 +3273,128 @@ mod tests {
     }
 
     #[test]
-    fn workflow_definition_matches_canonical_digest_vector() {
-        let stages = vec![
-            json!([
-                "start",
-                "start",
-                "planning_authoring",
-                [
-                    "project_created",
-                    "project",
-                    "coordinator",
-                    "author",
-                    1,
-                    "none"
-                ],
-                "none",
-                "normal_release",
-                "planning",
-                false
-            ]),
-            json!([
-                "done", "done", "terminal", null, "none", "terminal", "none", true
-            ]),
-        ];
-        let transitions = vec![
-            json!([
-                null,
-                "project_started",
-                "no_published_snapshot",
-                "start",
-                false
-            ]),
-            json!([
-                "start",
-                "stage_accepted",
-                "all_active_actions_accepted",
-                "done",
-                false
-            ]),
-        ];
-        let bytes = canonical_bytes("fixture_v1", stages, transitions).expect("canonical bytes");
-        assert_eq!(bytes.len(), 399);
+    fn definition_fixture_stage_reuses_primitives_without_consumer_catalog_edits() {
+        let workflow = declarative_consumer_fixture(true);
+        let fixture = workflow
+            .stage_named("fixture_boundary_review")
+            .expect("definition fixture stage");
+
         assert_eq!(
-            String::from_utf8(bytes.clone()).expect("UTF-8"),
-            r#"["pisct:coordination:workflow-definition:v1","fixture_v1",[["start","start","planning_authoring",["project_created","project","coordinator","author",1,"none"],"none","normal_release","planning",false],["done","done","terminal",null,"none","terminal","none",true]],[[null,"project_started","no_published_snapshot","start",false],["start","stage_accepted","all_active_actions_accepted","done",false]]]"#,
+            workflow
+                .lifecycle_stage_named(fixture.stage().as_str())
+                .map(LifecycleStage::as_str),
+            Some("fixture_boundary_review")
         );
         assert_eq!(
+            serde_json::to_value(workflow_lifecycle_stage_schema(&workflow))
+                .expect("fixture stage schema")["enum"],
+            json!(["implementation", "fixture_boundary_review", "complete"])
+        );
+    }
+
+    #[test]
+    fn workflow_rejects_unknown_profile_capability_and_prerequisite_references() {
+        const UNKNOWN_CAPABILITY: &[CapabilityId] = &[CapabilityId::new("missing_capability")];
+
+        let mut unknown_profile = two_stage_authored_fixture();
+        unknown_profile.stages[0].verification_profile =
+            VerificationProfileId::new("missing_profile");
+        assert_rejected(unknown_profile, |error| {
+            matches!(
+                error,
+                WorkflowDefinitionError::Reference {
+                    kind: "verification-profile",
+                    ..
+                }
+            )
+        });
+
+        let mut unknown_capability = two_stage_authored_fixture();
+        unknown_capability.stages[0].capabilities = UNKNOWN_CAPABILITY;
+        assert_rejected(unknown_capability, |error| {
+            matches!(
+                error,
+                WorkflowDefinitionError::Reference {
+                    kind: "capability",
+                    ..
+                }
+            )
+        });
+
+        let mut unknown_prerequisite = two_stage_authored_fixture();
+        unknown_prerequisite.stages[0]
+            .action
+            .as_mut()
+            .expect("fixture action")
+            .prerequisite = PrerequisiteId::new("missing_prerequisite");
+        assert_rejected(unknown_prerequisite, |error| {
+            matches!(
+                error,
+                WorkflowDefinitionError::Reference {
+                    kind: "prerequisite",
+                    ..
+                }
+            )
+        });
+    }
+
+    #[test]
+    fn workflow_definition_matches_canonical_digest_vector() {
+        let workflow = active_workflow().expect("production workflow");
+        let bytes = workflow.canonical_bytes().expect("canonical bytes");
+        let value: Value = serde_json::from_slice(&bytes).expect("canonical workflow JSON");
+
+        assert_eq!(value[0], DOMAIN_SEPARATOR);
+        assert_eq!(value[1], PRODUCTION_DEFINITION_ID);
+        assert_eq!(value[2][0][0], "task_focused");
+        assert_eq!(value[3][0][0], "planning_update");
+        assert_eq!(
+            value[8],
+            json!([["cycle", "cycle_unit"], ["project", "project_finalization"]])
+        );
+        assert_eq!(value[9].as_array().map(Vec::len), Some(11));
+        assert_eq!(value[10].as_array().map(Vec::len), Some(29));
+        assert_eq!(
             sha256::digest_hex(&bytes),
-            "sha256:c34912da8a8bec8dccad19eb4780435119f5610f7a6a917afe44da9b7f4bc38d"
+            workflow.contract_digest().expect("digest")
+        );
+    }
+
+    #[test]
+    fn definition_digest_covers_profiles_capabilities_stages_and_transitions() {
+        let workflow = active_workflow().expect("production workflow");
+        let original = workflow.contract_digest().expect("original digest");
+
+        let mut changed_profile = workflow.clone();
+        changed_profile.verification_profiles[0].required_evidence = "changed evidence";
+        assert_ne!(
+            changed_profile.contract_digest().expect("profile digest"),
+            original
+        );
+
+        let mut changed_capability = workflow.clone();
+        changed_capability.capabilities[0].git_span_forbidden = false;
+        assert_ne!(
+            changed_capability
+                .contract_digest()
+                .expect("capability digest"),
+            original
+        );
+
+        let mut changed_stage = workflow.clone();
+        changed_stage.stages[3].active_project_stage = changed_stage.stages[2].stage;
+        assert_ne!(
+            changed_stage.contract_digest().expect("stage digest"),
+            original
+        );
+
+        let mut changed_transition = workflow.clone();
+        changed_transition.transitions[0].recovery = true;
+        assert_ne!(
+            changed_transition
+                .contract_digest()
+                .expect("transition digest"),
+            original
         );
     }
 

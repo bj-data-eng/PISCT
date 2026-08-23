@@ -220,8 +220,23 @@ pub(super) async fn authoring_context_for(
 }
 
 pub(super) fn required_git_policy(ids: &[&str], roles: &[&str], stages: &[&str]) -> Vec<u8> {
+    let profiles = stages
+        .iter()
+        .map(|stage| match *stage {
+            "implementation" | "task_review" => "task_focused",
+            "holistic_cycle_review" => "cycle_unit",
+            "initiative_review" => "initiative_full",
+            "project_review" | "generated_planning_snapshot" | "authorized_publication" => {
+                "project_finalization"
+            }
+            "authored_planning" | "planning_review" => "none",
+            unknown => panic!("fixture stage '{unknown}' has no verification profile"),
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
     serde_json::to_vec(&serde_json::json!({
-        "schema": 1,
+        "schema": 2,
         "checks": ids
             .iter()
             .map(|id| serde_json::json!({
@@ -231,7 +246,7 @@ pub(super) fn required_git_policy(ids: &[&str], roles: &[&str], stages: &[&str])
                     "operation": "ancestry"
                 },
                 "roles": roles,
-                "stages": stages,
+                "profiles": profiles,
                 "disposition": "required",
                 "working_directory": {
                     "kind": "repository_root"

@@ -496,14 +496,14 @@ async fn dependency_display_rejects_projection_disagreement() {
 #[test]
 fn check_policy_denies_unknown_fields_and_duplicate_ids() {
     let unknown = br#"{
-        "schema": 1,
+        "schema": 2,
         "checks": [],
         "command": "cargo test"
     }"#;
     CheckPolicy::parse(unknown).expect_err("unknown top-level field");
 
     let duplicate = br#"{
-        "schema": 1,
+        "schema": 2,
         "checks": [
             {
                 "id": "test",
@@ -512,7 +512,7 @@ fn check_policy_denies_unknown_fields_and_duplicate_ids() {
                     "operation": "ancestry"
                 },
                 "roles": ["worker"],
-                "stages": ["implementation"],
+                "profiles": ["task_focused"],
                 "disposition": "required",
                 "working_directory": {"kind": "repository_root"},
                 "timeout_ms": 1000,
@@ -525,7 +525,7 @@ fn check_policy_denies_unknown_fields_and_duplicate_ids() {
                     "operation": "ancestry"
                 },
                 "roles": ["worker"],
-                "stages": ["implementation"],
+                "profiles": ["task_focused"],
                 "disposition": "required",
                 "working_directory": {"kind": "repository_root"},
                 "timeout_ms": 1000,
@@ -543,7 +543,7 @@ fn cargo_policy_with_lint_levels(
     lint_levels: serde_json::Value,
 ) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({
-        "schema": 1,
+        "schema": 2,
         "checks": [{
             "id": "lint",
             "provider": {
@@ -558,7 +558,7 @@ fn cargo_policy_with_lint_levels(
                 "lint_levels": lint_levels
             },
             "roles": ["reviewer"],
-            "stages": ["initiative_review"],
+            "profiles": ["initiative_full"],
             "disposition": disposition,
             "working_directory": {"kind": "repository_root"},
             "timeout_ms": 1000,
@@ -643,7 +643,7 @@ async fn accepted_tree_policy_is_immune_to_worktree_edits() {
     let accepted = load_accepted_policy(repository.path(), head.clone())
         .await
         .expect("accepted policy");
-    repository.write_policy(br#"{"schema":1,"checks":[]}"#);
+    repository.write_policy(br#"{"schema":2,"checks":[]}"#);
     let after_edit = load_accepted_policy(repository.path(), head)
         .await
         .expect("accepted policy after worktree edit");
@@ -857,7 +857,7 @@ async fn role_lifecycle_rebuild_selects_the_same_action() {
 }
 
 #[tokio::test]
-async fn legacy_verification_bundle_replays_with_original_digest() {
+async fn profile_bound_verification_bundle_replays_with_original_digest() {
     let (store, workspace_id, project, repository) = lifecycle_store().await;
     accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
     let action = store
@@ -949,6 +949,10 @@ async fn corrected_verification_bundle_replays_cleanup_and_omitted_evidence() {
         planning_snapshot_digest: frozen.snapshot_digest.as_str().to_owned(),
         policy_blob: frozen.policy_blob_id.clone(),
         policy_digest: frozen.policy_digest.as_str().to_owned(),
+        workflow_contract_digest: super::workflow::active_workflow()
+            .expect("workflow")
+            .contract_digest()
+            .expect("workflow digest"),
         repository_basis: frozen.repository_basis.clone(),
         role: checked_out.role.into(),
         stage: checked_out.stage.into(),
@@ -1493,7 +1497,7 @@ fn repository_basis(repository: &PolicyRepository) -> RepositoryBasisView {
 
 fn zero_applicable_lifecycle_policy() -> &'static [u8] {
     br#"{
-        "schema": 1,
+        "schema": 2,
         "checks": [{
             "id": "worker-task-review-only",
             "provider": {
@@ -1501,7 +1505,7 @@ fn zero_applicable_lifecycle_policy() -> &'static [u8] {
                 "operation": "ancestry"
             },
             "roles": ["worker"],
-            "stages": ["task_review"],
+            "profiles": ["task_focused"],
             "disposition": "required",
             "working_directory": {"kind": "repository_root"},
             "timeout_ms": 1000,
@@ -1907,6 +1911,10 @@ async fn record_passed_lifecycle_verification(
         planning_snapshot_digest: frozen.snapshot_digest.as_str().to_owned(),
         policy_blob: frozen.policy_blob_id.clone(),
         policy_digest: frozen.policy_digest.as_str().to_owned(),
+        workflow_contract_digest: super::workflow::active_workflow()
+            .expect("workflow")
+            .contract_digest()
+            .expect("workflow digest"),
         repository_basis: frozen.repository_basis.clone(),
         role: action.role.into(),
         stage: action.stage.into(),
