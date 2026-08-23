@@ -4,7 +4,7 @@
 
 - Cycle ID: `P12-C01`
 - Owning repository: `/Users/codex/Development/PISCT`
-- Status: `reviewed`
+- Status: `in_progress`
 - Cycle base: `d1ed132c05dca05446cac8ec4c19b75780cf60b4`
 - Specification: `plans/specs/p12-declarative-workflow-definitions.md`
 - Reviewed specification commit:
