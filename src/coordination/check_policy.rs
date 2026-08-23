@@ -13,7 +13,7 @@ use super::{
         CargoOperation, ContentDigest, CoordinationRole, GeneratedPlansMode, GitIntegrityOperation,
         GitObjectId, RepositoryRelativePath,
     },
-    path::HierarchyPath,
+    path::{EntityKind, HierarchyPath},
     workflow::{VerificationProfileId, active_workflow},
 };
 
@@ -117,12 +117,13 @@ impl CheckPolicy {
         &self,
         role: CoordinationRole,
         stage: super::domain::LifecycleStage,
+        target_kind: EntityKind,
     ) -> Result<Vec<&CheckDefinition>, CheckPolicyError> {
         let workflow =
             active_workflow().map_err(|_| CheckPolicyError::Invalid("workflow definition"))?;
         let profile = workflow
-            .verification_profile(stage)
-            .ok_or(CheckPolicyError::Invalid("workflow stage"))?;
+            .action_verification_profile(stage, target_kind)
+            .map_err(|_| CheckPolicyError::Invalid("workflow profile"))?;
         Ok(self.applicable_profile(role, profile))
     }
 
@@ -206,11 +207,11 @@ impl CheckDefinition {
         }
         let workflow =
             active_workflow().map_err(|_| CheckPolicyError::Invalid("workflow definition"))?;
-        if self
-            .profiles
-            .iter()
-            .any(|profile| workflow.verification_profile_named(profile).is_none())
-        {
+        if self.profiles.iter().any(|profile| {
+            workflow
+                .executable_verification_profile_named(profile)
+                .is_none()
+        }) {
             return Err(CheckPolicyError::Invalid("verification profile"));
         }
         if !(MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS).contains(&self.timeout_ms) {
@@ -629,6 +630,67 @@ mod tests {
             CheckPolicy::parse(&schema_two_policy("missing_profile")),
             Err(CheckPolicyError::Invalid("verification profile"))
         ));
+    }
+
+    #[test]
+    fn schema_two_check_policy_rejects_none_profile() {
+        assert!(matches!(
+            CheckPolicy::parse(&schema_two_policy("none")),
+            Err(CheckPolicyError::Invalid("verification profile"))
+        ));
+    }
+
+    #[test]
+    fn cycle_publication_selects_cycle_profile_checks() {
+        let policy = CheckPolicy::parse(
+            br#"{
+              "schema": 2,
+              "checks": [
+                {
+                  "id": "cycle-check",
+                  "provider": {
+                    "kind": "git_integrity",
+                    "operation": "object_connectivity"
+                  },
+                  "roles": ["coordinator"],
+                  "profiles": ["cycle_unit"],
+                  "disposition": "required",
+                  "working_directory": {"kind": "repository_root"},
+                  "timeout_ms": 1000,
+                  "output_limit_bytes": 1024
+                },
+                {
+                  "id": "project-check",
+                  "provider": {
+                    "kind": "git_integrity",
+                    "operation": "object_connectivity"
+                  },
+                  "roles": ["coordinator"],
+                  "profiles": ["project_finalization"],
+                  "disposition": "required",
+                  "working_directory": {"kind": "repository_root"},
+                  "timeout_ms": 1000,
+                  "output_limit_bytes": 1024
+                }
+              ]
+            }"#,
+        )
+        .expect("publication profile policy");
+
+        let selected = policy
+            .applicable(
+                CoordinationRole::Coordinator,
+                super::super::domain::LifecycleStage::AuthorizedPublication,
+                super::super::path::EntityKind::Cycle,
+            )
+            .expect("cycle publication checks");
+        assert_eq!(
+            selected
+                .into_iter()
+                .map(CheckDefinition::id)
+                .collect::<Vec<_>>(),
+            ["cycle-check"]
+        );
     }
 
     #[test]

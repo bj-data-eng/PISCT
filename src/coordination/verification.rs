@@ -37,7 +37,7 @@ use super::{
         },
     },
     store::CoordinationStore,
-    workflow::{EnginePrimitive, PublicationKind, VerificationProfileId, active_workflow},
+    workflow::active_workflow,
 };
 
 #[derive(Debug)]
@@ -620,8 +620,10 @@ fn select_checks<'a>(
     action: &ActionRecord,
     check_ids: Option<&[String]>,
 ) -> Result<SelectedChecks<'a>, VerificationError> {
-    let profile = verification_profile(action)?;
-    let applicable = accepted.policy().applicable_profile(action.role, profile);
+    let applicable =
+        accepted
+            .policy()
+            .applicable(action.role, action.stage, action.target_path.kind())?;
     let required = applicable
         .iter()
         .filter(|definition| definition.disposition() == CheckDisposition::Required)
@@ -663,29 +665,6 @@ fn select_checks<'a>(
             .collect(),
         required_check_count: required.len(),
     })
-}
-
-fn verification_profile(action: &ActionRecord) -> Result<VerificationProfileId, VerificationError> {
-    let workflow =
-        active_workflow().map_err(|error| VerificationError::Workflow(error.to_string()))?;
-    let stage = workflow
-        .stage(action.stage)
-        .ok_or_else(|| VerificationError::Workflow(format!("unknown stage '{}'", action.stage)))?;
-    if stage.engine_primitive == EnginePrimitive::Publication {
-        let kind = match action.target_path.kind() {
-            super::path::EntityKind::Cycle => PublicationKind::Cycle,
-            super::path::EntityKind::Project => PublicationKind::Project,
-            _ => {
-                return Err(VerificationError::Workflow(
-                    "publication target has no verification profile".into(),
-                ));
-            }
-        };
-        return workflow.publication_profile(kind).ok_or_else(|| {
-            VerificationError::Workflow("publication profile is undeclared".into())
-        });
-    }
-    Ok(stage.verification_profile())
 }
 
 async fn run_definition(
@@ -1325,6 +1304,7 @@ mod tests {
         },
         path::HierarchyPath,
         role::{RepositoryBasisView, RoleInput},
+        workflow::PublicationKind,
     };
     use super::*;
     use tokio::time::timeout;
@@ -1702,7 +1682,9 @@ mod tests {
             let mut action = action(CoordinationRole::Coordinator, stage);
             action.target_path = HierarchyPath::parse(path).expect("profile target path");
             assert_eq!(
-                verification_profile(&action)
+                active_workflow()
+                    .expect("production workflow")
+                    .action_verification_profile(action.stage, action.target_path.kind())
                     .expect("selected verification profile")
                     .as_str(),
                 expected
@@ -1724,6 +1706,85 @@ mod tests {
                 .as_str(),
             "project_finalization"
         );
+    }
+
+    #[tokio::test]
+    async fn cycle_publication_selection_and_terminal_gate_use_cycle_profile() {
+        let repository = VerificationRepository::new();
+        repository.write_policy(
+            br#"{
+              "schema": 2,
+              "checks": [{
+                "id": "cycle-publication-check",
+                "provider": {
+                  "kind": "git_integrity",
+                  "operation": "object_connectivity"
+                },
+                "roles": ["coordinator"],
+                "profiles": ["cycle_unit"],
+                "disposition": "required",
+                "working_directory": {"kind": "repository_root"},
+                "timeout_ms": 1000,
+                "output_limit_bytes": 1024
+              }]
+            }"#,
+        );
+        repository.write("README.md", "cycle publication fixture\n");
+        repository.commit_all("cycle publication fixture");
+        let accepted = load_accepted_policy(repository.path(), repository.head())
+            .await
+            .expect("accepted cycle publication policy");
+        let mut action = action(
+            CoordinationRole::Coordinator,
+            LifecycleStage::AuthorizedPublication,
+        );
+        action.target_path =
+            HierarchyPath::parse("P02/I01/S01/C01").expect("cycle publication target");
+        action.action = StoredActionKind::Publish;
+
+        let selected = select_checks(&accepted, &action, None).expect("execution selection");
+        assert_eq!(selected_ids(&selected), ["cycle-publication-check"]);
+
+        let worktree_root = repository
+            .path()
+            .canonicalize()
+            .expect("canonical worktree");
+        let frozen = FrozenAssignmentContext {
+            assignment_id: action
+                .assignment_id
+                .clone()
+                .expect("publication assignment"),
+            context_digest: ContextDigest::parse(super::sha256::digest_hex(b"context"))
+                .expect("context digest"),
+            policy_blob_id: accepted.blob_id().as_str().to_owned(),
+            policy_digest: accepted.digest().clone(),
+            snapshot_digest: action
+                .planning_snapshot_digest
+                .clone()
+                .expect("snapshot digest"),
+            planning_context_digest: ContextDigest::parse(super::sha256::digest_hex(b"planning"))
+                .expect("planning context digest"),
+            prompt_json: "{}".into(),
+            repository_basis: RepositoryBasisView {
+                repository_root: worktree_root.join(".git").to_string_lossy().into_owned(),
+                worktree_root: worktree_root.to_string_lossy().into_owned(),
+                branch: "refs/heads/main".into(),
+                base_commit: repository.head().as_str().to_owned(),
+                base_tree: git(repository.path(), &["rev-parse", "HEAD^{tree}"]),
+                status_digest: super::sha256::digest_hex(b"clean"),
+                authorized_write_paths: Vec::new(),
+            },
+        };
+        let store = CoordinationStore::open_memory_isolated()
+            .await
+            .expect("store");
+
+        assert!(matches!(
+            store
+                .require_terminal_verification_gate(&action, &frozen)
+                .await,
+            Err(LifecycleError::IncompleteVerificationGate)
+        ));
     }
 
     #[test]

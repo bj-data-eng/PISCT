@@ -219,19 +219,10 @@ pub(super) async fn authoring_context_for(
     )
 }
 
-pub(super) fn required_git_policy(ids: &[&str], roles: &[&str], stages: &[&str]) -> Vec<u8> {
-    let profiles = stages
+pub(super) fn required_git_policy(ids: &[&str], roles: &[&str], profiles: &[&str]) -> Vec<u8> {
+    let profiles = profiles
         .iter()
-        .map(|stage| match *stage {
-            "implementation" | "task_review" => "task_focused",
-            "holistic_cycle_review" => "cycle_unit",
-            "initiative_review" => "initiative_full",
-            "project_review" | "generated_planning_snapshot" | "authorized_publication" => {
-                "project_finalization"
-            }
-            "authored_planning" | "planning_review" => "none",
-            unknown => panic!("fixture stage '{unknown}' has no verification profile"),
-        })
+        .copied()
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
@@ -272,7 +263,7 @@ pub(super) async fn accepted_recovery_fixture() -> AcceptedRecoveryFixture {
     let policy = required_git_policy(
         &["required-ancestry"],
         &["worker", "reviewer"],
-        &["implementation", "task_review"],
+        &["task_focused"],
     );
     let (repository, service, workspace_id, project, worker_assignment) =
         stale_submit_fixture_with_policy(&policy).await;

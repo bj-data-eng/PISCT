@@ -1151,11 +1151,7 @@ async fn unpublished_project_author_action_compiles_before_first_revision() {
 
 #[tokio::test]
 async fn project_start_replay_rejects_a_foreign_candidate_basis() {
-    let policy = required_git_policy(
-        &["later-holistic-check"],
-        &["reviewer"],
-        &["holistic_cycle_review"],
-    );
+    let policy = required_git_policy(&["later-holistic-check"], &["reviewer"], &["cycle_unit"]);
     let (_repository, service, workspace_id, project) =
         submit_project_fixture_with_entries(&policy, bootstrap_entries()).await;
     let foreign_snapshot_id = super::super::super::domain::PlanningSnapshotId::generate();
@@ -1217,11 +1213,7 @@ async fn project_start_replay_rejects_a_foreign_candidate_basis() {
 
 #[tokio::test]
 async fn authored_planning_rejects_a_distinct_nested_candidate() {
-    let policy = required_git_policy(
-        &["later-holistic-check"],
-        &["reviewer"],
-        &["holistic_cycle_review"],
-    );
+    let policy = required_git_policy(&["later-holistic-check"], &["reviewer"], &["cycle_unit"]);
     let (repository, service, workspace_id, project) =
         submit_project_fixture_with_entries(&policy, bootstrap_entries()).await;
     let caller = caller_workspace(&repository.canonical_path()).await;

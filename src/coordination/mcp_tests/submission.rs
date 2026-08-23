@@ -284,7 +284,7 @@ async fn simple_submission_response_overflow_rolls_back_every_variant() {
         let policy = super::support::required_git_policy(
             &["unselected-control-check"],
             &["coordinator"],
-            &["authored_planning"],
+            &["project_finalization"],
         );
         let (repository, service, workspace_id, _project, assignment) =
             super::support::stale_submit_fixture_with_policy(&policy).await;
@@ -326,7 +326,7 @@ async fn simple_submission_exact_retry_survives_later_progress_and_rebuild() {
         let policy = super::support::required_git_policy(
             &["unselected-control-check"],
             &["coordinator"],
-            &["authored_planning"],
+            &["project_finalization"],
         );
         let (repository, service, workspace_id, project, assignment) =
             super::support::stale_submit_fixture_with_policy(&policy).await;
@@ -402,7 +402,7 @@ async fn simple_submission_corrupt_receipt_fails_closed() {
     let policy = super::support::required_git_policy(
         &["unselected-control-check"],
         &["coordinator"],
-        &["authored_planning"],
+        &["project_finalization"],
     );
     let (repository, service, workspace_id, _project, assignment) =
         super::support::stale_submit_fixture_with_policy(&policy).await;
@@ -443,7 +443,7 @@ async fn simple_submission_exact_retry_survives_restart() {
     let policy = super::support::required_git_policy(
         &["unselected-control-check"],
         &["coordinator"],
-        &["authored_planning"],
+        &["project_finalization"],
     );
     let repository = super::support::SubmitRepository::new();
     repository.write_policy(&policy);

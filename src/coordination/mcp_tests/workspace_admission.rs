@@ -2127,7 +2127,7 @@ fn bootstrap_project_folder_is_confined_to_caller_plans() {
 
 #[tokio::test]
 async fn assignment_prompt_rejects_another_linked_worktree_without_mutation() {
-    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["task_focused"]);
     let (repository, service, _workspace_id, _project, assignment) =
         stale_submit_fixture_with_policy(&policy).await;
     let linked = repository.add_worktree();
@@ -2163,7 +2163,7 @@ async fn assignment_prompt_rejects_another_linked_worktree_without_mutation() {
 }
 
 pub(crate) async fn verify_role_tools_require_one_current_workspace() {
-    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["task_focused"]);
     let (_repository, service, _workspace_id, _project, assignment) =
         stale_submit_fixture_with_policy(&policy).await;
 
@@ -2245,7 +2245,7 @@ async fn role_tools_require_one_current_workspace() {
 
 #[tokio::test]
 async fn recovery_rejects_another_linked_worktree_without_mutation() {
-    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["task_focused"]);
     let (repository, service, workspace_id, _project, assignment) =
         stale_submit_fixture_with_policy(&policy).await;
     let linked = repository.add_worktree();

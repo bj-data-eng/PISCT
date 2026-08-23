@@ -50,7 +50,7 @@ fn failing_required_policy() -> Vec<u8> {
 
 #[tokio::test]
 async fn worker_completion_without_required_gate_is_rejected_before_role_or_git_mutation() {
-    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["task_focused"]);
     let (repository, service, workspace_id, _project, assignment) =
         stale_submit_fixture_with_policy(&policy).await;
     repository.commit_source_change();
@@ -100,7 +100,7 @@ async fn worker_completion_without_required_gate_is_rejected_before_role_or_git_
 
 #[tokio::test]
 async fn direct_state_writer_rejects_worker_completion_without_required_gate() {
-    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["task_focused"]);
     let (_repository, service, workspace_id, _project, assignment) =
         stale_submit_fixture_with_policy(&policy).await;
     let path = HierarchyPath::parse(&assignment.path).expect("assignment path");
@@ -250,7 +250,7 @@ async fn direct_publication_attestation_rejects_a_non_frozen_snapshot_without_wr
 
 #[tokio::test]
 async fn complete_passed_required_bundle_advances_worker_completion_and_replays() {
-    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["task_focused"]);
     let (repository, service, workspace_id, project, assignment) =
         stale_submit_fixture_with_policy(&policy).await;
     repository.commit_source_change();
@@ -315,7 +315,7 @@ async fn complete_passed_required_bundle_advances_worker_completion_and_replays(
 
 #[tokio::test]
 async fn passed_verification_rejects_committed_source_change_before_submission() {
-    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["task_focused"]);
     let (repository, service, workspace_id, _project, assignment) =
         stale_submit_fixture_with_policy(&policy).await;
     repository.commit_source_change();
@@ -369,7 +369,7 @@ async fn passed_verification_rejects_committed_source_change_before_submission()
 
 #[tokio::test]
 async fn passed_verification_rejects_uncommitted_source_change_before_submission() {
-    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["task_focused"]);
     let (repository, service, _workspace_id, _project, assignment) =
         stale_submit_fixture_with_policy(&policy).await;
     repository.commit_source_change();
@@ -413,7 +413,7 @@ async fn partial_required_bundle_rejects_worker_completion() {
     let policy = required_git_policy(
         &["required-ancestry-one", "required-ancestry-two"],
         &["worker"],
-        &["implementation"],
+        &["task_focused"],
     );
     let (repository, service, _workspace_id, _project, assignment) =
         stale_submit_fixture_with_policy(&policy).await;
@@ -493,7 +493,7 @@ async fn failed_required_bundle_rejects_worker_completion() {
 
 #[tokio::test]
 async fn stale_persisted_bundle_rejects_worker_completion() {
-    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["task_focused"]);
     let (repository, service, _workspace_id, _project, assignment) =
         stale_submit_fixture_with_policy(&policy).await;
     repository.commit_source_change();
@@ -565,7 +565,7 @@ async fn frozen_git_basis_rejects_advertised_write_scope_drift() {
 
 #[tokio::test]
 async fn direct_state_writer_rejects_every_wrong_verification_binding() {
-    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["task_focused"]);
     let (_repository, service, workspace_id, _project, assignment) =
         stale_submit_fixture_with_policy(&policy).await;
     assert_eq!(
@@ -668,7 +668,7 @@ async fn direct_state_writer_rejects_every_wrong_verification_binding() {
 
 #[tokio::test]
 async fn zero_required_stage_advances_without_verification_evidence() {
-    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["task_focused"]);
     let (repository, service, workspace_id, project) = submit_project_fixture(&policy).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
     let action = service
@@ -708,7 +708,7 @@ async fn zero_required_stage_advances_without_verification_evidence() {
 
 #[tokio::test]
 async fn blocked_and_returned_outcomes_do_not_require_verification_evidence() {
-    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["task_focused"]);
     let (repository, service, workspace_id, _project, assignment) =
         stale_submit_fixture_with_policy(&policy).await;
 
@@ -740,7 +740,7 @@ async fn reviewer_acceptance_requires_its_own_applicable_passed_bundle() {
     let policy = required_git_policy(
         &["required-ancestry"],
         &["worker", "reviewer"],
-        &["implementation", "task_review"],
+        &["task_focused"],
     );
     let (repository, service, workspace_id, project, worker_assignment) =
         stale_submit_fixture_with_policy(&policy).await;

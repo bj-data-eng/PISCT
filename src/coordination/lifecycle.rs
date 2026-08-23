@@ -7313,7 +7313,7 @@ impl CoordinationStore {
         }
         let required_check_ids = accepted
             .policy()
-            .applicable(action.role, action.stage)
+            .applicable(action.role, action.stage, action.target_path.kind())
             .map_err(|_| LifecycleError::IncompleteVerificationGate)?
             .into_iter()
             .filter(|definition| definition.disposition() == CheckDisposition::Required)

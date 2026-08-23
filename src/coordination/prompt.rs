@@ -199,7 +199,7 @@ pub(super) async fn compile_prompt(
         .collect::<Vec<_>>();
     let checks = policy
         .policy()
-        .applicable(action.role, action.stage)?
+        .applicable(action.role, action.stage, action.target_path.kind())?
         .into_iter()
         .map(|definition| PromptCheck {
             id: definition.id().to_owned(),

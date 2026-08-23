@@ -11,6 +11,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     domain::{ActionKind, CoordinationRole},
+    path::EntityKind,
     sha256,
 };
 
@@ -1521,11 +1522,43 @@ impl WorkflowDefinition {
             .map(|row| row.id)
     }
     #[must_use]
-    pub(super) fn verification_profile(
+    pub(super) fn executable_verification_profile_named(
+        &self,
+        profile: &str,
+    ) -> Option<VerificationProfileId> {
+        self.verification_profile_named(profile)
+            .filter(|profile| *profile != PROFILE_NONE)
+    }
+    pub(super) fn action_verification_profile(
         &self,
         stage: LifecycleStage,
-    ) -> Option<VerificationProfileId> {
-        self.stage(stage).map(|row| row.verification_profile)
+        target_kind: EntityKind,
+    ) -> Result<VerificationProfileId, WorkflowDefinitionError> {
+        let stage_definition =
+            self.stage(stage)
+                .ok_or_else(|| WorkflowDefinitionError::Reference {
+                    kind: "stage",
+                    stage: stage.to_string(),
+                })?;
+        if stage_definition.engine_primitive != EnginePrimitive::Publication {
+            return Ok(stage_definition.verification_profile);
+        }
+        let publication_kind = match target_kind {
+            EntityKind::Cycle => PublicationKind::Cycle,
+            EntityKind::Project => PublicationKind::Project,
+            EntityKind::Initiative | EntityKind::Sequence | EntityKind::Task => {
+                return Err(WorkflowDefinitionError::Action {
+                    stage: stage.to_string(),
+                    reason: "publication target kind is unsupported",
+                });
+            }
+        };
+        self.publication_profile(publication_kind).ok_or_else(|| {
+            WorkflowDefinitionError::Reference {
+                kind: "publication-profile",
+                stage: publication_kind_text(publication_kind).to_owned(),
+            }
+        })
     }
     #[must_use]
     pub(super) fn publication_profile(
@@ -1735,11 +1768,6 @@ impl StageDefinition {
     #[must_use]
     pub(super) const fn active_project_stage(&self) -> WorkflowStage {
         WorkflowStage(self.active_project_stage)
-    }
-
-    #[must_use]
-    pub(super) const fn verification_profile(&self) -> VerificationProfileId {
-        self.verification_profile
     }
 }
 

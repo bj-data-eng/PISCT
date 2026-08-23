@@ -58,11 +58,7 @@ async fn newer_planning_snapshot_rejects_submit_before_role_or_git_mutation() {
 
 #[tokio::test]
 async fn promotion_restarts_only_changed_assignment_and_dependency_closure() {
-    let policy = required_git_policy(
-        &["later-holistic-check"],
-        &["reviewer"],
-        &["holistic_cycle_review"],
-    );
+    let policy = required_git_policy(&["later-holistic-check"], &["reviewer"], &["cycle_unit"]);
     let (repository, service, workspace_id, project) =
         submit_project_fixture_with_entries(&policy, independent_task_entries()).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
@@ -298,11 +294,7 @@ async fn promotion_restarts_only_changed_assignment_and_dependency_closure() {
 
 #[tokio::test]
 async fn new_candidate_child_waits_for_clean_replacement_promotion() {
-    let policy = required_git_policy(
-        &["later-holistic-check"],
-        &["reviewer"],
-        &["holistic_cycle_review"],
-    );
+    let policy = required_git_policy(&["later-holistic-check"], &["reviewer"], &["cycle_unit"]);
     let (repository, service, workspace_id, project) =
         submit_project_fixture_with_entries(&policy, bootstrap_entries()).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
@@ -399,11 +391,7 @@ async fn new_candidate_child_waits_for_clean_replacement_promotion() {
 
 #[tokio::test]
 async fn revised_snapshot_rolls_back_core_role_and_reservation_together() {
-    let policy = required_git_policy(
-        &["later-holistic-check"],
-        &["reviewer"],
-        &["holistic_cycle_review"],
-    );
+    let policy = required_git_policy(&["later-holistic-check"], &["reviewer"], &["cycle_unit"]);
     let (repository, service, workspace_id, project) =
         submit_project_fixture_with_entries(&policy, bootstrap_entries()).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
@@ -546,11 +534,7 @@ async fn revised_snapshot_rolls_back_core_role_and_reservation_together() {
 
 #[tokio::test]
 async fn returned_candidate_preserves_accepted_execution_and_rejects_nested_publication() {
-    let policy = required_git_policy(
-        &["later-holistic-check"],
-        &["reviewer"],
-        &["holistic_cycle_review"],
-    );
+    let policy = required_git_policy(&["later-holistic-check"], &["reviewer"], &["cycle_unit"]);
     let (repository, service, workspace_id, project) =
         submit_project_fixture_with_entries(&policy, three_independent_task_entries()).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
@@ -1119,11 +1103,7 @@ async fn returned_candidate_preserves_accepted_execution_and_rejects_nested_publ
 
 #[tokio::test]
 async fn candidate_acceptance_rolls_back_invalidation_and_reservation_together() {
-    let policy = required_git_policy(
-        &["later-holistic-check"],
-        &["reviewer"],
-        &["holistic_cycle_review"],
-    );
+    let policy = required_git_policy(&["later-holistic-check"], &["reviewer"], &["cycle_unit"]);
     let (repository, service, workspace_id, project) =
         submit_project_fixture_with_entries(&policy, bootstrap_entries()).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
@@ -1306,11 +1286,7 @@ async fn candidate_acceptance_rolls_back_invalidation_and_reservation_together()
 
 #[tokio::test]
 async fn accepted_candidate_invalidates_ancestor_and_dependency_closures() {
-    let policy = required_git_policy(
-        &["later-holistic-check"],
-        &["reviewer"],
-        &["holistic_cycle_review"],
-    );
+    let policy = required_git_policy(&["later-holistic-check"], &["reviewer"], &["cycle_unit"]);
     let (ancestor_repository, ancestor_service, ancestor_workspace, ancestor_project) =
         submit_project_fixture_with_entries(&policy, independent_task_entries()).await;
     let ancestor_caller = caller_workspace(&ancestor_repository.canonical_path()).await;
@@ -1590,7 +1566,7 @@ async fn authored_planning_accepts_the_snapshot_published_by_its_own_checkout() 
 
 #[tokio::test]
 async fn prompt_includes_only_direct_dependency_sections_and_frozen_revision() {
-    let policy = required_git_policy(&["future-review"], &["worker"], &["task_review"]);
+    let policy = required_git_policy(&["future-review"], &["worker"], &["task_focused"]);
     let (repository, service, workspace_id, project) =
         submit_project_fixture_with_entries(&policy, dependency_prompt_entries()).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
@@ -1695,7 +1671,7 @@ async fn prompt_includes_only_direct_dependency_sections_and_frozen_revision() {
 
 #[tokio::test]
 async fn fresh_checkout_accepts_publicly_edited_dependency_basis() {
-    let policy = required_git_policy(&["future-review"], &["worker"], &["task_review"]);
+    let policy = required_git_policy(&["future-review"], &["worker"], &["task_focused"]);
     let (repository, service, workspace_id, project) =
         submit_project_fixture_with_entries(&policy, independent_task_entries()).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
@@ -1787,7 +1763,7 @@ async fn fresh_checkout_accepts_publicly_edited_dependency_basis() {
 
 #[tokio::test]
 async fn planning_review_prompt_includes_the_complete_snapshot_subtree() {
-    let policy = required_git_policy(&["future-review"], &["worker"], &["task_review"]);
+    let policy = required_git_policy(&["future-review"], &["worker"], &["task_focused"]);
     let (repository, service, workspace_id, project) =
         submit_project_fixture_with_entries(&policy, planning_review_prompt_entries()).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
@@ -1911,7 +1887,7 @@ async fn planning_review_prompt_includes_the_complete_snapshot_subtree() {
 
 #[tokio::test]
 async fn unaccepted_ancestor_revision_does_not_invalidate_frozen_prompt() {
-    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+    let policy = required_git_policy(&["required-ancestry"], &["worker"], &["task_focused"]);
     let (repository, service, workspace_id, project, assignment) =
         stale_submit_fixture_with_policy(&policy).await;
     let snapshot = service
@@ -1952,7 +1928,7 @@ async fn task_reviewer_prompt_and_git_read_use_typed_direct_and_recursive_eviden
     let policy = required_git_policy(
         &["required-ancestry"],
         &["worker", "reviewer"],
-        &["implementation", "task_review"],
+        &["task_focused"],
     );
     let (repository, service, workspace_id, project, worker_assignment) =
         stale_submit_fixture_with_policy(&policy).await;
