@@ -243,6 +243,10 @@ cargo test --offline --locked production_mcp_stage_schema_matches_workflow
   definition and the compiled inventory remains 28.
 - Current README/docs say v9 and name source/digest authority without copying a
   stage catalog.
+- Changed Markdown is UTF-8/LF with exactly one final newline, no trailing
+  whitespace or unresolved marker; every changed relative link resolves; every
+  named path, command, stage owner, schema identity, and digest field agrees with
+  current source; the changed-artifact inventory remains inside this cycle.
 - Installed skills, bundled skills unless contradictory, `no-mcp/`, raw-guidance
   parsers, dependencies, versions, and unrelated plans remain unchanged.
 
@@ -257,8 +261,16 @@ cargo test --offline --locked reopen_replay
 cargo test --offline --locked --test coordination_runtime_contract
 cargo test --offline --locked --test mcp_conformance lifecycle
 cargo clippy --offline --locked --lib --tests -- -F unsafe-code -D warnings
+sh -c 'rg -n "TODO|TBD|FIXME|\\?\\?\\?|\\[\\[[^]]+\\]\\]" README.md docs; test "$?" -eq 1'
+rg -n 'pisct:coordination:v9|workflow_contract_digest' README.md docs
+git diff --name-only d1ed132c05dca05446cac8ec4c19b75780cf60b4..HEAD
 git diff --check
 ```
+
+Inspect the documentation-command output against `Cargo.toml`, `AGENTS.md`,
+`.pisct/checks.json`, and the exact owning source. Verify changed relative links
+with `test -e`, and verify UTF-8/LF plus exactly one final newline for every
+changed Markdown file before commit.
 
 **Dependency**
 
@@ -284,9 +296,15 @@ checks/plugin-validation
 cargo build --offline --locked --release --bin pisct-mcp
 cargo run --offline --locked --bin pisct-mcp -- --help
 cargo run --offline --locked --bin pisct-mcp -- print-path
+sh -c 'rg -n --glob "*.rs" --glob "!no-mcp/**" "(^|[^[:alnum:]_])unsafe[[:space:]]*(\\{|fn|trait|impl|extern)|#\\[unsafe\\(|#!?\\[(allow|expect|warn)\\([^]]*unsafe_code" .; test "$?" -eq 1'
 git fsck --full
 git diff --check
 ```
+
+The unsafe scan passes only when `rg` returns the exact no-match status `1`;
+status `0` (a construct found) and status `2` (scan failure) both fail the gate.
+The final documentation evidence repeats T03's normalization, marker, link,
+path/command/source, and changed-inventory predicates on the integrated range.
 
 Treat the legacy raw-guidance parser only as an unchanged comparison and do not
 edit it.
