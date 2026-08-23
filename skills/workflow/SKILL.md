@@ -1,6 +1,6 @@
 ---
 name: workflow
-description: Use for coordinating a complete PISCT planning-to-publication workflow or evidence-backed cross-repository integration through the path-driven coordination plane. For one standalone investigation, coordination operation, worker assignment, review, sprawl review, Rust model, repository guide, commit message, Clippy policy, or version transition, use the corresponding focused skill.
+description: Use for coordinating a complete PISCT planning-to-publication workflow or evidence-backed cross-repository integration through the path-driven coordination plane. For one standalone investigation, coordination operation, worker assignment, review, sprawl review, Rust model, repository guide, root README portal, commit message, Clippy policy, or version transition, use the corresponding focused skill.
 ---
 
 # PISCT Workflow
@@ -59,6 +59,7 @@ decision has evidence.
 | Completed-initiative mechanical review | `pisct-sprawl-reviewer` governed by `$pisct:sprawl-review`. |
 | Initiative SemVer transition | `$pisct:versioning`. |
 | Clippy policy or repository guide | `$pisct:clippy` or `$pisct:agents-template`. |
+| Root README portal and companion documentation | `$pisct:readme-template`. |
 | Standalone commit-message work | `$pisct:git-commits`. |
 
 For a coordinator-authored commit, load

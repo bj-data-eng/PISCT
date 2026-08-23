@@ -37,6 +37,8 @@ baseline. The author never self-accepts a behavioral or structural change.
   result mechanics. Role rubrics stay in their role skills.
 - `handoff-contracts.md` owns transfer schemas; `skills/clippy/` owns lint policy;
   other substantial procedures stay with their narrowest direct consumers.
+- `skills/readme-template/` owns the root README portal and four companion
+  document roles; `skills/agents-template/` separately owns `AGENTS.md` guides.
 
 Add a skill or reference only when authorized and when it prevents unrelated
 loading, provides a reusable template/schema, or holds a substantial multi-mode
