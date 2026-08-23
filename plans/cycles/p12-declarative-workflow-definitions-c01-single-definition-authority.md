@@ -171,7 +171,8 @@ cargo test --offline --locked production_workflow_preserves_lifecycle_topology
   project-stage currentness, stage schema, and dashboard classification without
   consumer-source edits.
 - Check-policy stages parse through the active definition and unknown values fail.
-- Production SQL contains no copied complete lifecycle-stage list.
+- Runtime lifecycle/reopen queries in this task contain no copied complete
+  lifecycle-stage list; schema-catalog constraints are removed in T03.
 - Named stage comparisons remain only inside closed primitive adapters and own no
   registration, serialized identity, order, project membership, successor,
   schema, or generic action topology.
@@ -234,6 +235,8 @@ cargo test --offline --locked production_mcp_stage_schema_matches_workflow
   `workflow_contract_digest` with the required `sha256:` encoding.
 - Missing, prior, future, partial, extra, altered, or workflow-mismatched families
   fail closed before writer/dashboard/service publication and preserve bytes.
+- Schema-catalog constraints contain no copied complete lifecycle-stage list;
+  stage admission is bound to the validated definition and workflow digest.
 - Exact v9 reopens only after typed ledger/receipt validation; replay, rebuild,
   purge, direct reopen, leader/follower, and cancellation semantics remain exact.
 - MCP tools/list schemas derive the same current eleven stage values from the
@@ -277,6 +280,7 @@ cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
 checks/conformance-comprehensive
 checks/conformance-stress
 checks/node-tests
+checks/plugin-validation
 cargo build --offline --locked --release --bin pisct-mcp
 cargo run --offline --locked --bin pisct-mcp -- --help
 cargo run --offline --locked --bin pisct-mcp -- print-path
@@ -284,15 +288,14 @@ git fsck --full
 git diff --check
 ```
 
-Run `checks/plugin-validation` only if tracked plugin or bundled-skill files
-change. Treat the legacy raw-guidance parser only as an unchanged comparison and
-do not edit it.
+Treat the legacy raw-guidance parser only as an unchanged comparison and do not
+edit it.
 
-The cycle is accepted when all three ordered task ranges are independently clean,
-the integrated exact cycle range passes the final commands, an independent
-holistic reviewer returns `CLEAN`, the plan is marked complete in its required
-status-only commit, and the immutable candidate is published and read back from
-authority `main` with a clean worktree.
+After all three task ranges are independently clean, mark this plan `complete` in
+its required status-only commit. Then run the final commands and obtain an
+independent holistic `CLEAN` verdict over the resulting exact cycle range. The
+cycle is accepted only when that reviewed immutable candidate is published and
+read back from authority `main` with a clean worktree.
 
 After remote readback, audit exact process ownership again and require zero active
 cycle-owned processes. Run `cargo clean`, record removed files and bytes, repeat
