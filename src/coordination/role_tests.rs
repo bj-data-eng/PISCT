@@ -325,8 +325,14 @@ async fn dependency_independent_roots_are_check_outable_while_dependent_is_block
         Err(LifecycleError::NoEligibleAction(_))
     ));
 
-    let first_context =
-        checkout_lifecycle_action(&store, &repository, first_root.clone(), 201).await;
+    let first_context = checkout_verified_lifecycle_action(
+        &store,
+        &workspace_id,
+        &repository,
+        first_root.clone(),
+        201,
+    )
+    .await;
     store
         .transition_assignment(
             &workspace_id,
@@ -404,8 +410,14 @@ mod dependency {
             .next_action(&workspace_id, &first)
             .await
             .expect("first implementation");
-        let implementation_context =
-            checkout_lifecycle_action(&store, &repository, implementation.clone(), 301).await;
+        let implementation_context = checkout_verified_lifecycle_action(
+            &store,
+            &workspace_id,
+            &repository,
+            implementation.clone(),
+            301,
+        )
+        .await;
         store
             .transition_assignment(
                 &workspace_id,
@@ -680,6 +692,10 @@ fn every_process_provider_maps_to_fixed_non_shell_arguments() {
             "checks/plugin-validation",
             include_bytes!("../../checks/plugin-validation").as_slice(),
         ),
+        (
+            "checks/guidance-validation",
+            include_bytes!("../../checks/guidance-validation").as_slice(),
+        ),
     ] {
         let path = repository.path().join(path);
         fs::write(&path, bytes).expect("repository task");
@@ -791,6 +807,17 @@ fn every_process_provider_maps_to_fixed_non_shell_arguments() {
             .to_string_lossy()
     );
     assert!(commands["plugin-validation"].arguments.is_empty());
+    assert_eq!(
+        commands["guidance-validation"].executable,
+        repository
+            .path()
+            .join("checks/guidance-validation")
+            .to_string_lossy()
+    );
+    assert_eq!(
+        commands["guidance-validation"].arguments,
+        ["8ffeeb70b6dcecca7035db2ecb20cef0813c83db"]
+    );
 }
 
 #[tokio::test]
@@ -810,18 +837,23 @@ async fn role_lifecycle_rebuild_selects_the_same_action() {
         .await
         .expect("lifecycle");
     let before = store
-        .next_action(&workspace_id, &project)
+        .lifecycle_status(&workspace_id, &project)
         .await
-        .expect("action before rebuild");
+        .expect("planning-draft status before rebuild");
+    assert_eq!(status_stage(&before), LifecycleStageInput::AuthoredPlanning);
+    assert!(matches!(
+        store.next_action(&workspace_id, &project).await,
+        Err(LifecycleError::NoEligibleAction(_))
+    ));
 
     store
         .rebuild_projections()
         .await
         .expect("projection rebuild");
     let after = store
-        .next_action(&workspace_id, &project)
+        .lifecycle_status(&workspace_id, &project)
         .await
-        .expect("action after rebuild");
+        .expect("planning-draft status after rebuild");
     assert_eq!(after, before);
     assert!(matches!(
         store
@@ -1131,7 +1163,14 @@ async fn lifecycle_stage_table_advances_once_and_replays_identically() {
         assert_eq!(action.role, step.role, "step {index}");
         assert_eq!(action.action, step.action, "step {index}");
         assert_eq!(action.target_path.to_string(), step.target, "step {index}");
-        let context = checkout_lifecycle_action(&store, &repository, action.clone(), index).await;
+        let context = checkout_verified_lifecycle_action(
+            &store,
+            &workspace_id,
+            &repository,
+            action.clone(),
+            index,
+        )
+        .await;
         store
             .transition_assignment(
                 &workspace_id,
@@ -1211,9 +1250,14 @@ async fn completed_implementation_selects_task_review_before_next_task_or_holist
             implementation.target_path.to_string(),
             format!("P02/I01/S01/C01/T{:02}", index + 1)
         );
-        let implementation_context =
-            checkout_lifecycle_action(&store, &repository, implementation.clone(), index * 2 + 2)
-                .await;
+        let implementation_context = checkout_verified_lifecycle_action(
+            &store,
+            &workspace_id,
+            &repository,
+            implementation.clone(),
+            index * 2 + 2,
+        )
+        .await;
         store
             .transition_assignment(
                 &workspace_id,
@@ -1290,9 +1334,14 @@ async fn reopening_accepted_task_rewinds_its_recursive_dependency_closure() {
             .next_action(&workspace_id, &project)
             .await
             .expect("implementation");
-        let implementation_context =
-            checkout_lifecycle_action(&store, &repository, implementation.clone(), index * 2 + 2)
-                .await;
+        let implementation_context = checkout_verified_lifecycle_action(
+            &store,
+            &workspace_id,
+            &repository,
+            implementation.clone(),
+            index * 2 + 2,
+        )
+        .await;
         store
             .transition_assignment(
                 &workspace_id,
@@ -1366,8 +1415,14 @@ async fn reopening_accepted_task_rewinds_its_recursive_dependency_closure() {
     assert_eq!(first_replacement.target_path, first_task);
     assert_eq!(first_replacement.action, StoredActionKind::Implement);
     assert_eq!(first_replacement.generation, 2);
-    let first_context =
-        checkout_lifecycle_action(&store, &repository, first_replacement.clone(), 6).await;
+    let first_context = checkout_verified_lifecycle_action(
+        &store,
+        &workspace_id,
+        &repository,
+        first_replacement.clone(),
+        6,
+    )
+    .await;
     store
         .transition_assignment(
             &workspace_id,
@@ -1809,6 +1864,32 @@ pub(super) async fn checkout_lifecycle_action(
         .record_assignment_checkout(action, frozen, authority)
         .await
         .expect("assignment checkout");
+    context
+}
+
+pub(super) async fn checkout_verified_lifecycle_action(
+    store: &CoordinationStore,
+    workspace: &WorkspaceId,
+    repository: &PolicyRepository,
+    action: super::lifecycle::ActionRecord,
+    index: usize,
+) -> ContextDigest {
+    let context = checkout_lifecycle_action(store, repository, action.clone(), index).await;
+    if action.role == CoordinationRole::Worker {
+        let (checked_out, frozen) = store
+            .current_action_for_request(workspace, &action.target_path, action.generation, &context)
+            .await
+            .expect("checked-out verified lifecycle action");
+        record_passed_lifecycle_verification_with_id(
+            store,
+            workspace,
+            repository,
+            &checked_out,
+            &frozen,
+            "worker-task-review-only",
+        )
+        .await;
+    }
     context
 }
 

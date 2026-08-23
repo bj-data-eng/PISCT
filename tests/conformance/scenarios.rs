@@ -591,8 +591,11 @@ fn run_concise_document_evidence_transport() {
     )
     .expect("concise document/evidence scenario");
     scenario
-        .start("P01", "Concise transport")
-        .expect("author checkout");
+        .create_project("P01", "Concise transport")
+        .expect("project allocation");
+    scenario
+        .call("coordinator_start", json!({"path": "P01"}))
+        .expect("planning session start");
     let first_body = format!(
         "needle \"quoted\" é\n@@ P99/V99 0..4/4 \"apparent\"\ntrailing\\path\n{}",
         "é😀".repeat(220_000)
@@ -1599,7 +1602,6 @@ fn assert_strict_success_marker(scenario: &LifecycleScenario, result: &Value) {
 fn run_fast_contract_baseline() {
     let metrics = ScenarioMetrics::new();
     let fixture = ScenarioFixture::new("fast-baseline", metrics.clone()).expect("scenario fixture");
-    let accepted_head = fixture.head().expect("fixture HEAD");
     let linked_worktree = fixture
         .add_linked_worktree("secondary")
         .expect("linked worktree");
@@ -1944,7 +1946,7 @@ fn run_fast_contract_baseline() {
         linked_status
             .pointer("/content/0/text")
             .and_then(Value::as_str)
-            .is_some_and(|text| text.starts_with("P02 stage=authored_planning "))
+            .is_some_and(|text| text.starts_with("P02 stage=planning_draft "))
     );
 
     let inspected = client
@@ -1954,19 +1956,29 @@ fn run_fast_contract_baseline() {
             Some(metadata.clone()),
         )
         .expect("coordinator_next inspect");
-    let checkout_request = inspected
-        .pointer("/structuredContent/scope_action/checkout_request")
-        .cloned()
-        .expect("author checkout request");
-    let assignment = client
-        .call_tool("coordinator_next", checkout_request, Some(metadata.clone()))
-        .expect("coordinator_next checkout");
-    assert_eq!(
-        assignment
-            .pointer("/structuredContent/assignment/repository_basis/base_commit")
-            .and_then(Value::as_str),
-        Some(accepted_head.as_str())
+    assert!(
+        inspected
+            .pointer("/structuredContent/scope_action")
+            .is_some_and(Value::is_null),
+        "planning draft exposed a legacy author action: {inspected}"
     );
+    let planning_prompt = client
+        .call_tool(
+            "coordinator_prompt",
+            json!({"mode": "planning", "path": "P01"}),
+            Some(metadata.clone()),
+        )
+        .expect("planning session prompt");
+    let planning_prompt: Value = serde_json::from_str(
+        planning_prompt
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .expect("planning prompt concise JSON"),
+    )
+    .expect("planning prompt JSON");
+    assert_eq!(planning_prompt["mode"], "planning");
+    assert_eq!(planning_prompt["session"]["state"], "drafting");
+    assert_eq!(planning_prompt["session"]["project_path"], "P01");
     let status = client
         .call_tool(
             "coordinator_status",
@@ -1978,7 +1990,7 @@ fn run_fast_contract_baseline() {
         status
             .pointer("/content/0/text")
             .and_then(Value::as_str)
-            .is_some_and(|text| text.starts_with("P01 stage=authored_planning "))
+            .is_some_and(|text| text.starts_with("P01 stage=planning_draft "))
     );
 
     let tool_failure = client

@@ -87,8 +87,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0xfb17_75fb_1a5d_3305,
-        0x7c1b_9592_e5a6_61e7,
+        0x4dbe_97ad_fcb3_a435,
+        0xb0f9_1983_2de2_36be,
     ),
     expected_tool(
         "coordinator_edit",
@@ -96,8 +96,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         false,
         false,
-        0x7df5_88c6_11d6_6a63,
-        0x85a0_8db2_7eb5_6f63,
+        0xdef9_042e_acec_d9f7,
+        0xbf01_dce9_b995_3a59,
     ),
     expected_tool(
         "coordinator_generate",
@@ -114,7 +114,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x1876_6dfd_61f0_092e,
+        0x9f90_5b48_9375_7594,
         0x68b6_0419_3c8e_a2cc,
     ),
     expected_tool(
@@ -123,8 +123,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x4e62_6e32_9583_7e6d,
-        0x7334_657c_31b3_adf3,
+        0xc4e0_afae_50bf_0e65,
+        0xd27a_43b0_670c_3e10,
     ),
     expected_tool(
         "coordinator_publish",
@@ -132,8 +132,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         true,
         false,
         true,
-        0x3986_150c_dcff_5739,
-        0x8020_c7bf_1184_ca1d,
+        0x6ff0_cfab_dc0f_8476,
+        0xa031_a1f6_8cfb_2faa,
     ),
     expected_tool(
         "coordinator_reopen",
@@ -168,8 +168,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         false,
         false,
-        0x0edb_50a8_eaad_eb64,
-        0x874a_96bd_ca4c_21c5,
+        0x5dc9_f716_57a0_704a,
+        0x51df_70a0_825f_1d82,
     ),
     expected_tool(
         "coordinator_verify",
@@ -177,7 +177,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x6411_b483_a867_c95e,
+        0x871c_7648_1003_8b9c,
         0x8a99_ac48_220f_1b59,
     ),
     expected_tool(
@@ -267,7 +267,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x3a7d_d248_6c61_9beb,
+        0xe166_c069_9ea7_9a83,
         0x9382_d64d_2758_3f2a,
     ),
     expected_tool(
@@ -294,7 +294,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0xa1d9_48d2_cce2_7749,
+        0xfe11_f51b_642a_9d51,
         0x97d0_1e4e_4260_a2c0,
     ),
 ];
@@ -581,7 +581,13 @@ pub(crate) fn validate_structured_review_shapes(tools_result: &Value) -> Result<
         .ok_or_else(|| "coordinator_submit omitted inputSchema".to_owned())?;
     require_property_names(
         submit_input,
-        &["context_digest", "generation", "outcome", "path"],
+        &[
+            "context_digest",
+            "generation",
+            "outcome",
+            "path",
+            "session_id",
+        ],
         "coordinator_submit input",
     )?;
     require_required_names(
@@ -605,8 +611,9 @@ pub(crate) fn validate_structured_review_shapes(tools_result: &Value) -> Result<
     let submit_output = submit
         .get("outputSchema")
         .ok_or_else(|| "coordinator_submit omitted outputSchema".to_owned())?;
+    let assignment_output = object_schema_with_property(submit_output, "assignment_id")?;
     require_property_names(
-        submit_output,
+        assignment_output,
         &[
             "after",
             "assignment_id",
@@ -622,6 +629,20 @@ pub(crate) fn validate_structured_review_shapes(tools_result: &Value) -> Result<
             "workspace_cursor",
         ],
         "coordinator_submit output",
+    )?;
+    let planning_output = object_schema_with_property(submit_output, "session_id")?;
+    require_property_names(
+        planning_output,
+        &[
+            "context_digest",
+            "detail",
+            "generation",
+            "project_path",
+            "session_id",
+            "state",
+            "workspace_cursor",
+        ],
+        "coordinator_submit planning-session output",
     )?;
 
     let status_input = status
@@ -672,6 +693,7 @@ pub(crate) fn validate_sequence_shapes(tools_result: &Value) -> Result<(), Strin
             "expected_generation",
             "expected_workspace_cursor",
             "path",
+            "planning_session",
             "sequence_operations",
         ],
         "coordinator_edit input",

@@ -17,19 +17,29 @@ pub(super) fn run() -> Result<(), String> {
     let mut scenario = LifecycleScenario::new(SCENARIO_ID, RERUN)?;
     validate_contract(&mut scenario)?;
 
-    let author = scenario.start("P01", "Reviewed Sequence Transport")?;
-    require_action(
-        &scenario,
-        &author,
-        "coordinator",
-        "author",
-        "authored_planning",
+    scenario.create_project("P01", "Reviewed Sequence Transport")?;
+    scenario.call("coordinator_start", json!({"path": "P01"}))?;
+    let planning_prompt = scenario.call(
+        "coordinator_prompt",
+        json!({"mode": "planning", "path": "P01"}),
     )?;
-    author_fixture(&mut scenario, &author)?;
+    let planning_prompt: Value = serde_json::from_str(
+        planning_prompt
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| scenario.decorate("planning prompt omitted concise JSON"))?,
+    )
+    .map_err(|error| scenario.decorate(format!("planning prompt JSON was invalid: {error}")))?;
+    let planning_session = planning_prompt
+        .pointer("/creation_authority/authorization")
+        .cloned()
+        .ok_or_else(|| scenario.decorate("planning prompt omitted session authorization"))?;
+    author_fixture(&mut scenario, &planning_session)?;
 
     let follower = scenario.spawn_peer()?;
     let edit_request = json!({
         "path": "P01/I01/S01",
+        "planning_session": planning_session,
         "expected_generation": 1,
         "document_operations": [{
             "operation": "insert",
@@ -77,6 +87,7 @@ pub(super) fn run() -> Result<(), String> {
 
     let invalid_request = json!({
         "path": "P01/I01/S01",
+        "planning_session": planning_session,
         "expected_generation": 2,
         "document_operations": [],
         "dependency_operations": [],
@@ -90,6 +101,7 @@ pub(super) fn run() -> Result<(), String> {
     require_tool_failure(&scenario, &invalid, "invalid_input")?;
     let mixed_dependencies = json!({
         "path": "P01/I01/S01",
+        "planning_session": planning_session,
         "expected_generation": 2,
         "document_operations": [],
         "dependency_operations": [{"operation": "add", "depends_on": "P01/I01/S01/C02"}],
@@ -113,6 +125,7 @@ pub(super) fn run() -> Result<(), String> {
         "coordinator_edit",
         json!({
             "path": "P01/I01/S01",
+            "planning_session": planning_session,
             "expected_generation": 2,
             "document_operations": [],
             "dependency_operations": [],
@@ -141,6 +154,7 @@ pub(super) fn run() -> Result<(), String> {
         "coordinator_edit",
         json!({
             "path": "P01/I01/S01",
+            "planning_session": planning_session,
             "expected_generation": 2,
             "document_operations": [],
             "dependency_operations": [],
@@ -166,15 +180,18 @@ pub(super) fn run() -> Result<(), String> {
     for (path, generation) in [("P01", 1), ("P01/I01", 1), ("P01/I01/S01", 3)] {
         scenario.publish_revision(path, generation)?;
     }
-    scenario.publish_snapshot(
-        "P01",
-        &[
-            "P01/V01".into(),
-            "P01/I01/V01".into(),
-            "P01/I01/S01/V01".into(),
-        ],
+    scenario.call(
+        "coordinator_publish",
+        json!({"command": {
+            "operation": "planning_snapshot",
+            "path": "P01",
+            "session_id": planning_session["session_id"],
+            "generation": planning_session["generation"],
+            "context_digest": planning_session["context_digest"],
+            "repository_basis_digest": planning_prompt["session"]["repository_basis_digest"],
+            "revisions": ["P01/V01", "P01/I01/V01", "P01/I01/S01/V01"]
+        }}),
     )?;
-    scenario.submit(&author, "completed")?;
 
     let review = scenario.next("P01")?;
     require_action(&scenario, &review, "reviewer", "review", "planning_review")?;
@@ -314,14 +331,65 @@ fn validate_contract(scenario: &mut LifecycleScenario) -> Result<(), String> {
     Ok(())
 }
 
-fn author_fixture(scenario: &mut LifecycleScenario, author: &Action) -> Result<(), String> {
-    scenario.insert_objective("P01", "Review the explicit sequence graph.")?;
-    for (path, title) in [
-        ("P01/I01", "Sequence Initiative"),
-        ("P01/I01/S01", "Reviewed Sequence"),
+fn author_fixture(
+    scenario: &mut LifecycleScenario,
+    planning_session: &Value,
+) -> Result<(), String> {
+    scenario.call(
+        "coordinator_edit",
+        json!({
+            "path": "P01",
+            "planning_session": planning_session,
+            "expected_generation": 0,
+            "document_operations": [{
+                "operation": "insert",
+                "parent_section_id": null,
+                "ordinal": 1,
+                "heading": "Objective",
+                "body": "Review the explicit sequence graph.",
+                "section_kind": "objective"
+            }],
+            "dependency_operations": []
+        }),
+    )?;
+    for (parent, path, title, expected_workspace_cursor) in [
+        ("P01", "P01/I01", "Sequence Initiative", 1),
+        ("P01/I01", "P01/I01/S01", "Reviewed Sequence", 2),
     ] {
-        scenario.create_document_from_author(path, title, author)?;
-        scenario.insert_objective(path, &format!("Complete {path}."))?;
+        let created = scenario.call(
+            "coordinator_create",
+            json!({
+                "operation": "allocate",
+                "parent": parent,
+                "title": title,
+                "expected_workspace_cursor": expected_workspace_cursor,
+                "authorization": planning_session
+            }),
+        )?;
+        if created
+            .pointer("/structuredContent/path")
+            .and_then(Value::as_str)
+            != Some(path)
+        {
+            return Err(scenario.decorate(format!("planning allocation drifted: {created}")));
+        }
+        scenario.call(
+            "coordinator_edit",
+            json!({
+                "path": path,
+                "planning_session": planning_session,
+                "expected_generation": 0,
+                "document_operations": [{
+                    "operation": "insert",
+                    "parent_section_id": null,
+                    "ordinal": 1,
+                    "heading": "Objective",
+                    "body": format!("Complete {path}."),
+                    "section_kind": "objective"
+                }],
+                "dependency_operations": []
+            }),
+        )?;
     }
     Ok(())
 }

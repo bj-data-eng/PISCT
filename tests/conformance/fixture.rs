@@ -11,7 +11,7 @@ use uuid::Uuid;
 use super::metrics::ScenarioMetrics;
 
 const CHECK_POLICY: &str = r#"{
-  "schema": 1,
+  "schema": 2,
   "checks": [
     {
       "id": "git-connectivity",
@@ -20,7 +20,7 @@ const CHECK_POLICY: &str = r#"{
         "operation": "object_connectivity"
       },
       "roles": ["coordinator", "worker", "reviewer"],
-      "stages": ["implementation", "task_review", "holistic_cycle_review"],
+      "profiles": ["task_focused", "cycle_unit", "initiative_full", "project_finalization"],
       "disposition": "required",
       "working_directory": {
         "kind": "repository_root"

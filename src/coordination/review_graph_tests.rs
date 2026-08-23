@@ -15,7 +15,8 @@ use super::{
     role::SubmissionOutcome,
     role_tests::{
         PolicyRepository, accept_initial_imported_planning, checkout_lifecycle_action,
-        lifecycle_store_isolated_with_task_count, lifecycle_store_with_task_count_and_dependencies,
+        checkout_verified_lifecycle_action, lifecycle_store_isolated_with_task_count,
+        lifecycle_store_with_task_count_and_dependencies,
     },
     store::CoordinationStore,
     transaction_boundary::StoreSql as _,
@@ -52,8 +53,14 @@ async fn accept_task(
         .await
         .expect("task implementation");
     assert_eq!(implementation.action, StoredActionKind::Implement);
-    let implementation_context =
-        checkout_lifecycle_action(store, repository, implementation.clone(), index).await;
+    let implementation_context = checkout_verified_lifecycle_action(
+        store,
+        workspace_id,
+        repository,
+        implementation.clone(),
+        index,
+    )
+    .await;
     store
         .transition_assignment(
             workspace_id,
@@ -1200,8 +1207,14 @@ async fn task_review_changes_requested_targets_the_exact_current_implementation(
         .next_action(&workspace_id, &task)
         .await
         .expect("implementation");
-    let implementation_context =
-        checkout_lifecycle_action(&store, &repository, implementation.clone(), 701).await;
+    let implementation_context = checkout_verified_lifecycle_action(
+        &store,
+        &workspace_id,
+        &repository,
+        implementation.clone(),
+        701,
+    )
+    .await;
     store
         .transition_assignment(
             &workspace_id,

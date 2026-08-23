@@ -169,7 +169,7 @@
       "state_effect": {"kind": "readback", "tool": "coordinator_status", "arguments": {"concern": "scope", "path": "P01"}}
     },
     {
-      "id": "reserve-author",
+      "id": "inspect-planning-draft",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "coordinator_next",
@@ -177,50 +177,34 @@
       "expected": "success",
       "assertions": [
         {"kind": "pointer_equals", "pointer": "/structuredContent/checkout/disposition", "value": "inspected"},
-        {"kind": "pointer_equals", "pointer": "/structuredContent/scope_action/action", "value": "author"}
+        {"kind": "pointer_present", "pointer": "/structuredContent/scope_action"}
       ],
-      "captures": [
-        {"id": "author-checkout-request", "pointer": "/structuredContent/scope_action/checkout_request"}
-      ],
+      "captures": [],
       "state_effect": {"kind": "unchanged"}
     },
     {
-      "id": "checkout-author",
+      "id": "open-planning-session",
       "kind": "mcp_call",
       "client": "primary",
-      "tool": "coordinator_next",
-      "arguments": {"$ref": "author-checkout-request"},
+      "tool": "coordinator_prompt",
+      "arguments": {"mode": "planning", "path": "P01"},
       "expected": "success",
-      "assertions": [{"kind": "pointer_equals", "pointer": "/structuredContent/assignment/action", "value": "author"}],
-      "captures": [
-        {"id": "p01-generation", "pointer": "/structuredContent/assignment/generation"},
-        {"id": "p01-context-digest", "pointer": "/structuredContent/assignment/context_digest"}
-      ],
-      "state_effect": {"kind": "readback", "tool": "coordinator_status", "arguments": {"concern": "scope", "path": "P01"}}
+      "assertions": [{"kind": "pointer_present", "pointer": "/content/0/text"}],
+      "captures": [],
+      "state_effect": {"kind": "none"}
     },
     {
       "id": "coordination-rejected",
       "kind": "mcp_call",
       "client": "primary",
-      "tool": "coordinator_create",
-      "arguments": {
-        "operation": "allocate",
-        "parent": "P01/I99",
-        "title": "Unknown Parent",
-        "expected_workspace_cursor": 1,
-        "authorization": {
-          "path": "P01",
-          "generation": {"$ref": "p01-generation"},
-          "context_digest": {"$ref": "p01-context-digest"}
-        }
-      },
+      "tool": "coordinator_status",
+      "arguments": {"concern": "scope", "path": "P01/I99"},
       "expected": "tool_error",
       "assertions": [
-        {"kind": "tool_error", "code": "coordination_rejected", "retryable": false},
-        {"kind": "state_unchanged"}
+        {"kind": "tool_error", "code": "coordination_rejected", "retryable": false}
       ],
       "captures": [],
-      "state_effect": {"kind": "unchanged"}
+      "state_effect": {"kind": "none"}
     },
     {
       "id": "create-p02",

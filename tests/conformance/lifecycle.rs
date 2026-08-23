@@ -242,7 +242,7 @@ impl LifecycleScenario {
 
     pub(crate) fn prompt(&mut self, action: &Action) -> Result<Value, String> {
         let tool = self.prompt_tool(action)?;
-        let result = self.call(tool, prompt_guard(action))?;
+        let result = self.call(tool, prompt_request(action))?;
         validate_concise_prompt(&result, action).map_err(|error| self.decorate(error))?;
         Ok(result)
     }
@@ -252,7 +252,7 @@ impl LifecycleScenario {
         action: &Action,
     ) -> Result<ToolCallWireRecord, String> {
         let tool = self.prompt_tool(action)?;
-        let record = self.call_recorded(tool, prompt_guard(action))?;
+        let record = self.call_recorded(tool, prompt_request(action))?;
         let result = recorded_success(&record).map_err(|error| self.decorate(error))?;
         validate_concise_prompt(result, action).map_err(|error| self.decorate(error))?;
         Ok(record)
@@ -1407,6 +1407,14 @@ fn prompt_guard(action: &Action) -> Value {
         "generation": action.generation,
         "context_digest": action.context_digest,
     })
+}
+
+fn prompt_request(action: &Action) -> Value {
+    let mut request = prompt_guard(action);
+    if action.role == "coordinator" {
+        request["mode"] = json!("assignment");
+    }
+    request
 }
 
 fn submission_outcome(action: &Action, disposition: &str, report: Option<Value>) -> Value {

@@ -4849,7 +4849,7 @@ impl CoordinationStore {
     ) -> Result<Option<PlanningSessionView>, LifecycleError> {
         let connection = self.database.connect()?;
         Ok(
-            read_current_planning_session(&connection, workspace_id, project_path)
+            read_current_authorized_planning_session(&connection, workspace_id, project_path)
                 .await?
                 .map(|session| session.view()),
         )
@@ -5043,9 +5043,10 @@ impl CoordinationStore {
             {
                 return Ok(retry);
             }
-            let session = read_current_planning_session(&transaction, workspace_id, project_path)
-                .await?
-                .ok_or(LifecycleError::StaleContext)?;
+            let session =
+                read_current_authorized_planning_session(&transaction, workspace_id, project_path)
+                    .await?
+                    .ok_or(LifecycleError::StaleContext)?;
             if session.session_id != session_id
                 || session.generation != generation
                 || session.context_digest != *context_digest
@@ -5200,7 +5201,7 @@ impl CoordinationStore {
                 return Ok(retry);
             }
             let mut session =
-                read_current_planning_session(&transaction, workspace_id, project_path)
+                read_current_authorized_planning_session(&transaction, workspace_id, project_path)
                     .await?
                     .ok_or(LifecycleError::StaleContext)?;
             if session.session_id != session_id
@@ -7733,9 +7734,10 @@ impl CoordinationStore {
         )
         .await?;
         let mut planning = planning_status_view(&planning_state);
-        planning.session = read_current_planning_session(&transaction, workspace_id, &project)
-            .await?
-            .map(|session| session.view());
+        planning.session =
+            read_current_authorized_planning_session(&transaction, workspace_id, &project)
+                .await?
+                .map(|session| session.view());
         let review_status =
             read_review_status_in_transaction(&transaction, workspace_id, scope, review_page)
                 .await
@@ -7811,9 +7813,10 @@ impl CoordinationStore {
         .await
         .map_err(lifecycle_review_status_error)?;
         let mut planning = planning_status_view(&planning_state);
-        planning.session = read_current_planning_session(&transaction, workspace_id, &project)
-            .await?
-            .map(|session| session.view());
+        planning.session =
+            read_current_authorized_planning_session(&transaction, workspace_id, &project)
+                .await?
+                .map(|session| session.view());
         let result = ConcernScopeStatusView {
             scope: scope.to_string(),
             lifecycle_stage: stage.into(),
@@ -7928,9 +7931,10 @@ impl CoordinationStore {
                     .map(snapshot_basis_view)
             });
             let mut planning = planning_status_view(&planning_state);
-            planning.session = read_current_planning_session(&transaction, workspace_id, &project)
-                .await?
-                .map(|session| session.view());
+            planning.session =
+                read_current_authorized_planning_session(&transaction, workspace_id, &project)
+                    .await?
+                    .map(|session| session.view());
             Ok(PlanningReadbackView {
                 selected_snapshot,
                 planning,
@@ -11742,6 +11746,24 @@ async fn require_current_planning_reopen_authority(
         return Err(LifecycleError::StaleContext);
     }
     Ok(())
+}
+
+async fn read_current_authorized_planning_session(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+) -> Result<Option<PlanningSessionRecord>, LifecycleError> {
+    let session = read_current_planning_session(connection, workspace_id, project_path).await?;
+    if let Some(session) = session.as_ref() {
+        require_current_planning_reopen_authority(
+            connection,
+            workspace_id,
+            project_path,
+            session.reopen_authority.as_deref(),
+        )
+        .await?;
+    }
+    Ok(session)
 }
 
 async fn require_planning_candidate_within_reopen_authority(

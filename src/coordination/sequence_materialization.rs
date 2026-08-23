@@ -64,7 +64,8 @@ mod tests {
             "path": "P09/I01/S01/C01",
             "expected_workspace_cursor": 4,
             "authorization": {
-                "path": "P09/I01/S01",
+                "session_id": "01a02be3-5ead-7dd3-8f8d-3bfcb19554ec",
+                "project_path": "P09",
                 "generation": 2,
                 "context_digest": format!("sha256:{}", "1".repeat(64))
             },

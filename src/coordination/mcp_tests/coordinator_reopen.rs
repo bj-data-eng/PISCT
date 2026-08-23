@@ -4,11 +4,18 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
 use super::support::{caller_workspace, submit_outcome};
 use crate::coordination::{
+    command_boundary::{CoordinationCommandBoundary, PublishDocumentRevision},
     direct_reopen_tests::{
         accepted_sequence_fixture, completed_fixture, document_generations, durable_state,
     },
+    domain::ContextDigest,
     role::direct_reopen_contract::{CoordinatorReopenRequest, DirectReopenKind},
-    role_tests::{complete_project, lifecycle_store_isolated_with_task_count},
+    role::{
+        CoordinatorCreateReference, CoordinatorEditRequest, CoordinatorPublishOperation,
+        CoordinatorPublishRequest, DocumentEditInput, DocumentReadRequest, PlanningSessionView,
+        SectionKindInput,
+    },
+    role_tests::{PolicyRepository, complete_project, lifecycle_store_isolated_with_task_count},
 };
 
 fn service(store: CoordinationStore) -> CoordinationService {
@@ -31,6 +38,159 @@ fn request(path: &str, expected_generation: u64) -> CoordinatorReopenRequest {
         expected_generation,
         reason: "reuse this exact closed generation".to_owned(),
     }
+}
+
+async fn direct_reopen_planning_session(
+    publish_candidate: bool,
+) -> (
+    CoordinationStore,
+    WorkspaceId,
+    HierarchyPath,
+    PolicyRepository,
+    PlanningSessionView,
+) {
+    let (store, workspace, project, repository, actor) = completed_fixture(1).await;
+    let selected = "P02/I01/S01/C01/T01";
+    let generations = document_generations(&store, &workspace).await;
+    store
+        .direct_reopen(&actor, &workspace, request(selected, generations[selected]))
+        .await
+        .expect("direct reopen planning fixture");
+    let repository_path = repository.path().canonicalize().expect("repository path");
+    let caller = caller_workspace(&repository_path).await;
+    let service = service(store.clone());
+    service
+        .coordinator_prompt(
+            Parameters(CoordinatorPromptRequest::Planning {
+                path: project.to_string(),
+            }),
+            CallerMetadata::for_worktree(&repository_path),
+        )
+        .await
+        .expect("direct-reopen planning prompt");
+    let session = store
+        .planning_session_view(&workspace, &project)
+        .await
+        .expect("direct-reopen planning session readback")
+        .expect("current direct-reopen planning session");
+    if publish_candidate {
+        let guard = CoordinatorCreateReference {
+            session_id: session.session_id.clone(),
+            project_path: session.project_path.clone(),
+            generation: session.generation,
+            context_digest: session.context_digest.clone(),
+        };
+        let boundary = CoordinationCommandBoundary::new(store.clone());
+        let document = boundary
+            .read_document(
+                caller.workspace_key(),
+                DocumentReadRequest {
+                    path: selected.into(),
+                    offset: None,
+                    limit: None,
+                    body_limit_bytes: None,
+                },
+            )
+            .await
+            .expect("selected direct-reopen document");
+        let objective = document
+            .sections
+            .iter()
+            .find(|section| section.kind == SectionKindInput::Objective)
+            .expect("selected direct-reopen objective");
+        let generation = document.generation.expect("selected document generation");
+        service
+            .coordinator_edit(
+                Parameters(CoordinatorEditRequest {
+                    path: selected.into(),
+                    planning_session: Some(guard.clone()),
+                    expected_generation: generation,
+                    document_operations: vec![DocumentEditInput::Replace {
+                        section_id: objective.section_id.clone(),
+                        heading: objective.heading.clone(),
+                        body: "Prepare a closure-bound withdrawal candidate.".into(),
+                        section_kind: SectionKindInput::Objective,
+                    }],
+                    dependency_operations: Vec::new(),
+                    sequence_operations: Vec::new(),
+                    expected_workspace_cursor: None,
+                }),
+                CallerMetadata::for_worktree(&repository_path),
+            )
+            .await
+            .expect("selected direct-reopen planning edit");
+        boundary
+            .publish_revision_in_workspace(
+                &workspace,
+                PublishDocumentRevision::new(selected.into(), generation + 1),
+            )
+            .await
+            .expect("selected direct-reopen planning revision");
+        let accepted = store
+            .latest_snapshot(&workspace, &project)
+            .await
+            .expect("accepted direct-reopen snapshot");
+        let selected_revision = latest_document_revision(&store, &workspace, selected).await;
+        let mut revisions = accepted
+            .revisions()
+            .iter()
+            .map(|(path, revision)| {
+                if path.to_string() == selected {
+                    selected_revision.clone()
+                } else {
+                    revision.to_string()
+                }
+            })
+            .collect::<Vec<_>>();
+        revisions.sort();
+        service
+            .publish(
+                CoordinatorPublishRequest {
+                    command: CoordinatorPublishOperation::PlanningSnapshot {
+                        path: project.to_string(),
+                        session_id: guard.session_id,
+                        generation: guard.generation,
+                        context_digest: guard.context_digest,
+                        repository_basis_digest: session.repository_basis_digest.clone(),
+                        revisions,
+                    },
+                },
+                &caller,
+            )
+            .await
+            .expect("direct-reopen planning candidate");
+    }
+    let session = store
+        .planning_session_view(&workspace, &project)
+        .await
+        .expect("final direct-reopen planning session readback")
+        .expect("final current direct-reopen planning session");
+    (store, workspace, project, repository, session)
+}
+
+async fn substitute_current_reopen_receipt(
+    store: &CoordinationStore,
+    workspace: &WorkspaceId,
+    project: &HierarchyPath,
+    receipt_id: &str,
+) {
+    let connection = store.database.connect().expect("stale receipt connection");
+    assert_eq!(
+        connection
+            .sql_execute(
+                "UPDATE coordination_direct_reopen_currentness_projection
+                 SET reopen_receipt_id = ?
+                 WHERE workspace_id = ? AND project_path = ?",
+                vec![
+                    turso::Value::Text(receipt_id.to_owned()),
+                    turso::Value::Text(workspace.to_string()),
+                    turso::Value::Text(project.to_string()),
+                ],
+            )
+            .await
+            .expect("substitute current direct-reopen receipt"),
+        1
+    );
 }
 
 #[tokio::test]
@@ -63,6 +223,264 @@ async fn completed_project_planning_prompt_requires_current_direct_reopen() {
             .is_none(),
         "rejected prompt must not open a planning session"
     );
+}
+
+#[tokio::test]
+async fn stale_direct_reopen_receipt_rejects_planning_return_atomically_but_not_exact_retry() {
+    let (store, workspace, project, repository, session) =
+        direct_reopen_planning_session(false).await;
+    let authority = session
+        .reopen_authority
+        .as_ref()
+        .expect("planning session reopen authority");
+    let repository_identity = repository.path().join(".git").canonicalize().unwrap();
+    let runtime = store
+        .workspace_for_repository(&repository_identity.to_string_lossy())
+        .await
+        .unwrap()
+        .unwrap();
+    let worktree = CanonicalRepositoryRoot::normalize(
+        repository.path().canonicalize().unwrap().to_string_lossy(),
+    )
+    .expect("canonical planning worktree");
+    let context = ContextDigest::parse(&session.context_digest).expect("planning context");
+
+    substitute_current_reopen_receipt(&store, &workspace, &project, "substituted-return-receipt")
+        .await;
+    let before = planning_authority_state(&store, &workspace).await;
+    let stale = store
+        .return_planning_session(
+            &workspace,
+            &project,
+            &session.session_id,
+            session.generation,
+            &context,
+            runtime.canonical_repository(),
+            &worktree,
+        )
+        .await;
+    assert!(
+        matches!(stale, Err(LifecycleError::StaleContext)),
+        "substituted return authority must fail closed: {stale:?}"
+    );
+    assert_eq!(
+        planning_authority_state(&store, &workspace).await,
+        before,
+        "stale planning return must write nothing"
+    );
+
+    substitute_current_reopen_receipt(&store, &workspace, &project, &authority.receipt_id).await;
+    let returned = store
+        .return_planning_session(
+            &workspace,
+            &project,
+            &session.session_id,
+            session.generation,
+            &context,
+            runtime.canonical_repository(),
+            &worktree,
+        )
+        .await
+        .expect("current planning return");
+    substitute_current_reopen_receipt(
+        &store,
+        &workspace,
+        &project,
+        "substituted-return-retry-receipt",
+    )
+    .await;
+    let retry_before = planning_authority_state(&store, &workspace).await;
+    assert_eq!(
+        store
+            .return_planning_session(
+                &workspace,
+                &project,
+                &session.session_id,
+                session.generation,
+                &context,
+                runtime.canonical_repository(),
+                &worktree,
+            )
+            .await
+            .expect("receipt-first exact planning return retry"),
+        returned
+    );
+    assert_eq!(
+        planning_authority_state(&store, &workspace).await,
+        retry_before,
+        "exact return retry must not rewrite stale live state"
+    );
+}
+
+#[tokio::test]
+async fn stale_direct_reopen_receipt_rejects_candidate_withdrawal_atomically_but_not_exact_retry() {
+    let (store, workspace, project, repository, session) =
+        direct_reopen_planning_session(true).await;
+    let authority = session
+        .reopen_authority
+        .as_ref()
+        .expect("candidate session reopen authority");
+    let repository_identity = repository.path().join(".git").canonicalize().unwrap();
+    let runtime = store
+        .workspace_for_repository(&repository_identity.to_string_lossy())
+        .await
+        .unwrap()
+        .unwrap();
+    let worktree = CanonicalRepositoryRoot::normalize(
+        repository.path().canonicalize().unwrap().to_string_lossy(),
+    )
+    .expect("canonical planning worktree");
+    let context = ContextDigest::parse(&session.context_digest).expect("candidate context");
+
+    substitute_current_reopen_receipt(
+        &store,
+        &workspace,
+        &project,
+        "substituted-withdrawal-receipt",
+    )
+    .await;
+    let before = planning_authority_state(&store, &workspace).await;
+    let stale = store
+        .withdraw_planning_candidate(
+            &workspace,
+            &project,
+            &session.session_id,
+            session.generation,
+            &context,
+            runtime.canonical_repository(),
+            &worktree,
+        )
+        .await;
+    assert!(
+        matches!(stale, Err(LifecycleError::StaleContext)),
+        "substituted withdrawal authority must fail closed: {stale:?}"
+    );
+    assert_eq!(
+        planning_authority_state(&store, &workspace).await,
+        before,
+        "stale candidate withdrawal must write nothing"
+    );
+
+    substitute_current_reopen_receipt(&store, &workspace, &project, &authority.receipt_id).await;
+    let withdrawn = store
+        .withdraw_planning_candidate(
+            &workspace,
+            &project,
+            &session.session_id,
+            session.generation,
+            &context,
+            runtime.canonical_repository(),
+            &worktree,
+        )
+        .await
+        .expect("current candidate withdrawal");
+    substitute_current_reopen_receipt(
+        &store,
+        &workspace,
+        &project,
+        "substituted-withdrawal-retry-receipt",
+    )
+    .await;
+    let retry_before = planning_authority_state(&store, &workspace).await;
+    assert_eq!(
+        store
+            .withdraw_planning_candidate(
+                &workspace,
+                &project,
+                &session.session_id,
+                session.generation,
+                &context,
+                runtime.canonical_repository(),
+                &worktree,
+            )
+            .await
+            .expect("receipt-first exact withdrawal retry"),
+        withdrawn
+    );
+    assert_eq!(
+        planning_authority_state(&store, &workspace).await,
+        retry_before,
+        "exact withdrawal retry must not rewrite stale live state"
+    );
+}
+
+#[tokio::test]
+async fn stale_direct_reopen_receipt_rejects_every_planning_readback_replay_and_restart() {
+    let root = std::env::temp_dir().join(format!(
+        "pisct-stale-planning-readback-{}",
+        uuid::Uuid::now_v7()
+    ));
+    std::fs::create_dir_all(&root).expect("stale readback directory");
+    let database = root.join("coordination.db");
+    let (store, workspace, project, repository) =
+        lifecycle_store_isolated_with_task_count(&database, 1).await;
+    complete_project(&store, &workspace, &project, &repository).await;
+    let identity = repository.path().join(".git").canonicalize().unwrap();
+    let runtime = store
+        .workspace_for_repository(&identity.to_string_lossy())
+        .await
+        .unwrap()
+        .unwrap();
+    let actor = runtime.provenance_key().clone();
+    let selected = "P02/I01/S01/C01/T01";
+    let generation = document_generations(&store, &workspace).await[selected];
+    store
+        .direct_reopen(&actor, &workspace, request(selected, generation))
+        .await
+        .expect("direct reopen readback fixture");
+    let worktree = CanonicalRepositoryRoot::normalize(
+        repository.path().canonicalize().unwrap().to_string_lossy(),
+    )
+    .expect("canonical planning worktree");
+    store
+        .open_planning_session(
+            &workspace,
+            &project,
+            runtime.canonical_repository(),
+            &worktree,
+        )
+        .await
+        .expect("direct-reopen readback session");
+    substitute_current_reopen_receipt(&store, &workspace, &project, "substituted-readback-receipt")
+        .await;
+    let before = planning_authority_state(&store, &workspace).await;
+
+    assert!(matches!(
+        store.planning_session_view(&workspace, &project).await,
+        Err(LifecycleError::StaleContext)
+    ));
+    assert!(matches!(
+        store.lifecycle_status(&workspace, &project).await,
+        Err(LifecycleError::StaleContext)
+    ));
+    assert!(matches!(
+        store.concern_scope_status(&workspace, &project).await,
+        Err(LifecycleError::StaleContext)
+    ));
+    assert!(matches!(
+        store.planning_readback(&workspace, &project).await,
+        Err(LifecycleError::StaleContext)
+    ));
+    assert_eq!(
+        planning_authority_state(&store, &workspace).await,
+        before,
+        "stale planning readbacks must not mutate durable state"
+    );
+    store
+        .rebuild_projections()
+        .await
+        .expect_err("stale persisted reopen receipt must reject projection replay");
+    assert_eq!(
+        planning_authority_state(&store, &workspace).await,
+        before,
+        "failed stale-authority replay must preserve projection bytes"
+    );
+    drop(store);
+    drop(repository);
+    CoordinationStore::open_isolated(&database)
+        .await
+        .expect_err("stale persisted reopen receipt must reject restart");
+    std::fs::remove_dir_all(root).expect("stale planning readback cleanup");
 }
 
 fn raw_meta(repository: &std::path::Path) -> serde_json::Value {

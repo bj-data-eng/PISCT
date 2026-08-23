@@ -1199,7 +1199,10 @@ pub(crate) async fn submission_receipt_is_complete_retryable_and_scope_exact() {
         review.finding_targets,
         vec![format!("{revision_path}#{section_id}")]
     );
-    assert!(!first.reseeded.is_empty());
+    assert!(
+        first.reseeded.is_empty(),
+        "planning return resumes the session without seeding a live author action"
+    );
     assert_eq!(review.invalidated, first.invalidated);
     assert_eq!(review.reseeded, first.reseeded);
     let after_first = fixture

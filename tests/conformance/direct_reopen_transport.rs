@@ -18,7 +18,7 @@ const SECOND_TASK: &str = "P01/I01/S01/C01/T02";
 
 pub(super) fn run() -> Result<(), String> {
     for (path, kind, generation, opened) in [
-        (PROJECT, "project", 3, &[][..]),
+        (PROJECT, "project", 4, &[][..]),
         (INITIATIVE, "initiative", 1, &[PROJECT][..]),
         (SEQUENCE, "sequence", 1, &[PROJECT, INITIATIVE][..]),
         (CYCLE, "cycle", 1, &[PROJECT, INITIATIVE][..]),
@@ -185,10 +185,29 @@ fn reclose_task_in_fresh_order(scenario: &mut LifecycleScenario) -> Result<(), S
         require_no_scope_action(scenario, blocked_ancestor)?;
     }
 
+    let planning_prompt = scenario.call(
+        "coordinator_prompt",
+        json!({"mode": "planning", "path": PROJECT}),
+    )?;
+    let planning_prompt: Value = serde_json::from_str(
+        planning_prompt
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| scenario.decorate("reopen planning prompt omitted concise JSON"))?,
+    )
+    .map_err(|error| {
+        scenario.decorate(format!("reopen planning prompt JSON was invalid: {error}"))
+    })?;
+    let planning_session = planning_prompt
+        .pointer("/creation_authority/authorization")
+        .cloned()
+        .ok_or_else(|| scenario.decorate("reopen planning prompt omitted session authorization"))?;
+
     scenario.call(
         "coordinator_edit",
         json!({
             "path": FIRST_TASK,
+            "planning_session": planning_session,
             "expected_generation": 2,
             "document_operations": [{
                 "operation": "insert",
@@ -202,16 +221,24 @@ fn reclose_task_in_fresh_order(scenario: &mut LifecycleScenario) -> Result<(), S
         }),
     )?;
     scenario.publish_revision(FIRST_TASK, 3)?;
-    scenario.publish_snapshot(
-        PROJECT,
-        &[
-            "P01/V02".into(),
-            "P01/I01/V01".into(),
-            "P01/I01/S01/V02".into(),
-            "P01/I01/S01/C01/V01".into(),
-            "P01/I01/S01/C01/T01/V02".into(),
-            "P01/I01/S01/C01/T02/V01".into(),
-        ],
+    scenario.call(
+        "coordinator_publish",
+        json!({"command": {
+            "operation": "planning_snapshot",
+            "path": PROJECT,
+            "session_id": planning_session["session_id"],
+            "generation": planning_session["generation"],
+            "context_digest": planning_session["context_digest"],
+            "repository_basis_digest": planning_prompt["session"]["repository_basis_digest"],
+            "revisions": [
+                "P01/V02",
+                "P01/I01/V01",
+                "P01/I01/S01/V02",
+                "P01/I01/S01/C01/V01",
+                "P01/I01/S01/C01/T01/V02",
+                "P01/I01/S01/C01/T02/V01"
+            ]
+        }}),
     )?;
 
     let planning = scenario.next(PROJECT)?;
@@ -320,10 +347,65 @@ fn prepare_closed_hierarchy(scenario: &mut LifecycleScenario) -> Result<(), Stri
             "expected_workspace_cursor": 0
         }),
     )?;
+    scenario.call("coordinator_start", json!({"path": PROJECT}))?;
+    let imported_review = scenario.next(PROJECT)?;
+    require_action(
+        scenario,
+        &imported_review,
+        PROJECT,
+        "reviewer",
+        "review",
+        "planning_review",
+    )?;
+    let imported_prompt = scenario.prompt(&imported_review)?;
+    let evidence = imported_prompt
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .and_then(|text| text.lines().find_map(|line| line.strip_prefix("evidence ")))
+        .ok_or_else(|| scenario.decorate("imported planning prompt omitted evidence"))?;
+    let mut evidence_fields = evidence.split_whitespace();
+    let revision_path = evidence_fields
+        .next()
+        .ok_or_else(|| scenario.decorate("imported evidence omitted revision"))?;
+    let _number = evidence_fields.next();
+    let _kind = evidence_fields.next();
+    let section_id = evidence_fields
+        .next()
+        .ok_or_else(|| scenario.decorate("imported evidence omitted section"))?;
+    scenario.submit_review_recorded(
+        &imported_review,
+        "returned",
+        json!({
+            "disposition": "changes_requested",
+            "findings": [{
+                "revision_path": revision_path,
+                "section_id": section_id,
+                "severity": "high",
+                "summary": "Exercise direct reopen over a replacement candidate",
+                "detail": "Return the imported candidate before session-bound conformance edits"
+            }]
+        }),
+    )?;
+    let planning_prompt = scenario.call(
+        "coordinator_prompt",
+        json!({"mode": "planning", "path": PROJECT}),
+    )?;
+    let planning_prompt: Value = serde_json::from_str(
+        planning_prompt
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| scenario.decorate("planning prompt omitted concise JSON"))?,
+    )
+    .map_err(|error| scenario.decorate(format!("planning prompt JSON was invalid: {error}")))?;
+    let planning_session = planning_prompt
+        .pointer("/creation_authority/authorization")
+        .cloned()
+        .ok_or_else(|| scenario.decorate("planning prompt omitted session authorization"))?;
     scenario.call(
         "coordinator_edit",
         json!({
             "path": PROJECT,
+            "planning_session": planning_session,
             "expected_generation": 0,
             "document_operations": [{
                 "operation": "insert",
@@ -340,6 +422,7 @@ fn prepare_closed_hierarchy(scenario: &mut LifecycleScenario) -> Result<(), Stri
         "coordinator_edit",
         json!({
             "path": SEQUENCE,
+            "planning_session": planning_session,
             "expected_generation": 0,
             "expected_workspace_cursor": 1,
             "document_operations": [],
@@ -358,19 +441,25 @@ fn prepare_closed_hierarchy(scenario: &mut LifecycleScenario) -> Result<(), Stri
     )?;
     scenario.publish_revision(PROJECT, 1)?;
     scenario.publish_revision(SEQUENCE, 1)?;
-    scenario.publish_snapshot(
-        PROJECT,
-        &[
-            "P01/V02".into(),
-            "P01/I01/V01".into(),
-            "P01/I01/S01/V02".into(),
-            "P01/I01/S01/C01/V01".into(),
-            "P01/I01/S01/C01/T01/V01".into(),
-            "P01/I01/S01/C01/T02/V01".into(),
-        ],
+    scenario.call(
+        "coordinator_publish",
+        json!({"command": {
+            "operation": "planning_snapshot",
+            "path": PROJECT,
+            "session_id": planning_session["session_id"],
+            "generation": planning_session["generation"],
+            "context_digest": planning_session["context_digest"],
+            "repository_basis_digest": planning_prompt["session"]["repository_basis_digest"],
+            "revisions": [
+                "P01/V02",
+                "P01/I01/V01",
+                "P01/I01/S01/V02",
+                "P01/I01/S01/C01/V01",
+                "P01/I01/S01/C01/T01/V01",
+                "P01/I01/S01/C01/T02/V01"
+            ]
+        }}),
     )?;
-    scenario.call("coordinator_start", json!({"path": PROJECT}))?;
-
     let planning = scenario.next(PROJECT)?;
     require_action(
         scenario,

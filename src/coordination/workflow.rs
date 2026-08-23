@@ -2910,8 +2910,37 @@ mod tests {
                 ),
                 normal(
                     LifecycleStage::AuthoredPlanning,
+                    TransitionTrigger::AuthoringCompleted,
+                    TransitionPredicate::CandidatePublished,
+                    LifecycleStage::Complete,
+                ),
+            ],
+        }
+    }
+
+    fn action_authored_fixture() -> AuthoredFixture {
+        AuthoredFixture {
+            definition_id: "action_fixture_v1",
+            stages: vec![PRODUCTION_STAGES[3], PRODUCTION_STAGES[10]],
+            transitions: vec![
+                route(
+                    TransitionSource::Unstarted,
+                    TransitionTrigger::ProjectStarted,
+                    TransitionPredicate::NoPublishedSnapshot,
+                    TransitionDestination::Stage(LifecycleStage::Implementation),
+                    false,
+                ),
+                route(
+                    TransitionSource::Unstarted,
+                    TransitionTrigger::ProjectStarted,
+                    TransitionPredicate::PublishedSnapshot,
+                    TransitionDestination::Stage(LifecycleStage::Implementation),
+                    false,
+                ),
+                normal(
+                    LifecycleStage::Implementation,
                     TransitionTrigger::StageAccepted,
-                    TransitionPredicate::AllActiveActionsAccepted,
+                    TransitionPredicate::ProjectBoundaryAccepted,
                     LifecycleStage::Complete,
                 ),
             ],
@@ -3015,7 +3044,7 @@ mod tests {
         });
 
         let mut terminal_action = fixture.clone();
-        terminal_action.stages[1].action = terminal_action.stages[0].action;
+        terminal_action.stages[1].action = PRODUCTION_STAGES[3].action;
         assert_rejected(terminal_action, |error| {
             matches!(error, WorkflowDefinitionError::Authority(_))
         });
@@ -3045,7 +3074,7 @@ mod tests {
             stages: PRODUCTION_STAGES.to_vec(),
             transitions: PRODUCTION_TRANSITIONS.to_vec(),
         };
-        symbolic.stages[0].action = symbolic.stages[1].action;
+        symbolic.stages[0].action = PRODUCTION_STAGES[3].action;
         assert_rejected(symbolic, |error| {
             matches!(error, WorkflowDefinitionError::Authority(_))
         });
@@ -3083,14 +3112,14 @@ mod tests {
                 ),
                 normal(
                     LifecycleStage::AuthoredPlanning,
-                    TransitionTrigger::StageAccepted,
-                    TransitionPredicate::AllActiveActionsAccepted,
+                    TransitionTrigger::AuthoringCompleted,
+                    TransitionPredicate::CandidatePublished,
                     LifecycleStage::PlanningReview,
                 ),
                 normal(
                     LifecycleStage::PlanningReview,
-                    TransitionTrigger::StageAccepted,
-                    TransitionPredicate::AllActiveActionsAccepted,
+                    TransitionTrigger::PlanningReviewAccepted,
+                    TransitionPredicate::CandidateAccepted,
                     LifecycleStage::AuthoredPlanning,
                 ),
             ],
@@ -3109,17 +3138,17 @@ mod tests {
             matches!(error, WorkflowDefinitionError::Reachability(_))
         });
 
-        let mut invalid_action = fixture.clone();
+        let mut invalid_action = action_authored_fixture();
         invalid_action.stages[0]
             .action
             .as_mut()
             .expect("action")
-            .role = CoordinationRole::Worker;
+            .role = CoordinationRole::Coordinator;
         assert_rejected(invalid_action, |error| {
             matches!(error, WorkflowDefinitionError::Action { .. })
         });
 
-        let mut invalid_active_stage = fixture.clone();
+        let mut invalid_active_stage = action_authored_fixture();
         invalid_active_stage.stages[0].active_project_stage =
             authored_stage(LifecycleStage::Complete);
         assert_rejected(invalid_active_stage, |error| {
@@ -3334,7 +3363,7 @@ mod tests {
             )
         });
 
-        let mut unknown_prerequisite = two_stage_authored_fixture();
+        let mut unknown_prerequisite = action_authored_fixture();
         unknown_prerequisite.stages[0]
             .action
             .as_mut()
