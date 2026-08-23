@@ -99,6 +99,8 @@ The stage identifier grammar is:
 Identifiers are non-empty, unique, ASCII, at most 64 bytes, and serialized
 exactly as authored in the definition. Display, JSON, MCP values, check-policy
 values, ledger payloads, and projections use the same identifier.
+The exact identifier `stay` is reserved for the canonical transition destination
+sentinel and cannot name a definition or stage.
 
 One internal declaration macro or equivalent single declaration block may
 generate the production associated constants and stage rows together. It must
@@ -139,9 +141,10 @@ ActionDefinition
 └── dependency_selector
 
 TransitionDefinition
-├── from
+├── source: unstarted | stage
 ├── trigger
-├── to
+├── predicate
+├── destination: stay | stage
 └── recovery
 ```
 
@@ -157,9 +160,14 @@ The least-powerful closed enums are:
 | Submission policy | normal release, planning-review return, worker Git completion, generated-planning completion, publication completion |
 | Invalidation class | none, planning, execution, boundary, generation, publication |
 | Transition trigger | project created, snapshot published, stage accepted, planning resumed, replanning requested, changes requested, direct reopen |
+| Transition predicate | always, snapshot absent/present, candidate published/accepted, all current actions accepted, preserved execution accepted, project boundary accepted, exact interrupted stage, exact observed stage |
 
 Names may differ in source when a narrower representation expresses the same
 closed choices. The definition, not consumer-side matches, owns their combination.
+
+The production definition identifier is exactly `pisct_default_workflow_v1`.
+Definition identifiers use the stage grammar from P12-S03.1 and the same 64-byte
+limit. They are diagnostic and digest identities, not user-selected names.
 
 ### P12-S03.3 Phases and construction
 
@@ -182,13 +190,14 @@ Validation must reject every definition with any of these properties:
 
 1. invalid or duplicate definition/stage identity;
 2. empty stage or transition collections;
-3. zero or multiple entry project stages;
+3. zero or multiple `unstarted` entry destinations;
 4. zero terminal stages, or a terminal stage with an outgoing normal transition
    or action;
 5. a dangling stage, active-project-stage, or transition reference;
 6. an action stage active under a stage that is not a project stage;
 7. an unreachable stage or a nonterminal stage that cannot reach a terminal;
-8. duplicate or ambiguous `(from, trigger)` transitions;
+8. duplicate or ambiguous `(source, trigger, predicate)` transitions, including
+   two predicates that can be true for the same normalized context;
 9. a normal transition cycle; cycles are legal only when every back edge is
    explicitly classified as recovery/replanning/direct-reopen;
 10. a role, action kind, review kind, submission policy, target selector,
@@ -260,6 +269,56 @@ Existing exceptional routes remain exact:
   planning; accepted generation routes to publication; accepted publication
   routes to complete.
 
+### P12-S05.1 Exhaustive production transition rows
+
+`stay` means that the reducer applies its existing invalidation/reseed effects
+without emitting a lifecycle-advance event. Predicates receive only the frozen
+typed facts named below; they cannot query arbitrary state or execute callbacks.
+
+| Source | Trigger | Predicate | Destination | Recovery |
+| --- | --- | --- | --- | --- |
+| unstarted | project started | no published snapshot exists | `authored_planning` | no |
+| unstarted | project started | a published snapshot exists | `planning_review` | no |
+| `authored_planning` | authoring completed | author action completed and its candidate snapshot is published | `planning_review` | no |
+| `planning_review` | planning review accepted | candidate snapshot accepted through the specialized planning-review decision | `implementation` | no |
+| `planning_review` | stage accepted | all current actions accepted and preserved implementation plus task-review actions are accepted | `holistic_cycle_review` | no |
+| `planning_review` | stage accepted | all current actions accepted and the preserved-execution shortcut is false | `implementation` | no |
+| `implementation` | project boundary accepted | accepted current project-target boundary review | `generated_planning_snapshot` | no |
+| `generated_planning_snapshot` | stage accepted | accepted generation action and all current actions accepted | `authorized_publication` | no |
+| `authorized_publication` | stage accepted | accepted publication action and all current actions accepted | `complete` | no |
+| `implementation` | replanning requested | accepted snapshot exists and a replacement candidate is published | `planning_review` | yes |
+| `planning_review` | planning review returned | interrupted stage is `authored_planning` | `authored_planning` | yes |
+| `planning_review` | planning review returned | interrupted stage is `implementation` | `implementation` | yes |
+| `planning_review` | planning finding corrected | interrupted stage is `authored_planning` | `authored_planning` | yes |
+| `planning_review` | planning finding corrected | interrupted stage is `implementation` | `implementation` | yes |
+| `implementation` | boundary changes requested | observed stage is `implementation` | stay | yes |
+| `implementation` | accepted task review reopened | observed stage is `implementation` | stay | yes |
+| `holistic_cycle_review` | boundary changes requested | observed stage is the source | `implementation` | yes |
+| `initiative_review` | boundary changes requested | observed stage is the source | `implementation` | yes |
+| `project_review` | boundary changes requested | observed stage is the source | `implementation` | yes |
+| `generated_planning_snapshot` | boundary changes requested | observed stage is the source | `implementation` | yes |
+| `authorized_publication` | boundary changes requested | observed stage is the source | `implementation` | yes |
+| `complete` | boundary changes requested | observed stage is the source | `implementation` | yes |
+| `holistic_cycle_review` | accepted task review reopened | observed stage is the source | `implementation` | yes |
+| `initiative_review` | accepted task review reopened | observed stage is the source | `implementation` | yes |
+| `project_review` | accepted task review reopened | observed stage is the source | `implementation` | yes |
+| `generated_planning_snapshot` | accepted task review reopened | observed stage is the source | `implementation` | yes |
+| `authorized_publication` | accepted task review reopened | observed stage is the source | `implementation` | yes |
+| `complete` | accepted task review reopened | observed stage is the source | `implementation` | yes |
+| `complete` | direct reopen | exact completed project and frozen reopen closure validated | `implementation` | yes |
+
+Planning-candidate currentness rejects boundary correction or accepted-task
+reopen while the project is in `planning_review`; this remains the reducer-owned
+`PlanningCandidateActive` guard and does not become a transition. Review action
+stages do not advance merely because an individual review is accepted. Task,
+cycle, initiative, and project dependency closure remains the reducer-owned
+predicate that makes the project boundary row eligible.
+
+The definition owns every source/trigger/predicate/destination combination in
+the table. Reducers own only the named typed predicate inputs, atomic mutation,
+and emitted evidence. An observed stage and trigger with no applicable row is an
+invalid lifecycle transition; it is never routed by a fallback successor.
+
 The definition owns the destinations and stage membership. Existing lifecycle
 reducers continue to own atomic event application, frozen authority, currentness,
 generation, receipt, and invalidation calculations.
@@ -315,6 +374,56 @@ produce identical bytes and digest; any semantic workflow change changes the
 digest. Database-family admission verifies schema and workflow metadata before a
 writer, dashboard, projection, or request service is published. An older,
 missing, partial, extra, or mismatched family fails closed without mutation.
+
+### P12-S07.1 Canonical workflow bytes
+
+Canonical workflow bytes are compact UTF-8 JSON with no whitespace or trailing
+newline. They are one positional frame with this exact order:
+
+```text
+[
+  "pisct:coordination:workflow-definition:v1",
+  definition_id,
+  [
+    [stage_id, active_project_stage_id, engine_primitive,
+     action_or_null, review_kind, submission_policy, invalidation_class,
+     terminal_boolean]
+  ],
+  [
+    [source_stage_or_null, trigger, predicate,
+     destination_stage_or_"stay", recovery_boolean]
+  ]
+]
+```
+
+An action is encoded as this positional frame:
+
+```text
+[activation, target_selector, role, action_kind,
+ precedence_unsigned_decimal, dependency_selector]
+```
+
+All identifiers and enum choices are their canonical lowercase snake-case
+strings. `null` is used only for an unstarted transition source or absent action.
+Booleans are JSON `true`/`false`; precedence is an unquoted base-10 JSON integer.
+Stage and transition arrays retain validated declaration order. No map/object,
+omitted value, alternate escape, insignificant whitespace, or platform newline
+participates in the canonical representation.
+
+The workflow contract digest is lowercase hexadecimal SHA-256 of those exact
+bytes, stored as `sha256:` followed by 64 hexadecimal characters.
+
+The required canonical fixture is:
+
+```json
+["pisct:coordination:workflow-definition:v1","fixture_v1",[["start","start","planning_authoring",["project_created","project","coordinator","author",1,"none"],"none","normal_release","planning",false],["done","done","terminal",null,"none","terminal","none",true]],[[null,"project_created","no_published_snapshot","start",false],["start","stage_accepted","all_active_actions_accepted","done",false]]]
+```
+
+It is exactly 399 bytes and its required digest is:
+
+```text
+sha256:8b6f2b1a1440bcdbcf118bf540778aa73321afb21519c38bbd1333990cf8b09c
+```
 
 SQL stores canonical stage text but no longer enumerates the complete lifecycle
 vocabulary in `CHECK` constraints or literal query lists. Typed reducers and
