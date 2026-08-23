@@ -1,0 +1,247 @@
+# P13 Initiative Sprawl Review
+
+## P13-S00 Outcome
+
+Add one plane-selected `sprawl_review` action for every initiative. It becomes
+selectable only after that initiative's correctness review is accepted, and
+every initiative sprawl decision must be accepted before the project review can
+be selected.
+
+Sprawl review is a read-only mechanical-opportunity review with durable plane
+evidence. It is not a correctness boundary, does not supersede the initiative's
+current correctness receipt, grants no implementation authority, and creates no
+Git span.
+
+## P13-S01 Scope and non-goals
+
+This repository owns the workflow declaration, lifecycle execution, MCP input
+and output schemas, frozen prompts, durable event/replay behavior, dashboard and
+check-policy classification, conformance evidence, and current documentation.
+
+The initiative does not:
+
+- change Project/Initiative/Sequence/Cycle/Task paths or add a hierarchy level;
+- turn sprawl opportunities into findings, issues, tasks, cycles, or authorized
+  implementation;
+- let sprawl revise scope, planning, correctness receipts, or accepted source;
+- add the initiative-closing version action, change publication order, or create
+  tags, changelogs, releases, or registry publication;
+- give a reviewer write authority, a commit requirement, or a Git span;
+- add runtime-authored workflow configuration, dependencies, features, unsafe
+  code, migration, aliases, or compatibility shims;
+- edit installed skills, `no-mcp/`, raw-guidance parsers, CI, hooks, package or
+  plugin versions, MSRV, or unrelated plans.
+
+The exact fresh-only database family may advance when the durable contract or
+schema digest changes. Prior-family migration is out of scope.
+
+## P13-S02 Current evidence and resolved boundary
+
+At cycle base `8ffeeb70b6dcecca7035db2ecb20cef0813c83db`, the compiled
+workflow ends its initiative-level action chain at `initiative_review` and then
+permits `project_review`. Bundled `skills/sprawl-review/SKILL.md` already defines
+the missing initiative-closure role, evidence rules, and verdicts, while
+`skills/workflow/references/closure-gate.md` requires a canonical plane action.
+
+Correctness review receipts are keyed by hierarchy path and deliberately expose
+one current accepted receipt per path. A second correctness receipt on the same
+initiative path would make receipt selection ambiguous and incorrectly classify
+mechanical opportunities as correctness findings. Therefore:
+
+- the accepted `initiative_review` remains the initiative's current correctness
+  receipt;
+- `sprawl_review` owns a separate durable result bound to its action, generation,
+  frozen context, accepted initiative-review evidence, and repository Git basis;
+- project-review eligibility requires both the existing current initiative
+  correctness receipts and accepted sprawl results for every initiative.
+
+This is a new engine semantic, not merely another `BoundaryReview` row. The
+declarative stage remains the owner of its identity, placement, authority,
+submission policy, and invalidation class; closed Rust code implements the new
+sprawl decision primitive.
+
+## P13-S03 Workflow definition
+
+Insert this production stage between initiative and project review:
+
+| Field | Required value |
+| --- | --- |
+| Stage | `sprawl_review` |
+| Active project stage | `implementation` |
+| Engine primitive | sprawl review |
+| Activation | accepted planning snapshot |
+| Target | every initiative |
+| Role/action | reviewer / review |
+| Precedence | 8 |
+| Dependency | accepted same-initiative `initiative_review` |
+| Review kind | sprawl |
+| Submission | sprawl decision |
+| Invalidation | boundary |
+| Terminal | false |
+
+Shift `project_review`, `generated_planning_snapshot`, and
+`authorized_publication` to precedences 9, 10, and 11. Preserve all other stage
+identities and precedence.
+
+The action topology and selector implementation must prove:
+
+1. one sprawl action is seeded per initiative at the canonical initiative path;
+2. its review generation is unique among review actions at that path;
+3. it is ineligible until the exact current initiative-review action and receipt
+   are accepted for the same planning snapshot;
+4. project review is ineligible while any current initiative sprawl action is
+   pending, checked out, blocked, returned, completed-but-unaccepted, stale, or
+   invalidated;
+5. accepting every sprawl action makes project review eligible when its existing
+   correctness dependencies also pass;
+6. scoped checkout cannot bypass either ordering rule;
+7. normal acceptance, replanning, boundary changes, accepted-task reopening, and
+   direct reopening invalidate and reseed sprawl through definition-owned
+   boundary invalidation without a consumer-maintained stage catalog.
+
+The normal persisted project-stage progression remains unchanged:
+
+```text
+unstarted -> authored_planning -> planning_review -> implementation
+  -> generated_planning_snapshot -> authorized_publication -> complete
+```
+
+## P13-S04 Sprawl decision model
+
+The MCP submission contract adds a sprawl report selected only for a frozen
+`sprawl_review` assignment. The canonical result has:
+
+```text
+SprawlReviewResult
+├── verdict: clean | report | report_with_escalations
+└── result: bounded non-empty exact reviewer result
+```
+
+Submission mapping is exact:
+
+| Reviewer verdict | Submission disposition | Action result | Workflow effect |
+| --- | --- | --- | --- |
+| `CLEAN` | accepted | accepted | permits later project review |
+| `REPORT` | accepted | accepted | retains opportunities; permits later project review |
+| `REPORT_WITH_ESCALATIONS` | changes requested | returned | remains in implementation and requires corrective reviewed planning |
+| `BLOCKED` | blocked with bounded summary | blocked | remains in implementation until reviewability is restored |
+
+`REPORT` opportunities are evidence only. They cannot create work, expand the
+initiative, reopen accepted correctness, or authorize source changes. A
+correctness escalation is intake for a corrective planned cycle within the
+existing project/initiative authority; it cannot create a new initiative or
+expand scope by itself.
+
+The exact result bytes and digest are bound into the append-only role event,
+retry identity, canonical submission receipt, replay validation, and readback.
+Malformed verdicts, empty/oversized results, report/stage mismatches, ordinary
+boundary reports on sprawl, sprawl reports on other stages, and retry payload
+changes fail without mutation.
+
+Sprawl decisions do not enter the correctness review graph, author boundary
+findings, replace current initiative receipts, or alter finding lineage.
+
+## P13-S05 Frozen authority and profile routing
+
+Checkout remains read-only but freezes the same repository identity, worktree,
+base commit/tree, status digest, planning snapshot, checks, constraints, and
+stale-context digest used by reviewers. It additionally binds the accepted
+same-initiative review action/receipt required by P13-S03.
+
+For `sprawl_review`, `reviewer_prompt` returns profile
+`pisct-sprawl-reviewer` and skill `pisct:sprawl-review`; it must not return the
+ordinary correctness-review profile as the primary role. `reviewer_verify`
+applies unchanged stale-context and bounded-evidence checks. Any unavailable,
+ambiguous, stale, or mismatched prerequisite fails closed.
+
+The accepted Git basis is evidence only. Checkout may use the existing empty
+reviewer write authority and reservation mechanics, but no sprawl submission may
+call worker Git completion or insert into `coordination_git_spans` or
+`coordination_git_span_commits`. Acceptance, report retention, escalation, block,
+return, retry, reopen, replay, and purge all preserve that rule.
+
+## P13-S06 Checks and process behavior
+
+The source-owned check policy assigns the accepted warning-denied Required
+Clippy check and the adopted non-denying Advisory Clippy check to
+`sprawl_review`, for reviewer/coordinator roles as applicable. Advisory Clippy no
+longer uses `initiative_review` as its proxy. Do not add full project closure
+gates to sprawl review; those remain at their existing holistic/publication
+levels.
+
+Sprawl prompt evidence identifies active commands and the no-fetch/offline
+constraints from current policy. A review may inspect already-produced evidence
+or run its configured read-only checks. It must not start long-running service
+processes. Test and publication workflows retain the existing stale-process
+hygiene and post-publication `cargo clean` rules.
+
+## P13-S07 Persistence, replay, dashboard, and API impacts
+
+- The MCP tool inventory and operation names remain unchanged.
+- Lifecycle-stage schemas gain exactly `sprawl_review` in definition order.
+- Submission schemas gain only the stage-discriminated sprawl result shapes.
+- Durable role events and canonical receipts bind the exact sprawl result.
+- Projection rebuild, retry, reopen, purge, and historical validation reproduce
+  or reject the same sprawl state deterministically.
+- Dashboard/status surfaces classify the action as initiative-scoped sprawl,
+  distinguish it from initiative correctness review, and expose its current
+  state without treating its result as a correctness receipt.
+- The workflow contract digest and any exact source-owned expectations update to
+  the new definition.
+- If durable schema changes are required, advance to one exact fresh-only family;
+  old, partial, future, extra, or digest-mismatched families fail before service
+  publication and remain byte-preserved.
+
+No new MCP operation, runtime dependency, feature, public Rust workflow API, or
+generated product artifact is introduced.
+
+## P13-S08 Behavioral matrix
+
+| Case | Required outcome |
+| --- | --- |
+| One initiative | initiative review -> sprawl review -> project review |
+| Multiple initiatives | each sprawl waits for its own initiative review; project waits for all sprawl results |
+| Initiative review pending/blocked/returned | corresponding sprawl is not selectable |
+| Other initiative accepted | does not unlock this initiative's sprawl |
+| Sprawl `CLEAN` | durable accepted result; project may proceed when all peers pass |
+| Sprawl `REPORT` | durable accepted opportunities; no work or Git authority |
+| Sprawl escalations | durable returned result; project remains blocked and corrective reviewed planning is required |
+| Sprawl blocked | no project selection; exact block summary retained |
+| Wrong report kind/stage | invalid input; no mutation |
+| Same retry | byte-identical receipt; no duplicate event |
+| Changed retry payload | conflict; no mutation |
+| Scoped project checkout before sprawl | no eligible action |
+| Replanning/reopen after sprawl | stale sprawl and dependent project actions invalidate/reseed deterministically |
+| Sprawl submission | Git span table counts unchanged |
+| Worker completion control | existing worker Git span still created and validated |
+| Old workflow digest/family | fail closed before publication; bytes unchanged |
+
+## P13-S09 Acceptance
+
+P13 is complete when source and transport evidence prove:
+
+1. the definition contains exactly one `sprawl_review` row in the specified
+   order and all generic consumers derive its stage identity from that row;
+2. per-initiative ordering and all-initiative project gating cannot be bypassed;
+3. every verdict has the exact durable, replayable, fail-closed behavior above;
+4. profile/check routing selects the sprawl role and both established Clippy
+   policies without adding full closure gates;
+5. initiative correctness receipts and finding lineage remain unchanged;
+6. no sprawl path creates a Git span, while the worker control still does;
+7. direct reopen, replanning, replay, rebuild, purge, dashboard, MCP schemas, and
+   conformance remain deterministic;
+8. all changed current documentation agrees with source and no installed skill,
+   `no-mcp/`, raw parser, dependency, feature, version, MSRV, or unsafe boundary
+   changes.
+
+## P13-S10 Cycle decomposition
+
+One cycle is sufficient:
+
+- add the declarative stage and exact ordering model;
+- add the durable sprawl submission, profile, and no-Git-span contract;
+- close persistence, replay, dashboard, conformance, check policy, and current
+  documentation under the changed workflow digest.
+
+The cycle may use multiple logical tasks, but no later cycle or cross-repository
+handoff is required.
