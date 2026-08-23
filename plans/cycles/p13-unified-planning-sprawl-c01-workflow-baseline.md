@@ -85,8 +85,8 @@
   - `cargo test --offline --locked planning_session`
   - `cargo test --offline --locked planning_review`
   - `cargo test --offline --locked direct_reopen`
-  - `cargo test --offline --locked mcp_tests::hierarchy_lifecycle`
-  - `cargo test --offline --locked mcp_tests::assignment_review`
+  - `cargo test --offline --locked coordination::mcp::tests::hierarchy_lifecycle`
+  - `cargo test --offline --locked coordination::mcp::tests::assignment_review`
   - `cargo fmt --check`
 - Dependencies: T1 definition/profile contracts.
 - Intended commit: `feat(coordination)!: unify coordinator planning sessions` with a breaking-change trailer naming the prompt/create/edit/publish/submit contract.
