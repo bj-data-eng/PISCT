@@ -19,6 +19,8 @@ mod test_support;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub(super) use loading::action_stage_is_current_in as dashboard_action_stage_is_current_in;
 use loading::*;
 pub(super) use model::SerializedDashboardSnapshot;
 use model::{DashboardSnapshot, serialize_json_with_output_cap};

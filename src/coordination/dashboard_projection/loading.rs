@@ -28,7 +28,7 @@ use crate::coordination::{
     sha256,
     store::CoordinationStoreError,
     transaction_boundary::StoreSql as _,
-    workflow::active_workflow,
+    workflow::{WorkflowDefinition, active_workflow},
 };
 
 pub(super) struct FieldByteBudget {
@@ -1995,14 +1995,22 @@ fn action_stage_is_current(project_stage: &str, action_stage: &str) -> bool {
     if project_stage == action_stage {
         return true;
     }
-    active_workflow().is_ok_and(|workflow| {
-        let Some(project) = workflow.stage_named(project_stage) else {
-            return false;
-        };
-        workflow
-            .stage_named(action_stage)
-            .is_some_and(|action| action.active_project_stage() == project.active_project_stage())
-    })
+    active_workflow()
+        .is_ok_and(|workflow| action_stage_is_current_in(workflow, project_stage, action_stage))
+}
+
+pub(in crate::coordination) fn action_stage_is_current_in(
+    workflow: &WorkflowDefinition,
+    project_stage: &str,
+    action_stage: &str,
+) -> bool {
+    let Some(project) = workflow.stage_named(project_stage) else {
+        return false;
+    };
+    let Some(action) = workflow.stage_named(action_stage) else {
+        return false;
+    };
+    workflow.action_is_current(project.stage(), action.stage())
 }
 
 fn current_review_level(path: &str) -> Result<&'static str, DashboardSnapshotError> {

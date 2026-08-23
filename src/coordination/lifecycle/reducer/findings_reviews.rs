@@ -238,10 +238,6 @@ pub(in crate::coordination::lifecycle) async fn validate_planning_snapshot_accep
                 accepted.candidate_snapshot,
                 "accepted",
             )
-        || !matches!(
-            accepted.lifecycle_advance.to,
-            LifecycleStage::Implementation | LifecycleStage::HolisticCycleReview
-        )
     {
         return Err(LifecycleError::Corrupt(
             "accepted planning candidate has an invalid resume contract".into(),

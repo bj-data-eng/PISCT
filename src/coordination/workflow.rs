@@ -803,10 +803,10 @@ impl JsonSchema for LifecycleStage {
         Cow::Borrowed("LifecycleStage")
     }
     fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
-        let mut schema = Map::new();
-        schema.insert("type".to_owned(), Value::String("string".to_owned()));
-        schema.insert("enum".to_owned(), production_stage_ids());
-        schema.into()
+        active_workflow().map_or_else(
+            |_| empty_lifecycle_stage_schema(),
+            workflow_lifecycle_stage_schema,
+        )
     }
 }
 
@@ -1005,6 +1005,74 @@ impl WorkflowDefinition {
     #[must_use]
     pub(super) fn action(&self, stage: LifecycleStage) -> Option<ActionDefinition> {
         self.stage(stage).and_then(|row| row.action)
+    }
+
+    #[must_use]
+    pub(super) fn action_stage_for_activation(
+        &self,
+        activation: Activation,
+    ) -> Option<&StageDefinition> {
+        let mut matching = self.stages.iter().filter(|stage| {
+            stage
+                .action
+                .is_some_and(|action| action.activation == activation)
+        });
+        let stage = matching.next()?;
+        matching.next().is_none().then_some(stage)
+    }
+
+    #[must_use]
+    pub(super) fn engine_stage(&self, primitive: EnginePrimitive) -> Option<&StageDefinition> {
+        let mut matching = self
+            .stages
+            .iter()
+            .filter(|stage| stage.engine_primitive == primitive);
+        let stage = matching.next()?;
+        matching.next().is_none().then_some(stage)
+    }
+
+    #[must_use]
+    pub(super) fn planning_acceptance_stage(&self) -> Option<WorkflowStage> {
+        let planning = self.engine_stage(EnginePrimitive::PlanningReview)?;
+        match self.transition_destination(
+            WorkflowTransitionSource::Stage(planning.stage()),
+            TransitionTrigger::PlanningReviewAccepted,
+            WorkflowTransitionPredicate::CandidateAccepted,
+        )? {
+            WorkflowTransitionDestination::Stay => None,
+            WorkflowTransitionDestination::Stage(destination) => Some(destination),
+        }
+    }
+
+    #[must_use]
+    pub(super) fn is_engine_stage(&self, stage: WorkflowStage, primitive: EnginePrimitive) -> bool {
+        self.stage_named(stage.as_str())
+            .is_some_and(|definition| definition.engine_primitive == primitive)
+    }
+
+    #[must_use]
+    pub(super) fn is_task_completion_action_stage(&self, stage: WorkflowStage) -> bool {
+        self.stage_named(stage.as_str()).is_some_and(|definition| {
+            definition
+                .action
+                .is_some_and(|action| action.activation == Activation::TaskImplementationCompleted)
+        })
+    }
+
+    #[must_use]
+    pub(super) fn is_task_execution_stage(&self, stage: WorkflowStage) -> bool {
+        self.is_engine_stage(stage, EnginePrimitive::TaskImplementation)
+            || self.is_task_completion_action_stage(stage)
+    }
+
+    #[must_use]
+    pub(super) fn action_is_current(
+        &self,
+        project_stage: WorkflowStage,
+        action_stage: WorkflowStage,
+    ) -> bool {
+        self.stage_named(action_stage.as_str())
+            .is_some_and(|stage| stage.active_project_stage() == project_stage)
     }
 
     #[must_use]
@@ -1941,18 +2009,28 @@ fn predicate_text(value: DefinitionTransitionPredicate) -> Cow<'static, str> {
     }
 }
 
-fn production_stage_ids() -> Value {
-    Value::Array(active_workflow().map_or_else(
-        |_| Vec::new(),
-        |workflow| {
-            workflow
-                .stages()
-                .iter()
-                .filter_map(|row| row.stage.lifecycle_stage())
-                .map(|stage| Value::String(stage.as_str().to_owned()))
-                .collect()
-        },
-    ))
+fn empty_lifecycle_stage_schema() -> Schema {
+    let mut schema = Map::new();
+    schema.insert("type".to_owned(), Value::String("string".to_owned()));
+    schema.insert("enum".to_owned(), Value::Array(Vec::new()));
+    schema.into()
+}
+
+pub(super) fn workflow_lifecycle_stage_schema(workflow: &WorkflowDefinition) -> Schema {
+    let mut schema = Map::new();
+    schema.insert("type".to_owned(), Value::String("string".to_owned()));
+    schema.insert("enum".to_owned(), workflow_stage_schema_values(workflow));
+    schema.into()
+}
+
+fn workflow_stage_schema_values(workflow: &WorkflowDefinition) -> Value {
+    Value::Array(
+        workflow
+            .stages()
+            .iter()
+            .map(|stage| Value::String(stage.stage().as_str().to_owned()))
+            .collect(),
+    )
 }
 
 static ACTIVE_WORKFLOW: OnceLock<Result<WorkflowDefinition, WorkflowDefinitionError>> =
@@ -2493,7 +2571,13 @@ mod tests {
             super::super::role::LifecycleStageInput
         ))
         .expect("stage schema");
-        assert_eq!(schema["enum"], production_stage_ids());
+        assert_eq!(
+            schema["enum"],
+            serde_json::to_value(workflow_lifecycle_stage_schema(
+                active_workflow().expect("production workflow")
+            ))
+            .expect("workflow schema")["enum"]
+        );
         assert_eq!(
             schema["enum"],
             json!([
