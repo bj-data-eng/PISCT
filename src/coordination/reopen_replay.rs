@@ -22,6 +22,7 @@ use super::{
     transaction_boundary::{
         InterruptionPoint, MutationClassification, StoreSql as _, with_interruption,
     },
+    workflow::{InvalidationClass, active_workflow},
 };
 
 #[tokio::test]
@@ -431,10 +432,22 @@ async fn coherent_fixture_receipt(
     let affected_paths =
         serde_json::to_string(&["P02", "P02/I01", "P02/I01/S01/C01", selected_path])
             .expect("affected paths");
+    let affected_stages = active_workflow()
+        .expect("active workflow")
+        .stages()
+        .iter()
+        .filter(|stage| {
+            !matches!(
+                stage.invalidation_class,
+                InvalidationClass::None | InvalidationClass::Planning
+            )
+        })
+        .map(|stage| stage.stage().as_str())
+        .collect::<std::collections::BTreeSet<_>>();
     let mut rows = connection
         .sql_query(
             "SELECT action.target_path, action.generation, action.action_id,
-                    action.state, receipt.receipt_id
+                    action.state, receipt.receipt_id, action.lifecycle_stage
              FROM coordination_action_projection AS action
              LEFT JOIN coordination_review_receipt_projection AS receipt
                ON receipt.workspace_id = action.workspace_id
@@ -442,11 +455,6 @@ async fn coherent_fixture_receipt(
               AND receipt.disposition = 'accepted' AND receipt.current = 1
              WHERE action.workspace_id = ? AND action.invalidated_sequence IS NULL
                AND action.target_path IN (SELECT value FROM json_each(?))
-               AND action.lifecycle_stage IN (
-                   'implementation', 'task_review', 'holistic_cycle_review',
-                   'initiative_review', 'project_review',
-                   'generated_planning_snapshot', 'authorized_publication'
-               )
              ORDER BY action.target_path, action.generation, action.action_id",
             vec![
                 Value::Text(workspace.to_string()),
@@ -459,6 +467,10 @@ async fn coherent_fixture_receipt(
     let mut reseeded = Vec::new();
     let mut index = 0_u64;
     while let Some(row) = rows.next().await.expect("affected action row") {
+        let lifecycle_stage = row.get::<String>(5).expect("action lifecycle stage");
+        if !affected_stages.contains(lifecycle_stage.as_str()) {
+            continue;
+        }
         index += 1;
         let path = row.get::<String>(0).expect("action path");
         let generation = u64::try_from(row.get::<i64>(1).expect("action generation"))

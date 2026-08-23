@@ -5,7 +5,7 @@ use turso::{Connection, Value};
 use super::super::{
     ActionRecord, LifecycleError, LifecycleStage, StoredAssignmentState, WorkspaceId,
     active_reservations, direct_reseed_action_id, project_stage, reject_nonterminal_operations,
-    release_git_reservation_in_transaction, to_i64, upsert_action,
+    release_git_reservation_in_transaction, to_i64, upsert_action, workflow_destination,
 };
 use crate::coordination::{
     domain::EventId,
@@ -17,6 +17,7 @@ use crate::coordination::{
     role::AssignmentStateInput,
     sha256,
     transaction_boundary::StoreSql as _,
+    workflow::{TransitionTrigger, WorkflowTransitionPredicate},
 };
 
 pub(in crate::coordination::lifecycle) async fn apply(
@@ -167,6 +168,12 @@ pub(in crate::coordination::lifecycle) async fn apply(
             "direct reopen did not begin from a completed project".into(),
         ));
     }
+    let destination = workflow_destination(
+        Some(LifecycleStage::Complete),
+        TransitionTrigger::DirectReopen,
+        WorkflowTransitionPredicate::DirectReopenValidated,
+    )?
+    .ok_or_else(|| LifecycleError::Corrupt("direct reopen cannot remain complete".into()))?;
     super::lifecycle_generation::apply_lifecycle_transitioned(
         connection,
         workspace_id,
@@ -174,7 +181,7 @@ pub(in crate::coordination::lifecycle) async fn apply(
             decision_id: event_id.as_str(),
             project_path: &project_path,
             from: LifecycleStage::Complete,
-            to: LifecycleStage::Implementation,
+            to: destination,
         },
         event_sequence,
     )

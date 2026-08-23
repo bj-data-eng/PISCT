@@ -19,6 +19,7 @@ use super::{
     sha256,
     store::CoordinationStoreError,
     transaction_boundary::StoreSql as _,
+    workflow::{InvalidationClass, active_workflow},
 };
 
 const CURRENT_RECONCILIATION_SQL: &str = "SELECT receipt.result_json, receipt.result_digest,
@@ -1482,6 +1483,18 @@ async fn historical_affected_actions(
         .iter()
         .map(|row| row.path.clone())
         .collect::<BTreeSet<_>>();
+    let affected_stages = active_workflow()
+        .expect("store startup validates the active workflow")
+        .stages()
+        .iter()
+        .filter(|stage| {
+            !matches!(
+                stage.invalidation_class,
+                InvalidationClass::None | InvalidationClass::Planning
+            )
+        })
+        .map(|stage| stage.stage().as_str())
+        .collect::<BTreeSet<_>>();
     let mut rows = connection
         .sql_query(
             "SELECT action.target_path, action.generation, action.action_id,
@@ -1493,11 +1506,6 @@ async fn historical_affected_actions(
               AND receipt.action_id = action.action_id
               AND receipt.disposition = 'accepted' AND receipt.current = 1
              WHERE action.workspace_id = ? AND action.invalidated_sequence IS NULL
-               AND action.lifecycle_stage IN (
-                   'implementation', 'task_review', 'holistic_cycle_review',
-                   'initiative_review', 'project_review',
-                   'generated_planning_snapshot', 'authorized_publication'
-               )
              ORDER BY action.target_path, action.generation, action.action_id",
             vec![Value::Text(workspace_id.to_string())],
         )
@@ -1508,6 +1516,10 @@ async fn historical_affected_actions(
         if !paths.contains(&path) {
             continue;
         }
+        let lifecycle_stage = row.get::<String>(4)?;
+        if !affected_stages.contains(lifecycle_stage.as_str()) {
+            continue;
+        }
         let action_id = row.get::<String>(2)?;
         let generation = from_i64(row.get::<i64>(1)?, 0)?;
         actions.push(HistoricalActionBasis {
@@ -1515,7 +1527,7 @@ async fn historical_affected_actions(
             generation,
             action_id,
             state: row.get::<String>(3)?,
-            lifecycle_stage: row.get::<String>(4)?,
+            lifecycle_stage,
             action_kind: row.get::<String>(5)?,
             receipt_id: row.get::<Option<String>>(6)?,
         });

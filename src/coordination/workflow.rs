@@ -208,6 +208,27 @@ impl DefinitionStageId {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct WorkflowStage(DefinitionStageId);
+
+impl WorkflowStage {
+    #[must_use]
+    pub(super) const fn as_str(self) -> &'static str {
+        self.0.as_str()
+    }
+
+    #[must_use]
+    pub(super) fn lifecycle_stage(self) -> Option<LifecycleStage> {
+        self.0.lifecycle_stage()
+    }
+}
+
+impl From<LifecycleStage> for WorkflowStage {
+    fn from(value: LifecycleStage) -> Self {
+        Self(DefinitionStageId::from_lifecycle(value))
+    }
+}
+
 const fn action(
     activation: Activation,
     target_selector: TargetSelector,
@@ -316,6 +337,35 @@ pub(super) struct TransitionDefinition {
     predicate: DefinitionTransitionPredicate,
     destination: DefinitionTransitionDestination,
     pub(super) recovery: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WorkflowTransitionSource {
+    Unstarted,
+    Stage(WorkflowStage),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WorkflowTransitionDestination {
+    Stay,
+    Stage(WorkflowStage),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WorkflowTransitionPredicate {
+    Always,
+    NoPublishedSnapshot,
+    PublishedSnapshot,
+    CandidatePublished,
+    CandidateAccepted,
+    AllActiveActionsAccepted,
+    PreservedExecutionAccepted,
+    PreservedExecutionNotAccepted,
+    ProjectBoundaryAccepted,
+    AcceptedSnapshotAndReplacementPublished,
+    InterruptedStage(WorkflowStage),
+    ObservedStage(WorkflowStage),
+    DirectReopenValidated,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -931,6 +981,11 @@ impl WorkflowDefinition {
     pub(super) fn stages(&self) -> &[StageDefinition] {
         &self.stages
     }
+
+    #[must_use]
+    pub(super) fn stage_named(&self, stage: &str) -> Option<&StageDefinition> {
+        self.stages.iter().find(|row| row.stage.as_str() == stage)
+    }
     #[must_use]
     pub(super) fn transitions(&self) -> &[TransitionDefinition] {
         &self.transitions
@@ -950,6 +1005,19 @@ impl WorkflowDefinition {
     #[must_use]
     pub(super) fn action(&self, stage: LifecycleStage) -> Option<ActionDefinition> {
         self.stage(stage).and_then(|row| row.action)
+    }
+
+    #[must_use]
+    pub(super) fn transition_destination(
+        &self,
+        source: WorkflowTransitionSource,
+        trigger: TransitionTrigger,
+        predicate: WorkflowTransitionPredicate,
+    ) -> Option<WorkflowTransitionDestination> {
+        self.transitions.iter().find_map(|row| {
+            (row.source() == source && row.trigger == trigger && row.predicate() == predicate)
+                .then(|| row.destination())
+        })
     }
     pub(super) fn transition_rows(
         &self,
@@ -973,6 +1041,83 @@ impl WorkflowDefinition {
 
     pub(super) fn contract_digest(&self) -> Result<String, WorkflowDefinitionError> {
         Ok(sha256::digest_hex(&self.canonical_bytes()?))
+    }
+}
+
+impl StageDefinition {
+    #[must_use]
+    pub(super) const fn stage(&self) -> WorkflowStage {
+        WorkflowStage(self.stage)
+    }
+
+    #[must_use]
+    pub(super) const fn active_project_stage(&self) -> WorkflowStage {
+        WorkflowStage(self.active_project_stage)
+    }
+}
+
+impl TransitionDefinition {
+    #[must_use]
+    pub(super) const fn source(&self) -> WorkflowTransitionSource {
+        match self.source {
+            DefinitionTransitionSource::Unstarted => WorkflowTransitionSource::Unstarted,
+            DefinitionTransitionSource::Stage(stage) => {
+                WorkflowTransitionSource::Stage(WorkflowStage(stage))
+            }
+        }
+    }
+
+    #[must_use]
+    pub(super) const fn predicate(&self) -> WorkflowTransitionPredicate {
+        match self.predicate {
+            DefinitionTransitionPredicate::Always => WorkflowTransitionPredicate::Always,
+            DefinitionTransitionPredicate::NoPublishedSnapshot => {
+                WorkflowTransitionPredicate::NoPublishedSnapshot
+            }
+            DefinitionTransitionPredicate::PublishedSnapshot => {
+                WorkflowTransitionPredicate::PublishedSnapshot
+            }
+            DefinitionTransitionPredicate::CandidatePublished => {
+                WorkflowTransitionPredicate::CandidatePublished
+            }
+            DefinitionTransitionPredicate::CandidateAccepted => {
+                WorkflowTransitionPredicate::CandidateAccepted
+            }
+            DefinitionTransitionPredicate::AllActiveActionsAccepted => {
+                WorkflowTransitionPredicate::AllActiveActionsAccepted
+            }
+            DefinitionTransitionPredicate::PreservedExecutionAccepted => {
+                WorkflowTransitionPredicate::PreservedExecutionAccepted
+            }
+            DefinitionTransitionPredicate::PreservedExecutionNotAccepted => {
+                WorkflowTransitionPredicate::PreservedExecutionNotAccepted
+            }
+            DefinitionTransitionPredicate::ProjectBoundaryAccepted => {
+                WorkflowTransitionPredicate::ProjectBoundaryAccepted
+            }
+            DefinitionTransitionPredicate::AcceptedSnapshotAndReplacementPublished => {
+                WorkflowTransitionPredicate::AcceptedSnapshotAndReplacementPublished
+            }
+            DefinitionTransitionPredicate::InterruptedStage(stage) => {
+                WorkflowTransitionPredicate::InterruptedStage(WorkflowStage(stage))
+            }
+            DefinitionTransitionPredicate::ObservedStage(stage) => {
+                WorkflowTransitionPredicate::ObservedStage(WorkflowStage(stage))
+            }
+            DefinitionTransitionPredicate::DirectReopenValidated => {
+                WorkflowTransitionPredicate::DirectReopenValidated
+            }
+        }
+    }
+
+    #[must_use]
+    pub(super) const fn destination(&self) -> WorkflowTransitionDestination {
+        match self.destination {
+            DefinitionTransitionDestination::Stay => WorkflowTransitionDestination::Stay,
+            DefinitionTransitionDestination::Stage(stage) => {
+                WorkflowTransitionDestination::Stage(WorkflowStage(stage))
+            }
+        }
     }
 }
 
@@ -1812,6 +1957,73 @@ fn production_stage_ids() -> Value {
 
 static ACTIVE_WORKFLOW: OnceLock<Result<WorkflowDefinition, WorkflowDefinitionError>> =
     OnceLock::new();
+
+#[cfg(test)]
+pub(super) fn declarative_consumer_fixture(include_boundary_stage: bool) -> WorkflowDefinition {
+    let fixture_stage = AuthoredStageId::new("fixture_boundary_review");
+    let mut stages = vec![PRODUCTION_STAGES[3], PRODUCTION_STAGES[10]];
+    let implementation_destination = if include_boundary_stage {
+        stages.insert(
+            1,
+            AuthoredStageDefinition {
+                stage: fixture_stage,
+                active_project_stage: fixture_stage,
+                engine_primitive: EnginePrimitive::BoundaryReview,
+                action: action(
+                    Activation::AcceptedPlanningSnapshot,
+                    TargetSelector::EveryCycle,
+                    CoordinationRole::Reviewer,
+                    ActionKind::Review,
+                    6,
+                    DependencySelector::DescendantTasks,
+                ),
+                review_kind: ReviewKind::Boundary,
+                submission_policy: SubmissionPolicy::NormalRelease,
+                invalidation_class: InvalidationClass::Boundary,
+                terminal: false,
+            },
+        );
+        fixture_stage
+    } else {
+        authored_stage(LifecycleStage::Complete)
+    };
+    let mut transitions = vec![
+        route(
+            TransitionSource::Unstarted,
+            TransitionTrigger::ProjectStarted,
+            TransitionPredicate::NoPublishedSnapshot,
+            TransitionDestination::Stage(LifecycleStage::Implementation),
+            false,
+        ),
+        route(
+            TransitionSource::Unstarted,
+            TransitionTrigger::ProjectStarted,
+            TransitionPredicate::PublishedSnapshot,
+            TransitionDestination::Stage(LifecycleStage::Implementation),
+            false,
+        ),
+        AuthoredTransitionDefinition {
+            source: AuthoredTransitionSource::Stage(authored_stage(LifecycleStage::Implementation)),
+            trigger: TransitionTrigger::StageAccepted,
+            predicate: AuthoredTransitionPredicate::ProjectBoundaryAccepted,
+            destination: AuthoredTransitionDestination::Stage(implementation_destination),
+            recovery: false,
+        },
+    ];
+    if include_boundary_stage {
+        transitions.push(AuthoredTransitionDefinition {
+            source: AuthoredTransitionSource::Stage(fixture_stage),
+            trigger: TransitionTrigger::StageAccepted,
+            predicate: AuthoredTransitionPredicate::AllActiveActionsAccepted,
+            destination: AuthoredTransitionDestination::Stage(authored_stage(
+                LifecycleStage::Complete,
+            )),
+            recovery: false,
+        });
+    }
+    WorkflowDefinition::validate("fixture_consumer_v1", stages, transitions)
+        .expect("declarative consumer fixture is valid")
+}
 
 pub(super) fn active_workflow()
 -> Result<&'static WorkflowDefinition, &'static WorkflowDefinitionError> {

@@ -12,7 +12,7 @@ use super::sha256;
 
 use super::{
     check_policy::{AcceptedCheckPolicy, CheckDisposition},
-    domain::{Body, ContextDigest, CoordinationRole, LifecycleStage, SectionKind, WorkspaceId},
+    domain::{Body, ContextDigest, CoordinationRole, SectionKind, WorkspaceId},
     git_span::AssignmentGitBasis,
     lifecycle::{ActionRecord, StoredActionKind, dependency_edges_from_body},
     path::{EntityKind, HierarchyPath},
@@ -21,6 +21,7 @@ use super::{
         RepositoryBasisView, ReturnContract, SectionKindInput, SequenceReviewCandidateView,
     },
     store::CoordinationStore,
+    workflow::{EnginePrimitive, ReviewKind, TargetSelector, active_workflow},
 };
 
 #[derive(Debug)]
@@ -206,11 +207,19 @@ pub(super) async fn compile_prompt(
         let evidence = store
             .git_evidence(workspace_id, &action.target_path)
             .await?;
-        Some(if action.stage == LifecycleStage::TaskReview {
-            evidence.direct
-        } else {
-            evidence.recursive
-        })
+        Some(
+            if active_workflow()
+                .ok()
+                .and_then(|workflow| workflow.action(action.stage))
+                .is_some_and(|definition| {
+                    definition.target_selector == TargetSelector::CompletedTask
+                })
+            {
+                evidence.direct
+            } else {
+                evidence.recursive
+            },
+        )
     } else {
         None
     };
@@ -294,9 +303,10 @@ async fn planning_context_selection(
     action: &ActionRecord,
     snapshot_id: &str,
 ) -> Result<PlanningContextSelection, PromptError> {
-    if action.role == CoordinationRole::Coordinator
-        && action.action == StoredActionKind::Author
-        && action.stage == LifecycleStage::AuthoredPlanning
+    if active_workflow()
+        .ok()
+        .and_then(|workflow| workflow.stage(action.stage))
+        .is_some_and(|stage| stage.engine_primitive == EnginePrimitive::PlanningAuthoring)
         && !snapshot_has_revisions(connection, workspace_id, snapshot_id).await?
     {
         return finish_planning_context(Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -646,11 +656,14 @@ fn ancestors_inclusive(path: &HierarchyPath) -> Vec<HierarchyPath> {
     values
 }
 
-const fn complete_planning_scope(action: &ActionRecord) -> bool {
-    matches!(
-        action.stage,
-        LifecycleStage::AuthoredPlanning | LifecycleStage::PlanningReview
-    )
+fn complete_planning_scope(action: &ActionRecord) -> bool {
+    active_workflow()
+        .ok()
+        .and_then(|workflow| workflow.stage(action.stage))
+        .is_some_and(|stage| {
+            stage.engine_primitive == EnginePrimitive::PlanningAuthoring
+                || stage.review_kind == ReviewKind::Planning
+        })
 }
 
 const fn selected_kind(exact: bool, kind: SectionKind) -> bool {

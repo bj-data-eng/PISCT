@@ -2073,22 +2073,25 @@ pub enum CoordinatorPublishOperation {
 #[serde(transparent)]
 pub struct LifecycleStageInput(LifecycleStage);
 
-#[expect(
-    non_upper_case_globals,
-    reason = "compatibility names preserve existing request and view construction sites"
+#[cfg_attr(
+    test,
+    expect(
+        non_upper_case_globals,
+        reason = "compatibility names preserve existing request and view construction sites"
+    )
 )]
 impl LifecycleStageInput {
-    pub(crate) const Directive: Self = Self(LifecycleStage::Directive);
+    pub(super) const fn from_stage(stage: LifecycleStage) -> Self {
+        Self(stage)
+    }
+
+    #[cfg(test)]
     pub(crate) const AuthoredPlanning: Self = Self(LifecycleStage::AuthoredPlanning);
+    #[cfg(test)]
     pub(crate) const PlanningReview: Self = Self(LifecycleStage::PlanningReview);
+    #[cfg(test)]
     pub(crate) const Implementation: Self = Self(LifecycleStage::Implementation);
-    pub(crate) const TaskReview: Self = Self(LifecycleStage::TaskReview);
-    pub(crate) const HolisticCycleReview: Self = Self(LifecycleStage::HolisticCycleReview);
-    pub(crate) const InitiativeReview: Self = Self(LifecycleStage::InitiativeReview);
-    pub(crate) const ProjectReview: Self = Self(LifecycleStage::ProjectReview);
-    pub(crate) const GeneratedPlanningSnapshot: Self =
-        Self(LifecycleStage::GeneratedPlanningSnapshot);
-    pub(crate) const AuthorizedPublication: Self = Self(LifecycleStage::AuthorizedPublication);
+    #[cfg(test)]
     pub(crate) const Complete: Self = Self(LifecycleStage::Complete);
 }
 

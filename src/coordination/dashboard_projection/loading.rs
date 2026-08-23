@@ -28,6 +28,7 @@ use crate::coordination::{
     sha256,
     store::CoordinationStoreError,
     transaction_boundary::StoreSql as _,
+    workflow::active_workflow,
 };
 
 pub(super) struct FieldByteBudget {
@@ -1991,12 +1992,17 @@ async fn load_lifecycle_stages(
 }
 
 fn action_stage_is_current(project_stage: &str, action_stage: &str) -> bool {
-    project_stage == action_stage
-        || (project_stage == "implementation"
-            && matches!(
-                action_stage,
-                "task_review" | "holistic_cycle_review" | "initiative_review" | "project_review"
-            ))
+    if project_stage == action_stage {
+        return true;
+    }
+    active_workflow().is_ok_and(|workflow| {
+        let Some(project) = workflow.stage_named(project_stage) else {
+            return false;
+        };
+        workflow
+            .stage_named(action_stage)
+            .is_some_and(|action| action.active_project_stage() == project.active_project_stage())
+    })
 }
 
 fn current_review_level(path: &str) -> Result<&'static str, DashboardSnapshotError> {

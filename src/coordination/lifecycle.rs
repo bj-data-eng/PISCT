@@ -100,6 +100,12 @@ use super::{
     transaction_boundary::{
         MutationClassification, MutationProcedure, MutationTransaction, begin_deferred_read,
     },
+    workflow::{
+        ActionDefinition, Activation, DependencySelector, EnginePrimitive, ReviewKind,
+        StageDefinition, TargetSelector, TransitionTrigger, WorkflowDefinition, WorkflowStage,
+        WorkflowTransitionDestination, WorkflowTransitionPredicate, WorkflowTransitionSource,
+        active_workflow,
+    },
 };
 
 const OBSERVABILITY_ACTION_LIMIT: usize = 256;
@@ -2791,15 +2797,21 @@ fn validate_historical_boundary_accepted(
         accepted_implementation.state = StoredAssignmentState::Accepted;
         expected_derived.push(accepted_implementation);
     }
-    let expected_advance = (decision.action.stage == LifecycleStage::ProjectReview
+    let expected_advance = if decision.action.stage == LifecycleStage::ProjectReview
         && decision.action.action == StoredActionKind::Review
-        && decision.action.target_path.kind() == EntityKind::Project)
-        .then(|| LifecycleAdvance {
-            decision_id: String::new(),
-            from: LifecycleStage::Implementation,
-            to: LifecycleStage::GeneratedPlanningSnapshot,
-            basis_digest: decision.command.context_digest.clone(),
-        });
+        && decision.action.target_path.kind() == EntityKind::Project
+    {
+        let mut advance = required_workflow_advance(
+            LifecycleStage::Implementation,
+            TransitionTrigger::StageAccepted,
+            WorkflowTransitionPredicate::ProjectBoundaryAccepted,
+            decision.command.context_digest.clone(),
+        )?;
+        advance.decision_id.clear();
+        Some(advance)
+    } else {
+        None
+    };
     if expected_derived != decision.derived_actions
         || !lifecycle_advance_matches(
             decision.lifecycle_advance.as_ref(),
@@ -4578,7 +4590,17 @@ impl CoordinationStore {
         let execution = execution_binding_for_runtime(&transaction, &selected).await?;
         let snapshot =
             latest_published_snapshot_basis(&transaction, workspace_id, project_path).await?;
-        let (stage, actions) = match snapshot.as_ref() {
+        let startup_predicate = if snapshot.is_some() {
+            WorkflowTransitionPredicate::PublishedSnapshot
+        } else {
+            WorkflowTransitionPredicate::NoPublishedSnapshot
+        };
+        let stage =
+            workflow_destination(None, TransitionTrigger::ProjectStarted, startup_predicate)?
+                .ok_or_else(|| {
+                    LifecycleError::Corrupt("project-start transition cannot stay unstarted".into())
+                })?;
+        let actions = match snapshot.as_ref() {
             Some(snapshot) => {
                 let generation = next_action_generation(
                     &transaction,
@@ -4587,20 +4609,14 @@ impl CoordinationStore {
                     StoredActionKind::Review,
                 )
                 .await?;
-                (
-                    LifecycleStage::PlanningReview,
-                    vec![planning_review_action(
-                        workspace_id,
-                        project_path,
-                        generation,
-                        snapshot,
-                    )],
-                )
+                vec![planning_review_action(
+                    workspace_id,
+                    project_path,
+                    generation,
+                    snapshot,
+                )]
             }
-            None => (
-                LifecycleStage::AuthoredPlanning,
-                vec![authored_planning_action(workspace_id, project_path, None)],
-            ),
+            None => vec![authored_planning_action(workspace_id, project_path, None)],
         };
         let payload = RoleEventPayload::ProjectStarted {
             decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
@@ -5227,7 +5243,7 @@ impl CoordinationStore {
                    AND context.context_digest = ?
                    AND action.role = 'coordinator'
                    AND action.action_kind = 'author'
-                   AND action.lifecycle_stage IN ('authored_planning', 'reauthoring')
+                   AND action.lifecycle_stage = ?
                    AND action.state = 'checked_out'
                    AND action.invalidated_sequence IS NULL
                  ORDER BY action.workspace_id, action.precedence, action.action_id
@@ -5237,6 +5253,7 @@ impl CoordinationStore {
                     Value::Text(reference_path.to_string()),
                     Value::Integer(to_i64(reference_generation)?),
                     Value::Text(reference_context.as_str().to_owned()),
+                    Value::Text(LifecycleStage::AuthoredPlanning.as_str().to_owned()),
                 ],
             )
             .await?;
@@ -5799,12 +5816,12 @@ impl CoordinationStore {
             let lifecycle_advance = if action.state == StoredAssignmentState::Completed
                 && action.stage == LifecycleStage::AuthoredPlanning
             {
-                Some(LifecycleAdvance {
-                    decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
-                    from: LifecycleStage::AuthoredPlanning,
-                    to: LifecycleStage::PlanningReview,
-                    basis_digest: context_digest.clone(),
-                })
+                Some(required_workflow_advance(
+                    action.stage,
+                    TransitionTrigger::AuthoringCompleted,
+                    WorkflowTransitionPredicate::CandidatePublished,
+                    context_digest.clone(),
+                )?)
             } else {
                 lifecycle_advance_after(&transaction, &action, &derived_actions, context_digest)
                     .await?
@@ -6294,17 +6311,16 @@ impl CoordinationStore {
             let observed = project_stage(&transaction, workspace_id, &action.project_path)
                 .await?
                 .ok_or_else(|| LifecycleError::NotStarted(action.project_path.clone()))?;
-            let lifecycle_rewind = (!matches!(
-                observed,
-                LifecycleStage::Implementation | LifecycleStage::PlanningReview
-            ))
-            .then(|| LifecycleAdvance {
-                decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
-                from: observed,
-                to: LifecycleStage::Implementation,
-                basis_digest: ContextDigest::parse(sha256::digest_hex(receipt_id.as_bytes()))
-                    .expect("sha256 helper emits a context digest"),
-            });
+            let lifecycle_rewind = if observed == LifecycleStage::PlanningReview {
+                None
+            } else {
+                recovery_rewind_advance(
+                    observed,
+                    TransitionTrigger::BoundaryChangesRequested,
+                    ContextDigest::parse(sha256::digest_hex(receipt_id.as_bytes()))
+                        .expect("sha256 helper emits a context digest"),
+                )?
+            };
             let workspace_cursor = role_cursor(&transaction, workspace_id)
                 .await?
                 .checked_add(1)
@@ -6472,16 +6488,15 @@ impl CoordinationStore {
                         interrupted_stage,
                     )
                     .await?;
-                    let lifecycle_resume = LifecycleAdvance {
-                        decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
-                        from: LifecycleStage::PlanningReview,
-                        to: interrupted_stage,
-                        basis_digest: candidate_review_basis_digest(
+                    let lifecycle_resume = planning_review_resume_advance(
+                        interrupted_stage,
+                        TransitionTrigger::PlanningReviewReturned,
+                        candidate_review_basis_digest(
                             planning_state.accepted.as_ref(),
                             &candidate_snapshot,
                             "returned",
                         ),
-                    };
+                    )?;
                     let payload = RoleEventPayload::PlanningSnapshotReturned {
                         action: action.clone(),
                         accepted_snapshot: planning_state.accepted,
@@ -6540,16 +6555,14 @@ impl CoordinationStore {
                         &reconciliation.replacement_actions,
                     )
                     .await?;
-                    let lifecycle_advance = LifecycleAdvance {
-                        decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
-                        from: LifecycleStage::PlanningReview,
-                        to: next_stage,
-                        basis_digest: candidate_review_basis_digest(
+                    let lifecycle_advance = planning_review_acceptance_advance(
+                        next_stage,
+                        candidate_review_basis_digest(
                             planning_state.accepted.as_ref(),
                             &candidate_snapshot,
                             "accepted",
                         ),
-                    };
+                    )?;
                     let payload = RoleEventPayload::PlanningSnapshotAccepted {
                         action: action.clone(),
                         prior_accepted_snapshot: planning_state.accepted,
@@ -6726,17 +6739,16 @@ impl CoordinationStore {
             let observed = project_stage(&transaction, workspace_id, &accepted.project_path)
                 .await?
                 .ok_or_else(|| LifecycleError::NotStarted(accepted.project_path.clone()))?;
-            let lifecycle_rewind = (!matches!(
-                observed,
-                LifecycleStage::Implementation | LifecycleStage::PlanningReview
-            ))
-            .then(|| LifecycleAdvance {
-                decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
-                from: observed,
-                to: LifecycleStage::Implementation,
-                basis_digest: ContextDigest::parse(sha256::digest_hex(reason.as_bytes()))
-                    .expect("sha256 helper emits a context digest"),
-            });
+            let lifecycle_rewind = if observed == LifecycleStage::PlanningReview {
+                None
+            } else {
+                recovery_rewind_advance(
+                    observed,
+                    TransitionTrigger::AcceptedTaskReviewReopened,
+                    ContextDigest::parse(sha256::digest_hex(reason.as_bytes()))
+                        .expect("sha256 helper emits a context digest"),
+                )?
+            };
             for assignment_id in &released_assignment_ids {
                 release_git_reservation_in_transaction(
                     &transaction,
@@ -6850,16 +6862,15 @@ impl CoordinationStore {
                 )
                 .await?;
                 let accepted_snapshot = planning_state.accepted;
-                let lifecycle_resume = LifecycleAdvance {
-                    decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
-                    from: LifecycleStage::PlanningReview,
-                    to: interrupted_stage,
-                    basis_digest: candidate_review_basis_digest(
+                let lifecycle_resume = planning_review_resume_advance(
+                    interrupted_stage,
+                    TransitionTrigger::PlanningFindingCorrected,
+                    candidate_review_basis_digest(
                         accepted_snapshot.as_ref(),
                         &candidate_snapshot,
                         "returned",
                     ),
-                };
+                )?;
                 Some(Box::new(PlanningReviewCorrection {
                     action,
                     accepted_snapshot,
@@ -9527,12 +9538,12 @@ async fn planning_candidate_review_contract(
     .await?;
     Ok((
         planning_review_action(workspace_id, project_path, generation, candidate_snapshot),
-        LifecycleAdvance {
-            decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
-            from: LifecycleStage::Implementation,
-            to: LifecycleStage::PlanningReview,
-            basis_digest: reconciliation_basis_digest(accepted_snapshot, candidate_snapshot),
-        },
+        required_workflow_advance(
+            LifecycleStage::Implementation,
+            TransitionTrigger::ReplanningRequested,
+            WorkflowTransitionPredicate::AcceptedSnapshotAndReplacementPublished,
+            reconciliation_basis_digest(accepted_snapshot, candidate_snapshot),
+        )?,
     ))
 }
 
@@ -9632,161 +9643,141 @@ async fn insert_lifecycle_advance(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the complete precedence graph is seeded together to keep ordering auditable"
-)]
 async fn seed_planned_actions(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     project_path: &HierarchyPath,
     snapshot: &SnapshotBasis,
 ) -> Result<Vec<ActionRecord>, LifecycleError> {
-    let planning_review_generation = next_action_generation(
-        connection,
-        workspace_id,
-        project_path,
-        StoredActionKind::Review,
-    )
-    .await?;
-    let mut actions = vec![planning_review_action(
-        workspace_id,
-        project_path,
-        planning_review_generation,
-        snapshot,
-    )];
+    let workflow = active_workflow()
+        .map_err(|error| LifecycleError::Corrupt(format!("invalid active workflow: {error}")))?;
     let tasks = project_task_paths(connection, workspace_id, project_path, &snapshot.id).await?;
     let dependency_edges =
         recorded_dependencies(connection, workspace_id, &snapshot.id, &tasks).await?;
-    for task in &tasks {
-        let dependencies = dependency_edges
-            .iter()
-            .filter_map(|(target, dependency)| (target == task).then_some(dependency.clone()))
-            .collect();
-        let generation =
-            next_action_generation(connection, workspace_id, task, StoredActionKind::Implement)
-                .await?;
-        actions.push(new_action(
-            workspace_id,
-            project_path,
-            task,
-            generation,
-            CoordinationRole::Worker,
-            StoredActionKind::Implement,
-            LifecycleStage::Implementation,
-            5,
-            Some(snapshot.id.clone()),
-            Some(snapshot.digest.clone()),
-            dependencies,
-        ));
-    }
     let cycles = tasks
         .iter()
         .filter_map(HierarchyPath::parent)
         .collect::<BTreeSet<_>>();
-    for cycle in &cycles {
-        let dependencies = tasks
-            .iter()
-            .filter(|task| task.is_descendant_of(cycle))
-            .cloned()
-            .collect();
-        let generation =
-            next_action_generation(connection, workspace_id, cycle, StoredActionKind::Review)
-                .await?;
-        actions.push(new_action(
-            workspace_id,
-            project_path,
-            cycle,
-            generation,
-            CoordinationRole::Reviewer,
-            StoredActionKind::Review,
-            LifecycleStage::HolisticCycleReview,
-            6,
-            Some(snapshot.id.clone()),
-            Some(snapshot.digest.clone()),
-            dependencies,
-        ));
-    }
     let initiatives = cycles
         .iter()
         .filter_map(|cycle| cycle.parent().and_then(|sequence| sequence.parent()))
         .collect::<BTreeSet<_>>();
-    for initiative in &initiatives {
-        let cycle_dependencies = cycles
-            .iter()
-            .filter(|cycle| cycle.is_descendant_of(initiative))
-            .cloned()
-            .collect();
-        let review_generation = next_action_generation(
-            connection,
-            workspace_id,
-            initiative,
-            StoredActionKind::Review,
-        )
-        .await?;
-        actions.push(new_action(
-            workspace_id,
-            project_path,
-            initiative,
-            review_generation,
-            CoordinationRole::Reviewer,
-            StoredActionKind::Review,
-            LifecycleStage::InitiativeReview,
-            7,
-            Some(snapshot.id.clone()),
-            Some(snapshot.digest.clone()),
-            cycle_dependencies,
-        ));
-    }
-    // The project planning review and the project boundary review share the
-    // same path and action kind. Reserve the next distinct generation for the
-    // latter while constructing this single atomic seed batch.
-    let project_review_generation = planning_review_generation
-        .checked_add(1)
-        .ok_or_else(|| LifecycleError::Corrupt("project review generation overflow".into()))?;
-    actions.push(new_action(
-        workspace_id,
-        project_path,
-        project_path,
-        project_review_generation,
-        CoordinationRole::Reviewer,
-        StoredActionKind::Review,
-        LifecycleStage::ProjectReview,
-        8,
-        Some(snapshot.id.clone()),
-        Some(snapshot.digest.clone()),
-        initiatives.into_iter().collect(),
-    ));
-    let project_review_dependency = vec![project_path.clone()];
-    for (action, stage, precedence) in [
-        (
-            StoredActionKind::Generate,
-            LifecycleStage::GeneratedPlanningSnapshot,
-            9,
-        ),
-        (
-            StoredActionKind::Publish,
-            LifecycleStage::AuthorizedPublication,
-            10,
-        ),
-    ] {
-        let generation =
-            next_action_generation(connection, workspace_id, project_path, action).await?;
-        actions.push(new_action(
-            workspace_id,
-            project_path,
-            project_path,
-            generation,
-            CoordinationRole::Coordinator,
-            action,
-            stage,
-            precedence,
-            Some(snapshot.id.clone()),
-            Some(snapshot.digest.clone()),
-            project_review_dependency.clone(),
-        ));
+    let mut actions = Vec::new();
+    let mut reserved_project_review_generation = None;
+    for stage in accepted_planning_action_definitions(workflow) {
+        let definition = stage.action.expect("filtered action definition");
+        let stored_action = stored_action_kind(definition.action_kind);
+        let stage_id = stage.stage().lifecycle_stage().ok_or_else(|| {
+            LifecycleError::Corrupt(format!(
+                "active workflow stage '{}' is not a production lifecycle stage",
+                stage.stage().as_str()
+            ))
+        })?;
+        let targets = match definition.target_selector {
+            TargetSelector::Project => vec![project_path.clone()],
+            TargetSelector::EveryTask => tasks.clone(),
+            TargetSelector::EveryCycle => cycles.iter().cloned().collect(),
+            TargetSelector::EveryInitiative => initiatives.iter().cloned().collect(),
+            TargetSelector::CompletedTask => {
+                return Err(LifecycleError::Corrupt(
+                    "completed-task action activated during planning seed".into(),
+                ));
+            }
+        };
+        for target in targets {
+            let dependencies = match definition.dependency_selector {
+                DependencySelector::None => Vec::new(),
+                DependencySelector::DeclaredTaskPredecessors => dependency_edges
+                    .iter()
+                    .filter_map(|(candidate, dependency)| {
+                        (candidate == &target).then_some(dependency.clone())
+                    })
+                    .collect(),
+                DependencySelector::DescendantTasks => tasks
+                    .iter()
+                    .filter(|task| task.is_descendant_of(&target))
+                    .cloned()
+                    .collect(),
+                DependencySelector::DescendantCycles => cycles
+                    .iter()
+                    .filter(|cycle| cycle.is_descendant_of(&target))
+                    .cloned()
+                    .collect(),
+                DependencySelector::DescendantInitiatives => initiatives
+                    .iter()
+                    .filter(|initiative| initiative.is_descendant_of(&target))
+                    .cloned()
+                    .collect(),
+                DependencySelector::ProjectBoundary => vec![project_path.clone()],
+                DependencySelector::SameTaskImplementation => {
+                    return Err(LifecycleError::Corrupt(
+                        "same-task action activated during planning seed".into(),
+                    ));
+                }
+            };
+            let generation = if target == *project_path
+                && stored_action == StoredActionKind::Review
+                && definition.dependency_selector == DependencySelector::DescendantInitiatives
+            {
+                reserved_project_review_generation.ok_or_else(|| {
+                    LifecycleError::Corrupt(
+                        "project boundary review lacks planning-review generation authority".into(),
+                    )
+                })?
+            } else {
+                let generation =
+                    next_action_generation(connection, workspace_id, &target, stored_action)
+                        .await?;
+                if target == *project_path
+                    && stored_action == StoredActionKind::Review
+                    && definition.dependency_selector == DependencySelector::None
+                {
+                    reserved_project_review_generation =
+                        Some(generation.checked_add(1).ok_or_else(|| {
+                            LifecycleError::Corrupt("project review generation overflow".into())
+                        })?);
+                }
+                generation
+            };
+            actions.push(new_action(
+                workspace_id,
+                project_path,
+                &target,
+                generation,
+                definition.role,
+                stored_action,
+                stage_id,
+                u32::from(definition.precedence),
+                Some(snapshot.id.clone()),
+                Some(snapshot.digest.clone()),
+                dependencies,
+            ));
+        }
     }
     Ok(actions)
+}
+
+fn accepted_planning_action_definitions(workflow: &WorkflowDefinition) -> Vec<&StageDefinition> {
+    workflow
+        .stages()
+        .iter()
+        .filter(|stage| {
+            stage
+                .action
+                .is_some_and(|action| action.activation == Activation::AcceptedPlanningSnapshot)
+        })
+        .collect()
+}
+
+const fn stored_action_kind(action: ActionKind) -> StoredActionKind {
+    match action {
+        ActionKind::Author => StoredActionKind::Author,
+        ActionKind::Implement => StoredActionKind::Implement,
+        ActionKind::Review => StoredActionKind::Review,
+        ActionKind::Verify => StoredActionKind::Verify,
+        ActionKind::Generate => StoredActionKind::Generate,
+        ActionKind::Publish => StoredActionKind::Publish,
+    }
 }
 
 fn planning_review_action(
@@ -9795,15 +9786,12 @@ fn planning_review_action(
     generation: u64,
     snapshot: &SnapshotBasis,
 ) -> ActionRecord {
-    new_action(
+    new_defined_action(
         workspace_id,
         project_path,
         project_path,
         generation,
-        CoordinationRole::Reviewer,
-        StoredActionKind::Review,
         LifecycleStage::PlanningReview,
-        3,
         Some(snapshot.id.clone()),
         Some(snapshot.digest.clone()),
         Vec::new(),
@@ -9863,15 +9851,12 @@ fn authored_planning_action(
         },
         |basis| (basis.id.clone(), basis.digest.clone()),
     );
-    new_action(
+    new_defined_action(
         workspace_id,
         project_path,
         project_path,
         1,
-        CoordinationRole::Coordinator,
-        StoredActionKind::Author,
         LifecycleStage::AuthoredPlanning,
-        2,
         Some(snapshot_id),
         Some(snapshot_digest),
         Vec::new(),
@@ -10987,16 +10972,50 @@ fn new_action(
     }
 }
 
-fn review_action(completed: &ActionRecord) -> ActionRecord {
+fn definition_action(stage: LifecycleStage) -> ActionDefinition {
+    active_workflow()
+        .expect("service startup validates the active workflow")
+        .action(stage)
+        .expect("validated action stage has one action definition")
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "definition-backed action construction retains complete snapshot authority"
+)]
+fn new_defined_action(
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    target_path: &HierarchyPath,
+    generation: u64,
+    stage: LifecycleStage,
+    planning_snapshot_id: Option<PlanningSnapshotId>,
+    planning_snapshot_digest: Option<ContentDigest>,
+    dependencies: Vec<HierarchyPath>,
+) -> ActionRecord {
+    let definition = definition_action(stage);
     new_action(
+        workspace_id,
+        project_path,
+        target_path,
+        generation,
+        definition.role,
+        stored_action_kind(definition.action_kind),
+        stage,
+        u32::from(definition.precedence),
+        planning_snapshot_id,
+        planning_snapshot_digest,
+        dependencies,
+    )
+}
+
+fn review_action(completed: &ActionRecord) -> ActionRecord {
+    new_defined_action(
         &completed.workspace_id,
         &completed.project_path,
         &completed.target_path,
         completed.generation,
-        CoordinationRole::Reviewer,
-        StoredActionKind::Review,
         LifecycleStage::TaskReview,
-        4,
         completed.planning_snapshot_id.clone(),
         completed.planning_snapshot_digest.clone(),
         Vec::new(),
@@ -11004,15 +11023,10 @@ fn review_action(completed: &ActionRecord) -> ActionRecord {
 }
 
 fn is_boundary_review(action: &ActionRecord) -> bool {
-    action.role == CoordinationRole::Reviewer
-        && action.action == StoredActionKind::Review
-        && matches!(
-            action.stage,
-            LifecycleStage::TaskReview
-                | LifecycleStage::HolisticCycleReview
-                | LifecycleStage::InitiativeReview
-                | LifecycleStage::ProjectReview
-        )
+    active_workflow()
+        .ok()
+        .and_then(|workflow| workflow.stage(action.stage))
+        .is_some_and(|stage| stage.review_kind == ReviewKind::Boundary)
 }
 
 fn normalize_boundary_changes_command(
@@ -12456,17 +12470,19 @@ fn action_is_current_for_project_stage(
     project_stage: LifecycleStage,
     action_stage: LifecycleStage,
 ) -> bool {
-    project_stage == action_stage
-        || matches!(
-            (project_stage, action_stage),
-            (
-                LifecycleStage::Implementation,
-                LifecycleStage::TaskReview
-                    | LifecycleStage::HolisticCycleReview
-                    | LifecycleStage::InitiativeReview
-                    | LifecycleStage::ProjectReview
-            )
-        )
+    active_workflow().is_ok_and(|workflow| {
+        action_is_current_for_project_stage_in(workflow, project_stage.into(), action_stage.into())
+    })
+}
+
+fn action_is_current_for_project_stage_in(
+    workflow: &WorkflowDefinition,
+    project_stage: WorkflowStage,
+    action_stage: WorkflowStage,
+) -> bool {
+    workflow
+        .stage_named(action_stage.as_str())
+        .is_some_and(|stage| stage.active_project_stage() == project_stage)
 }
 
 async fn validate_assignment_identity(
@@ -12597,10 +12613,18 @@ async fn lifecycle_advance_after(
         && action.target_path.kind() == EntityKind::Project
         && action.state == StoredAssignmentState::Accepted
     {
+        let to = workflow_destination(
+            Some(observed),
+            TransitionTrigger::StageAccepted,
+            WorkflowTransitionPredicate::ProjectBoundaryAccepted,
+        )?
+        .ok_or_else(|| {
+            LifecycleError::Corrupt("accepted project boundary transition cannot stay".into())
+        })?;
         return Ok(Some(LifecycleAdvance {
             decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
             from: observed,
-            to: LifecycleStage::GeneratedPlanningSnapshot,
+            to,
             basis_digest: basis_digest.clone(),
         }));
     }
@@ -12641,14 +12665,38 @@ async fn lifecycle_advance_after(
     if !ready {
         return Ok(None);
     }
-    let next = if observed == LifecycleStage::PlanningReview
-        && execution_actions_are_accepted(&projected)
-    {
-        Some(LifecycleStage::HolisticCycleReview)
+    let (trigger, predicate) = if observed == LifecycleStage::PlanningReview {
+        (
+            TransitionTrigger::StageAccepted,
+            if execution_actions_are_accepted(&projected) {
+                WorkflowTransitionPredicate::PreservedExecutionAccepted
+            } else {
+                WorkflowTransitionPredicate::PreservedExecutionNotAccepted
+            },
+        )
     } else {
-        next_lifecycle_stage(observed)
+        let primitive = active_workflow()
+            .map_err(|error| LifecycleError::Corrupt(format!("invalid active workflow: {error}")))?
+            .stage(observed)
+            .ok_or_else(|| LifecycleError::Corrupt("observed stage is not registered".into()))?
+            .engine_primitive;
+        match primitive {
+            EnginePrimitive::PlanningAuthoring => (
+                TransitionTrigger::AuthoringCompleted,
+                WorkflowTransitionPredicate::CandidatePublished,
+            ),
+            EnginePrimitive::PlanningGeneration | EnginePrimitive::Publication => (
+                TransitionTrigger::StageAccepted,
+                WorkflowTransitionPredicate::AllActiveActionsAccepted,
+            ),
+            EnginePrimitive::Symbolic
+            | EnginePrimitive::PlanningReview
+            | EnginePrimitive::TaskImplementation
+            | EnginePrimitive::BoundaryReview
+            | EnginePrimitive::Terminal => return Ok(None),
+        }
     };
-    let Some(next) = next else {
+    let Some(next) = workflow_destination(Some(observed), trigger, predicate)? else {
         return Ok(None);
     };
     Ok(Some(LifecycleAdvance {
@@ -12686,19 +12734,145 @@ fn replace_projected_action(actions: &mut Vec<ActionRecord>, replacement: &Actio
     }
 }
 
-const fn next_lifecycle_stage(stage: LifecycleStage) -> Option<LifecycleStage> {
-    match stage {
-        LifecycleStage::Directive => Some(LifecycleStage::AuthoredPlanning),
-        LifecycleStage::AuthoredPlanning => Some(LifecycleStage::PlanningReview),
-        LifecycleStage::PlanningReview => Some(LifecycleStage::Implementation),
-        LifecycleStage::Implementation => Some(LifecycleStage::HolisticCycleReview),
-        LifecycleStage::TaskReview => Some(LifecycleStage::HolisticCycleReview),
-        LifecycleStage::HolisticCycleReview => Some(LifecycleStage::InitiativeReview),
-        LifecycleStage::InitiativeReview => Some(LifecycleStage::ProjectReview),
-        LifecycleStage::ProjectReview => Some(LifecycleStage::GeneratedPlanningSnapshot),
-        LifecycleStage::GeneratedPlanningSnapshot => Some(LifecycleStage::AuthorizedPublication),
-        LifecycleStage::AuthorizedPublication => Some(LifecycleStage::Complete),
-        LifecycleStage::Complete => None,
+pub(in crate::coordination::lifecycle) fn workflow_destination(
+    source: Option<LifecycleStage>,
+    trigger: TransitionTrigger,
+    predicate: WorkflowTransitionPredicate,
+) -> Result<Option<LifecycleStage>, LifecycleError> {
+    let workflow = active_workflow()
+        .map_err(|error| LifecycleError::Corrupt(format!("invalid active workflow: {error}")))?;
+    let source = source.map_or(WorkflowTransitionSource::Unstarted, |stage| {
+        WorkflowTransitionSource::Stage(stage.into())
+    });
+    match workflow.transition_destination(source, trigger, predicate) {
+        Some(WorkflowTransitionDestination::Stay) => Ok(None),
+        Some(WorkflowTransitionDestination::Stage(destination)) => {
+            destination.lifecycle_stage().map(Some).ok_or_else(|| {
+                LifecycleError::Corrupt(format!(
+                    "active transition destination '{}' is not a production lifecycle stage",
+                    destination.as_str()
+                ))
+            })
+        }
+        None => Err(LifecycleError::Corrupt(format!(
+            "active workflow has no {trigger:?} transition for the observed source"
+        ))),
+    }
+}
+
+fn required_workflow_advance(
+    from: LifecycleStage,
+    trigger: TransitionTrigger,
+    predicate: WorkflowTransitionPredicate,
+    basis_digest: ContextDigest,
+) -> Result<LifecycleAdvance, LifecycleError> {
+    let to = workflow_destination(Some(from), trigger, predicate)?.ok_or_else(|| {
+        LifecycleError::Corrupt(format!(
+            "{trigger:?} unexpectedly selected a stay transition"
+        ))
+    })?;
+    Ok(LifecycleAdvance {
+        decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
+        from,
+        to,
+        basis_digest,
+    })
+}
+
+fn planning_review_resume_advance(
+    interrupted_stage: LifecycleStage,
+    trigger: TransitionTrigger,
+    basis_digest: ContextDigest,
+) -> Result<LifecycleAdvance, LifecycleError> {
+    required_workflow_advance(
+        LifecycleStage::PlanningReview,
+        trigger,
+        WorkflowTransitionPredicate::InterruptedStage(interrupted_stage.into()),
+        basis_digest,
+    )
+}
+
+fn planning_review_acceptance_advance(
+    next_stage: LifecycleStage,
+    basis_digest: ContextDigest,
+) -> Result<LifecycleAdvance, LifecycleError> {
+    let (trigger, predicate) = if next_stage == LifecycleStage::Implementation {
+        (
+            TransitionTrigger::PlanningReviewAccepted,
+            WorkflowTransitionPredicate::CandidateAccepted,
+        )
+    } else {
+        (
+            TransitionTrigger::StageAccepted,
+            WorkflowTransitionPredicate::PreservedExecutionAccepted,
+        )
+    };
+    let advance = required_workflow_advance(
+        LifecycleStage::PlanningReview,
+        trigger,
+        predicate,
+        basis_digest,
+    )?;
+    if advance.to != next_stage {
+        return Err(LifecycleError::Corrupt(
+            "planning acceptance calculation conflicts with active workflow".into(),
+        ));
+    }
+    Ok(advance)
+}
+
+fn recovery_rewind_advance(
+    observed: LifecycleStage,
+    trigger: TransitionTrigger,
+    basis_digest: ContextDigest,
+) -> Result<Option<LifecycleAdvance>, LifecycleError> {
+    let destination = workflow_destination(
+        Some(observed),
+        trigger,
+        WorkflowTransitionPredicate::ObservedStage(observed.into()),
+    )?;
+    Ok(destination.map(|to| LifecycleAdvance {
+        decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
+        from: observed,
+        to,
+        basis_digest,
+    }))
+}
+
+#[cfg(test)]
+fn next_lifecycle_stage_in(
+    workflow: &WorkflowDefinition,
+    stage: WorkflowStage,
+) -> Option<WorkflowStage> {
+    let definition = workflow.stage_named(stage.as_str())?;
+    let (trigger, predicate) = match definition.engine_primitive {
+        EnginePrimitive::PlanningAuthoring => (
+            TransitionTrigger::AuthoringCompleted,
+            WorkflowTransitionPredicate::CandidatePublished,
+        ),
+        EnginePrimitive::PlanningReview => (
+            TransitionTrigger::StageAccepted,
+            WorkflowTransitionPredicate::PreservedExecutionNotAccepted,
+        ),
+        EnginePrimitive::TaskImplementation => (
+            TransitionTrigger::StageAccepted,
+            WorkflowTransitionPredicate::ProjectBoundaryAccepted,
+        ),
+        EnginePrimitive::BoundaryReview
+        | EnginePrimitive::PlanningGeneration
+        | EnginePrimitive::Publication => (
+            TransitionTrigger::StageAccepted,
+            WorkflowTransitionPredicate::AllActiveActionsAccepted,
+        ),
+        EnginePrimitive::Symbolic | EnginePrimitive::Terminal => return None,
+    };
+    match workflow.transition_destination(
+        WorkflowTransitionSource::Stage(stage),
+        trigger,
+        predicate,
+    )? {
+        WorkflowTransitionDestination::Stay => None,
+        WorkflowTransitionDestination::Stage(destination) => Some(destination),
     }
 }
 
@@ -13908,36 +14082,12 @@ fn parse_role(value: &str) -> Result<CoordinationRole, LifecycleError> {
 }
 
 pub(super) const fn stage_text(stage: LifecycleStage) -> &'static str {
-    match stage {
-        LifecycleStage::Directive => "directive",
-        LifecycleStage::AuthoredPlanning => "authored_planning",
-        LifecycleStage::PlanningReview => "planning_review",
-        LifecycleStage::Implementation => "implementation",
-        LifecycleStage::TaskReview => "task_review",
-        LifecycleStage::HolisticCycleReview => "holistic_cycle_review",
-        LifecycleStage::InitiativeReview => "initiative_review",
-        LifecycleStage::ProjectReview => "project_review",
-        LifecycleStage::GeneratedPlanningSnapshot => "generated_planning_snapshot",
-        LifecycleStage::AuthorizedPublication => "authorized_publication",
-        LifecycleStage::Complete => "complete",
-    }
+    stage.as_str()
 }
 
 pub(super) fn parse_stage(value: &str) -> Result<LifecycleStage, LifecycleError> {
-    match value {
-        "directive" => Ok(LifecycleStage::Directive),
-        "authored_planning" => Ok(LifecycleStage::AuthoredPlanning),
-        "planning_review" => Ok(LifecycleStage::PlanningReview),
-        "implementation" => Ok(LifecycleStage::Implementation),
-        "task_review" => Ok(LifecycleStage::TaskReview),
-        "holistic_cycle_review" => Ok(LifecycleStage::HolisticCycleReview),
-        "initiative_review" => Ok(LifecycleStage::InitiativeReview),
-        "project_review" => Ok(LifecycleStage::ProjectReview),
-        "generated_planning_snapshot" => Ok(LifecycleStage::GeneratedPlanningSnapshot),
-        "authorized_publication" => Ok(LifecycleStage::AuthorizedPublication),
-        "complete" => Ok(LifecycleStage::Complete),
-        _ => Err(LifecycleError::Corrupt(format!("unknown stage '{value}'"))),
-    }
+    LifecycleStage::parse(value)
+        .map_err(|_| LifecycleError::Corrupt(format!("unknown stage '{value}'")))
 }
 
 fn parse_action(value: &str) -> Result<StoredActionKind, LifecycleError> {
@@ -14078,19 +14228,7 @@ impl From<StoredAssignmentState> for AssignmentStateInput {
 
 impl From<LifecycleStage> for LifecycleStageInput {
     fn from(value: LifecycleStage) -> Self {
-        match value {
-            LifecycleStage::Directive => Self::Directive,
-            LifecycleStage::AuthoredPlanning => Self::AuthoredPlanning,
-            LifecycleStage::PlanningReview => Self::PlanningReview,
-            LifecycleStage::Implementation => Self::Implementation,
-            LifecycleStage::TaskReview => Self::TaskReview,
-            LifecycleStage::HolisticCycleReview => Self::HolisticCycleReview,
-            LifecycleStage::InitiativeReview => Self::InitiativeReview,
-            LifecycleStage::ProjectReview => Self::ProjectReview,
-            LifecycleStage::GeneratedPlanningSnapshot => Self::GeneratedPlanningSnapshot,
-            LifecycleStage::AuthorizedPublication => Self::AuthorizedPublication,
-            LifecycleStage::Complete => Self::Complete,
-        }
+        Self::from_stage(value)
     }
 }
 
@@ -14113,4 +14251,98 @@ pub(super) fn to_i64(value: u64) -> Result<i64, LifecycleError> {
 
 fn from_i64(value: i64) -> Result<u64, LifecycleError> {
     u64::try_from(value).map_err(|_| LifecycleError::Corrupt("negative integer".into()))
+}
+
+#[cfg(test)]
+mod declarative_workflow_tests {
+    use super::*;
+    use crate::coordination::workflow::{
+        TransitionTrigger, WorkflowTransitionDestination, WorkflowTransitionPredicate,
+        WorkflowTransitionSource, declarative_consumer_fixture,
+    };
+
+    #[test]
+    fn declarative_stage_insertion_drives_consumers() {
+        let workflow = declarative_consumer_fixture(true);
+        let implementation = workflow
+            .stage_named("implementation")
+            .expect("implementation stage")
+            .stage();
+        let boundary = workflow
+            .stage_named("fixture_boundary_review")
+            .expect("inserted boundary stage")
+            .stage();
+
+        assert!(action_is_current_for_project_stage_in(
+            &workflow, boundary, boundary,
+        ));
+        assert_eq!(
+            next_lifecycle_stage_in(&workflow, implementation),
+            Some(boundary)
+        );
+        assert_eq!(
+            accepted_planning_action_definitions(&workflow)
+                .into_iter()
+                .map(|stage| stage.stage().as_str())
+                .collect::<Vec<_>>(),
+            vec!["implementation", "fixture_boundary_review"]
+        );
+    }
+
+    #[test]
+    fn declarative_stage_removal_drives_consumers() {
+        let workflow = declarative_consumer_fixture(false);
+        let implementation = workflow
+            .stage_named("implementation")
+            .expect("implementation stage")
+            .stage();
+        let complete = workflow
+            .stage_named("complete")
+            .expect("complete stage")
+            .stage();
+
+        assert!(workflow.stage_named("fixture_boundary_review").is_none());
+        assert_eq!(
+            next_lifecycle_stage_in(&workflow, implementation),
+            Some(complete)
+        );
+        assert_eq!(
+            accepted_planning_action_definitions(&workflow)
+                .into_iter()
+                .map(|stage| stage.stage().as_str())
+                .collect::<Vec<_>>(),
+            vec!["implementation"]
+        );
+    }
+
+    #[test]
+    fn production_workflow_preserves_lifecycle_topology() {
+        let workflow = active_workflow().expect("production workflow");
+        let implementation = workflow
+            .stage(LifecycleStage::Implementation)
+            .expect("implementation stage")
+            .stage();
+        let expected = workflow.transition_destination(
+            WorkflowTransitionSource::Stage(implementation),
+            TransitionTrigger::StageAccepted,
+            WorkflowTransitionPredicate::ProjectBoundaryAccepted,
+        );
+
+        assert_eq!(
+            expected,
+            Some(WorkflowTransitionDestination::Stage(
+                workflow
+                    .stage(LifecycleStage::GeneratedPlanningSnapshot)
+                    .expect("generated planning stage")
+                    .stage()
+            ))
+        );
+        assert_eq!(
+            next_lifecycle_stage_in(workflow, implementation),
+            expected.and_then(|destination| match destination {
+                WorkflowTransitionDestination::Stay => None,
+                WorkflowTransitionDestination::Stage(stage) => Some(stage),
+            })
+        );
+    }
 }

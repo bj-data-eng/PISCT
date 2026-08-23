@@ -120,7 +120,7 @@ use super::{
         VerificationBoundary, VerificationDecision, VerificationError, VerificationProcessOwners,
         VerificationRequest, validate_frozen_assignment, verification_receipt, verify_assignment,
     },
-    workflow::active_workflow,
+    workflow::{EnginePrimitive, ReviewKind, SubmissionPolicy, active_workflow},
 };
 
 const SERVER_INSTRUCTIONS: &str = concat!(
@@ -768,43 +768,38 @@ enum SubmissionMutationDecision {
     Accept,
 }
 
+fn workflow_review_kind(stage: LifecycleStage) -> Option<ReviewKind> {
+    active_workflow()
+        .ok()
+        .and_then(|workflow| workflow.stage(stage))
+        .map(|stage| stage.review_kind)
+}
+
 impl SubmissionMutationDecision {
-    const fn select(
-        outcome: SubmissionOutcome,
-        role: CoordinationRole,
-        stage: LifecycleStage,
-    ) -> Self {
+    fn select(outcome: SubmissionOutcome, stage: LifecycleStage) -> Self {
+        let policy = active_workflow()
+            .expect("service startup validates the active workflow")
+            .stage(stage)
+            .expect("validated lifecycle stage is registered")
+            .submission_policy;
         match outcome {
             SubmissionOutcome::Blocked => Self::Block,
             SubmissionOutcome::Accepted => Self::Accept,
-            SubmissionOutcome::Returned => match stage {
-                LifecycleStage::PlanningReview => Self::ReturnPlanningReview,
-                LifecycleStage::Directive
-                | LifecycleStage::AuthoredPlanning
-                | LifecycleStage::Implementation
-                | LifecycleStage::TaskReview
-                | LifecycleStage::HolisticCycleReview
-                | LifecycleStage::InitiativeReview
-                | LifecycleStage::ProjectReview
-                | LifecycleStage::GeneratedPlanningSnapshot
-                | LifecycleStage::AuthorizedPublication
-                | LifecycleStage::Complete => Self::ReturnAndRelease,
+            SubmissionOutcome::Returned => match policy {
+                SubmissionPolicy::PlanningReviewReturn => Self::ReturnPlanningReview,
+                SubmissionPolicy::NormalRelease
+                | SubmissionPolicy::WorkerGitCompletion
+                | SubmissionPolicy::GeneratedPlanningCompletion
+                | SubmissionPolicy::PublicationCompletion
+                | SubmissionPolicy::Terminal => Self::ReturnAndRelease,
             },
-            SubmissionOutcome::Completed => match role {
-                CoordinationRole::Worker => Self::CompleteWorkerGit,
-                CoordinationRole::Coordinator | CoordinationRole::Reviewer => match stage {
-                    LifecycleStage::GeneratedPlanningSnapshot => Self::CompleteGeneratedPlanning,
-                    LifecycleStage::AuthorizedPublication => Self::CompletePublication,
-                    LifecycleStage::Directive
-                    | LifecycleStage::AuthoredPlanning
-                    | LifecycleStage::PlanningReview
-                    | LifecycleStage::Implementation
-                    | LifecycleStage::TaskReview
-                    | LifecycleStage::HolisticCycleReview
-                    | LifecycleStage::InitiativeReview
-                    | LifecycleStage::ProjectReview
-                    | LifecycleStage::Complete => Self::CompleteAndRelease,
-                },
+            SubmissionOutcome::Completed => match policy {
+                SubmissionPolicy::WorkerGitCompletion => Self::CompleteWorkerGit,
+                SubmissionPolicy::GeneratedPlanningCompletion => Self::CompleteGeneratedPlanning,
+                SubmissionPolicy::PublicationCompletion => Self::CompletePublication,
+                SubmissionPolicy::NormalRelease
+                | SubmissionPolicy::PlanningReviewReturn
+                | SubmissionPolicy::Terminal => Self::CompleteAndRelease,
             },
         }
     }
@@ -3308,13 +3303,7 @@ impl CoordinationService {
             require_same_worktree(&frozen, caller)?;
             let is_boundary_review = action.role == CoordinationRole::Reviewer
                 && action.action == StoredActionKind::Review
-                && matches!(
-                    action.stage,
-                    LifecycleStage::TaskReview
-                        | LifecycleStage::HolisticCycleReview
-                        | LifecycleStage::InitiativeReview
-                        | LifecycleStage::ProjectReview
-                );
+                && workflow_review_kind(action.stage) == Some(ReviewKind::Boundary);
             if !is_boundary_review {
                 return Err(invalid(
                     "review report kind does not match the frozen review boundary",
@@ -3346,13 +3335,7 @@ impl CoordinationService {
             require_same_worktree(&frozen, caller)?;
             let is_boundary_review = action.role == CoordinationRole::Reviewer
                 && action.action == StoredActionKind::Review
-                && matches!(
-                    action.stage,
-                    LifecycleStage::TaskReview
-                        | LifecycleStage::HolisticCycleReview
-                        | LifecycleStage::InitiativeReview
-                        | LifecycleStage::ProjectReview
-                );
+                && workflow_review_kind(action.stage) == Some(ReviewKind::Boundary);
             if !is_boundary_review {
                 return Err(invalid(
                     "review report kind does not match the frozen review boundary",
@@ -3388,15 +3371,8 @@ impl CoordinationService {
         let before = assignment_state_view(&action);
         let is_review = action.role == CoordinationRole::Reviewer
             && action.action == StoredActionKind::Review
-            && matches!(
-                action.stage,
-                LifecycleStage::PlanningReview
-                    | LifecycleStage::TaskReview
-                    | LifecycleStage::HolisticCycleReview
-                    | LifecycleStage::InitiativeReview
-                    | LifecycleStage::ProjectReview
-            );
-        let planning_review = action.stage == LifecycleStage::PlanningReview;
+            && workflow_review_kind(action.stage).is_some_and(|kind| kind != ReviewKind::None);
+        let planning_review = workflow_review_kind(action.stage) == Some(ReviewKind::Planning);
 
         let mut review_receipt = None;
         let invalidated_ids = Vec::new();
@@ -3601,7 +3577,7 @@ impl CoordinationService {
         require_same_worktree(&validated.frozen, caller)?;
         let action = validated.action;
         if let Some(report) = structured_report {
-            if action.stage != LifecycleStage::PlanningReview
+            if workflow_review_kind(action.stage) != Some(ReviewKind::Planning)
                 || action.role != CoordinationRole::Reviewer
                 || action.action != StoredActionKind::Review
             {
@@ -3611,7 +3587,7 @@ impl CoordinationService {
                 .require_action_mutation_allowed(&action)
                 .await
                 .map_err(tool_error)?;
-            let decision = SubmissionMutationDecision::select(outcome, action.role, action.stage);
+            let decision = SubmissionMutationDecision::select(outcome, action.stage);
             if decision.requires_verification() {
                 self.store
                     .require_terminal_verification_gate(&action, &validated.frozen)
@@ -3642,7 +3618,7 @@ impl CoordinationService {
             .require_action_mutation_allowed(&action)
             .await
             .map_err(tool_error)?;
-        let decision = SubmissionMutationDecision::select(outcome, action.role, action.stage);
+        let decision = SubmissionMutationDecision::select(outcome, action.stage);
         let verification_observation = if decision.requires_verification() {
             self.store
                 .require_terminal_verification_gate(&action, &validated.frozen)
@@ -3876,7 +3852,10 @@ impl CoordinationService {
                     .await
                     .map_err(tool_error)?;
                 require_same_worktree(&frozen, caller)?;
-                if action.stage != LifecycleStage::AuthorizedPublication
+                if active_workflow()
+                    .ok()
+                    .and_then(|workflow| workflow.stage(action.stage))
+                    .is_none_or(|stage| stage.engine_primitive != EnginePrimitive::Publication)
                     || action.action != StoredActionKind::Publish
                 {
                     return Err(invalid(
@@ -3944,7 +3923,10 @@ impl CoordinationService {
                     .await
                     .map_err(tool_error)?;
                 require_same_worktree(&frozen, caller)?;
-                if action.stage != LifecycleStage::AuthorizedPublication
+                if active_workflow()
+                    .ok()
+                    .and_then(|workflow| workflow.stage(action.stage))
+                    .is_none_or(|stage| stage.engine_primitive != EnginePrimitive::Publication)
                     || action.action != StoredActionKind::Publish
                 {
                     return Err(invalid(
@@ -4028,7 +4010,7 @@ impl CoordinationService {
                 .await
                 .map_err(|error| assignment_validation_error(error, &path))?;
                 require_same_worktree(&validated.frozen, caller)?;
-                if validated.action.stage == LifecycleStage::PlanningReview {
+                if workflow_review_kind(validated.action.stage) == Some(ReviewKind::Planning) {
                     let _planning_transition = self.store.planning_transition_guard().await;
                     return self
                         .store
@@ -4069,7 +4051,7 @@ impl CoordinationService {
                     .map_err(tool_error)?;
                 require_same_worktree(&frozen, caller)?;
                 let context = frozen.context_digest;
-                if action.stage == LifecycleStage::PlanningReview {
+                if workflow_review_kind(action.stage) == Some(ReviewKind::Planning) {
                     let _planning_transition = self.store.planning_transition_guard().await;
                     return self
                         .store

@@ -138,16 +138,15 @@ impl CoordinationStore {
                 interrupted_stage,
             )
             .await?;
-            let lifecycle_resume = LifecycleAdvance {
-                decision_id: super::super::domain::LifecycleDecisionId::generate().to_string(),
-                from: LifecycleStage::PlanningReview,
-                to: interrupted_stage,
-                basis_digest: candidate_review_basis_digest(
+            let lifecycle_resume = planning_review_resume_advance(
+                interrupted_stage,
+                TransitionTrigger::PlanningReviewReturned,
+                candidate_review_basis_digest(
                     planning_state.accepted.as_ref(),
                     &candidate_snapshot,
                     "returned",
                 ),
-            };
+            )?;
             let recovery = PlanningSnapshotAdministrativeReturn {
                 reason,
                 action,
