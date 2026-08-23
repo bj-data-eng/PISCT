@@ -1,0 +1,4 @@
+interface:
+  display_name: "Root Integration Review"
+  short_description: "Review one PISCT integration-repository range"
+  default_prompt: "Use $pisct:root-integration-review to review this canonical integration range read-only."

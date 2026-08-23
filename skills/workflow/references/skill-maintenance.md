@@ -34,7 +34,7 @@ For a behavioral change, write a compact acceptance matrix with:
 Keep one canonical owner for each rule. The main `workflow` skill routes the
 complete delivery workflow and states coordinator iron rules. Focused skills own
 standalone investigation, coordination-plane operations, worker execution,
-read-only review, Rust modeling, repository-guide authoring, Git commit messages,
+  role-specific read-only reviews, Rust modeling, repository-guide authoring, Git commit messages,
 Clippy policy maintenance, post-initiative
 whole-repository sprawl review, initiative-boundary versioning, and instruction
 consistency. References contain shared detailed procedures and criteria. Do not
@@ -59,9 +59,10 @@ Change the smallest canonical files that can produce the required decisions.
 - Put engineering policy in [`invariants.md`](invariants.md).
 - Put execution state transitions in
   [`canonical-gate.md`](canonical-gate.md).
-- Put correctness reviewer decisions in
-  [`review-rubrics.md`](review-rubrics.md); keep the
-  mechanical-opportunity contract in `skills/sprawl-review/SKILL.md`.
+- Put the shared correctness-review evidence and finding contract in
+  [`review-protocol.md`](review-protocol.md). Put each review rubric directly in
+  its exact role skill; keep the mechanical-opportunity contract in
+  `skills/sprawl-review/SKILL.md`.
 - Put transfer schemas in
   [`handoff-contracts.md`](handoff-contracts.md).
 - Put lint classification, baseline evaluation, review-marker semantics, and
@@ -74,9 +75,11 @@ Change the smallest canonical files that can produce the required decisions.
   other artifact class unless the user-defined/discussed goal placed that class in
   the coordinator envelope.
 
-Keep references one explicit relative path from their invoking `SKILL.md`. Do not
-introduce a runtime dependency on Superpowers or another general development
-workflow.
+Keep references one explicit relative path from their invoking `SKILL.md`.
+Retain a reference only when it excludes material from a valid invocation or is
+shared unchanged by multiple direct consumers. A skill must not invoke another
+skill merely to reach its reference. Do not introduce a runtime dependency on
+Superpowers or another general development workflow.
 
 ## 5. Forward And Non-Regression Trace
 
@@ -111,8 +114,9 @@ Run all applicable checks:
    configuration, one-level parent-to-leaf delegation only, and behaviorally
    read-only parent, leaf, and instruction-reviewer roles despite
    command-capable reviewer sandboxes;
-5. resolve every local path referenced by every `SKILL.md` and every first-hop
-   reference;
+5. resolve every local path referenced by every `SKILL.md` and every direct
+   reference; reject an unconditional one-consumer reference and any skill hop
+   whose only effect is loading another file;
 6. validate existing bundled resources with already-installed, non-mutating tools;
 7. scan all skills for unresolved placeholders, stale filenames, copied external
    workflow dependencies, contradictory authority claims, and duplicated
@@ -125,13 +129,11 @@ Run all applicable checks:
 ## 7. Review Boundary
 
 After deterministic validation, dispatch the mandatory
-`pisct-instruction-reviewer` for every behavioral or structural instruction
-change. Give it the inputs required by
-[`review-rubrics.md`](review-rubrics.md#10-instruction-consistency-review-rubric)
-and require the canonical result owned by
-[`skills/review/SKILL.md`](../../review/SKILL.md#return-contract). The reviewer
-is read-only, source-critical, non-delegating, and never replaced by a generic or
-planning reviewer. Any actionable finding blocks.
+`pisct-instruction-reviewer` governed by
+[`$pisct:instruction-review`](../../instruction-review/SKILL.md) for every
+behavioral or structural instruction change. The reviewer is read-only,
+source-critical, non-delegating, and never replaced by a generic or planning
+reviewer. Any actionable finding blocks.
 
 An editorial-only instruction change stops after deterministic validation. If the
 same request changes a canonical planning artifact or implementation/coding range,

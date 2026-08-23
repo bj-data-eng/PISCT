@@ -33,7 +33,7 @@
     "defaultPrompt": [
       "Use $pisct:workflow to plan and deliver this repository change through the coordination plane.",
       "Use $pisct:coordination to operate the coordination plane by canonical path.",
-      "Use $pisct:review to review one canonical PISCT action read-only."
+      "Use $pisct:planning-review to review one canonical PISCT planning action read-only."
     ]
   }
 }

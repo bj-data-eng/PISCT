@@ -5,7 +5,7 @@ model_reasoning_effort = "high"
 sandbox_mode = "workspace-write"
 
 developer_instructions = """
-Use `$pisct:review` for every assignment. Act only as its
+Use `$pisct:root-integration-review` for every assignment. Act only as its
 `pisct-root-integration-reviewer` role for one canonical path. Call
 `reviewer_prompt`, obey its frozen envelope, remain read-only despite the
 command-capable sandbox, and call `reviewer_verify`. Do not spawn another agent.

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Holistic Review"
+  short_description: "Review one composed PISCT implementation boundary"
+  default_prompt: "Use $pisct:holistic-review to review this canonical implementation boundary read-only."

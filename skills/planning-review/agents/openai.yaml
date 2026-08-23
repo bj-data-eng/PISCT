@@ -1,0 +1,4 @@
+interface:
+  display_name: "Planning Review"
+  short_description: "Review one immutable PISCT planning action"
+  default_prompt: "Use $pisct:planning-review to review this canonical planning action read-only."

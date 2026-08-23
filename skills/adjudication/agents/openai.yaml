@@ -1,0 +1,4 @@
+interface:
+  display_name: "Finding Adjudication"
+  short_description: "Decide one disputed PISCT review finding"
+  default_prompt: "Use $pisct:adjudication to decide this canonical disputed finding read-only."

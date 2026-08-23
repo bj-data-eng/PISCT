@@ -29,8 +29,7 @@ decision; mutable task data comes from frozen coordination prompt envelopes.
    `references/canonical-gate.md` as its base references. Load
    `references/debugging.md` for defects, `references/testing.md` whenever
    implementation changes behavior or tests,
-   `references/design-and-writing.md` for planning or instruction work,
-   `references/review-rubrics.md` for review, and
+   `references/design-and-writing.md` for planning or instruction work, and
    `references/handoff-contracts.md` for cross-repository transfer only when the
    current transition requires them.
 5. Start from the canonical project or bounded action path. Turso documents and
@@ -77,9 +76,12 @@ unresolved finding.
   `$pisct:rust-modeling`.
 - One implementation, focused fix, or authorized diagnostic assignment:
   `pisct-worker` governed by `$pisct:worker`.
-- Planning, task, holistic, adjudication, integration-root, or instruction
-  review: the exact named reviewer governed by `$pisct:review` or
-  `$pisct:instruction-review`.
+- Planning, task, holistic, integration-root, adjudication, or instruction
+  review: dispatch the exact named profile governed respectively by
+  `$pisct:planning-review`, `$pisct:task-review`, `$pisct:holistic-review`,
+  `$pisct:root-integration-review`, `$pisct:adjudication`, or
+  `$pisct:instruction-review`. The child loads its own shared protocol and exact
+  role rubric; the coordinator loads neither.
 - Completed-initiative whole-repository mechanical review:
   `pisct-sprawl-reviewer` governed by `$pisct:sprawl-review`.
 - Initiative-closing SemVer transition: `$pisct:versioning`.
@@ -88,11 +90,11 @@ unresolved finding.
 - Repository-guide creation or normalization:
   `$pisct:agents-template`.
 
-Beyond this complete workflow's two base references, load only the references
-named by the current transition. Add `references/testing.md` whenever
-implementation or review changes or evaluates behavior or tests. Do not preload
-an optional later-phase rubric or unrelated reference. A standalone focused
-route loads only the references named by its focused skill.
+Beyond this complete workflow's two base references, load only coordinator-owned
+references named by the current transition. Child workers and reviewers load
+their own role references; the coordinator never preloads their debugging,
+testing, protocol, or rubric material. A standalone focused route loads only the
+references named by its focused skill.
 
 Editing any skill or instruction surface requires
 `references/skill-maintenance.md`. Behavioral or structural changes require the

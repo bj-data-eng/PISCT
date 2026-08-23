@@ -73,7 +73,8 @@ the complete applicable procedure:
   implementation; never combine read-only evaluation and migration.
 
 Ordinary implementation remains governed by `$pisct:worker`.
-Correctness review remains governed by `$pisct:review`. Whole-repository
+Correctness review remains governed by the exact role-specific PISCT review
+skill. Whole-repository
 mechanical judgment remains governed by `$pisct:sprawl-review`; it
 consults the reference only for lint-class and review-marker meaning.
 
