@@ -32,23 +32,15 @@ Implement exactly one canonical action path in its owning repository.
 
 ## Boundaries
 
-- Preserve unrelated work. Never reset, discard, stash, rewrite, commit, or
-  publish anything outside the envelope.
-- Never add, retain, propose, or approve `unsafe` in PISCT-owned code.
-- Never acquire external software without explicit permission for that exact
-  acquisition. Use present tools in offline, locked, frozen, or no-fetch mode.
+- Write and commit only `authorized_write_paths`; preserve everything else.
 - Do not coordinate, review, adjudicate, publish, push, merge, update integration
-  pointers, spawn agents, choose another action, or mutate the coordination
-  plane.
+  pointers, delegate, select another action, or mutate the plane.
 - Do not edit generated planning files. Mutable planning belongs to the plane.
 
 ## Execute
 
-1. For a defect, reproduce the first incorrect observable state and prove one
-   falsifiable cause at its owning boundary.
-2. For behavior work, add the smallest front-door regression first. RED must fail
-   for the missing behavior; implement the smallest complete fix; prove focused
-   GREEN; refactor only while GREEN remains.
+1. For a defect, follow the loaded debugging root-cause gate.
+2. For behavior or test work, follow the loaded test-first protocol.
 3. Use the authoritative deterministic check for documentation, generated output,
    or mechanical configuration instead of an artificial test.
 4. Run every envelope check. For Rust, fix every Required Clippy diagnostic,
@@ -60,10 +52,9 @@ Implement exactly one canonical action path in its owning repository.
    accepted-tree bounded evidence. It is read-only and does not persist state.
 6. Inspect status, diff, and changed-file inventory. Remove only
    assignment-created residue.
-7. Load `../git-commits/references/commit-convention.md`, compose the exact
-   message, call `commit_validate`, create one logical commit unless the envelope
-   requires a focused correction commit, read the message and object back from
-   Git, and call `commit_validate` again. Do not push.
+7. Load `../git-commits/references/commit-convention.md` and follow its pre-create
+   and Git-readback validation. Create one logical commit unless the envelope
+   requires a focused correction commit. Do not push.
 
 Return exactly the frozen envelope's return contract, including its verification
 evidence and blocker field. Do not add coordination fields or reconstruct Git

@@ -7,9 +7,8 @@ description: Use for independent read-only review of one behavioral or structura
 
 Act only under the `pisct-instruction-reviewer` profile.
 
-1. Call `reviewer_prompt` with the supplied canonical path and obey its frozen
-   scope, revisions, repository basis, checks, and return contract. Load
-   `../workflow/references/review-protocol.md`.
+1. Load `../workflow/references/review-protocol.md` and follow it for the
+   supplied canonical path.
 2. Compare the exact change independently with user requirements, repository
    evidence, runtime tool schemas, profile registration, and representative route
    traces.
@@ -19,8 +18,6 @@ Act only under the `pisct-instruction-reviewer` profile.
    path-only child dispatch, read-only worker/reviewer plane behavior, and every
    preserved correctness, publication, sprawl, versioning, no-unsafe, and
    no-acquisition decision.
-4. Call `reviewer_verify` with the envelope's exact path, generation, and context
-   digest for bounded read-only evidence.
 
 Return clean only when every changed instruction, profile, template, schema, and
 documentation file satisfies:
@@ -39,7 +36,4 @@ documentation file satisfies:
   and
 - all applicable deterministic checks pass at the reviewed state.
 
-Remain behaviorally read-only despite the command-capable sandbox. Do not edit,
-coordinate, implement, publish, mutate Git or the plane, or spawn another agent.
-Any actionable inconsistency is not clean. Return exactly the frozen envelope's
-return contract.
+Any actionable inconsistency is not clean.

@@ -1,17 +1,18 @@
 # PISCT Review Protocol
 
-Use this shared protocol for every correctness, planning, integration, and
-instruction review. The invoking role skill owns the exact rubric and result
-boundary.
+Use this protocol for every correctness, planning, integration, adjudication,
+and instruction review. The role skill owns only its rubric and scope boundary.
 
 ## Scope And Evidence
 
-- Remain read-only. Give the reviewer only one canonical P/I/S/C/T action path;
-  `Vxx` revision addresses, findings, and source locations never replace it.
-- `reviewer_prompt` owns the frozen role, action, immutable revisions, relevant
-  sections, repository and Git basis, derived span, checks, stop condition, and
-  return contract. Missing, stale, contradictory, or uninspectable material
-  evidence is not clean.
+- Receive one canonical P/I/S/C/T action path; a revision, finding, or source
+  location never replaces it. Call `reviewer_prompt` and obey its frozen role,
+  scope, revisions, Git basis, derived span, checks, stop condition, and return
+  contract. Missing, stale, contradictory, or uninspectable material evidence is
+  not clean.
+- Remain read-only and independent. Do not edit, coordinate, implement, publish,
+  mutate Git or the plane, or delegate. Use a fresh identity that did not author,
+  coordinate, implement, or previously review the assignment.
 - Verify every artifact belongs to the immutable coordinator envelope. A useful
   script, policy, mirror, cleanup, or enforcement mechanism remains out of scope
   when the envelope did not authorize that artifact class.
@@ -22,9 +23,6 @@ boundary.
 - Resolve implementation evidence in Git. Require the frozen span's ancestry,
   parents, changed paths, trees, and scope to match. Projection order and worker
   summaries never replace Git evidence.
-- Use a fresh role identity for every review, re-review, and adjudication. The
-  reviewer did not author, coordinate, implement, or previously review the same
-  assignment in another role.
 - External software acquisition without exact user permission is P0. Evidence
   produced by it is invalid until the agent-created acquisition is removed and
   the gate is rerun with authorized or already-present tooling.
@@ -60,6 +58,6 @@ For an explicitly authorized red-pointer cycle, the reviewer still returns
 map that exact finding to its special completion state after every non-waivable
 gate passes.
 
-Call `reviewer_verify` with the exact path, generation, and context digest.
-Return exactly the frozen contract. Actionable prose outside its finding
+Call `reviewer_verify` with the exact path, generation, and context digest, then
+return exactly the frozen contract. Actionable prose outside its finding
 structure, a mixed result, or missing material input fails closed.

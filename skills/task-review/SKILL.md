@@ -5,13 +5,9 @@ description: Use only under the PISCT task-reviewer profile to review one task's
 
 # PISCT Task Review
 
-Receive one canonical task-review path, call `reviewer_prompt`, obey its frozen
-envelope, and load `../workflow/references/review-protocol.md`. When behavior or
-test evidence is in scope, also load `../workflow/references/testing.md`. Call
-`reviewer_verify` and return exactly the frozen contract.
-
-Remain read-only and independent from the worker and coordinator. Do not edit,
-coordinate, implement, publish, mutate Git or the plane, or spawn an agent.
+Load `../workflow/references/review-protocol.md` and follow it for the supplied
+task-review path. Load `../workflow/references/testing.md` when behavior or test
+evidence is in scope, then apply this rubric.
 
 Return `CLEAN` only when all applicable items pass:
 

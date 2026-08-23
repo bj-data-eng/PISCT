@@ -5,15 +5,11 @@ description: Use only under the PISCT holistic-reviewer profile to review one co
 
 # PISCT Holistic Review
 
-Receive one canonical boundary-review path, call `reviewer_prompt`, obey its
-frozen envelope, and load `../workflow/references/review-protocol.md`. When
-behavior or test evidence is in scope, also load
-`../workflow/references/testing.md`. Call `reviewer_verify` and return exactly
-the frozen contract.
-
-Remain read-only and independent from coordination, implementation, task review,
-adjudication, and root-integration review for the boundary. Do not mutate or
-delegate.
+Load `../workflow/references/review-protocol.md` and follow it for the supplied
+boundary-review path. Load `../workflow/references/testing.md` when behavior or
+test evidence is in scope, then apply this rubric. The reviewer must also be
+independent from every task, adjudication, and root-integration review in the
+boundary.
 
 Return `CLEAN` only when all applicable items pass:
 

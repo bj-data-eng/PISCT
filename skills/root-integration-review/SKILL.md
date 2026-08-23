@@ -6,14 +6,11 @@ description: Use only under the PISCT root-integration-reviewer profile to revie
 # PISCT Root Integration Review
 
 Use this role only when committed evidence establishes a separate integration
-repository. Receive one canonical integration-review path, call
-`reviewer_prompt`, obey its frozen envelope, and load
-`../workflow/references/review-protocol.md`. When behavior or test evidence is in
-scope, also load `../workflow/references/testing.md`. Call `reviewer_verify` and
-return exactly the frozen contract.
-
-Remain read-only and independent from the coordinator, workers, task reviewers,
-and final holistic reviewer. Do not mutate or delegate.
+repository. Load `../workflow/references/review-protocol.md` and follow it for
+the supplied integration-review path. Load
+`../workflow/references/testing.md` when behavior or test evidence is in scope,
+then apply this rubric. The reviewer must also be independent from task and final
+holistic review of the range.
 
 Return `CLEAN` only when all applicable items pass:
 

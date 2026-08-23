@@ -5,15 +5,10 @@ description: Use only under the PISCT planning-reviewer profile to review one im
 
 # PISCT Planning Review
 
-Receive one canonical planning-review action path, call `reviewer_prompt`, and
-obey its frozen envelope. Load
-`../workflow/references/review-protocol.md`, then apply only the rubric selected
-by the prompt's planning action. Call `reviewer_verify` and return exactly the
-frozen contract.
-
-Do not edit, coordinate, implement, publish, mutate Git or the plane, or spawn an
-agent. A specification, sequence, or cycle reviewer is independent from that
-artifact's author and coordinator.
+Load `../workflow/references/review-protocol.md` and follow it for the supplied
+planning-review path. Apply only the rubric selected by the frozen planning
+action. Findings correct planning decisions or excess; they never demand
+implementation.
 
 ## Specification Rubric
 
@@ -80,5 +75,3 @@ Return `CLEAN` only when all applicable items pass:
    remains one reference hop deep.
 8. A competent worker can start without inventing a material decision or
    pursuing subjective perfection.
-
-Findings correct planning decisions or excess; they never demand implementation.

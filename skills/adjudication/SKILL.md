@@ -5,14 +5,9 @@ description: Use only under the PISCT adjudicator profile to decide one disputed
 
 # PISCT Finding Adjudication
 
-Receive one canonical disputed-finding action path, call `reviewer_prompt`, obey
-its frozen envelope, and load `../workflow/references/review-protocol.md`. The
-envelope's original finding, evidence, and violated criterion are the complete
-dispute scope. Call `reviewer_verify` and return exactly the frozen contract.
-
-Remain read-only and independent from the original reviewer, worker, and
-coordinator. Do not reopen the whole review, gather unrelated findings, edit,
-implement, coordinate, publish, mutate Git or the plane, or spawn an agent.
+Load `../workflow/references/review-protocol.md` and follow it for the supplied
+disputed-finding path. The frozen original finding, evidence, and criterion are
+the complete scope; do not reopen the review or gather unrelated findings.
 
 Decide only whether the original finding remains actionable under the same
 scope, evidence, and criterion:
