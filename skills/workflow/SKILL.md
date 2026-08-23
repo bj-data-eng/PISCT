@@ -24,17 +24,35 @@ decision; mutable task data comes from frozen coordination prompt envelopes.
    authority inside that envelope.
 3. Inspect status only in scoped repositories and preserve unrelated work. If it
    cannot be isolated, stop with exact evidence.
-4. Load `references/invariants.md` and `references/canonical-gate.md`. Load
+4. Because this skill triggers only complete delivery or cross-repository
+   integration, load `references/invariants.md` and
+   `references/canonical-gate.md` as its base references. Load
    `references/debugging.md` for defects, `references/testing.md` whenever
    implementation changes behavior or tests,
    `references/design-and-writing.md` for planning or instruction work,
    `references/review-rubrics.md` for review, and
-   `references/handoff-contracts.md` for cross-repository transfer.
+   `references/handoff-contracts.md` for cross-repository transfer only when the
+   current transition requires them.
 5. Start from the canonical project or bounded action path. Turso documents and
    immutable revisions are semantic authority; generated `plans/Pxx-*` files are
    deterministic Git projection only. Git remains source-history authority.
 
-This workflow has no dependency on another general development workflow.
+This skill owns the canonical PISCT delivery workflow and stable coordinator
+rules. Committed repository policy and source own mutable product facts and may
+impose stricter local constraints; their presence never authorizes editing them
+or widening the task. Follow higher-priority instructions and frozen prompt
+authority, and state any required deviation.
+
+This workflow has no dependency on another general development workflow. Do not
+import another workflow's defaults or treat them as PISCT authority.
+
+For an authorized complete implementation or integration-root goal, required
+structured planning revisions, review evidence, logical commits, deterministic
+generation, publication inside the envelope's publication boundary, and any
+cross-repository handoff are implied workflow artifacts unless the user excludes
+them. This implication does not supply external publication attestation or
+authorize a new product policy, reusable tool, script, generator, CI rule,
+workflow file, mirror, dependency, or unrelated cleanup.
 
 The coordinator may narrow or sequence work and resolve exact files inside an
 authorized mutation class. It may expand a child assignment only when concrete
@@ -70,9 +88,11 @@ unresolved finding.
 - Repository-guide creation or normalization:
   `$pisct:agents-template`.
 
-Load only the references named by the current route. Add
-`references/testing.md` whenever implementation or review changes or evaluates
-behavior or tests. Do not preload later-phase gates or unrelated rubrics.
+Beyond this complete workflow's two base references, load only the references
+named by the current transition. Add `references/testing.md` whenever
+implementation or review changes or evaluates behavior or tests. Do not preload
+an optional later-phase rubric or unrelated reference. A standalone focused
+route loads only the references named by its focused skill.
 
 Editing any skill or instruction surface requires
 `references/skill-maintenance.md`. Behavioral or structural changes require the
@@ -122,14 +142,20 @@ spawn only fresh sprawl sub-reviewers for bounded read-only partitions.
 Before the first dispatch, inspect the callable multi-agent namespace. With v2,
 select the exact profile through `agent_type`, use a unique `task_name`, set
 `fork_turns` to `"none"`, and provide only a self-contained canonical path. With
-v1, select the exact profile, disable context inheritance, and close the returned
-identity after consuming its terminal result. Never override the profile's model
-or reasoning configuration. If the exact profile is unavailable, return a
-tooling blocker instead of substituting a generic role.
+v1, select the exact profile through `agent_type`, set `fork_context` to `false`,
+provide the same task-local message, and use the returned `agent_id` as the
+unique identity; v1 has no `task_name` or `fork_turns`, and the coordinator closes
+the identity after consuming its terminal result because completed agents retain
+a slot. Never override the profile's model or reasoning configuration. If the
+exact profile is unavailable, return a tooling blocker instead of substituting a
+generic role.
 
-After dispatch, complete independent ready work or use the harness wait primitive
-with a 15-minute timeout. Process a result or newly unblocked work before waiting
-again. Do not replace the wait with short polling or reuse a completed identity.
+After each successful dispatch, complete independent ready work before waiting;
+otherwise call `wait_agent` immediately with `timeout_ms=900_000`. Process a
+result or newly unblocked work before another wait. After a timeout, if the same
+assignment still blocks the next gate, wait again instead of ending the
+coordinator turn. Do not replace the wait with short polling, inter-thread status
+checks, or conversation polling, and never reuse a completed identity.
 
 ## Iron Rules
 
@@ -153,6 +179,9 @@ again. Do not replace the wait with short polling or reuse a completed identity.
   deterministic check.
 - Use `$pisct:git-commits` for every authored commit. Do not bypass
   hooks, rewrite published history, force-push, or infer publication authority.
+- Do not ask the user to choose routine branch, merge, pull-request, commit, or
+  cleanup options. Use the plane-selected canonical transition automatically;
+  routine Git preferences are not blockers.
 - Every actionable correctness finding blocks. Fixes use a fresh worker and the
   complete affected scope receives a fresh review. Boundary review covers the
   composed task, cycle, initiative, or project result selected by the plane;
@@ -184,4 +213,5 @@ Return the required state or verdict first, then its evidence or changed
 artifacts, then the next mandatory transition or blocker. Do not restate the
 workflow or add an unsolicited roadmap. Consolidate duplicate findings and omit
 non-actionable commentary by default; include at most three one-line observations
-only when they materially change the next action.
+only when they materially change the next action. Commentary reports only state
+transitions, evidence, or blockers.
