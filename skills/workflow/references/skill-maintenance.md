@@ -1,151 +1,89 @@
 # PISCT Skill Maintenance
 
-Use this protocol when changing the `pisct` plugin or any of its focused
-skills. It validates decisions and workflow outcomes from canonical text rather
-than preferred wording.
+Use this protocol for changes to the `pisct` plugin or focused skills. Validate
+observable decisions, not preferred phrasing.
 
-## 1. Classify The Change
+## Classify And Bound
 
-Classify every proposed edit before making it:
+| Class | Meaning | Required gate |
+| --- | --- | --- |
+| Behavioral | Changes a trigger, decision, action, gate, blocker, publication rule, or verdict. | Deterministic validation and instruction review. |
+| Structural | Adds, removes, splits, or reroutes a skill resource without intended behavior change. | Deterministic validation and instruction review. |
+| Editorial | Changes wording or formatting without changing a decision. | Deterministic validation only. |
 
-- **Behavioral:** changes a trigger, decision, required action, gate, blocker,
-  publication rule, or review outcome.
-- **Structural:** adds, removes, splits, or reroutes a reference, script, asset, or
-  metadata entry without intentionally changing behavior.
-- **Editorial:** corrects wording or formatting with no changed decision.
+Treat uncertainty as behavioral. Other planning, implementation, and closure
+artifacts keep their own reviews; instruction review never replaces them.
 
-Treat an edit as behavioral when uncertain. Every edit receives deterministic
-validation. Behavioral or structural instruction-system changes also receive an
-independent `pisct-instruction-reviewer` review. Editorial-only spelling or
-formatting changes require deterministic validation without independent review.
-Canonical planning artifacts, implementation/coding ranges, and completed
-initiatives retain their separate role-specific reviews at their owning gates.
+Before editing, record an acceptance row for each deficient behavior:
 
-## 2. Define Acceptance Before Editing
+| Field | Required content |
+| --- | --- |
+| Defect | Clause or route causing the wrong decision. |
+| Expected result | Observable action or verdict after correction. |
+| Preserved invariant | Adjacent decision that must not regress. |
+| Canonical owner | Smallest skill or reference that owns the rule. |
+| Evidence | Trace or check distinguishing a pass from paraphrase. |
 
-For a behavioral change, write a compact acceptance matrix with:
+Trace the current direct case and enough adjacent cases to establish the
+baseline. The author never self-accepts a behavioral or structural change.
 
-- the exact deficient or missing behavior;
-- the observable decision or action expected after the change;
-- the existing invariant that must not regress;
-- the skill file that should own the rule;
-- the evidence that distinguishes a pass from a plausible paraphrase.
+## Canonical Ownership
 
-Keep one canonical owner for each rule. The main `workflow` skill routes the
-complete delivery workflow and states coordinator iron rules. Focused skills own
-standalone investigation, coordination-plane operations, worker execution,
-  role-specific read-only reviews, Rust modeling, repository-guide authoring, Git commit messages,
-Clippy policy maintenance, post-initiative
-whole-repository sprawl review, initiative-boundary versioning, and instruction
-consistency. References contain shared detailed procedures and criteria. Do not
-duplicate a complete procedure or result contract across them.
+- `workflow/SKILL.md` owns complete-workflow routing and coordinator invariants.
+- A focused skill owns its standalone trigger, role boundary, and exact rubric.
+- `invariants.md` owns shared engineering policy; each phase-gate reference owns
+  one coordinator transition.
+- `review-protocol.md` owns common review evidence, findings, verification, and
+  result mechanics. Role rubrics stay in their role skills.
+- `handoff-contracts.md` owns transfer schemas; `skills/clippy/` owns lint policy;
+  other substantial procedures stay with their narrowest direct consumers.
 
-## 3. Baseline Evidence
+Add a skill or reference only when authorized and when it prevents unrelated
+loading, provides a reusable template/schema, or holds a substantial multi-mode
+procedure. References remain one explicit path from their invoking skill. Reject
+forwarding-only skill hops, unconditional single-consumer references without one
+of those reasons, duplicated procedures, and dependencies on another general
+development workflow.
 
-Before a behavioral edit, identify the exact current clauses that produce the
-deficient decision and preserve the real task evidence that exposed it. Trace one
-direct case for each failure mode and enough adjacent decisions to identify the
-rules that must not regress. The author does not self-accept the change;
-behavioral and structural changes enter the independent instruction-review gate
-after deterministic validation.
+Never add a script, asset, metadata file, policy, mirror, or enforcement artifact
+unless the coordinator envelope authorizes that artifact class.
 
-## 4. Minimal Edit
+## Edit And Trace
 
-Change the smallest canonical files that can produce the required decisions.
+Change the smallest canonical files that satisfy the acceptance rows. Afterward:
 
-- Put complete-workflow routing and coordinator invariants in
-  `skills/workflow/SKILL.md`.
-- Put role-local triggers and rules in the smallest focused skill that owns them.
-- Put engineering policy in [`invariants.md`](invariants.md).
-- Put each coordinator transition in its exact planning, implementation,
-  publication, closure, or integration gate; never recombine phase procedures
-  into one always-loaded reference.
-- Put the shared correctness-review evidence and finding contract in
-  [`review-protocol.md`](review-protocol.md). Put each review rubric directly in
-  its exact role skill; keep the mechanical-opportunity contract in
-  `skills/sprawl-review/SKILL.md`.
-- Put transfer schemas in
-  [`handoff-contracts.md`](handoff-contracts.md).
-- Put lint classification, baseline evaluation, review-marker semantics, and
-  catalog maintenance in `skills/clippy/` and route to it without loading it for
-  ordinary source work.
-- Add a focused skill or reference when a procedure would otherwise obscure
-  routing or force unrelated roles to load it and the coordinator envelope already
-  authorizes that artifact class.
-- Do not create a script, asset, metadata file, repository policy file, mirror, or
-  other artifact class unless the user-defined/discussed goal placed that class in
-  the coordinator envelope.
+1. trace every baseline case through the revised clauses;
+2. search directly affected skills and references for the superseded rule;
+3. inspect adjacent authority, routing, and safety decisions;
+4. on failure, correct the canonical owner and rerun every affected trace without
+   weakening the acceptance predicate.
 
-Keep references one explicit relative path from their invoking `SKILL.md`.
-Retain a reference only when it excludes material from a valid invocation, is
-shared unchanged by multiple direct consumers, is an independently reusable
-template/schema, or is a substantial multi-mode procedure whose source boundary
-materially improves maintenance. A skill must not invoke another skill merely to
-reach its reference. Do not introduce a runtime dependency on Superpowers or
-another general development workflow.
+## Deterministic Validation
 
-## 5. Forward And Non-Regression Trace
+Require all applicable checks:
 
-After editing, trace every baseline case through the revised canonical clauses and
-record the resulting decision. Search every directly affected reference for the
-old rule and inspect adjacent invariants whose decision path could have changed.
+1. Every `SKILL.md` has only `name` and `description` frontmatter; its name
+   matches its directory and its description discriminates its focused trigger.
+2. Every `agents/openai.yaml` invokes the directory's fully qualified
+   `$pisct:<skill>` name. Every custom profile invokes its exact focused skill;
+   parent/leaf delegation and read-only reviewer boundaries remain intact.
+3. Every referenced local path resolves directly. No route loads unrelated role
+   procedure, forwarding-only skill, unjustified unconditional single-consumer
+   reference, or duplicated procedure.
+4. Bundled resources validate with already-installed tools. Scan for unfinished
+   placeholders, stale paths, copied workflow dependencies, conflicting authority,
+   and unnecessary prompt loading.
+5. Run platform `skill-creator` `quick_validate.py` for each changed skill when
+   already installed. Never install validator dependencies; record unavailable
+   checks and perform their equivalent inspection.
 
-When a trace fails:
+## Review And Completion
 
-1. identify the missing or conflicting canonical rule;
-2. make the smallest correction;
-3. rerun that trace and every trace whose decision path changed;
-4. retain the earlier failure as evidence rather than weakening the acceptance
-   predicate.
+After deterministic validation, every behavioral or structural change goes to a
+fresh, read-only, non-delegating `pisct-instruction-reviewer` governed by
+`$pisct:instruction-review`; any actionable finding blocks. Editorial-only work
+stops after deterministic validation.
 
-## 6. Deterministic Validation
-
-Run all applicable checks:
-
-1. validate every skill's YAML frontmatter and require only `name` and
-   `description` there;
-2. confirm each skill name matches its directory and that descriptions are
-   mutually scoped: the main skill triggers complete delivery and integration,
-   while investigation, live coordination, worker, correctness review, sprawl
-   review, Clippy policy, modeling, repository-guide, Git-commit, and
-   initiative-version tasks trigger their focused skills;
-3. validate every `agents/openai.yaml` and require its default prompt to invoke
-   that directory's fully qualified `$pisct:<skill>` name;
-4. confirm every custom worker and reviewer profile invokes its focused skill,
-   including the distinct `pisct-sprawl-reviewer` parent and
-   `pisct-sprawl-sub-reviewer` leaf; require their checked-in review
-   configuration, one-level parent-to-leaf delegation only, and behaviorally
-   read-only parent, leaf, and instruction-reviewer roles despite
-   command-capable reviewer sandboxes;
-5. resolve every local path referenced by every `SKILL.md` and every direct
-   reference; reject an unconditional one-consumer reference without one of the
-   explicit template/schema or substantial multi-mode justifications above, and
-   reject any skill hop whose only effect is loading another file;
-6. validate existing bundled resources with already-installed, non-mutating tools;
-7. scan all skills for unresolved placeholders, stale filenames, copied external
-   workflow dependencies, contradictory authority claims, and duplicated
-   procedures that force unnecessary prompt loading;
-8. run the platform `skill-creator` `quick_validate.py` for every changed skill
-   only when it and all dependencies are already installed. Never install a
-   validator dependency; if a validator is unavailable, record that fact and
-   complete the equivalent checks above.
-
-## 7. Review Boundary
-
-After deterministic validation, dispatch the mandatory
-`pisct-instruction-reviewer` governed by
-[`$pisct:instruction-review`](../../instruction-review/SKILL.md) for every
-behavioral or structural instruction change. The reviewer is read-only,
-source-critical, non-delegating, and never replaced by a generic or planning
-reviewer. Any actionable finding blocks.
-
-An editorial-only instruction change stops after deterministic validation. If the
-same request changes a canonical planning artifact or implementation/coding range,
-run its normal review in addition to instruction review; neither review substitutes
-for the other.
-
-## 8. Completion Evidence
-
-Report the acceptance matrix, changed canonical files, baseline and forward trace
-results, validator results, and any unresolved policy conflict. Do not claim
-completion from file presence or keyword matching alone.
+Report the acceptance matrix, changed canonical files, baseline and forward
+traces, validator results, and unresolved policy conflicts. File presence or
+keyword matching alone never proves completion.

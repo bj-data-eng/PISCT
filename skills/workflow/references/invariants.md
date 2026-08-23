@@ -1,239 +1,138 @@
 # PISCT Engineering Invariants
 
-## Contents
+These constraints apply whenever the complete workflow or worker loads this
+reference. Target-repository policy may be stricter and owns mutable product
+facts; it never weakens these boundaries.
 
-1. Product compass
-2. Repository ownership
-3. Component roles
-4. Dependency and adapter direction
-5. Rust modeling standard
-6. Public API standard
-7. Absolute unsafe prohibition
-8. Dependencies, features, and compatibility
-9. Tests and generated artifacts
-10. Change hygiene
-11. External software installation
+## Product And Ownership
 
-## 1. Product Compass
+PISCT coordinates Project, Initiative, Sequence, Cycle, and Task work without
+assuming a language, package layout, repository family, or integration topology.
+The target repository owns its product, architecture, components, dependencies,
+features, commands, compatibility, and deployment facts.
 
-PISCT is a project-agnostic coordination system for Project, Initiative,
-Sequence, Cycle, and Task work. It supplies workflow and evidence contracts; the
-current target repository supplies product, architecture, language, package,
-workspace, integration, and deployment facts.
+- Derive ownership from committed policy, manifests, source, dependency metadata,
+  and configured checks at the reviewed revision. Never cache that inventory in
+  PISCT guidance.
+- A worker writes only the repository and paths in its frozen assignment.
+  Workspace placement, Codex identity, branch, or worktree does not transfer
+  ownership. Cross-repository work becomes a complete handoff.
+- Add a component only for a durable boundary. Each component exposes one
+  intentional front door; avoid grab bags, private reach-through, duplicated
+  conversions, convenience dependencies, and cycles.
+- Dependencies remain directional and acyclic. Adapters and conversions live at
+  the boundary selected by current architecture and policy.
+- Prefer boundaries whose invariants are explainable, testable by their owner,
+  source-backed, and cheaper to coordinate over time.
 
-For every design, ask:
+Public APIs, internals, tests, documentation, commands, defaults, and errors are
+all product quality.
 
-- Can the API and its invariants be explained in one paragraph?
-- Can behavior be tested in the owning repository or component?
-- Is the boundary supported by current source rather than a cached topology?
-- Can repository policy remain authoritative without duplicating it in PISCT?
-- Does the boundary reduce future coordination rather than merely relocate complexity?
+## Models And Public APIs
 
-Public APIs, internals, tests, docs, commands, defaults, and errors are all product quality.
+For Rust model or API work, load `rust-modeling-guide.md`; use
+`$pisct:rust-modeling` only as a standalone entry point. Rust-specific rules do
+not make Rust a requirement for other targets.
 
-Rust-specific clauses apply only when current repository source or the assigned
-change contains Rust. They do not make Rust, Cargo, Clippy, crates, or MSRV a
-requirement of PISCT coordination. Use the separately scoped `$pisct:rust-modeling`
-or `$pisct:clippy` skill when its focused trigger applies.
+The model must make ownership, phases, invariants, transitions, errors, and
+capabilities explicit. Keep invalid states unconstructable, conversions narrow
+and owned, symbolic values unresolved until their owner has context, and fake
+and production semantics aligned. Prefer semantic types and errors; use traits,
+enums, typestates, and newtypes only when their constraints justify them.
 
-## 2. Repository Ownership
+Public surfaces follow these rules:
 
-- Repository ownership does not depend on Codex project, task, thread, worktree, or parent-workspace topology. A worker receives write authority only for the repository named in its assignment and inside the coordinator envelope.
-- Resolve every repository's role from its committed policy, manifests, source,
-  and configured checks. PISCT has no fixed repository family or integration
-  topology.
-- Cross-repository problems become complete handoffs to the owning repository;
-  they are not patched across a boundary for convenience.
-- Add a component or repository only for a durable ownership boundary, never to
-  disguise coupling.
+| Decision | Requirement |
+| --- | --- |
+| Front door | Expose the repository's intentional public entry point; keep internals private. |
+| Compatibility | Classify each public change as additive, breaking, or internal. |
+| Review | Include affected exports, protocol shapes, implementations, errors, features, defaults, docs, and examples. |
+| Artifacts | Source is authority; refresh generated API evidence only with its owning generator. |
+| Verification | Run configured source-derived API, semver, feature, and compatibility checks. |
 
-## 3. Component Roles
+Avoid public fields that prevent later invariant enforcement and half-modeled
+feature states that expose unsupported combinations.
 
-Resolve the current component and repository inventory from committed policy,
-manifests, source, workspace declarations, dependency metadata, and integration
-configuration that actually exist at the reviewed revisions. Those versioned
-files are the source of truth; this skill does not maintain a duplicate roster.
+## Absolute Unsafe Prohibition
 
-Each component exposes an intentional front door appropriate to the current
-repository. When ownership is ambiguous, stop implementation and resolve the
-boundary in the specification. Do not create a shared grab-bag component.
+PISCT-owned Rust contains no executable `unsafe`, with no approval escape. Owned
+code includes repository-authored and generated libraries, binaries, build
+scripts, macros, tests, examples, benches, and compiled fixtures. Dependency
+internals are outside ownership but must be consumed through safe APIs.
 
-## 4. Dependency And Adapter Direction
+- Never write, retain, propose, plan, approve, or allow unsafe blocks,
+  functions, traits, impls, externs, attributes, mutable statics, or lint policy
+  that permits them.
+- Preserve or add `#![forbid(unsafe_code)]` when repository policy and scope allow.
+- Redesign an interface that appears to require unsafe or return a blocker;
+  never request an exception.
+- Scan the complete owning Rust source at final verification. Any executable
+  match blocks completion even when pre-existing.
 
-Dependencies must remain directional and acyclic. A small feature requiring
-edits across many components or repositories is an architecture warning, not a
-reason to add convenience dependencies.
+## Dependencies And Compatibility
 
-Resolve exact allowed and prohibited edges from the same committed policy and
-manifests used to resolve component roles. Review the actual dependency graph rather
-than a cached skill snapshot.
+- Prefer already-owned workspace or repository dependencies. Justify a new
+  dependency by API need, ownership layer, license/advisory posture,
+  compatibility, optionality, artifact cost when relevant, and cycle risk.
+- Preserve configured host/backend/executor and feature boundaries. Run the real
+  feature matrix; do not assume all combinations or `--all-features` are valid.
+- Preserve the declared MSRV and configured platform/language compatibility.
+- Run repository dependency-policy checks. Never bypass CI, credentials,
+  advisories, network controls, or policy to clear a gate.
 
-Adapter and conversion ownership comes from the current architecture and
-committed policy. Never reach through another component's private surface,
-duplicate a cross-boundary conversion, or introduce a cycle to avoid designing
-a contract.
+## Tests And Generated Artifacts
 
-## 5. Rust Modeling Standard
+Load `testing.md` whenever behavior or tests change. The owning repository tests
+its behavior; a separate integration repository tests composition only when
+current source establishes that topology.
 
-This section applies only to Rust modeling work. An active workflow, worker, or
-investigation loads `rust-modeling-guide.md` directly for the complete model
-procedure. `$pisct:rust-modeling` is only the standalone entry point.
+- Behavior changes require focused regression evidence through the smallest real
+  front door, including applicable edge and failure paths.
+- Test doubles preserve relevant validation, mutation, ordering, lifecycle,
+  events, errors, cancellation, capabilities, and cleanup. Interaction counts
+  are assertions only when interaction is the observable contract.
+- Async evidence waits for observable state with a bounded diagnostic deadline;
+  arbitrary sleeps are valid only when elapsed time is the contract.
+- Run configured feature, platform, snapshot, parity, fuzz, generator, and
+  dependency checks when applicable. An invalid broad command requires the exact
+  reason and documented valid matrix, not silence.
+- Change generated files only through their owner and commit expected inputs and
+  outputs together. Explain every snapshot, fixture, API, binding, or generated
+  delta; never weaken an oracle to make it green.
 
-Types name ownership, phase, invariants, and allowed behavior; they are not merely storage.
+## Change And Clippy Hygiene
 
-- Prefer semantic newtypes for IDs, units, handles, spans, revisions, and bounded values.
-- Keep invalid states unconstructable with private fields, smart constructors, and `TryFrom` where validation can fail.
-- Separate authored, normalized, resolved, algorithm, runtime, backend, and fixture phases when their invariants differ.
-- Use typestates for meaningful call-order/state-machine constraints, not ornamental generics.
-- Keep conversion boundaries narrow, named, owned, and tested. Use `From` only for unsurprising infallible conversion; use `TryFrom` or contextual named methods otherwise.
-- Keep symbolic values symbolic until the layer with the required context resolves them.
-- Prefer semantic error types over prose strings inside framework boundaries.
-- Use traits for real shared behavior; use concrete types or closed enums when ownership or implementation is closed.
-- Normalize cross-boundary commands, patches, and transactions before application rather than interpreting them ad hoc at call sites.
-- Keep fake and production paths aligned on commands, validation, state transitions, events, and failure semantics.
-- Model backend limitations as explicit, testable capability contracts.
-- Treat a broad enum as a smell when its variants cross phases or callers reject most variants.
-
-The specification must state, and its reviewer must verify, why the chosen model makes the next feature easier to explain, test, and integrate.
-
-## 6. Public API Standard
-
-- Expose intentional public front doors appropriate to the current language and
-  package layout; keep internals private by default.
-- Avoid public fields whose invariants later require a breaking change, half-modeled feature states, and helper modules that obscure ownership.
-- Classify every public-facing change as additive, breaking, or internal-only.
-- Include applicable exported types, reexports, protocol shapes, implementations,
-  errors, features, docs, examples, defaults, and compatibility policy in API
-  review.
-- Source is the authority. Generated API reports are audit artifacts, never handwritten truth tables.
-- Resolve API artifact ownership, generator paths, and authoritative commands
-  from the current repository's committed policy and source. Do not infer that a
-  generator exists or duplicate one across repositories.
-- Refresh generated artifacts only through their authoritative generator and in
-  the repository that owns them.
-- Run configured source-derived API or semver checks for release-facing changes.
-
-## 7. Absolute Unsafe Prohibition
-
-This section applies only to Rust owned by PISCT or an explicitly scoped target
-repository. It does not require target repositories to use Rust.
-
-PISCT-owned Rust code contains no `unsafe` code. This is not a risk tier and has
-no approval escape hatch. “PISCT-owned” includes all repository-authored or
-repository-generated Rust targets in the scoped repository: libraries,
-binaries, build scripts, macros, tests, examples, benches, fixtures compiled as
-Rust, and generated Rust. External dependency internals are outside ownership,
-but PISCT-owned code must consume them through safe APIs.
-
-- Do not write or retain unsafe blocks, unsafe functions, unsafe traits, unsafe impls, unsafe extern declarations, unsafe attributes, or lint allowances that permit them.
-- Do not include unsafe as an implementation option, fallback, future task, or accepted reviewer finding.
-- Preserve or add `#![forbid(unsafe_code)]` when the owning Rust target's policy
-  and scope permit it.
-- If an external interface appears to require unsafe, redesign the safe boundary or return a blocker. Never ask for approval to bypass this invariant.
-- Scan the complete owning repository for executable unsafe constructs at final verification. A pre-existing match blocks the no-unsafe completion claim and requires removal or a blocker; it cannot be demoted to an unrelated observation.
-
-## 8. Dependencies, Features, And Compatibility
-
-- Prefer workspace and existing repository-local dependencies when those
-  concepts exist in the current project.
-- Justify every new dependency at the owning layer, including API need,
-  license/advisory posture, configured platform or language compatibility,
-  artifact size when relevant, optionality, and cycle impact.
-- Keep executor, host, and backend implementations behind owner-defined
-  contracts and feature boundaries.
-- Verify the real feature matrix. Do not assume `--all-features` is meaningful when combinations are exclusive, host-specific, backend-specific, or generator-only.
-- Preserve the MSRV declared by the current Rust package or workspace; public
-  API choices and dependencies must compile under it when configured.
-- Run configured dependency-policy checks. Never bypass CI, credentials, advisories, or network controls to make a gate pass.
-
-## 9. Tests And Generated Artifacts
-
-- The owning repository or component tests its behavior. A separate integration
-  repository tests composition only when current source establishes that model.
-- A behavior change requires focused regression evidence and appropriate edge/error coverage.
-- Each focused test names the triggering condition and observable outcome. Tests
-  use the smallest real public or component front door by default and assert
-  behavior rather than implementation trivia.
-- Never add production-visible surface solely for tests. Before substituting a dependency, identify the validation, mutation, ordering, lifecycle, event, error, cancellation, capability, and cleanup semantics relevant to the behavior; use the narrowest typed fake that preserves them.
-- Assert mock calls or counts only when that interaction is itself the owned observable contract. Keep fake and real command, validation, transition, event, failure, and capability semantics aligned.
-- Asynchronous tests wait for an observable event or state with a bounded diagnostic deadline. Polling re-reads fresh state; arbitrary sleeps are allowed only when elapsed timing is the contract and the interval, tolerance, and reason are explicit.
-- Run documented feature, platform, snapshot, parity, fuzz, generator, or
-  dependency checks in addition to the repository's configured baseline commands.
-- Generated files are changed only by their authoritative generator. Commit expected inputs and outputs together in the owning repository.
-- Explain every snapshot, fixture, API, binding, or generated delta. Never weaken an oracle merely to make a check green.
-- If a broad command is invalid or blocked by a known platform/feature constraint, report the exact reason and run the documented valid matrix. Silence is not a pass.
-
-## 10. Change Hygiene
-
-- Preserve unrelated user and agent work. Never revert, rewrite, or publish it implicitly.
-- Keep implementation tasks narrow and logical; inspect status, diff stat, detailed diff, and commit range before every review and publication.
-- When the repository uses Rust and has adopted Clippy policy, every Rust worker
-  result and implementation-review gate is clean under the
-  repository's adopted warning-denied Required Clippy command. Every new
-  Advisory diagnostic and affected review marker is inspected under the
-  applicable adopted non-denying Advisory command when present. Required diagnostics are fixed;
-  intentional Advisory occurrences use only the narrow review-marker contract
-  owned by `$pisct:clippy`.
-- For an applicable Clippy result, resolve its working directory,
-  `CLIPPY_CONF_DIR`, affected `CARGO_MANIFEST_DIR` values,
-  precedence-selected roots, and complete config chains under
-  `$pisct:clippy`. An unowned effective config blocks; do not delete,
-  mask, or override it. Required, adopted Advisory, correctness-review, and
-  sprawl-review commands never use an invocation-owned candidate config.
-- A candidate Clippy probe uses only one dedicated disposable directory
-  selected by explicit `CLIPPY_CONF_DIR`, records its config digest, removes
-  the exact directory on every exit, and proves it absent. Never place
-  `clippy.toml` or `.clippy.toml` at a shared temporary root, repository
-  ancestor, home directory, or another unowned path.
-- Do not add broad `#[allow(...)]` attributes to quiet warnings. Source `allow`
-  is not lint policy. A worker or reviewer cannot reclassify a lint, alter the
-  central Disabled policy, or add a review marker outside its assignment merely
-  to clear output. Pending classification blocks policy adoption.
-- Keep secrets, credentials, build output, editor residue, and runtime residue out of Git.
+- Preserve unrelated work. Inspect status, changed-file inventory, detailed diff,
+  and commit range before review or publication. Keep secrets, credentials,
+  build output, editor files, and runtime residue out of Git.
 - Do not edit another repository, nested checkout, dependency pin, or integration
-  pointer unless the assignment explicitly names that repository or artifact.
-- A pre-existing defect outside the implementation range is reported as an
-  observation or owning-repository handoff; it does not silently expand the
-  active cycle. For scoped Rust, the absolute unsafe prohibition is the
-  exception: discovered executable unsafe blocks completion until removed or
-  reported as a blocker.
+  pointer unless the assignment names it.
+- Report an out-of-range defect as an observation or owning-repository handoff;
+  it does not expand the task. Executable owned unsafe is the sole exception and
+  blocks completion.
+- For Rust governed by adopted Clippy policy, Required warning-denied checks must
+  pass and applicable Advisory diagnostics and review markers must be inspected.
+  Use `$pisct:clippy` for configuration precedence, probes, classification, and
+  markers. Never alter policy, suppress output broadly, or use a candidate config
+  to clear an implementation or review gate.
 
-## 11. External Software Installation
+## External Software Acquisition
 
-No agent may acquire or enable external software without explicit user permission.
-Permission must name or unambiguously identify the exact software and the intended
-scope; authorization to implement, debug, test, review, validate, build, or publish
-does not imply authorization to install anything.
+No agent may acquire or enable external software without explicit permission for
+that exact software and scope. Implementation, debugging, testing, review,
+validation, build, or publication authority is not installation authority.
 
-“Install” includes:
+Acquisition includes package or dependency installs and updates, toolchains,
+binaries, scripts, plugins, MCP servers, extensions, services, containers,
+models, bootstrap commands, vendoring, source builds, and downloaded executables,
+even in temporary environments or caches. Authorized fetch or publication of the
+in-scope Git repository is not installation.
 
-- OS, language, and project package-manager installs or updates;
-- new project dependencies when the action downloads, vendors, or executes their
-  third-party artifacts;
-- toolchains, compilers, interpreters, binaries, scripts, plugins, Codex plugins,
-  MCP servers, browser extensions, services, containers/images, and models;
-- bootstrap commands, remote installers, vendoring, source builds, and downloaded
-  executables;
-- temporary environments, caches, or `/tmp` targets. Ephemeral location is not an
-  exception.
+Before a command that could acquire dependencies, prove it uses already-present
+artifacts and select offline, locked, frozen, or no-fetch mode. If required
+software is absent, use an installed equivalent or request permission naming the
+software, source, constraint when known, scope, and need. Without permission,
+return a missing-tooling blocker.
 
-Before running a command capable of dependency acquisition, prove it will use only
-already-present artifacts and select its offline, frozen, locked, or no-fetch mode
-when available. A cache miss or missing tool is not permission to fetch it.
-
-Fetching and publishing an already-authorized Git repository within the task's
-repository scope is normal coordination, not software installation. Do not use
-that exception to clone, vendor, or execute a third-party tool.
-
-When required software is absent:
-
-1. check for an already-installed equivalent that supplies the same evidence;
-2. if none exists, stop before acquisition and ask for explicit permission naming
-   the software, source, version or constraint when known, installation scope, and
-   why existing tools are insufficient;
-3. if permission is not granted, return a missing-tooling blocker and preserve all
-   other completed evidence.
-
-An unauthorized installation is a Critical workflow violation. Stop, remove only
-the exact agent-created installation when safe, report it, and invalidate any gate
-whose evidence depended on that software.
+After unauthorized acquisition, stop; safely remove only the exact agent-created
+installation, report it, and invalidate every gate that relied on it.

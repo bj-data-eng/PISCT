@@ -5,222 +5,132 @@ description: Use for coordinating a complete PISCT planning-to-publication workf
 
 # PISCT Workflow
 
-Coordinate one bounded PISCT change from semantic planning through verified
-publication. Use `$pisct:coordination` for every persisted lifecycle
-decision; mutable task data comes from frozen coordination prompt envelopes.
+Coordinate one bounded change from semantic planning through verified
+publication. `$pisct:coordination` owns every persisted lifecycle decision;
+frozen prompt envelopes own mutable assignments.
 
-## Establish Context
+## Establish The Envelope
 
-1. Resolve every repository placed in the user scope. Read each
-   applicable `AGENTS.md`; read manifests, public front doors, command policy,
-   active planning, and directly relevant source only when they own a fact needed
-   by the current action. Repository placement in a parent workspace does not
-   transfer ownership.
-2. Derive one immutable coordinator envelope from the user's explicit request
-   and settled decisions: objective, owning repositories, deliverables, allowed
-   mutation classes, entry points, non-goals, publication boundary, checks, and
-   stop condition. A script, generator, mirror, CI rule, workflow file,
-   dependency, installation, policy change, or other new artifact class requires
-   authority inside that envelope.
-3. Inspect status only in scoped repositories and preserve unrelated work. If it
-   cannot be isolated, stop with exact evidence.
-4. Because this skill triggers only complete delivery or cross-repository
-   integration, load `references/invariants.md` as its shared base. Load only the
-   current transition reference: `references/planning-gate.md`,
-   `references/implementation-gate.md`, `references/publication-gate.md`,
-   `references/closure-gate.md`, or `references/integration-gate.md`. Add
-   `references/design-and-writing.md` for planning or instruction writing,
-   `references/handoff-contracts.md` for a cross-repository payload, and
-   `references/skill-maintenance.md` for instruction-system edits only when that
-   exact work begins. Never preload a later phase.
-5. Start from the canonical project or bounded action path. Turso documents and
-   immutable revisions are semantic authority; generated `plans/Pxx-*` files are
-   deterministic Git projection only. Git remains source-history authority.
+1. Resolve every repository in user scope. Read its applicable `AGENTS.md` and
+   only the manifests, public front doors, policy, planning, and source that own
+   a fact needed by the current action. Workspace placement never transfers
+   ownership.
+2. Freeze the coordinator envelope from explicit user authority and settled
+   decisions: objective, repositories, deliverables, mutation classes, entry
+   points, non-goals, publication boundary, checks, and stop condition. A new
+   dependency, installation, script, generator, mirror, CI/workflow rule, policy,
+   or artifact class requires authority in that envelope.
+3. Inspect status only in scoped repositories and isolate unrelated work or stop
+   with exact evidence.
+4. Load `references/invariants.md`, then only the current phase:
+   `planning-gate.md`, `implementation-gate.md`, `publication-gate.md`,
+   `closure-gate.md`, or `integration-gate.md`. Add
+   `design-and-writing.md`, `handoff-contracts.md`, or `skill-maintenance.md` only
+   when that work begins. Never preload a later phase or a child role's material.
+5. Begin at the canonical project or action path. Plane documents and immutable
+   revisions own planning semantics; Git owns source history; generated plans are
+   projection only.
 
-This skill owns the canonical PISCT delivery workflow and stable coordinator
-rules. Committed repository policy and source own mutable product facts and may
-impose stricter local constraints; their presence never authorizes editing them
-or widening the task. Follow higher-priority instructions and frozen prompt
-authority, and state any required deviation.
+This skill is the complete-delivery coordinator and has no dependency on another
+general workflow. Repository policy may be stricter and owns mutable product
+facts, but never widens the envelope. Complete implementation or integration
+authority implies the required planning revisions, reviews, logical commits,
+in-envelope publication, and handoff unless excluded; it does not authorize a
+new product policy, artifact class, dependency, installation, or remote
+attestation.
 
-This workflow has no dependency on another general development workflow. Do not
-import another workflow's defaults or treat them as PISCT authority.
-
-For an authorized complete implementation or integration-root goal, required
-structured planning revisions, review evidence, logical commits, deterministic
-generation, publication inside the envelope's publication boundary, and any
-cross-repository handoff are implied workflow artifacts unless the user excludes
-them. This implication does not supply external publication attestation or
-authorize a new product policy, reusable tool, script, generator, CI rule,
-workflow file, mirror, dependency, or unrelated cleanup.
-
-The coordinator may narrow or sequence work and resolve exact files inside an
-authorized mutation class. It may expand a child assignment only when concrete
-task evidence requires more in-envelope inspection or work. Neither discovery nor
-a worker or reviewer may add a repository, mutation class, deliverable,
-publication target, or other write objective.
-
-Explore from the exact action files or commit range, then direct callers,
-providers, and public surfaces. Expand farther only from concrete evidence of a
-violated requirement and record that trigger. Stop when every applicable decision
-has evidence; start another pass only for new evidence, an invalidated gate, or an
-unresolved finding.
+The coordinator may narrow or sequence work and resolve files inside an allowed
+mutation class. Evidence may widen read-only inspection, but no role may add a
+repository, deliverable, write objective, or publication target. Inspect the
+exact action or range, then affected callers, providers, and public surfaces;
+expand only from a concrete violated requirement and stop when every applicable
+decision has evidence.
 
 ## Route Focused Work
 
-- Read-only explanation: `$pisct:investigation`.
-- Defect diagnosis: `$pisct:investigation`; that focused skill alone loads
-  `references/debugging.md` and remains read-only until its root-cause gate
-  closes.
-- Plane status, document, action, prompt, verification, generation, dashboard,
-  or authorized administration: `$pisct:coordination`.
-- Rust type, API, state, ownership, conversion, or error modeling inside this
-  workflow: load `references/rust-modeling-guide.md` directly. Use
-  `$pisct:rust-modeling` only as the standalone entry point.
-- One implementation, focused fix, or authorized diagnostic assignment:
-  `pisct-worker` governed by `$pisct:worker`.
-- Planning, task, holistic, integration-root, adjudication, or instruction
-  review: dispatch the exact named profile governed respectively by
-  `$pisct:planning-review`, `$pisct:task-review`, `$pisct:holistic-review`,
-  `$pisct:root-integration-review`, `$pisct:adjudication`, or
-  `$pisct:instruction-review`. The child loads its own shared protocol and exact
-  role rubric; the coordinator loads neither.
-- Completed-initiative whole-repository mechanical review:
-  `pisct-sprawl-reviewer` governed by `$pisct:sprawl-review`.
-- Initiative-closing SemVer transition: `$pisct:versioning`.
-- Standalone commit-message work: `$pisct:git-commits`. For a
-  coordinator-authored commit inside this workflow, load
-  `../git-commits/references/commit-convention.md` directly and use
-  `commit_validate` before creation and after Git readback.
-- Clippy policy work: `$pisct:clippy`.
-- Repository-guide creation or normalization:
-  `$pisct:agents-template`.
+| Work | Route |
+| --- | --- |
+| Explanation or diagnosis | `$pisct:investigation`; it loads `debugging.md` for defects. |
+| Live plane operation | `$pisct:coordination`. |
+| Rust model/API inside this workflow | Load `rust-modeling-guide.md` directly; use `$pisct:rust-modeling` only standalone. |
+| Implementation, fix, or instrumentation | Fresh `pisct-worker` governed by `$pisct:worker`. |
+| Planning, task, holistic, root-integration, adjudication, or instruction review | Fresh exact profile governed by its matching focused skill. |
+| Completed-initiative mechanical review | `pisct-sprawl-reviewer` governed by `$pisct:sprawl-review`. |
+| Initiative SemVer transition | `$pisct:versioning`. |
+| Clippy policy or repository guide | `$pisct:clippy` or `$pisct:agents-template`. |
+| Standalone commit-message work | `$pisct:git-commits`. |
 
-Beyond this complete workflow's shared invariant reference, load only the one
-coordinator-owned phase reference named by the current transition. Child workers and reviewers load
-their own role references; the coordinator never preloads their debugging,
-testing, protocol, or rubric material. A standalone focused route loads only the
-references named by its focused skill.
-
-Editing any skill or instruction surface requires
-`references/skill-maintenance.md`. Behavioral or structural changes require the
-fresh `pisct-instruction-reviewer`; editorial changes stop after deterministic
-validation.
+For a coordinator-authored commit, load
+`../git-commits/references/commit-convention.md` directly. Instruction edits
+require `skill-maintenance.md`; child roles load their own protocols and rubrics.
 
 ## Path-First Execution
 
-1. Use `coordinator_next` at the smallest intended scope. It atomically returns
-   the current or next eligible action and reserves the canonical worktree.
-2. Call `coordinator_prompt` for a coordinator action. For worker or reviewer
-   work, dispatch the exact required custom profile with only the canonical
-   action path. The child calls `worker_prompt` or `reviewer_prompt` and treats
-   the frozen envelope as its complete mutable context.
-3. Require every role to retain the envelope's generation, planning revisions,
-   context digest, accepted check set, Git basis, constraints, acceptance,
-   checks, and return contract. No role chooses an internal identity or manually
-   reconstructs current state.
-4. Workers and reviewers use their role verification operation for bounded
-   evidence. The coordinator uses `coordinator_verify` where the action requires
-   persisted gate evidence and `coordinator_submit` for the bounded outcome.
-   Submission derives changed paths and Git spans from the reserved worktree.
-5. Read fresh status or request the next action. Stale envelopes, changed Git
+1. Call `coordinator_next` at the smallest scope to select and reserve the
+   canonical worktree.
+2. Call `coordinator_prompt` for coordinator work. Dispatch worker or reviewer
+   work with only its canonical action path; the child calls its prompt tool and
+   treats the frozen envelope as complete mutable context.
+3. Preserve the generation, revisions, context and check-set digests, Git basis,
+   constraints, acceptance, checks, and return contract. No role invents an
+   internal identity or reconstructs plane state.
+4. Workers and reviewers call their non-persisting verification operation. The
+   coordinator calls `coordinator_verify` for required gate evidence and
+   `coordinator_submit` for the outcome; the plane derives Git span and paths.
+5. Read fresh status or select the next action. Stale envelopes, changed Git
    bases, and superseded revisions fail closed.
 
-## Profiles And Freshness
+## Profiles And Cadence
 
-Use only these checked-in profiles:
+Use only checked-in profiles: `pisct-worker`, `pisct-planning-reviewer`,
+`pisct-task-reviewer`, `pisct-adjudicator`, `pisct-holistic-reviewer`,
+`pisct-instruction-reviewer`, `pisct-sprawl-reviewer`,
+`pisct-sprawl-sub-reviewer`, and `pisct-root-integration-reviewer` when evidence
+establishes that topology. The sprawl parent alone may delegate, and only to
+fresh bounded sprawl leaves.
 
-- `pisct-worker` for implementation, fixes, and authorized instrumentation;
-- `pisct-planning-reviewer` for planning snapshots and documents;
-- `pisct-task-reviewer` for one task result;
-- `pisct-adjudicator` for one disputed finding;
-- `pisct-holistic-reviewer` for one complete cycle, initiative, or project
-  implementation boundary;
-- `pisct-instruction-reviewer` for instruction consistency;
-- `pisct-sprawl-reviewer` for initiative-wide sprawl synthesis;
-- `pisct-sprawl-sub-reviewer` only for one parent-assigned partition; and
-- `pisct-root-integration-reviewer` for an integration-root range when current
-  repository evidence establishes that topology.
+Every assignment gets one new clean identity, one canonical path, and no model
+or reasoning override. Never reuse a completed identity or substitute a generic
+profile. With v2, set exact `agent_type`, unique `task_name`, and
+`fork_turns: "none"`; with v1, set exact `agent_type` and `fork_context: false`,
+then close the returned identity after its terminal result. If the exact profile
+is unavailable, return a tooling blocker.
 
-Every assignment uses a fresh clean context and receives only one canonical path.
-Completed identities receive no follow-up assignment. No generic-profile
-fallback is allowed. The sprawl parent is the sole delegation exception and may
-spawn only fresh sprawl sub-reviewers for bounded read-only partitions.
+After dispatch, complete independent ready work or call `wait_agent` with
+`timeout_ms=900_000`. Process results and newly unblocked work before waiting
+again. Do not short-poll, reuse identities, or end while the same live assignment
+blocks the next gate.
 
-Before the first dispatch, inspect the callable multi-agent namespace. With v2,
-select the exact profile through `agent_type`, use a unique `task_name`, set
-`fork_turns` to `"none"`, and provide only a self-contained canonical path. With
-v1, select the exact profile through `agent_type`, set `fork_context` to `false`,
-provide the same task-local message, and use the returned `agent_id` as the
-unique identity; v1 has no `task_name` or `fork_turns`, and the coordinator closes
-the identity after consuming its terminal result because completed agents retain
-a slot. Never override the profile's model or reasoning configuration. If the
-exact profile is unavailable, return a tooling blocker instead of substituting a
-generic role.
+## Coordinator Gates
 
-After each successful dispatch, complete independent ready work before waiting;
-otherwise call `wait_agent` immediately with `timeout_ms=900_000`. Process a
-result or newly unblocked work before another wait. After a timeout, if the same
-assignment still blocks the next gate, wait again instead of ending the
-coordinator turn. Do not replace the wait with short polling, inter-thread status
-checks, or conversation polling, and never reuse a completed identity.
-
-## Iron Rules
-
-- Never add, retain, propose, or approve `unsafe` in PISCT-owned Rust code.
-- Never install, download for execution, bootstrap, update, vendor, or enable
-  external software without explicit user permission for that exact acquisition.
-  Use already-present tooling in offline, locked, frozen, or no-fetch mode.
-- Never edit implementation in the wrong repository, cross a repository
-  ownership boundary for convenience, discard unrelated work, or widen the
-  coordinator envelope.
-- The coordinator is the sole plane writer. Workers and reviewers remain
-  read-only plane clients. No role directly edits Turso or generated plans.
-- One canonical worktree has at most one active assignment. Parallel work
-  requires dependency independence, distinct registered worktrees, and
-  non-overlapping write ownership.
-- Review each completed implementation task immediately. A dependent task is
-  ineligible until the dependency's task review is accepted; never batch task
-  reviews at cycle end.
-- Use test-first RED/GREEN evidence for behavior changes. Pure documentation,
-  generated output, and mechanical configuration use their authoritative
-  deterministic check.
-- For every coordinator-authored commit, load
-  `../git-commits/references/commit-convention.md` directly. Do not bypass hooks,
-  rewrite published history, force-push, or infer publication authority. Use
-  `commit_validate` before creation and after Git readback.
-- Do not ask the user to choose routine branch, merge, pull-request, commit, or
-  cleanup options. Use the plane-selected canonical transition automatically;
-  routine Git preferences are not blockers.
-- Every actionable correctness finding blocks. Fixes use a fresh worker and the
-  complete affected scope receives a fresh review. Boundary review covers the
-  composed task, cycle, initiative, or project result selected by the plane;
-  sequence review evaluates its frozen planning graph and is not another
-  implementation-review level.
-- Keep reviewer behavior read-only even when its sandbox permits commands.
-- Never claim complete, clean, integrated, generated, or published without
-  current plane, command, and Git evidence.
+- The coordinator is the sole plane writer; workers and reviewers are read-only
+  plane clients. One worktree has at most one active assignment.
+- Review each implementation task immediately. Dependents remain ineligible
+  until its task review is accepted. Every actionable finding blocks; fixes use
+  a fresh worker and the full affected scope receives fresh review.
+- Apply `invariants.md`, including ownership, test-first behavior evidence,
+  PISCT-owned no-unsafe, no unauthorized acquisition, generated-artifact, Clippy,
+  and change-hygiene rules.
+- Coordinator-authored commits follow the direct commit convention and
+  `commit_validate` before creation and after Git readback. Never bypass hooks,
+  rewrite published history, force-push, discard unrelated work, or infer
+  publication authority.
+- Use the plane-selected branch, merge, commit, and cleanup transition without
+  asking for routine preferences. Review boundaries remain distinct: sequence
+  review is planning review; task and composed boundary reviews are separate.
+- Never claim clean, complete, integrated, generated, or published without fresh
+  plane, command, and Git evidence.
 
 ## Completion
 
-Advance through the exact phase references above: planning, implementation and
-review, publication, initiative closure, and integration when applicable.
-Publication must land the reviewed range on authority `main`, run
-the required checks there, push without rewriting history, read the remote back,
-and prove the expected local and remote state.
+Advance only through the loaded phase gate. Publication lands the reviewed range
+on authority `main`, runs required checks there, pushes without rewriting
+history, reads the remote back, and proves expected local and remote state. A
+candidate enters cross-repository integration only after its final commit is on
+that repository's authority `main` and fetchable; pointer change is separate
+owning-repository work unless already authorized.
 
-A repository candidate is ready for cross-repository integration only when its
-final commit is on that repository's authority `main` and fetchable. An
-integration-pointer change is a separate owning-repository cycle unless already
-included in scope and supported by current repository policy.
-
-When a genuine blocker remains, return the exact failed precondition and required
-coordinator action. Do not replace an incomplete transition with a roadmap or
-manual bookkeeping.
-
-Return the required state or verdict first, then its evidence or changed
-artifacts, then the next mandatory transition or blocker. Do not restate the
-workflow or add an unsolicited roadmap. Consolidate duplicate findings and omit
-non-actionable commentary by default; include at most three one-line observations
-only when they materially change the next action. Commentary reports only state
-transitions, evidence, or blockers.
+Return the required state or verdict, its evidence or changed artifacts, then
+the next mandatory transition or exact blocker. Do not replace an incomplete
+transition with a roadmap or manual bookkeeping. Consolidate duplicate findings;
+omit non-actionable commentary unless it materially changes the next action.
