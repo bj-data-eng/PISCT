@@ -113,7 +113,7 @@ The MCP submission contract adds a sprawl report selected only for a frozen
 
 ```text
 SprawlReviewResult
-├── verdict: clean | report | report_with_escalations
+├── verdict: clean | report | report_with_escalations | blocked
 └── result: bounded non-empty exact reviewer result
 ```
 
@@ -132,6 +132,13 @@ correctness escalation is intake for a corrective planned cycle within the
 existing project/initiative authority; it cannot create a new initiative or
 expand scope by itself.
 
+For a blocked submission, the existing bounded `summary` input is normalized as
+the exact `result` of a `blocked` sprawl decision. The canonical submission
+receipt exposes the same `SprawlReviewResult` for all four verdicts; non-sprawl
+submissions omit that field. Thus blocked retry, digest, event, projection,
+replay, readback, and invalidation use the same stage-specific evidence contract
+as accepted and escalated results rather than an untyped side channel.
+
 The exact result bytes and digest are bound into the append-only role event,
 retry identity, canonical submission receipt, replay validation, and readback.
 Malformed verdicts, empty/oversized results, report/stage mismatches, ordinary
@@ -140,6 +147,43 @@ changes fail without mutation.
 
 Sprawl decisions do not enter the correctness review graph, author boundary
 findings, replace current initiative receipts, or alter finding lineage.
+
+### P13-S04.1 Corrective planning after escalation
+
+`REPORT_WITH_ESCALATIONS` records a current escalated sprawl result and moves the
+checked-out sprawl action to returned-with-corrective-planning-required. That
+returned action is not eligible for checkout or a second verdict. It grants no
+planning write authority and seeds no task, cycle, initiative, or authoring
+action.
+
+The coordinator must use the existing implementation-stage replanning route:
+
+1. author source-backed revisions within the existing project/initiative scope;
+2. publish a replacement immutable planning snapshot through the existing
+   planning publication command;
+3. let the existing `replanning_requested` transition select `planning_review`;
+4. obtain acceptance of the replacement planning snapshot;
+5. complete the reconciled corrective tasks and boundary reviews through the
+   normal dependency graph; and
+6. obtain a new initiative review before the replacement sprawl action can be
+   selected.
+
+Publishing the replacement snapshot atomically invalidates the escalated result,
+its returned action, and dependent project review. Planning acceptance uses the
+existing reconciliation rules to preserve unaffected execution and reseed every
+invalidated action with a fresh generation. A replacement sprawl action is
+ineligible until the replacement snapshot is accepted and its exact
+same-initiative review is current and accepted. Only the new sprawl generation
+can supply the result that later unlocks project review.
+
+The replacement snapshot must differ in immutable selected revision authority
+and must remain inside the existing project/initiative scope. An identical or
+scope-expanding candidate is rejected by existing planning validation; the
+sprawl verdict itself cannot allocate a path or create a new initiative. Retry
+replays the same escalation receipt without another event. Direct reopen,
+planning reconciliation, purge, and projection rebuild reproduce the same
+current/escalated/invalidated result and action state. If valid corrective
+planning cannot be authored, the escalation remains the explicit blocker.
 
 ## P13-S05 Frozen authority and profile routing
 
@@ -181,6 +225,9 @@ hygiene and post-publication `cargo clean` rules.
 - Lifecycle-stage schemas gain exactly `sprawl_review` in definition order.
 - Submission schemas gain only the stage-discriminated sprawl result shapes.
 - Durable role events and canonical receipts bind the exact sprawl result.
+- A stage-owned sprawl-result projection exposes at most one current result per
+  sprawl action generation, distinguishes accepted, escalated, blocked, and
+  invalidated currentness, and rebuilds only from the append-only event.
 - Projection rebuild, retry, reopen, purge, and historical validation reproduce
   or reject the same sprawl state deterministically.
 - Dashboard/status surfaces classify the action as initiative-scoped sprawl,
@@ -205,8 +252,8 @@ generated product artifact is introduced.
 | Other initiative accepted | does not unlock this initiative's sprawl |
 | Sprawl `CLEAN` | durable accepted result; project may proceed when all peers pass |
 | Sprawl `REPORT` | durable accepted opportunities; no work or Git authority |
-| Sprawl escalations | durable returned result; project remains blocked and corrective reviewed planning is required |
-| Sprawl blocked | no project selection; exact block summary retained |
+| Sprawl escalations | durable current escalation; returned action cannot be retried; replacement snapshot enters existing planning review and invalidates/reseeds sprawl |
+| Sprawl blocked | no project selection; canonical blocked result and exact summary bytes retained |
 | Wrong report kind/stage | invalid input; no mutation |
 | Same retry | byte-identical receipt; no duplicate event |
 | Changed retry payload | conflict; no mutation |
