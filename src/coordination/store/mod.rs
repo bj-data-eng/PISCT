@@ -42,6 +42,7 @@ use super::{
     },
     sha256,
     transaction_boundary::{MutationClassification, MutationProcedure},
+    workflow::{WorkflowDefinitionError, active_workflow},
 };
 
 #[cfg(test)]
@@ -63,6 +64,7 @@ pub enum CoordinationStoreError {
     Model(ModelError),
     DatabaseFamily(Box<DatabaseFamilyDiagnostic>),
     SchemaContract(SchemaContractError),
+    WorkflowDefinition(WorkflowDefinitionError),
     #[cfg(test)]
     UnsupportedSchema {
         found: Vec<String>,
@@ -180,6 +182,7 @@ impl fmt::Display for CoordinationStoreError {
             Self::Model(error) => error.fmt(formatter),
             Self::DatabaseFamily(diagnostic) => diagnostic.fmt(formatter),
             Self::SchemaContract(error) => error.fmt(formatter),
+            Self::WorkflowDefinition(error) => error.fmt(formatter),
             #[cfg(test)]
             Self::UnsupportedSchema { found } => {
                 write!(
@@ -407,6 +410,12 @@ impl From<TursoError> for CoordinationStoreError {
 impl From<SchemaContractError> for CoordinationStoreError {
     fn from(error: SchemaContractError) -> Self {
         Self::SchemaContract(error)
+    }
+}
+
+impl From<WorkflowDefinitionError> for CoordinationStoreError {
+    fn from(error: WorkflowDefinitionError) -> Self {
+        Self::WorkflowDefinition(error)
     }
 }
 
@@ -694,12 +703,15 @@ impl CoordinationStore {
         repository_mutations: Arc<RepositoryMutationAdmissionRegistry>,
     ) -> Result<Self, CoordinationStoreError> {
         let path = path.as_ref();
+        let workflow_digest = active_workflow()
+            .map_err(|error| CoordinationStoreError::WorkflowDefinition(error.clone()))?
+            .contract_digest()?;
         let classification = database_family::classify(path).await;
         match classification.validated_state()? {
             DatabaseFamilyState::FamilyAbsent => {
-                Self::initialize_path(path, repository_mutations).await
+                Self::initialize_path(path, repository_mutations, &workflow_digest).await
             }
-            DatabaseFamilyState::ExactV8 => Self::open_exact_path(path, repository_mutations).await,
+            DatabaseFamilyState::ExactV9 => Self::open_exact_path(path, repository_mutations).await,
             _ => Err(CoordinationStoreError::DatabaseFamily(Box::new(
                 classification
                     .diagnostic(path)
@@ -716,6 +728,7 @@ impl CoordinationStore {
     async fn initialize_path(
         path: &Path,
         repository_mutations: Arc<RepositoryMutationAdmissionRegistry>,
+        workflow_digest: &str,
     ) -> Result<Self, CoordinationStoreError> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|source| {
@@ -729,11 +742,13 @@ impl CoordinationStore {
             .to_str()
             .ok_or_else(|| CoordinationStoreError::InvalidPath(path.to_path_buf()))?;
         let database = Builder::new_local(path_text).build().await?;
-        match Self::initialize_fresh(database, Arc::clone(&repository_mutations)).await {
+        match Self::initialize_fresh(database, Arc::clone(&repository_mutations), workflow_digest)
+            .await
+        {
             Ok(store) => Ok(store),
             Err(initialization_error) => {
                 let classification = database_family::classify(path).await;
-                if classification.validated_state().ok() == Some(DatabaseFamilyState::ExactV8) {
+                if classification.validated_state().ok() == Some(DatabaseFamilyState::ExactV9) {
                     Self::open_exact_path(path, repository_mutations).await
                 } else {
                     Err(initialization_error)
@@ -763,12 +778,16 @@ impl CoordinationStore {
         repository_mutations: Arc<RepositoryMutationAdmissionRegistry>,
     ) -> Result<Self, CoordinationStoreError> {
         let database = Builder::new_local(":memory:").build().await?;
-        Self::initialize_fresh(database, repository_mutations).await
+        let workflow_digest = active_workflow()
+            .map_err(|error| CoordinationStoreError::WorkflowDefinition(error.clone()))?
+            .contract_digest()?;
+        Self::initialize_fresh(database, repository_mutations, &workflow_digest).await
     }
 
     async fn initialize_fresh(
         database: Database,
         repository_mutations: Arc<RepositoryMutationAdmissionRegistry>,
+        workflow_digest: &str,
     ) -> Result<Self, CoordinationStoreError> {
         let contract = CanonicalSchemaContract::compiled().await?;
         let mut connection = database.connect()?;
@@ -782,10 +801,12 @@ impl CoordinationStore {
         transaction
             .sql_execute(
                 "INSERT INTO coordination_schema_metadata (key, value)
-                 VALUES ('schema_identity', ?), ('schema_contract_digest', ?)",
+                 VALUES ('schema_identity', ?), ('schema_contract_digest', ?),
+                        ('workflow_contract_digest', ?)",
                 vec![
                     Value::Text(CANONICAL_SCHEMA_IDENTITY.to_owned()),
                     Value::Text(contract.digest().to_owned()),
+                    Value::Text(workflow_digest.to_owned()),
                 ],
             )
             .await?;
@@ -810,10 +831,13 @@ impl CoordinationStore {
         database: Database,
     ) -> Result<Self, CoordinationStoreError> {
         let repository_mutations = Arc::new(RepositoryMutationAdmissionRegistry::new());
+        let workflow_digest = active_workflow()
+            .map_err(|error| CoordinationStoreError::WorkflowDefinition(error.clone()))?
+            .contract_digest()?;
         let connection = database.connect()?;
         let found_schema = SchemaContract::read(&connection).await?;
         if found_schema.is_empty() {
-            return Self::initialize_fresh(database, repository_mutations).await;
+            return Self::initialize_fresh(database, repository_mutations, &workflow_digest).await;
         }
         let contract = CanonicalSchemaContract::compiled().await?;
         if found_schema.as_slice() != contract.objects() {
@@ -822,7 +846,7 @@ impl CoordinationStore {
             });
         }
         let metadata = schema_metadata(&connection).await?;
-        if metadata != contract.metadata() {
+        if metadata != contract.family_metadata(&workflow_digest) {
             return Err(CoordinationStoreError::SchemaIdentityMismatch {
                 found: metadata
                     .iter()

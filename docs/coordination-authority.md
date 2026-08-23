@@ -12,7 +12,8 @@ P07/I01/S01/C01/T01
 ```
 
 The example grants no special behavior to P07 or any other project code. The
-exact v8 server allocates every ordinary path monotonically from the immediate
+exact v9 server, bound to the validated compiled workflow definition, allocates
+every ordinary path monotonically from the immediate
 owner's committed history. `coordinator_create` is the sole ordinary creation
 operation; callers supply a parent, title, allocation cursor, and current
 authorization when applicable, never the new path or code.

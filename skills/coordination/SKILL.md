@@ -28,9 +28,12 @@ review-verdict, publication, purge, or direct-database authority.
   the tool-unavailable blocker; do not reconstruct it from source or storage.
 
 Contract identity is MCP `2026-07-28`, RMCP `=3.1.2`, catalog
-`pisct:coordination:v8`, digest
-`sha256:de7c07be2e8b4b022b9844dfed5fbcdbe3aa03c47c1c9e6f0c3987c018e37d7b`,
-and the exact 28-tool surface.
+`pisct:coordination:v9`, schema digest
+`sha256:eadaa23ff498bbd28fadcff3415483f21f385348a1590c99f036109f20cdf21f`,
+`workflow_contract_digest`
+`sha256:ddf8ebcad8f577000cb0c1a29e554cfdc81c4904c73b8c597390f193b1a6756b`,
+and the exact 28-tool surface. The validated compiled source definition owns the
+workflow digest and lifecycle-stage schemas.
 
 The hierarchy is `Workspace -> Project -> Initiative -> Sequence -> Cycle ->
 Task`. Lifecycle, prompt, verification, and submission tools accept complete

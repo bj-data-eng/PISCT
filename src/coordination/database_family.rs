@@ -23,6 +23,7 @@ use super::{
         CoordinationStoreError, validate_core_ledger_read_only,
         validate_specialized_receipts_read_only,
     },
+    workflow::active_workflow,
 };
 
 const INSPECT_RECOVERY: &str = "inspect_database_family";
@@ -41,7 +42,7 @@ pub(super) enum DatabaseFamilyState {
     MissingIdentity,
     IdentityMismatch,
     StructureMismatch,
-    ExactV8,
+    ExactV9,
 }
 
 impl DatabaseFamilyState {
@@ -57,7 +58,7 @@ impl DatabaseFamilyState {
             Self::MissingIdentity => "missing_identity",
             Self::IdentityMismatch => "identity_mismatch",
             Self::StructureMismatch => "structure_mismatch",
-            Self::ExactV8 => "exact_v8",
+            Self::ExactV9 => "exact_v9",
         }
     }
 }
@@ -146,7 +147,7 @@ impl DatabaseFamilyClassification {
                 ))
             }
             Self::Family {
-                state: DatabaseFamilyState::FamilyAbsent | DatabaseFamilyState::ExactV8,
+                state: DatabaseFamilyState::FamilyAbsent | DatabaseFamilyState::ExactV9,
                 ..
             } => None,
             Self::Family {
@@ -176,7 +177,7 @@ impl DatabaseFamilyClassification {
                 observed_schema,
             } => Some(DatabaseFamilyDiagnostic::Schema(SchemaDiagnostic {
                 code: "schema_mismatch",
-                message: "coordination database family is not the exact v8 schema",
+                message: "coordination database family is not the exact v9 schema",
                 retryable: false,
                 expected_schema: CANONICAL_SCHEMA_IDENTITY,
                 observed_schema: observed_schema.clone(),
@@ -360,8 +361,21 @@ async fn classify_readable_family(database_path: &Path) -> DatabaseFamilyClassif
                 );
             }
         };
+        let workflow_digest = match active_workflow()
+            .map_err(|error| error.clone())
+            .and_then(|workflow| workflow.contract_digest())
+        {
+            Ok(digest) => digest,
+            Err(_) => {
+                return DatabaseFamilyClassification::observed(
+                    DatabaseFamilyState::StructureMismatch,
+                    identity,
+                );
+            }
+        };
         if objects.as_slice() != contract.objects()
-            || schema_metadata(&connection).await.ok().as_ref() != Some(&contract.metadata())
+            || schema_metadata(&connection).await.ok().as_ref()
+                != Some(&contract.family_metadata(&workflow_digest))
         {
             return DatabaseFamilyClassification::observed(
                 DatabaseFamilyState::StructureMismatch,
@@ -384,7 +398,7 @@ async fn classify_readable_family(database_path: &Path) -> DatabaseFamilyClassif
     let validation = validate_readable_family_data(&transaction).await;
     match validation {
         Ok(()) => match transaction.commit().await {
-            Ok(()) => DatabaseFamilyClassification::new(DatabaseFamilyState::ExactV8),
+            Ok(()) => DatabaseFamilyClassification::new(DatabaseFamilyState::ExactV9),
             Err(_) => DatabaseFamilyClassification::new(DatabaseFamilyState::FamilyUnavailable),
         },
         Err(error) => {
@@ -841,6 +855,7 @@ mod tests {
         sequence::AuthoredSequenceEdits,
         shared_runtime,
         store::{CoordinationStore, CoordinationStoreError},
+        workflow::active_workflow,
     };
 
     const V4_IDENTITY: &str = "pisct:coordination:v4";
@@ -949,7 +964,7 @@ mod tests {
             }),
             _ => json!({
                 "code": SCHEMA_MISMATCH,
-                "message": "coordination database family is not the exact v8 schema",
+                "message": "coordination database family is not the exact v9 schema",
                 "retryable": false,
                 "expected_schema": CANONICAL_SCHEMA_IDENTITY,
                 "observed_schema": observed_schema,
@@ -1426,7 +1441,7 @@ mod tests {
     async fn create_hierarchy_ledger(path: &Path) -> CoordinationStore {
         let store = CoordinationStore::open_isolated(path)
             .await
-            .expect("file-backed exact-v8 store");
+            .expect("file-backed exact-v9 store");
         canonical_projects(
             &store,
             "/workspace/typed-replay",
@@ -1533,7 +1548,7 @@ mod tests {
     async fn create_sequence_receipt_ledger(path: &Path) -> CoordinationStore {
         let store = CoordinationStore::open_isolated(path)
             .await
-            .expect("file-backed exact-v8 store");
+            .expect("file-backed exact-v9 store");
         let sequence = HierarchyPath::parse("P01/I01/S01").expect("sequence path");
         let workspace = store
             .import_test_packet(
@@ -1878,7 +1893,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn materialized_predecessor_and_dependent_reopen_as_exact_v8() {
+    async fn materialized_predecessor_and_dependent_reopen_as_exact_v9() {
         let root = TestRoot::new("p09-c05-t07-materialization-reopen");
         let database = root.database();
         let (store, workspace, dependent, actor) =
@@ -1887,7 +1902,7 @@ mod tests {
 
         let reopened = CoordinationStore::open_isolated(&database)
             .await
-            .expect("materialized predecessor and dependent reopen as exact v8");
+            .expect("materialized predecessor and dependent reopen as exact v9");
         let connection = reopened.database.connect().unwrap();
         let mut rows = connection
             .sql_query(
@@ -2403,7 +2418,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn absent_database_initializes_updated_exact_v8_catalog() {
+    async fn absent_database_initializes_updated_exact_v9_catalog() {
         let root = TestRoot::new("p09-c02-t02-absent-catalog");
         let database = root.database();
 
@@ -2423,8 +2438,8 @@ mod tests {
             .map(|object| object.name)
             .collect::<BTreeSet<_>>();
 
-        assert_eq!(metadata.len(), 2);
-        assert_eq!(metadata[1][1], "pisct:coordination:v8");
+        assert_eq!(metadata.len(), 3);
+        assert_eq!(metadata[1][1], "pisct:coordination:v9");
         for required in [
             "coordination_issue_events",
             "coordination_issue_current",
@@ -2477,8 +2492,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn exact_v9_binds_workflow_contract_digest() {
+        let root = TestRoot::new("p12-c01-t03-exact-v9-workflow-binding");
+        let database = root.database();
+        let store = CoordinationStore::open_isolated(&database)
+            .await
+            .expect("absent family initializes");
+        let connection = store.database.connect().expect("metadata connection");
+        let metadata = query_text_rows(
+            &connection,
+            "SELECT key, value FROM coordination_schema_metadata ORDER BY key",
+            2,
+        )
+        .await;
+        let workflow_digest = active_workflow()
+            .expect("production workflow")
+            .contract_digest()
+            .expect("workflow digest");
+
+        assert_eq!(metadata.len(), 3);
+        assert_eq!(metadata[1], ["schema_identity", "pisct:coordination:v9"]);
+        assert_eq!(
+            metadata[2],
+            ["workflow_contract_digest", workflow_digest.as_str()]
+        );
+        assert!(metadata[0][1].starts_with("sha256:"));
+        assert!(metadata[2][1].starts_with("sha256:"));
+    }
+
+    #[tokio::test]
+    async fn workflow_digest_mismatch_rejects_without_mutation() {
+        for (label, mutation) in [
+            (
+                "missing",
+                "DELETE FROM coordination_schema_metadata
+                 WHERE key = 'workflow_contract_digest'"
+                    .to_owned(),
+            ),
+            (
+                "mismatch",
+                format!(
+                    "UPDATE coordination_schema_metadata SET value = 'sha256:{}'
+                     WHERE key = 'workflow_contract_digest'",
+                    "0".repeat(64)
+                ),
+            ),
+        ] {
+            let root = TestRoot::new(&format!("p12-c01-t03-workflow-digest-{label}"));
+            let database = root.database();
+            drop(
+                CoordinationStore::open_isolated(&database)
+                    .await
+                    .expect("fresh family fixture"),
+            );
+            let altered = Builder::new_local(database.to_str().expect("UTF-8 fixture path"))
+                .build()
+                .await
+                .expect("altered database");
+            altered
+                .connect()
+                .expect("altered connection")
+                .sql_execute_batch(&mutation)
+                .await
+                .expect("workflow digest fixture mutation");
+            drop(altered);
+            let before = tree_snapshot(&root.path);
+
+            let error = CoordinationStore::open_isolated(&database)
+                .await
+                .expect_err("workflow metadata mismatch must reject before store publication");
+
+            assert_eq!(
+                parse_diagnostic(&error.to_string()),
+                expected_diagnostic(
+                    "structure_mismatch",
+                    &database,
+                    Some(CANONICAL_SCHEMA_IDENTITY)
+                )
+            );
+            assert_eq!(tree_snapshot(&root.path), before);
+        }
+    }
+
+    #[tokio::test]
     async fn pre_p09_catalogs_fail_without_reset_or_mutation() {
         for (label, identity) in [
+            ("p12-c01-t03-reject-v8", "pisct:coordination:v8"),
             ("p09-c02-t02-reject-v7", "pisct:coordination:v7"),
             ("p09-c02-t02-reject-v6", "pisct:coordination:v6"),
             ("p09-c02-t02-reject-v5", "pisct:coordination:v5"),
@@ -2514,7 +2613,7 @@ mod tests {
             ),
             (
                 "p09-c02-t02-future",
-                "pisct:coordination:v9",
+                "pisct:coordination:v10",
                 "identity_mismatch",
             ),
         ] {
@@ -2571,7 +2670,7 @@ mod tests {
 
         assert_eq!(
             super::classify(&database).await.state(),
-            Some(super::DatabaseFamilyState::ExactV8)
+            Some(super::DatabaseFamilyState::ExactV9)
         );
         let reopened = CoordinationStore::open_isolated(&database)
             .await
@@ -2601,7 +2700,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exact_v8_orphan_issue_current_rejects_startup_without_mutation() {
+    async fn exact_v9_orphan_issue_current_rejects_startup_without_mutation() {
         let root = TestRoot::new("p09-c02-t02-orphan-issue-current");
         let database = root.database();
         drop(
@@ -2653,7 +2752,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exact_v8_issue_event_activity_current_search_and_receipt_corruption_preserves_bytes() {
+    async fn exact_v9_issue_event_activity_current_search_and_receipt_corruption_preserves_bytes() {
         for (label, corruption, sequence, reason) in [
             (
                 "event",
@@ -2738,7 +2837,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn family_absent_initializes_atomically_as_exact_v8() {
+    async fn family_absent_initializes_atomically_as_exact_v9() {
         let root = TestRoot::new("p04-t02-family-absent");
         let database = root.database();
         assert!(tree_snapshot(&root.path).is_empty());
@@ -2751,14 +2850,14 @@ mod tests {
             classification
                 .state()
                 .map(super::DatabaseFamilyState::as_str),
-            Some("exact_v8")
+            Some("exact_v9")
         );
         drop(store);
 
         let reopened = CoordinationStore::open_isolated(&database)
             .await
-            .expect("initialized exact-v8 family reopens");
-        let connection = reopened.database.connect().expect("v8 connection");
+            .expect("initialized exact-v9 family reopens");
+        let connection = reopened.database.connect().expect("v9 connection");
         let mut rows = connection
             .sql_query(
                 "SELECT key, value
@@ -2767,15 +2866,15 @@ mod tests {
                 Vec::<Value>::new(),
             )
             .await
-            .expect("v8 metadata query");
+            .expect("v9 metadata query");
         let mut metadata = Vec::new();
-        while let Some(row) = rows.next().await.expect("v8 metadata row") {
+        while let Some(row) = rows.next().await.expect("v9 metadata row") {
             metadata.push((
                 row.get::<String>(0).expect("metadata key"),
                 row.get::<String>(1).expect("metadata value"),
             ));
         }
-        assert_eq!(metadata.len(), 2);
+        assert_eq!(metadata.len(), 3);
         assert_eq!(metadata[1].0, "schema_identity");
         assert_eq!(metadata[1].1, CANONICAL_SCHEMA_IDENTITY);
     }
@@ -2996,7 +3095,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sequence_receipt_changed_result_rejects_exact_v8_startup_without_mutation() {
+    async fn sequence_receipt_changed_result_rejects_exact_v9_startup_without_mutation() {
         let root = TestRoot::new("p09-c04-t03-corrupt-sequence-result");
         let database = root.database();
         let store = create_sequence_receipt_ledger(&database).await;
@@ -3022,7 +3121,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sequence_receipt_noncanonical_result_bytes_reject_exact_v8_startup_without_mutation() {
+    async fn sequence_receipt_noncanonical_result_bytes_reject_exact_v9_startup_without_mutation() {
         let root = TestRoot::new("p09-c04-t03-noncanonical-sequence-result");
         let database = root.database();
         let store = create_sequence_receipt_ledger(&database).await;
@@ -3041,7 +3140,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sequence_receipt_missing_or_extra_rejects_exact_v8_startup_without_mutation() {
+    async fn sequence_receipt_missing_or_extra_rejects_exact_v9_startup_without_mutation() {
         for corruption in ["missing", "extra"] {
             let root = TestRoot::new(&format!("p09-c04-t03-{corruption}-sequence-receipt"));
             let database = root.database();
@@ -3308,7 +3407,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stopped_v4_deletion_recreates_clean_exact_v8() {
+    async fn stopped_v4_deletion_recreates_clean_exact_v9() {
         let root = TestRoot::new("p04-t02-v4-recreation");
         let database = root.database();
         let v4 = create_schema_family(
@@ -3348,10 +3447,10 @@ mod tests {
 
         let store = CoordinationStore::open_isolated(&database)
             .await
-            .expect("deleted v4 family recreates as exact v8");
+            .expect("deleted v4 family recreates as exact v9");
         assert_eq!(
             super::classify(&database).await.state(),
-            Some(super::DatabaseFamilyState::ExactV8)
+            Some(super::DatabaseFamilyState::ExactV9)
         );
         drop(store);
     }

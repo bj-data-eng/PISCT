@@ -5,8 +5,13 @@ live in [`src/coordination/mcp.rs`](../src/coordination/mcp.rs); public request 
 are reexported by [`src/lib.rs`](../src/lib.rs). Every tool schema is fully
 inlined before discovery.
 
-The fresh-only store contract is `pisct:coordination:v8` with compiled
-digest `sha256:de7c07be2e8b4b022b9844dfed5fbcdbe3aa03c47c1c9e6f0c3987c018e37d7b`.
+The fresh-only store contract is `pisct:coordination:v9` with compiled schema
+digest `sha256:eadaa23ff498bbd28fadcff3415483f21f385348a1590c99f036109f20cdf21f`.
+Its `workflow_contract_digest` is
+`sha256:ddf8ebcad8f577000cb0c1a29e554cfdc81c4904c73b8c597390f193b1a6756b`,
+derived from the validated definition in
+[`../src/coordination/workflow.rs`](../src/coordination/workflow.rs); the same
+definition supplies lifecycle-stage JSON Schema values to `tools/list`.
 Pre-P09 databases have no migration, reset, or compatibility alias.
 
 ## Stateless Protocol
@@ -454,7 +459,7 @@ Only the context-free set in the Stateless Protocol section may omit it.
 
 ## Shared Runtime Cleanup
 
-Protocol statelessness preserves one leader-owned Turso v8 writer and dashboard.
+Protocol statelessness preserves one leader-owned Turso v9 writer and dashboard.
 Authenticated followers proxy each self-describing request and never open a
 second store. Request cancellation is a distinct notification contract and does
 not carry request-only protocol/capability fields or workspace authority.

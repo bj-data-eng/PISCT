@@ -39,11 +39,16 @@ See [coordination authority](docs/coordination-authority.md), the
 
 ## Server-Owned Hierarchy
 
-The current local schema identity is `pisct:coordination:v8`, with
+The current local schema identity is `pisct:coordination:v9`, with
 compiled schema contract digest
-`sha256:de7c07be2e8b4b022b9844dfed5fbcdbe3aa03c47c1c9e6f0c3987c018e37d7b`.
+`sha256:eadaa23ff498bbd28fadcff3415483f21f385348a1590c99f036109f20cdf21f`.
+Family metadata also stores `workflow_contract_digest` as
+`sha256:ddf8ebcad8f577000cb0c1a29e554cfdc81c4904c73b8c597390f193b1a6756b`,
+derived from the validated compiled definition in
+[`src/coordination/workflow.rs`](src/coordination/workflow.rs).
 A completely absent database family initializes directly as that exact catalog.
-Every pre-v8, partial, extra, altered, future, unavailable, or corrupt family
+Every pre-v9, partial, extra, altered, future, unavailable, workflow-mismatched,
+or corrupt family
 fails closed without migration, reset, overwrite, or a published store/runtime
 handle. Fresh workspace bootstrap creates its zero issue cursor with the
 workspace projection in one transaction; rebuild reseeds it from replayed
@@ -138,10 +143,10 @@ resource, tool, and structured tool-failure results carry `resultType:
 "complete"`.
 
 Stateless request envelopes do not create a store per request. One elected leader
-continues to own the v8 Turso writer and dashboard while authenticated followers
+continues to own the v9 Turso writer and dashboard while authenticated followers
 proxy requests. Request cancellation, stdin close, leader failure, replacement,
 and verification cancellation synchronously reap or retain ownership until peers,
-readers, leases, writers, and child processes are terminal. The v8 persistence
+readers, leases, writers, and child processes are terminal. The v9 persistence
 catalog and all 28 tool semantics are identical through leaders and followers.
 
 At every review-decision boundary, `coordinator_submit` records one atomic
@@ -359,7 +364,7 @@ planning ledger.
 
 ## Repository Boundary
 
-This standalone, fresh-only repository owns the MCP implementation, local v8
+This standalone, fresh-only repository owns the MCP implementation, local v9
 storage contract, bundled guidance, profiles, UI assets, focused tests, and its
 independent `main` candidate. Pre-P09 database families have no migration,
 reset, alias, or compatibility mode. The repository adds no target-product

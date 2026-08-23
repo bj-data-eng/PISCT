@@ -22,6 +22,7 @@ use super::{
     schema::{CORE_SCHEMA, CanonicalSchemaContract, TABLES},
     store::{CoordinationStore, CoordinationStoreError},
     transaction_boundary::{InterruptionPoint, MutationClassification, with_interruption},
+    workflow::active_workflow,
 };
 
 #[test]
@@ -912,28 +913,38 @@ async fn replay_rejects_each_valid_command_and_payload_mismatch_before_mutation(
 }
 
 #[tokio::test]
-async fn schema_base_catalog_sequence_and_review_graph_contract_are_exact_v8() {
+async fn schema_base_catalog_sequence_and_review_graph_contract_are_exact_v9() {
     let store = CoordinationStore::open_memory_isolated()
         .await
-        .expect("exact-v8 store");
+        .expect("exact-v9 store");
     let connection = store.database.connect().expect("catalog connection");
     let metadata = text_pairs(
         &connection,
         "SELECT key, value FROM coordination_schema_metadata ORDER BY key",
     )
     .await;
-    assert_eq!(metadata.len(), 2, "exact v8 has two metadata rows");
+    assert_eq!(metadata.len(), 3, "exact v9 has three metadata rows");
     let digest = catalog_digest(&connection).await;
     assert_eq!(
-        digest, "sha256:de7c07be2e8b4b022b9844dfed5fbcdbe3aa03c47c1c9e6f0c3987c018e37d7b",
-        "compiled exact-v8 catalog digest drifted"
+        digest, "sha256:eadaa23ff498bbd28fadcff3415483f21f385348a1590c99f036109f20cdf21f",
+        "compiled exact-v9 catalog digest drifted"
     );
     assert_eq!(metadata[0], ("schema_contract_digest".to_owned(), digest));
     assert_eq!(
         metadata[1],
         (
             "schema_identity".to_owned(),
-            "pisct:coordination:v8".to_owned()
+            "pisct:coordination:v9".to_owned()
+        )
+    );
+    assert_eq!(
+        metadata[2],
+        (
+            "workflow_contract_digest".to_owned(),
+            active_workflow()
+                .expect("production workflow")
+                .contract_digest()
+                .expect("workflow digest")
         )
     );
     assert_eq!(store.schema_tables().await.expect("schema tables"), TABLES);
@@ -1163,10 +1174,10 @@ async fn schema_base_catalog_sequence_and_review_graph_contract_are_exact_v8() {
 }
 
 #[tokio::test]
-async fn canonical_v8_catalog_excludes_obsolete_parent_session_authority() {
+async fn canonical_v9_catalog_excludes_obsolete_parent_session_authority() {
     let contract = CanonicalSchemaContract::compiled()
         .await
-        .expect("compiled exact-v8 catalog");
+        .expect("compiled exact-v9 catalog");
     let catalog = serde_json::to_string(contract.objects()).expect("catalog JSON");
     assert!(
         !catalog.contains("parent_reauthoring") && !catalog.contains("reauthoring"),
@@ -1323,7 +1334,14 @@ async fn schema_exact_c02_catalog_contains_bounded_issue_storage() {
             ),
             (
                 "schema_identity".to_owned(),
-                "pisct:coordination:v8".to_owned(),
+                "pisct:coordination:v9".to_owned(),
+            ),
+            (
+                "workflow_contract_digest".to_owned(),
+                active_workflow()
+                    .expect("production workflow")
+                    .contract_digest()
+                    .expect("workflow digest"),
             ),
         ]
     );

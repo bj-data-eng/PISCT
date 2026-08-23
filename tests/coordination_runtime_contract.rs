@@ -439,8 +439,10 @@ fn final_guidance_matches_compiled_pisct_contract() {
     let required_contract = [
         "MCP `2026-07-28`",
         "RMCP `=3.1.2`",
-        "pisct:coordination:v8",
-        "sha256:de7c07be2e8b4b022b9844dfed5fbcdbe3aa03c47c1c9e6f0c3987c018e37d7b",
+        "pisct:coordination:v9",
+        "sha256:eadaa23ff498bbd28fadcff3415483f21f385348a1590c99f036109f20cdf21f",
+        "workflow_contract_digest",
+        "sha256:ddf8ebcad8f577000cb0c1a29e554cfdc81c4904c73b8c597390f193b1a6756b",
         "28-tool",
     ];
     for (path, text) in FINAL_GUIDANCE.iter().copied().filter(|(path, _)| {

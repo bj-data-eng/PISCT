@@ -135,7 +135,7 @@ async fn file_backed_restart_rejects_self_consistent_legacy_single_issue_payload
 
     let error = CoordinationStore::open_isolated(database.path())
         .await
-        .expect_err("exact v8 must reject a self-consistent legacy single-issue payload");
+        .expect_err("exact v9 must reject a self-consistent legacy single-issue payload");
     assert!(matches!(
         error,
         CoordinationStoreError::CorruptLedger { .. }
@@ -151,7 +151,7 @@ async fn file_backed_restart_rejects_self_consistent_legacy_single_issue_payload
     assert_eq!(
         legacy_issue_ledger_bytes(&connection).await,
         before_open,
-        "rejected exact-v8 startup must not mutate the legacy role event, issue ledger, receipt, or projections"
+        "rejected exact-v9 startup must not mutate the legacy role event, issue ledger, receipt, or projections"
     );
 }
 

@@ -7,7 +7,7 @@ use turso::{Builder, Connection, Error as TursoError, Value};
 
 use super::sha256;
 
-pub(super) const CANONICAL_SCHEMA_IDENTITY: &str = "pisct:coordination:v8";
+pub(super) const CANONICAL_SCHEMA_IDENTITY: &str = "pisct:coordination:v9";
 pub(super) const PROJECTION_SCHEMA_IDENTITY: &str = "pisct:coordination:projection:v1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -94,6 +94,15 @@ impl CanonicalSchemaContract {
 
     pub(super) fn metadata(&self) -> Vec<(String, String)> {
         self.0.metadata(CANONICAL_SCHEMA_IDENTITY)
+    }
+
+    pub(super) fn family_metadata(&self, workflow_contract_digest: &str) -> Vec<(String, String)> {
+        let mut metadata = self.metadata();
+        metadata.push((
+            "workflow_contract_digest".to_owned(),
+            workflow_contract_digest.to_owned(),
+        ));
+        metadata
     }
 }
 
@@ -979,15 +988,7 @@ CREATE TABLE coordination_project_planning_projection (
         candidate_origin IS NULL
         OR candidate_origin IN ('initial', 'active_replan')
     ),
-    resume_stage TEXT CHECK (
-        resume_stage IS NULL
-        OR resume_stage IN (
-            'directive', 'authored_planning', 'planning_review', 'implementation',
-            'task_review', 'holistic_cycle_review', 'initiative_review',
-            'project_review', 'generated_planning_snapshot',
-            'authorized_publication', 'complete'
-        )
-    ),
+    resume_stage TEXT,
     last_sequence INTEGER NOT NULL,
     PRIMARY KEY (workspace_id, project_path),
     CHECK (

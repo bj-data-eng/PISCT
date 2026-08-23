@@ -23,8 +23,12 @@ The running router and public behavior are authority. Scenario source and the
 runner determine current membership; this guide does not duplicate a scenario
 registry, case total, digest, or planning ledger.
 
-The fresh-only catalog is `pisct:coordination:v8`, with compiled digest
-`sha256:de7c07be2e8b4b022b9844dfed5fbcdbe3aa03c47c1c9e6f0c3987c018e37d7b`.
+The fresh-only catalog is `pisct:coordination:v9`, with compiled schema digest
+`sha256:eadaa23ff498bbd28fadcff3415483f21f385348a1590c99f036109f20cdf21f`.
+Its `workflow_contract_digest` is
+`sha256:ddf8ebcad8f577000cb0c1a29e554cfdc81c4904c73b8c597390f193b1a6756b`,
+derived from the validated compiled definition in
+[`../src/coordination/workflow.rs`](../src/coordination/workflow.rs).
 The final MCP `2026-07-28` / RMCP `=3.1.2` contract has exactly one concise or
 structured representation per operation across the exact 28-tool inventory.
 
@@ -129,8 +133,9 @@ to prove a 388-row `issue_create` batch, byte-equivalent retry after progress,
 whole-batch rollback, literal `%`/`_` `issue_search`, copyable continuation,
 expanded `issue_read`, multi-action `issue_update`, stale guards, 1 MiB request
 and result bounds, foreign-workspace isolation, leader replacement, and unchanged
-lifecycle state. Compiled direct catalog tests prove the exact fresh-only v8
-identity/digest and reject every pre-v8 family without mutation. Direct/raw and
+lifecycle state. Compiled direct catalog tests prove the exact fresh-only v9
+schema/workflow identity and digests and reject every pre-v9 family without
+mutation. Direct/raw and
 Node clients prove the four final closed
 issue schemas, annotations, semantic and CLI help, canonical one-representation
 results, and exact 28-name no-alias inventory. Dashboard fixtures remain bounded

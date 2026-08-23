@@ -53,15 +53,20 @@ runtime ownership until accepted peers, pipe readers, transactions, children,
 and the one writer are terminal. Successful replacement leaves no owner from the
 old generation and never exposes a second writer.
 
-The current schema identity is `pisct:coordination:v8`, with compiled
+The current schema identity is `pisct:coordination:v9`, with compiled
 schema contract digest
-`sha256:de7c07be2e8b4b022b9844dfed5fbcdbe3aa03c47c1c9e6f0c3987c018e37d7b`.
+`sha256:eadaa23ff498bbd28fadcff3415483f21f385348a1590c99f036109f20cdf21f`.
+The same family metadata stores `workflow_contract_digest` as
+`sha256:ddf8ebcad8f577000cb0c1a29e554cfdc81c4904c73b8c597390f193b1a6756b`,
+computed from the validated compiled definition in
+[`../src/coordination/workflow.rs`](../src/coordination/workflow.rs).
 Before any write-capable open, the primary database and its WAL/SHM sidecars are
 classified as one family. A completely absent family initializes directly as
-the exact v8 catalog. An exact catalog with matching identity and digest reopens
-read-only for validation before a handle is published. Every pre-P09/pre-v8, partial,
-extra, altered, future, unavailable, or corrupt family fails closed without
-migration, reset, overwrite, or service startup.
+the exact v9 catalog. An exact catalog with matching schema and workflow metadata
+reopens read-only for typed ledger and receipt validation before a handle is
+published. Every pre-v9, partial, extra, altered, future, unavailable,
+workflow-mismatched, or corrupt family fails closed without migration, reset,
+overwrite, or service startup.
 
 Normal workspace bootstrap inserts its zero issue cursor in the same transaction
 as the workspace projection. Projection rebuild clears issue current, activity,
@@ -107,7 +112,7 @@ materialization. It is derived from the accepted explicit edge graph and exact
 verified predecessor receipts, partitioning declarations into available,
 blocked, withdrawn, and already-created work without creating cycle entities.
 
-Canonical v8 contains append-only direct-reopen command/receipt authority and
+Canonical v9 contains append-only direct-reopen command/receipt authority and
 rebuildable currentness, review-invalidation, reseed-lineage, reconciliation,
 and receipt projections plus one workspace issue cursor, current issue content,
 normalized labels, attributes, references, immutable issue activity,

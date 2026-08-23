@@ -504,6 +504,88 @@ fn contains_string_enum(value: &serde_json::Value, expected: &BTreeSet<&str>) ->
     }
 }
 
+fn stage_enum_occurrences(value: &serde_json::Value, expected: &[serde_json::Value]) -> usize {
+    match value {
+        serde_json::Value::Object(object) => {
+            usize::from(
+                object
+                    .get("enum")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|values| values == expected),
+            ) + object
+                .values()
+                .map(|nested| stage_enum_occurrences(nested, expected))
+                .sum::<usize>()
+        }
+        serde_json::Value::Array(values) => values
+            .iter()
+            .map(|nested| stage_enum_occurrences(nested, expected))
+            .sum(),
+        _ => 0,
+    }
+}
+
+#[tokio::test]
+async fn production_mcp_stage_schema_matches_workflow() {
+    let workflow = crate::coordination::workflow::active_workflow().expect("production workflow");
+    let workflow_schema = serde_json::to_value(
+        crate::coordination::workflow::workflow_lifecycle_stage_schema(workflow),
+    )
+    .expect("workflow stage schema");
+    let expected = workflow_schema["enum"]
+        .as_array()
+        .expect("workflow stage enumeration");
+    assert_eq!(expected.len(), 11);
+
+    let service = provenance_bound_test_service().await;
+    assert_eq!(service.routed_tool_names().len(), 28);
+    let connection = service
+        .store_for_test()
+        .database
+        .connect()
+        .expect("metadata connection");
+    let mut metadata = connection
+        .sql_query(
+            "SELECT value FROM coordination_schema_metadata
+             WHERE key = 'workflow_contract_digest'",
+            Vec::<turso::Value>::new(),
+        )
+        .await
+        .expect("workflow metadata query");
+    let stored_workflow_digest = metadata
+        .next()
+        .await
+        .expect("workflow metadata row")
+        .map(|row| row.get::<String>(0).expect("workflow metadata value"));
+    let workflow_digest = workflow.contract_digest().expect("workflow digest");
+    assert_eq!(
+        stored_workflow_digest.as_deref(),
+        Some(workflow_digest.as_str())
+    );
+
+    let occurrences = service
+        .tool_router
+        .map
+        .values()
+        .map(|route| {
+            let input = serde_json::Value::Object(route.attr.input_schema.as_ref().clone());
+            let output = route
+                .attr
+                .output_schema
+                .as_ref()
+                .map(|schema| serde_json::Value::Object(schema.as_ref().clone()));
+            stage_enum_occurrences(&input, expected)
+                + output
+                    .as_ref()
+                    .map_or(0, |schema| stage_enum_occurrences(schema, expected))
+        })
+        .sum::<usize>();
+    assert!(
+        occurrences > 0,
+        "tools/list omitted workflow-owned stage schemas"
+    );
+}
+
 #[tokio::test]
 async fn compiled_registry_exposes_twenty_eight_tools() {
     use crate::coordination::role::{
