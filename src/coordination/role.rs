@@ -1,7 +1,7 @@
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{domain::WorkspaceProvenanceKey, path::EntityKind};
+use super::{domain::WorkspaceProvenanceKey, path::EntityKind, workflow::LifecycleStage};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DashboardInfo {
@@ -2069,20 +2069,41 @@ pub enum CoordinatorPublishOperation {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum LifecycleStageInput {
-    Directive,
-    AuthoredPlanning,
-    PlanningReview,
-    Implementation,
-    TaskReview,
-    HolisticCycleReview,
-    InitiativeReview,
-    ProjectReview,
-    GeneratedPlanningSnapshot,
-    AuthorizedPublication,
-    Complete,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct LifecycleStageInput(LifecycleStage);
+
+#[expect(
+    non_upper_case_globals,
+    reason = "compatibility names preserve existing request and view construction sites"
+)]
+impl LifecycleStageInput {
+    pub(crate) const Directive: Self = Self(LifecycleStage::Directive);
+    pub(crate) const AuthoredPlanning: Self = Self(LifecycleStage::AuthoredPlanning);
+    pub(crate) const PlanningReview: Self = Self(LifecycleStage::PlanningReview);
+    pub(crate) const Implementation: Self = Self(LifecycleStage::Implementation);
+    pub(crate) const TaskReview: Self = Self(LifecycleStage::TaskReview);
+    pub(crate) const HolisticCycleReview: Self = Self(LifecycleStage::HolisticCycleReview);
+    pub(crate) const InitiativeReview: Self = Self(LifecycleStage::InitiativeReview);
+    pub(crate) const ProjectReview: Self = Self(LifecycleStage::ProjectReview);
+    pub(crate) const GeneratedPlanningSnapshot: Self =
+        Self(LifecycleStage::GeneratedPlanningSnapshot);
+    pub(crate) const AuthorizedPublication: Self = Self(LifecycleStage::AuthorizedPublication);
+    pub(crate) const Complete: Self = Self(LifecycleStage::Complete);
+}
+
+impl JsonSchema for LifecycleStageInput {
+    fn inline_schema() -> bool {
+        LifecycleStage::inline_schema()
+    }
+
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("LifecycleStageInput")
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        LifecycleStage::json_schema(generator)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

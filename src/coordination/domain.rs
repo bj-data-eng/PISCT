@@ -16,6 +16,8 @@ use super::{
     path::{EntityKind, HierarchyPath, PathError},
 };
 
+pub(super) use super::workflow::LifecycleStage;
+
 #[derive(Debug)]
 pub enum ModelError {
     InvalidIdentity { kind: &'static str },
@@ -973,22 +975,6 @@ pub enum GitIntegrityOperation {
 pub enum GitObjectFormat {
     Sha1,
     Sha256,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LifecycleStage {
-    Directive,
-    AuthoredPlanning,
-    PlanningReview,
-    Implementation,
-    TaskReview,
-    HolisticCycleReview,
-    InitiativeReview,
-    ProjectReview,
-    GeneratedPlanningSnapshot,
-    AuthorizedPublication,
-    Complete,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

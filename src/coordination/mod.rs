@@ -113,6 +113,14 @@ mod transaction_boundary;
 mod verification;
 #[cfg(test)]
 mod verification_tests;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the definition queries precede their runtime consumers in the next cycle task"
+    )
+)]
+mod workflow;
 #[cfg(test)]
 mod workspace_admission;
 
