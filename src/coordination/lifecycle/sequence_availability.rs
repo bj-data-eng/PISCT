@@ -744,7 +744,8 @@ pub(in crate::coordination) mod tests {
             path: HierarchyPath::parse(&available.declaration.path).unwrap(),
             expected_workspace_cursor: cursor,
             authorization: CoordinatorCreateReference {
-                path: fixture.sequence.to_string(),
+                session_id: uuid::Uuid::now_v7().to_string(),
+                project_path: fixture.sequence.to_string(),
                 generation: available.sequence_generation,
                 context_digest: available.sequence_digest.clone(),
             },
@@ -1943,7 +1944,8 @@ pub(in crate::coordination) mod tests {
                 path: HierarchyPath::parse(&available.declaration.path).unwrap(),
                 expected_workspace_cursor: cursor,
                 authorization: CoordinatorCreateReference {
-                    path: self.sequence.to_string(),
+                    session_id: uuid::Uuid::now_v7().to_string(),
+                    project_path: self.sequence.to_string(),
                     generation: available.sequence_generation,
                     context_digest: available.sequence_digest.clone(),
                 },

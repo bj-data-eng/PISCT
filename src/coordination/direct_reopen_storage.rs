@@ -19,7 +19,7 @@ use super::{
     sha256,
     store::CoordinationStoreError,
     transaction_boundary::StoreSql as _,
-    workflow::{InvalidationClass, active_workflow},
+    workflow::{InvalidationClass, LifecycleStage, active_workflow},
 };
 
 const CURRENT_RECONCILIATION_SQL: &str = "SELECT receipt.result_json, receipt.result_digest,
@@ -163,6 +163,7 @@ pub(super) async fn exact_receipt(
         receipt,
         replacement_actions,
         apply_lifecycle,
+        opened_stage: _,
         sequence_reopen,
     } = envelope;
     validate_receipt(&receipt, sequence)?;
@@ -334,6 +335,8 @@ enum DirectReopenEnvelope {
         replacement_actions: Vec<ActionRecord>,
         #[serde(default)]
         apply_lifecycle: bool,
+        #[serde(default)]
+        opened_stage: Option<LifecycleStage>,
         #[serde(default)]
         sequence_reopen: Option<Box<SequenceReopenedEvent>>,
     },
@@ -893,6 +896,7 @@ async fn read_events(
             receipt,
             replacement_actions,
             apply_lifecycle,
+            opened_stage: _,
             sequence_reopen,
         } = envelope;
         validate_receipt(&receipt, sequence)?;

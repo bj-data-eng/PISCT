@@ -30,6 +30,7 @@ pub(crate) async fn verify_sequence_review_accepts_only_exact_candidate() {
         .coordinator_edit(
             Parameters(CoordinatorEditRequest {
                 path: "P02/I01/S01".into(),
+                planning_session: None,
                 expected_generation: 0,
                 document_operations: Vec::new(),
                 dependency_operations: Vec::new(),
@@ -88,6 +89,10 @@ pub(crate) async fn verify_sequence_review_accepts_only_exact_candidate() {
             CoordinatorPublishRequest {
                 command: CoordinatorPublishOperation::PlanningSnapshot {
                     path: project.to_string(),
+                    session_id: "legacy-test-only".into(),
+                    generation: 1,
+                    context_digest: format!("sha256:{}", "0".repeat(64)),
+                    repository_basis_digest: format!("sha256:{}", "0".repeat(64)),
                     revisions,
                 },
             },
@@ -186,6 +191,7 @@ pub(crate) async fn verify_sequence_review_accepts_only_exact_candidate() {
         .coordinator_edit(
             Parameters(CoordinatorEditRequest {
                 path: "P02/I01/S01".into(),
+                planning_session: None,
                 expected_generation: 1,
                 document_operations: Vec::new(),
                 dependency_operations: Vec::new(),
@@ -225,6 +231,10 @@ pub(crate) async fn verify_sequence_review_accepts_only_exact_candidate() {
             CoordinatorPublishRequest {
                 command: CoordinatorPublishOperation::PlanningSnapshot {
                     path: project.to_string(),
+                    session_id: "legacy-test-only".into(),
+                    generation: 1,
+                    context_digest: format!("sha256:{}", "0".repeat(64)),
+                    repository_basis_digest: format!("sha256:{}", "0".repeat(64)),
                     revisions,
                 },
             },

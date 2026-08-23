@@ -1176,47 +1176,32 @@ async fn require_current_create_authorization(
     authorization: &CoordinatorCreateAuthorization,
 ) -> Result<(), CoordinationStoreError> {
     let frozen = &authorization.frozen;
-    let required_stage = "authored_planning";
-    let count = scalar_u64(
-        connection,
-        "SELECT COUNT(*)
-         FROM coordination_action_projection action
-         JOIN coordination_role_assignment_context context
-           ON context.assignment_id = action.assignment_id
-         WHERE action.assignment_id = ?
-           AND action.workspace_id = ?
-           AND action.target_path = ?
-           AND action.generation = ?
-           AND action.role = 'coordinator'
-           AND action.action_kind = 'author'
-           AND action.lifecycle_stage = ?
-           AND action.state = 'checked_out'
-           AND action.invalidated_sequence IS NULL
-           AND context.workspace_id = ?
-           AND context.target_path = ?
-           AND context.generation = ?
-           AND context.context_digest = ?",
-        vec![
-            Value::Text(frozen.assignment_id.to_string()),
-            Value::Text(frozen.target.workspace_id.to_string()),
-            Value::Text(frozen.assignment_path.to_string()),
-            Value::Integer(to_i64(frozen.generation)?),
-            Value::Text(required_stage.to_owned()),
-            Value::Text(frozen.target.workspace_id.to_string()),
-            Value::Text(frozen.assignment_path.to_string()),
-            Value::Integer(to_i64(frozen.generation)?),
-            Value::Text(authorization.context_digest.as_str().to_owned()),
-        ],
-    )
-    .await?;
-    match count {
-        1 => Ok(()),
-        0 => Err(CoordinationStoreError::CreateAuthorizationDenied),
-        _ => Err(CoordinationStoreError::CorruptLedger {
-            sequence: 0,
-            reason: "create authorization resolves to multiple current assignments".into(),
-        }),
+    if let Some(session_id) = authorization.planning_session_id.as_deref() {
+        let count = scalar_u64(
+            connection,
+            "SELECT COUNT(*)
+             FROM coordination_planning_session_projection
+             WHERE workspace_id = ? AND project_path = ? AND session_id = ?
+               AND generation = ? AND context_digest = ? AND state = 'drafting'",
+            vec![
+                Value::Text(frozen.target.workspace_id.to_string()),
+                Value::Text(frozen.assignment_path.to_string()),
+                Value::Text(session_id.to_owned()),
+                Value::Integer(to_i64(frozen.generation)?),
+                Value::Text(authorization.context_digest.as_str().to_owned()),
+            ],
+        )
+        .await?;
+        return match count {
+            1 => Ok(()),
+            0 => Err(CoordinationStoreError::CreateAuthorizationDenied),
+            _ => Err(CoordinationStoreError::CorruptLedger {
+                sequence: 0,
+                reason: "planning creation authority is ambiguous".into(),
+            }),
+        };
     }
+    Err(CoordinationStoreError::CreateAuthorizationDenied)
 }
 
 async fn require_active_parent(
@@ -1963,6 +1948,8 @@ impl CoordinationStore {
                  DELETE FROM coordination_action_dependencies;
                  DELETE FROM coordination_action_projection;
                  DELETE FROM coordination_lifecycle_decisions;
+                 DELETE FROM coordination_planning_session_projection;
+                 DELETE FROM coordination_planning_session_history;
                  DELETE FROM coordination_project_planning_projection;
                  DELETE FROM coordination_allocation_history;
                  DELETE FROM coordination_workspace_cursor;

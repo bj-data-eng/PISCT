@@ -495,6 +495,7 @@ pub(super) struct FrozenCoordinatorAuthority {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct CoordinatorCreateAuthorization {
+    pub(super) planning_session_id: Option<String>,
     pub(super) frozen: FrozenCoordinatorAuthority,
     pub(super) context_digest: ContextDigest,
     pub(super) parent_path: HierarchyPath,
@@ -929,7 +930,6 @@ pub enum CoordinationRole {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionKind {
-    Author,
     Implement,
     Review,
     Verify,

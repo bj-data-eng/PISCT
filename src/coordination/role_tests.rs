@@ -1535,7 +1535,33 @@ pub(super) async fn complete_project(
             Err(LifecycleError::NoEligibleAction(_)) => break,
             Err(error) => panic!("next lifecycle action: {error}"),
         };
-        let context = checkout_lifecycle_action(store, repository, action.clone(), index).await;
+        let (context, frozen, authority) =
+            prepare_lifecycle_checkout(store, repository, &action, index).await;
+        store
+            .record_assignment_checkout(action.clone(), frozen.clone(), authority)
+            .await
+            .expect("assignment checkout");
+        if action.role == CoordinationRole::Worker {
+            let checked_out = store
+                .current_action_for_request(
+                    workspace,
+                    &action.target_path,
+                    action.generation,
+                    &context,
+                )
+                .await
+                .expect("checked-out lifecycle action")
+                .0;
+            record_passed_lifecycle_verification_with_id(
+                store,
+                workspace,
+                repository,
+                &checked_out,
+                &frozen,
+                "worker-task-review-only",
+            )
+            .await;
+        }
         store
             .transition_assignment(
                 workspace,
@@ -1838,7 +1864,6 @@ pub(super) async fn reserve_lifecycle_git_assignment(
     frozen: &FrozenAssignmentContext,
 ) {
     let action_kind = match action.action {
-        StoredActionKind::Author => ActionKind::Author,
         StoredActionKind::Implement => ActionKind::Implement,
         StoredActionKind::Review => ActionKind::Review,
         StoredActionKind::Verify => ActionKind::Verify,
@@ -1882,9 +1907,28 @@ async fn record_passed_lifecycle_verification(
     action: &super::lifecycle::ActionRecord,
     frozen: &FrozenAssignmentContext,
 ) {
+    record_passed_lifecycle_verification_with_id(
+        store,
+        workspace_id,
+        repository,
+        action,
+        frozen,
+        "res03-required-check",
+    )
+    .await;
+}
+
+pub(super) async fn record_passed_lifecycle_verification_with_id(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    repository: &PolicyRepository,
+    action: &super::lifecycle::ActionRecord,
+    frozen: &FrozenAssignmentContext,
+    check_id: &str,
+) {
     let empty_digest = super::sha256::digest_hex(b"");
     let result = CheckResult {
-        id: "res03-required-check".to_owned(),
+        id: check_id.to_owned(),
         disposition: CheckDispositionInput::Required,
         class: CheckResultClass::Passed,
         cleanup: super::role::VerificationCleanupState::NotApplicable,

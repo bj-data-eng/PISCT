@@ -6,9 +6,9 @@ use super::super::{
     ActionRecord, AssignmentId, CoordinationRole, HierarchyPath, LifecycleAdvance, LifecycleError,
     LifecycleStage, PlanningProjectionState, PlanningReviewCorrection, SnapshotBasis,
     StoredActionKind, StoredAssignmentState, SubmissionOutcome, WorkspaceId, active_action_by_id,
-    candidate_return_discarded_action_ids, candidate_return_replacement_author,
-    candidate_review_basis_digest, expected_released_assignments, initial_planning_reconciliation,
-    insert_lifecycle_advance, latest_action, planning_acceptance_stage, planning_projection_state,
+    candidate_return_discarded_action_ids, candidate_review_basis_digest,
+    expected_released_assignments, initial_planning_reconciliation, insert_lifecycle_advance,
+    latest_action, planning_acceptance_stage, planning_projection_state,
     prepare_planning_reconciliation, project_stage, require_action_mutation_allowed,
     require_fresh_action_id, require_fresh_unpublished_snapshot_id, require_resolvable_finding,
     same_optional_candidate_return_author, same_replacement_action_set, scalar_u64, to_i64,
@@ -350,11 +350,21 @@ pub(in crate::coordination::lifecycle) async fn apply_finding_resolved(
 ) -> Result<(), LifecycleError> {
     let action = match planning_review_correction {
         Some(correction) => {
-            active_action_by_id(connection, workspace_id, &correction.action.action_id).await?
+            Some(active_action_by_id(connection, workspace_id, &correction.action.action_id).await?)
         }
-        None => latest_action(connection, workspace_id, path).await?,
+        None if super::super::read_current_planning_session(connection, workspace_id, path)
+            .await?
+            .is_some_and(|session| {
+                session.state == super::super::PlanningSessionStateInput::Drafting
+            }) =>
+        {
+            None
+        }
+        None => Some(latest_action(connection, workspace_id, path).await?),
     };
-    require_action_mutation_allowed(connection, &action).await?;
+    if let Some(action) = action.as_ref() {
+        require_action_mutation_allowed(connection, action).await?;
+    }
     require_resolvable_finding(connection, workspace_id, path, finding_id).await?;
     let changed = connection
         .sql_execute(
@@ -482,13 +492,7 @@ async fn validate_planning_review_return(
             "returned planning candidate has an invalid resume contract".into(),
         ));
     }
-    let expected_author = candidate_return_replacement_author(
-        connection,
-        workspace_id,
-        &correction.action.project_path,
-        correction.interrupted_stage,
-    )
-    .await?;
+    let expected_author = None;
     if !same_optional_candidate_return_author(
         correction.replacement_author,
         expected_author.as_ref(),
@@ -540,6 +544,10 @@ async fn validate_planning_review_action(
             && outcome == SubmissionOutcome::Accepted
         {
             Some(StoredAssignmentState::Accepted)
+        } else if prior.state == StoredAssignmentState::Pending
+            && outcome == SubmissionOutcome::Returned
+        {
+            Some(StoredAssignmentState::Returned)
         } else {
             transition_state(prior.state, outcome)
         }) != Some(expected_state)

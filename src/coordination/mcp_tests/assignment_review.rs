@@ -455,6 +455,10 @@ async fn revised_snapshot_rolls_back_core_role_and_reservation_together() {
             CoordinatorPublishRequest {
                 command: CoordinatorPublishOperation::PlanningSnapshot {
                     path: project.to_string(),
+                    session_id: "legacy-test-only".into(),
+                    generation: 1,
+                    context_digest: format!("sha256:{}", "0".repeat(64)),
+                    repository_basis_digest: format!("sha256:{}", "0".repeat(64)),
                     revisions: revisions.clone(),
                 },
             },
@@ -523,6 +527,10 @@ async fn revised_snapshot_rolls_back_core_role_and_reservation_together() {
             CoordinatorPublishRequest {
                 command: CoordinatorPublishOperation::PlanningSnapshot {
                     path: project.to_string(),
+                    session_id: "legacy-test-only".into(),
+                    generation: 1,
+                    context_digest: format!("sha256:{}", "0".repeat(64)),
+                    repository_basis_digest: format!("sha256:{}", "0".repeat(64)),
                     revisions,
                 },
             },
@@ -615,6 +623,10 @@ async fn returned_candidate_preserves_accepted_execution_and_rejects_nested_publ
             CoordinatorPublishRequest {
                 command: CoordinatorPublishOperation::PlanningSnapshot {
                     path: project.to_string(),
+                    session_id: "legacy-test-only".into(),
+                    generation: 1,
+                    context_digest: format!("sha256:{}", "0".repeat(64)),
+                    repository_basis_digest: format!("sha256:{}", "0".repeat(64)),
                     revisions,
                 },
             },
@@ -848,6 +860,10 @@ async fn returned_candidate_preserves_accepted_execution_and_rejects_nested_publ
             CoordinatorPublishRequest {
                 command: CoordinatorPublishOperation::PlanningSnapshot {
                     path: project.to_string(),
+                    session_id: "legacy-test-only".into(),
+                    generation: 1,
+                    context_digest: format!("sha256:{}", "0".repeat(64)),
+                    repository_basis_digest: format!("sha256:{}", "0".repeat(64)),
                     revisions: nested_revisions,
                 },
             },
@@ -1452,7 +1468,7 @@ async fn authored_planning_accepts_the_snapshot_published_by_its_own_checkout() 
     let boundary = CoordinationCommandBoundary::new(service.store.clone());
     let response = service
         .coordinator_prompt(
-            Parameters(CoordinatorPromptRequest {
+            Parameters(CoordinatorPromptRequest::Assignment {
                 path: assignment.path.clone(),
                 generation: assignment.generation,
                 context_digest: assignment.context_digest.clone(),
@@ -1477,7 +1493,8 @@ async fn authored_planning_accepts_the_snapshot_published_by_its_own_checkout() 
         .creation_authorization
         .expect("authoring authorization");
     let authorization = CoordinatorCreateReference {
-        path: creation.frozen.assignment_path.to_string(),
+        session_id: creation.frozen.assignment_id.to_string(),
+        project_path: creation.frozen.assignment_path.to_string(),
         generation: creation.frozen.generation,
         context_digest: creation.context_digest.as_str().to_owned(),
     };
@@ -1498,6 +1515,7 @@ async fn authored_planning_accepts_the_snapshot_published_by_its_own_checkout() 
             caller.workspace_key(),
             CoordinatorEditRequest {
                 path: "P02/I02".into(),
+                planning_session: None,
                 expected_generation: 0,
                 document_operations: vec![DocumentEditInput::Insert {
                     parent_section_id: None,
@@ -1537,6 +1555,10 @@ async fn authored_planning_accepts_the_snapshot_published_by_its_own_checkout() 
             CoordinatorPublishRequest {
                 command: CoordinatorPublishOperation::PlanningSnapshot {
                     path: project.to_string(),
+                    session_id: "legacy-test-only".into(),
+                    generation: 1,
+                    context_digest: format!("sha256:{}", "0".repeat(64)),
+                    repository_basis_digest: format!("sha256:{}", "0".repeat(64)),
                     revisions: revisions.iter().map(ToString::to_string).collect(),
                 },
             },
@@ -1813,17 +1835,6 @@ async fn planning_review_prompt_includes_the_complete_snapshot_subtree() {
     submit_outcome(&service, &review_assignment, SubmissionOutcome::Returned)
         .await
         .expect("planning review return");
-    let retry_assignment = checkout_next(&service, &repository, &workspace_id, &project).await;
-    assert_eq!(retry_assignment.generation, 1);
-    assert_eq!(retry_assignment.role, RoleInput::Coordinator);
-    assert_eq!(
-        retry_assignment.stage,
-        LifecycleStageInput::AuthoredPlanning
-    );
-    assert_ne!(
-        retry_assignment.context_digest,
-        review_assignment.context_digest
-    );
     assert!(
         !active_action_exists(
             &service.store,
@@ -1843,12 +1854,6 @@ async fn planning_review_prompt_includes_the_complete_snapshot_subtree() {
         "Changed descendant task objective.",
     )
     .await;
-    submit_outcome(&service, &retry_assignment, SubmissionOutcome::Completed)
-        .await
-        .expect("replacement author completion");
-    submit_outcome(&service, &retry_assignment, SubmissionOutcome::Accepted)
-        .await
-        .expect("replacement author acceptance");
     let replacement_review = service
         .store
         .next_action(&workspace_id, &project)
@@ -2348,7 +2353,7 @@ async fn resolving_reserved_planning_finding_requests_authored_correction() {
         .await
         .expect("correction status");
     let status = serde_json::to_value(status).expect("private status read model");
-    assert_eq!(status["scope"]["lifecycle_stage"], "authored_planning");
+    assert_eq!(status["scope"]["lifecycle_stage"], "planning_draft");
     assert_eq!(status["scope"]["findings"][0]["finding_id"], finding_id);
     assert_eq!(status["scope"]["findings"][0]["disposition"], "resolved");
     assert!(
@@ -2358,8 +2363,7 @@ async fn resolving_reserved_planning_finding_requests_authored_correction() {
                 actions.iter().any(|action| {
                     action["path"] == project.to_string()
                         && action["role"] == "coordinator"
-                        && action["action"] == "author"
-                        && action["stage"] == "authored_planning"
+                        && action["stage"] == "planning_draft"
                         && action["state"] == "pending"
                 })
             })
@@ -2847,6 +2851,16 @@ async fn revise_document_and_publish_snapshot(
     path: &str,
     objective: &str,
 ) -> String {
+    let session = service
+        .store
+        .open_planning_session(
+            workspace_id,
+            project,
+            caller.repository_directory(),
+            caller.observation().worktree_root(),
+        )
+        .await
+        .expect("planning session");
     let revisions =
         prepare_revised_document_snapshot(service, caller, workspace_id, project, path, objective)
             .await;
@@ -2855,6 +2869,10 @@ async fn revise_document_and_publish_snapshot(
             CoordinatorPublishRequest {
                 command: CoordinatorPublishOperation::PlanningSnapshot {
                     path: project.to_string(),
+                    session_id: session.session_id,
+                    generation: session.generation,
+                    context_digest: session.context_digest,
+                    repository_basis_digest: session.repository_basis_digest,
                     revisions,
                 },
             },
@@ -2898,6 +2916,10 @@ async fn create_task_and_publish_snapshot(
             CoordinatorPublishRequest {
                 command: CoordinatorPublishOperation::PlanningSnapshot {
                     path: project.to_string(),
+                    session_id: "legacy-test-only".into(),
+                    generation: 1,
+                    context_digest: format!("sha256:{}", "0".repeat(64)),
+                    repository_basis_digest: format!("sha256:{}", "0".repeat(64)),
                     revisions: revisions.iter().map(ToString::to_string).collect(),
                 },
             },
@@ -2945,6 +2967,7 @@ async fn create_task_revision(
             caller.workspace_key(),
             CoordinatorEditRequest {
                 path: path.to_string(),
+                planning_session: None,
                 expected_generation: 0,
                 document_operations: vec![DocumentEditInput::Insert {
                     parent_section_id: None,

@@ -178,7 +178,7 @@ pub(super) async fn authoring_context_for(
         .expect("coordinator authoring checkout");
     let prompt = service
         .coordinator_prompt(
-            Parameters(CoordinatorPromptRequest {
+            Parameters(CoordinatorPromptRequest::Assignment {
                 path: assignment.path.clone(),
                 generation: assignment.generation,
                 context_digest: assignment.context_digest.clone(),
@@ -203,7 +203,8 @@ pub(super) async fn authoring_context_for(
         .creation_authorization
         .expect("eligible creation context");
     let authorization = CoordinatorCreateReference {
-        path: creation.frozen.assignment_path.to_string(),
+        session_id: creation.frozen.assignment_id.to_string(),
+        project_path: creation.frozen.assignment_path.to_string(),
         generation: creation.frozen.generation,
         context_digest: creation.context_digest.as_str().to_owned(),
     };
@@ -452,7 +453,7 @@ pub(super) async fn return_imported_candidate_for_authoring(
         .await
         .expect("replacement planning author");
     assert_eq!(author.role, CoordinationRole::Coordinator);
-    assert_eq!(author.action, StoredActionKind::Author);
+    assert_eq!(author.action, StoredActionKind::Review);
     assert_eq!(author.stage, LifecycleStage::AuthoredPlanning);
     author
 }
@@ -489,6 +490,7 @@ pub(super) async fn prepare_revised_document_snapshot(
             caller.workspace_key(),
             CoordinatorEditRequest {
                 path: path.into(),
+                planning_session: None,
                 expected_generation: generation,
                 document_operations: vec![DocumentEditInput::Replace {
                     section_id: objective_section.section_id.clone(),

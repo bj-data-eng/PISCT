@@ -131,13 +131,7 @@ impl CoordinationStore {
                 &candidate_snapshot,
             )
             .await?;
-            let replacement_author = candidate_return_replacement_author(
-                &transaction,
-                workspace_id,
-                &project_path,
-                interrupted_stage,
-            )
-            .await?;
+            let replacement_author = None;
             let lifecycle_resume = planning_review_resume_advance(
                 interrupted_stage,
                 TransitionTrigger::PlanningReviewReturned,

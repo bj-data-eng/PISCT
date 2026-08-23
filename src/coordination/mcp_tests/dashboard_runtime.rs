@@ -83,17 +83,17 @@ async fn public_planning_review_submission_and_selective_invalidation_reach_dash
     assert_eq!(project.findings[0].detail, report.findings[0].detail);
 
     let caller = caller_workspace(&fixture.repository.canonical_path()).await;
-    let author = fixture
+    let session = fixture
         .service
         .store
-        .next_action(&fixture.workspace_id, &fixture.project)
+        .open_planning_session(
+            &fixture.workspace_id,
+            &fixture.project,
+            caller.repository_directory(),
+            caller.observation().worktree_root(),
+        )
         .await
-        .expect("corrected planning author");
-    let author_assignment = fixture
-        .service
-        .checkout_action(author, &caller)
-        .await
-        .expect("corrected planning author checkout");
+        .expect("corrected planning session");
     let revisions = prepare_revised_document_snapshot(
         &fixture.service,
         &caller,
@@ -109,6 +109,10 @@ async fn public_planning_review_submission_and_selective_invalidation_reach_dash
             CoordinatorPublishRequest {
                 command: CoordinatorPublishOperation::PlanningSnapshot {
                     path: fixture.project.to_string(),
+                    session_id: session.session_id,
+                    generation: session.generation,
+                    context_digest: session.context_digest,
+                    repository_basis_digest: session.repository_basis_digest,
                     revisions,
                 },
             },
@@ -116,20 +120,6 @@ async fn public_planning_review_submission_and_selective_invalidation_reach_dash
         )
         .await
         .expect("publish corrected candidate");
-    submit_outcome(
-        &fixture.service,
-        &author_assignment,
-        SubmissionOutcome::Completed,
-    )
-    .await
-    .expect("complete corrected authoring");
-    submit_outcome(
-        &fixture.service,
-        &author_assignment,
-        SubmissionOutcome::Accepted,
-    )
-    .await
-    .expect("accept corrected authoring");
     let review = fixture
         .service
         .store
@@ -503,6 +493,7 @@ async fn publication_service() -> (CoordinationService, CallerWorkspace) {
             caller.workspace_key(),
             CoordinatorEditRequest {
                 path: "P02".into(),
+                planning_session: None,
                 expected_generation: 0,
                 document_operations: vec![DocumentEditInput::Insert {
                     parent_section_id: None,

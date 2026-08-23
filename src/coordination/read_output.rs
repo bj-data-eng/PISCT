@@ -238,17 +238,39 @@ impl CompactRead for PromptEnvelope {
 
 impl CompactRead for CoordinatorPromptResult {
     fn compact(&self) -> String {
-        let mut output = self.prompt.compact();
-        if let Some(context) = &self.creation_context {
-            let request = serde_json::json!({
-                "operation": "allocate",
-                "parent": self.prompt.path,
-                "expected_workspace_cursor": context.expected_workspace_cursor,
-                "authorization": context.authorization,
-            });
-            let _ = writeln!(output, "coordinator_create {request}");
+        match self {
+            Self::Assignment {
+                prompt,
+                creation_context,
+            } => {
+                let mut output = prompt.compact();
+                if let Some(context) = creation_context {
+                    let request = serde_json::json!({
+                        "operation": "allocate",
+                        "parent": prompt.path,
+                        "expected_workspace_cursor": context.expected_workspace_cursor,
+                        "authorization": context.authorization,
+                    });
+                    let _ = writeln!(output, "coordinator_create {request}");
+                }
+                output
+            }
+            Self::Planning {
+                session,
+                lifecycle_state,
+                blockers,
+                workspace,
+                creation_authority,
+            } => serde_json::to_string(&serde_json::json!({
+                "mode": "planning",
+                "session": session,
+                "lifecycle_state": lifecycle_state,
+                "blockers": blockers,
+                "workspace": workspace,
+                "creation_authority": creation_authority,
+            }))
+            .expect("planning prompt serializes"),
         }
-        output
     }
 }
 

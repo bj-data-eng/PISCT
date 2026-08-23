@@ -7,8 +7,8 @@ use super::{
     direct_reopen_storage,
     document::NormalizedPublishSnapshot,
     domain::{
-        CommandId, PlanningSnapshotId, WorkspaceAllocationCursor, WorkspaceId,
-        WorkspaceProvenanceKey,
+        CanonicalRepositoryRoot, CommandId, PlanningSnapshotId, WorkspaceAllocationCursor,
+        WorkspaceId, WorkspaceProvenanceKey,
     },
     lifecycle::{
         LifecycleError, StoredActionKind, sequence_materialization::AuthoredCycleMaterialization,
@@ -20,14 +20,15 @@ use super::{
     },
     review_graph_storage,
     role::{
-        CoordinatorCreateReference, CoordinatorEditRequest, SequenceEditInput, SubmissionOutcome,
+        CoordinatorCreateReference, CoordinatorEditRequest, LifecycleStageInput,
+        PlanningSessionStateInput, SequenceEditInput, SubmissionOutcome,
         control_contract::PredecessorPublicationInput,
         direct_reopen_contract::{CoordinatorReopenRequest, CoordinatorReopenResult},
     },
     role_tests::{
         PolicyRepository, checkout_lifecycle_action, complete_project,
         lifecycle_store_isolated_with_task_count, lifecycle_store_with_task_count_and_dependencies,
-        lifecycle_unstarted_store_from,
+        lifecycle_unstarted_store_from, record_passed_lifecycle_verification_with_id,
     },
     sequence::AuthoredSequenceEdits,
     sha256,
@@ -208,7 +209,8 @@ async fn accepted_sequence_fixture_from(
                     )
                     .unwrap(),
                     authorization: CoordinatorCreateReference {
-                        path: available.sequence_path.clone(),
+                        session_id: uuid::Uuid::now_v7().to_string(),
+                        project_path: available.sequence_path.clone(),
                         generation: available.sequence_generation,
                         context_digest: available.sequence_digest.clone(),
                     },
@@ -860,6 +862,83 @@ pub(super) mod scope {
     use super::*;
 
     #[tokio::test]
+    async fn planning_return_and_reopen_preserve_immutable_generation_history() {
+        let (store, workspace, project, repository, actor) = completed_fixture(1).await;
+        let selected = "P02/I01/S01/C01/T01";
+        let generation = document_generations(&store, &workspace).await[selected];
+        let reopened = reopen(
+            &store,
+            &workspace,
+            &actor,
+            selected,
+            generation,
+            "open selected closure for unified project planning",
+        )
+        .await;
+        let identity = repository.path().join(".git").canonicalize().unwrap();
+        let runtime = store
+            .workspace_for_repository(&identity.to_string_lossy())
+            .await
+            .unwrap()
+            .unwrap();
+        let worktree = CanonicalRepositoryRoot::normalize(
+            repository.path().canonicalize().unwrap().to_string_lossy(),
+        )
+        .expect("canonical planning worktree");
+        let session = store
+            .open_planning_session(
+                &workspace,
+                &project,
+                runtime.canonical_repository(),
+                &worktree,
+            )
+            .await
+            .expect("direct-reopen planning session");
+        assert_eq!(session.state, PlanningSessionStateInput::Drafting);
+        assert_eq!(session.opened_stage, LifecycleStageInput::Complete);
+
+        let (returned, _) = store
+            .return_planning_session(
+                &workspace,
+                &project,
+                &session.session_id,
+                session.generation,
+                &super::super::domain::ContextDigest::parse(&session.context_digest).unwrap(),
+                runtime.canonical_repository(),
+                &worktree,
+            )
+            .await
+            .expect("return direct-reopen planning session");
+        assert_eq!(returned.state, PlanningSessionStateInput::Returned);
+        assert_eq!(
+            canonical_document_generation(&store, &workspace, selected).await,
+            reopened.to_generation,
+            "return must preserve the immutable reopened generation"
+        );
+        store
+            .rebuild_projections()
+            .await
+            .expect("replay direct-reopen planning return");
+        let connection = store.database.connect().expect("history connection");
+        let mut rows = connection
+            .sql_query(
+                "SELECT state FROM coordination_planning_session_history
+                 WHERE workspace_id = ? AND session_id = ? ORDER BY event_sequence",
+                vec![
+                    Value::Text(workspace.to_string()),
+                    Value::Text(session.session_id),
+                ],
+            )
+            .await
+            .expect("planning history query");
+        let mut states = Vec::new();
+        while let Some(row) = rows.next().await.expect("history row") {
+            states.push(row.get::<String>(0).expect("history state"));
+        }
+        assert_eq!(states, ["drafting", "returned"]);
+    }
+
+    #[tokio::test]
     async fn direct_task_reopen_rejects_old_canonical_authoring_basis() {
         let (store, workspace, _project, _repository, actor) = completed_fixture(1).await;
         let selected = "P02/I01/S01/C01/T01";
@@ -1331,6 +1410,19 @@ pub(super) mod reclosure {
         assert_eq!(implementation.action, StoredActionKind::Implement);
         let context =
             checkout_lifecycle_action(store, repository, implementation.clone(), ordinal).await;
+        let (checked_out, frozen) = store
+            .current_action_for_request(workspace, task, implementation.generation, &context)
+            .await
+            .expect("checked-out fresh task implementation");
+        record_passed_lifecycle_verification_with_id(
+            store,
+            workspace,
+            repository,
+            &checked_out,
+            &frozen,
+            "worker-task-review-only",
+        )
+        .await;
         store
             .transition_assignment(
                 workspace,

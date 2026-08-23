@@ -1623,7 +1623,8 @@ mod tests {
             path: HierarchyPath::parse(&available.declaration.path).unwrap(),
             expected_workspace_cursor: cursor,
             authorization: CoordinatorCreateReference {
-                path: available.sequence_path.clone(),
+                session_id: uuid::Uuid::now_v7().to_string(),
+                project_path: available.sequence_path.clone(),
                 generation: available.sequence_generation,
                 context_digest: available.sequence_digest.clone(),
             },

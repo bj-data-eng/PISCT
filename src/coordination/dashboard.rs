@@ -1151,6 +1151,7 @@ mod tests {
                 &beta,
                 CoordinatorEditRequest {
                     path: "P02".into(),
+                    planning_session: None,
                     expected_generation: 0,
                     document_operations: vec![DocumentEditInput::Insert {
                         parent_section_id: None,
@@ -1226,6 +1227,7 @@ mod tests {
         let boundary = CoordinationCommandBoundary::new(store.clone());
         let edit = CoordinatorEditRequest {
             path: "P02".into(),
+            planning_session: None,
             expected_generation: 0,
             document_operations: vec![DocumentEditInput::Insert {
                 parent_section_id: None,

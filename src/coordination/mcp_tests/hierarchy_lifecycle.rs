@@ -242,7 +242,8 @@ async fn child_kind_contiguous_allocation_and_authorization_errors_are_exact() {
         "Malformed Authorization",
         cursor,
         Some(CoordinatorCreateReference {
-            path: "P2".into(),
+            session_id: authorization.session_id.clone(),
+            project_path: "P2".into(),
             generation: authorization.generation,
             context_digest: authorization.context_digest.clone(),
         }),
@@ -258,7 +259,8 @@ async fn child_kind_contiguous_allocation_and_authorization_errors_are_exact() {
         "Denied Authorization",
         cursor,
         Some(CoordinatorCreateReference {
-            path: authorization.path.clone(),
+            session_id: authorization.session_id.clone(),
+            project_path: authorization.project_path.clone(),
             generation: authorization.generation,
             context_digest:
                 "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff".into(),
@@ -901,7 +903,7 @@ async fn rejected_imported_planning_preserves_paths_and_allocation_history() {
         .await
         .expect("replacement planning author");
     assert_eq!(replacement.role, CoordinationRole::Coordinator);
-    assert_eq!(replacement.action, StoredActionKind::Author);
+    assert_eq!(replacement.action, StoredActionKind::Review);
     assert_eq!(replacement.stage, LifecycleStage::AuthoredPlanning);
     assert!(
         !active_action_exists(
@@ -953,7 +955,7 @@ async fn rejected_imported_planning_preserves_paths_and_allocation_history() {
         .expect("replacement author checkout after restart");
     let response = service
         .coordinator_prompt(
-            Parameters(CoordinatorPromptRequest {
+            Parameters(CoordinatorPromptRequest::Assignment {
                 path: assignment.path.clone(),
                 generation: assignment.generation,
                 context_digest: assignment.context_digest.clone(),
@@ -995,7 +997,7 @@ async fn coordinator_prompt_wraps_creation_context_and_status_cursor() {
 
     let response = service
         .coordinator_prompt(
-            Parameters(CoordinatorPromptRequest {
+            Parameters(CoordinatorPromptRequest::Assignment {
                 path: assignment.path.clone(),
                 generation: assignment.generation,
                 context_digest: assignment.context_digest.clone(),
@@ -1234,6 +1236,10 @@ async fn authored_planning_rejects_a_distinct_nested_candidate() {
             CoordinatorPublishRequest {
                 command: CoordinatorPublishOperation::PlanningSnapshot {
                     path: project.to_string(),
+                    session_id: "legacy-test-only".into(),
+                    generation: 1,
+                    context_digest: format!("sha256:{}", "0".repeat(64)),
+                    repository_basis_digest: format!("sha256:{}", "0".repeat(64)),
                     revisions: initial_revisions,
                 },
             },
@@ -1272,6 +1278,10 @@ async fn authored_planning_rejects_a_distinct_nested_candidate() {
             CoordinatorPublishRequest {
                 command: CoordinatorPublishOperation::PlanningSnapshot {
                     path: project.to_string(),
+                    session_id: "legacy-test-only".into(),
+                    generation: 1,
+                    context_digest: format!("sha256:{}", "0".repeat(64)),
+                    repository_basis_digest: format!("sha256:{}", "0".repeat(64)),
                     revisions: replacement_revisions.clone(),
                 },
             },
@@ -1346,7 +1356,7 @@ async fn authored_planning_rejects_a_distinct_nested_candidate() {
                 "id": nested_snapshot.snapshot_id().to_string(),
                 "digest": nested_snapshot.digest().as_str(),
             },
-            "interrupted_stage": "authored_planning",
+            "interrupted_stage": "planning_draft",
             "planning_review": null,
             "lifecycle_advance": null,
         }),

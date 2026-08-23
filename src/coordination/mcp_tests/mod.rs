@@ -11,6 +11,7 @@ mod hierarchy_lifecycle;
 pub(crate) mod issue_tools;
 mod planning_review_submit;
 mod planning_review_support;
+mod planning_session;
 pub(crate) mod protocol_admission;
 pub(crate) mod protocol_foundation;
 pub(crate) mod router_schema;
@@ -43,7 +44,7 @@ pub(super) use crate::coordination::git_store::GitStoreError;
 pub(super) use crate::coordination::lifecycle::StoredActionKind;
 pub(super) use crate::coordination::role::{
     AssignmentStateInput, CoordinatorCreateKind, DocumentEditInput, GitEvidenceAggregation,
-    LifecycleStageInput, RoleInput, SectionKindInput,
+    LifecycleStageInput, SectionKindInput,
 };
 pub(super) use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},

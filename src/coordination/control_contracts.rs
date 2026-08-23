@@ -449,6 +449,9 @@ impl NormalizedSubmissionOutcome {
             SubmissionOutcomeInput::ChangesRequested(input) => Ok(Self::ChangesRequested {
                 report: NormalizedReviewReport::normalize(input.report)?,
             }),
+            SubmissionOutcomeInput::PlanningSession(_) => Err(ControlModelError::InvalidText {
+                field: "planning_session_outcome",
+            }),
         }
     }
 }
@@ -1316,7 +1319,8 @@ fn predecessor(
 
 fn reference() -> super::role::CoordinatorCreateReference {
     super::role::CoordinatorCreateReference {
-        path: "P01/I01/S01".to_owned(),
+        session_id: uuid::Uuid::now_v7().to_string(),
+        project_path: "P01".to_owned(),
         generation: 4,
         context_digest: digest('c'),
     }

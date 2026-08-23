@@ -309,7 +309,7 @@ async fn coordinator_prompt_for(
 ) -> CallToolResult {
     service
         .coordinator_prompt(
-            Parameters(CoordinatorPromptRequest {
+            Parameters(CoordinatorPromptRequest::Assignment {
                 path: assignment.path.clone(),
                 generation: assignment.generation,
                 context_digest: assignment.context_digest.clone(),
@@ -383,7 +383,7 @@ async fn cross_workspace_result_and_retry_survive_assignment_advancement() {
         .expect("cross-workspace checkout");
     let response = service
         .coordinator_prompt(
-            Parameters(CoordinatorPromptRequest {
+            Parameters(CoordinatorPromptRequest::Assignment {
                 path: assignment.path.clone(),
                 generation: assignment.generation,
                 context_digest: assignment.context_digest.clone(),
@@ -408,7 +408,8 @@ async fn cross_workspace_result_and_retry_survive_assignment_advancement() {
         .creation_authorization
         .expect("cross-workspace authorization");
     let authorization = CoordinatorCreateReference {
-        path: creation.frozen.assignment_path.to_string(),
+        session_id: creation.frozen.assignment_id.to_string(),
+        project_path: creation.frozen.assignment_path.to_string(),
         generation: creation.frozen.generation,
         context_digest: creation.context_digest.as_str().to_owned(),
     };
@@ -1430,7 +1431,7 @@ async fn high_cardinality_prompt_filters_unrelated_authorities_before_bound() {
 
     let response = service
         .coordinator_prompt(
-            Parameters(CoordinatorPromptRequest {
+            Parameters(CoordinatorPromptRequest::Assignment {
                 path: assignment.path.clone(),
                 generation: assignment.generation,
                 context_digest: assignment.context_digest.clone(),
@@ -1504,31 +1505,38 @@ async fn live_cursor_refresh_preserves_authorization_and_stale_prompt_fails() {
         .creation_authorization
         .expect("first creation authority");
     let authorization = CoordinatorCreateReference {
-        path: first_creation.frozen.assignment_path.to_string(),
+        session_id: first_creation.frozen.assignment_id.to_string(),
+        project_path: first_creation.frozen.assignment_path.to_string(),
         generation: first_creation.frozen.generation,
         context_digest: first_creation.context_digest.as_str().to_owned(),
     };
     let first_cursor = first_creation.expected_cursor.get();
-    let reference_path =
-        HierarchyPath::parse(&assignment.path).expect("authorization reference path");
-    let reference_context = ContextDigest::parse(&authorization.context_digest)
-        .expect("canonical authorization context");
     let descendant_parent = HierarchyPath::parse("P02/I01").expect("authorized descendant parent");
+    let planning = service
+        .store
+        .open_planning_session(
+            &workspace_id,
+            &project,
+            caller.repository_directory(),
+            caller.observation().worktree_root(),
+        )
+        .await
+        .expect("current planning session");
+    let planning_context =
+        ContextDigest::parse(&planning.context_digest).expect("planning session context");
     let resolved = service
         .store
-        .resolve_coordinator_create_authorization(
-            crate::coordination::lifecycle::CoordinatorCreateResolutionRequest {
-                actor_provenance: caller.provenance_key(),
-                actor_repository: caller.repository_directory(),
-                actor_worktree: caller.observation().worktree_root(),
-                target_workspace_id: &workspace_id,
-                reference_path: &reference_path,
-                reference_generation: authorization.generation,
-                reference_context: &reference_context,
-                parent: &descendant_parent,
-                expected_cursor: WorkspaceAllocationCursor::new(first_cursor)
-                    .expect("first cursor"),
-            },
+        .resolve_planning_create_authorization(
+            caller.provenance_key(),
+            caller.repository_directory(),
+            caller.observation().worktree_root(),
+            &workspace_id,
+            &planning.session_id,
+            &project,
+            planning.generation,
+            &planning_context,
+            &descendant_parent,
+            WorkspaceAllocationCursor::new(first_cursor).expect("first cursor"),
         )
         .await
         .expect("descendant creation authority");
@@ -1555,19 +1563,17 @@ async fn live_cursor_refresh_preserves_authorization_and_stale_prompt_fails() {
     assert!(matches!(
         service
             .store
-            .resolve_coordinator_create_authorization(
-                crate::coordination::lifecycle::CoordinatorCreateResolutionRequest {
-                    actor_provenance: caller.provenance_key(),
-                    actor_repository: caller.repository_directory(),
-                    actor_worktree: caller.observation().worktree_root(),
-                    target_workspace_id: &workspace_id,
-                    reference_path: &reference_path,
-                    reference_generation: authorization.generation,
-                    reference_context: &reference_context,
-                    parent: &resolved.parent_path,
-                    expected_cursor: WorkspaceAllocationCursor::new(first_cursor)
-                        .expect("stale cursor"),
-                },
+            .resolve_planning_create_authorization(
+                caller.provenance_key(),
+                caller.repository_directory(),
+                caller.observation().worktree_root(),
+                &workspace_id,
+                &planning.session_id,
+                &project,
+                planning.generation,
+                &planning_context,
+                &resolved.parent_path,
+                WorkspaceAllocationCursor::new(first_cursor).expect("stale cursor"),
             )
             .await,
         Err(LifecycleError::StaleGeneration {
@@ -1594,7 +1600,7 @@ async fn live_cursor_refresh_preserves_authorization_and_stale_prompt_fails() {
         .expect("second creation authority");
     assert_eq!(
         second_creation.frozen.assignment_path.to_string(),
-        authorization.path
+        authorization.project_path
     );
     assert_eq!(second_creation.frozen.generation, authorization.generation);
     assert_eq!(
@@ -1610,7 +1616,10 @@ async fn live_cursor_refresh_preserves_authorization_and_stale_prompt_fails() {
         .expect("compact prompt")
         .text
         .clone();
-    assert!(compact.contains(&format!("\"path\":\"{}\"", authorization.path)));
+    assert!(compact.contains(&format!(
+        "\"project_path\":\"{}\"",
+        authorization.project_path
+    )));
     assert!(compact.contains(&format!(
         "\"context_digest\":\"{}\"",
         authorization.context_digest
@@ -1666,7 +1675,7 @@ async fn live_cursor_refresh_preserves_authorization_and_stale_prompt_fails() {
         .expect("events before stale read");
     let error = service
         .coordinator_prompt(
-            Parameters(CoordinatorPromptRequest {
+            Parameters(CoordinatorPromptRequest::Assignment {
                 path: assignment.path.clone(),
                 generation: assignment.generation,
                 context_digest: assignment.context_digest.clone(),
@@ -1825,7 +1834,7 @@ async fn same_and_cross_workspace_authority_are_exact_and_ambiguity_is_denied() 
 
     let ambiguous = service
         .coordinator_prompt(
-            Parameters(CoordinatorPromptRequest {
+            Parameters(CoordinatorPromptRequest::Assignment {
                 path: project.to_string(),
                 generation: ambiguous_assignment.generation,
                 context_digest: ambiguous_assignment.context_digest.clone(),
@@ -1878,7 +1887,7 @@ async fn same_and_cross_workspace_authority_are_exact_and_ambiguity_is_denied() 
 
     let public = service
         .coordinator_prompt(
-            Parameters(CoordinatorPromptRequest {
+            Parameters(CoordinatorPromptRequest::Assignment {
                 path: cross_assignment.path.clone(),
                 generation: cross_assignment.generation,
                 context_digest: cross_assignment.context_digest.clone(),
@@ -1934,7 +1943,7 @@ async fn frozen_authority_digest_mismatch_is_corrupt_ledger() {
              JOIN coordination_action_projection action
                ON action.assignment_id = context.assignment_id
              WHERE context.target_path = ?
-               AND action.lifecycle_stage = 'authored_planning'
+               AND action.lifecycle_stage = 'planning_draft'
                AND action.invalidated_sequence IS NULL",
             vec![Value::Text(assignment.path.clone())],
         )
@@ -1964,7 +1973,7 @@ async fn frozen_authority_digest_mismatch_is_corrupt_ledger() {
         .expect("tamper frozen authority");
     let error = service
         .coordinator_prompt(
-            Parameters(CoordinatorPromptRequest {
+            Parameters(CoordinatorPromptRequest::Assignment {
                 path: assignment.path.clone(),
                 generation: assignment.generation,
                 context_digest: assignment.context_digest.clone(),

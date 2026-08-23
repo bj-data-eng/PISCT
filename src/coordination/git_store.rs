@@ -2012,7 +2012,6 @@ const fn role_text(role: CoordinationRole) -> &'static str {
 
 const fn action_text(action: ActionKind) -> &'static str {
     match action {
-        ActionKind::Author => "author",
         ActionKind::Implement => "implement",
         ActionKind::Review => "review",
         ActionKind::Verify => "verify",

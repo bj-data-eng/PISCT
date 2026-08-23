@@ -232,6 +232,8 @@ pub(super) const TABLES: &[&str] = &[
     "coordination_lifecycle_decisions",
     "coordination_planning_review_evidence",
     "coordination_planning_review_report_findings",
+    "coordination_planning_session_history",
+    "coordination_planning_session_projection",
     "coordination_planning_snapshots",
     "coordination_project_planning_projection",
     "coordination_project_repository_projection",
@@ -723,7 +725,7 @@ CREATE TABLE coordination_action_projection (
     generation INTEGER NOT NULL CHECK (generation > 0),
     role TEXT NOT NULL CHECK (role IN ('coordinator', 'worker', 'reviewer')),
     action_kind TEXT NOT NULL CHECK (action_kind IN (
-        'author', 'implement', 'review', 'verify', 'generate', 'publish', 'complete'
+        'implement', 'review', 'verify', 'generate', 'publish', 'complete'
     )),
     lifecycle_stage TEXT NOT NULL,
     state TEXT NOT NULL CHECK (state IN (
@@ -982,7 +984,7 @@ CREATE TABLE coordination_project_planning_projection (
     candidate_snapshot_digest TEXT,
     interrupted_stage TEXT CHECK (
         interrupted_stage IS NULL
-        OR interrupted_stage IN ('authored_planning', 'implementation')
+        OR interrupted_stage IN ('planning_draft', 'implementation', 'complete')
     ),
     candidate_origin TEXT CHECK (
         candidate_origin IS NULL
@@ -1012,6 +1014,55 @@ CREATE TABLE coordination_project_planning_projection (
         OR candidate_snapshot_id IS NULL
         OR accepted_snapshot_id <> candidate_snapshot_id
     )
+);
+CREATE TABLE coordination_planning_session_history (
+    workspace_id TEXT NOT NULL,
+    project_path TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK (generation > 0),
+    context_digest TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN (
+        'drafting', 'candidate_review', 'accepted', 'returned'
+    )),
+    opened_stage TEXT NOT NULL,
+    accepted_snapshot_id TEXT,
+    accepted_snapshot_digest TEXT,
+    candidate_snapshot_id TEXT,
+    candidate_snapshot_digest TEXT,
+    repository_basis_digest TEXT NOT NULL,
+    allocation_cursor INTEGER NOT NULL CHECK (allocation_cursor >= 0),
+    event_sequence INTEGER NOT NULL,
+    PRIMARY KEY (workspace_id, session_id, generation, state),
+    UNIQUE (workspace_id, event_sequence)
+);
+CREATE TRIGGER coordination_planning_session_history_no_update
+BEFORE UPDATE ON coordination_planning_session_history
+BEGIN
+    SELECT RAISE(ABORT, 'planning session history is immutable');
+END;
+CREATE TRIGGER coordination_planning_session_history_no_delete
+BEFORE DELETE ON coordination_planning_session_history
+WHEN NOT EXISTS (SELECT 1 FROM coordination_purge_guard)
+BEGIN
+    SELECT RAISE(ABORT, 'planning session history is immutable');
+END;
+CREATE TABLE coordination_planning_session_projection (
+    workspace_id TEXT NOT NULL,
+    project_path TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK (generation > 0),
+    context_digest TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('drafting', 'candidate_review')),
+    opened_stage TEXT NOT NULL,
+    accepted_snapshot_id TEXT,
+    accepted_snapshot_digest TEXT,
+    candidate_snapshot_id TEXT,
+    candidate_snapshot_digest TEXT,
+    repository_basis_digest TEXT NOT NULL,
+    allocation_cursor INTEGER NOT NULL CHECK (allocation_cursor >= 0),
+    last_sequence INTEGER NOT NULL,
+    PRIMARY KEY (workspace_id, project_path),
+    UNIQUE (workspace_id, session_id)
 );
 CREATE TABLE coordination_version_decisions (
     decision_id TEXT PRIMARY KEY,
@@ -1231,6 +1282,7 @@ CREATE TABLE coordination_direct_reopen_currentness_projection (
     reopen_receipt_id TEXT NOT NULL,
     project_path TEXT NOT NULL,
     selected_path TEXT NOT NULL,
+    opened_stage TEXT,
     from_generation INTEGER NOT NULL CHECK (
         from_generation BETWEEN 1 AND 9223372036854775807
     ),

@@ -1484,6 +1484,7 @@ impl CoordinationCommandBoundary {
         }
         let CoordinatorEditRequest {
             path: _,
+            planning_session: _,
             expected_generation,
             document_operations,
             dependency_operations,

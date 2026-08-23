@@ -217,17 +217,17 @@ async fn public_review_finding_resolution_uses_corrected_candidate_and_c02_readb
         .finding_ids[0]
         .clone();
     let caller = super::support::caller_workspace(&fixture.repository.canonical_path()).await;
-    let author = fixture
+    let session = fixture
         .service
         .store
-        .next_action(&fixture.workspace_id, &fixture.project)
+        .open_planning_session(
+            &fixture.workspace_id,
+            &fixture.project,
+            caller.repository_directory(),
+            caller.observation().worktree_root(),
+        )
         .await
-        .expect("corrected planning author");
-    let author_assignment = fixture
-        .service
-        .checkout_action(author, &caller)
-        .await
-        .expect("corrected planning author checkout");
+        .expect("corrected planning session");
     let before_resolution = public_status(&fixture, &fixture.project.to_string()).await;
     let before_resolution = before_resolution["scope"]["review_records"]["findings"]["items"]
         .as_array()
@@ -239,17 +239,14 @@ async fn public_review_finding_resolution_uses_corrected_candidate_and_c02_readb
     assert_eq!(before_resolution["state"], "current");
     fixture
         .service
-        .admin_correct(
-            Parameters(AdminCorrectionRequest {
-                correction: AdminCorrectionOperation::ResolveFinding {
-                    path: author_assignment.path.clone(),
-                    generation: author_assignment.generation,
-                    context_digest: author_assignment.context_digest.clone(),
-                    finding_id: finding_id.clone(),
-                    reason: "accepted for correction".into(),
-                },
-            }),
-            super::support::caller_metadata(&fixture.repository.canonical_path()),
+        .store
+        .resolve_finding(
+            &fixture.workspace_id,
+            &fixture.project,
+            session.generation,
+            &ContextDigest::parse(&session.context_digest).expect("session context"),
+            finding_id.clone(),
+            "accepted for correction".into(),
         )
         .await
         .expect("resolve publicly authored planning finding");
@@ -276,6 +273,10 @@ async fn public_review_finding_resolution_uses_corrected_candidate_and_c02_readb
             CoordinatorPublishRequest {
                 command: CoordinatorPublishOperation::PlanningSnapshot {
                     path: fixture.project.to_string(),
+                    session_id: session.session_id,
+                    generation: session.generation,
+                    context_digest: session.context_digest,
+                    repository_basis_digest: session.repository_basis_digest,
                     revisions,
                 },
             },
@@ -283,20 +284,6 @@ async fn public_review_finding_resolution_uses_corrected_candidate_and_c02_readb
         )
         .await
         .expect("publish corrected candidate");
-    super::support::submit_outcome(
-        &fixture.service,
-        &author_assignment,
-        SubmissionOutcome::Completed,
-    )
-    .await
-    .expect("complete corrected authoring");
-    super::support::submit_outcome(
-        &fixture.service,
-        &author_assignment,
-        SubmissionOutcome::Accepted,
-    )
-    .await
-    .expect("accept corrected authoring");
     let status = public_status(&fixture, &fixture.project.to_string()).await;
     let finding = status["scope"]["review_records"]["findings"]["items"]
         .as_array()

@@ -364,15 +364,15 @@ const COORDINATOR_NEXT_USAGE: ToolUsage = ToolUsage::new(
     r#"{"mode":"inspect","scope":"P01/I01"}"#,
 );
 const COORDINATOR_PROMPT_USAGE: ToolUsage = ToolUsage::new(
-    "Exact checked-out coordinator P/I/S/C/T action path; never a Vxx revision path.",
-    "Trusted caller metadata resolves one exact current coordinator assignment and its frozen actor, target, incarnation, planning, repository, and Git-worktree authority remains valid.",
-    "Returns the byte-stable frozen prompt plus live creation context only for checked-out coordinator authoring; target provenance and allocation cursor are refreshed atomically without mutation.",
-    "After a stale cursor, call coordinator_prompt again for byte-stable authorization and the latest target cursor; use coordinator_status or coordinator_next if the assignment is stale.",
-    r#"{"path":"P01/I01/S01/C01","generation":1,"context_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}"#,
+    "Planning mode takes one project Pxx; assignment mode takes one exact checked-out coordinator P/I/S/C/T action.",
+    "Planning mode is repository-worktree bound and opens or resumes the one current project session; assignment mode retains its exact generation and context guard.",
+    "Returns either the complete live planning-session context and creation authority or the byte-stable frozen assignment prompt.",
+    "Repeat planning mode after a stale planning guard; use coordinator_status or coordinator_next when an assignment guard is stale.",
+    r#"{"mode":"planning","path":"P01"}"#,
 );
 const COORDINATOR_CREATE_USAGE: ToolUsage = ToolUsage::new(
     "Choose allocate for P/I/S/T allocation; create cycles only by replaying one exact reviewed materialize_cycle request from coordinator_next.",
-    "Trusted caller metadata resolves one actor repository. Child allocation requires frozen authority; materialization additionally requires the exact current sequence generation, digest, predecessor receipts, availability digest, and cursor.",
+    "Trusted caller metadata resolves one actor repository. Child allocation requires the exact current drafting-session authority; materialization additionally requires the exact current sequence generation, digest, predecessor receipts, availability digest, and cursor.",
     "Atomically allocates one ordinary hierarchy item or consumes one reviewed cycle declaration exactly once. Ordinary allocation never creates a sequence child.",
     "Exact retries return the original result. Re-inspect coordinator_next after any stale materialization basis.",
     r#"{"operation":"allocate","parent":null,"title":"Project","expected_workspace_cursor":0,"authorization":null}"#,
@@ -386,14 +386,14 @@ const COORDINATOR_REOPEN_USAGE: ToolUsage = ToolUsage::new(
 );
 const COORDINATOR_EDIT_USAGE: ToolUsage = ToolUsage::new(
     "Existing P/I/S/C/T document path; sequence operations apply only to S paths, and dependency operations remain task-only.",
-    "The caller workspace is registered, expected_generation matches the live document/sequence generation, dependency operations are absent for sequence edits, and expected_workspace_cursor is present exactly when a declaration allocates a path.",
+    "The caller workspace is registered, expected_generation matches, and any current planning session supplies its exact drafting guard; candidate-review sessions are immutable.",
     "Atomically applies document and sequence authoring for reviewed declarations and returns either the exact document receipt or sequence_edited generation, workspace cursor, allocated paths, and sequence digest; legacy task dependency edits remain supported but cannot be combined with sequence operations, and declarations never create lifecycle cycle work.",
     "Read the current document or status after stale_generation or stale_workspace_cursor, then rebuild the complete atomic batch; invalid or inapplicable batches write nothing.",
     r#"{"path":"P01/I01/S01","expected_generation":0,"document_operations":[],"dependency_operations":[],"sequence_operations":[{"operation":"declare_cycle","title":"Build","outcome":"Implement one bounded cycle","repository":"pisct","specification_sections":["P09-S09.2"],"entry_conditions":["Reviewed sequence"],"exit_evidence":["Published main"],"handoff":"Review handoff"}],"expected_workspace_cursor":3}"#,
 );
 const COORDINATOR_PUBLISH_USAGE: ToolUsage = ToolUsage::new(
     "Document revision: P/I/S/C/T. Planning snapshot and publication: project Pxx. Snapshot members: immutable P/I/S/C/T/Vxx paths.",
-    "The command variant has exact generations or revisions; publication variants own the checked-out authorized-publication action and frozen snapshot.",
+    "Planning snapshots carry the exact current drafting-session ID, generation, context, repository basis, and project-wide quiescence; other variants retain their exact generation or frozen publication authority.",
     "Publishes an immutable revision or snapshot, or prepares/attests one journaled publication operation; an S revision freezes its reviewed sequence generation, revision, graph digest, and deterministic rendering.",
     "Read coordinator_status before retrying; reconcile any recorded publication state with its exact digest and expected HEAD.",
     r#"{"command":{"operation":"document_revision","path":"P01/I01","expected_generation":1}}"#,
@@ -406,9 +406,9 @@ const COORDINATOR_VERIFY_USAGE: ToolUsage = ToolUsage::new(
     r#"{"path":"P01/I01/S01/C01","generation":1,"context_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}"#,
 );
 const COORDINATOR_SUBMIT_USAGE: ToolUsage = ToolUsage::new(
-    "Exact checked-out P/I/S/C/T assignment path; never a Vxx revision path.",
-    "Generation and context match; terminal outcomes have a complete passing required gate where applicable; owned Git scope is stable.",
-    "Records one closed outcome, preserves any owned Git span and review decision, and returns the complete invalidation and reseed receipt.",
+    "Exact checked-out P/I/S/C/T assignment or exact current project planning session; never a Vxx revision path.",
+    "Assignment guards retain their required gate; planning withdrawal requires an unreserved evidence-free candidate and planning return requires a drafting session.",
+    "Records one closed assignment outcome, withdraws an eligible immutable candidate, or returns and archives one abandoned planning session while preserving history.",
     "Retry the exact normalized guarded request to recover the byte-equal durable receipt; changed or stale intent has no effect.",
     r#"{"path":"P01/I01/S01/C01/T01","generation":1,"context_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","outcome":{"disposition":"completed"}}"#,
 );

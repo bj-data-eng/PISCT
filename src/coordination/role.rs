@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -37,21 +39,61 @@ pub struct PromptRequest {
     pub context_digest: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CoordinatorPromptRequest {
-    /// Canonical P/I/S/C/T coordinator assignment path. Never append a Vxx document revision.
-    pub path: String,
-    #[serde(deserialize_with = "deserialize_public_positive")]
-    #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
-    pub generation: u64,
-    pub context_digest: String,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CoordinatorPromptRequest {
+    /// Read one frozen checked-out coordinator assignment prompt.
+    Assignment {
+        path: String,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        generation: u64,
+        context_digest: String,
+    },
+    /// Atomically open or resume the one current project planning session.
+    Planning { path: String },
+}
+
+#[derive(JsonSchema)]
+#[schemars(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "private mirror exists only to produce a root object JSON schema"
+)]
+enum CoordinatorPromptRequestSchema {
+    Assignment {
+        path: String,
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        generation: u64,
+        context_digest: String,
+    },
+    Planning {
+        path: String,
+    },
+}
+
+impl JsonSchema for CoordinatorPromptRequest {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("CoordinatorPromptRequest")
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut schema = CoordinatorPromptRequestSchema::json_schema(generator);
+        schema
+            .as_object_mut()
+            .expect("derived prompt union schema is an object")
+            .insert(
+                "type".to_owned(),
+                serde_json::Value::String("object".to_owned()),
+            );
+        schema
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CoordinatorCreateReference {
-    pub path: String,
+    pub session_id: String,
+    pub project_path: String,
     #[serde(deserialize_with = "deserialize_public_cursor")]
     #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
     pub generation: u64,
@@ -1584,17 +1626,40 @@ pub(super) mod control_contract {
         Completed(CompletedSubmissionInput),
         Accepted(AcceptedSubmissionInput),
         ChangesRequested(ChangesRequestedSubmissionInput),
+        PlanningSession(PlanningSessionSubmitOutcome),
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum PlanningSessionSubmitOutcome {
+        WithdrawCandidate,
+        ReturnPlanningSession,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
     pub(crate) struct CoordinatorSubmitRequest {
         pub(crate) path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(required)]
+        pub(crate) session_id: Option<String>,
         #[serde(deserialize_with = "deserialize_public_positive")]
         #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
         pub(crate) generation: u64,
         pub(crate) context_digest: String,
         pub(crate) outcome: SubmissionOutcomeInput,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct PlanningSessionSubmissionReceipt {
+        pub(crate) project_path: String,
+        pub(crate) session_id: String,
+        pub(crate) generation: u64,
+        pub(crate) context_digest: String,
+        pub(crate) state: super::PlanningSessionStateInput,
+        pub(crate) workspace_cursor: u64,
+        pub(crate) detail: String,
     }
 
     macro_rules! disposition_token {
@@ -1747,6 +1812,13 @@ pub(super) mod control_contract {
         pub(crate) reseeded: Vec<ReseededActionView>,
         #[schemars(required)]
         pub(crate) prompt_request: Option<PromptRequestGuard>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+    #[serde(untagged)]
+    pub(crate) enum CoordinatorSubmitResult {
+        Assignment(Box<SubmissionReceipt>),
+        PlanningSession(PlanningSessionSubmissionReceipt),
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1910,6 +1982,9 @@ pub use control_contract::CoordinatorStatusRequest as StatusRequest;
 #[serde(deny_unknown_fields)]
 pub struct CoordinatorEditRequest {
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(required)]
+    pub planning_session: Option<CoordinatorCreateReference>,
     pub expected_generation: u64,
     /// Ordered document edits sharing the same live generation and transaction
     /// as any sequence edits.
@@ -2053,6 +2128,12 @@ pub enum CoordinatorPublishOperation {
     },
     PlanningSnapshot {
         path: String,
+        session_id: String,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        generation: u64,
+        context_digest: String,
+        repository_basis_digest: String,
         revisions: Vec<String>,
     },
     PublicationPrepare {
@@ -2619,7 +2700,6 @@ pub enum RoleInput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionInput {
-    Author,
     Implement,
     Review,
     Verify,
@@ -2775,12 +2855,45 @@ pub struct CoordinatorCreationContext {
     pub expected_workspace_cursor: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanningSessionStateInput {
+    Drafting,
+    CandidateReview,
+    Accepted,
+    Returned,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct CoordinatorPromptResult {
-    pub prompt: PromptEnvelope,
-    #[schemars(required)]
-    pub creation_context: Option<CoordinatorCreationContext>,
+pub struct PlanningSessionView {
+    pub session_id: String,
+    pub project_path: String,
+    pub generation: u64,
+    pub context_digest: String,
+    pub state: PlanningSessionStateInput,
+    pub opened_stage: LifecycleStageInput,
+    pub accepted_snapshot: Option<SnapshotBasisView>,
+    pub candidate_snapshot: Option<SnapshotBasisView>,
+    pub repository_basis_digest: String,
+    pub allocation_cursor: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CoordinatorPromptResult {
+    Assignment {
+        prompt: Box<PromptEnvelope>,
+        #[schemars(required)]
+        creation_context: Option<CoordinatorCreationContext>,
+    },
+    Planning {
+        session: Box<PlanningSessionView>,
+        lifecycle_state: LifecycleStageInput,
+        blockers: Vec<String>,
+        workspace: Box<WorkspaceStatusView>,
+        creation_authority: Box<CoordinatorCreationContext>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2945,6 +3058,8 @@ pub struct PlanningStatusView {
     pub accepted: Option<SnapshotBasisView>,
     pub candidate: Option<SnapshotBasisView>,
     pub interrupted_stage: Option<LifecycleStageInput>,
+    #[schemars(required)]
+    pub session: Option<PlanningSessionView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]

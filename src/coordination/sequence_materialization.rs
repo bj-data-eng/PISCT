@@ -93,7 +93,8 @@ mod tests {
                     title: "Forbidden cycle".into(),
                     expected_workspace_cursor: 0,
                     authorization: Some(CoordinatorCreateReference {
-                        path: "P09/I01/S01".into(),
+                        session_id: uuid::Uuid::now_v7().to_string(),
+                        project_path: "P09/I01/S01".into(),
                         generation: 1,
                         context_digest: format!("sha256:{}", "1".repeat(64)),
                     }),

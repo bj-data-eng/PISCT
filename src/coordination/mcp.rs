@@ -60,10 +60,9 @@ use super::{
     lifecycle::{
         ActionRecord, BoundaryReviewFindingInput as LifecycleBoundaryFindingInput,
         CheckoutEligibilityContext, CheckoutMutation, CheckoutReceiptRequest,
-        CoordinatorCreateResolutionRequest, ForeignProjectResolution, FrozenAssignmentContext,
-        LegalWorkInspection, LifecycleError, PreparedAssignmentCheckout, StoredActionKind,
-        StoredAssignmentState, assignment_authority_context_digest, checkout_eligibility_digest,
-        project_of,
+        ForeignProjectResolution, FrozenAssignmentContext, LegalWorkInspection, LifecycleError,
+        PreparedAssignmentCheckout, StoredActionKind, StoredAssignmentState,
+        assignment_authority_context_digest, checkout_eligibility_digest, project_of,
     },
     mcp_support::{
         WIDGET_HTML, WIDGET_MIME_TYPE, WIDGET_URI, closed_structured_response,
@@ -98,6 +97,7 @@ use super::{
         GitEvidenceRequest, ImportResult, OpenDashboardRequest, OperationResult, PromptEnvelope,
         PromptRequest, PublicationPreparationView, PublicationTargetInput, PurgePreview,
         RepositoryBasisView, RoleInput, StatusRequest, SubmissionOutcome, VerifyRequest,
+        WorkspaceStatusView,
         control_contract::{
             AllocationReceipt, AssignmentStateView, AssignmentSummaryView, AvailableCycleView,
             BoundaryChangesReportInput, ChangesRequestedReviewReportInput, CheckoutAffordanceView,
@@ -105,12 +105,14 @@ use super::{
             CheckoutSelectionInput, CleanReviewReportInput, CoordinatorCreateRequest,
             CoordinatorCreateResult, CoordinatorNextOutcome, CoordinatorNextRequest,
             CoordinatorNextResult, CoordinatorStatusRequest, CoordinatorStatusResult,
-            CoordinatorSubmitRequest as FinalCoordinatorSubmitRequest, CycleMaterializedReceipt,
-            InvalidatedReviewView, MAX_ASSIGNMENT_EXCERPT_BYTES, MAX_INVENTORY_ITEMS,
-            MAX_PUBLIC_PAYLOAD_BYTES, MaterializeCycleOperation, MaterializeCycleRequestView,
-            PendingState, PredecessorPublicationInput, PromptRequestGuard, ReseededActionView,
-            ReviewReceiptDisposition, ReviewReceiptKind, ReviewReceiptView, SubmissionDisposition,
-            SubmissionOutcomeInput, SubmissionReceipt, SubmittedOperation, VerificationReceipt,
+            CoordinatorSubmitRequest as FinalCoordinatorSubmitRequest, CoordinatorSubmitResult,
+            CycleMaterializedReceipt, InvalidatedReviewView, MAX_ASSIGNMENT_EXCERPT_BYTES,
+            MAX_INVENTORY_ITEMS, MAX_PUBLIC_PAYLOAD_BYTES, MaterializeCycleOperation,
+            MaterializeCycleRequestView, PendingState, PlanningSessionSubmissionReceipt,
+            PlanningSessionSubmitOutcome, PredecessorPublicationInput, PromptRequestGuard,
+            ReseededActionView, ReviewReceiptDisposition, ReviewReceiptKind, ReviewReceiptView,
+            SubmissionDisposition, SubmissionOutcomeInput, SubmissionReceipt, SubmittedOperation,
+            VerificationReceipt,
         },
         direct_reopen_contract::{CoordinatorReopenRequest, CoordinatorReopenResult},
     },
@@ -582,6 +584,10 @@ enum PublicationDecision {
     },
     PlanningSnapshot {
         path: String,
+        session_id: String,
+        generation: u64,
+        context_digest: String,
+        repository_basis_digest: String,
         revisions: Vec<String>,
     },
     PreparePush {
@@ -622,9 +628,21 @@ impl PublicationDecision {
                 path,
                 expected_generation,
             },
-            CoordinatorPublishOperation::PlanningSnapshot { path, revisions } => {
-                Self::PlanningSnapshot { path, revisions }
-            }
+            CoordinatorPublishOperation::PlanningSnapshot {
+                path,
+                session_id,
+                generation,
+                context_digest,
+                repository_basis_digest,
+                revisions,
+            } => Self::PlanningSnapshot {
+                path,
+                session_id,
+                generation,
+                context_digest,
+                repository_basis_digest,
+                revisions,
+            },
             CoordinatorPublishOperation::PublicationPrepare {
                 path,
                 target: target @ PublicationTargetInput::Push { .. },
@@ -1268,12 +1286,66 @@ impl CoordinationService {
         Parameters(request): Parameters<CoordinatorPromptRequest>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, ToolError> {
-        preflight_control_request(&request, None)?;
+        let (path_text, assignment_guard) = match request {
+            CoordinatorPromptRequest::Assignment {
+                path,
+                generation,
+                context_digest,
+            } => (path, Some((generation, context_digest))),
+            CoordinatorPromptRequest::Planning { path } => (path, None),
+        };
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
-        let path = parse_path(&request.path)?;
+        let path = parse_path(&path_text)?;
         let target = self.resolve_workspace_runtime(&caller, &path).await?;
+        if assignment_guard.is_none() {
+            let project = parse_project(&path_text)?;
+            let session = self
+                .store
+                .open_planning_session(
+                    target.workspace_id(),
+                    &project,
+                    caller.repository_directory(),
+                    caller.observation().worktree_root(),
+                )
+                .await
+                .map_err(|error| planning_prompt_error(error, &project))?;
+            let cursor = self
+                .store
+                .workspace_cursor(target.workspace_id())
+                .await
+                .map_err(tool_error)?;
+            let creation_authority = CoordinatorCreationContext {
+                authorization: CoordinatorCreateReference {
+                    session_id: session.session_id.clone(),
+                    project_path: session.project_path.clone(),
+                    generation: session.generation,
+                    context_digest: session.context_digest.clone(),
+                },
+                target_workspace: target.provenance_key().clone(),
+                expected_workspace_cursor: cursor,
+            };
+            return concise_response(&CoordinatorPromptResult::Planning {
+                lifecycle_state: session.opened_stage,
+                blockers: self
+                    .store
+                    .planning_publication_blockers(target.workspace_id(), &project)
+                    .await
+                    .map_err(tool_error)?,
+                workspace: Box::new(WorkspaceStatusView {
+                    registered: true,
+                    workspace_key: target.provenance_key().clone(),
+                    cursor: Some(cursor),
+                    project_paths: vec![project.to_string()],
+                }),
+                session: Box::new(session),
+                creation_authority: Box::new(creation_authority),
+            })
+            .map_err(ToolError::Protocol);
+        }
+        let (request_generation, request_context_digest) =
+            assignment_guard.expect("assignment prompt has its guard");
         let error_target = (target.provenance_key() != caller.provenance_key())
             .then(|| target.provenance_key().clone());
         let snapshot = self
@@ -1324,15 +1396,16 @@ impl CoordinationService {
                 .creation_authorization
                 .map(|authorization| CoordinatorCreationContext {
                     authorization: CoordinatorCreateReference {
-                        path: authorization.frozen.assignment_path.to_string(),
+                        session_id: authorization.frozen.assignment_id.to_string(),
+                        project_path: authorization.frozen.assignment_path.to_string(),
                         generation: authorization.frozen.generation,
                         context_digest: authorization.context_digest.as_str().to_owned(),
                     },
                     target_workspace: authorization.frozen.target.provenance_key,
                     expected_workspace_cursor: authorization.expected_cursor.get(),
                 });
-        if request.generation != prompt.return_contract.exact_generation
-            || request.context_digest != prompt.context_digest
+        if request_generation != prompt.return_contract.exact_generation
+            || request_context_digest != prompt.context_digest
         {
             return Err(control_failure(
                 "stale_generation",
@@ -1346,8 +1419,8 @@ impl CoordinationService {
                 })),
             ));
         }
-        concise_response(&CoordinatorPromptResult {
-            prompt,
+        concise_response(&CoordinatorPromptResult::Assignment {
+            prompt: Box::new(prompt),
             creation_context,
         })
         .map_err(ToolError::Protocol)
@@ -1494,18 +1567,32 @@ impl CoordinationService {
         let reference = request
             .authorization
             .map(|reference| {
-                let path = HierarchyPath::parse(&reference.path).map_err(|error| {
-                    create_invalid(error, parent.as_ref(), Some(actor_provenance.clone()), None)
-                })?;
+                let project_path =
+                    HierarchyPath::parse(&reference.project_path).map_err(|error| {
+                        create_invalid(error, parent.as_ref(), Some(actor_provenance.clone()), None)
+                    })?;
+                if project_path.kind() != EntityKind::Project {
+                    return Err(create_invalid(
+                        "planning creation authority must name its project",
+                        parent.as_ref(),
+                        Some(actor_provenance.clone()),
+                        None,
+                    ));
+                }
                 let context = ContextDigest::parse(reference.context_digest).map_err(|error| {
                     create_invalid(error, parent.as_ref(), Some(actor_provenance.clone()), None)
                 })?;
-                Ok::<_, ToolError>((path, reference.generation, context))
+                Ok::<_, ToolError>((
+                    reference.session_id,
+                    project_path,
+                    reference.generation,
+                    context,
+                ))
             })
             .transpose()?;
         let supplied_reference = reference
             .as_ref()
-            .map(|(path, generation, context)| (path, *generation, context));
+            .map(|(_, project_path, generation, context)| (project_path, *generation, context));
         let request_key = CreateRequestKey::derive(
             caller.repository_directory(),
             parent.as_ref(),
@@ -1556,20 +1643,21 @@ impl CoordinationService {
             reference.as_ref(),
             resolved_target.as_ref(),
         ) {
-            (Some(parent), Some((reference_path, generation, context)), Some(target)) => {
+            (Some(parent), Some((session_id, project_path, generation, context)), Some(target)) => {
                 let resolved = self
                     .store
-                    .resolve_coordinator_create_authorization(CoordinatorCreateResolutionRequest {
-                        actor_provenance: &actor_provenance,
-                        actor_repository: caller.repository_directory(),
-                        actor_worktree: caller.observation().worktree_root(),
-                        target_workspace_id: target.workspace_id(),
-                        reference_path,
-                        reference_generation: *generation,
-                        reference_context: context,
+                    .resolve_planning_create_authorization(
+                        &actor_provenance,
+                        caller.repository_directory(),
+                        caller.observation().worktree_root(),
+                        target.workspace_id(),
+                        session_id,
+                        project_path,
+                        *generation,
+                        context,
                         parent,
                         expected_cursor,
-                    })
+                    )
                     .await;
                 match resolved {
                     Ok(authorization) => Some(authorization),
@@ -1666,7 +1754,7 @@ impl CoordinationService {
             .map_err(|error| create_invalid(error, Some(&path), None, None))?;
         let expected_cursor = WorkspaceAllocationCursor::new(expected_workspace_cursor)
             .map_err(|error| create_invalid(error, Some(&path), None, None))?;
-        let reference_path = HierarchyPath::parse(&authorization.path)
+        let reference_path = HierarchyPath::parse(&authorization.project_path)
             .map_err(|error| create_invalid(error, Some(&path), None, None))?;
         ContextDigest::parse(authorization.context_digest.clone())
             .map_err(|error| create_invalid(error, Some(&path), None, None))?;
@@ -1924,6 +2012,41 @@ impl CoordinationService {
             .map_err(caller_workspace_error)?;
         let path = parse_path(&request.path)?;
         let workspace_id = self.resolve_workspace(&caller, &path).await?;
+        let project = project_of(&path);
+        let _planning_transition = self.store.planning_transition_guard().await;
+        let current_session = self
+            .store
+            .planning_session_view(&workspace_id, &project)
+            .await
+            .map_err(tool_error)?;
+        if let Some(current) = current_session {
+            let supplied = request.planning_session.as_ref().ok_or_else(|| {
+                invalid("planning-session edit requires the current planning session guard")
+            })?;
+            if supplied.session_id != current.session_id
+                || supplied.project_path != current.project_path
+                || supplied.generation != current.generation
+                || supplied.context_digest != current.context_digest
+                || current.state != crate::coordination::role::PlanningSessionStateInput::Drafting
+            {
+                return Err(invalid(
+                    "planning-session edit guard is stale or candidate review is immutable",
+                ));
+            }
+            self.store
+                .open_planning_session(
+                    &workspace_id,
+                    &project,
+                    caller.repository_directory(),
+                    caller.observation().worktree_root(),
+                )
+                .await
+                .map_err(|error| planning_prompt_error(error, &project))?;
+        } else {
+            if request.planning_session.is_some() {
+                return Err(invalid("planning-session edit guard is no longer current"));
+            }
+        }
         CoordinationCommandBoundary::new(self.store.clone())
             .edit_in_workspace(&workspace_id, request)
             .await
@@ -2020,8 +2143,8 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Atomically record one exact blocked, returned-assignment, completed, accepted-clean, or changes-requested review outcome and return its complete retry-stable receipt.",
-        output_schema = read_output_schema::<SubmissionReceipt>(),
+        description = "Atomically record one exact assignment outcome or withdraw/return one exact guarded project planning session and return its complete retry-stable receipt.",
+        output_schema = read_output_schema::<CoordinatorSubmitResult>(),
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -2038,8 +2161,27 @@ impl CoordinationService {
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
+        if let SubmissionOutcomeInput::PlanningSession(outcome) = &request.outcome {
+            let session_id = request
+                .session_id
+                .as_deref()
+                .ok_or_else(|| invalid("planning-session submit requires session_id"))?;
+            let result = self
+                .submit_planning_session(
+                    &request.path,
+                    session_id,
+                    request.generation,
+                    &request.context_digest,
+                    *outcome,
+                    &caller,
+                )
+                .await?;
+            return closed_structured_response(&CoordinatorSubmitResult::PlanningSession(result))
+                .map_err(ToolError::Protocol);
+        }
         let result = self.submit_closed(request, &caller).await?;
-        closed_structured_response(&result).map_err(ToolError::Protocol)
+        closed_structured_response(&CoordinatorSubmitResult::Assignment(Box::new(result)))
+            .map_err(ToolError::Protocol)
     }
 
     #[tool(
@@ -3160,6 +3302,61 @@ impl CoordinationService {
             .await
     }
 
+    async fn submit_planning_session(
+        &self,
+        path: &str,
+        session_id: &str,
+        generation: u64,
+        context_digest: &str,
+        outcome: PlanningSessionSubmitOutcome,
+        caller: &CallerWorkspace,
+    ) -> Result<PlanningSessionSubmissionReceipt, ToolError> {
+        let project = parse_project(path)?;
+        let workspace_id = self.resolve_workspace(caller, &project).await?;
+        let context = parse_context(context_digest)?;
+        let (session, cursor) = match outcome {
+            PlanningSessionSubmitOutcome::WithdrawCandidate => self
+                .store
+                .withdraw_planning_candidate(
+                    &workspace_id,
+                    &project,
+                    session_id,
+                    generation,
+                    &context,
+                    caller.repository_directory(),
+                    caller.observation().worktree_root(),
+                )
+                .await
+                .map_err(tool_error)?,
+            PlanningSessionSubmitOutcome::ReturnPlanningSession => self
+                .store
+                .return_planning_session(
+                    &workspace_id,
+                    &project,
+                    session_id,
+                    generation,
+                    &context,
+                    caller.repository_directory(),
+                    caller.observation().worktree_root(),
+                )
+                .await
+                .map_err(tool_error)?,
+        };
+        Ok(PlanningSessionSubmissionReceipt {
+            project_path: project.to_string(),
+            session_id: session.session_id,
+            generation: session.generation,
+            context_digest: session.context_digest,
+            state: session.state,
+            workspace_cursor: cursor,
+            detail: match outcome {
+                PlanningSessionSubmitOutcome::WithdrawCandidate => "candidate_withdrawn",
+                PlanningSessionSubmitOutcome::ReturnPlanningSession => "planning_session_returned",
+            }
+            .into(),
+        })
+    }
+
     async fn submit_closed_with_max_response_bytes(
         &self,
         request: FinalCoordinatorSubmitRequest,
@@ -3168,10 +3365,16 @@ impl CoordinationService {
     ) -> Result<SubmissionReceipt, ToolError> {
         let FinalCoordinatorSubmitRequest {
             path,
+            session_id,
             generation,
             context_digest,
             outcome,
         } = request;
+        if session_id.is_some() {
+            return Err(invalid(
+                "assignment submit forbids planning-session session_id",
+            ));
+        }
         let path = parse_path(&path)?;
         let workspace_id = self.resolve_workspace(caller, &path).await?;
         let context = parse_context(&context_digest)?;
@@ -3437,6 +3640,9 @@ impl CoordinationService {
             }
             SubmissionOutcomeInput::ChangesRequested(_) => {
                 unreachable!("closed changes-requested submissions return before legacy routing")
+            }
+            SubmissionOutcomeInput::PlanningSession(_) => {
+                unreachable!("planning-session submissions return before assignment routing")
             }
         };
 
@@ -3798,7 +4004,14 @@ impl CoordinationService {
                     )
                     .await
             }
-            PublicationDecision::PlanningSnapshot { path, revisions } => {
+            PublicationDecision::PlanningSnapshot {
+                path,
+                session_id,
+                generation,
+                context_digest,
+                repository_basis_digest,
+                revisions,
+            } => {
                 let path = parse_path(&path)?;
                 let workspace_id = self.resolve_workspace(caller, &path).await?;
                 let revisions = revisions
@@ -3824,7 +4037,13 @@ impl CoordinationService {
                     return Err(invalid("planning snapshot command changed kind"));
                 };
                 self.store
-                    .publish_planning_snapshot(command)
+                    .publish_planning_candidate_or_test_legacy(
+                        command,
+                        &session_id,
+                        generation,
+                        &parse_context(&context_digest)?,
+                        &ContentDigest::parse(repository_basis_digest).map_err(invalid)?,
+                    )
                     .await
                     .map_err(tool_error)?;
                 let cursor = self
@@ -4138,6 +4357,27 @@ impl CoordinationService {
         context: &ContextDigest,
         caller: &CallerWorkspace,
     ) -> Result<(), ToolError> {
+        if path.kind() == EntityKind::Project
+            && let Some(session) = self
+                .store
+                .planning_session_view(workspace_id, path)
+                .await
+                .map_err(tool_error)?
+            && session.generation == generation
+            && session.context_digest == context.as_str()
+            && session.state == crate::coordination::role::PlanningSessionStateInput::Drafting
+        {
+            self.store
+                .open_planning_session(
+                    workspace_id,
+                    path,
+                    caller.repository_directory(),
+                    caller.observation().worktree_root(),
+                )
+                .await
+                .map_err(|error| planning_prompt_error(error, path))?;
+            return Ok(());
+        }
         let (_, frozen) = self
             .store
             .recovery_action_for_request(workspace_id, path, generation, context)
@@ -4838,7 +5078,8 @@ fn available_cycle_view(
         })
         .collect::<Vec<_>>();
     let authorization = CoordinatorCreateReference {
-        path: cycle.sequence_path.clone(),
+        session_id: format!("sequence-materialization:{}", cycle.availability_digest),
+        project_path: cycle.sequence_path.clone(),
         generation: cycle.sequence_generation,
         context_digest: cycle.sequence_digest.clone(),
     };
@@ -6092,6 +6333,24 @@ fn planning_review_submission_error(error: LifecycleError) -> ToolError {
             (None, None),
         ),
         error => lifecycle_error(error),
+    }
+}
+
+fn planning_prompt_error(error: LifecycleError, path: &HierarchyPath) -> ToolError {
+    match error {
+        LifecycleError::PlanningCandidateActive(_) | LifecycleError::ReplanningUnavailable(_) => {
+            control_failure(
+                "action_unavailable",
+                error,
+                true,
+                Some(path),
+                Some(inspect_recovery(path)),
+            )
+        }
+        LifecycleError::NotStarted(_) | LifecycleError::UnknownScope(_) => {
+            control_failure("action_unavailable", error, false, Some(path), None)
+        }
+        error => authority_error(error, Some(path.to_string()), None, None),
     }
 }
 

@@ -32,7 +32,6 @@ pub(super) enum EnginePrimitive {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Activation {
-    ProjectCreated,
     AcceptedPlanningSnapshot,
     TaskImplementationCompleted,
     NormalStageAcceptance,
@@ -232,7 +231,7 @@ pub(super) struct LifecycleStage(&'static str);
 )]
 impl LifecycleStage {
     pub(super) const Directive: Self = Self("directive");
-    pub(super) const AuthoredPlanning: Self = Self("authored_planning");
+    pub(super) const AuthoredPlanning: Self = Self("planning_draft");
     pub(super) const PlanningReview: Self = Self("planning_review");
     pub(super) const Implementation: Self = Self("implementation");
     pub(super) const TaskReview: Self = Self("task_review");
@@ -543,14 +542,7 @@ const PRODUCTION_STAGES: &[AuthoredStageDefinition] = &[
         LifecycleStage::AuthoredPlanning,
         LifecycleStage::AuthoredPlanning,
         EnginePrimitive::PlanningAuthoring,
-        action(
-            Activation::ProjectCreated,
-            TargetSelector::Project,
-            CoordinationRole::Coordinator,
-            ActionKind::Author,
-            2,
-            DependencySelector::None,
-        ),
+        None,
         PROFILE_NONE,
         PLANNING_UPDATE,
         ReviewKind::None,
@@ -2076,6 +2068,7 @@ fn validate_authority(stage: &StageDefinition) -> Result<(), WorkflowDefinitionE
         EnginePrimitive::Symbolic => false,
         EnginePrimitive::PlanningAuthoring => {
             !stage.terminal
+                && stage.action.is_none()
                 && stage.review_kind == ReviewKind::None
                 && stage.submission_policy == SubmissionPolicy::NormalRelease
                 && stage.invalidation_class == InvalidationClass::Planning
@@ -2132,22 +2125,7 @@ fn validate_action(
     value: ActionDefinition,
 ) -> Result<(), WorkflowDefinitionError> {
     let valid = match stage.engine_primitive {
-        EnginePrimitive::PlanningAuthoring => matches!(
-            (
-                value.activation,
-                value.target_selector,
-                value.role,
-                value.action_kind,
-                value.dependency_selector
-            ),
-            (
-                Activation::ProjectCreated,
-                TargetSelector::Project,
-                CoordinationRole::Coordinator,
-                ActionKind::Author,
-                DependencySelector::None
-            )
-        ),
+        EnginePrimitive::PlanningAuthoring => false,
         EnginePrimitive::PlanningReview => matches!(
             (
                 value.activation,
@@ -2655,7 +2633,6 @@ const fn primitive_text(value: EnginePrimitive) -> &'static str {
 }
 const fn activation_text(value: Activation) -> &'static str {
     match value {
-        Activation::ProjectCreated => "project_created",
         Activation::AcceptedPlanningSnapshot => "accepted_planning_snapshot",
         Activation::TaskImplementationCompleted => "task_implementation_completed",
         Activation::NormalStageAcceptance => "normal_stage_acceptance",
@@ -2725,7 +2702,6 @@ const fn role_text(value: CoordinationRole) -> &'static str {
 }
 const fn action_kind_text(value: ActionKind) -> &'static str {
     match value {
-        ActionKind::Author => "author",
         ActionKind::Implement => "implement",
         ActionKind::Review => "review",
         ActionKind::Verify => "verify",
@@ -2736,7 +2712,7 @@ const fn action_kind_text(value: ActionKind) -> &'static str {
 const fn trigger_text(value: TransitionTrigger) -> &'static str {
     match value {
         TransitionTrigger::ProjectStarted => "project_started",
-        TransitionTrigger::AuthoringCompleted => "authoring_completed",
+        TransitionTrigger::AuthoringCompleted => "planning_candidate_published",
         TransitionTrigger::PlanningReviewAccepted => "planning_review_accepted",
         TransitionTrigger::StageAccepted => "stage_accepted",
         TransitionTrigger::ReplanningRequested => "replanning_requested",
@@ -2896,6 +2872,15 @@ pub(super) fn active_workflow()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn planning_session_definition_has_no_author_action() {
+        let workflow = active_workflow().expect("active workflow");
+        let planning = workflow
+            .stage_named("planning_draft")
+            .expect("planning draft stage");
+        assert!(planning.action.is_none());
+    }
 
     #[derive(Clone)]
     struct AuthoredFixture {
@@ -3443,7 +3428,7 @@ mod tests {
             schema["enum"],
             json!([
                 "directive",
-                "authored_planning",
+                "planning_draft",
                 "planning_review",
                 "implementation",
                 "task_review",

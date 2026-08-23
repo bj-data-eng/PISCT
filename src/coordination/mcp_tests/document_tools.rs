@@ -189,6 +189,7 @@ async fn replace_objective_body(
             caller.workspace_key(),
             CoordinatorEditRequest {
                 path: path.into(),
+                planning_session: None,
                 expected_generation: document.generation.expect("draft generation"),
                 document_operations: vec![DocumentEditInput::Replace {
                     section_id: objective.section_id.clone(),
@@ -283,6 +284,7 @@ pub(crate) mod read {
                     caller.workspace_key(),
                     CoordinatorEditRequest {
                         path: path.into(),
+                        planning_session: None,
                         expected_generation: generation,
                         document_operations: vec![DocumentEditInput::Replace {
                             section_id: locator,
@@ -328,6 +330,7 @@ pub(crate) mod read {
                 caller.workspace_key(),
                 CoordinatorEditRequest {
                     path: path.into(),
+                    planning_session: None,
                     expected_generation: generation,
                     document_operations: vec![DocumentEditInput::Replace {
                         section_id: canonical_section_id.clone(),

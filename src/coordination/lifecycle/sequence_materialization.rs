@@ -890,7 +890,7 @@ fn validate_command_shape(command: &AuthoredCycleMaterialization) -> Result<(), 
     if command.path.kind() != EntityKind::Cycle
         || command.sequence_path.kind() != EntityKind::Sequence
         || command.path.parent().as_ref() != Some(&command.sequence_path)
-        || command.authorization.path != command.sequence_path.to_string()
+        || command.authorization.project_path != command.sequence_path.to_string()
         || command.authorization.generation != command.sequence_generation
         || command.authorization.context_digest != command.sequence_digest
     {
