@@ -1,0 +1,4 @@
+interface:
+  display_name: "README.md Template"
+  short_description: "Create minimal repository documentation portals"
+  default_prompt: "Use $pisct:readme-template to create or normalize the root README.md and its documentation portal."
