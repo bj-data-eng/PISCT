@@ -23,9 +23,10 @@ frozen prompt envelopes own mutable assignments.
 3. Inspect status only in scoped repositories and isolate unrelated work or stop
    with exact evidence.
 4. Load `references/invariants.md`, then only the current phase:
-   `planning-gate.md`, `implementation-gate.md`, `publication-gate.md`,
-   `closure-gate.md`, or `integration-gate.md`. Add
-   `design-and-writing.md`, `handoff-contracts.md`, or `skill-maintenance.md` only
+   `references/planning-gate.md`, `references/implementation-gate.md`,
+   `references/publication-gate.md`, `references/closure-gate.md`, or
+   `references/integration-gate.md`. Add `references/design-and-writing.md`,
+   `references/handoff-contracts.md`, or `references/skill-maintenance.md` only
    when that work begins. Never preload a later phase or a child role's material.
 5. Begin at the canonical project or action path. Plane documents and immutable
    revisions own planning semantics; Git owns source history; generated plans are
@@ -50,9 +51,9 @@ decision has evidence.
 
 | Work | Route |
 | --- | --- |
-| Explanation or diagnosis | `$pisct:investigation`; it loads `debugging.md` for defects. |
+| Explanation or diagnosis | `$pisct:investigation`; it loads `references/debugging.md` for defects. |
 | Live plane operation | `$pisct:coordination`. |
-| Rust model/API inside this workflow | Load `rust-modeling-guide.md` directly; use `$pisct:rust-modeling` only standalone. |
+| Rust model/API inside this workflow | Load `references/rust-modeling-guide.md` directly; use `$pisct:rust-modeling` only standalone. |
 | Implementation, fix, or instrumentation | Fresh `pisct-worker` governed by `$pisct:worker`. |
 | Planning, task, holistic, root-integration, adjudication, or instruction review | Fresh exact profile governed by its matching focused skill. |
 | Completed-initiative mechanical review | `pisct-sprawl-reviewer` governed by `$pisct:sprawl-review`. |
@@ -62,7 +63,8 @@ decision has evidence.
 
 For a coordinator-authored commit, load
 `../git-commits/references/commit-convention.md` directly. Instruction edits
-require `skill-maintenance.md`; child roles load their own protocols and rubrics.
+require `references/skill-maintenance.md`; child roles load their own protocols
+and rubrics.
 
 ## Path-First Execution
 
