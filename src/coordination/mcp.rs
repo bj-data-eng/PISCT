@@ -120,6 +120,7 @@ use super::{
         VerificationBoundary, VerificationDecision, VerificationError, VerificationProcessOwners,
         VerificationRequest, validate_frozen_assignment, verification_receipt, verify_assignment,
     },
+    workflow::active_workflow,
 };
 
 const SERVER_INSTRUCTIONS: &str = concat!(
@@ -251,8 +252,18 @@ fn validate_dashboard_info(dashboard: &DashboardInfo) -> Result<(), Coordination
     Ok(())
 }
 
+fn validate_active_workflow_definition() -> Result<(), CoordinationServiceOpenError> {
+    active_workflow().map(|_| ()).map_err(|source| {
+        CoordinationServiceOpenError::with_source(
+            "active workflow definition is invalid",
+            source.clone(),
+        )
+    })
+}
+
 fn finalized_tool_router() -> Result<ToolRouter<CoordinationService>, CoordinationServiceOpenError>
 {
+    validate_active_workflow_definition()?;
     let mut tool_router = CoordinationService::tool_router();
     inline_tool_router_schemas(&mut tool_router);
     if let Some(route) = tool_router.map.get_mut("dashboard_open") {
@@ -877,6 +888,7 @@ impl CoordinationService {
     pub(super) async fn open_memory_isolated(
         config: CoordinationServiceConfig,
     ) -> Result<Self, CoordinationServiceOpenError> {
+        validate_active_workflow_definition()?;
         let store = CoordinationStore::open_memory_isolated()
             .await
             .map_err(CoordinationServiceOpenError::from_source)?;
@@ -887,6 +899,7 @@ impl CoordinationService {
         store: CoordinationStore,
         config: CoordinationServiceConfig,
     ) -> Result<Self, CoordinationServiceOpenError> {
+        validate_active_workflow_definition()?;
         validate_dashboard_info(&config.dashboard)?;
         let tool_router = finalized_tool_router()?;
         Ok(Self {

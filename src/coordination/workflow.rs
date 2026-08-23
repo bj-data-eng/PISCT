@@ -96,10 +96,35 @@ pub(super) struct ActionDefinition {
     pub(super) dependency_selector: DependencySelector,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct AuthoredStageId(&'static str);
+
+impl AuthoredStageId {
+    const fn new(value: &'static str) -> Self {
+        Self(value)
+    }
+
+    const fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AuthoredStageDefinition {
+    stage: AuthoredStageId,
+    active_project_stage: AuthoredStageId,
+    engine_primitive: EnginePrimitive,
+    action: Option<ActionDefinition>,
+    review_kind: ReviewKind,
+    submission_policy: SubmissionPolicy,
+    invalidation_class: InvalidationClass,
+    terminal: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct StageDefinition {
-    pub(super) stage: LifecycleStage,
-    pub(super) active_project_stage: LifecycleStage,
+    stage: DefinitionStageId,
+    active_project_stage: DefinitionStageId,
     pub(super) engine_primitive: EnginePrimitive,
     pub(super) action: Option<ActionDefinition>,
     pub(super) review_kind: ReviewKind,
@@ -129,21 +154,28 @@ macro_rules! declare_stages {
                 match self.0 { $(StaticStageId::$variant => $text),+ }
             }
 
+            fn from_authored(value: AuthoredStageId) -> Option<Self> {
+                match value.as_str() {
+                    $($text => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+
             pub(super) fn parse(value: &str) -> Result<Self, LifecycleStageParseError> {
                 active_workflow()
                     .map_err(|error| LifecycleStageParseError::Definition(error.to_string()))?
                     .stages()
                     .iter()
                     .find(|row| row.stage.as_str() == value)
-                    .map(|row| row.stage)
+                    .and_then(|row| row.stage.lifecycle_stage())
                     .ok_or_else(|| LifecycleStageParseError::Unknown(value.to_owned()))
             }
         }
 
-        const PRODUCTION_STAGES: &[StageDefinition] = &[
-            $(StageDefinition {
-                stage: LifecycleStage::$variant,
-                active_project_stage: LifecycleStage::$active,
+        const PRODUCTION_STAGES: &[AuthoredStageDefinition] = &[
+            $(AuthoredStageDefinition {
+                stage: AuthoredStageId::new($text),
+                active_project_stage: AuthoredStageId::new(LifecycleStage::$active.as_str()),
                 engine_primitive: EnginePrimitive::$primitive,
                 action: $action,
                 review_kind: ReviewKind::$review,
@@ -152,6 +184,34 @@ macro_rules! declare_stages {
                 terminal: $terminal,
             }),+
         ];
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct DefinitionStageId(&'static str);
+
+impl DefinitionStageId {
+    fn from_authored(value: AuthoredStageId) -> Option<Self> {
+        if LifecycleStage::from_authored(value).is_some() {
+            return Some(Self(value.as_str()));
+        }
+        #[cfg(test)]
+        if value.as_str() == "fixture_boundary_review" {
+            return Some(Self(value.as_str()));
+        }
+        None
+    }
+
+    const fn from_lifecycle(value: LifecycleStage) -> Self {
+        Self(value.as_str())
+    }
+
+    const fn as_str(self) -> &'static str {
+        self.0
+    }
+
+    fn lifecycle_stage(self) -> Option<LifecycleStage> {
+        LifecycleStage::from_authored(AuthoredStageId::new(self.as_str()))
     }
 }
 
@@ -258,11 +318,134 @@ pub(super) enum TransitionPredicate {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct TransitionDefinition {
-    pub(super) source: TransitionSource,
+    source: DefinitionTransitionSource,
     pub(super) trigger: TransitionTrigger,
-    pub(super) predicate: TransitionPredicate,
-    pub(super) destination: TransitionDestination,
+    predicate: DefinitionTransitionPredicate,
+    destination: DefinitionTransitionDestination,
     pub(super) recovery: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum DefinitionTransitionSource {
+    Unstarted,
+    Stage(DefinitionStageId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DefinitionTransitionDestination {
+    Stay,
+    Stage(DefinitionStageId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DefinitionTransitionPredicate {
+    Always,
+    NoPublishedSnapshot,
+    PublishedSnapshot,
+    CandidatePublished,
+    CandidateAccepted,
+    AllActiveActionsAccepted,
+    PreservedExecutionAccepted,
+    PreservedExecutionNotAccepted,
+    ProjectBoundaryAccepted,
+    AcceptedSnapshotAndReplacementPublished,
+    InterruptedStage(DefinitionStageId),
+    ObservedStage(DefinitionStageId),
+    DirectReopenValidated,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum AuthoredTransitionSource {
+    Unstarted,
+    Stage(AuthoredStageId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuthoredTransitionDestination {
+    Stay,
+    Stage(AuthoredStageId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuthoredTransitionPredicate {
+    Always,
+    NoPublishedSnapshot,
+    PublishedSnapshot,
+    CandidatePublished,
+    CandidateAccepted,
+    AllActiveActionsAccepted,
+    PreservedExecutionAccepted,
+    PreservedExecutionNotAccepted,
+    ProjectBoundaryAccepted,
+    AcceptedSnapshotAndReplacementPublished,
+    InterruptedStage(AuthoredStageId),
+    ObservedStage(AuthoredStageId),
+    DirectReopenValidated,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AuthoredTransitionDefinition {
+    source: AuthoredTransitionSource,
+    trigger: TransitionTrigger,
+    predicate: AuthoredTransitionPredicate,
+    destination: AuthoredTransitionDestination,
+    recovery: bool,
+}
+
+const fn authored_stage(stage: LifecycleStage) -> AuthoredStageId {
+    AuthoredStageId::new(stage.as_str())
+}
+
+const fn authored_source(source: TransitionSource) -> AuthoredTransitionSource {
+    match source {
+        TransitionSource::Unstarted => AuthoredTransitionSource::Unstarted,
+        TransitionSource::Stage(stage) => AuthoredTransitionSource::Stage(authored_stage(stage)),
+    }
+}
+
+const fn authored_destination(destination: TransitionDestination) -> AuthoredTransitionDestination {
+    match destination {
+        TransitionDestination::Stay => AuthoredTransitionDestination::Stay,
+        TransitionDestination::Stage(stage) => {
+            AuthoredTransitionDestination::Stage(authored_stage(stage))
+        }
+    }
+}
+
+const fn authored_predicate(predicate: TransitionPredicate) -> AuthoredTransitionPredicate {
+    match predicate {
+        TransitionPredicate::Always => AuthoredTransitionPredicate::Always,
+        TransitionPredicate::NoPublishedSnapshot => {
+            AuthoredTransitionPredicate::NoPublishedSnapshot
+        }
+        TransitionPredicate::PublishedSnapshot => AuthoredTransitionPredicate::PublishedSnapshot,
+        TransitionPredicate::CandidatePublished => AuthoredTransitionPredicate::CandidatePublished,
+        TransitionPredicate::CandidateAccepted => AuthoredTransitionPredicate::CandidateAccepted,
+        TransitionPredicate::AllActiveActionsAccepted => {
+            AuthoredTransitionPredicate::AllActiveActionsAccepted
+        }
+        TransitionPredicate::PreservedExecutionAccepted => {
+            AuthoredTransitionPredicate::PreservedExecutionAccepted
+        }
+        TransitionPredicate::PreservedExecutionNotAccepted => {
+            AuthoredTransitionPredicate::PreservedExecutionNotAccepted
+        }
+        TransitionPredicate::ProjectBoundaryAccepted => {
+            AuthoredTransitionPredicate::ProjectBoundaryAccepted
+        }
+        TransitionPredicate::AcceptedSnapshotAndReplacementPublished => {
+            AuthoredTransitionPredicate::AcceptedSnapshotAndReplacementPublished
+        }
+        TransitionPredicate::InterruptedStage(stage) => {
+            AuthoredTransitionPredicate::InterruptedStage(authored_stage(stage))
+        }
+        TransitionPredicate::ObservedStage(stage) => {
+            AuthoredTransitionPredicate::ObservedStage(authored_stage(stage))
+        }
+        TransitionPredicate::DirectReopenValidated => {
+            AuthoredTransitionPredicate::DirectReopenValidated
+        }
+    }
 }
 
 const fn route(
@@ -271,12 +454,12 @@ const fn route(
     predicate: TransitionPredicate,
     destination: TransitionDestination,
     recovery: bool,
-) -> TransitionDefinition {
-    TransitionDefinition {
-        source,
+) -> AuthoredTransitionDefinition {
+    AuthoredTransitionDefinition {
+        source: authored_source(source),
         trigger,
-        predicate,
-        destination,
+        predicate: authored_predicate(predicate),
+        destination: authored_destination(destination),
         recovery,
     }
 }
@@ -286,7 +469,7 @@ const fn normal(
     trigger: TransitionTrigger,
     predicate: TransitionPredicate,
     destination: LifecycleStage,
-) -> TransitionDefinition {
+) -> AuthoredTransitionDefinition {
     route(
         TransitionSource::Stage(source),
         trigger,
@@ -300,7 +483,7 @@ const fn recovery(
     source: LifecycleStage,
     trigger: TransitionTrigger,
     destination: TransitionDestination,
-) -> TransitionDefinition {
+) -> AuthoredTransitionDefinition {
     route(
         TransitionSource::Stage(source),
         trigger,
@@ -310,7 +493,7 @@ const fn recovery(
     )
 }
 
-const PRODUCTION_TRANSITIONS: &[TransitionDefinition] = &[
+const PRODUCTION_TRANSITIONS: &[AuthoredTransitionDefinition] = &[
     route(
         TransitionSource::Unstarted,
         TransitionTrigger::ProjectStarted,
@@ -594,8 +777,8 @@ pub(super) struct WorkflowDefinition {
 impl WorkflowDefinition {
     fn validate(
         definition_id: &'static str,
-        stages: Vec<StageDefinition>,
-        transitions: Vec<TransitionDefinition>,
+        authored_stages: Vec<AuthoredStageDefinition>,
+        authored_transitions: Vec<AuthoredTransitionDefinition>,
     ) -> Result<Self, WorkflowDefinitionError> {
         if !valid_identifier(definition_id) {
             return Err(WorkflowDefinitionError::Identity {
@@ -603,23 +786,50 @@ impl WorkflowDefinition {
                 value: definition_id.to_owned(),
             });
         }
-        if stages.is_empty() {
+        if authored_stages.is_empty() {
             return Err(WorkflowDefinitionError::Empty("stages"));
         }
-        if transitions.is_empty() {
+        if authored_transitions.is_empty() {
             return Err(WorkflowDefinitionError::Empty("transitions"));
         }
 
-        let mut by_stage = BTreeMap::new();
-        for stage in &stages {
-            if !valid_identifier(stage.stage.as_str())
-                || by_stage.insert(stage.stage, stage).is_some()
-            {
+        let mut authored_ids = BTreeSet::new();
+        let mut stages = Vec::with_capacity(authored_stages.len());
+        for authored in authored_stages {
+            let authored_id = authored.stage.as_str();
+            let Some(stage) = DefinitionStageId::from_authored(authored.stage) else {
                 return Err(WorkflowDefinitionError::Identity {
                     kind: "stage",
-                    value: stage.stage.as_str().to_owned(),
+                    value: authored_id.to_owned(),
+                });
+            };
+            if !valid_identifier(authored_id) || !authored_ids.insert(authored.stage) {
+                return Err(WorkflowDefinitionError::Identity {
+                    kind: "stage",
+                    value: authored_id.to_owned(),
                 });
             }
+            let active_project_stage =
+                normalize_stage_reference(authored.active_project_stage, "active-project")?;
+            stages.push(StageDefinition {
+                stage,
+                active_project_stage,
+                engine_primitive: authored.engine_primitive,
+                action: authored.action,
+                review_kind: authored.review_kind,
+                submission_policy: authored.submission_policy,
+                invalidation_class: authored.invalidation_class,
+                terminal: authored.terminal,
+            });
+        }
+        let transitions = authored_transitions
+            .into_iter()
+            .map(normalize_transition)
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut by_stage = BTreeMap::new();
+        for stage in &stages {
+            debug_assert!(by_stage.insert(stage.stage, stage).is_none());
         }
         for stage in &stages {
             if !by_stage.contains_key(&stage.active_project_stage) {
@@ -630,7 +840,7 @@ impl WorkflowDefinition {
             }
         }
         for row in &transitions {
-            if let TransitionSource::Stage(stage) = row.source
+            if let DefinitionTransitionSource::Stage(stage) = row.source
                 && !by_stage.contains_key(&stage)
             {
                 return Err(WorkflowDefinitionError::Reference {
@@ -638,7 +848,7 @@ impl WorkflowDefinition {
                     stage: stage.as_str().to_owned(),
                 });
             }
-            if let TransitionDestination::Stage(stage) = row.destination
+            if let DefinitionTransitionDestination::Stage(stage) = row.destination
                 && !by_stage.contains_key(&stage)
             {
                 return Err(WorkflowDefinitionError::Reference {
@@ -650,27 +860,7 @@ impl WorkflowDefinition {
             validate_transition_authority(row, &by_stage)?;
         }
         validate_ambiguity(&transitions)?;
-        if !transitions
-            .iter()
-            .any(|row| row.source == TransitionSource::Unstarted)
-        {
-            return Err(WorkflowDefinitionError::Transition {
-                stage: "unstarted".to_owned(),
-                reason: "no startup transition",
-            });
-        }
-        if !transitions.iter().any(|row| {
-            row.source == TransitionSource::Unstarted
-                && matches!(
-                    row.predicate,
-                    TransitionPredicate::Always | TransitionPredicate::NoPublishedSnapshot
-                )
-        }) {
-            return Err(WorkflowDefinitionError::Transition {
-                stage: "unstarted".to_owned(),
-                reason: "startup does not cover the snapshot-absent context",
-            });
-        }
+        validate_startup_coverage(&transitions)?;
         if !stages.iter().any(|stage| stage.terminal) {
             return Err(WorkflowDefinitionError::Authority("<terminal>".to_owned()));
         }
@@ -679,11 +869,11 @@ impl WorkflowDefinition {
         for stage in &stages {
             let incoming = transitions.iter().any(|row| {
                 matches!(row.destination,
-                TransitionDestination::Stage(value) if value == stage.stage)
+                DefinitionTransitionDestination::Stage(value) if value == stage.stage)
             });
             let outgoing = transitions.iter().any(|row| {
                 matches!(row.source,
-                TransitionSource::Stage(value) if value == stage.stage)
+                DefinitionTransitionSource::Stage(value) if value == stage.stage)
             });
             if stage.engine_primitive == EnginePrimitive::Symbolic {
                 if stage.action.is_some() || incoming || outgoing || stage.terminal {
@@ -698,7 +888,7 @@ impl WorkflowDefinition {
                     || transitions.iter().any(|row| {
                         !row.recovery
                             && matches!(row.source,
-                    TransitionSource::Stage(value) if value == stage.stage)
+                    DefinitionTransitionSource::Stage(value) if value == stage.stage)
                     }))
             {
                 return Err(WorkflowDefinitionError::Authority(
@@ -754,11 +944,15 @@ impl WorkflowDefinition {
     }
     #[must_use]
     pub(super) fn stage(&self, stage: LifecycleStage) -> Option<&StageDefinition> {
+        self.stage_by_id(DefinitionStageId::from_lifecycle(stage))
+    }
+    fn stage_by_id(&self, stage: DefinitionStageId) -> Option<&StageDefinition> {
         self.stages.iter().find(|row| row.stage == stage)
     }
     #[must_use]
     pub(super) fn active_project_stage(&self, stage: LifecycleStage) -> Option<LifecycleStage> {
-        self.stage(stage).map(|row| row.active_project_stage)
+        self.stage(stage)
+            .and_then(|row| row.active_project_stage.lifecycle_stage())
     }
     #[must_use]
     pub(super) fn action(&self, stage: LifecycleStage) -> Option<ActionDefinition> {
@@ -769,9 +963,9 @@ impl WorkflowDefinition {
         source: TransitionSource,
         trigger: TransitionTrigger,
     ) -> impl Iterator<Item = &TransitionDefinition> {
-        self.transitions
-            .iter()
-            .filter(move |row| row.source == source && row.trigger == trigger)
+        self.transitions.iter().filter(move |row| {
+            definition_source_matches(row.source, source) && row.trigger == trigger
+        })
     }
 
     pub(super) fn canonical_bytes(&self) -> Result<Vec<u8>, WorkflowDefinitionError> {
@@ -786,6 +980,120 @@ impl WorkflowDefinition {
 
     pub(super) fn contract_digest(&self) -> Result<String, WorkflowDefinitionError> {
         Ok(sha256::digest_hex(&self.canonical_bytes()?))
+    }
+}
+
+fn normalize_stage_reference(
+    authored: AuthoredStageId,
+    kind: &'static str,
+) -> Result<DefinitionStageId, WorkflowDefinitionError> {
+    DefinitionStageId::from_authored(authored).ok_or_else(|| WorkflowDefinitionError::Reference {
+        kind,
+        stage: authored.as_str().to_owned(),
+    })
+}
+
+fn definition_source_matches(
+    normalized: DefinitionTransitionSource,
+    requested: TransitionSource,
+) -> bool {
+    match (normalized, requested) {
+        (DefinitionTransitionSource::Unstarted, TransitionSource::Unstarted) => true,
+        (DefinitionTransitionSource::Stage(normalized), TransitionSource::Stage(requested)) => {
+            normalized == DefinitionStageId::from_lifecycle(requested)
+        }
+        _ => false,
+    }
+}
+
+fn normalize_transition(
+    authored: AuthoredTransitionDefinition,
+) -> Result<TransitionDefinition, WorkflowDefinitionError> {
+    let source = match authored.source {
+        AuthoredTransitionSource::Unstarted => DefinitionTransitionSource::Unstarted,
+        AuthoredTransitionSource::Stage(stage) => DefinitionTransitionSource::Stage(
+            normalize_stage_reference(stage, "transition-source")?,
+        ),
+    };
+    let predicate = match authored.predicate {
+        AuthoredTransitionPredicate::Always => DefinitionTransitionPredicate::Always,
+        AuthoredTransitionPredicate::NoPublishedSnapshot => {
+            DefinitionTransitionPredicate::NoPublishedSnapshot
+        }
+        AuthoredTransitionPredicate::PublishedSnapshot => {
+            DefinitionTransitionPredicate::PublishedSnapshot
+        }
+        AuthoredTransitionPredicate::CandidatePublished => {
+            DefinitionTransitionPredicate::CandidatePublished
+        }
+        AuthoredTransitionPredicate::CandidateAccepted => {
+            DefinitionTransitionPredicate::CandidateAccepted
+        }
+        AuthoredTransitionPredicate::AllActiveActionsAccepted => {
+            DefinitionTransitionPredicate::AllActiveActionsAccepted
+        }
+        AuthoredTransitionPredicate::PreservedExecutionAccepted => {
+            DefinitionTransitionPredicate::PreservedExecutionAccepted
+        }
+        AuthoredTransitionPredicate::PreservedExecutionNotAccepted => {
+            DefinitionTransitionPredicate::PreservedExecutionNotAccepted
+        }
+        AuthoredTransitionPredicate::ProjectBoundaryAccepted => {
+            DefinitionTransitionPredicate::ProjectBoundaryAccepted
+        }
+        AuthoredTransitionPredicate::AcceptedSnapshotAndReplacementPublished => {
+            DefinitionTransitionPredicate::AcceptedSnapshotAndReplacementPublished
+        }
+        AuthoredTransitionPredicate::InterruptedStage(stage) => {
+            DefinitionTransitionPredicate::InterruptedStage(normalize_stage_reference(
+                stage,
+                "transition-predicate",
+            )?)
+        }
+        AuthoredTransitionPredicate::ObservedStage(stage) => {
+            DefinitionTransitionPredicate::ObservedStage(normalize_stage_reference(
+                stage,
+                "transition-predicate",
+            )?)
+        }
+        AuthoredTransitionPredicate::DirectReopenValidated => {
+            DefinitionTransitionPredicate::DirectReopenValidated
+        }
+    };
+    let destination = match authored.destination {
+        AuthoredTransitionDestination::Stay => DefinitionTransitionDestination::Stay,
+        AuthoredTransitionDestination::Stage(stage) => DefinitionTransitionDestination::Stage(
+            normalize_stage_reference(stage, "transition-destination")?,
+        ),
+    };
+    Ok(TransitionDefinition {
+        source,
+        trigger: authored.trigger,
+        predicate,
+        destination,
+        recovery: authored.recovery,
+    })
+}
+
+fn validate_startup_coverage(
+    transitions: &[TransitionDefinition],
+) -> Result<(), WorkflowDefinitionError> {
+    let predicates = transitions
+        .iter()
+        .filter(|row| row.source == DefinitionTransitionSource::Unstarted)
+        .map(|row| row.predicate)
+        .collect::<Vec<_>>();
+    let complete = predicates.as_slice() == [DefinitionTransitionPredicate::Always]
+        || predicates.len() == 2
+            && predicates.contains(&DefinitionTransitionPredicate::NoPublishedSnapshot)
+            && predicates.contains(&DefinitionTransitionPredicate::PublishedSnapshot);
+    if complete {
+        Ok(())
+    } else {
+        Err(WorkflowDefinitionError::Transition {
+            stage: "unstarted".to_owned(),
+            reason: "startup predicates do not cover every supported context",
+        })
     }
 }
 
@@ -996,53 +1304,63 @@ fn validate_action(
 
 fn validate_transition(row: &TransitionDefinition) -> Result<(), WorkflowDefinitionError> {
     let stage = match row.source {
-        TransitionSource::Unstarted => "unstarted",
-        TransitionSource::Stage(value) => value.as_str(),
+        DefinitionTransitionSource::Unstarted => "unstarted",
+        DefinitionTransitionSource::Stage(value) => value.as_str(),
     };
     let valid = match row.trigger {
         TransitionTrigger::ProjectStarted => {
-            row.source == TransitionSource::Unstarted
+            row.source == DefinitionTransitionSource::Unstarted
                 && !row.recovery
                 && matches!(
                     row.predicate,
-                    TransitionPredicate::Always
-                        | TransitionPredicate::NoPublishedSnapshot
-                        | TransitionPredicate::PublishedSnapshot
+                    DefinitionTransitionPredicate::Always
+                        | DefinitionTransitionPredicate::NoPublishedSnapshot
+                        | DefinitionTransitionPredicate::PublishedSnapshot
                 )
         }
         TransitionTrigger::AuthoringCompleted => {
-            !row.recovery && row.predicate == TransitionPredicate::CandidatePublished
+            !row.recovery && row.predicate == DefinitionTransitionPredicate::CandidatePublished
         }
         TransitionTrigger::PlanningReviewAccepted => {
-            !row.recovery && row.predicate == TransitionPredicate::CandidateAccepted
+            !row.recovery && row.predicate == DefinitionTransitionPredicate::CandidateAccepted
         }
         TransitionTrigger::StageAccepted => {
             !row.recovery
                 && matches!(
                     row.predicate,
-                    TransitionPredicate::AllActiveActionsAccepted
-                        | TransitionPredicate::PreservedExecutionAccepted
-                        | TransitionPredicate::PreservedExecutionNotAccepted
-                        | TransitionPredicate::ProjectBoundaryAccepted
+                    DefinitionTransitionPredicate::AllActiveActionsAccepted
+                        | DefinitionTransitionPredicate::PreservedExecutionAccepted
+                        | DefinitionTransitionPredicate::PreservedExecutionNotAccepted
+                        | DefinitionTransitionPredicate::ProjectBoundaryAccepted
                 )
         }
         TransitionTrigger::ReplanningRequested => {
             row.recovery
-                && row.predicate == TransitionPredicate::AcceptedSnapshotAndReplacementPublished
+                && row.predicate
+                    == DefinitionTransitionPredicate::AcceptedSnapshotAndReplacementPublished
         }
         TransitionTrigger::PlanningReviewReturned | TransitionTrigger::PlanningFindingCorrected => {
-            row.recovery && matches!(row.predicate, TransitionPredicate::InterruptedStage(_))
+            row.recovery
+                && matches!(
+                    row.predicate,
+                    DefinitionTransitionPredicate::InterruptedStage(_)
+                )
         }
         TransitionTrigger::BoundaryChangesRequested
         | TransitionTrigger::AcceptedTaskReviewReopened => {
-            row.recovery && matches!(row.predicate, TransitionPredicate::ObservedStage(_))
+            row.recovery
+                && matches!(
+                    row.predicate,
+                    DefinitionTransitionPredicate::ObservedStage(_)
+                )
         }
         TransitionTrigger::DirectReopen => {
-            row.recovery && row.predicate == TransitionPredicate::DirectReopenValidated
+            row.recovery && row.predicate == DefinitionTransitionPredicate::DirectReopenValidated
         }
     };
-    if row.source == TransitionSource::Unstarted && row.trigger != TransitionTrigger::ProjectStarted
-        || matches!(row.destination, TransitionDestination::Stay) && !row.recovery
+    if row.source == DefinitionTransitionSource::Unstarted
+        && row.trigger != TransitionTrigger::ProjectStarted
+        || matches!(row.destination, DefinitionTransitionDestination::Stay) && !row.recovery
         || !valid
     {
         Err(WorkflowDefinitionError::Transition {
@@ -1056,15 +1374,15 @@ fn validate_transition(row: &TransitionDefinition) -> Result<(), WorkflowDefinit
 
 fn validate_transition_authority(
     row: &TransitionDefinition,
-    stages: &BTreeMap<LifecycleStage, &StageDefinition>,
+    stages: &BTreeMap<DefinitionStageId, &StageDefinition>,
 ) -> Result<(), WorkflowDefinitionError> {
     let source = match row.source {
-        TransitionSource::Unstarted => None,
-        TransitionSource::Stage(stage) => Some(stages[&stage]),
+        DefinitionTransitionSource::Unstarted => None,
+        DefinitionTransitionSource::Stage(stage) => Some(stages[&stage]),
     };
     let destination = match row.destination {
-        TransitionDestination::Stay => None,
-        TransitionDestination::Stage(stage) => Some(stages[&stage]),
+        DefinitionTransitionDestination::Stay => None,
+        DefinitionTransitionDestination::Stage(stage) => Some(stages[&stage]),
     };
     let valid = match row.trigger {
         TransitionTrigger::ProjectStarted => {
@@ -1092,8 +1410,8 @@ fn validate_transition_authority(
                 && matches!(
                     (row.predicate, row.destination),
                     (
-                        TransitionPredicate::InterruptedStage(interrupted),
-                        TransitionDestination::Stage(destination)
+                        DefinitionTransitionPredicate::InterruptedStage(interrupted),
+                        DefinitionTransitionDestination::Stage(destination)
                     ) if interrupted == destination
                 )
         }
@@ -1102,8 +1420,8 @@ fn validate_transition_authority(
             matches!(
                 (row.source, row.predicate),
                 (
-                    TransitionSource::Stage(source),
-                    TransitionPredicate::ObservedStage(observed)
+                    DefinitionTransitionSource::Stage(source),
+                    DefinitionTransitionPredicate::ObservedStage(observed)
                 ) if source == observed
             ) && matches!(
                 destination.map(|stage| stage.engine_primitive),
@@ -1129,26 +1447,38 @@ fn validate_transition_authority(
     }
 }
 
-fn predicates_overlap(left: TransitionPredicate, right: TransitionPredicate) -> bool {
+fn predicates_overlap(
+    left: DefinitionTransitionPredicate,
+    right: DefinitionTransitionPredicate,
+) -> bool {
     match (left, right) {
-        (TransitionPredicate::Always, _) | (_, TransitionPredicate::Always) => true,
-        (TransitionPredicate::NoPublishedSnapshot, TransitionPredicate::PublishedSnapshot)
-        | (TransitionPredicate::PublishedSnapshot, TransitionPredicate::NoPublishedSnapshot)
-        | (
-            TransitionPredicate::PreservedExecutionAccepted,
-            TransitionPredicate::PreservedExecutionNotAccepted,
+        (DefinitionTransitionPredicate::Always, _) | (_, DefinitionTransitionPredicate::Always) => {
+            true
+        }
+        (
+            DefinitionTransitionPredicate::NoPublishedSnapshot,
+            DefinitionTransitionPredicate::PublishedSnapshot,
         )
         | (
-            TransitionPredicate::PreservedExecutionNotAccepted,
-            TransitionPredicate::PreservedExecutionAccepted,
+            DefinitionTransitionPredicate::PublishedSnapshot,
+            DefinitionTransitionPredicate::NoPublishedSnapshot,
+        )
+        | (
+            DefinitionTransitionPredicate::PreservedExecutionAccepted,
+            DefinitionTransitionPredicate::PreservedExecutionNotAccepted,
+        )
+        | (
+            DefinitionTransitionPredicate::PreservedExecutionNotAccepted,
+            DefinitionTransitionPredicate::PreservedExecutionAccepted,
         ) => false,
         (
-            TransitionPredicate::InterruptedStage(left),
-            TransitionPredicate::InterruptedStage(right),
+            DefinitionTransitionPredicate::InterruptedStage(left),
+            DefinitionTransitionPredicate::InterruptedStage(right),
         )
-        | (TransitionPredicate::ObservedStage(left), TransitionPredicate::ObservedStage(right)) => {
-            left == right
-        }
+        | (
+            DefinitionTransitionPredicate::ObservedStage(left),
+            DefinitionTransitionPredicate::ObservedStage(right),
+        ) => left == right,
         _ => left == right,
     }
 }
@@ -1161,8 +1491,8 @@ fn validate_ambiguity(rows: &[TransitionDefinition]) -> Result<(), WorkflowDefin
                 && predicates_overlap(left.predicate, right.predicate)
             {
                 let stage = match left.source {
-                    TransitionSource::Unstarted => "unstarted",
-                    TransitionSource::Stage(value) => value.as_str(),
+                    DefinitionTransitionSource::Unstarted => "unstarted",
+                    DefinitionTransitionSource::Stage(value) => value.as_str(),
                 };
                 return Err(WorkflowDefinitionError::Transition {
                     stage: stage.to_owned(),
@@ -1177,20 +1507,20 @@ fn validate_ambiguity(rows: &[TransitionDefinition]) -> Result<(), WorkflowDefin
 fn validate_graph(
     stages: &[StageDefinition],
     transitions: &[TransitionDefinition],
-    by_stage: &BTreeMap<LifecycleStage, &StageDefinition>,
+    by_stage: &BTreeMap<DefinitionStageId, &StageDefinition>,
 ) -> Result<(), WorkflowDefinitionError> {
-    let active = |stage: LifecycleStage| by_stage[&stage].active_project_stage;
-    let mut graph = BTreeMap::<LifecycleStage, BTreeSet<LifecycleStage>>::new();
+    let active = |stage: DefinitionStageId| by_stage[&stage].active_project_stage;
+    let mut graph = BTreeMap::<DefinitionStageId, BTreeSet<DefinitionStageId>>::new();
     let mut starts = BTreeSet::new();
     for row in transitions.iter().filter(|row| !row.recovery) {
-        let TransitionDestination::Stage(destination) = row.destination else {
+        let DefinitionTransitionDestination::Stage(destination) = row.destination else {
             continue;
         };
         match row.source {
-            TransitionSource::Unstarted => {
+            DefinitionTransitionSource::Unstarted => {
                 starts.insert(active(destination));
             }
-            TransitionSource::Stage(source) => {
+            DefinitionTransitionSource::Stage(source) => {
                 graph
                     .entry(active(source))
                     .or_default()
@@ -1218,8 +1548,8 @@ fn validate_graph(
             continue;
         }
         let routed = stage.action.is_some() || transitions.iter().any(|row| {
-            matches!(row.source, TransitionSource::Stage(value) if value == stage.stage)
-                || matches!(row.destination, TransitionDestination::Stage(value) if value == stage.stage)
+            matches!(row.source, DefinitionTransitionSource::Stage(value) if value == stage.stage)
+                || matches!(row.destination, DefinitionTransitionDestination::Stage(value) if value == stage.stage)
         });
         if !routed {
             continue;
@@ -1237,12 +1567,12 @@ fn validate_graph(
 }
 
 fn detect_cycles(
-    graph: &BTreeMap<LifecycleStage, BTreeSet<LifecycleStage>>,
+    graph: &BTreeMap<DefinitionStageId, BTreeSet<DefinitionStageId>>,
 ) -> Result<(), WorkflowDefinitionError> {
     fn visit(
-        stage: LifecycleStage,
-        graph: &BTreeMap<LifecycleStage, BTreeSet<LifecycleStage>>,
-        state: &mut BTreeMap<LifecycleStage, u8>,
+        stage: DefinitionStageId,
+        graph: &BTreeMap<DefinitionStageId, BTreeSet<DefinitionStageId>>,
+        state: &mut BTreeMap<DefinitionStageId, u8>,
     ) -> Result<(), WorkflowDefinitionError> {
         match state.get(&stage) {
             Some(1) => return Err(WorkflowDefinitionError::Cycle(stage.as_str().to_owned())),
@@ -1264,9 +1594,9 @@ fn detect_cycles(
 }
 
 fn reaches_terminal(
-    start: LifecycleStage,
-    graph: &BTreeMap<LifecycleStage, BTreeSet<LifecycleStage>>,
-    terminals: &BTreeSet<LifecycleStage>,
+    start: DefinitionStageId,
+    graph: &BTreeMap<DefinitionStageId, BTreeSet<DefinitionStageId>>,
+    terminals: &BTreeSet<DefinitionStageId>,
 ) -> bool {
     let mut seen = BTreeSet::from([start]);
     let mut queue = VecDeque::from([start]);
@@ -1310,14 +1640,14 @@ fn action_frame(value: ActionDefinition) -> Value {
 fn transition_frame(row: &TransitionDefinition) -> Value {
     json!([
         match row.source {
-            TransitionSource::Unstarted => None,
-            TransitionSource::Stage(stage) => Some(stage.as_str()),
+            DefinitionTransitionSource::Unstarted => None,
+            DefinitionTransitionSource::Stage(stage) => Some(stage.as_str()),
         },
         trigger_text(row.trigger),
         predicate_text(row.predicate),
         match row.destination {
-            TransitionDestination::Stay => "stay",
-            TransitionDestination::Stage(stage) => stage.as_str(),
+            DefinitionTransitionDestination::Stay => "stay",
+            DefinitionTransitionDestination::Stage(stage) => stage.as_str(),
         },
         row.recovery,
     ])
@@ -1437,43 +1767,54 @@ const fn trigger_text(value: TransitionTrigger) -> &'static str {
         TransitionTrigger::DirectReopen => "direct_reopen",
     }
 }
-fn predicate_text(value: TransitionPredicate) -> Cow<'static, str> {
+fn predicate_text(value: DefinitionTransitionPredicate) -> Cow<'static, str> {
     match value {
-        TransitionPredicate::Always => Cow::Borrowed("always"),
-        TransitionPredicate::NoPublishedSnapshot => Cow::Borrowed("no_published_snapshot"),
-        TransitionPredicate::PublishedSnapshot => Cow::Borrowed("published_snapshot"),
-        TransitionPredicate::CandidatePublished => Cow::Borrowed("candidate_published"),
-        TransitionPredicate::CandidateAccepted => Cow::Borrowed("candidate_accepted"),
-        TransitionPredicate::AllActiveActionsAccepted => {
+        DefinitionTransitionPredicate::Always => Cow::Borrowed("always"),
+        DefinitionTransitionPredicate::NoPublishedSnapshot => {
+            Cow::Borrowed("no_published_snapshot")
+        }
+        DefinitionTransitionPredicate::PublishedSnapshot => Cow::Borrowed("published_snapshot"),
+        DefinitionTransitionPredicate::CandidatePublished => Cow::Borrowed("candidate_published"),
+        DefinitionTransitionPredicate::CandidateAccepted => Cow::Borrowed("candidate_accepted"),
+        DefinitionTransitionPredicate::AllActiveActionsAccepted => {
             Cow::Borrowed("all_active_actions_accepted")
         }
-        TransitionPredicate::PreservedExecutionAccepted => {
+        DefinitionTransitionPredicate::PreservedExecutionAccepted => {
             Cow::Borrowed("preserved_execution_actions_accepted")
         }
-        TransitionPredicate::PreservedExecutionNotAccepted => {
+        DefinitionTransitionPredicate::PreservedExecutionNotAccepted => {
             Cow::Borrowed("preserved_execution_shortcut_false")
         }
-        TransitionPredicate::ProjectBoundaryAccepted => Cow::Borrowed("project_boundary_accepted"),
-        TransitionPredicate::AcceptedSnapshotAndReplacementPublished => {
+        DefinitionTransitionPredicate::ProjectBoundaryAccepted => {
+            Cow::Borrowed("project_boundary_accepted")
+        }
+        DefinitionTransitionPredicate::AcceptedSnapshotAndReplacementPublished => {
             Cow::Borrowed("accepted_snapshot_and_replacement_published")
         }
-        TransitionPredicate::InterruptedStage(stage) => {
+        DefinitionTransitionPredicate::InterruptedStage(stage) => {
             Cow::Owned(format!("interrupted_stage_{}", stage.as_str()))
         }
-        TransitionPredicate::ObservedStage(stage) => {
+        DefinitionTransitionPredicate::ObservedStage(stage) => {
             Cow::Owned(format!("observed_stage_{}", stage.as_str()))
         }
-        TransitionPredicate::DirectReopenValidated => Cow::Borrowed("direct_reopen_validated"),
+        DefinitionTransitionPredicate::DirectReopenValidated => {
+            Cow::Borrowed("direct_reopen_validated")
+        }
     }
 }
 
 fn production_stage_ids() -> Value {
-    Value::Array(
-        PRODUCTION_STAGES
-            .iter()
-            .map(|row| Value::String(row.stage.as_str().to_owned()))
-            .collect(),
-    )
+    Value::Array(active_workflow().map_or_else(
+        |_| Vec::new(),
+        |workflow| {
+            workflow
+                .stages()
+                .iter()
+                .filter_map(|row| row.stage.lifecycle_stage())
+                .map(|stage| Value::String(stage.as_str().to_owned()))
+                .collect()
+        },
+    ))
 }
 
 static ACTIVE_WORKFLOW: OnceLock<Result<WorkflowDefinition, WorkflowDefinitionError>> =
@@ -1497,15 +1838,29 @@ pub(super) fn active_workflow()
 mod tests {
     use super::*;
 
-    fn two_stage_fixture() -> WorkflowDefinition {
-        WorkflowDefinition::validate(
-            "fixture_v1",
-            vec![PRODUCTION_STAGES[1], PRODUCTION_STAGES[10]],
-            vec![
+    #[derive(Clone)]
+    struct AuthoredFixture {
+        definition_id: &'static str,
+        stages: Vec<AuthoredStageDefinition>,
+        transitions: Vec<AuthoredTransitionDefinition>,
+    }
+
+    fn two_stage_authored_fixture() -> AuthoredFixture {
+        AuthoredFixture {
+            definition_id: "fixture_v1",
+            stages: vec![PRODUCTION_STAGES[1], PRODUCTION_STAGES[10]],
+            transitions: vec![
                 route(
                     TransitionSource::Unstarted,
                     TransitionTrigger::ProjectStarted,
                     TransitionPredicate::NoPublishedSnapshot,
+                    TransitionDestination::Stage(LifecycleStage::AuthoredPlanning),
+                    false,
+                ),
+                route(
+                    TransitionSource::Unstarted,
+                    TransitionTrigger::ProjectStarted,
+                    TransitionPredicate::PublishedSnapshot,
                     TransitionDestination::Stage(LifecycleStage::AuthoredPlanning),
                     false,
                 ),
@@ -1516,12 +1871,11 @@ mod tests {
                     LifecycleStage::Complete,
                 ),
             ],
-        )
-        .expect("valid two-stage fixture")
+        }
     }
 
     fn assert_rejected(
-        definition: WorkflowDefinition,
+        definition: AuthoredFixture,
         expected: fn(&WorkflowDefinitionError) -> bool,
     ) {
         let error = WorkflowDefinition::validate(
@@ -1535,7 +1889,7 @@ mod tests {
 
     #[test]
     fn workflow_definition_rejects_invalid_models() {
-        let fixture = two_stage_fixture();
+        let fixture = two_stage_authored_fixture();
         assert!(matches!(
             WorkflowDefinition::validate(
                 "Invalid",
@@ -1592,7 +1946,7 @@ mod tests {
         });
 
         let mut invalid_transition_authority = fixture.clone();
-        invalid_transition_authority.transitions[1] = route(
+        invalid_transition_authority.transitions[2] = route(
             TransitionSource::Stage(LifecycleStage::AuthoredPlanning),
             TransitionTrigger::PlanningReviewReturned,
             TransitionPredicate::InterruptedStage(LifecycleStage::AuthoredPlanning),
@@ -1636,7 +1990,7 @@ mod tests {
             matches!(error, WorkflowDefinitionError::Reference { .. })
         });
 
-        let mut symbolic = WorkflowDefinition {
+        let mut symbolic = AuthoredFixture {
             definition_id: PRODUCTION_DEFINITION_ID,
             stages: PRODUCTION_STAGES.to_vec(),
             transitions: PRODUCTION_TRANSITIONS.to_vec(),
@@ -1648,12 +2002,14 @@ mod tests {
 
         let mut unreachable = fixture.clone();
         unreachable.transitions[0].destination =
-            TransitionDestination::Stage(LifecycleStage::Complete);
+            AuthoredTransitionDestination::Stage(authored_stage(LifecycleStage::Complete));
+        unreachable.transitions[1].destination =
+            AuthoredTransitionDestination::Stage(authored_stage(LifecycleStage::Complete));
         assert_rejected(unreachable, |error| {
             matches!(error, WorkflowDefinitionError::Reachability(_))
         });
 
-        let mut cycle = WorkflowDefinition {
+        let mut cycle = AuthoredFixture {
             definition_id: "cycle_fixture",
             stages: vec![
                 PRODUCTION_STAGES[1],
@@ -1665,6 +2021,13 @@ mod tests {
                     TransitionSource::Unstarted,
                     TransitionTrigger::ProjectStarted,
                     TransitionPredicate::NoPublishedSnapshot,
+                    TransitionDestination::Stage(LifecycleStage::AuthoredPlanning),
+                    false,
+                ),
+                route(
+                    TransitionSource::Unstarted,
+                    TransitionTrigger::ProjectStarted,
+                    TransitionPredicate::PublishedSnapshot,
                     TransitionDestination::Stage(LifecycleStage::AuthoredPlanning),
                     false,
                 ),
@@ -1685,7 +2048,7 @@ mod tests {
         assert_rejected(cycle.clone(), |error| {
             matches!(error, WorkflowDefinitionError::Cycle(_))
         });
-        cycle.transitions[2] = route(
+        cycle.transitions[3] = route(
             TransitionSource::Stage(LifecycleStage::PlanningReview),
             TransitionTrigger::PlanningReviewReturned,
             TransitionPredicate::InterruptedStage(LifecycleStage::AuthoredPlanning),
@@ -1707,12 +2070,13 @@ mod tests {
         });
 
         let mut invalid_active_stage = fixture.clone();
-        invalid_active_stage.stages[0].active_project_stage = LifecycleStage::Complete;
+        invalid_active_stage.stages[0].active_project_stage =
+            authored_stage(LifecycleStage::Complete);
         assert_rejected(invalid_active_stage, |error| {
             matches!(error, WorkflowDefinitionError::Action { .. })
         });
 
-        let mut precedence = WorkflowDefinition {
+        let mut precedence = AuthoredFixture {
             definition_id: PRODUCTION_DEFINITION_ID,
             stages: PRODUCTION_STAGES.to_vec(),
             transitions: PRODUCTION_TRANSITIONS.to_vec(),
@@ -1731,6 +2095,132 @@ mod tests {
         assert_rejected(authority, |error| {
             matches!(error, WorkflowDefinitionError::Authority(_))
         });
+    }
+
+    #[test]
+    fn workflow_definition_rejects_incomplete_startup_coverage() {
+        for omitted in [
+            AuthoredTransitionPredicate::NoPublishedSnapshot,
+            AuthoredTransitionPredicate::PublishedSnapshot,
+        ] {
+            let mut fixture = two_stage_authored_fixture();
+            fixture.transitions.retain(|row| row.predicate != omitted);
+            assert!(matches!(
+                WorkflowDefinition::validate(
+                    fixture.definition_id,
+                    fixture.stages,
+                    fixture.transitions,
+                ),
+                Err(WorkflowDefinitionError::Transition {
+                    stage,
+                    reason: "startup predicates do not cover every supported context",
+                }) if stage == "unstarted"
+            ));
+        }
+
+        let mut unconditional = two_stage_authored_fixture();
+        unconditional.transitions.remove(1);
+        unconditional.transitions[0].predicate = AuthoredTransitionPredicate::Always;
+        WorkflowDefinition::validate(
+            unconditional.definition_id,
+            unconditional.stages,
+            unconditional.transitions,
+        )
+        .expect("one unconditional startup route covers both contexts");
+    }
+
+    #[test]
+    fn workflow_definition_normalizes_private_fixture_ids_and_rejects_invalid_authored_ids() {
+        let fixture_id = AuthoredStageId::new("fixture_boundary_review");
+        let mut inserted = two_stage_authored_fixture();
+        inserted.stages.insert(
+            1,
+            AuthoredStageDefinition {
+                stage: fixture_id,
+                active_project_stage: fixture_id,
+                engine_primitive: EnginePrimitive::BoundaryReview,
+                action: action(
+                    Activation::AcceptedPlanningSnapshot,
+                    TargetSelector::EveryCycle,
+                    CoordinationRole::Reviewer,
+                    ActionKind::Review,
+                    6,
+                    DependencySelector::DescendantTasks,
+                ),
+                review_kind: ReviewKind::Boundary,
+                submission_policy: SubmissionPolicy::NormalRelease,
+                invalidation_class: InvalidationClass::Boundary,
+                terminal: false,
+            },
+        );
+        inserted.transitions[2].destination = AuthoredTransitionDestination::Stage(fixture_id);
+        inserted.transitions.push(AuthoredTransitionDefinition {
+            source: AuthoredTransitionSource::Stage(fixture_id),
+            trigger: TransitionTrigger::StageAccepted,
+            predicate: AuthoredTransitionPredicate::AllActiveActionsAccepted,
+            destination: AuthoredTransitionDestination::Stage(authored_stage(
+                LifecycleStage::Complete,
+            )),
+            recovery: false,
+        });
+
+        let normalized = WorkflowDefinition::validate(
+            inserted.definition_id,
+            inserted.stages,
+            inserted.transitions,
+        )
+        .expect("private fixture stage is a valid static definition ID");
+        let fixture_stage =
+            DefinitionStageId::from_authored(fixture_id).expect("static fixture ID");
+        assert!(normalized.stage_by_id(fixture_stage).is_some_and(|row| {
+            row.active_project_stage == row.stage
+                && row.engine_primitive == EnginePrimitive::BoundaryReview
+        }));
+
+        let removed = two_stage_authored_fixture();
+        let normalized = WorkflowDefinition::validate(
+            removed.definition_id,
+            removed.stages,
+            removed.transitions,
+        )
+        .expect("reconnected definition without fixture stage");
+        assert!(
+            normalized
+                .stages()
+                .iter()
+                .all(|row| row.stage.as_str() != fixture_id.as_str())
+        );
+
+        for invalid in ["Invalid", "fixture_missing"] {
+            let mut definition = two_stage_authored_fixture();
+            definition.stages[0].stage = AuthoredStageId::new(invalid);
+            assert!(matches!(
+                WorkflowDefinition::validate(
+                    definition.definition_id,
+                    definition.stages,
+                    definition.transitions,
+                ),
+                Err(WorkflowDefinitionError::Identity {
+                    kind: "stage",
+                    value,
+                }) if value == invalid
+            ));
+        }
+
+        let mut dangling = two_stage_authored_fixture();
+        dangling.transitions[2].destination =
+            AuthoredTransitionDestination::Stage(AuthoredStageId::new("fixture_missing"));
+        assert!(matches!(
+            WorkflowDefinition::validate(
+                dangling.definition_id,
+                dangling.stages,
+                dangling.transitions,
+            ),
+            Err(WorkflowDefinitionError::Reference {
+                kind: "transition-destination",
+                stage,
+            }) if stage == "fixture_missing"
+        ));
     }
 
     #[test]

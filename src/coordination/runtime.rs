@@ -1,9 +1,15 @@
-use std::{fmt, net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{
+    fmt,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use super::{
     dashboard::DashboardServer,
     mcp::{CoordinationService, CoordinationServiceConfig},
     store::{CoordinationStore, RepositoryMutationAdmissionRegistry},
+    workflow::active_workflow,
 };
 
 /// Default dashboard binding used by [`CoordinationRuntimeConfig::from_environment`].
@@ -67,6 +73,26 @@ pub struct CoordinationRuntime {
 }
 
 impl CoordinationRuntime {
+    async fn open_store_after_workflow_validation(
+        database_path: &Path,
+        repository_mutations: Arc<RepositoryMutationAdmissionRegistry>,
+        workflow_validation: Result<(), CoordinationRuntimeOpenError>,
+    ) -> Result<CoordinationStore, CoordinationRuntimeOpenError> {
+        workflow_validation?;
+        CoordinationStore::open(database_path, repository_mutations)
+            .await
+            .map_err(CoordinationRuntimeOpenError::from_source)
+    }
+
+    fn validate_active_workflow() -> Result<(), CoordinationRuntimeOpenError> {
+        active_workflow().map(|_| ()).map_err(|source| {
+            CoordinationRuntimeOpenError::with_source(
+                "active workflow definition is invalid",
+                source.clone(),
+            )
+        })
+    }
+
     /// Serves the installed Codex plugin through one shared local runtime owner.
     ///
     /// The returned future runs the stdio MCP session and the loopback dashboard
@@ -81,6 +107,7 @@ impl CoordinationRuntime {
     pub async fn serve_stdio(
         config: CoordinationRuntimeConfig,
     ) -> Result<(), CoordinationRuntimeOpenError> {
+        Self::validate_active_workflow()?;
         super::shared_runtime::serve(config)
             .await
             .map_err(CoordinationRuntimeOpenError::from_source)
@@ -96,11 +123,14 @@ impl CoordinationRuntime {
         config: CoordinationRuntimeConfig,
         owner: &super::shared_runtime::RuntimeLease,
     ) -> Result<Self, CoordinationRuntimeOpenError> {
+        let workflow_validation = Self::validate_active_workflow();
         let repository_mutations = Arc::new(RepositoryMutationAdmissionRegistry::new());
-        let store =
-            CoordinationStore::open(&config.database_path, Arc::clone(&repository_mutations))
-                .await
-                .map_err(CoordinationRuntimeOpenError::from_source)?;
+        let store = Self::open_store_after_workflow_validation(
+            &config.database_path,
+            Arc::clone(&repository_mutations),
+            workflow_validation,
+        )
+        .await?;
         Self::validate_dashboard_address(config.dashboard_address)?;
         let dashboard = DashboardServer::bind_owned(store.clone(), config.dashboard_address, owner)
             .await
@@ -112,6 +142,7 @@ impl CoordinationRuntime {
     pub(super) async fn open_memory(
         mut config: CoordinationRuntimeConfig,
     ) -> Result<Self, CoordinationRuntimeOpenError> {
+        Self::validate_active_workflow()?;
         config.database_path = PathBuf::from(":memory:");
         let repository_mutations = Arc::new(RepositoryMutationAdmissionRegistry::new());
         let store = CoordinationStore::open_memory_in_family(Arc::clone(&repository_mutations))
@@ -328,6 +359,37 @@ mod tests {
             runtime.service.repository_mutation_registry(),
             runtime.dashboard.repository_mutation_registry()
         ));
+    }
+
+    #[tokio::test]
+    async fn invalid_active_workflow_rejects_before_database_mutation() {
+        let root =
+            std::env::temp_dir().join(format!("pisct-invalid-workflow-{}", uuid::Uuid::now_v7()));
+        let database_path = root.join("coordination.db");
+        assert!(!root.exists(), "fixture root must begin absent");
+
+        let result = CoordinationRuntime::open_store_after_workflow_validation(
+            &database_path,
+            Arc::new(RepositoryMutationAdmissionRegistry::new()),
+            Err(CoordinationRuntimeOpenError::new(
+                "active workflow definition is invalid: fixture failure",
+            )),
+        )
+        .await;
+        let error = result.err().map(|value| value.to_string());
+        let mutated = root.exists() || database_path.exists();
+        if root.exists() {
+            std::fs::remove_dir_all(&root).expect("remove invalid-workflow fixture root");
+        }
+
+        assert_eq!(
+            error.as_deref(),
+            Some("active workflow definition is invalid: fixture failure")
+        );
+        assert!(
+            !mutated,
+            "workflow rejection must not create database bytes"
+        );
     }
 
     #[tokio::test]
