@@ -21,9 +21,11 @@ check-policy classification, conformance evidence, and current documentation.
 The initiative does not:
 
 - change Project/Initiative/Sequence/Cycle/Task paths or add a hierarchy level;
-- turn sprawl opportunities into findings, issues, tasks, cycles, or authorized
-  implementation;
-- let sprawl revise scope, planning, correctness receipts, or accepted source;
+- let a reviewer or sprawl result turn opportunities into findings, issues,
+  tasks, cycles, initiatives, or authorized implementation;
+- let sprawl itself revise scope, planning, correctness receipts, or accepted
+  source; the coordinator may separately author reviewed remediation planning
+  within the current project as specified by P13-S04.2;
 - add the initiative-closing version action, change publication order, or create
   tags, changelogs, releases, or registry publication;
 - give a reviewer write authority, a commit requirement, or a Git span;
@@ -129,8 +131,8 @@ Submission mapping is exact:
 `REPORT` opportunities are evidence only. They cannot create work, expand the
 initiative, reopen accepted correctness, or authorize source changes. A
 correctness escalation is intake for a corrective planned cycle within the
-existing project/initiative authority; it cannot create a new initiative or
-expand scope by itself.
+current project authority; it cannot create a new initiative or expand scope by
+itself.
 
 For a blocked submission, the existing bounded `summary` input is normalized as
 the exact `result` of a `blocked` sprawl decision. The canonical submission
@@ -158,7 +160,7 @@ action.
 
 The coordinator must use the existing implementation-stage replanning route:
 
-1. author source-backed revisions within the existing project/initiative scope;
+1. choose and author one source-backed remediation placement under P13-S04.2;
 2. publish a replacement immutable planning snapshot through the existing
    planning publication command;
 3. let the existing `replanning_requested` transition select `planning_review`;
@@ -168,22 +170,59 @@ The coordinator must use the existing implementation-stage replanning route:
 6. obtain a new initiative review before the replacement sprawl action can be
    selected.
 
-Publishing the replacement snapshot atomically invalidates the escalated result,
-its returned action, and dependent project review. Planning acceptance uses the
-existing reconciliation rules to preserve unaffected execution and reseed every
-invalidated action with a fresh generation. A replacement sprawl action is
-ineligible until the replacement snapshot is accepted and its exact
-same-initiative review is current and accepted. Only the new sprawl generation
-can supply the result that later unlocks project review.
+Publishing the replacement snapshot atomically invalidates the returned action
+and dependent project review while retaining the escalation as current
+remediation-required evidence. Planning acceptance uses the existing
+reconciliation rules to preserve unaffected execution and reseed every
+invalidated action with a fresh generation. Only a later accepted sprawl result
+that closes the exact remediation binding under P13-S04.2 can resolve the
+escalation and contribute to project-review eligibility.
 
 The replacement snapshot must differ in immutable selected revision authority
-and must remain inside the existing project/initiative scope. An identical or
-scope-expanding candidate is rejected by existing planning validation; the
-sprawl verdict itself cannot allocate a path or create a new initiative. Retry
-replays the same escalation receipt without another event. Direct reopen,
-planning reconciliation, purge, and projection rebuild reproduce the same
-current/escalated/invalidated result and action state. If valid corrective
-planning cannot be authored, the escalation remains the explicit blocker.
+and remain inside the current project. An identical or cross-project candidate
+is rejected; the sprawl verdict itself cannot allocate a path or create an
+initiative. Retry replays the same escalation receipt without another event.
+Direct reopen, planning reconciliation, purge, and projection rebuild reproduce
+the same current/escalated/remediation-pending/resolved result and action state.
+If valid corrective planning cannot be authored, the escalation remains the
+explicit blocker.
+
+### P13-S04.2 Coordinator-owned remediation placement
+
+The coordinator, not the reviewer, chooses exactly one remediation placement in
+the replacement planning proposal:
+
+| Placement | Authority and closure |
+| --- | --- |
+| Revise the existing initiative | Author reviewed corrective cycles/tasks under the source initiative. Its later accepted replacement sprawl result resolves the escalation. |
+| Add a remediation initiative | Allocate one new initiative under the same current project through normal coordinator planning, then author and review its bounded cycles/tasks. Its accepted initiative review and later accepted sprawl result resolve the source escalation. |
+
+The planning proposal carries a typed remediation binding from the exact
+escalated sprawl result identity and digest to the chosen initiative path. For a
+new initiative, the path must be newly allocated by the normal hierarchy
+authority, belong to the same project, and appear in the replacement snapshot;
+the binding creates no work until planning review accepts that snapshot. A
+reviewer cannot choose or mutate the binding.
+
+Planning review rejects a missing, duplicate, stale, cross-project, unselected,
+or multiply targeted binding. Acceptance makes the binding current, keeps
+project review ineligible, and seeds only the ordinary actions implied by the
+accepted planning snapshot. The target initiative then completes its normal
+tasks, cycle reviews, initiative review, and sprawl review.
+
+The target sprawl prompt freezes the source escalation result and remediation
+binding as prior evidence. `CLEAN` or `REPORT` on that target atomically records
+the target result and marks the source escalation resolved by its exact result
+identity. `REPORT_WITH_ESCALATIONS` carries or replaces the unresolved evidence
+under a new result; `BLOCKED` resolves nothing. Project review requires every
+initiative's ordinary accepted sprawl evidence plus no unresolved escalation or
+remediation binding. A resolution chain must be acyclic, remain inside one
+project, and terminate at a current accepted sprawl result.
+
+Adding a remediation initiative does not reopen, revise, or erase the source
+initiative's correctness receipt. It is a coordinator-authored, planning-reviewed
+project decision justified by durable sprawl evidence, not reviewer-driven scope
+expansion.
 
 ## P13-S05 Frozen authority and profile routing
 
@@ -228,6 +267,9 @@ hygiene and post-publication `cargo clean` rules.
 - A stage-owned sprawl-result projection exposes at most one current result per
   sprawl action generation, distinguishes accepted, escalated, blocked, and
   invalidated currentness, and rebuilds only from the append-only event.
+- Remediation bindings and resolution links are append-only, project-local,
+  acyclic, retry-safe, and rebuildable; project eligibility fails closed on a
+  missing, stale, ambiguous, unresolved, or cross-project link.
 - Projection rebuild, retry, reopen, purge, and historical validation reproduce
   or reject the same sprawl state deterministically.
 - Dashboard/status surfaces classify the action as initiative-scoped sprawl,
@@ -253,6 +295,8 @@ generated product artifact is introduced.
 | Sprawl `CLEAN` | durable accepted result; project may proceed when all peers pass |
 | Sprawl `REPORT` | durable accepted opportunities; no work or Git authority |
 | Sprawl escalations | durable current escalation; returned action cannot be retried; replacement snapshot enters existing planning review and invalidates/reseeds sprawl |
+| Existing-initiative remediation | reviewed replacement planning; later accepted same-initiative sprawl resolves the source escalation |
+| New-initiative remediation | coordinator allocates it under the same project; planning review accepts the binding; its accepted initiative and sprawl reviews resolve the source escalation |
 | Sprawl blocked | no project selection; canonical blocked result and exact summary bytes retained |
 | Wrong report kind/stage | invalid input; no mutation |
 | Same retry | byte-identical receipt; no duplicate event |
@@ -271,13 +315,15 @@ P13 is complete when source and transport evidence prove:
    order and all generic consumers derive its stage identity from that row;
 2. per-initiative ordering and all-initiative project gating cannot be bypassed;
 3. every verdict has the exact durable, replayable, fail-closed behavior above;
-4. profile/check routing selects the sprawl role and both established Clippy
+4. both remediation placements are planning-reviewed, project-local,
+   non-bypassable, and close only through accepted sprawl evidence;
+5. profile/check routing selects the sprawl role and both established Clippy
    policies without adding full closure gates;
-5. initiative correctness receipts and finding lineage remain unchanged;
-6. no sprawl path creates a Git span, while the worker control still does;
-7. direct reopen, replanning, replay, rebuild, purge, dashboard, MCP schemas, and
+6. initiative correctness receipts and finding lineage remain unchanged;
+7. no sprawl path creates a Git span, while the worker control still does;
+8. direct reopen, replanning, replay, rebuild, purge, dashboard, MCP schemas, and
    conformance remain deterministic;
-8. all changed current documentation agrees with source and no installed skill,
+9. all changed current documentation agrees with source and no installed skill,
    `no-mcp/`, raw parser, dependency, feature, version, MSRV, or unsafe boundary
    changes.
 
