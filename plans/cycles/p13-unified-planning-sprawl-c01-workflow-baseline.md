@@ -4,7 +4,7 @@
 
 - Cycle ID: `P13-C01`
 - Owning repository: `PISCT`
-- Status: `reviewed`
+- Status: `in_progress`
 - Cycle base: `8ffeeb70b6dcecca7035db2ecb20cef0813c83db`
 - Reviewed specification: `plans/specs/p13-initiative-sprawl-review.md`
 - Specification revision: normalized SHA-256 `07ad4bdd487a9368d2105a2cd8f8b3e07f2795c2c35b7e3e16e4acbb7856ccd6`, committed at `f68a20d2c9284f97c59cda4e61971f66d3bbf0f1`
