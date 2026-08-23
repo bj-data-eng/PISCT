@@ -75,8 +75,9 @@ a contract.
 
 ## 5. Rust Modeling Standard
 
-This section applies only to Rust modeling work. Load the optional
-`$pisct:rust-modeling` guidance for the complete model procedure.
+This section applies only to Rust modeling work. An active workflow, worker, or
+investigation loads `rust-modeling-guide.md` directly for the complete model
+procedure. `$pisct:rust-modeling` is only the standalone entry point.
 
 Types name ownership, phase, invariants, and allowed behavior; they are not merely storage.
 

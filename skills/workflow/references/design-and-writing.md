@@ -134,7 +134,7 @@ reference, handoff, or other repository-owned documentation:
 
 Do not dispatch an independent reviewer for these repository documents.
 Structured project, initiative, sequence, cycle, and task documents live in the
-coordination plane and receive their path-selected planning review under
-`canonical-gate.md`. A repository document changed inside an implementation
+coordination plane and receive their path-selected review under
+`planning-gate.md`. A repository document changed inside an implementation
 range is reviewed as part of that range. Any material edit requires rerunning the
 applicable deterministic checks.

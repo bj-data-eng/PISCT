@@ -57,8 +57,9 @@ Change the smallest canonical files that can produce the required decisions.
   `skills/workflow/SKILL.md`.
 - Put role-local triggers and rules in the smallest focused skill that owns them.
 - Put engineering policy in [`invariants.md`](invariants.md).
-- Put execution state transitions in
-  [`canonical-gate.md`](canonical-gate.md).
+- Put each coordinator transition in its exact planning, implementation,
+  publication, closure, or integration gate; never recombine phase procedures
+  into one always-loaded reference.
 - Put the shared correctness-review evidence and finding contract in
   [`review-protocol.md`](review-protocol.md). Put each review rubric directly in
   its exact role skill; keep the mechanical-opportunity contract in
@@ -76,10 +77,12 @@ Change the smallest canonical files that can produce the required decisions.
   the coordinator envelope.
 
 Keep references one explicit relative path from their invoking `SKILL.md`.
-Retain a reference only when it excludes material from a valid invocation or is
-shared unchanged by multiple direct consumers. A skill must not invoke another
-skill merely to reach its reference. Do not introduce a runtime dependency on
-Superpowers or another general development workflow.
+Retain a reference only when it excludes material from a valid invocation, is
+shared unchanged by multiple direct consumers, is an independently reusable
+template/schema, or is a substantial multi-mode procedure whose source boundary
+materially improves maintenance. A skill must not invoke another skill merely to
+reach its reference. Do not introduce a runtime dependency on Superpowers or
+another general development workflow.
 
 ## 5. Forward And Non-Regression Trace
 
@@ -115,8 +118,9 @@ Run all applicable checks:
    read-only parent, leaf, and instruction-reviewer roles despite
    command-capable reviewer sandboxes;
 5. resolve every local path referenced by every `SKILL.md` and every direct
-   reference; reject an unconditional one-consumer reference and any skill hop
-   whose only effect is loading another file;
+   reference; reject an unconditional one-consumer reference without one of the
+   explicit template/schema or substantial multi-mode justifications above, and
+   reject any skill hop whose only effect is loading another file;
 6. validate existing bundled resources with already-installed, non-mutating tools;
 7. scan all skills for unresolved placeholders, stale filenames, copied external
    workflow dependencies, contradictory authority claims, and duplicated

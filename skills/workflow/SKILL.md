@@ -25,11 +25,14 @@ decision; mutable task data comes from frozen coordination prompt envelopes.
 3. Inspect status only in scoped repositories and preserve unrelated work. If it
    cannot be isolated, stop with exact evidence.
 4. Because this skill triggers only complete delivery or cross-repository
-   integration, load `references/invariants.md` and
-   `references/canonical-gate.md` as its base references. Load
-   `references/design-and-writing.md` for planning or instruction work and
-   `references/handoff-contracts.md` for cross-repository transfer only when the
-   current transition requires them.
+   integration, load `references/invariants.md` as its shared base. Load only the
+   current transition reference: `references/planning-gate.md`,
+   `references/implementation-gate.md`, `references/publication-gate.md`,
+   `references/closure-gate.md`, or `references/integration-gate.md`. Add
+   `references/design-and-writing.md` for planning or instruction writing,
+   `references/handoff-contracts.md` for a cross-repository payload, and
+   `references/skill-maintenance.md` for instruction-system edits only when that
+   exact work begins. Never preload a later phase.
 5. Start from the canonical project or bounded action path. Turso documents and
    immutable revisions are semantic authority; generated `plans/Pxx-*` files are
    deterministic Git projection only. Git remains source-history authority.
@@ -93,8 +96,8 @@ unresolved finding.
 - Repository-guide creation or normalization:
   `$pisct:agents-template`.
 
-Beyond this complete workflow's two base references, load only coordinator-owned
-references named by the current transition. Child workers and reviewers load
+Beyond this complete workflow's shared invariant reference, load only the one
+coordinator-owned phase reference named by the current transition. Child workers and reviewers load
 their own role references; the coordinator never preloads their debugging,
 testing, protocol, or rubric material. A standalone focused route loads only the
 references named by its focused skill.
@@ -200,10 +203,9 @@ checks, or conversation polling, and never reuse a completed identity.
 
 ## Completion
 
-Follow `references/canonical-gate.md` through planning review, implementation,
-task and containing boundary reviews, initiative review, project review,
-deterministic plan generation, and externally authorized
-publication. Publication must land the reviewed range on authority `main`, run
+Advance through the exact phase references above: planning, implementation and
+review, publication, initiative closure, and integration when applicable.
+Publication must land the reviewed range on authority `main`, run
 the required checks there, push without rewriting history, read the remote back,
 and prove the expected local and remote state.
 
