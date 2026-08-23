@@ -15,7 +15,10 @@ workspace topology, or integration model.
 - Use this skill only for an `AGENTS.md` in the explicitly scoped repository.
 - Do not edit source, manifests, planning, generated artifacts, plugin policy,
   or another repository unless separately authorized.
-- Use `$pisct:git-commits` when the authorized workflow requires a commit.
+- When the caller authorizes a commit, load
+  `../git-commits/references/commit-convention.md` directly, validate the exact
+  message with `commit_validate` before and after creation, and return Git
+  readback. This skill does not itself grant commit authority.
 
 ## Procedure
 

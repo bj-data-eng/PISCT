@@ -28,8 +28,10 @@ or implement an opportunity.
    initiative Git evidence, repository basis, checks, constraints, and return
    contract.
 3. Read repository policy, the complete owning repository, and the accepted final
-   source. Read `../clippy/references/policy-maintenance.md` only for Required,
-   Advisory, Disabled, Pending, and review-marker meaning.
+   source. Apply these settled lint meanings directly: Required diagnostics are
+   invariant violations; Advisory diagnostics require inspection and either a
+   correction or one narrowly reasoned `#[expect]` review marker; Disabled lints
+   do not run in their named scope; Pending classification blocks adoption.
 4. Call `reviewer_verify` with the exact path, generation, and context digest for
    bounded evidence.
 
@@ -57,8 +59,10 @@ with another fresh leaf.
 
 Run the accepted warning-denied Required Clippy check. Any diagnostic is a
 correctness escalation. Run the adopted non-denying Advisory check when present
-and inspect every diagnostic and affected review marker. Lint output, physical
-size, or a marker alone is never an opportunity.
+and inspect every diagnostic and affected review marker. A review marker is one
+narrowly scoped Rust `#[expect(clippy::lint_name, reason = "...")]`; `allow` is
+not a policy substitute. Lint output, physical size, or a marker alone is never
+an opportunity.
 
 An unsafe construct, failed Required check, stale or unsupported marker, source
 suppression used as policy, or correctness, safety, persistence, concurrency,

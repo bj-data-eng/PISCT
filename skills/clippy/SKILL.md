@@ -74,9 +74,9 @@ the complete applicable procedure:
 
 Ordinary implementation remains governed by `$pisct:worker`.
 Correctness review remains governed by the exact role-specific PISCT review
-skill. Whole-repository
-mechanical judgment remains governed by `$pisct:sprawl-review`; it
-consults the reference only for lint-class and review-marker meaning.
+skill. Whole-repository mechanical judgment remains governed by
+`$pisct:sprawl-review`, which owns the small lint vocabulary it needs and does
+not load this skill or its maintenance procedure.
 
 ## Require Exact Evidence
 

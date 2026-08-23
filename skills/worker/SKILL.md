@@ -20,9 +20,10 @@ Implement exactly one canonical action path in its owning repository.
    source, tests, and local guidance. Load
    `../workflow/references/invariants.md`; for defects also load
    `../workflow/references/debugging.md`; whenever behavior or tests change,
-   load `../workflow/references/testing.md`. Use
-   `$pisct:rust-modeling` when the envelope requires Rust model or API
-   work.
+   load `../workflow/references/testing.md`. When the envelope requires Rust
+   model or API work, load
+   `../workflow/references/rust-modeling-guide.md` directly rather than invoking
+   another skill.
 4. Confirm the worktree, base, status, and write scope match the envelope before
    editing. The exact enforced roots are
    `repository_basis.authorized_write_paths`; never infer or widen them from the
@@ -59,9 +60,10 @@ Implement exactly one canonical action path in its owning repository.
    accepted-tree bounded evidence. It is read-only and does not persist state.
 6. Inspect status, diff, and changed-file inventory. Remove only
    assignment-created residue.
-7. Compose and validate the message with `$pisct:git-commits`, create one
-   logical commit unless the envelope requires a focused correction commit, and
-   validate Git readback. Do not push.
+7. Load `../git-commits/references/commit-convention.md`, compose the exact
+   message, call `commit_validate`, create one logical commit unless the envelope
+   requires a focused correction commit, read the message and object back from
+   Git, and call `commit_validate` again. Do not push.
 
 Return exactly the frozen envelope's return contract, including its verification
 evidence and blocker field. Do not add coordination fields or reconstruct Git

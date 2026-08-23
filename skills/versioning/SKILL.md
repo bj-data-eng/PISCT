@@ -64,9 +64,10 @@ exactly equal the version source named by repository policy.
    intended package, lockfile, and plugin version that applies.
 5. Run every frozen check and `coordinator_verify`. Require a clean diff limited
    to the authorized version files.
-6. Compose and validate one `build(release): set version <next-version>` message
-   through `$pisct:git-commits`, create the commit, and validate Git
-   readback.
+6. Load `../git-commits/references/commit-convention.md` directly. Compose
+   `build(release): set version <next-version>`, call `commit_validate`, create
+   the commit, read its exact message and object back from Git, and call
+   `commit_validate` again.
 7. Return the exact frozen contract. The coordinator calls
    `coordinator_submit`, which derives the version span and initiative evidence
    from the reserved worktree, then performs the separately attested publication

@@ -27,9 +27,7 @@ decision; mutable task data comes from frozen coordination prompt envelopes.
 4. Because this skill triggers only complete delivery or cross-repository
    integration, load `references/invariants.md` and
    `references/canonical-gate.md` as its base references. Load
-   `references/debugging.md` for defects, `references/testing.md` whenever
-   implementation changes behavior or tests,
-   `references/design-and-writing.md` for planning or instruction work, and
+   `references/design-and-writing.md` for planning or instruction work and
    `references/handoff-contracts.md` for cross-repository transfer only when the
    current transition requires them.
 5. Start from the canonical project or bounded action path. Turso documents and
@@ -68,12 +66,14 @@ unresolved finding.
 ## Route Focused Work
 
 - Read-only explanation: `$pisct:investigation`.
-- Defect diagnosis: `$pisct:investigation` plus
-  `references/debugging.md`; remain read-only until its root-cause gate closes.
+- Defect diagnosis: `$pisct:investigation`; that focused skill alone loads
+  `references/debugging.md` and remains read-only until its root-cause gate
+  closes.
 - Plane status, document, action, prompt, verification, generation, dashboard,
   or authorized administration: `$pisct:coordination`.
-- Rust type, API, state, ownership, conversion, or error modeling:
-  `$pisct:rust-modeling`.
+- Rust type, API, state, ownership, conversion, or error modeling inside this
+  workflow: load `references/rust-modeling-guide.md` directly. Use
+  `$pisct:rust-modeling` only as the standalone entry point.
 - One implementation, focused fix, or authorized diagnostic assignment:
   `pisct-worker` governed by `$pisct:worker`.
 - Planning, task, holistic, integration-root, adjudication, or instruction
@@ -85,7 +85,10 @@ unresolved finding.
 - Completed-initiative whole-repository mechanical review:
   `pisct-sprawl-reviewer` governed by `$pisct:sprawl-review`.
 - Initiative-closing SemVer transition: `$pisct:versioning`.
-- Commit message work: `$pisct:git-commits`.
+- Standalone commit-message work: `$pisct:git-commits`. For a
+  coordinator-authored commit inside this workflow, load
+  `../git-commits/references/commit-convention.md` directly and use
+  `commit_validate` before creation and after Git readback.
 - Clippy policy work: `$pisct:clippy`.
 - Repository-guide creation or normalization:
   `$pisct:agents-template`.
@@ -179,8 +182,10 @@ checks, or conversation polling, and never reuse a completed identity.
 - Use test-first RED/GREEN evidence for behavior changes. Pure documentation,
   generated output, and mechanical configuration use their authoritative
   deterministic check.
-- Use `$pisct:git-commits` for every authored commit. Do not bypass
-  hooks, rewrite published history, force-push, or infer publication authority.
+- For every coordinator-authored commit, load
+  `../git-commits/references/commit-convention.md` directly. Do not bypass hooks,
+  rewrite published history, force-push, or infer publication authority. Use
+  `commit_validate` before creation and after Git readback.
 - Do not ask the user to choose routine branch, merge, pull-request, commit, or
   cleanup options. Use the plane-selected canonical transition automatically;
   routine Git preferences are not blockers.
