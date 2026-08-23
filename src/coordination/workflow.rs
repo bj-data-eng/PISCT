@@ -872,7 +872,8 @@ impl WorkflowDefinition {
 
         let mut by_stage = BTreeMap::new();
         for stage in &stages {
-            debug_assert!(by_stage.insert(stage.stage, stage).is_none());
+            let previous = by_stage.insert(stage.stage, stage);
+            debug_assert!(previous.is_none());
         }
         for stage in &stages {
             if !by_stage.contains_key(&stage.active_project_stage) {
@@ -2179,6 +2180,12 @@ mod tests {
         )
         .expect_err("invalid model must be rejected");
         assert!(expected(&error), "unexpected error: {error:?}");
+    }
+
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn optimized_build_validates_active_workflow() {
+        active_workflow().expect("compiled production workflow must validate in optimized builds");
     }
 
     #[test]
