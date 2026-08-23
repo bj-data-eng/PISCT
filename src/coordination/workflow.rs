@@ -192,14 +192,7 @@ struct DefinitionStageId(&'static str);
 
 impl DefinitionStageId {
     fn from_authored(value: AuthoredStageId) -> Option<Self> {
-        if LifecycleStage::from_authored(value).is_some() {
-            return Some(Self(value.as_str()));
-        }
-        #[cfg(test)]
-        if value.as_str() == "fixture_boundary_review" {
-            return Some(Self(value.as_str()));
-        }
-        None
+        valid_identifier(value.as_str()).then_some(Self(value.as_str()))
     }
 
     const fn from_lifecycle(value: LifecycleStage) -> Self {
@@ -2131,51 +2124,58 @@ mod tests {
 
     #[test]
     fn workflow_definition_normalizes_private_fixture_ids_and_rejects_invalid_authored_ids() {
-        let fixture_id = AuthoredStageId::new("fixture_boundary_review");
-        let mut inserted = two_stage_authored_fixture();
-        inserted.stages.insert(
-            1,
-            AuthoredStageDefinition {
-                stage: fixture_id,
-                active_project_stage: fixture_id,
-                engine_primitive: EnginePrimitive::BoundaryReview,
-                action: action(
-                    Activation::AcceptedPlanningSnapshot,
-                    TargetSelector::EveryCycle,
-                    CoordinationRole::Reviewer,
-                    ActionKind::Review,
-                    6,
-                    DependencySelector::DescendantTasks,
-                ),
-                review_kind: ReviewKind::Boundary,
-                submission_policy: SubmissionPolicy::NormalRelease,
-                invalidation_class: InvalidationClass::Boundary,
-                terminal: false,
-            },
-        );
-        inserted.transitions[2].destination = AuthoredTransitionDestination::Stage(fixture_id);
-        inserted.transitions.push(AuthoredTransitionDefinition {
-            source: AuthoredTransitionSource::Stage(fixture_id),
-            trigger: TransitionTrigger::StageAccepted,
-            predicate: AuthoredTransitionPredicate::AllActiveActionsAccepted,
-            destination: AuthoredTransitionDestination::Stage(authored_stage(
-                LifecycleStage::Complete,
-            )),
-            recovery: false,
-        });
+        for fixture_id in [
+            AuthoredStageId::new("fixture_boundary_review"),
+            AuthoredStageId::new("fixture_release_review"),
+        ] {
+            let mut inserted = two_stage_authored_fixture();
+            inserted.stages.insert(
+                1,
+                AuthoredStageDefinition {
+                    stage: fixture_id,
+                    active_project_stage: fixture_id,
+                    engine_primitive: EnginePrimitive::BoundaryReview,
+                    action: action(
+                        Activation::AcceptedPlanningSnapshot,
+                        TargetSelector::EveryCycle,
+                        CoordinationRole::Reviewer,
+                        ActionKind::Review,
+                        6,
+                        DependencySelector::DescendantTasks,
+                    ),
+                    review_kind: ReviewKind::Boundary,
+                    submission_policy: SubmissionPolicy::NormalRelease,
+                    invalidation_class: InvalidationClass::Boundary,
+                    terminal: false,
+                },
+            );
+            inserted.transitions[2].destination = AuthoredTransitionDestination::Stage(fixture_id);
+            inserted.transitions.push(AuthoredTransitionDefinition {
+                source: AuthoredTransitionSource::Stage(fixture_id),
+                trigger: TransitionTrigger::StageAccepted,
+                predicate: AuthoredTransitionPredicate::AllActiveActionsAccepted,
+                destination: AuthoredTransitionDestination::Stage(authored_stage(
+                    LifecycleStage::Complete,
+                )),
+                recovery: false,
+            });
 
-        let normalized = WorkflowDefinition::validate(
-            inserted.definition_id,
-            inserted.stages,
-            inserted.transitions,
-        )
-        .expect("private fixture stage is a valid static definition ID");
-        let fixture_stage =
-            DefinitionStageId::from_authored(fixture_id).expect("static fixture ID");
-        assert!(normalized.stage_by_id(fixture_stage).is_some_and(|row| {
-            row.active_project_stage == row.stage
-                && row.engine_primitive == EnginePrimitive::BoundaryReview
-        }));
+            let normalized = WorkflowDefinition::validate(
+                inserted.definition_id,
+                inserted.stages,
+                inserted.transitions,
+            )
+            .expect("private fixture stage is a valid static definition ID");
+            let fixture_stage =
+                DefinitionStageId::from_authored(fixture_id).expect("static fixture ID");
+            assert_eq!(fixture_stage.lifecycle_stage(), None);
+            assert!(normalized.stage_by_id(fixture_stage).is_some_and(|row| {
+                row.active_project_stage == row.stage
+                    && row.engine_primitive == EnginePrimitive::BoundaryReview
+            }));
+        }
+
+        let fixture_id = AuthoredStageId::new("fixture_boundary_review");
 
         let removed = two_stage_authored_fixture();
         let normalized = WorkflowDefinition::validate(
@@ -2191,7 +2191,7 @@ mod tests {
                 .all(|row| row.stage.as_str() != fixture_id.as_str())
         );
 
-        for invalid in ["Invalid", "fixture_missing"] {
+        for invalid in ["Invalid", "fixture__missing"] {
             let mut definition = two_stage_authored_fixture();
             definition.stages[0].stage = AuthoredStageId::new(invalid);
             assert!(matches!(
