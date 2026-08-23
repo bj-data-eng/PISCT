@@ -3861,6 +3861,15 @@ fn direct_reopen_affected_paths(path: &HierarchyPath) -> BTreeSet<HierarchyPath>
     affected
 }
 
+fn direct_reopen_action_is_affected(
+    workflow: &WorkflowDefinition,
+    affected_paths: &BTreeSet<HierarchyPath>,
+    target_path: &HierarchyPath,
+    stage: WorkflowStage,
+) -> bool {
+    affected_paths.contains(target_path) && workflow.action_participates_in_direct_reopen(stage)
+}
+
 async fn reject_changed_direct_reopen_retry(
     connection: &Connection,
     lookup: &DirectReopenReceiptLookup,
@@ -4032,21 +4041,18 @@ async fn prepare_direct_reopen_receipt(
         )?);
     }
 
+    let workflow = active_workflow()
+        .map_err(|error| LifecycleError::Corrupt(format!("invalid active workflow: {error}")))?;
     let mut affected_actions = read_actions(connection, workspace_id, &project)
         .await?
         .into_iter()
         .filter(|action| {
-            affected_paths.contains(&action.target_path)
-                && (matches!(
-                    action.stage,
-                    LifecycleStage::Implementation
-                        | LifecycleStage::TaskReview
-                        | LifecycleStage::HolisticCycleReview
-                        | LifecycleStage::InitiativeReview
-                        | LifecycleStage::ProjectReview
-                        | LifecycleStage::GeneratedPlanningSnapshot
-                        | LifecycleStage::AuthorizedPublication
-                ))
+            direct_reopen_action_is_affected(
+                workflow,
+                &affected_paths,
+                &action.target_path,
+                action.stage.into(),
+            )
         })
         .collect::<Vec<_>>();
     affected_actions.sort_by(action_order);
@@ -14445,6 +14451,26 @@ mod declarative_workflow_tests {
                 .expect("fixture lifecycle-stage schema")["enum"],
             serde_json::json!(["implementation", "complete"]),
         );
+    }
+
+    #[test]
+    fn definition_owned_non_planning_action_drives_direct_reopen_selection() {
+        let workflow = declarative_consumer_fixture(true);
+        let task = HierarchyPath::parse("P01/I01/S01/C01/T01").expect("task path");
+        let cycle = task.parent().expect("task has a cycle");
+        let boundary = workflow
+            .stage_named("fixture_boundary_review")
+            .expect("inserted boundary stage")
+            .stage();
+        let affected_paths = direct_reopen_affected_paths(&task);
+
+        assert!(direct_reopen_action_is_affected(
+            &workflow,
+            &affected_paths,
+            &cycle,
+            boundary,
+        ));
+        assert!(LifecycleStage::parse(boundary.as_str()).is_err());
     }
 
     #[test]

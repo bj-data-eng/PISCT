@@ -1076,6 +1076,17 @@ impl WorkflowDefinition {
     }
 
     #[must_use]
+    pub(super) fn action_participates_in_direct_reopen(&self, stage: WorkflowStage) -> bool {
+        self.stage_named(stage.as_str()).is_some_and(|definition| {
+            definition.action.is_some()
+                && !matches!(
+                    definition.invalidation_class,
+                    InvalidationClass::None | InvalidationClass::Planning
+                )
+        })
+    }
+
+    #[must_use]
     pub(super) fn transition_destination(
         &self,
         source: WorkflowTransitionSource,
