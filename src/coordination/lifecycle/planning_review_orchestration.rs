@@ -817,6 +817,14 @@ impl CoordinationStore {
                     Ok(decision.result)
                 }
                 SubmissionOutcome::Accepted => {
+                    require_current_planning_candidate_authority(
+                        &transaction,
+                        workspace_id,
+                        &project_path,
+                        &candidate_snapshot,
+                        planning_state.accepted.is_some(),
+                    )
+                    .await?;
                     let reconciliation = match planning_state.accepted.as_ref() {
                         Some(accepted) => {
                             prepare_planning_reconciliation(

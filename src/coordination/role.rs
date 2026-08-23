@@ -2866,6 +2866,16 @@ pub enum PlanningSessionStateInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct PlanningReopenAuthorityView {
+    pub receipt_id: String,
+    pub result_digest: String,
+    pub selected_path: String,
+    pub selected_generation: u64,
+    pub closure_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PlanningSessionView {
     pub session_id: String,
     pub project_path: String,
@@ -2877,6 +2887,8 @@ pub struct PlanningSessionView {
     pub candidate_snapshot: Option<SnapshotBasisView>,
     pub repository_basis_digest: String,
     pub allocation_cursor: u64,
+    #[schemars(required)]
+    pub reopen_authority: Option<Box<PlanningReopenAuthorityView>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]

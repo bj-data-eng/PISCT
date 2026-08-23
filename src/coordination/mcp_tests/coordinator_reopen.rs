@@ -33,6 +33,38 @@ fn request(path: &str, expected_generation: u64) -> CoordinatorReopenRequest {
     }
 }
 
+#[tokio::test]
+async fn completed_project_planning_prompt_requires_current_direct_reopen() {
+    let (store, workspace, project, repository, _actor) = completed_fixture(1).await;
+    let service = self::service(store.clone());
+    let repository_path = repository.path().canonicalize().expect("repository path");
+    let before = durable_state(&store, &workspace).await;
+
+    service
+        .coordinator_prompt(
+            Parameters(CoordinatorPromptRequest::Planning {
+                path: project.to_string(),
+            }),
+            CallerMetadata::for_worktree(&repository_path),
+        )
+        .await
+        .expect_err("completed project needs exact direct-reopen authority");
+
+    assert_eq!(
+        durable_state(&store, &workspace).await,
+        before,
+        "rejected planning prompt must not mutate the ledger or projections"
+    );
+    assert!(
+        store
+            .planning_session_view(&workspace, &project)
+            .await
+            .expect("planning session readback")
+            .is_none(),
+        "rejected prompt must not open a planning session"
+    );
+}
+
 fn raw_meta(repository: &std::path::Path) -> serde_json::Value {
     serde_json::json!({
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -262,13 +294,13 @@ pub(crate) async fn verify_changed_occupied_reopen_retry_is_coordination_rejecte
 }
 
 #[tokio::test]
-async fn reconciliation_reallocates_remaining_work_without_reparenting_materialized_paths() {
+async fn direct_reopen_reconciliation_allows_selected_task_and_ancestor_changes() {
     use crate::coordination::{
         command_boundary::{CoordinationCommandBoundary, PublishDocumentRevision},
         role::{
             CoordinatorCreateReference, CoordinatorEditRequest, CoordinatorPromptRequest,
             CoordinatorPublishOperation, CoordinatorPublishRequest, DocumentEditInput,
-            DocumentReadRequest, SectionKindInput, SequenceEditInput, SubmissionOutcome,
+            DocumentReadRequest, SectionKindInput, SubmissionOutcome,
         },
     };
 
@@ -286,9 +318,7 @@ async fn reconciliation_reallocates_remaining_work_without_reparenting_materiali
     let caller = caller_workspace(&repository_path).await;
     let selected = "P02/I01/S01/C01/T01";
     let sibling = "P02/I01/S01/C01/T02";
-    let new_initiative = "P02/I02";
-    let new_sequence = "P02/I02/S01";
-    let new_cycle = "P02/I02/S01/C01";
+    let ancestor = "P02/I01/S01/C01";
     let before_generations = document_generations(&store, &workspace).await;
     let before_sibling_revision = latest_document_revision(&store, &workspace, sibling).await;
     let selected_identity = entity_identity(&store, &workspace, selected).await;
@@ -349,55 +379,165 @@ async fn reconciliation_reallocates_remaining_work_without_reparenting_materiali
         .await
         .expect("session readback")
         .expect("current direct-reopen session");
+    let reopen_authority = session
+        .reopen_authority
+        .as_ref()
+        .expect("direct-reopen session authority");
+    assert!(!reopen_authority.receipt_id.is_empty());
+    assert_eq!(reopen_authority.selected_path, selected);
+    assert_eq!(
+        reopen_authority.selected_generation,
+        before_generations[selected] + 1
+    );
+    assert_eq!(
+        reopen_authority.closure_paths,
+        vec![
+            "P02".to_owned(),
+            "P02/I01".to_owned(),
+            "P02/I01/S01/C01".to_owned(),
+            selected.to_owned(),
+        ]
+    );
     let guard = CoordinatorCreateReference {
         session_id: session.session_id.clone(),
         project_path: session.project_path.clone(),
         generation: session.generation,
         context_digest: session.context_digest.clone(),
     };
+    store
+        .rebuild_projections()
+        .await
+        .expect("direct-reopen planning-session replay");
+    assert_eq!(
+        store
+            .planning_session_view(&workspace, &project)
+            .await
+            .expect("replayed session readback")
+            .expect("replayed current session"),
+        session,
+        "replay must retain the exact direct-reopen binding"
+    );
+    drop(service);
+    drop(store);
+    let store = CoordinationStore::open_isolated(&database)
+        .await
+        .expect("restart closure-bound planning store");
+    let status = store
+        .lifecycle_status(&workspace, &project)
+        .await
+        .expect("restarted closure-bound status");
+    assert_eq!(
+        status
+            .scope
+            .expect("project status")
+            .planning
+            .session
+            .expect("status planning session"),
+        session,
+        "restart and status must retain the exact direct-reopen binding"
+    );
+    let service = self::service(store.clone());
 
     let boundary = CoordinationCommandBoundary::new(store.clone());
-    let mut cursor = store
-        .workspace_cursor(&workspace)
+    let before_rejected_create = durable_state(&store, &workspace).await;
+    let rejected_create = service
+        .coordinator_create(
+            Parameters(CoordinatorCreateRequest::Allocate {
+                parent: Some(project.to_string()),
+                title: "Out of closure initiative".into(),
+                expected_workspace_cursor: store
+                    .workspace_cursor(&workspace)
+                    .await
+                    .expect("allocation cursor"),
+                authorization: Some(guard.clone()),
+            }),
+            CallerMetadata::for_worktree(&repository_path),
+        )
+        .await;
+    assert!(
+        rejected_create.is_err(),
+        "direct-reopen session must reject new out-of-closure paths"
+    );
+    assert_eq!(
+        durable_state(&store, &workspace).await,
+        before_rejected_create,
+        "rejected out-of-closure allocation must be atomic"
+    );
+    let sibling_document = boundary
+        .read_document(
+            caller.workspace_key(),
+            DocumentReadRequest {
+                path: sibling.into(),
+                offset: None,
+                limit: None,
+                body_limit_bytes: None,
+            },
+        )
         .await
-        .expect("planning allocation cursor");
-    for (parent, title, expected_path) in [
-        ("P02", "Remaining Work", new_initiative),
-        (new_initiative, "Remaining Work Sequence", new_sequence),
-    ] {
-        let created = service
-            .coordinator_create(
-                Parameters(CoordinatorCreateRequest::Allocate {
-                    parent: Some(parent.into()),
-                    title: title.into(),
-                    expected_workspace_cursor: cursor,
-                    authorization: Some(guard.clone()),
-                }),
-                CallerMetadata::for_worktree(&repository_path),
+        .expect("sibling document");
+    let sibling_objective = sibling_document
+        .sections
+        .iter()
+        .find(|section| section.kind == SectionKindInput::Objective)
+        .expect("sibling objective");
+    let before_rejected_edit = durable_state(&store, &workspace).await;
+    let rejected_edit = service
+        .coordinator_edit(
+            Parameters(CoordinatorEditRequest {
+                path: sibling.into(),
+                planning_session: Some(guard.clone()),
+                expected_generation: before_generations[sibling],
+                document_operations: vec![DocumentEditInput::Replace {
+                    section_id: sibling_objective.section_id.clone(),
+                    heading: sibling_objective.heading.clone(),
+                    body: "Forbidden sibling change.".into(),
+                    section_kind: SectionKindInput::Objective,
+                }],
+                dependency_operations: Vec::new(),
+                sequence_operations: Vec::new(),
+                expected_workspace_cursor: None,
+            }),
+            CallerMetadata::for_worktree(&repository_path),
+        )
+        .await;
+    assert!(
+        rejected_edit.is_err(),
+        "direct-reopen session must reject sibling edits"
+    );
+    assert_eq!(
+        durable_state(&store, &workspace).await,
+        before_rejected_edit,
+        "rejected sibling edit must be atomic"
+    );
+    for path in [selected, ancestor] {
+        let document = boundary
+            .read_document(
+                caller.workspace_key(),
+                DocumentReadRequest {
+                    path: path.into(),
+                    offset: None,
+                    limit: None,
+                    body_limit_bytes: None,
+                },
             )
             .await
-            .expect("remaining-work allocation")
-            .0;
-        let CoordinatorCreateResult::Allocated(created) = created else {
-            panic!("ordinary remaining-work allocation returned materialization")
-        };
-        assert_eq!(created.path, expected_path);
-        cursor = created.workspace_cursor;
-    }
-    for path in [new_initiative] {
+            .expect("selected-closure document");
+        let objective = document
+            .sections
+            .iter()
+            .find(|section| section.kind == SectionKindInput::Objective)
+            .expect("selected-closure objective");
+        let expected_generation = document.generation.expect("current document generation");
         service
             .coordinator_edit(
                 Parameters(CoordinatorEditRequest {
                     path: path.into(),
                     planning_session: Some(guard.clone()),
-                    expected_generation: 0,
-                    document_operations: vec![DocumentEditInput::Insert {
-                        parent_section_id: None,
-                        ordinal: 1,
-                        heading: "Objective".into(),
-                        body: format!(
-                            "Allocate remaining work to {new_initiative} through {new_cycle}."
-                        ),
+                    expected_generation,
+                    document_operations: vec![DocumentEditInput::Replace {
+                        section_id: objective.section_id.clone(),
+                        heading: objective.heading.clone(),
+                        body: format!("Reconcile the exact selected closure at {path}."),
                         section_kind: SectionKindInput::Objective,
                     }],
                     dependency_operations: Vec::new(),
@@ -407,117 +547,84 @@ async fn reconciliation_reallocates_remaining_work_without_reparenting_materiali
                 CallerMetadata::for_worktree(&repository_path),
             )
             .await
-            .expect("remaining-work planning document");
+            .expect("selected-closure planning edit");
         boundary
-            .publish_revision_in_workspace(&workspace, PublishDocumentRevision::new(path.into(), 1))
+            .publish_revision_in_workspace(
+                &workspace,
+                PublishDocumentRevision::new(path.into(), expected_generation + 1),
+            )
             .await
-            .expect("remaining-work immutable revision");
+            .expect("fresh selected-closure revision");
     }
-    let declaration: SequenceEditInput = serde_json::from_value(serde_json::json!({
-        "operation": "declare_cycle",
-        "title": "Remaining Work Cycle",
-        "outcome": "Complete the exact remaining work moved from the underestimated materialized cycle",
-        "repository": "pisct",
-        "specification_sections": ["P13-S04.4"],
-        "entry_conditions": ["Prior completed evidence remains retained"],
-        "exit_evidence": ["Remaining work is accepted through planning review"],
-        "handoff": "Materialize the reviewed cycle when it becomes available"
-    }))
-    .expect("remaining-work cycle declaration");
-    service
-        .coordinator_edit(
-            Parameters(CoordinatorEditRequest {
-                path: new_sequence.into(),
-                planning_session: Some(guard.clone()),
-                expected_generation: 0,
-                document_operations: vec![DocumentEditInput::Insert {
-                    parent_section_id: None,
-                    ordinal: 1,
-                    heading: "Objective".into(),
-                    body: format!(
-                        "Allocate remaining work to {new_initiative} through {new_cycle}."
-                    ),
-                    section_kind: SectionKindInput::Objective,
-                }],
-                dependency_operations: Vec::new(),
-                sequence_operations: vec![declaration],
-                expected_workspace_cursor: Some(cursor),
-            }),
-            CallerMetadata::for_worktree(&repository_path),
-        )
-        .await
-        .expect("remaining-work sequence planning");
-    boundary
-        .publish_revision_in_workspace(
-            &workspace,
-            PublishDocumentRevision::new(new_sequence.into(), 1),
-        )
-        .await
-        .expect("remaining-work sequence immutable revision");
-    let document = boundary
-        .read_document(
-            caller.workspace_key(),
-            DocumentReadRequest {
-                path: selected.into(),
-                offset: None,
-                limit: None,
-                body_limit_bytes: None,
-            },
-        )
-        .await
-        .expect("reopened task document");
-    let objective = document
-        .sections
-        .iter()
-        .find(|section| section.kind == SectionKindInput::Objective)
-        .expect("task objective");
-    service
-        .coordinator_edit(
-            Parameters(CoordinatorEditRequest {
-                path: selected.into(),
-                planning_session: Some(guard.clone()),
-                expected_generation: before_generations[selected] + 1,
-                document_operations: vec![DocumentEditInput::Replace {
-                    section_id: objective.section_id.clone(),
-                    heading: objective.heading.clone(),
-                    body: "Reallocate the remaining task through the reopened cycle without changing its materialized path.".into(),
-                    section_kind: SectionKindInput::Objective,
-                }],
-                dependency_operations: Vec::new(),
-                sequence_operations: Vec::new(),
-                expected_workspace_cursor: None,
-            }),
-            CallerMetadata::for_worktree(&repository_path),
-        )
-        .await
-        .expect("direct-reopen planning edit");
-    boundary
-        .publish_revision_in_workspace(
-            &workspace,
-            PublishDocumentRevision::new(selected.into(), before_generations[selected] + 2),
-        )
-        .await
-        .expect("fresh immutable reopened revision");
     let accepted = store
         .latest_snapshot(&workspace, &project)
         .await
         .expect("accepted planning snapshot");
-    let replacement_revision = latest_document_revision(&store, &workspace, selected).await;
-    let mut revisions = accepted
-        .revisions()
-        .iter()
-        .map(|(path, revision)| {
-            if path.to_string() == selected {
-                replacement_revision.clone()
-            } else {
-                revision.to_string()
-            }
-        })
-        .collect::<Vec<_>>();
-    for path in [new_initiative, new_sequence] {
-        revisions.push(latest_document_revision(&store, &workspace, path).await);
+    let mut revisions = Vec::new();
+    for (path, revision) in accepted.revisions() {
+        let path_text = path.to_string();
+        revisions.push(if [selected, ancestor].contains(&path_text.as_str()) {
+            latest_document_revision(&store, &workspace, &path_text).await
+        } else {
+            revision.to_string()
+        });
     }
     revisions.sort();
+    let authority = session
+        .reopen_authority
+        .as_ref()
+        .expect("session reopen authority");
+    let connection = store.database.connect().expect("stale receipt connection");
+    connection
+        .sql_execute(
+            "UPDATE coordination_direct_reopen_currentness_projection
+             SET reopen_receipt_id = 'substituted-direct-reopen-receipt'
+             WHERE workspace_id = ? AND project_path = ?",
+            vec![
+                turso::Value::Text(workspace.to_string()),
+                turso::Value::Text(project.to_string()),
+            ],
+        )
+        .await
+        .expect("substitute direct-reopen receipt");
+    let before_stale_publish = planning_authority_state(&store, &workspace).await;
+    let stale_publish = service
+        .publish(
+            CoordinatorPublishRequest {
+                command: CoordinatorPublishOperation::PlanningSnapshot {
+                    path: project.to_string(),
+                    session_id: guard.session_id.clone(),
+                    generation: guard.generation,
+                    context_digest: guard.context_digest.clone(),
+                    repository_basis_digest: session.repository_basis_digest.clone(),
+                    revisions: revisions.clone(),
+                },
+            },
+            &caller,
+        )
+        .await;
+    assert!(
+        stale_publish.is_err(),
+        "substituted direct-reopen receipt must reject candidate publication"
+    );
+    assert_eq!(
+        planning_authority_state(&store, &workspace).await,
+        before_stale_publish,
+        "stale-receipt publication rejection must be atomic"
+    );
+    connection
+        .sql_execute(
+            "UPDATE coordination_direct_reopen_currentness_projection
+             SET reopen_receipt_id = ?
+             WHERE workspace_id = ? AND project_path = ?",
+            vec![
+                turso::Value::Text(authority.receipt_id.clone()),
+                turso::Value::Text(workspace.to_string()),
+                turso::Value::Text(project.to_string()),
+            ],
+        )
+        .await
+        .expect("restore exact direct-reopen receipt");
     service
         .publish(
             CoordinatorPublishRequest {
@@ -556,6 +663,42 @@ async fn reconciliation_reallocates_remaining_work_without_reparenting_materiali
     submit_outcome(&service, &review, SubmissionOutcome::Completed)
         .await
         .expect("planning review completion");
+    connection
+        .sql_execute(
+            "UPDATE coordination_direct_reopen_currentness_projection
+             SET reopen_receipt_id = 'substituted-direct-reopen-receipt'
+             WHERE workspace_id = ? AND project_path = ?",
+            vec![
+                turso::Value::Text(workspace.to_string()),
+                turso::Value::Text(project.to_string()),
+            ],
+        )
+        .await
+        .expect("substitute reconciliation receipt");
+    let before_stale_reconciliation = planning_authority_state(&store, &workspace).await;
+    let stale_reconciliation = submit_outcome(&service, &review, SubmissionOutcome::Accepted).await;
+    assert!(
+        stale_reconciliation.is_err(),
+        "substituted direct-reopen receipt must reject reconciliation acceptance"
+    );
+    assert_eq!(
+        planning_authority_state(&store, &workspace).await,
+        before_stale_reconciliation,
+        "stale-receipt reconciliation rejection must be atomic"
+    );
+    connection
+        .sql_execute(
+            "UPDATE coordination_direct_reopen_currentness_projection
+             SET reopen_receipt_id = ?
+             WHERE workspace_id = ? AND project_path = ?",
+            vec![
+                turso::Value::Text(authority.receipt_id.clone()),
+                turso::Value::Text(workspace.to_string()),
+                turso::Value::Text(project.to_string()),
+            ],
+        )
+        .await
+        .expect("restore reconciliation receipt");
     submit_outcome(&service, &review, SubmissionOutcome::Accepted)
         .await
         .expect("planning review acceptance");
@@ -583,21 +726,6 @@ async fn reconciliation_reallocates_remaining_work_without_reparenting_materiali
     assert!(
         action_ids_in_event_ledger(&store, &workspace, &completed_evidence).await,
         "accepted implementation evidence remains in the append-only ledger"
-    );
-    let project_identity = entity_identity(&store, &workspace, "P02").await.0;
-    let initiative_identity = entity_identity(&store, &workspace, new_initiative).await;
-    let sequence_identity = entity_identity(&store, &workspace, new_sequence).await;
-    assert_eq!(
-        initiative_identity.1.as_deref(),
-        Some(project_identity.as_str())
-    );
-    assert_eq!(
-        sequence_identity.1.as_deref(),
-        Some(initiative_identity.0.as_str())
-    );
-    assert!(
-        sequence_declaration_exists(&store, &workspace, new_sequence, new_cycle).await,
-        "remaining work must be allocated to the exact new initiative and future cycle"
     );
     let action = store
         .next_action(
@@ -644,6 +772,7 @@ async fn reconciliation_reallocates_remaining_work_without_reparenting_materiali
             .expect("projection after rebuild"),
         before_rebuild
     );
+    drop(connection);
     drop(boundary);
     drop(service);
     drop(store);
@@ -659,7 +788,6 @@ async fn reconciliation_reallocates_remaining_work_without_reparenting_materiali
         latest_document_revision(&restarted, &workspace, sibling).await,
         before_sibling_revision
     );
-    assert!(sequence_declaration_exists(&restarted, &workspace, new_sequence, new_cycle).await);
     restarted
         .purge_workspace(&workspace)
         .await
@@ -673,6 +801,136 @@ async fn reconciliation_reallocates_remaining_work_without_reparenting_materiali
     );
     drop(restarted);
     std::fs::remove_dir_all(root).expect("front-door reconciliation cleanup");
+}
+
+#[tokio::test]
+async fn direct_reopen_candidate_rejects_out_of_closure_revision_atomically() {
+    use crate::coordination::{
+        command_boundary::{CoordinationCommandBoundary, PublishDocumentRevision},
+        role::{
+            CoordinatorCreateReference, CoordinatorEditRequest, CoordinatorPromptRequest,
+            CoordinatorPublishOperation, CoordinatorPublishRequest, DocumentEditInput,
+            DocumentReadRequest, SectionKindInput,
+        },
+    };
+
+    let (store, workspace, project, repository, actor) = completed_fixture(2).await;
+    let repository_path = repository.path().canonicalize().expect("repository path");
+    let service = self::service(store.clone());
+    let caller = caller_workspace(&repository_path).await;
+    let selected = "P02/I01/S01/C01/T01";
+    let sibling = "P02/I01/S01/C01/T02";
+    let generations = document_generations(&store, &workspace).await;
+    store
+        .direct_reopen(&actor, &workspace, request(selected, generations[selected]))
+        .await
+        .expect("direct reopen selected task");
+    service
+        .coordinator_prompt(
+            Parameters(CoordinatorPromptRequest::Planning {
+                path: project.to_string(),
+            }),
+            CallerMetadata::for_worktree(&repository_path),
+        )
+        .await
+        .expect("closure-bound planning prompt");
+    let session = store
+        .planning_session_view(&workspace, &project)
+        .await
+        .expect("session readback")
+        .expect("current closure-bound session");
+    let guard = CoordinatorCreateReference {
+        session_id: session.session_id.clone(),
+        project_path: session.project_path.clone(),
+        generation: session.generation,
+        context_digest: session.context_digest.clone(),
+    };
+    let boundary = CoordinationCommandBoundary::new(store.clone());
+    let sibling_document = boundary
+        .read_document(
+            caller.workspace_key(),
+            DocumentReadRequest {
+                path: sibling.into(),
+                offset: None,
+                limit: None,
+                body_limit_bytes: None,
+            },
+        )
+        .await
+        .expect("sibling document");
+    let sibling_objective = sibling_document
+        .sections
+        .iter()
+        .find(|section| section.kind == SectionKindInput::Objective)
+        .expect("sibling objective");
+    let sibling_generation = sibling_document
+        .generation
+        .expect("sibling document generation");
+    boundary
+        .edit_in_workspace(
+            &workspace,
+            CoordinatorEditRequest {
+                path: sibling.into(),
+                planning_session: None,
+                expected_generation: sibling_generation,
+                document_operations: vec![DocumentEditInput::Replace {
+                    section_id: sibling_objective.section_id.clone(),
+                    heading: sibling_objective.heading.clone(),
+                    body: "Pre-existing sibling draft outside the selected closure.".into(),
+                    section_kind: SectionKindInput::Objective,
+                }],
+                dependency_operations: Vec::new(),
+                sequence_operations: Vec::new(),
+                expected_workspace_cursor: None,
+            },
+        )
+        .await
+        .expect("test-only pre-existing sibling draft");
+    boundary
+        .publish_revision_in_workspace(
+            &workspace,
+            PublishDocumentRevision::new(sibling.into(), sibling_generation + 1),
+        )
+        .await
+        .expect("sibling immutable revision");
+    let accepted = store
+        .latest_snapshot(&workspace, &project)
+        .await
+        .expect("accepted snapshot");
+    let mut revisions = Vec::new();
+    for (path, revision) in accepted.revisions() {
+        revisions.push(if path.to_string() == sibling {
+            latest_document_revision(&store, &workspace, sibling).await
+        } else {
+            revision.to_string()
+        });
+    }
+    revisions.sort();
+    let before = planning_authority_state(&store, &workspace).await;
+    let rejected = service
+        .publish(
+            CoordinatorPublishRequest {
+                command: CoordinatorPublishOperation::PlanningSnapshot {
+                    path: project.to_string(),
+                    session_id: guard.session_id,
+                    generation: guard.generation,
+                    context_digest: guard.context_digest,
+                    repository_basis_digest: session.repository_basis_digest,
+                    revisions,
+                },
+            },
+            &caller,
+        )
+        .await;
+    assert!(
+        rejected.is_err(),
+        "candidate publication must reject an out-of-closure sibling revision"
+    );
+    assert_eq!(
+        planning_authority_state(&store, &workspace).await,
+        before,
+        "out-of-closure candidate rejection must be atomic"
+    );
 }
 
 async fn latest_document_revision(
@@ -699,6 +957,32 @@ async fn latest_document_revision(
         .expect("latest document revision")
         .get::<String>(0)
         .expect("revision path")
+}
+
+async fn planning_authority_state(store: &CoordinationStore, workspace: &WorkspaceId) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "core_cursor": store
+            .core_workspace_cursor(workspace)
+            .await
+            .expect("planning authority core cursor"),
+        "event_count": store.event_count().await.expect("planning authority event count"),
+        "planning": String::from_utf8(
+            store
+                .planning_state_bytes()
+                .await
+                .expect("planning authority projection")
+        )
+        .expect("planning projection UTF-8"),
+        "role": String::from_utf8(
+            store
+                .role_projection_bytes()
+                .await
+                .expect("planning authority role projection")
+        )
+        .expect("role projection UTF-8"),
+        "durable": durable_state(store, workspace).await,
+    }))
+    .expect("planning authority state")
 }
 
 async fn entity_identity(
@@ -785,33 +1069,4 @@ async fn action_ids_in_event_ledger(
         }
     }
     true
-}
-
-async fn sequence_declaration_exists(
-    store: &CoordinationStore,
-    workspace: &WorkspaceId,
-    sequence: &str,
-    cycle: &str,
-) -> bool {
-    let connection = store
-        .database
-        .connect()
-        .expect("sequence declaration connection");
-    let mut rows = connection
-        .sql_query(
-            "SELECT 1 FROM coordination_sequence_declaration_projection
-             WHERE workspace_id = ? AND sequence_path = ? AND cycle_path = ?
-               AND status = 'declared' LIMIT 1",
-            vec![
-                turso::Value::Text(workspace.to_string()),
-                turso::Value::Text(sequence.into()),
-                turso::Value::Text(cycle.into()),
-            ],
-        )
-        .await
-        .expect("sequence declaration lookup");
-    rows.next()
-        .await
-        .expect("sequence declaration row")
-        .is_some()
 }

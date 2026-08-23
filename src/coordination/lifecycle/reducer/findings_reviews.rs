@@ -198,6 +198,29 @@ pub(in crate::coordination::lifecycle) async fn validate_planning_snapshot_accep
     workspace_id: &WorkspaceId,
     accepted: PlanningSnapshotAcceptanceRef<'_>,
 ) -> Result<(), LifecycleError> {
+    let session = super::super::read_current_planning_session(
+        connection,
+        workspace_id,
+        &accepted.action.project_path,
+    )
+    .await?;
+    if let Some(session) = session {
+        if session.state != super::super::PlanningSessionStateInput::CandidateReview
+            || session.candidate_snapshot.as_ref() != Some(accepted.candidate_snapshot)
+        {
+            return Err(LifecycleError::StaleContext);
+        }
+        super::super::require_planning_candidate_within_reopen_authority(
+            connection,
+            workspace_id,
+            &accepted.action.project_path,
+            &session,
+            accepted.candidate_snapshot,
+        )
+        .await?;
+    } else if accepted.prior_accepted_snapshot.is_some() {
+        return Err(LifecycleError::StaleContext);
+    }
     validate_planning_review_action(
         connection,
         workspace_id,

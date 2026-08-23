@@ -81,10 +81,10 @@ use super::{
         ActionInput, ActionStatusView, AssignmentStateInput, AssignmentView,
         ConcernScopeStatusView, DependencyEdgeView, GitOperationKindInput, GitOperationStateInput,
         GitOperationStatusView, LifecycleStageInput, PersistedGateView, PlanningReadbackView,
-        PlanningSessionStateInput, PlanningSessionView, PlanningStatusView,
-        PublicationAttestationStateInput, RecoveryStateInput, RepositoryBasisView,
-        ReservationStatusView, ReviewPageInput, RoleInput, ScopedStatusView, SnapshotBasisView,
-        StatusView, SubmissionOutcome, WorkspaceStatusView,
+        PlanningReopenAuthorityView, PlanningSessionStateInput, PlanningSessionView,
+        PlanningStatusView, PublicationAttestationStateInput, RecoveryStateInput,
+        RepositoryBasisView, ReservationStatusView, ReviewPageInput, RoleInput, ScopedStatusView,
+        SnapshotBasisView, StatusView, SubmissionOutcome, WorkspaceStatusView,
         control_contract::{
             AssignmentStateView, AssignmentSummaryView, CheckoutDisposition,
             CheckoutResultAuthority, CoordinatorNextResult, InvalidatedReviewView,
@@ -1439,6 +1439,59 @@ struct PlanningSessionRecord {
     candidate_snapshot: Option<SnapshotBasis>,
     repository_basis_digest: ContentDigest,
     allocation_cursor: WorkspaceAllocationCursor,
+    reopen_authority: Option<Box<PlanningReopenAuthority>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PlanningReopenAuthority {
+    receipt_id: String,
+    result_digest: ContentDigest,
+    selected_path: HierarchyPath,
+    selected_generation: u64,
+    closure_paths: Vec<HierarchyPath>,
+}
+
+impl PlanningReopenAuthority {
+    pub(super) fn new(
+        receipt_id: String,
+        result_digest: ContentDigest,
+        selected_path: HierarchyPath,
+        selected_generation: u64,
+        mut closure_paths: Vec<HierarchyPath>,
+    ) -> Result<Self, LifecycleError> {
+        closure_paths.sort();
+        if selected_generation == 0
+            || receipt_id.is_empty()
+            || !closure_paths.contains(&selected_path)
+            || closure_paths.windows(2).any(|paths| paths[0] == paths[1])
+        {
+            return Err(LifecycleError::Corrupt(
+                "direct-reopen planning authority has an invalid selected closure".into(),
+            ));
+        }
+        Ok(Self {
+            receipt_id,
+            result_digest,
+            selected_path,
+            selected_generation,
+            closure_paths,
+        })
+    }
+
+    fn allows(&self, path: &HierarchyPath) -> bool {
+        self.closure_paths.binary_search(path).is_ok()
+    }
+
+    fn view(&self) -> PlanningReopenAuthorityView {
+        PlanningReopenAuthorityView {
+            receipt_id: self.receipt_id.clone(),
+            result_digest: self.result_digest.as_str().to_owned(),
+            selected_path: self.selected_path.to_string(),
+            selected_generation: self.selected_generation,
+            closure_paths: self.closure_paths.iter().map(ToString::to_string).collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4196,6 +4249,7 @@ impl CoordinationStore {
         request: CoordinatorReopenRequest,
     ) -> Result<CoordinatorReopenResult, LifecycleError> {
         let command = NormalizedReopenCommand::normalize(request)?;
+        let _planning_transition = self.planning_transition_guard().await;
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
         let transaction = super::transaction_boundary::begin_mutation(
@@ -4690,6 +4744,13 @@ impl CoordinationStore {
                     "planning session belongs to a different repository worktree".into(),
                 ));
             }
+            require_current_planning_reopen_authority(
+                &transaction,
+                workspace_id,
+                project_path,
+                current.reopen_authority.as_deref(),
+            )
+            .await?;
             transaction.commit().await?;
             return Ok(current.view());
         }
@@ -4700,6 +4761,15 @@ impl CoordinationStore {
             return Err(LifecycleError::PlanningCandidateActive(
                 project_path.clone(),
             ));
+        }
+        let reopen_authority = super::direct_reopen_storage::current_planning_reopen_authority(
+            &transaction,
+            workspace_id,
+            project_path,
+        )
+        .await?;
+        if stage == LifecycleStage::Complete && reopen_authority.is_none() {
+            return Err(LifecycleError::ReplanningUnavailable(stage));
         }
         let mut reopen_rows = transaction
             .sql_query(
@@ -4741,6 +4811,7 @@ impl CoordinationStore {
             opened_stage,
             &repository_basis_digest,
             allocation_cursor,
+            reopen_authority.as_ref(),
         );
         let session = PlanningSessionRecord {
             session_id,
@@ -4753,6 +4824,7 @@ impl CoordinationStore {
             candidate_snapshot: None,
             repository_basis_digest,
             allocation_cursor,
+            reopen_authority: reopen_authority.map(Box::new),
         };
         let payload = RoleEventPayload::PlanningSessionRecorded {
             session: session.clone(),
@@ -4781,6 +4853,45 @@ impl CoordinationStore {
                 .await?
                 .map(|session| session.view()),
         )
+    }
+
+    pub(super) async fn validate_planning_session_edit_authority(
+        &self,
+        workspace_id: &WorkspaceId,
+        project_path: &HierarchyPath,
+        target_path: &HierarchyPath,
+        session_id: &str,
+        generation: u64,
+        context_digest: &ContextDigest,
+    ) -> Result<(), LifecycleError> {
+        let connection = self.database.connect()?;
+        let session = read_current_planning_session(&connection, workspace_id, project_path)
+            .await?
+            .ok_or(LifecycleError::StaleContext)?;
+        if session.session_id != session_id
+            || session.generation != generation
+            || session.context_digest != *context_digest
+            || session.state != PlanningSessionStateInput::Drafting
+        {
+            return Err(LifecycleError::StaleContext);
+        }
+        require_current_planning_reopen_authority(
+            &connection,
+            workspace_id,
+            project_path,
+            session.reopen_authority.as_deref(),
+        )
+        .await?;
+        if session
+            .reopen_authority
+            .as_ref()
+            .is_some_and(|authority| !authority.allows(target_path))
+        {
+            return Err(LifecycleError::AuthorizationDenied(format!(
+                "planning edit target '{target_path}' is outside the selected direct-reopen closure"
+            )));
+        }
+        Ok(())
     }
 
     #[expect(
@@ -4825,6 +4936,18 @@ impl CoordinationStore {
                 != planning_repository_basis_digest(project_path, actor_repository, actor_worktree)?
         {
             return Err(LifecycleError::StaleContext);
+        }
+        require_current_planning_reopen_authority(
+            &connection,
+            target_workspace_id,
+            project_path,
+            session.reopen_authority.as_deref(),
+        )
+        .await?;
+        if session.reopen_authority.is_some() {
+            return Err(LifecycleError::AuthorizationDenied(
+                "direct-reopen planning cannot allocate outside its selected closure".into(),
+            ));
         }
         if parent != project_path && !parent.is_descendant_of(project_path) {
             return Err(LifecycleError::AuthorizationDenied(
@@ -5383,6 +5506,14 @@ impl CoordinationStore {
                 id: candidate_id,
                 digest: candidate_digest,
             };
+            require_planning_candidate_within_reopen_authority(
+                &transaction,
+                &workspace_id,
+                &project_path,
+                &guarded_session,
+                &candidate_snapshot,
+            )
+            .await?;
             if guarded_session.state == PlanningSessionStateInput::CandidateReview {
                 if guarded_session.candidate_snapshot.as_ref() == Some(&candidate_snapshot) {
                     return Ok(result);
@@ -7145,6 +7276,14 @@ impl CoordinationStore {
                     Ok((action, cursor))
                 }
                 SubmissionOutcome::Accepted => {
+                    require_current_planning_candidate_authority(
+                        &transaction,
+                        workspace_id,
+                        &project_path,
+                        &candidate_snapshot,
+                        planning_state.accepted.is_some(),
+                    )
+                    .await?;
                     let reconciliation = match planning_state.accepted.as_ref() {
                         Some(accepted_snapshot) => {
                             prepare_planning_reconciliation(
@@ -11547,6 +11686,10 @@ impl PlanningSessionRecord {
             candidate_snapshot: self.candidate_snapshot.as_ref().map(snapshot_basis_view),
             repository_basis_digest: self.repository_basis_digest.as_str().to_owned(),
             allocation_cursor: self.allocation_cursor.get(),
+            reopen_authority: self
+                .reopen_authority
+                .as_deref()
+                .map(|authority| Box::new(authority.view())),
         }
     }
 }
@@ -11567,17 +11710,125 @@ fn planning_session_context(
     opened_stage: LifecycleStage,
     repository_basis_digest: &ContentDigest,
     allocation_cursor: WorkspaceAllocationCursor,
+    reopen_authority: Option<&PlanningReopenAuthority>,
 ) -> ContextDigest {
-    ContextDigest::parse(sha256::digest_hex(
-        format!(
-            "pisct:coordination:planning-session:v1:{session_id}:{project_path}:{generation}:{}:{}:{}",
-            opened_stage.as_str(),
-            repository_basis_digest.as_str(),
-            allocation_cursor.get()
-        )
-        .as_bytes(),
+    let basis = serde_json::to_vec(&(
+        "pisct:coordination:planning-session:v2",
+        session_id,
+        project_path,
+        generation,
+        opened_stage,
+        repository_basis_digest,
+        allocation_cursor,
+        reopen_authority,
     ))
-    .expect("sha256 helper emits a context digest")
+    .expect("planning session context is serializable");
+    ContextDigest::parse(sha256::digest_hex(&basis)).expect("sha256 helper emits a context digest")
+}
+
+async fn require_current_planning_reopen_authority(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    expected: Option<&PlanningReopenAuthority>,
+) -> Result<(), LifecycleError> {
+    let current = super::direct_reopen_storage::current_planning_reopen_authority(
+        connection,
+        workspace_id,
+        project_path,
+    )
+    .await?;
+    if current.as_ref() != expected {
+        return Err(LifecycleError::StaleContext);
+    }
+    Ok(())
+}
+
+async fn require_planning_candidate_within_reopen_authority(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    session: &PlanningSessionRecord,
+    candidate: &SnapshotBasis,
+) -> Result<(), LifecycleError> {
+    require_current_planning_reopen_authority(
+        connection,
+        workspace_id,
+        project_path,
+        session.reopen_authority.as_deref(),
+    )
+    .await?;
+    let Some(authority) = session.reopen_authority.as_deref() else {
+        return Ok(());
+    };
+    let accepted = session.accepted_snapshot.as_ref().ok_or_else(|| {
+        LifecycleError::Corrupt("direct-reopen planning session has no accepted snapshot".into())
+    })?;
+    let mut rows = connection
+        .sql_query(
+            "SELECT entity_path FROM (
+                 SELECT replacement.entity_path AS entity_path
+                 FROM coordination_snapshot_revisions replacement
+                 LEFT JOIN coordination_snapshot_revisions prior
+                   ON prior.snapshot_id = ?
+                  AND prior.entity_path = replacement.entity_path
+                 WHERE replacement.snapshot_id = ?
+                   AND (prior.revision_id IS NULL OR prior.revision_id <> replacement.revision_id)
+                 UNION
+                 SELECT prior.entity_path AS entity_path
+                 FROM coordination_snapshot_revisions prior
+                 LEFT JOIN coordination_snapshot_revisions replacement
+                   ON replacement.snapshot_id = ?
+                  AND replacement.entity_path = prior.entity_path
+                 WHERE prior.snapshot_id = ?
+                   AND replacement.revision_id IS NULL
+             ) ORDER BY entity_path",
+            vec![
+                Value::Text(accepted.id.to_string()),
+                Value::Text(candidate.id.to_string()),
+                Value::Text(candidate.id.to_string()),
+                Value::Text(accepted.id.to_string()),
+            ],
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        let changed = HierarchyPath::parse(&row.get::<String>(0)?)?;
+        if !authority.allows(&changed) {
+            return Err(LifecycleError::AuthorizationDenied(format!(
+                "planning candidate changes '{changed}' outside the selected direct-reopen closure"
+            )));
+        }
+    }
+    Ok(())
+}
+
+async fn require_current_planning_candidate_authority(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    candidate: &SnapshotBasis,
+    replacement: bool,
+) -> Result<(), LifecycleError> {
+    let session = read_current_planning_session(connection, workspace_id, project_path).await?;
+    if let Some(session) = session {
+        if session.state != PlanningSessionStateInput::CandidateReview
+            || session.candidate_snapshot.as_ref() != Some(candidate)
+        {
+            return Err(LifecycleError::StaleContext);
+        }
+        require_planning_candidate_within_reopen_authority(
+            connection,
+            workspace_id,
+            project_path,
+            &session,
+            candidate,
+        )
+        .await
+    } else if replacement {
+        Err(LifecycleError::StaleContext)
+    } else {
+        Ok(())
+    }
 }
 
 fn planning_repository_basis_digest(
@@ -11615,7 +11866,8 @@ async fn planning_session_submission_retry(
                 result.opened_stage, result.accepted_snapshot_id,
                 result.accepted_snapshot_digest, result.candidate_snapshot_id,
                 result.candidate_snapshot_digest, result.repository_basis_digest,
-                result.allocation_cursor, event.historical_allocation_cursor
+                result.allocation_cursor, result.reopen_authority_json,
+                event.historical_allocation_cursor
          FROM coordination_planning_session_history result
          JOIN coordination_role_events event
            ON event.workspace_id = result.workspace_id
@@ -11700,8 +11952,12 @@ async fn planning_session_submission_retry(
         )?,
         repository_basis_digest: ContentDigest::parse(row.get::<String>(9)?)?,
         allocation_cursor: WorkspaceAllocationCursor::from_sql(row.get::<i64>(10)?)?,
+        reopen_authority: row
+            .get::<Option<String>>(11)?
+            .map(|value| serde_json::from_str(&value))
+            .transpose()?,
     };
-    let historical_cursor = WorkspaceAllocationCursor::from_sql(row.get::<i64>(11)?)?.get();
+    let historical_cursor = WorkspaceAllocationCursor::from_sql(row.get::<i64>(12)?)?.get();
     if record.repository_basis_digest != *repository_basis_digest {
         return Err(LifecycleError::AuthorizationDenied(
             "planning session belongs to a different repository worktree".into(),
@@ -11725,7 +11981,7 @@ async fn read_current_planning_session(
             "SELECT session_id, generation, context_digest, state, opened_stage,
                     accepted_snapshot_id, accepted_snapshot_digest,
                     candidate_snapshot_id, candidate_snapshot_digest,
-                    repository_basis_digest, allocation_cursor
+                    repository_basis_digest, allocation_cursor, reopen_authority_json
              FROM coordination_planning_session_projection
              WHERE workspace_id = ? AND project_path = ? LIMIT 2",
             vec![
@@ -11768,6 +12024,10 @@ async fn read_current_planning_session(
         )?,
         repository_basis_digest: ContentDigest::parse(row.get::<String>(9)?)?,
         allocation_cursor: WorkspaceAllocationCursor::from_sql(row.get::<i64>(10)?)?,
+        reopen_authority: row
+            .get::<Option<String>>(11)?
+            .map(|value| serde_json::from_str(&value))
+            .transpose()?,
     };
     let expected_context = planning_session_context(
         &record.session_id,
@@ -11776,6 +12036,7 @@ async fn read_current_planning_session(
         record.opened_stage,
         &record.repository_basis_digest,
         record.allocation_cursor,
+        record.reopen_authority.as_deref(),
     );
     if record.context_digest != expected_context
         || (record.state == PlanningSessionStateInput::Drafting
@@ -11806,6 +12067,7 @@ async fn apply_planning_session_recorded(
                 session.opened_stage,
                 &session.repository_basis_digest,
                 session.allocation_cursor,
+                session.reopen_authority.as_deref(),
             )
     {
         return Err(LifecycleError::Corrupt(
@@ -11818,8 +12080,8 @@ async fn apply_planning_session_recorded(
                 workspace_id, project_path, session_id, generation, context_digest,
                 state, opened_stage, accepted_snapshot_id, accepted_snapshot_digest,
                 candidate_snapshot_id, candidate_snapshot_digest, repository_basis_digest,
-                allocation_cursor, event_sequence
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                allocation_cursor, reopen_authority_json, event_sequence
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (workspace_id, session_id, generation, state) DO NOTHING",
             planning_session_values(workspace_id, session, event_sequence),
         )
@@ -11839,8 +12101,8 @@ async fn apply_planning_session_recorded(
                     workspace_id, project_path, session_id, generation, context_digest,
                     state, opened_stage, accepted_snapshot_id, accepted_snapshot_digest,
                     candidate_snapshot_id, candidate_snapshot_digest, repository_basis_digest,
-                    allocation_cursor, last_sequence
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    allocation_cursor, reopen_authority_json, last_sequence
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT (workspace_id, project_path) DO UPDATE SET
                     session_id = excluded.session_id,
                     generation = excluded.generation,
@@ -11853,6 +12115,7 @@ async fn apply_planning_session_recorded(
                     candidate_snapshot_digest = excluded.candidate_snapshot_digest,
                     repository_basis_digest = excluded.repository_basis_digest,
                     allocation_cursor = excluded.allocation_cursor,
+                    reopen_authority_json = excluded.reopen_authority_json,
                     last_sequence = excluded.last_sequence",
                 planning_session_values(workspace_id, session, event_sequence),
             )
@@ -11903,6 +12166,7 @@ async fn resume_planning_session_after_review(
         session.opened_stage,
         &session.repository_basis_digest,
         session.allocation_cursor,
+        session.reopen_authority.as_deref(),
     );
     apply_planning_session_recorded(connection, workspace_id, &session, event_sequence).await
 }
@@ -11966,6 +12230,15 @@ fn planning_session_values(
             }),
         Value::Text(session.repository_basis_digest.as_str().to_owned()),
         Value::Integer(session.allocation_cursor.as_sql()),
+        session
+            .reopen_authority
+            .as_ref()
+            .map_or(Value::Null, |authority| {
+                Value::Text(
+                    serde_json::to_string(authority)
+                        .expect("planning reopen authority is serializable"),
+                )
+            }),
         Value::Integer(i64::try_from(event_sequence).expect("event sequence SQL domain")),
     ]
 }

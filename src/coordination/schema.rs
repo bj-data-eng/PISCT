@@ -1031,6 +1031,10 @@ CREATE TABLE coordination_planning_session_history (
     candidate_snapshot_digest TEXT,
     repository_basis_digest TEXT NOT NULL,
     allocation_cursor INTEGER NOT NULL CHECK (allocation_cursor >= 0),
+    reopen_authority_json TEXT CHECK (
+        reopen_authority_json IS NULL
+        OR length(CAST(reopen_authority_json AS BLOB)) BETWEEN 2 AND 1048576
+    ),
     event_sequence INTEGER NOT NULL,
     PRIMARY KEY (workspace_id, session_id, generation, state),
     UNIQUE (workspace_id, event_sequence)
@@ -1060,6 +1064,10 @@ CREATE TABLE coordination_planning_session_projection (
     candidate_snapshot_digest TEXT,
     repository_basis_digest TEXT NOT NULL,
     allocation_cursor INTEGER NOT NULL CHECK (allocation_cursor >= 0),
+    reopen_authority_json TEXT CHECK (
+        reopen_authority_json IS NULL
+        OR length(CAST(reopen_authority_json AS BLOB)) BETWEEN 2 AND 1048576
+    ),
     last_sequence INTEGER NOT NULL,
     PRIMARY KEY (workspace_id, project_path),
     UNIQUE (workspace_id, session_id)

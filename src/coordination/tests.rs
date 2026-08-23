@@ -926,7 +926,7 @@ async fn schema_base_catalog_sequence_and_review_graph_contract_are_exact_v10() 
     assert_eq!(metadata.len(), 3, "exact v10 has three metadata rows");
     let digest = catalog_digest(&connection).await;
     assert_eq!(
-        digest, "sha256:eadaa23ff498bbd28fadcff3415483f21f385348a1590c99f036109f20cdf21f",
+        digest, "sha256:3ca139f7d062ddf6b30ac4e2ea8e998ebcea013212770af5daa7ed72d78425ca",
         "compiled exact-v10 catalog digest drifted"
     );
     assert_eq!(metadata[0], ("schema_contract_digest".to_owned(), digest));

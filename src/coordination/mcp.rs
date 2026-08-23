@@ -2034,6 +2034,17 @@ impl CoordinationService {
                 ));
             }
             self.store
+                .validate_planning_session_edit_authority(
+                    &workspace_id,
+                    &project,
+                    &path,
+                    &supplied.session_id,
+                    supplied.generation,
+                    &parse_context(&supplied.context_digest)?,
+                )
+                .await
+                .map_err(tool_error)?;
+            self.store
                 .open_planning_session(
                     &workspace_id,
                     &project,

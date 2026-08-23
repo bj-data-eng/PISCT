@@ -1182,7 +1182,8 @@ async fn require_current_create_authorization(
             "SELECT COUNT(*)
              FROM coordination_planning_session_projection
              WHERE workspace_id = ? AND project_path = ? AND session_id = ?
-               AND generation = ? AND context_digest = ? AND state = 'drafting'",
+               AND generation = ? AND context_digest = ? AND state = 'drafting'
+               AND reopen_authority_json IS NULL",
             vec![
                 Value::Text(frozen.target.workspace_id.to_string()),
                 Value::Text(frozen.assignment_path.to_string()),

@@ -4,12 +4,12 @@ use serde::{Deserialize, Serialize};
 use turso::{Connection, Rows, Value, transaction::Transaction};
 
 use super::{
-    domain::{EventId, WorkspaceId, WorkspaceIncarnationId, WorkspaceProvenanceKey},
+    domain::{ContentDigest, EventId, WorkspaceId, WorkspaceIncarnationId, WorkspaceProvenanceKey},
     lifecycle::{
-        ActionRecord, StoredAssignmentState, direct_reseed_action_id,
-        sequence::SequenceReopenedEvent,
+        ActionRecord, LifecycleError, PlanningReopenAuthority, StoredAssignmentState,
+        direct_reseed_action_id, sequence::SequenceReopenedEvent,
     },
-    path::EntityKind,
+    path::{EntityKind, HierarchyPath},
     reopen_contracts::{NormalizedReopenCommand, ReopenModelError, StoredReopenReceipt},
     role::direct_reopen_contract::{
         CoordinatorReopenResult, CurrentReconciliationView, DirectReopenOperation,
@@ -203,7 +203,7 @@ pub(super) async fn current_reconciliation_in_transaction(
             ],
         )
         .await?;
-    let Some((receipt_id, result, sequence)) =
+    let Some((receipt_id, result, _result_digest, sequence)) =
         parse_current_reconciliation(rows, project_path).await?
     else {
         return Ok(None);
@@ -225,10 +225,49 @@ pub(super) async fn current_reconciliation_in_transaction(
     .map(Some)
 }
 
+pub(super) async fn current_planning_reopen_authority(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+) -> Result<Option<PlanningReopenAuthority>, LifecycleError> {
+    let rows = connection
+        .sql_query(
+            CURRENT_RECONCILIATION_SQL,
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project_path.to_string()),
+            ],
+        )
+        .await?;
+    let Some((receipt_id, result, result_digest, _sequence)) =
+        parse_current_reconciliation(rows, &project_path.to_string()).await?
+    else {
+        return Ok(None);
+    };
+    let selected_path = HierarchyPath::parse(&result.path)?;
+    let mut closure_paths = Vec::with_capacity(result.opened_reconciliation.len() + 1);
+    closure_paths.push(selected_path.clone());
+    closure_paths.extend(
+        result
+            .opened_reconciliation
+            .iter()
+            .map(|row| HierarchyPath::parse(&row.path))
+            .collect::<Result<Vec<_>, _>>()?,
+    );
+    PlanningReopenAuthority::new(
+        receipt_id,
+        ContentDigest::parse(result_digest)?,
+        selected_path,
+        result.to_generation,
+        closure_paths,
+    )
+    .map(Some)
+}
+
 async fn parse_current_reconciliation(
     mut rows: Rows,
     project_path: &str,
-) -> Result<Option<(String, CoordinatorReopenResult, u64)>, CoordinationStoreError> {
+) -> Result<Option<(String, CoordinatorReopenResult, String, u64)>, CoordinationStoreError> {
     let Some(row) = rows.next().await? else {
         return Ok(None);
     };
@@ -268,7 +307,12 @@ async fn parse_current_reconciliation(
             "current direct reconciliation disagrees with its receipt projection",
         ));
     }
-    Ok(Some((row.get::<String>(6)?, result, sequence)))
+    Ok(Some((
+        row.get::<String>(6)?,
+        result,
+        row.get::<String>(1)?,
+        sequence,
+    )))
 }
 
 async fn parse_current_actions(
