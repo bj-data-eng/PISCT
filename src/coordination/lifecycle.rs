@@ -5158,28 +5158,6 @@ impl CoordinationStore {
         )
         .await
     }
-
-    pub(super) async fn publish_planning_candidate_or_test_legacy(
-        &self,
-        command: NormalizedPublishSnapshot,
-        session_id: &str,
-        generation: u64,
-        context_digest: &ContextDigest,
-        repository_basis_digest: &ContentDigest,
-    ) -> Result<CommandResult, LifecycleError> {
-        #[cfg(test)]
-        if session_id == "legacy-test-only" {
-            return self.publish_planning_snapshot(command).await;
-        }
-        self.publish_planning_candidate(
-            command,
-            session_id,
-            generation,
-            context_digest,
-            repository_basis_digest,
-        )
-        .await
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -11288,7 +11266,7 @@ async fn require_fresh_unpublished_snapshot_id(
     action: &ActionRecord,
 ) -> Result<(), LifecycleError> {
     let snapshot_id = action.planning_snapshot_id.as_ref().ok_or_else(|| {
-        LifecycleError::Corrupt("replacement planning author has no unpublished basis".into())
+        LifecycleError::Corrupt("replacement planning session has no unpublished basis".into())
     })?;
     let count = scalar_u64(
         connection,
@@ -11309,7 +11287,7 @@ async fn require_fresh_unpublished_snapshot_id(
     .await?;
     if count != 0 {
         return Err(LifecycleError::Corrupt(
-            "replacement planning author reused a snapshot identity".into(),
+            "replacement planning session reused a snapshot identity".into(),
         ));
     }
     Ok(())

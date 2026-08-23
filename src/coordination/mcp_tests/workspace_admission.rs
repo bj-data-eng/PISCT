@@ -302,24 +302,6 @@ async fn import_receipt_identity(
     })
 }
 
-async fn coordinator_prompt_for(
-    service: &CoordinationService,
-    repository: &SubmitRepository,
-    assignment: &AssignmentView,
-) -> CallToolResult {
-    service
-        .coordinator_prompt(
-            Parameters(CoordinatorPromptRequest::Assignment {
-                path: assignment.path.clone(),
-                generation: assignment.generation,
-                context_digest: assignment.context_digest.clone(),
-            }),
-            caller_metadata(&repository.canonical_path()),
-        )
-        .await
-        .expect("coordinator prompt")
-}
-
 async fn caller_failure_for(
     service: &CoordinationService,
     metadata: CallerMetadata,
@@ -347,7 +329,7 @@ async fn caller_failure_for(
 }
 
 #[tokio::test]
-async fn cross_workspace_result_and_retry_survive_assignment_advancement() {
+async fn cross_workspace_result_and_retry_survive_planning_session_return() {
     let (actor_repository, service, _actor_workspace_id, project) =
         submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let actor_worktree = actor_repository.add_worktree();
@@ -374,46 +356,10 @@ async fn cross_workspace_result_and_retry_survive_assignment_advancement() {
         .start_project_lifecycle_in(&target_workspace_id, &project, actor.provenance_key())
         .await
         .expect("target lifecycle");
-    let action =
-        return_imported_candidate_for_authoring(&service, &target_workspace_id, &project, &actor)
-            .await;
-    let assignment = service
-        .checkout_action(action, &actor)
-        .await
-        .expect("cross-workspace checkout");
-    let response = service
-        .coordinator_prompt(
-            Parameters(CoordinatorPromptRequest::Assignment {
-                path: assignment.path.clone(),
-                generation: assignment.generation,
-                context_digest: assignment.context_digest.clone(),
-            }),
-            caller_metadata(&actor_worktree),
-        )
-        .await
-        .expect("cross-workspace prompt");
-    assert!(response.structured_content.is_none());
-    let snapshot = service
-        .store
-        .coordinator_prompt_snapshot(
-            actor.provenance_key(),
-            actor.repository_directory(),
-            actor.observation().worktree_root(),
-            &target_workspace_id,
-            &project,
-        )
-        .await
-        .expect("cross-workspace prompt snapshot");
-    let creation = snapshot
-        .creation_authorization
-        .expect("cross-workspace authorization");
-    let authorization = CoordinatorCreateReference {
-        session_id: creation.frozen.assignment_id.to_string(),
-        project_path: creation.frozen.assignment_path.to_string(),
-        generation: creation.frozen.generation,
-        context_digest: creation.context_digest.as_str().to_owned(),
-    };
-    let cursor = creation.expected_cursor.get();
+    let creation =
+        planning_context_for_caller(&service, &target_workspace_id, &project, &actor).await;
+    let authorization = creation.authorization;
+    let cursor = creation.expected_workspace_cursor;
 
     let request = CoordinatorCreateRequest::Allocate {
         parent: Some("P02".into()),
@@ -438,16 +384,20 @@ async fn cross_workspace_result_and_retry_survive_assignment_advancement() {
     assert_eq!(original.path, "P02/I02");
 
     service
-        .store
-        .transition_assignment(
-            &target_workspace_id,
-            &HierarchyPath::parse(&assignment.path).expect("assignment path"),
-            assignment.generation,
-            &ContextDigest::parse(assignment.context_digest).expect("assignment context digest"),
-            SubmissionOutcome::Blocked,
+        .coordinator_submit(
+            Parameters(FinalCoordinatorSubmitRequest {
+                path: project.to_string(),
+                session_id: Some(authorization.session_id.clone()),
+                generation: authorization.generation,
+                context_digest: authorization.context_digest.clone(),
+                outcome: SubmissionOutcomeInput::PlanningSession(
+                    PlanningSessionSubmitOutcome::ReturnPlanningSession,
+                ),
+            }),
+            CallerMetadata::for_worktree(&actor_worktree),
         )
         .await
-        .expect("advance cross-workspace assignment");
+        .expect("return cross-workspace planning session");
     let events_after_original = service.store.event_count().await.expect("event count");
     let changed = match service
         .coordinator_create(
@@ -461,7 +411,7 @@ async fn cross_workspace_result_and_retry_survive_assignment_advancement() {
         )
         .await
     {
-        Ok(_) => panic!("changed intent must revalidate current assignment"),
+        Ok(_) => panic!("changed intent must revalidate the current planning session"),
         Err(error) => error,
     };
     assert_eq!(tool_failure_json(changed)["code"], "authorization_denied");
@@ -1354,7 +1304,7 @@ async fn high_cardinality_prompt_filters_unrelated_authorities_before_bound() {
     let project = HierarchyPath::parse("P02").expect("project");
     let mut repositories = Vec::with_capacity(257);
     let mut authority_keys = BTreeSet::new();
-    let mut authorized_assignment = None;
+    let mut authorized_context = None;
     let mut authorized_workspace_id = None;
     let mut authorized_provenance = None;
 
@@ -1389,16 +1339,10 @@ async fn high_cardinality_prompt_filters_unrelated_authorities_before_bound() {
             .start_project_lifecycle(&workspace_id, &project)
             .await
             .expect("lifecycle");
-        let action =
-            return_imported_candidate_for_authoring(&service, &workspace_id, &project, &caller)
-                .await;
-        let assignment = service
-            .checkout_action(action, &caller)
-            .await
-            .expect("coordinator checkout");
+        let context = planning_context_for_caller(&service, &workspace_id, &project, &caller).await;
 
         if index == 256 {
-            authorized_assignment = Some(assignment);
+            authorized_context = Some(context);
             authorized_workspace_id = Some(workspace_id);
             authorized_provenance = Some(caller.provenance_key().clone());
         }
@@ -1406,122 +1350,69 @@ async fn high_cardinality_prompt_filters_unrelated_authorities_before_bound() {
     }
     assert_eq!(authority_keys.len(), 257);
 
-    let assignment = authorized_assignment.expect("authorized assignment");
+    let context = authorized_context.expect("authorized planning context");
     let workspace_id = authorized_workspace_id.expect("authorized workspace");
     let provenance = authorized_provenance.expect("authorized provenance");
     let repository = repositories.last().expect("authorized repository");
     let caller = caller_workspace(&repository.canonical_path()).await;
     assert_eq!(caller.provenance_key(), &provenance);
-    let expected_cursor = {
-        let connection = service.store.database.connect().expect("cursor connection");
-        let mut rows = connection
-            .sql_query(
-                "SELECT cursor FROM coordination_workspace_cursor WHERE workspace_id = ?",
-                vec![Value::Text(workspace_id.to_string())],
-            )
-            .await
-            .expect("cursor query");
-        rows.next()
-            .await
-            .expect("cursor row")
-            .expect("cursor exists")
-            .get::<i64>(0)
-            .expect("cursor value")
-    };
-
     let response = service
         .coordinator_prompt(
-            Parameters(CoordinatorPromptRequest::Assignment {
-                path: assignment.path.clone(),
-                generation: assignment.generation,
-                context_digest: assignment.context_digest.clone(),
+            Parameters(CoordinatorPromptRequest::Planning {
+                path: project.to_string(),
             }),
             caller_metadata(caller.worktree_root()),
         )
         .await
         .expect("authorized high-cardinality prompt");
     assert!(response.structured_content.is_none());
-    let prompt = frozen_prompt_for_assignment(&service, &workspace_id, &assignment).await;
-    assert_eq!(prompt.path, assignment.path);
-    assert_eq!(prompt.context_digest, assignment.context_digest);
+    let prompt: serde_json::Value = serde_json::from_str(
+        &response.content[0]
+            .as_text()
+            .expect("high-cardinality prompt text")
+            .text,
+    )
+    .expect("high-cardinality prompt JSON");
+    assert_eq!(prompt["mode"], "planning");
     assert_eq!(
-        prompt.repository_basis.repository_root,
-        caller.repository_directory().as_str()
+        prompt["creation_authority"]["authorization"]["session_id"],
+        context.authorization.session_id
     );
     assert_eq!(
-        prompt.repository_basis.worktree_root,
-        caller.observation().worktree_root().as_str()
-    );
-    let assignment_path = HierarchyPath::parse(&assignment.path).expect("assignment path");
-    let snapshot = service
-        .store
-        .coordinator_prompt_snapshot(
-            caller.provenance_key(),
-            caller.repository_directory(),
-            caller.observation().worktree_root(),
-            &workspace_id,
-            &assignment_path,
-        )
-        .await
-        .expect("high-cardinality prompt snapshot");
-    let creation = snapshot.creation_authorization.expect("creation authority");
-    assert_eq!(creation.frozen.assignment_path, assignment_path);
-    assert_eq!(creation.frozen.generation, assignment.generation);
-    assert_eq!(creation.context_digest.as_str(), assignment.context_digest);
-    assert_eq!(
-        creation.frozen.target.provenance_key.as_str(),
+        prompt["creation_authority"]["target_workspace"],
         provenance.as_str()
     );
-    assert_eq!(creation.expected_cursor.get(), expected_cursor as u64);
+    assert_eq!(
+        prompt["creation_authority"]["expected_workspace_cursor"],
+        context.expected_workspace_cursor
+    );
+    assert_eq!(
+        service
+            .store
+            .planning_session_view(&workspace_id, &project)
+            .await
+            .expect("high-cardinality session readback")
+            .expect("authorized session")
+            .session_id,
+        context.authorization.session_id
+    );
 }
 
 #[tokio::test]
-async fn live_cursor_refresh_preserves_authorization_and_stale_prompt_fails() {
+async fn live_cursor_refresh_preserves_planning_authorization_and_return_reopens() {
     let (repository, service, workspace_id, project) =
         submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
-    let action =
-        return_imported_candidate_for_authoring(&service, &workspace_id, &project, &caller).await;
-    let action_id = action.action_id.clone();
-    let assignment = service
-        .checkout_action(action, &caller)
-        .await
-        .expect("coordinator checkout");
-
-    let first = coordinator_prompt_for(&service, &repository, &assignment).await;
-    assert!(first.structured_content.is_none());
-    let first_snapshot = service
-        .store
-        .coordinator_prompt_snapshot(
-            caller.provenance_key(),
-            caller.repository_directory(),
-            caller.observation().worktree_root(),
-            &workspace_id,
-            &project,
-        )
-        .await
-        .expect("first prompt snapshot");
-    let first_creation = first_snapshot
-        .creation_authorization
-        .expect("first creation authority");
-    let authorization = CoordinatorCreateReference {
-        session_id: first_creation.frozen.assignment_id.to_string(),
-        project_path: first_creation.frozen.assignment_path.to_string(),
-        generation: first_creation.frozen.generation,
-        context_digest: first_creation.context_digest.as_str().to_owned(),
-    };
-    let first_cursor = first_creation.expected_cursor.get();
-    let descendant_parent = HierarchyPath::parse("P02/I01").expect("authorized descendant parent");
+    let creation = planning_context_for_caller(&service, &workspace_id, &project, &caller).await;
+    let authorization = creation.authorization;
+    let first_cursor = creation.expected_workspace_cursor;
     let planning = service
         .store
-        .open_planning_session(
-            &workspace_id,
-            &project,
-            caller.repository_directory(),
-            caller.observation().worktree_root(),
-        )
+        .planning_session_view(&workspace_id, &project)
         .await
+        .expect("planning session readback")
         .expect("current planning session");
+    let descendant_parent = HierarchyPath::parse("P02/I01").expect("authorized descendant parent");
     let planning_context =
         ContextDigest::parse(&planning.context_digest).expect("planning session context");
     let resolved = service
@@ -1541,7 +1432,7 @@ async fn live_cursor_refresh_preserves_authorization_and_stale_prompt_fails() {
         .await
         .expect("descendant creation authority");
     assert_eq!(resolved.parent_path, descendant_parent);
-    assert_ne!(
+    assert_eq!(
         resolved.parent_entity_id,
         resolved.frozen.authorized_scope_id
     );
@@ -1582,35 +1473,45 @@ async fn live_cursor_refresh_preserves_authorization_and_stale_prompt_fails() {
         }) if expected == first_cursor && observed == first_cursor + 1
     ));
 
-    let second = coordinator_prompt_for(&service, &repository, &assignment).await;
-    assert!(second.structured_content.is_none());
-    let second_snapshot = service
-        .store
-        .coordinator_prompt_snapshot(
-            caller.provenance_key(),
-            caller.repository_directory(),
-            caller.observation().worktree_root(),
-            &workspace_id,
-            &project,
+    let second = service
+        .coordinator_prompt(
+            Parameters(CoordinatorPromptRequest::Planning {
+                path: project.to_string(),
+            }),
+            caller_metadata(&repository.canonical_path()),
         )
         .await
-        .expect("second prompt snapshot");
-    let second_creation = second_snapshot
-        .creation_authorization
-        .expect("second creation authority");
+        .expect("refreshed planning prompt");
+    assert!(second.structured_content.is_none());
+    let second: serde_json::Value = serde_json::from_str(
+        &second.content[0]
+            .as_text()
+            .expect("refreshed planning prompt text")
+            .text,
+    )
+    .expect("refreshed planning prompt JSON");
     assert_eq!(
-        second_creation.frozen.assignment_path.to_string(),
+        second["creation_authority"]["authorization"]["project_path"],
         authorization.project_path
     );
-    assert_eq!(second_creation.frozen.generation, authorization.generation);
     assert_eq!(
-        second_creation.context_digest.as_str(),
+        second["creation_authority"]["authorization"]["context_digest"],
         authorization.context_digest
     );
-    assert_eq!(second_creation.expected_cursor.get(), first_cursor + 1);
+    assert_eq!(
+        second["creation_authority"]["expected_workspace_cursor"],
+        first_cursor + 1
+    );
 
-    let compact = coordinator_prompt_for(&service, &repository, &assignment)
+    let compact = service
+        .coordinator_prompt(
+            Parameters(CoordinatorPromptRequest::Planning {
+                path: project.to_string(),
+            }),
+            caller_metadata(&repository.canonical_path()),
+        )
         .await
+        .expect("compact planning prompt")
         .content[0]
         .as_text()
         .expect("compact prompt")
@@ -1630,82 +1531,26 @@ async fn live_cursor_refresh_preserves_authorization_and_stale_prompt_fails() {
     )));
 
     service
-        .submit(
-            CoordinatorSubmitRequest {
-                path: assignment.path.clone(),
-                generation: assignment.generation,
-                context_digest: assignment.context_digest.clone(),
-                outcome: SubmissionOutcome::Blocked,
-                summary: Some("waiting".into()),
-                review_report: None,
-            },
-            &caller,
-        )
-        .await
-        .expect("block coordinator assignment");
-    let blocked = coordinator_prompt_for(&service, &repository, &assignment).await;
-    assert!(blocked.structured_content.is_none());
-    let blocked_snapshot = service
-        .store
-        .coordinator_prompt_snapshot(
-            caller.provenance_key(),
-            caller.repository_directory(),
-            caller.observation().worktree_root(),
-            &workspace_id,
-            &project,
-        )
-        .await
-        .expect("blocked prompt snapshot");
-    assert!(blocked_snapshot.creation_authorization.is_none());
-
-    let connection = service.store.database.connect().expect("stale connection");
-    connection
-        .sql_execute(
-            "UPDATE coordination_action_projection
-             SET invalidated_sequence = 999
-             WHERE action_id = ?",
-            vec![Value::Text(action_id)],
-        )
-        .await
-        .expect("invalidate assignment");
-    let events_before = service
-        .store
-        .event_count()
-        .await
-        .expect("events before stale read");
-    let error = service
-        .coordinator_prompt(
-            Parameters(CoordinatorPromptRequest::Assignment {
-                path: assignment.path.clone(),
-                generation: assignment.generation,
-                context_digest: assignment.context_digest.clone(),
+        .coordinator_submit(
+            Parameters(FinalCoordinatorSubmitRequest {
+                path: project.to_string(),
+                session_id: Some(authorization.session_id.clone()),
+                generation: authorization.generation,
+                context_digest: authorization.context_digest.clone(),
+                outcome: SubmissionOutcomeInput::PlanningSession(
+                    PlanningSessionSubmitOutcome::ReturnPlanningSession,
+                ),
             }),
             caller_metadata(&repository.canonical_path()),
         )
         .await
-        .expect_err("stale coordinator prompt");
-    match error {
-        ToolError::Authority(failure) => {
-            assert_eq!(failure.failure.code, "authorization_denied");
-            assert_eq!(
-                failure.failure.path.as_deref(),
-                Some(assignment.path.as_str())
-            );
-            assert_eq!(
-                failure.actor_workspace.as_ref(),
-                Some(caller.provenance_key())
-            );
-            assert!(failure.target_workspace.is_none());
-        }
-        other => panic!("unexpected stale-prompt error: {other:?}"),
-    }
+        .expect("return refreshed planning session");
+    let reopened = planning_context_for_caller(&service, &workspace_id, &project, &caller).await;
+    assert_ne!(reopened.authorization.session_id, authorization.session_id);
     assert_eq!(
-        service
-            .store
-            .event_count()
-            .await
-            .expect("events after stale read"),
-        events_before
+        reopened.expected_workspace_cursor,
+        first_cursor + 1,
+        "return archives session-created hierarchy but never rewinds allocation"
     );
 }
 
@@ -1714,38 +1559,11 @@ async fn same_and_cross_workspace_authority_are_exact_and_ambiguity_is_denied() 
     let (actor_repository, service, actor_workspace_id, project) =
         submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let actor = caller_workspace(&actor_repository.canonical_path()).await;
-    let same_action =
-        return_imported_candidate_for_authoring(&service, &actor_workspace_id, &project, &actor)
-            .await;
-    let same_assignment = service
-        .checkout_action(same_action, &actor)
-        .await
-        .expect("same-workspace checkout");
-    let same_snapshot = service
-        .store
-        .coordinator_prompt_snapshot(
-            actor.provenance_key(),
-            actor.repository_directory(),
-            actor.observation().worktree_root(),
-            &actor_workspace_id,
-            &project,
-        )
-        .await
-        .expect("same-workspace prompt snapshot");
-    let same_authorization = same_snapshot
-        .creation_authorization
-        .expect("same-workspace creation authority");
+    let same_context =
+        planning_context_for_caller(&service, &actor_workspace_id, &project, &actor).await;
     assert_eq!(
-        same_authorization.actor().workspace_id,
-        same_authorization.target().workspace_id
-    );
-    assert_eq!(
-        same_authorization.actor().incarnation,
-        same_authorization.target().incarnation
-    );
-    assert_eq!(
-        same_authorization.actor().provenance_key,
-        same_authorization.target().provenance_key
+        same_context.target_workspace,
+        actor.provenance_key().clone()
     );
 
     let target_repository = SubmitRepository::new();
@@ -1771,17 +1589,16 @@ async fn same_and_cross_workspace_authority_are_exact_and_ambiguity_is_denied() 
         .start_project_lifecycle_in(&target_workspace_id, &project, cross_actor.provenance_key())
         .await
         .expect("target lifecycle");
-    let cross_action = return_imported_candidate_for_authoring(
-        &service,
-        &target_workspace_id,
-        &project,
-        &cross_actor,
-    )
-    .await;
-    let cross_assignment = service
-        .checkout_action(cross_action, &cross_actor)
-        .await
-        .expect("cross-workspace checkout");
+    let cross_context =
+        planning_context_for_caller(&service, &target_workspace_id, &project, &cross_actor).await;
+    assert_ne!(
+        cross_context.target_workspace,
+        *cross_actor.provenance_key()
+    );
+    assert_eq!(
+        cross_context.target_workspace,
+        target.provenance_key().clone()
+    );
 
     let ambiguous_target_repository = SubmitRepository::new();
     ambiguous_target_repository.write_policy(include_bytes!("../../../.pisct/checks.json"));
@@ -1820,24 +1637,18 @@ async fn same_and_cross_workspace_authority_are_exact_and_ambiguity_is_denied() 
         )
         .await
         .expect("ambiguous target lifecycle");
-    let ambiguous_action = return_imported_candidate_for_authoring(
+    return_imported_candidate_to_planning(
         &service,
         &ambiguous_workspace_id,
         &project,
         &cross_actor,
     )
     .await;
-    let ambiguous_assignment = service
-        .checkout_action(ambiguous_action, &cross_actor)
-        .await
-        .expect("ambiguous cross-workspace checkout");
 
     let ambiguous = service
         .coordinator_prompt(
-            Parameters(CoordinatorPromptRequest::Assignment {
+            Parameters(CoordinatorPromptRequest::Planning {
                 path: project.to_string(),
-                generation: ambiguous_assignment.generation,
-                context_digest: ambiguous_assignment.context_digest.clone(),
             }),
             caller_metadata(&linked_actor_worktree),
         )
@@ -1846,7 +1657,7 @@ async fn same_and_cross_workspace_authority_are_exact_and_ambiguity_is_denied() 
     assert_eq!(
         ambiguous.into_failure().code,
         "authorization_denied",
-        "multiple matching frozen assignments must not be selected by order"
+        "multiple matching planning sessions must not be selected by order"
     );
 
     service
@@ -1854,60 +1665,16 @@ async fn same_and_cross_workspace_authority_are_exact_and_ambiguity_is_denied() 
         .purge_workspace(&ambiguous_workspace_id)
         .await
         .expect("remove ambiguous foreign binding");
-    let cross_snapshot = service
-        .store
-        .coordinator_prompt_snapshot(
-            cross_actor.provenance_key(),
-            cross_actor.repository_directory(),
-            cross_actor.observation().worktree_root(),
-            &target_workspace_id,
-            &project,
-        )
-        .await
-        .expect("cross-workspace prompt snapshot");
-    let cross_authorization = cross_snapshot
-        .creation_authorization
-        .expect("cross-workspace creation authority");
-    assert_ne!(
-        cross_authorization.actor().workspace_id,
-        cross_authorization.target().workspace_id
-    );
-    assert_ne!(
-        cross_authorization.actor().incarnation,
-        cross_authorization.target().incarnation
-    );
-    assert_eq!(
-        cross_authorization.actor().provenance_key,
-        cross_actor.provenance_key().clone()
-    );
-    assert_eq!(
-        cross_authorization.target().provenance_key,
-        target.provenance_key().clone()
-    );
-
     let public = service
         .coordinator_prompt(
-            Parameters(CoordinatorPromptRequest::Assignment {
-                path: cross_assignment.path.clone(),
-                generation: cross_assignment.generation,
-                context_digest: cross_assignment.context_digest.clone(),
+            Parameters(CoordinatorPromptRequest::Planning {
+                path: project.to_string(),
             }),
             caller_metadata(&linked_actor_worktree),
         )
         .await
         .expect("public cross-workspace prompt");
     assert!(public.structured_content.is_none());
-    assert_eq!(
-        frozen_prompt_for_assignment(&service, &target_workspace_id, &cross_assignment)
-            .await
-            .repository_basis
-            .repository_root,
-        cross_actor.repository_directory().as_str()
-    );
-    assert_eq!(
-        cross_authorization.target().provenance_key.as_str(),
-        target.workspace_key()
-    );
     let public_json = public
         .content
         .first()
@@ -1918,81 +1685,57 @@ async fn same_and_cross_workspace_authority_are_exact_and_ambiguity_is_denied() 
     assert!(!public_json.contains(target.display_label()));
     assert!(!public_json.contains(cross_actor.display_label()));
     assert_ne!(
-        same_assignment.context_digest,
-        cross_assignment.context_digest
+        same_context.authorization.context_digest,
+        cross_context.authorization.context_digest
     );
     actor_repository.remove_worktree(&linked_actor_worktree);
 }
 
 #[tokio::test]
-async fn frozen_authority_digest_mismatch_is_corrupt_ledger() {
+async fn planning_session_digest_mismatch_is_corrupt_ledger() {
     let (repository, service, workspace_id, project) =
         submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
-    let action =
-        return_imported_candidate_for_authoring(&service, &workspace_id, &project, &caller).await;
-    let assignment = service
-        .checkout_action(action, &caller)
-        .await
-        .expect("coordinator checkout");
-    let connection = service.store.database.connect().expect("frozen connection");
-    let mut rows = connection
-        .sql_query(
-            "SELECT context.assignment_id, context.repository_basis_json
-             FROM coordination_role_assignment_context context
-             JOIN coordination_action_projection action
-               ON action.assignment_id = context.assignment_id
-             WHERE context.target_path = ?
-               AND action.lifecycle_stage = 'planning_draft'
-               AND action.invalidated_sequence IS NULL",
-            vec![Value::Text(assignment.path.clone())],
-        )
-        .await
-        .expect("frozen context query");
-    let row = rows
-        .next()
-        .await
-        .expect("frozen row")
-        .expect("stored frozen context");
-    let assignment_id = row.get::<String>(0).expect("assignment ID");
-    let mut stored: serde_json::Value =
-        serde_json::from_str(&row.get::<String>(1).expect("stored authority JSON"))
-            .expect("stored authority object");
-    stored["authority"]["generation"] = json!(assignment.generation + 1);
+    let context = planning_context_for_caller(&service, &workspace_id, &project, &caller).await;
+    let connection = service
+        .store
+        .database
+        .connect()
+        .expect("session connection");
     connection
         .sql_execute(
-            "UPDATE coordination_role_assignment_context
-             SET repository_basis_json = ?
-             WHERE assignment_id = ?",
+            "UPDATE coordination_planning_session_projection
+             SET context_digest = ?
+             WHERE workspace_id = ? AND project_path = ?",
             vec![
-                Value::Text(serde_json::to_string(&stored).expect("tampered authority JSON")),
-                Value::Text(assignment_id),
+                Value::Text(format!("sha256:{}", "0".repeat(64))),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project.to_string()),
             ],
         )
         .await
-        .expect("tamper frozen authority");
+        .expect("tamper planning session context");
     let error = service
         .coordinator_prompt(
-            Parameters(CoordinatorPromptRequest::Assignment {
-                path: assignment.path.clone(),
-                generation: assignment.generation,
-                context_digest: assignment.context_digest.clone(),
+            Parameters(CoordinatorPromptRequest::Planning {
+                path: project.to_string(),
             }),
             caller_metadata(&repository.canonical_path()),
         )
         .await
-        .expect_err("tampered frozen authority");
+        .expect_err("tampered planning session authority");
     match error {
         ToolError::Authority(failure) => {
             assert_eq!(failure.failure.code, "corrupt_ledger");
             assert!(!failure.failure.retryable);
-            assert_eq!(
-                failure.actor_workspace.as_ref(),
-                Some(caller.provenance_key())
-            );
+            assert!(failure.actor_workspace.is_none());
         }
-        other => panic!("unexpected frozen-authority error: {other:?}"),
+        other => panic!("unexpected planning-session authority error: {other:?}"),
     }
+    assert_ne!(
+        context.authorization.context_digest,
+        format!("sha256:{}", "0".repeat(64))
+    );
 }
 
 #[tokio::test]

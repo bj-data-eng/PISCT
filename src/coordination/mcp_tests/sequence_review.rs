@@ -21,16 +21,15 @@ pub(crate) async fn verify_sequence_review_accepts_only_exact_candidate() {
     let (repository, service, workspace_id, project) =
         submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
-    let author =
-        return_imported_candidate_for_authoring(&service, &workspace_id, &project, &caller).await;
-    let author = service.checkout_action(author, &caller).await.unwrap();
+    let creation = planning_context_for(&service, &repository, &workspace_id, &project).await;
+    let planning_guard = creation.authorization;
     let cursor = service.store.workspace_cursor(&workspace_id).await.unwrap();
 
     service
         .coordinator_edit(
             Parameters(CoordinatorEditRequest {
                 path: "P02/I01/S01".into(),
-                planning_session: None,
+                planning_session: Some(planning_guard.clone()),
                 expected_generation: 0,
                 document_operations: Vec::new(),
                 dependency_operations: Vec::new(),
@@ -89,10 +88,16 @@ pub(crate) async fn verify_sequence_review_accepts_only_exact_candidate() {
             CoordinatorPublishRequest {
                 command: CoordinatorPublishOperation::PlanningSnapshot {
                     path: project.to_string(),
-                    session_id: "legacy-test-only".into(),
-                    generation: 1,
-                    context_digest: format!("sha256:{}", "0".repeat(64)),
-                    repository_basis_digest: format!("sha256:{}", "0".repeat(64)),
+                    session_id: planning_guard.session_id,
+                    generation: planning_guard.generation,
+                    context_digest: planning_guard.context_digest,
+                    repository_basis_digest: service
+                        .store
+                        .planning_session_view(&workspace_id, &project)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .repository_basis_digest,
                     revisions,
                 },
             },
@@ -100,13 +105,6 @@ pub(crate) async fn verify_sequence_review_accepts_only_exact_candidate() {
         )
         .await
         .expect("candidate snapshot");
-    submit_outcome(&service, &author, SubmissionOutcome::Completed)
-        .await
-        .unwrap();
-    submit_outcome(&service, &author, SubmissionOutcome::Accepted)
-        .await
-        .unwrap();
-
     let review = service
         .store
         .next_action(&workspace_id, &project)
@@ -167,10 +165,16 @@ pub(crate) async fn verify_sequence_review_accepts_only_exact_candidate() {
 
     let replacement = service
         .store
-        .next_action(&workspace_id, &project)
+        .planning_session_view(&workspace_id, &project)
         .await
-        .unwrap();
-    let replacement = service.checkout_action(replacement, &caller).await.unwrap();
+        .unwrap()
+        .expect("resumed planning session");
+    let replacement_guard = CoordinatorCreateReference {
+        session_id: replacement.session_id,
+        project_path: replacement.project_path,
+        generation: replacement.generation,
+        context_digest: replacement.context_digest,
+    };
     let unchanged = boundary
         .publish_revision(
             caller.workspace_key(),
@@ -191,7 +195,7 @@ pub(crate) async fn verify_sequence_review_accepts_only_exact_candidate() {
         .coordinator_edit(
             Parameters(CoordinatorEditRequest {
                 path: "P02/I01/S01".into(),
-                planning_session: None,
+                planning_session: Some(replacement_guard.clone()),
                 expected_generation: 1,
                 document_operations: Vec::new(),
                 dependency_operations: Vec::new(),
@@ -231,10 +235,16 @@ pub(crate) async fn verify_sequence_review_accepts_only_exact_candidate() {
             CoordinatorPublishRequest {
                 command: CoordinatorPublishOperation::PlanningSnapshot {
                     path: project.to_string(),
-                    session_id: "legacy-test-only".into(),
-                    generation: 1,
-                    context_digest: format!("sha256:{}", "0".repeat(64)),
-                    repository_basis_digest: format!("sha256:{}", "0".repeat(64)),
+                    session_id: replacement_guard.session_id,
+                    generation: replacement_guard.generation,
+                    context_digest: replacement_guard.context_digest,
+                    repository_basis_digest: service
+                        .store
+                        .planning_session_view(&workspace_id, &project)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .repository_basis_digest,
                     revisions,
                 },
             },
@@ -242,12 +252,6 @@ pub(crate) async fn verify_sequence_review_accepts_only_exact_candidate() {
         )
         .await
         .expect("replacement candidate snapshot");
-    submit_outcome(&service, &replacement, SubmissionOutcome::Completed)
-        .await
-        .unwrap();
-    submit_outcome(&service, &replacement, SubmissionOutcome::Accepted)
-        .await
-        .unwrap();
     let replacement_review = service
         .store
         .next_action(&workspace_id, &project)

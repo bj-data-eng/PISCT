@@ -1273,7 +1273,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Read the byte-stable frozen coordinator prompt and atomically refresh its live server-owned creation context when the current assignment is eligible.",
+        description = "In planning mode, open or resume the initial, active replacement, or direct-reopen project planning session with live creation authority; in assignment mode, read one byte-stable frozen checked-out coordinator prompt and its eligible creation context.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -2048,7 +2048,7 @@ impl CoordinationService {
             }
         }
         CoordinationCommandBoundary::new(self.store.clone())
-            .edit_in_workspace(&workspace_id, request)
+            .edit_in_workspace_under_planning_transition(&workspace_id, request)
             .await
             .map(Json)
     }
@@ -4037,7 +4037,7 @@ impl CoordinationService {
                     return Err(invalid("planning snapshot command changed kind"));
                 };
                 self.store
-                    .publish_planning_candidate_or_test_legacy(
+                    .publish_planning_candidate(
                         command,
                         &session_id,
                         generation,

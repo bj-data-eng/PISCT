@@ -130,6 +130,17 @@ async fn promotion_restarts_only_changed_assignment_and_dependency_closure() {
             .expect("second reservation")
             .is_some()
     );
+    submit_outcome(&service, &second_assignment, SubmissionOutcome::Returned)
+        .await
+        .expect("return second assignment before replacement publication");
+    assert_eq!(
+        service
+            .store
+            .active_git_reservation(&workspace_id, &repository.canonical_path())
+            .await
+            .expect("returned assignment reservation"),
+        None
+    );
     let accepted_first_before =
         accepted_action_ids(&service.store, &workspace_id, "P02/I01/S01/C01/T01").await;
     let snapshot = revise_document_and_publish_snapshot(
@@ -166,13 +177,13 @@ async fn promotion_restarts_only_changed_assignment_and_dependency_closure() {
         accepted_first_before
     );
     assert!(!action_is_invalidated(&service.store, &second_before).await);
-    assert!(
+    assert_eq!(
         service
             .store
             .active_git_reservation(&workspace_id, &repository.canonical_path())
             .await
-            .expect("preserved second reservation")
-            .is_some()
+            .expect("returned second reservation"),
+        None
     );
     service
         .worker_prompt(
@@ -193,7 +204,7 @@ async fn promotion_restarts_only_changed_assignment_and_dependency_closure() {
     )
     .await;
     assert_eq!(second_during_review.0, 1);
-    assert_eq!(second_during_review.1, "checked_out");
+    assert_eq!(second_during_review.1, "returned");
     assert_eq!(
         second_during_review.2.as_deref(),
         Some(accepted_snapshot.as_str())
@@ -298,8 +309,7 @@ async fn new_candidate_child_waits_for_clean_replacement_promotion() {
     let (repository, service, workspace_id, project) =
         submit_project_fixture_with_entries(&policy, bootstrap_entries()).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
-    let (author, creation) =
-        authoring_context_for(&service, &repository, &workspace_id, &project).await;
+    let creation = planning_context_for(&service, &repository, &workspace_id, &project).await;
 
     let snapshot = create_task_and_publish_snapshot(
         &service,
@@ -321,13 +331,6 @@ async fn new_candidate_child_waits_for_clean_replacement_promotion() {
         )
         .await
     );
-    submit_outcome(&service, &author, SubmissionOutcome::Completed)
-        .await
-        .expect("author completion");
-    submit_outcome(&service, &author, SubmissionOutcome::Accepted)
-        .await
-        .expect("author acceptance");
-
     let review = service
         .store
         .next_action(&workspace_id, &project)
@@ -390,7 +393,7 @@ async fn new_candidate_child_waits_for_clean_replacement_promotion() {
 }
 
 #[tokio::test]
-async fn revised_snapshot_rolls_back_core_role_and_reservation_together() {
+async fn revised_snapshot_rolls_back_core_and_role_together_after_quiescence() {
     let policy = required_git_policy(&["later-holistic-check"], &["reviewer"], &["cycle_unit"]);
     let (repository, service, workspace_id, project) =
         submit_project_fixture_with_entries(&policy, bootstrap_entries()).await;
@@ -406,6 +409,19 @@ async fn revised_snapshot_rolls_back_core_role_and_reservation_together() {
         .checkout_action(worker, &caller)
         .await
         .expect("implementation checkout");
+    submit_outcome(&service, &assignment, SubmissionOutcome::Returned)
+        .await
+        .expect("return implementation before planning publication");
+    let session = service
+        .store
+        .open_planning_session(
+            &workspace_id,
+            &project,
+            caller.repository_directory(),
+            caller.observation().worktree_root(),
+        )
+        .await
+        .expect("replacement planning session");
     let revisions = prepare_revised_document_snapshot(
         &service,
         &caller,
@@ -432,11 +448,14 @@ async fn revised_snapshot_rolls_back_core_role_and_reservation_together() {
         .core_workspace_cursor(&workspace_id)
         .await
         .expect("prior core cursor");
-    let prior_reservation = service
-        .store
-        .active_git_reservation(&workspace_id, &repository.canonical_path())
-        .await
-        .expect("prior reservation");
+    assert_eq!(
+        service
+            .store
+            .active_git_reservation(&workspace_id, &repository.canonical_path())
+            .await
+            .expect("prior reservation"),
+        None
+    );
     let connection = service.store.database.connect().expect("connection");
     connection
         .sql_execute_batch(
@@ -455,10 +474,10 @@ async fn revised_snapshot_rolls_back_core_role_and_reservation_together() {
             CoordinatorPublishRequest {
                 command: CoordinatorPublishOperation::PlanningSnapshot {
                     path: project.to_string(),
-                    session_id: "legacy-test-only".into(),
-                    generation: 1,
-                    context_digest: format!("sha256:{}", "0".repeat(64)),
-                    repository_basis_digest: format!("sha256:{}", "0".repeat(64)),
+                    session_id: session.session_id.clone(),
+                    generation: session.generation,
+                    context_digest: session.context_digest.clone(),
+                    repository_basis_digest: session.repository_basis_digest.clone(),
                     revisions: revisions.clone(),
                 },
             },
@@ -505,7 +524,7 @@ async fn revised_snapshot_rolls_back_core_role_and_reservation_together() {
             .active_git_reservation(&workspace_id, &repository.canonical_path())
             .await
             .expect("reservation after rollback"),
-        prior_reservation
+        None
     );
     assert!(!action_is_invalidated(&service.store, &action_id).await);
     assert!(
@@ -519,7 +538,7 @@ async fn revised_snapshot_rolls_back_core_role_and_reservation_together() {
                 caller_metadata(&repository.canonical_path()),
             )
             .await
-            .is_ok()
+            .is_err()
     );
 
     service
@@ -527,10 +546,10 @@ async fn revised_snapshot_rolls_back_core_role_and_reservation_together() {
             CoordinatorPublishRequest {
                 command: CoordinatorPublishOperation::PlanningSnapshot {
                     path: project.to_string(),
-                    session_id: "legacy-test-only".into(),
-                    generation: 1,
-                    context_digest: format!("sha256:{}", "0".repeat(64)),
-                    repository_basis_digest: format!("sha256:{}", "0".repeat(64)),
+                    session_id: session.session_id,
+                    generation: session.generation,
+                    context_digest: session.context_digest,
+                    repository_basis_digest: session.repository_basis_digest,
                     revisions,
                 },
             },
@@ -594,12 +613,35 @@ async fn returned_candidate_preserves_accepted_execution_and_rejects_nested_publ
         .checkout_action(worker, &caller)
         .await
         .expect("second implementation checkout");
-    let worker_reservation = service
-        .store
-        .active_git_reservation(&workspace_id, &repository.canonical_path())
+    assert!(
+        service
+            .store
+            .active_git_reservation(&workspace_id, &repository.canonical_path())
+            .await
+            .expect("worker reservation")
+            .is_some()
+    );
+    submit_outcome(&service, &worker_assignment, SubmissionOutcome::Returned)
         .await
-        .expect("worker reservation")
-        .expect("active worker reservation");
+        .expect("return worker before candidate publication");
+    assert_eq!(
+        service
+            .store
+            .active_git_reservation(&workspace_id, &repository.canonical_path())
+            .await
+            .expect("returned worker reservation"),
+        None
+    );
+    let session = service
+        .store
+        .open_planning_session(
+            &workspace_id,
+            &project,
+            caller.repository_directory(),
+            caller.observation().worktree_root(),
+        )
+        .await
+        .expect("replacement planning session");
     let accepted_before = planning_basis(&service.store, &workspace_id, &project).await;
     let finding_id = record_planning_finding(
         &service.store,
@@ -623,10 +665,10 @@ async fn returned_candidate_preserves_accepted_execution_and_rejects_nested_publ
             CoordinatorPublishRequest {
                 command: CoordinatorPublishOperation::PlanningSnapshot {
                     path: project.to_string(),
-                    session_id: "legacy-test-only".into(),
-                    generation: 1,
-                    context_digest: format!("sha256:{}", "0".repeat(64)),
-                    repository_basis_digest: format!("sha256:{}", "0".repeat(64)),
+                    session_id: session.session_id.clone(),
+                    generation: session.generation,
+                    context_digest: session.context_digest.clone(),
+                    repository_basis_digest: session.repository_basis_digest.clone(),
                     revisions,
                 },
             },
@@ -645,7 +687,7 @@ async fn returned_candidate_preserves_accepted_execution_and_rejects_nested_publ
             .active_git_reservation(&workspace_id, &repository.canonical_path())
             .await
             .expect("preserved worker reservation"),
-        Some(worker_reservation.clone())
+        None
     );
     let review_before_rebuild = service
         .store
@@ -681,7 +723,7 @@ async fn returned_candidate_preserves_accepted_execution_and_rejects_nested_publ
             .active_git_reservation(&workspace_id, &repository.canonical_path())
             .await
             .expect("worker reservation after active candidate replay"),
-        Some(worker_reservation.clone())
+        None
     );
     assert_eq!(
         service
@@ -703,7 +745,7 @@ async fn returned_candidate_preserves_accepted_execution_and_rejects_nested_publ
             .expect_err("accepted-basis submission must freeze during candidate review")
             .into_failure();
         assert!(
-            failure.message.contains("planning candidate under review"),
+            failure.message.contains("assignment context is stale"),
             "unexpected frozen-submission failure: {}",
             failure.message
         );
@@ -724,7 +766,7 @@ async fn returned_candidate_preserves_accepted_execution_and_rejects_nested_publ
     assert!(
         verification_failure
             .message
-            .contains("planning candidate under review"),
+            .contains("assignment context is stale"),
         "unexpected frozen-verification failure: {}",
         verification_failure.message
     );
@@ -746,7 +788,7 @@ async fn returned_candidate_preserves_accepted_execution_and_rejects_nested_publ
             .active_git_reservation(&workspace_id, &repository.canonical_path())
             .await
             .expect("worker reservation after frozen submissions"),
-        Some(worker_reservation.clone())
+        None
     );
     assert_eq!(
         protected_evidence_bytes(&service.store, &workspace_id).await,
@@ -815,7 +857,9 @@ async fn returned_candidate_preserves_accepted_execution_and_rejects_nested_publ
         .expect("candidate review must freeze accepted finding resolution")
         .into_failure();
     assert!(
-        finding_error.message.contains("planning candidate"),
+        finding_error
+            .message
+            .contains("assignment context is stale"),
         "unexpected candidate finding failure: {}",
         finding_error.message
     );
@@ -860,10 +904,10 @@ async fn returned_candidate_preserves_accepted_execution_and_rejects_nested_publ
             CoordinatorPublishRequest {
                 command: CoordinatorPublishOperation::PlanningSnapshot {
                     path: project.to_string(),
-                    session_id: "legacy-test-only".into(),
-                    generation: 1,
-                    context_digest: format!("sha256:{}", "0".repeat(64)),
-                    repository_basis_digest: format!("sha256:{}", "0".repeat(64)),
+                    session_id: session.session_id.clone(),
+                    generation: session.generation,
+                    context_digest: session.context_digest.clone(),
+                    repository_basis_digest: session.repository_basis_digest.clone(),
                     revisions: nested_revisions,
                 },
             },
@@ -1016,7 +1060,7 @@ async fn returned_candidate_preserves_accepted_execution_and_rejects_nested_publ
         )
         .await
         .1,
-        "checked_out"
+        "returned"
     );
     assert_eq!(
         service
@@ -1024,7 +1068,7 @@ async fn returned_candidate_preserves_accepted_execution_and_rejects_nested_publ
             .active_git_reservation(&workspace_id, &repository.canonical_path())
             .await
             .expect("worker reservation after return"),
-        Some(worker_reservation)
+        None
     );
     assert_eq!(
         protected_evidence_bytes(&service.store, &workspace_id).await,
@@ -1049,7 +1093,7 @@ async fn returned_candidate_preserves_accepted_execution_and_rejects_nested_publ
             caller_metadata(&repository.canonical_path()),
         )
         .await
-        .expect("accepted-basis worker remains valid");
+        .expect_err("returned accepted-basis worker remains unavailable");
     submit_outcome(&service, &review_assignment, SubmissionOutcome::Returned)
         .await
         .expect_err("returned candidate result must be stale");
@@ -1118,7 +1162,7 @@ async fn returned_candidate_preserves_accepted_execution_and_rejects_nested_publ
 }
 
 #[tokio::test]
-async fn candidate_acceptance_rolls_back_invalidation_and_reservation_together() {
+async fn candidate_acceptance_rolls_back_invalidation_and_finding_together() {
     let policy = required_git_policy(&["later-holistic-check"], &["reviewer"], &["cycle_unit"]);
     let (repository, service, workspace_id, project) =
         submit_project_fixture_with_entries(&policy, bootstrap_entries()).await;
@@ -1134,12 +1178,15 @@ async fn candidate_acceptance_rolls_back_invalidation_and_reservation_together()
         .checkout_action(worker, &caller)
         .await
         .expect("implementation checkout");
-    let worker_reservation = service
+    service
         .store
         .active_git_reservation(&workspace_id, &repository.canonical_path())
         .await
         .expect("worker reservation")
         .expect("active worker reservation");
+    submit_outcome(&service, &worker_assignment, SubmissionOutcome::Returned)
+        .await
+        .expect("return worker before replacement publication");
     let finding_id = record_planning_finding(
         &service.store,
         &workspace_id,
@@ -1221,8 +1268,8 @@ async fn candidate_acceptance_rolls_back_invalidation_and_reservation_together()
             .store
             .active_git_reservation(&workspace_id, &repository.canonical_path())
             .await
-            .expect("worker reservation after failed promotion"),
-        Some(worker_reservation)
+            .expect("returned worker reservation after failed promotion"),
+        None
     );
     assert_eq!(
         service
@@ -1455,67 +1502,29 @@ async fn accepted_candidate_invalidates_ancestor_and_dependency_closures() {
 }
 
 #[tokio::test]
-async fn authored_planning_accepts_the_snapshot_published_by_its_own_checkout() {
+async fn planning_session_accepts_the_snapshot_published_by_its_own_guard() {
     let (repository, service, workspace_id, project) =
         submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
-    let author =
-        return_imported_candidate_for_authoring(&service, &workspace_id, &project, &caller).await;
-    let assignment = service
-        .checkout_action(author, &caller)
-        .await
-        .expect("author checkout");
-    let boundary = CoordinationCommandBoundary::new(service.store.clone());
-    let response = service
-        .coordinator_prompt(
-            Parameters(CoordinatorPromptRequest::Assignment {
-                path: assignment.path.clone(),
-                generation: assignment.generation,
-                context_digest: assignment.context_digest.clone(),
-            }),
-            caller_metadata(&repository.canonical_path()),
-        )
-        .await
-        .expect("authoring creation context");
-    assert!(response.structured_content.is_none());
-    let snapshot = service
-        .store
-        .coordinator_prompt_snapshot(
-            caller.provenance_key(),
-            caller.repository_directory(),
-            caller.observation().worktree_root(),
-            &workspace_id,
-            &project,
-        )
-        .await
-        .expect("authoring prompt snapshot");
-    let creation = snapshot
-        .creation_authorization
-        .expect("authoring authorization");
-    let authorization = CoordinatorCreateReference {
-        session_id: creation.frozen.assignment_id.to_string(),
-        project_path: creation.frozen.assignment_path.to_string(),
-        generation: creation.frozen.generation,
-        context_digest: creation.context_digest.as_str().to_owned(),
-    };
-    let expected_cursor = creation.expected_cursor.get();
+    let creation = planning_context_for(&service, &repository, &workspace_id, &project).await;
+    let authorization = creation.authorization.clone();
+    let expected_cursor = creation.expected_workspace_cursor;
     let created = create_hierarchy_item(
         &service,
         &repository,
         Some("P02"),
         "Shared Codex Runtime",
         expected_cursor,
-        Some(authorization),
+        Some(authorization.clone()),
     )
     .await
     .expect("initiative creation");
     assert_eq!(created.path, "P02/I02");
-    boundary
-        .edit(
-            caller.workspace_key(),
-            CoordinatorEditRequest {
+    service
+        .coordinator_edit(
+            Parameters(CoordinatorEditRequest {
                 path: "P02/I02".into(),
-                planning_session: None,
+                planning_session: Some(authorization.clone()),
                 expected_generation: 0,
                 document_operations: vec![DocumentEditInput::Insert {
                     parent_section_id: None,
@@ -1527,10 +1536,12 @@ async fn authored_planning_accepts_the_snapshot_published_by_its_own_checkout() 
                 dependency_operations: Vec::new(),
                 sequence_operations: Vec::new(),
                 expected_workspace_cursor: None,
-            },
+            }),
+            caller_metadata(&repository.canonical_path()),
         )
         .await
-        .expect("initiative authoring");
+        .expect("initiative planning edit");
+    let boundary = CoordinationCommandBoundary::new(service.store.clone());
     boundary
         .publish_revision(
             caller.workspace_key(),
@@ -1555,10 +1566,16 @@ async fn authored_planning_accepts_the_snapshot_published_by_its_own_checkout() 
             CoordinatorPublishRequest {
                 command: CoordinatorPublishOperation::PlanningSnapshot {
                     path: project.to_string(),
-                    session_id: "legacy-test-only".into(),
-                    generation: 1,
-                    context_digest: format!("sha256:{}", "0".repeat(64)),
-                    repository_basis_digest: format!("sha256:{}", "0".repeat(64)),
+                    session_id: authorization.session_id,
+                    generation: authorization.generation,
+                    context_digest: authorization.context_digest,
+                    repository_basis_digest: service
+                        .store
+                        .planning_session_view(&workspace_id, &project)
+                        .await
+                        .expect("planning session readback")
+                        .expect("current planning session")
+                        .repository_basis_digest,
                     revisions: revisions.iter().map(ToString::to_string).collect(),
                 },
             },
@@ -1567,12 +1584,6 @@ async fn authored_planning_accepts_the_snapshot_published_by_its_own_checkout() 
         .await
         .expect("new planning snapshot");
 
-    submit_outcome(&service, &assignment, SubmissionOutcome::Completed)
-        .await
-        .expect("author completion");
-    submit_outcome(&service, &assignment, SubmissionOutcome::Accepted)
-        .await
-        .expect("author acceptance");
     assert_eq!(
         service
             .store
@@ -2310,7 +2321,7 @@ async fn finding_recovery_is_path_scoped_for_planning_and_implementation() {
 }
 
 #[tokio::test]
-async fn resolving_reserved_planning_finding_requests_authored_correction() {
+async fn resolving_reserved_planning_finding_opens_planning_correction_session() {
     let (repository, service, workspace_id, project) =
         submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
@@ -2339,7 +2350,7 @@ async fn resolving_reserved_planning_finding_requests_authored_correction() {
                     generation: assignment.generation,
                     context_digest: assignment.context_digest.clone(),
                     finding_id: finding_id.clone(),
-                    reason: "request authored correction".into(),
+                    reason: "request planning correction".into(),
                 },
             }),
             caller_metadata(&repository.canonical_path()),
@@ -2359,15 +2370,21 @@ async fn resolving_reserved_planning_finding_requests_authored_correction() {
     assert!(
         status["scope"]["actions"]
             .as_array()
-            .is_some_and(|actions| {
-                actions.iter().any(|action| {
-                    action["path"] == project.to_string()
-                        && action["role"] == "coordinator"
-                        && action["stage"] == "planning_draft"
-                        && action["state"] == "pending"
-                })
-            })
+            .is_some_and(Vec::is_empty)
     );
+    let planning = service
+        .coordinator_prompt(
+            Parameters(CoordinatorPromptRequest::Planning {
+                path: project.to_string(),
+            }),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+        .expect("planning correction session");
+    let planning: serde_json::Value =
+        serde_json::from_str(&planning.content[0].as_text().expect("planning text").text)
+            .expect("planning JSON");
+    assert_eq!(planning["session"]["state"], "drafting");
     let committed = service
         .store
         .role_projection_bytes()
@@ -2898,6 +2915,7 @@ async fn create_task_and_publish_snapshot(
     title: &str,
     creation: CoordinatorCreationContext,
 ) -> String {
+    let planning_guard = creation.authorization.clone();
     create_task_revision(service, caller, path, title, creation).await;
     let prior = service
         .store
@@ -2916,10 +2934,16 @@ async fn create_task_and_publish_snapshot(
             CoordinatorPublishRequest {
                 command: CoordinatorPublishOperation::PlanningSnapshot {
                     path: project.to_string(),
-                    session_id: "legacy-test-only".into(),
-                    generation: 1,
-                    context_digest: format!("sha256:{}", "0".repeat(64)),
-                    repository_basis_digest: format!("sha256:{}", "0".repeat(64)),
+                    session_id: planning_guard.session_id,
+                    generation: planning_guard.generation,
+                    context_digest: planning_guard.context_digest,
+                    repository_basis_digest: service
+                        .store
+                        .planning_session_view(workspace_id, project)
+                        .await
+                        .expect("planning session readback")
+                        .expect("current planning session")
+                        .repository_basis_digest,
                     revisions: revisions.iter().map(ToString::to_string).collect(),
                 },
             },
@@ -2944,6 +2968,7 @@ async fn create_task_revision(
     creation: CoordinatorCreationContext,
 ) {
     let path = HierarchyPath::parse(path).expect("canonical task path");
+    let planning_guard = creation.authorization.clone();
     let created = service
         .coordinator_create(
             Parameters(CoordinatorCreateRequest::Allocate {
@@ -2961,13 +2986,11 @@ async fn create_task_revision(
         unreachable!("task allocation returned materialization receipt")
     };
     assert_eq!(created.path, path.to_string());
-    let boundary = CoordinationCommandBoundary::new(service.store.clone());
-    boundary
-        .edit(
-            caller.workspace_key(),
-            CoordinatorEditRequest {
+    service
+        .coordinator_edit(
+            Parameters(CoordinatorEditRequest {
                 path: path.to_string(),
-                planning_session: None,
+                planning_session: Some(planning_guard),
                 expected_generation: 0,
                 document_operations: vec![DocumentEditInput::Insert {
                     parent_section_id: None,
@@ -2979,10 +3002,12 @@ async fn create_task_revision(
                 dependency_operations: Vec::new(),
                 sequence_operations: Vec::new(),
                 expected_workspace_cursor: None,
-            },
+            }),
+            CallerMetadata::for_worktree(Path::new(caller.observation().worktree_root().as_str())),
         )
         .await
-        .expect("author task");
+        .expect("plan task");
+    let boundary = CoordinationCommandBoundary::new(service.store.clone());
     boundary
         .publish_revision(
             caller.workspace_key(),

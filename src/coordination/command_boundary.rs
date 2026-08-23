@@ -1446,9 +1446,11 @@ impl CoordinationCommandBoundary {
     ) -> Result<CoordinatorEditResult, ToolError> {
         let path = parse_path(&request.path)?;
         let workspace_id = self.resolve_workspace(workspace_key, &path).await?;
-        self.edit_resolved(&workspace_id, path, request).await
+        self.edit_resolved(&workspace_id, path, request, false)
+            .await
     }
 
+    #[cfg(test)]
     pub(super) async fn edit_in_workspace(
         &self,
         workspace_id: &WorkspaceId,
@@ -1456,7 +1458,17 @@ impl CoordinationCommandBoundary {
     ) -> Result<CoordinatorEditResult, ToolError> {
         let path = parse_path(&request.path)?;
         self.require_project_registered(workspace_id, &path).await?;
-        self.edit_resolved(workspace_id, path, request).await
+        self.edit_resolved(workspace_id, path, request, false).await
+    }
+
+    pub(super) async fn edit_in_workspace_under_planning_transition(
+        &self,
+        workspace_id: &WorkspaceId,
+        request: CoordinatorEditRequest,
+    ) -> Result<CoordinatorEditResult, ToolError> {
+        let path = parse_path(&request.path)?;
+        self.require_project_registered(workspace_id, &path).await?;
+        self.edit_resolved(workspace_id, path, request, true).await
     }
 
     async fn edit_resolved(
@@ -1464,6 +1476,7 @@ impl CoordinationCommandBoundary {
         workspace_id: &WorkspaceId,
         path: HierarchyPath,
         request: CoordinatorEditRequest,
+        planning_transition_held: bool,
     ) -> Result<CoordinatorEditResult, ToolError> {
         if !request.sequence_operations.is_empty() && !request.dependency_operations.is_empty() {
             return Err(invalid(
@@ -1539,20 +1552,34 @@ impl CoordinationCommandBoundary {
             let sequence_edits = AuthoredSequenceEdits::new(sequence_operations)
                 .and_then(|edits| edits.normalize(&path))
                 .map_err(invalid)?;
-            let result = self
-                .store
-                .edit_sequence(
-                    workspace_id,
-                    &path,
-                    expected_generation,
-                    expected_workspace_cursor,
-                    sequence_edits,
-                    document_command.as_ref(),
-                    additions,
-                    removals,
-                )
-                .await
-                .map_err(|error| super::mcp::sequence_edit_error(error, &path))?;
+            let result = if planning_transition_held {
+                self.store
+                    .edit_sequence_under_planning_transition(
+                        workspace_id,
+                        &path,
+                        expected_generation,
+                        expected_workspace_cursor,
+                        sequence_edits,
+                        document_command.as_ref(),
+                        additions,
+                        removals,
+                    )
+                    .await
+            } else {
+                self.store
+                    .edit_sequence(
+                        workspace_id,
+                        &path,
+                        expected_generation,
+                        expected_workspace_cursor,
+                        sequence_edits,
+                        document_command.as_ref(),
+                        additions,
+                        removals,
+                    )
+                    .await
+            };
+            let result = result.map_err(|error| super::mcp::sequence_edit_error(error, &path))?;
             return Ok(result.into());
         }
         match (

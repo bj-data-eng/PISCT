@@ -163,61 +163,83 @@ pub(super) fn status_recovery_request(path: impl Into<String>) -> StatusRequest 
     .expect("recovery status request")
 }
 
-pub(super) async fn authoring_context_for(
+pub(super) async fn planning_context_for(
     service: &CoordinationService,
     repository: &SubmitRepository,
     workspace_id: &WorkspaceId,
     project: &HierarchyPath,
-) -> (AssignmentView, CoordinatorCreationContext) {
+) -> CoordinatorCreationContext {
     let caller = caller_workspace(&repository.canonical_path()).await;
-    let action =
-        return_imported_candidate_for_authoring(service, workspace_id, project, &caller).await;
-    let assignment = service
-        .checkout_action(action, &caller)
-        .await
-        .expect("coordinator authoring checkout");
-    let prompt = service
-        .coordinator_prompt(
-            Parameters(CoordinatorPromptRequest::Assignment {
-                path: assignment.path.clone(),
-                generation: assignment.generation,
-                context_digest: assignment.context_digest.clone(),
-            }),
-            caller_metadata(&repository.canonical_path()),
-        )
-        .await
-        .expect("coordinator authoring prompt");
-    assert!(prompt.structured_content.is_none());
-    let snapshot = service
+    planning_context_for_caller(service, workspace_id, project, &caller).await
+}
+
+pub(super) async fn planning_context_for_caller(
+    service: &CoordinationService,
+    workspace_id: &WorkspaceId,
+    project: &HierarchyPath,
+    caller: &CallerWorkspace,
+) -> CoordinatorCreationContext {
+    if service
         .store
-        .coordinator_prompt_snapshot(
-            caller.provenance_key(),
-            caller.repository_directory(),
-            caller.observation().worktree_root(),
-            workspace_id,
-            project,
+        .planning_session_view(workspace_id, project)
+        .await
+        .expect("planning session preflight")
+        .is_none()
+        && matches!(
+            service.store.next_action(workspace_id, project).await,
+            Ok(action)
+                if action.role == CoordinationRole::Reviewer
+                    && action.stage == LifecycleStage::PlanningReview
+        )
+    {
+        return_imported_candidate_to_planning(service, workspace_id, project, caller).await;
+    }
+    let response = service
+        .coordinator_prompt(
+            Parameters(CoordinatorPromptRequest::Planning {
+                path: project.to_string(),
+            }),
+            caller_metadata(Path::new(caller.observation().worktree_root().as_str())),
         )
         .await
-        .expect("coordinator authoring prompt snapshot");
-    let creation = snapshot
-        .creation_authorization
-        .expect("eligible creation context");
-    let authorization = CoordinatorCreateReference {
-        session_id: creation.frozen.assignment_id.to_string(),
-        project_path: creation.frozen.assignment_path.to_string(),
-        generation: creation.frozen.generation,
-        context_digest: creation.context_digest.as_str().to_owned(),
-    };
-    let target_workspace = creation.frozen.target.provenance_key;
-    let expected_workspace_cursor = creation.expected_cursor.get();
-    (
-        assignment,
-        CoordinatorCreationContext {
-            authorization,
-            target_workspace,
-            expected_workspace_cursor,
-        },
+        .expect("coordinator planning prompt");
+    assert!(response.structured_content.is_none());
+    let prompt: serde_json::Value = serde_json::from_str(
+        &response.content[0]
+            .as_text()
+            .expect("planning prompt text")
+            .text,
     )
+    .expect("planning prompt JSON");
+    assert_eq!(prompt["mode"], "planning");
+    assert_eq!(prompt["session"]["state"], "drafting");
+    let target_workspace = WorkspaceProvenanceKey::parse(
+        prompt["creation_authority"]["target_workspace"]
+            .as_str()
+            .expect("planning target workspace"),
+    )
+    .expect("canonical planning target workspace");
+    let session = service
+        .store
+        .planning_session_view(workspace_id, project)
+        .await
+        .expect("planning session readback")
+        .expect("current planning session");
+    let authorization = CoordinatorCreateReference {
+        session_id: session.session_id,
+        project_path: session.project_path,
+        generation: session.generation,
+        context_digest: session.context_digest,
+    };
+    CoordinatorCreationContext {
+        authorization,
+        target_workspace,
+        expected_workspace_cursor: service
+            .store
+            .workspace_cursor(workspace_id)
+            .await
+            .expect("planning allocation cursor"),
+    }
 }
 
 pub(super) fn required_git_policy(ids: &[&str], roles: &[&str], profiles: &[&str]) -> Vec<u8> {
@@ -414,12 +436,12 @@ pub(super) async fn submit_project_fixture_with_entries(
     (repository, service, workspace_id, project)
 }
 
-pub(super) async fn return_imported_candidate_for_authoring(
+pub(super) async fn return_imported_candidate_to_planning(
     service: &CoordinationService,
     workspace_id: &WorkspaceId,
     project: &HierarchyPath,
     caller: &CallerWorkspace,
-) -> ActionRecord {
+) {
     let review = service
         .store
         .next_action(workspace_id, project)
@@ -447,15 +469,14 @@ pub(super) async fn return_imported_candidate_for_authoring(
         )
         .await
         .expect("return imported planning for authoring");
-    let author = service
-        .store
-        .next_action(workspace_id, project)
-        .await
-        .expect("replacement planning author");
-    assert_eq!(author.role, CoordinationRole::Coordinator);
-    assert_eq!(author.action, StoredActionKind::Review);
-    assert_eq!(author.stage, LifecycleStage::AuthoredPlanning);
-    author
+    assert!(
+        service
+            .store
+            .next_action(workspace_id, project)
+            .await
+            .is_err(),
+        "planning drafting must not expose a live coordinator action"
+    );
 }
 
 pub(super) async fn prepare_revised_document_snapshot(

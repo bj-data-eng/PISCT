@@ -924,7 +924,8 @@ async fn create_schema_result_annotations_and_help_are_exact() {
         "path": "P09/I01/S01/C01",
         "expected_workspace_cursor": 4,
         "authorization": {
-            "path": "P09/I01/S01",
+            "session_id": "01900000-0000-7000-8000-000000000001",
+            "project_path": "P09",
             "generation": 2,
             "context_digest": format!("sha256:{}", "1".repeat(64))
         },
@@ -1015,10 +1016,16 @@ async fn submit_schema_and_help_expose_closed_review_report_and_receipt() {
     assert_closed_schema(&input, "coordinator_submit input");
     assert_closed_schema(&output, "coordinator_submit output");
     assert_eq!(input["additionalProperties"], false);
-    assert_eq!(output["additionalProperties"], false);
+    assert!(output.get("additionalProperties").is_none());
     assert_eq!(
         object_property_names(&input),
-        BTreeSet::from(["context_digest", "generation", "outcome", "path"])
+        BTreeSet::from([
+            "context_digest",
+            "generation",
+            "outcome",
+            "path",
+            "session_id"
+        ])
     );
     assert_eq!(
         required_property_names(&input),
@@ -1062,8 +1069,13 @@ async fn submit_schema_and_help_expose_closed_review_report_and_receipt() {
         serde_json::json!(["low", "medium", "high", "critical"])
     );
 
+    let assignment_output = object_schema_with_property(&output, "assignment_id")
+        .expect("closed assignment submit result");
+    let planning_output = object_schema_with_property(&output, "session_id")
+        .expect("closed planning-session submit result");
+    assert_eq!(planning_output["additionalProperties"], false);
     assert_eq!(
-        object_property_names(&output),
+        object_property_names(assignment_output),
         BTreeSet::from([
             "after",
             "assignment_id",
@@ -1079,10 +1091,12 @@ async fn submit_schema_and_help_expose_closed_review_report_and_receipt() {
             "workspace_cursor",
         ])
     );
-    assert!(required_property_names(&output).contains("review_receipt"));
-    let receipt =
-        object_schema_with_property(&output["properties"]["review_receipt"], "evidence_id")
-            .expect("closed review receipt output");
+    assert!(required_property_names(assignment_output).contains("review_receipt"));
+    let receipt = object_schema_with_property(
+        &assignment_output["properties"]["review_receipt"],
+        "evidence_id",
+    )
+    .expect("closed review receipt output");
     assert_eq!(
         object_property_names(receipt),
         BTreeSet::from([
@@ -1107,7 +1121,11 @@ async fn submit_schema_and_help_expose_closed_review_report_and_receipt() {
     );
 
     let help = ToolHelpView::new(ToolName::CoordinatorSubmit, route.attr.clone());
-    assert!(help.compact().contains("record one exact blocked"));
+    assert!(
+        help.compact()
+            .contains("Records one closed assignment outcome")
+    );
+    assert!(help.compact().contains("planning session"));
     let complete = serde_json::to_value(help).expect("JSON submit help");
     assert!(complete.to_string().contains("changes_requested"));
     assert_eq!(complete["inputSchema"], input);
@@ -1163,6 +1181,7 @@ async fn edit_schema_removes_the_create_entity_alias() {
             "expected_generation",
             "expected_workspace_cursor",
             "path",
+            "planning_session",
             "sequence_operations",
         ])
     );
@@ -1437,26 +1456,54 @@ fn help_and_inline_closed_schemas_are_final() {
         .expect("coordinator prompt descriptor");
     let prompt_tool = prompt_help.tool();
     assert!(prompt_help.compact().contains("byte-stable"));
-    assert!(prompt_help.compact().contains("live creation context"));
+    assert!(prompt_help.compact().contains("live creation authority"));
+    assert!(
+        prompt_help
+            .compact()
+            .contains("initial, active replacement, or direct-reopen")
+    );
     assert!(
         prompt_tool
             .description
             .as_deref()
-            .is_some_and(|description| description.contains("creation context"))
+            .is_some_and(|description| {
+                description.contains("planning mode")
+                    && description.contains("assignment mode")
+                    && description.contains("direct-reopen")
+            })
     );
 
     let input = serde_json::Value::Object(prompt_tool.input_schema.as_ref().clone());
     assert_closed_schema(&input, "coordinator_prompt input");
-    assert_eq!(input["additionalProperties"], false);
-    assert_eq!(
-        input["properties"]
-            .as_object()
-            .expect("prompt input properties")
-            .keys()
-            .cloned()
-            .collect::<BTreeSet<_>>(),
-        BTreeSet::from(["context_digest".into(), "generation".into(), "path".into(),])
+    assert!(input.get("additionalProperties").is_none());
+    let branches = input
+        .get("oneOf")
+        .or_else(|| input.get("anyOf"))
+        .and_then(serde_json::Value::as_array)
+        .expect("closed prompt mode branches");
+    assert_eq!(branches.len(), 2);
+    assert!(
+        branches.iter().all(|branch| {
+            branch["type"] == "object" && branch["additionalProperties"] == false
+        })
     );
+    assert_eq!(
+        discriminator_values(&input, "mode"),
+        BTreeSet::from(["assignment", "planning"])
+    );
+    assert!(schema_evaluates(
+        &serde_json::json!({"mode":"planning", "path":"P01"}),
+        &input
+    ));
+    assert!(schema_evaluates(
+        &serde_json::json!({
+            "mode":"assignment",
+            "path":"P01",
+            "generation":1,
+            "context_digest":format!("sha256:{}", "0".repeat(64))
+        }),
+        &input
+    ));
 
     assert!(prompt_tool.output_schema.is_none());
 
@@ -1554,6 +1601,7 @@ async fn router_schemas_are_inlined_closed_and_truthfully_annotated() {
             "expected_generation",
             "expected_workspace_cursor",
             "path",
+            "planning_session",
             "sequence_operations",
         ])
     );

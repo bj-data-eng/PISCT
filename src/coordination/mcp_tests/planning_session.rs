@@ -608,4 +608,44 @@ async fn planning_candidate_publish_requires_project_quiescence() {
         .0;
     assert_eq!(current.generation, assignment.generation);
     assert_eq!(current.state, StoredAssignmentState::CheckedOut);
+
+    submit_outcome(&service, &assignment, SubmissionOutcome::Blocked)
+        .await
+        .expect("record blocked assignment");
+    let blocked_again = service
+        .publish(
+            CoordinatorPublishRequest {
+                command: CoordinatorPublishOperation::PlanningSnapshot {
+                    path: project.to_string(),
+                    session_id: session.session_id,
+                    generation: session.generation,
+                    context_digest: session.context_digest,
+                    repository_basis_digest: session.repository_basis_digest,
+                    revisions: snapshot
+                        .revisions()
+                        .iter()
+                        .map(|(_, revision)| revision.to_string())
+                        .collect(),
+                },
+            },
+            &caller,
+        )
+        .await
+        .expect_err("blocked assignment must block planning publication");
+    assert!(
+        tool_failure_json(blocked_again)["message"]
+            .as_str()
+            .expect("blocked failure message")
+            .contains("blocked")
+    );
+    let current = service
+        .store
+        .current_action_any_role(
+            &workspace_id,
+            &HierarchyPath::parse(&assignment.path).expect("assignment path"),
+        )
+        .await
+        .expect("blocked assignment remains current")
+        .0;
+    assert_eq!(current.state, StoredAssignmentState::Blocked);
 }

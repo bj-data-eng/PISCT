@@ -365,8 +365,8 @@ const COORDINATOR_NEXT_USAGE: ToolUsage = ToolUsage::new(
 );
 const COORDINATOR_PROMPT_USAGE: ToolUsage = ToolUsage::new(
     "Planning mode takes one project Pxx; assignment mode takes one exact checked-out coordinator P/I/S/C/T action.",
-    "Planning mode is repository-worktree bound and opens or resumes the one current project session; assignment mode retains its exact generation and context guard.",
-    "Returns either the complete live planning-session context and creation authority or the byte-stable frozen assignment prompt.",
+    "Planning mode is repository-worktree bound and opens or resumes the one current initial, active replacement, or direct-reopen project session; assignment mode retains its exact generation and context guard.",
+    "Planning mode returns the complete live planning-session context and live creation authority; assignment mode returns the byte-stable frozen assignment prompt and any eligible creation context.",
     "Repeat planning mode after a stale planning guard; use coordinator_status or coordinator_next when an assignment guard is stale.",
     r#"{"mode":"planning","path":"P01"}"#,
 );
@@ -770,11 +770,22 @@ mod tests {
             assert_eq!(view.tool().name, name.as_str());
             if !matches!(
                 name,
-                ToolName::CoordinatorCreate
-                    | ToolName::CoordinatorNext
-                    | ToolName::CoordinatorStatus
+                ToolName::CoordinatorNext | ToolName::CoordinatorStatus
             ) {
-                assert_eq!(view.tool().input_schema["additionalProperties"], false);
+                let schema = serde_json::Value::Object(view.tool().input_schema.as_ref().clone());
+                if let Some(branches) = schema
+                    .get("oneOf")
+                    .or_else(|| schema.get("anyOf"))
+                    .and_then(serde_json::Value::as_array)
+                {
+                    assert!(branches.iter().all(|branch| {
+                        branch.get("type") == Some(&serde_json::json!("object"))
+                            && branch.get("additionalProperties")
+                                == Some(&serde_json::Value::Bool(false))
+                    }));
+                } else {
+                    assert_eq!(schema["additionalProperties"], false);
+                }
             }
             let example: serde_json::Value =
                 serde_json::from_str(name.usage().example).expect("one JSON object example");

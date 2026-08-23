@@ -87,6 +87,35 @@ impl CoordinationStore {
         dependency_additions: Vec<HierarchyPath>,
         dependency_removals: Vec<HierarchyPath>,
     ) -> Result<SequenceEditResult, LifecycleError> {
+        let _planning_transition = self.planning_transition_guard().await;
+        self.edit_sequence_under_planning_transition(
+            workspace_id,
+            path,
+            expected_generation,
+            expected_workspace_cursor,
+            edits,
+            document_command,
+            dependency_additions,
+            dependency_removals,
+        )
+        .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the atomic edit boundary retains each closed operation family"
+    )]
+    pub(in crate::coordination) async fn edit_sequence_under_planning_transition(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        expected_generation: u64,
+        expected_workspace_cursor: Option<u64>,
+        edits: NormalizedSequenceEdits,
+        document_command: Option<&NormalizedCommand>,
+        dependency_additions: Vec<HierarchyPath>,
+        dependency_removals: Vec<HierarchyPath>,
+    ) -> Result<SequenceEditResult, LifecycleError> {
         if !dependency_additions.is_empty() || !dependency_removals.is_empty() {
             return Err(LifecycleError::InvalidDependencyEdit(
                 "dependency operations are inapplicable when sequence operations are present"
@@ -114,7 +143,6 @@ impl CoordinationStore {
             .into());
         }
 
-        let _planning_transition = self.planning_transition_guard().await;
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
         let transaction = begin_mutation(

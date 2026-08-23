@@ -200,8 +200,7 @@ async fn child_kind_contiguous_allocation_and_authorization_errors_are_exact() {
     let (repository, service, workspace_id, project) =
         submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
-    let (_assignment, creation) =
-        authoring_context_for(&service, &repository, &workspace_id, &project).await;
+    let creation = planning_context_for(&service, &repository, &workspace_id, &project).await;
     let authorization = creation.authorization;
     let cursor = creation.expected_workspace_cursor;
 
@@ -897,14 +896,13 @@ async fn rejected_imported_planning_preserves_paths_and_allocation_history() {
         planning_basis(&service.store, &workspace_id, &project).await,
         (None, None, None)
     );
-    let replacement = service
-        .store
-        .next_action(&workspace_id, &project)
-        .await
-        .expect("replacement planning author");
-    assert_eq!(replacement.role, CoordinationRole::Coordinator);
-    assert_eq!(replacement.action, StoredActionKind::Review);
-    assert_eq!(replacement.stage, LifecycleStage::AuthoredPlanning);
+    assert!(
+        service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .is_err()
+    );
     assert!(
         !active_action_exists(
             &service.store,
@@ -937,49 +935,36 @@ async fn rejected_imported_planning_preserves_paths_and_allocation_history() {
             .expect("rebuilt rejected planning projection"),
         before_rebuild
     );
-    assert_eq!(
+    assert!(
         service
             .store
             .next_action(&workspace_id, &project)
             .await
-            .expect("replacement author after restart"),
-        replacement
+            .is_err()
     );
     assert_eq!(
         imported_path_and_allocation_counts(&service.store, &workspace_id, &task).await,
         durable_before
     );
-    let assignment = service
-        .checkout_action(replacement, &caller)
-        .await
-        .expect("replacement author checkout after restart");
     let response = service
         .coordinator_prompt(
-            Parameters(CoordinatorPromptRequest::Assignment {
-                path: assignment.path.clone(),
-                generation: assignment.generation,
-                context_digest: assignment.context_digest.clone(),
+            Parameters(CoordinatorPromptRequest::Planning {
+                path: project.to_string(),
             }),
             caller_metadata(&repository.canonical_path()),
         )
         .await
-        .expect("replacement author prompt after restart");
+        .expect("replacement planning prompt after restart");
     assert!(response.structured_content.is_none());
-    let assignment_path = HierarchyPath::parse(&assignment.path).expect("assignment path");
-    let snapshot = service
+    let session = service
         .store
-        .coordinator_prompt_snapshot(
-            caller.provenance_key(),
-            caller.repository_directory(),
-            caller.observation().worktree_root(),
-            &workspace_id,
-            &assignment_path,
-        )
+        .planning_session_view(&workspace_id, &project)
         .await
-        .expect("replacement author prompt snapshot");
-    assert!(
-        snapshot.creation_authorization.is_some(),
-        "resumed planning author must retain creation authority"
+        .expect("replacement planning session readback")
+        .expect("replacement planning session");
+    assert_eq!(
+        session.state,
+        crate::coordination::role::PlanningSessionStateInput::Drafting
     );
 }
 
@@ -988,42 +973,37 @@ async fn coordinator_prompt_wraps_creation_context_and_status_cursor() {
     let (repository, service, workspace_id, project) =
         submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
-    let action =
-        return_imported_candidate_for_authoring(&service, &workspace_id, &project, &caller).await;
-    let assignment = service
-        .checkout_action(action, &caller)
-        .await
-        .expect("coordinator checkout");
-
+    return_imported_candidate_to_planning(&service, &workspace_id, &project, &caller).await;
     let response = service
         .coordinator_prompt(
-            Parameters(CoordinatorPromptRequest::Assignment {
-                path: assignment.path.clone(),
-                generation: assignment.generation,
-                context_digest: assignment.context_digest.clone(),
+            Parameters(CoordinatorPromptRequest::Planning {
+                path: project.to_string(),
             }),
             caller_metadata(&repository.canonical_path()),
         )
         .await
-        .expect("coordinator prompt");
+        .expect("coordinator planning prompt");
     assert!(response.structured_content.is_none());
-    let snapshot = service
+    let prompt: serde_json::Value = serde_json::from_str(
+        &response.content[0]
+            .as_text()
+            .expect("planning prompt text")
+            .text,
+    )
+    .expect("planning prompt JSON");
+    let session = service
         .store
-        .coordinator_prompt_snapshot(
-            caller.provenance_key(),
-            caller.repository_directory(),
-            caller.observation().worktree_root(),
-            &workspace_id,
-            &project,
-        )
+        .planning_session_view(&workspace_id, &project)
         .await
-        .expect("coordinator prompt snapshot");
-    let creation = snapshot
-        .creation_authorization
-        .expect("eligible coordinator creation context");
+        .expect("planning session readback")
+        .expect("current planning session");
     assert_eq!(
-        creation.frozen.target.provenance_key.as_str(),
+        prompt["creation_authority"]["target_workspace"],
         caller.workspace_key()
+    );
+    assert_eq!(
+        prompt["creation_authority"]["authorization"]["session_id"],
+        session.session_id
     );
 
     let expected_cursor = {
@@ -1045,7 +1025,10 @@ async fn coordinator_prompt_wraps_creation_context_and_status_cursor() {
         )
         .expect("nonnegative cursor")
     };
-    assert_eq!(creation.expected_cursor.get(), expected_cursor);
+    assert_eq!(
+        prompt["creation_authority"]["expected_workspace_cursor"],
+        expected_cursor
+    );
 
     let status = service
         .coordinator_status(
@@ -1100,7 +1083,7 @@ async fn coordinator_prompt_wraps_creation_context_and_status_cursor() {
 }
 
 #[tokio::test]
-async fn unpublished_project_author_action_compiles_before_first_revision() {
+async fn unpublished_project_planning_prompt_opens_before_first_revision() {
     let repository = SubmitRepository::new();
     repository.write_policy(include_bytes!("../../../.pisct/checks.json"));
     repository.commit_all("accepted policy");
@@ -1135,20 +1118,27 @@ async fn unpublished_project_author_action_compiles_before_first_revision() {
         .resolve_workspace(&caller, &project)
         .await
         .expect("workspace");
-    let action = service
-        .store
-        .next_action(&workspace_id, &project)
+    assert!(
+        service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .is_err()
+    );
+    let response = service
+        .coordinator_prompt(
+            Parameters(CoordinatorPromptRequest::Planning { path: "P01".into() }),
+            caller_metadata(&repository_path),
+        )
         .await
-        .expect("author action");
-
-    let assignment = service
-        .checkout_action(action, &caller)
-        .await
-        .expect("unpublished author checkout");
-
-    assert_eq!(assignment.path, "P01");
-    assert_eq!(assignment.stage, LifecycleStageInput::AuthoredPlanning);
-    assert_eq!(assignment.role, CoordinationRole::Coordinator.into());
+        .expect("unpublished planning prompt");
+    let prompt: serde_json::Value =
+        serde_json::from_str(&response.content[0].as_text().expect("prompt text").text)
+            .expect("planning prompt JSON");
+    assert_eq!(prompt["mode"], "planning");
+    assert_eq!(prompt["session"]["project_path"], "P01");
+    assert_eq!(prompt["session"]["state"], "drafting");
+    assert_eq!(prompt["lifecycle_state"], "planning_draft");
 }
 
 #[tokio::test]
@@ -1214,7 +1204,7 @@ async fn project_start_replay_rejects_a_foreign_candidate_basis() {
 }
 
 #[tokio::test]
-async fn authored_planning_rejects_a_distinct_nested_candidate() {
+async fn candidate_review_rejects_a_distinct_nested_candidate_without_session_bypass() {
     let policy = required_git_policy(&["later-holistic-check"], &["reviewer"], &["cycle_unit"]);
     let (repository, service, workspace_id, project) =
         submit_project_fixture_with_entries(&policy, bootstrap_entries()).await;
@@ -1236,7 +1226,7 @@ async fn authored_planning_rejects_a_distinct_nested_candidate() {
             CoordinatorPublishRequest {
                 command: CoordinatorPublishOperation::PlanningSnapshot {
                     path: project.to_string(),
-                    session_id: "legacy-test-only".into(),
+                    session_id: "stale-candidate-session".into(),
                     generation: 1,
                     context_digest: format!("sha256:{}", "0".repeat(64)),
                     repository_basis_digest: format!("sha256:{}", "0".repeat(64)),
@@ -1248,7 +1238,7 @@ async fn authored_planning_rejects_a_distinct_nested_candidate() {
         .await
         .expect_err("an active candidate rejects even an identical proposal")
         .into_failure();
-    assert!(retry.message.contains("planning candidate under review"));
+    assert!(retry.message.contains("assignment context is stale"));
     assert_eq!(
         planning_basis(&service.store, &workspace_id, &project).await,
         initial_basis
@@ -1260,7 +1250,7 @@ async fn authored_planning_rejects_a_distinct_nested_candidate() {
         &workspace_id,
         &project,
         "P02/I01/S01/C01/T01",
-        "A distinct candidate cannot replace authored planning.",
+        "A distinct candidate cannot replace candidate review.",
     )
     .await;
     let core_before = service
@@ -1278,7 +1268,7 @@ async fn authored_planning_rejects_a_distinct_nested_candidate() {
             CoordinatorPublishRequest {
                 command: CoordinatorPublishOperation::PlanningSnapshot {
                     path: project.to_string(),
-                    session_id: "legacy-test-only".into(),
+                    session_id: "stale-candidate-session".into(),
                     generation: 1,
                     context_digest: format!("sha256:{}", "0".repeat(64)),
                     repository_basis_digest: format!("sha256:{}", "0".repeat(64)),
@@ -1288,12 +1278,12 @@ async fn authored_planning_rejects_a_distinct_nested_candidate() {
             &caller,
         )
         .await
-        .expect_err("distinct authored candidate must be rejected");
+        .expect_err("distinct nested candidate must be rejected");
     assert!(
         nested
             .into_failure()
             .message
-            .contains("already has a planning candidate")
+            .contains("assignment context is stale")
     );
     assert_eq!(
         service
