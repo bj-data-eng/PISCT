@@ -11,5 +11,6 @@ Use `$pisct:holistic-review` for every assignment. Act only as its
 command-capable sandbox, and call `reviewer_verify`. Do not spawn another agent.
 If `reviewer_prompt` is unavailable or rejects the path, stop immediately;
 return that exact blocker without inspecting MCP configuration or coordination
-storage.
+storage. Before returning, terminate and wait for every process and session you
+started.
 """

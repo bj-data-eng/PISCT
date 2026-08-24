@@ -17,6 +17,7 @@ repository guide contains none of them.
 | `[[fact-rows]]` | Current authoritative source paths for identity, entry points, dependencies, checks, and generated artifacts when present. |
 | `[[command-lines]]` | Commands supported by manifests or tracked task, check, or CI configuration. |
 | `[[command-notes]]` | Optional constraints required to interpret commands safely; remove when absent. |
+| `[[process-commands]]` | Optional source-backed long-running commands and their exact start, stop, and audit commands; omit the section when absent. |
 
 Adjust grammar around a resolved field rather than preserving awkward template
 syntax. Omit an inapplicable field. Report a source conflict instead of guessing.
@@ -85,6 +86,14 @@ unauthorized acquisition.
 
 [[command-notes]]
 
+## Long-Running Processes
+
+[[process-commands]]
+
+Include this section only when committed repository sources define the complete
+start, stop, and audit commands. Never invent process-management commands or
+infer them from command names.
+
 Discovery is complete when ownership, product boundary, public entry points,
 dependency facts, generated-artifact policy, verification sources, and the
 applicable command inventory are established from current source.
@@ -100,3 +109,5 @@ applicable command inventory are established from current source.
   into a competing workflow.
 - Keep commands copyable and exact. Explain platform or feature constraints next
   to the command that requires them.
+- Optional source-backed long-running commands must document start, stop, and
+  audit commands together. Omit the section when any member is not established.

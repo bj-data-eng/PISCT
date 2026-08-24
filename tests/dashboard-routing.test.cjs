@@ -12,6 +12,42 @@ test("dashboard asset exposes only read-only coordination controls", () => {
   assert.doesNotMatch(html, /method:\s*["']POST["']/u);
   assert.doesNotMatch(html, /\/api\/coordinator\/(?:edit|publish-revision|reopen)/u);
   assert.doesNotMatch(html, /(?:Insert section|Apply edit|Publish revision)/u);
+  assert.match(html, /"Closure"/u);
+});
+
+test("presents bounded current planning and closure facts", () => {
+  const presentation = routing.closurePresentation({
+    planning: {
+      candidate: { snapshot_id: "candidate-snapshot" },
+      session: { state: "candidate_review" }
+    },
+    closure: {
+      sprawl: [{ initiative_path: "P01/I01", verdict: "report" }],
+      resolutions: [{ state: "resolved" }],
+      cleanup: [{ state: "accepted", cycle_path: "P01/I01/S01/C01" }],
+      finalization: {
+        version_decision: { classification: "minor", result_version: "0.10.0" }
+      }
+    }
+  });
+  assert.deepEqual(presentation, {
+    planningState: "candidate_review",
+    candidateSnapshot: "candidate-snapshot",
+    sprawl: [{ initiative_path: "P01/I01", verdict: "report" }],
+    resolutions: [{ state: "resolved" }],
+    cleanup: [{ state: "accepted", cycle_path: "P01/I01/S01/C01" }],
+    finalization: {
+      version_decision: { classification: "minor", result_version: "0.10.0" }
+    }
+  });
+  assert.deepEqual(routing.closurePresentation({}), {
+    planningState: null,
+    candidateSnapshot: null,
+    sprawl: [],
+    resolutions: [],
+    cleanup: [],
+    finalization: null
+  });
 });
 
 test("accepts only full workspace provenance and canonical project selectors", () => {

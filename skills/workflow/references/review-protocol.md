@@ -59,5 +59,7 @@ map that exact finding to its special completion state after every non-waivable
 gate passes.
 
 Call `reviewer_verify` with the exact path, generation, and context digest, then
+terminate and wait for every process and session it starts. Never sweep
+processes or kill by command resemblance; unknown ownership is a blocker. Then
 return exactly the frozen contract. Actionable prose outside its finding
 structure, a mixed result, or missing material input fails closed.

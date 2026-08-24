@@ -985,6 +985,7 @@ async fn corrected_verification_bundle_replays_cleanup_and_omitted_evidence() {
             .expect("workflow")
             .contract_digest()
             .expect("workflow digest"),
+        verification_profile: "task_focused".into(),
         repository_basis: frozen.repository_basis.clone(),
         role: checked_out.role.into(),
         stage: checked_out.stage.into(),
@@ -2102,6 +2103,7 @@ pub(super) async fn record_passed_lifecycle_verification_with_id(
             .expect("workflow")
             .contract_digest()
             .expect("workflow digest"),
+        verification_profile: "task_focused".into(),
         repository_basis: frozen.repository_basis.clone(),
         role: action.role.into(),
         stage: action.stage.into(),

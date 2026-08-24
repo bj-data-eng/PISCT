@@ -432,6 +432,10 @@ const FINAL_GUIDANCE: [(&str, &str); 19] = [
     ("Cargo.toml", include_str!("../Cargo.toml")),
 ];
 
+fn normalized_guidance(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 #[test]
 fn distributed_guidance_retains_transport_contract_until_projection_integration() {
     assert_eq!(CoordinationService::declared_tool_names(), EXPECTED_TOOLS);
@@ -571,4 +575,91 @@ fn source_inventory_contains_no_obsolete_p08_or_presentation_contract() {
             );
         }
     }
+}
+
+#[test]
+fn distributed_guidance_encodes_tiered_gates_and_exact_evidence_reuse() {
+    let workflow = normalized_guidance(include_str!("../skills/workflow/SKILL.md"));
+    let implementation = normalized_guidance(include_str!(
+        "../skills/workflow/references/implementation-gate.md"
+    ));
+    for claim in [
+        "exact task RED/GREEN",
+        "affected component unit checks and necessary focused integration",
+        "complete configured repository gate",
+        "SemVer, lockfile, manifest, generated-artifact, Git, and publication checks",
+        "exact tree, planning snapshot, check-policy digest, and toolchain basis",
+        "No path-impact graph",
+    ] {
+        assert!(
+            workflow.contains(claim) || implementation.contains(claim),
+            "workflow guidance omitted {claim:?}"
+        );
+    }
+}
+
+#[test]
+fn distributed_guidance_owns_process_cleanup_without_global_sweeps() {
+    let workflow = normalized_guidance(include_str!("../skills/workflow/SKILL.md"));
+    let worker = include_str!("../skills/worker/SKILL.md");
+    let review = include_str!("../skills/workflow/references/review-protocol.md");
+    let repository_template = normalized_guidance(include_str!(
+        "../skills/agents-template/references/repository-guide-template.md"
+    ));
+
+    for text in [worker, review] {
+        assert!(text.contains("terminate and wait for every process and session it starts"));
+    }
+    for claim in [
+        "must close its own processes and verify cleanup for every known role-owned process",
+        "Unknown ownership is a blocker",
+        "never kill by command resemblance",
+        "Incomplete cleanup blocks the transition; it is not a test failure",
+        "no supervisor or global process sweep",
+    ] {
+        assert!(workflow.contains(claim), "workflow omitted {claim:?}");
+    }
+    for claim in [
+        "Optional source-backed long-running commands",
+        "start, stop, and audit commands",
+        "Never invent process-management commands",
+    ] {
+        assert!(
+            repository_template.contains(claim),
+            "repository template omitted {claim:?}"
+        );
+    }
+}
+
+#[test]
+fn cycle_cleanup_follows_remote_readback_and_never_substitutes_for_correctness() {
+    let publication = normalized_guidance(include_str!(
+        "../skills/workflow/references/publication-gate.md"
+    ));
+    for claim in [
+        "After successful cycle publication and remote readback",
+        "resolve the affected Rust authority root",
+        "run `cargo clean`",
+        "preserves publication but blocks the next transition",
+        "Cleanup is not correctness evidence",
+    ] {
+        assert!(
+            publication.contains(claim),
+            "publication gate omitted {claim:?}"
+        );
+    }
+}
+
+#[test]
+fn initiative_sprawl_and_project_finalization_have_distinct_authority() {
+    let closure = normalized_guidance(include_str!(
+        "../skills/workflow/references/closure-gate.md"
+    ));
+    let sprawl = normalized_guidance(include_str!("../skills/sprawl-review/SKILL.md"));
+    let versioning = normalized_guidance(include_str!("../skills/versioning/SKILL.md"));
+    assert!(closure.contains("after the initiative review is accepted"));
+    assert!(sprawl.contains("never derives scope from a Git span"));
+    assert!(sprawl.contains("remediation planning"));
+    assert!(versioning.contains("project-finalization SemVer action"));
+    assert!(versioning.contains("SemVer classification occurs only at project finalization"));
 }

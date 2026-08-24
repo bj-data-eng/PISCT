@@ -12,5 +12,6 @@ command-capable sandbox, and call `reviewer_verify`. Do not coordinate,
 implement, publish, mutate the plane, or spawn another agent.
 If `reviewer_prompt` is unavailable or rejects the path, stop immediately;
 return that exact blocker without inspecting MCP configuration or coordination
-storage.
+storage. Before returning, terminate and wait for every process and session you
+started.
 """

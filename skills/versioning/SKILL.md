@@ -1,18 +1,20 @@
 ---
 name: versioning
-description: Use for the initiative-closing SemVer action after a clean whole-repository sprawl review, including source-led classification, applicable lockfile synchronization, and Codex plugin manifest synchronization. Does not authorize implementation, CI, tags, changelogs, registry publication, or dependency changes.
+description: Use for the project-finalization SemVer action after all initiative reviews and sprawl resolutions are complete, including source-led classification, applicable lockfile synchronization, and Codex plugin manifest synchronization. Does not authorize implementation, CI, tags, changelogs, registry publication, or dependency changes.
 ---
 
 # PISCT Versioning
 
-Apply one plane-selected initiative version transition after every planned cycle
-is accepted and published and sprawl review is clean or reports only retained
-mechanical opportunities.
+Apply one plane-selected project-finalization SemVer action after every
+initiative review is accepted and every sprawl result is resolved. SemVer
+classification occurs only at project finalization; task, cycle, initiative,
+sprawl, cleanup, and correctness-review transitions do not classify or change
+versions.
 
 ## Start And Authority
 
 1. Call `coordinator_prompt` with the canonical version-action path and obey its
-   frozen initiative revisions, accepted Git evidence, repository basis, write
+   frozen project revisions, accepted Git evidence, repository basis, write
    scope, checks, and return contract.
 2. Resolve the authoritative version source from current committed manifests,
    package metadata, release policy, and configured checks. SemVer 2.0.0 owns

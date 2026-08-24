@@ -387,8 +387,14 @@ pub(super) async fn verify_assignment(
     .await?;
     let (selected_passed, required_gate) =
         verification_outcome(selected.required_check_count, &results, &omitted_checks);
-    let workflow_contract_digest = active_workflow()
+    let workflow =
+        active_workflow().map_err(|error| VerificationError::Workflow(error.to_string()))?;
+    let verification_profile = workflow
+        .action_verification_profile(action.stage, action.target_path.kind())
         .map_err(|error| VerificationError::Workflow(error.to_string()))?
+        .as_str()
+        .to_owned();
+    let workflow_contract_digest = workflow
         .contract_digest()
         .map_err(|error| VerificationError::Workflow(error.to_string()))?;
     let required_check_count = u32::try_from(selected.required_check_count)
@@ -402,6 +408,7 @@ pub(super) async fn verify_assignment(
         policy_blob: accepted.blob_id().as_str().to_owned(),
         policy_digest: accepted.digest().as_str().to_owned(),
         workflow_contract_digest,
+        verification_profile,
         repository_basis: frozen.repository_basis.clone(),
         role: action.role.into(),
         stage: action.stage.into(),
@@ -524,6 +531,7 @@ pub(super) fn verification_receipt(bundle: &VerificationBundle) -> VerificationR
         evidence: VerificationEvidenceView {
             role: bundle.role,
             stage: bundle.stage,
+            verification_profile: bundle.verification_profile.clone(),
             planning_snapshot_digest: bundle.planning_snapshot_digest.clone(),
             policy_blob: bundle.policy_blob.clone(),
             policy_digest: bundle.policy_digest.clone(),
@@ -1964,6 +1972,7 @@ mod tests {
                 .expect("workflow")
                 .contract_digest()
                 .expect("workflow digest"),
+            verification_profile: "task_focused".into(),
             repository_basis: frozen.repository_basis.clone(),
             role: RoleInput::Worker,
             stage: LifecycleStage::Implementation.into(),
@@ -2264,6 +2273,7 @@ mod tests {
             policy_blob: "1111111111111111111111111111111111111111".into(),
             policy_digest: super::sha256::digest_hex(b"policy"),
             workflow_contract_digest: super::sha256::digest_hex(b"workflow"),
+            verification_profile: "task_focused".into(),
             repository_basis: RepositoryBasisView {
                 repository_root: "/repo/.git".into(),
                 worktree_root: "/repo".into(),

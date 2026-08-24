@@ -52,7 +52,10 @@ Implement exactly one canonical action path in its owning repository.
    accepted-tree bounded evidence. It is read-only and does not persist state.
 6. Inspect status, diff, and changed-file inventory. Remove only
    assignment-created residue.
-7. Load `../git-commits/references/commit-convention.md` and follow its pre-create
+7. Before returning, terminate and wait for every process and session it starts,
+   browser, server, watcher, and tool sessions. Never sweep processes or kill by
+   command resemblance; unknown ownership is a blocker.
+8. Load `../git-commits/references/commit-convention.md` and follow its pre-create
    and Git-readback validation. Create one logical commit unless the envelope
    requires a focused correction commit. Do not push.
 

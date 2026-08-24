@@ -28,10 +28,10 @@ review-verdict, publication, purge, or direct-database authority.
   the tool-unavailable blocker; do not reconstruct it from source or storage.
 
 Contract identity is MCP `2026-07-28`, RMCP `=3.1.2`, catalog
-`pisct:coordination:v9`, schema digest
-`sha256:eadaa23ff498bbd28fadcff3415483f21f385348a1590c99f036109f20cdf21f`,
+`pisct:coordination:v10`, schema digest
+`sha256:79842b1989042b5137c1512f40b0398c6f14856c9216a51126306ea42058bad6`,
 `workflow_contract_digest`
-`sha256:ddf8ebcad8f577000cb0c1a29e554cfdc81c4904c73b8c597390f193b1a6756b`,
+`sha256:4ea7509734f026ff6b52925d20501a4f782dcc2f9f2a6436cbdaa76f10891fdc`,
 and the exact 28-tool surface. The validated compiled source definition owns the
 workflow digest and lifecycle-stage schemas.
 
@@ -176,6 +176,17 @@ scope, planning/check freshness, and assignment ownership. The prompt's
 failure. Hook execution, signing, integrity checks, and push remain canonical Git
 operations. Publication requires separate explicit authority and an unused
 attestation; implementation or coordinator authority never implies it.
+
+Registered verification selects the action's explicit profile: exact task
+RED/GREEN and deterministic checks, affected cycle component unit plus necessary
+focused integration, complete initiative repository gate, or project-finalization
+SemVer/lockfile/manifest/generated-artifact/Git/publication checks. Reuse requires
+the exact tree, planning snapshot, check-policy digest, and toolchain basis; no
+path-impact graph is modeled.
+
+Current status and dashboard projections expose bounded planning-session,
+sprawl, resolution, cycle-cleanup, and project-finalization facts. These are
+current read models only; closure events and receipts retain authority.
 
 ## Administration And Stop Conditions
 

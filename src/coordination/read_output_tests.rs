@@ -74,6 +74,7 @@ fn status_workspace_and_scope_rows_are_bounded_and_line_safe() {
             interrupted_stage: None,
             session: None,
         },
+        closure: crate::coordination::role::ClosureStatusView::default(),
         actions: Vec::new(),
         dependency_edges: Vec::new(),
         findings: vec![FindingStatusView {

@@ -5,9 +5,11 @@ description: Use for the initiative-closure whole-repository review that finds e
 
 # PISCT Sprawl Review
 
-Review one completed initiative's entire owning repository after the plane selects its
-sprawl-review action. This is mechanical opportunity review, not correctness
-review or permission to implement.
+Review one completed initiative's entire owning repository after the initiative
+review is accepted and the plane selects its sprawl-review action. The review
+never derives scope from a Git span: the complete owning repository at the
+frozen accepted basis is its scope. This is mechanical opportunity review, not
+correctness review or permission to implement.
 
 ## Roles
 
@@ -108,4 +110,5 @@ reconciled result. The coordinator submits it to the plane. `REPORT` is durable
 plane evidence and creates no reviewer-authored planning file or report commit.
 `REPORT_WITH_ESCALATIONS` requires a corrective planned cycle; `BLOCKED`
 requires restored reviewability. Opportunities confer no implementation
-authority.
+authority. Every reported opportunity requires explicit remediation planning or
+an evidence-backed retained decision before project finalization.

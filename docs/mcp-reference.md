@@ -5,10 +5,10 @@ live in [`src/coordination/mcp.rs`](../src/coordination/mcp.rs); public request 
 are reexported by [`src/lib.rs`](../src/lib.rs). Every tool schema is fully
 inlined before discovery.
 
-The fresh-only store contract is `pisct:coordination:v9` with compiled schema
-digest `sha256:eadaa23ff498bbd28fadcff3415483f21f385348a1590c99f036109f20cdf21f`.
+The fresh-only store contract is `pisct:coordination:v10` with compiled schema
+digest `sha256:79842b1989042b5137c1512f40b0398c6f14856c9216a51126306ea42058bad6`.
 Its `workflow_contract_digest` is
-`sha256:ddf8ebcad8f577000cb0c1a29e554cfdc81c4904c73b8c597390f193b1a6756b`,
+`sha256:4ea7509734f026ff6b52925d20501a4f782dcc2f9f2a6436cbdaa76f10891fdc`,
 derived from the validated definition in
 [`../src/coordination/workflow.rs`](../src/coordination/workflow.rs); the same
 definition supplies lifecycle-stage JSON Schema values to `tools/list`.
@@ -99,7 +99,7 @@ resource/list results also carry `ttlMs: 0` and `cacheScope: "private"`.
 | `coordinator_publish` | Publish a revision or snapshot, or prepare and attest a publication operation. |
 | `coordinator_verify` | Run and persist coordinator-owned verification evidence. |
 | `coordinator_submit` | Apply a generation- and context-bound assignment outcome. |
-| `coordinator_status` | Read current scoped lifecycle and assignment state. |
+| `coordinator_status` | Read bounded current lifecycle, assignment, planning, sprawl, resolution, cleanup, and finalization state. |
 | `coordinator_generate` | Preview or commit generated plans from an exact snapshot. |
 | `worker_prompt` | Read the frozen worker prompt. |
 | `worker_verify` | Run bounded worker verification without writing coordination state. |
@@ -140,6 +140,12 @@ revision selectors remain stable. `git_evidence` requires exactly one
 `tool_help` return concise text only; workspace/scope/review-record status and
 prompts are also concise-only. Recovery status, verification, dashboard reads,
 and generation apply stay structured-only.
+
+Verification results expose the selected `task_focused`, `cycle_unit`,
+`initiative_full`, or `project_finalization` profile together with the exact
+tree, planning snapshot, accepted check-policy digest, workflow digest, and
+toolchain-owned command evidence. Evidence is reusable only when that complete
+basis remains exact; there is no inferred path-impact graph.
 
 For development of this crate, pass one operation name followed by `--help` to
 `pisct-mcp`. The binary renders the same compact contract without
@@ -459,7 +465,7 @@ Only the context-free set in the Stateless Protocol section may omit it.
 
 ## Shared Runtime Cleanup
 
-Protocol statelessness preserves one leader-owned Turso v9 writer and dashboard.
+Protocol statelessness preserves one leader-owned Turso v10 writer and dashboard.
 Authenticated followers proxy each self-describing request and never open a
 second store. Request cancellation is a distinct notification contract and does
 not carry request-only protocol/capability fields or workspace authority.

@@ -246,18 +246,24 @@ async function temporaryRuntime(label, withImportFixture = false) {
       { recursive: true }
     );
     await writeFile(path.join(workspace, ".pisct", "checks.json"), JSON.stringify({
-      schema: 1,
+      schema: 2,
       checks: [{
         id: "git-connectivity",
         provider: { kind: "git_integrity", operation: "object_connectivity" },
         roles: ["coordinator", "worker", "reviewer"],
-        stages: ["implementation", "task_review", "holistic_cycle_review"],
+        profiles: ["task_focused", "cycle_unit", "initiative_full"],
         disposition: "required",
         working_directory: { kind: "repository_root" },
         timeout_ms: 10_000,
         output_limit_bytes: 65_536
       }]
     }));
+    await mkdir(path.join(workspace, "src"), { recursive: true });
+    await writeFile(
+      path.join(workspace, "Cargo.toml"),
+      "[package]\nname = \"node-reopen-fixture\"\nversion = \"1.0.0\"\nedition = \"2024\"\n"
+    );
+    await writeFile(path.join(workspace, "src", "lib.rs"), "#![forbid(unsafe_code)]\n");
   }
   await run("git", ["init", "--initial-branch=main"], { cwd: workspace });
   await run("git", ["config", "user.name", "PISCT Node Test"], { cwd: workspace });
@@ -363,6 +369,7 @@ test("two stdio clients share one coordination service and recover after leader 
     "expected_generation",
     "expected_workspace_cursor",
     "path",
+    "planning_session",
     "sequence_operations"
   ]);
   const sequenceNodes = schemaNodes(sequenceEdit.inputSchema.properties.sequence_operations);
@@ -435,7 +442,7 @@ test("two stdio clients share one coordination service and recover after leader 
   });
   assert.equal(started.structuredContent.path, "P01");
   assert.equal(read.structuredContent, undefined);
-  assert.match(read.content[0].text, /^P01 stage=authored_planning /u);
+  assert.match(read.content[0].text, /^P01 stage=planning_draft /u);
 
   const issueRequest = {
     expected_issue_cursor: 0,
@@ -588,7 +595,7 @@ test("two stdio clients share one coordination service and recover after leader 
     path: "P01"
   });
   assert.equal(recovered.structuredContent, undefined);
-  assert.match(recovered.content[0].text, /^P01 stage=authored_planning /u);
+  assert.match(recovered.content[0].text, /^P01 stage=planning_draft /u);
   const recoveredIssue = await replacement.tool("issue_read", {
     issue_id: issueId,
     limit: 3
@@ -629,31 +636,18 @@ test("leader and follower execute direct reopen against one closed hierarchy", a
     expected_workspace_cursor: 0
   });
   assert.equal(imported.structuredContent.project_path, "P01");
-  await leader.tool("coordinator_edit", {
-    path: "P01",
-    expected_generation: 0,
-    document_operations: [{
-      operation: "insert",
-      parent_section_id: null,
-      ordinal: 2,
-      heading: "Node shared runtime reopen",
-      body: "Close and reopen the imported hierarchy through both clients.",
-      section_kind: "acceptance"
-    }],
-    dependency_operations: []
+  const generatedDirective = path.join(
+    runtime.workspace,
+    "plans/P01-imported-fixture/P01-imported-fixture-directive.md"
+  );
+  await writeFile(
+    generatedDirective,
+    `${await readFile(generatedDirective, "utf8")}\nGenerated drift for apply coverage.\n`
+  );
+  await run("git", ["add", "--", generatedDirective], { cwd: runtime.workspace });
+  await run("git", ["commit", "-m", "test(runtime): introduce generated plan drift"], {
+    cwd: runtime.workspace
   });
-  await leader.tool("coordinator_publish", { command: {
-    operation: "document_revision", path: "P01", expected_generation: 1
-  } });
-  await leader.tool("coordinator_publish", { command: {
-    operation: "planning_snapshot",
-    path: "P01",
-    revisions: [
-      "P01/V02", "P01/I01/V01", "P01/I01/S01/V01",
-      "P01/I01/S01/C01/V01", "P01/I01/S01/C01/T01/V01",
-      "P01/I01/S01/C01/T02/V01"
-    ]
-  } });
   await leader.tool("coordinator_start", { path: "P01" });
   const planning = await checkout(follower, "P01");
   assert.equal(planning.stage, "planning_review");
@@ -682,21 +676,107 @@ test("leader and follower execute direct reopen against one closed hierarchy", a
     await acceptReview(follower, review, "boundary");
   }
 
-  let projectReview;
-  for (const [scope, stage] of [
-    ["P01/I01/S01/C01", "holistic_cycle_review"],
-    ["P01/I01", "initiative_review"],
-    ["P01", "project_review"]
-  ]) {
-    const review = await checkout(follower, scope);
-    assert.equal(review.stage, stage);
-    await acceptReview(follower, review, "boundary");
-    if (scope === "P01") projectReview = review;
-  }
+  const cycleReview = await checkout(follower, "P01/I01/S01/C01");
+  assert.equal(cycleReview.stage, "holistic_cycle_review");
+  await acceptReview(follower, cycleReview, "boundary");
+
+  const cyclePublication = await checkout(leader, "P01/I01/S01/C01");
+  assert.equal(cyclePublication.stage, "cycle_publication");
+  await leader.tool("coordinator_prompt", { mode: "assignment", ...actionGuard(cyclePublication) });
+  const cyclePrepared = await leader.tool("coordinator_publish", { command: {
+    operation: "publication_prepare",
+    path: cyclePublication.path,
+    target: { target: "fsck" },
+    snapshot_digest: cyclePublication.planning_snapshot_digest
+  } });
+  await leader.tool("coordinator_publish", { command: {
+    operation: "publication_attestation",
+    path: cyclePublication.path,
+    target: { target: "fsck" },
+    snapshot_digest: cyclePublication.planning_snapshot_digest,
+    expected_head: cyclePrepared.structuredContent.publication_preparation.expected_head,
+    prepared_operation_digest:
+      cyclePrepared.structuredContent.publication_preparation.prepared_operation_digest,
+    one_use_proof: "node-shared-runtime-cycle-publication"
+  } });
+  await leader.tool("coordinator_verify", actionGuard(cyclePublication));
+  await leader.tool("coordinator_submit", {
+    ...actionGuard(cyclePublication), outcome: { disposition: "completed" }
+  });
+
+  const cleanup = await checkout(leader, "P01/I01/S01/C01");
+  assert.equal(cleanup.stage, "cycle_cleanup");
+  const cleanupPrompt = await leader.tool("coordinator_prompt", {
+    mode: "assignment", ...actionGuard(cleanup)
+  });
+  const cleanupPublication = cleanupPrompt.content[0].text.split("\n")
+    .find((line) => line.startsWith("cleanup_publication "))
+    .slice("cleanup_publication ".length).split(/\s+/u);
+  assert.equal(cleanupPublication.length, 3);
+  await leader.tool("coordinator_verify", actionGuard(cleanup));
+  await run("cargo", ["clean"], { cwd: runtime.workspace });
+  await leader.tool("coordinator_submit", {
+    ...actionGuard(cleanup),
+    outcome: {
+      disposition: "cycle_cleanup",
+      result: "accepted",
+      attempt_generation: cleanup.generation,
+      publication: {
+        publication_id: cleanupPublication[0],
+        publication_digest: cleanupPublication[1],
+        remote_readback_sha: cleanupPublication[2]
+      },
+      process_audit: {
+        all_owned_processes_closed: true,
+        evidence: "the Node fixture owns no live child role processes"
+      },
+      authority_roots: [{
+        disposition: "cleaned",
+        authority_root: runtime.workspace,
+        cargo_invocation: "cargo clean",
+        succeeded: true,
+        outcome_evidence: "cargo clean exited successfully after remote readback"
+      }],
+      failure_summary: null
+    }
+  });
+
+  const initiativeReview = await checkout(follower, "P01/I01");
+  assert.equal(initiativeReview.stage, "initiative_review");
+  await acceptReview(follower, initiativeReview, "boundary");
+
+  const sprawl = await checkout(follower, "P01/I01");
+  assert.equal(sprawl.stage, "sprawl_review");
+  await follower.tool("reviewer_prompt", actionGuard(sprawl));
+  await follower.tool("reviewer_verify", actionGuard(sprawl));
+  await follower.tool("coordinator_verify", actionGuard(sprawl));
+  await follower.tool("coordinator_submit", {
+    ...actionGuard(sprawl), outcome: { disposition: "completed" }
+  });
+
+  const finalization = await checkout(leader, "P01");
+  assert.equal(finalization.stage, "project_finalization");
+  await leader.tool("coordinator_prompt", { mode: "assignment", ...actionGuard(finalization) });
+  await writeFile(
+    path.join(runtime.workspace, "Cargo.toml"),
+    "[package]\nname = \"node-reopen-fixture\"\nversion = \"1.0.1\"\n"
+  );
+  await run("git", ["add", "--", "Cargo.toml"], { cwd: runtime.workspace });
+  await run("git", ["commit", "-m", "test(runtime): finalize Node reopen fixture"], {
+    cwd: runtime.workspace
+  });
+  await leader.tool("coordinator_verify", actionGuard(finalization));
+  await leader.tool("coordinator_submit", {
+    ...actionGuard(finalization), outcome: { disposition: "completed" }
+  });
+
+  const projectReview = await checkout(follower, "P01");
+  assert.equal(projectReview.stage, "project_review");
+  await acceptReview(follower, projectReview, "boundary");
 
   const generation = await checkout(leader, "P01");
   assert.equal(generation.stage, "generated_planning_snapshot");
-  await leader.tool("coordinator_prompt", actionGuard(generation));
+  await leader.tool("coordinator_prompt", { mode: "assignment", ...actionGuard(generation) });
   const preview = await leader.tool("coordinator_generate", {
     path: "P01", mode: "preview", basis: null
   });
@@ -709,7 +789,7 @@ test("leader and follower execute direct reopen against one closed hierarchy", a
 
   const publication = await checkout(leader, "P01");
   assert.equal(publication.stage, "authorized_publication");
-  await leader.tool("coordinator_prompt", actionGuard(publication));
+  await leader.tool("coordinator_prompt", { mode: "assignment", ...actionGuard(publication) });
   const prepared = await leader.tool("coordinator_publish", { command: {
     operation: "publication_prepare",
     path: "P01",
@@ -831,7 +911,8 @@ test("seventeen plugin processes converge on one recorded leader", async (t) => 
   )));
   for (const status of statuses) {
     assert.equal(status.structuredContent, undefined);
-    assert.match(status.content[0].text, /^P01 stage=authored_planning /u);
+    assert.match(status.content[0].text, /^P01 stage=planning_draft /u);
+    assert.doesNotMatch(status.content[0].text, /authored_planning/u);
   }
 
   const dashboards = await Promise.all(
@@ -873,7 +954,7 @@ test("seventeen plugin processes converge on one recorded leader", async (t) => 
     path: "P01"
   });
   assert.equal(recovered.structuredContent, undefined);
-  assert.match(recovered.content[0].text, /^P01 stage=authored_planning /u);
+  assert.match(recovered.content[0].text, /^P01 stage=planning_draft /u);
 
   const retried = await replacement.tool("coordinator_create", {
     operation: "allocate",

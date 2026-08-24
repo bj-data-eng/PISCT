@@ -201,7 +201,7 @@
       "use strict";
 
       const routing = globalThis.PISCTDashboardRouting;
-      const tabs = ["Document", "Search", "Issues", "Review", "Assignment", "Verification", "Git & Generation"];
+      const tabs = ["Document", "Search", "Issues", "Review", "Assignment", "Verification", "Closure", "Git & Generation"];
       const state = {
         snapshot: null, workspace: null, project: null, entityPath: null,
         tab: "Document", document: null, search: null, issueState: "all"
@@ -685,6 +685,43 @@
         return shell;
       }
 
+      function renderClosure() {
+        const facts = routing.closurePresentation(state.project);
+        const shell = el("div", "split");
+        const planning = el("div", "surface tool-list");
+        planning.append(el("div", "toolbar", "Planning and initiative closure"));
+        planning.append(detailTool("Current planning", [
+          ["Session state", facts.planningState || "No current session"],
+          ["Candidate snapshot", facts.candidateSnapshot || "—"]
+        ]));
+        if (!facts.sprawl.length && !facts.resolutions.length) {
+          planning.append(el("div", "empty-inline", "No current sprawl or planning-resolution evidence."));
+        }
+        facts.sprawl.forEach((item) => planning.append(detailTool("Sprawl " + item.initiative_path, [
+          ["Verdict", item.verdict], ["Result digest", item.result_digest]
+        ])));
+        facts.resolutions.forEach((item) => planning.append(detailTool("Resolution " + item.source_initiative_path, [
+          ["State", item.state], ["Planning snapshot", item.planning_snapshot_digest]
+        ])));
+
+        const final = el("div", "surface tool-list");
+        final.append(el("div", "toolbar", "Cleanup and project finalization"));
+        if (!facts.cleanup.length) final.append(el("div", "empty-inline", "No current cycle-cleanup receipt."));
+        facts.cleanup.forEach((item) => final.append(detailTool("Cleanup " + item.cycle_path, [
+          ["State", item.state], ["Remote readback", item.remote_readback_sha], ["Attempt", item.attempt_id]
+        ])));
+        if (facts.finalization) {
+          const decision = facts.finalization.version_decision || {};
+          final.append(detailTool("Project finalization", [
+            ["Classification", decision.classification], ["Version", decision.result_version],
+            ["Finalization digest", facts.finalization.finalization_digest]
+          ]));
+        } else {
+          final.append(el("div", "empty-inline", "Project finalization has not been recorded."));
+        }
+        shell.append(planning, final); return shell;
+      }
+
       function renderGit() {
         const shell = el("div", "split");
         const basis = el("div", "surface tool-list");
@@ -720,7 +757,7 @@
         }
         const views = {
           Document: renderDocument, Search: renderSearch, Issues: renderIssues, Review: renderReview,
-          Assignment: renderAssignments, Verification: renderVerification, "Git & Generation": renderGit
+          Assignment: renderAssignments, Verification: renderVerification, Closure: renderClosure, "Git & Generation": renderGit
         };
         refs.content.append(views[state.tab]());
       }

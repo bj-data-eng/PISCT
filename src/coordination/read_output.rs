@@ -331,14 +331,19 @@ impl CompactRead for AssignmentView {
 impl CompactRead for VerificationBundle {
     fn compact(&self) -> String {
         let mut output = format!(
-            "{} workspace={} generation={} context={}\npolicy={} {}\nbase={}\nselected_passed={} required_checks={} required_gate={}\n",
+            "{} workspace={} generation={} profile={} context={}\nplanning={} policy={} {} workflow={}\nbase={} tree={} status={}\nselected_passed={} required_checks={} required_gate={}\n",
             self.path,
             self.workspace_id,
             self.generation,
+            self.verification_profile,
             self.context_digest,
+            self.planning_snapshot_digest,
             self.policy_blob,
             self.policy_digest,
+            self.workflow_contract_digest,
             self.repository_basis.base_commit,
+            self.repository_basis.base_tree,
+            self.repository_basis.status_digest,
             self.selected_passed,
             self.required_check_count,
             self.required_gate.as_str()
@@ -527,6 +532,68 @@ pub(super) fn render_scope_status(
             .interrupted_stage
             .map_or_else(|| "-".to_owned(), enum_token)
     );
+    if let Some(session) = &scope.planning.session {
+        let _ = writeln!(
+            rendered,
+            "planning_session {} generation={} state={} candidate={}",
+            session.session_id,
+            session.generation,
+            enum_token(session.state),
+            session
+                .candidate_snapshot
+                .as_ref()
+                .map_or("-", |snapshot| snapshot.snapshot_digest.as_str()),
+        );
+    } else {
+        rendered.push_str("planning_session -\n");
+    }
+    for sprawl in &scope.closure.sprawl {
+        let _ = writeln!(
+            rendered,
+            "sprawl {} generation={} verdict={} result={} correctness={}",
+            sprawl.initiative_path,
+            sprawl.initiative_generation,
+            enum_token(sprawl.verdict),
+            sprawl.result_digest,
+            sprawl.correctness_receipt_digest,
+        );
+    }
+    for resolution in &scope.closure.resolutions {
+        let _ = writeln!(
+            rendered,
+            "planning_resolution {} source={} generation={} state={} targets={}",
+            resolution.link_id,
+            resolution.source_initiative_path,
+            resolution.source_initiative_generation,
+            enum_token(resolution.state),
+            resolution.targets.len(),
+        );
+    }
+    for cleanup in &scope.closure.cleanup {
+        let _ = writeln!(
+            rendered,
+            "cycle_cleanup {} generation={} state={} publication={} readback={}",
+            cleanup.cycle_path,
+            cleanup.cycle_generation,
+            enum_token(cleanup.state),
+            cleanup.publication_digest,
+            cleanup.remote_readback_sha,
+        );
+    }
+    if let Some(finalization) = &scope.closure.finalization {
+        let _ = writeln!(
+            rendered,
+            "project_finalization {} generation={} version={} prior={} result={} git_span={}",
+            finalization.project_path,
+            finalization.project_generation,
+            enum_token(finalization.version_decision.classification),
+            finalization.version_decision.prior_version,
+            finalization.version_decision.result_version,
+            finalization.git_span_id,
+        );
+    } else {
+        rendered.push_str("project_finalization -\n");
+    }
     if !output.try_push(&rendered, None)? {
         return Err(ConciseOutputError::ResponseTooLarge);
     }
@@ -565,9 +632,15 @@ pub(super) fn render_scope_status(
         if let Some(gate) = &action.persisted_gate {
             let _ = write!(
                 row,
-                " gate={} bundle={} git={} sequence={}",
+                " gate={} profile={} bundle={} planning={} policy={} workflow={} base={} tree={} git={} sequence={}",
                 gate.required_gate.as_str(),
+                gate.verification_profile,
                 gate.bundle_digest,
+                gate.planning_snapshot_digest,
+                gate.policy_digest,
+                gate.workflow_contract_digest,
+                gate.repository_basis.base_commit,
+                gate.repository_basis.base_tree,
                 gate.git_observation_digest,
                 gate.recorded_sequence,
             );
@@ -1035,6 +1108,7 @@ mod tests {
                 policy_blob: "policy-blob".into(),
                 policy_digest: "sha256:policy".into(),
                 workflow_contract_digest: "sha256:workflow".into(),
+                verification_profile: "task_focused".into(),
                 repository_basis: super::super::role::RepositoryBasisView {
                     repository_root: "/repo/.git".into(),
                     worktree_root: "/repo".into(),
@@ -1079,6 +1153,7 @@ mod tests {
             policy_blob: "policy-blob".into(),
             policy_digest: "sha256:policy".into(),
             workflow_contract_digest: "sha256:workflow".into(),
+            verification_profile: "task_focused".into(),
             repository_basis: super::super::role::RepositoryBasisView {
                 repository_root: "/repo/.git".into(),
                 worktree_root: "/repo".into(),

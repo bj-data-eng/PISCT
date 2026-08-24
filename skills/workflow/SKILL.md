@@ -57,7 +57,7 @@ decision has evidence.
 | Implementation, fix, or instrumentation | Fresh `pisct-worker` governed by `$pisct:worker`. |
 | Planning, task, holistic, root-integration, adjudication, or instruction review | Fresh exact profile governed by its matching focused skill. |
 | Completed-initiative mechanical review | `pisct-sprawl-reviewer` governed by `$pisct:sprawl-review`. |
-| Initiative SemVer transition | `$pisct:versioning`. |
+| Project-finalization SemVer transition | `$pisct:versioning`. |
 | Clippy policy or repository guide | `$pisct:clippy` or `$pisct:agents-template`. |
 | Root README portal and companion documentation | `$pisct:readme-template`. |
 | Standalone commit-message work | `$pisct:git-commits`. |
@@ -80,6 +80,9 @@ and rubrics.
 4. Workers and reviewers call their non-persisting verification operation. The
    coordinator calls `coordinator_verify` for required gate evidence and
    `coordinator_submit` for the outcome; the plane derives Git span and paths.
+   Verification evidence may be reused only on the exact tree, planning
+   snapshot, check-policy digest, and toolchain basis that produced it. No
+   path-impact graph substitutes for a gate or authorizes reuse.
 5. Read fresh status or select the next action. Stale envelopes, changed Git
    bases, and superseded revisions fail closed.
 
@@ -103,6 +106,20 @@ After dispatch, complete independent ready work or call `wait_agent` with
 `timeout_ms=900_000`. Process results and newly unblocked work before waiting
 again. Do not short-poll, reuse identities, or end while the same live assignment
 blocks the next gate.
+
+## Process Ownership And Cleanup
+
+Every worker and reviewer must terminate and wait for every process and session
+it starts before returning. The coordinator must close its own processes and
+verify cleanup for every known role-owned process before advancing. Repository
+policy owns any supported long-running command together with its start, stop,
+and audit procedure; absent source-backed commands, do not invent one.
+
+There is no supervisor or global process sweep. An owner or coordinator may reap
+one exact known stale process after proving its identity and ownership. Unknown
+ownership is a blocker; never kill by command resemblance. Incomplete cleanup
+blocks the transition; it is not a test failure and does not invalidate already
+established correctness evidence.
 
 ## Coordinator Gates
 

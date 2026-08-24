@@ -12,7 +12,7 @@ P07/I01/S01/C01/T01
 ```
 
 The example grants no special behavior to P07 or any other project code. The
-exact v9 server, bound to the validated compiled workflow definition, allocates
+exact v10 server, bound to the validated compiled workflow definition, allocates
 every ordinary path monotonically from the immediate
 owner's committed history. `coordinator_create` is the sole ordinary creation
 operation; callers supply a parent, title, allocation cursor, and current
@@ -39,6 +39,12 @@ The append-only coordination ledger records workspace, project, document,
 revision, snapshot, finding, and bootstrap commands. Role and Git ledgers record
 assignment/lifecycle and repository operation evidence. Current projections are
 derived state and are verified by focused replay tests.
+
+The closure ledger owns initiative correctness, whole-repository sprawl,
+resolution targets, cycle-cleanup receipts, version decisions, and project
+finalization. Status and dashboard reads expose only bounded current projections
+of those facts together with the current planning session; rebuild
+deterministically replays them from the append-only ledgers.
 
 The coordinator is the only ordinary coordination-state writer. Workers and
 reviewers receive frozen prompts and return bounded verification evidence.

@@ -53,18 +53,18 @@ runtime ownership until accepted peers, pipe readers, transactions, children,
 and the one writer are terminal. Successful replacement leaves no owner from the
 old generation and never exposes a second writer.
 
-The current schema identity is `pisct:coordination:v9`, with compiled
+The current schema identity is `pisct:coordination:v10`, with compiled
 schema contract digest
-`sha256:eadaa23ff498bbd28fadcff3415483f21f385348a1590c99f036109f20cdf21f`.
+`sha256:79842b1989042b5137c1512f40b0398c6f14856c9216a51126306ea42058bad6`.
 The same family metadata stores `workflow_contract_digest` as
-`sha256:ddf8ebcad8f577000cb0c1a29e554cfdc81c4904c73b8c597390f193b1a6756b`,
+`sha256:4ea7509734f026ff6b52925d20501a4f782dcc2f9f2a6436cbdaa76f10891fdc`,
 computed from the validated compiled definition in
 [`../src/coordination/workflow.rs`](../src/coordination/workflow.rs).
 Before any write-capable open, the primary database and its WAL/SHM sidecars are
 classified as one family. A completely absent family initializes directly as
-the exact v9 catalog. An exact catalog with matching schema and workflow metadata
+the exact v10 catalog. An exact catalog with matching schema and workflow metadata
 reopens read-only for typed ledger and receipt validation before a handle is
-published. Every pre-v9, partial, extra, altered, future, unavailable,
+published. Every pre-v10, partial, extra, altered, future, unavailable,
 workflow-mismatched, or corrupt family fails closed without migration, reset,
 overwrite, or service startup.
 
@@ -90,6 +90,8 @@ The storage model contains:
   planning-snapshot projections;
 - action, dependency, assignment, frozen role-context, finding, verification,
   lifecycle, and publication state;
+- append-only closure events and rebuildable planning, correctness, sprawl,
+  resolution, cycle-cleanup, version-decision, and project-finalization state;
 - Git worktree, basis, span, commit, operation, file, and append-only Git event
   records; and
 - projection metadata and bounded purge guards.
@@ -112,7 +114,7 @@ materialization. It is derived from the accepted explicit edge graph and exact
 verified predecessor receipts, partitioning declarations into available,
 blocked, withdrawn, and already-created work without creating cycle entities.
 
-Canonical v9 contains append-only direct-reopen command/receipt authority and
+Canonical v10 contains append-only direct-reopen and unified closure command/receipt authority and
 rebuildable currentness, review-invalidation, reseed-lineage, reconciliation,
 and receipt projections plus one workspace issue cursor, current issue content,
 normalized labels, attributes, references, immutable issue activity,

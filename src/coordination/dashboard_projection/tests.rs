@@ -116,6 +116,169 @@ async fn ordinary_fixture_preserves_dashboard_json_meaning_after_extraction() {
 }
 
 #[tokio::test]
+async fn dashboard_projection_exposes_empty_current_planning_and_closure_state() {
+    let store = empty_store_with_projects(1).await;
+
+    let projected =
+        serde_json::to_value(expect_snapshot(&store).await).expect("dashboard unified state JSON");
+    let project = &projected["workspaces"][0]["projects"][0];
+
+    assert_eq!(
+        project["planning"],
+        serde_json::json!({
+            "accepted": null,
+            "candidate": null,
+            "interrupted_stage": null,
+            "session": null,
+        })
+    );
+    assert_eq!(
+        project["closure"],
+        serde_json::json!({
+            "sprawl": [],
+            "resolutions": [],
+            "cleanup": [],
+            "finalization": null,
+        })
+    );
+}
+
+#[tokio::test]
+async fn dashboard_projection_exposes_current_planning_sprawl_resolution_cleanup_and_finalization()
+{
+    let store = empty_store_with_projects(1).await;
+    let connection = store.database.connect().expect("fixture connection");
+    connection
+        .sql_execute_batch(
+            "INSERT INTO coordination_project_planning_projection (
+                 workspace_id, project_path, accepted_snapshot_id, accepted_snapshot_digest,
+                 candidate_snapshot_id, candidate_snapshot_digest, interrupted_stage,
+                 candidate_origin, resume_stage, last_sequence
+             ) VALUES (
+                 'workspace-0000', 'P01', 'accepted-snapshot', 'sha256:accepted',
+                 'candidate-snapshot', 'sha256:candidate', 'implementation',
+                 'active_replan', 'implementation', 40
+             );
+             INSERT INTO coordination_planning_session_projection (
+                 workspace_id, project_path, session_id, generation, context_digest, state,
+                 opened_stage, accepted_snapshot_id, accepted_snapshot_digest,
+                 candidate_snapshot_id, candidate_snapshot_digest, repository_basis_digest,
+                 allocation_cursor, reopen_authority_json, last_sequence
+             ) VALUES (
+                 'workspace-0000', 'P01', 'planning-session', 2, 'sha256:context',
+                 'candidate_review', 'implementation', 'accepted-snapshot', 'sha256:accepted',
+                 'candidate-snapshot', 'sha256:candidate', 'sha256:repository', 7, NULL, 40
+             );
+             INSERT INTO coordination_sprawl_results (
+                 result_id, workspace_id, initiative_path, initiative_generation, action_id,
+                 action_generation, verdict, normalized_result, result_digest,
+                 correctness_receipt_id, correctness_receipt_digest,
+                 repository_basis_digest, planning_basis_digest, workflow_basis_digest,
+                 checks_basis_digest, constraints_basis_digest, context_digest, current,
+                 recorded_sequence
+             ) VALUES
+                 ('source-sprawl', 'workspace-0000', 'P01/I01', 1, 'source-sprawl', 1,
+                  'report_with_escalations', X'01', 'sha256:source-sprawl', 'correctness-1',
+                  'sha256:correctness-1', 'sha256:repository', 'sha256:planning',
+                  'sha256:workflow', 'sha256:checks', 'sha256:constraints', 'sha256:context', 1, 41),
+                 ('target-sprawl', 'workspace-0000', 'P01/I02', 1, 'target-sprawl', 1,
+                  'clean', X'02', 'sha256:target-sprawl', 'correctness-2',
+                  'sha256:correctness-2', 'sha256:repository', 'sha256:planning',
+                  'sha256:workflow', 'sha256:checks', 'sha256:constraints', 'sha256:context', 1, 42);
+             INSERT INTO coordination_planning_resolution_links (
+                 link_id, workspace_id, project_path, source_evidence_id,
+                 source_evidence_digest, source_initiative_path, source_initiative_generation,
+                 planning_project_generation, planning_snapshot_id, planning_snapshot_digest,
+                 planning_review_receipt_id, planning_review_receipt_digest, link_digest,
+                 current, recorded_sequence
+             ) VALUES (
+                 'resolution-1', 'workspace-0000', 'P01', 'source-sprawl',
+                 'sha256:source-sprawl', 'P01/I01', 1, 1, 'accepted-snapshot',
+                 'sha256:accepted', 'planning-review', 'sha256:planning-review',
+                 'sha256:resolution', 1, 43
+             );
+             INSERT INTO coordination_planning_resolution_targets (
+                 link_id, target_path, target_generation, target_kind, ordinal
+             ) VALUES ('resolution-1', 'P01/I02', 1, 'new', 1);
+             INSERT INTO coordination_cycle_publication_receipts (
+                 publication_id, workspace_id, cycle_path, cycle_generation,
+                 correctness_receipt_id, correctness_receipt_digest, remote_readback_sha,
+                 publication_digest, current, recorded_sequence
+             ) VALUES (
+                 'publication-1', 'workspace-0000', 'P01/I01/S01/C01', 1,
+                 'cycle-correctness', 'sha256:cycle-correctness',
+                 '1111111111111111111111111111111111111111', 'sha256:publication', 1, 44
+             );
+             INSERT INTO coordination_cycle_cleanup_attempts (
+                 attempt_id, workspace_id, cycle_path, cycle_generation, action_generation,
+                 publication_id, outcome, request_digest, attempt_digest, result_json,
+                 recorded_sequence
+             ) VALUES (
+                 'cleanup-1', 'workspace-0000', 'P01/I01/S01/C01', 1, 1,
+                 'publication-1', 'accepted', 'sha256:cleanup-request',
+                 'sha256:cleanup', '{}', 45
+             );
+             INSERT INTO coordination_version_decisions (
+                 decision_id, workspace_id, project_path, project_generation, classification,
+                 prior_version, result_version, included_evidence_json,
+                 repository_basis_digest, planning_basis_digest, workflow_basis_digest,
+                 checks_basis_digest, constraints_basis_digest, decision_digest, current,
+                 recorded_sequence
+             ) VALUES (
+                 'version-1', 'workspace-0000', 'P01', 1, 'minor', '0.9.0', '0.10.0',
+                 '[\"initiative-1\"]', 'sha256:repository', 'sha256:planning',
+                 'sha256:workflow', 'sha256:checks', 'sha256:constraints',
+                 'sha256:version', 1, 46
+             );
+             INSERT INTO coordination_project_finalization_receipts (
+                 finalization_id, workspace_id, project_path, project_generation, decision_id,
+                 git_span_id, version_path, prior_version_commit, prior_version_tree,
+                 prior_version_blob, prior_version_content_digest, result_version_commit,
+                 result_version_tree, result_version_blob, result_version_content_digest,
+                 changed_paths_json, closure_evidence_json, repository_basis_digest,
+                 planning_basis_digest, workflow_basis_digest, checks_basis_digest,
+                 constraints_basis_digest, version_files_digest, lockfile_digest,
+                 plugin_manifest_digest, generated_plan_digest, git_integrity_digest,
+                 finalization_digest, current, recorded_sequence
+             ) VALUES (
+                 'finalization-1', 'workspace-0000', 'P01', 1, 'version-1', 'span-1',
+                 'Cargo.toml', 'prior-commit', 'prior-tree', 'prior-blob', 'sha256:prior',
+                 'result-commit', 'result-tree', 'result-blob', 'sha256:result',
+                 '[\"Cargo.toml\"]', '[\"initiative-1\"]', 'sha256:repository',
+                 'sha256:planning', 'sha256:workflow', 'sha256:checks', 'sha256:constraints',
+                 'sha256:version-files', 'sha256:lockfile', 'sha256:plugin',
+                 'sha256:generated', 'sha256:git', 'sha256:finalization', 1, 46
+             );",
+        )
+        .await
+        .expect("unified closure fixture");
+
+    let projected =
+        serde_json::to_value(expect_snapshot(&store).await).expect("dashboard unified state JSON");
+    let project = &projected["workspaces"][0]["projects"][0];
+    assert_eq!(project["planning"]["session"]["state"], "candidate_review");
+    assert_eq!(
+        project["planning"]["candidate"]["snapshot_id"],
+        "candidate-snapshot"
+    );
+    assert_eq!(project["closure"]["sprawl"].as_array().unwrap().len(), 2);
+    assert_eq!(project["closure"]["resolutions"][0]["state"], "resolved");
+    assert_eq!(project["closure"]["cleanup"][0]["state"], "accepted");
+    assert_eq!(
+        project["closure"]["cleanup"][0]["remote_readback_sha"],
+        "1111111111111111111111111111111111111111"
+    );
+    assert_eq!(
+        project["closure"]["finalization"]["version_decision"]["classification"],
+        "minor"
+    );
+    assert_eq!(
+        project["closure"]["finalization"]["version_decision"]["result_version"],
+        "0.10.0"
+    );
+}
+
+#[tokio::test]
 async fn dashboard_projects_final_p09_facts_are_bounded_current_and_read_only() {
     let store = empty_store_with_projects(1).await;
     let connection = store.database.connect().expect("fixture connection");
@@ -1155,7 +1318,8 @@ async fn selected_project_payload_query_count_is_fixed_at_maximum_population() {
             reconciliation_receipts: 1,
             reconciliation_actions: 1,
             cycle_declarations: 1,
-            payload_queries: 18,
+            unified_state: 5,
+            payload_queries: 23,
         }
     );
     assert_eq!(one_queries, maximum_queries);

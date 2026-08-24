@@ -121,6 +121,8 @@ pub(in crate::coordination) struct DashboardProject {
     pub title: String,
     pub repository_root: String,
     pub lifecycle_stage: Option<String>,
+    pub planning: JsonValue,
+    pub closure: JsonValue,
     pub reconciliation: Option<DashboardReconciliation>,
     pub cycle_declarations: Vec<DashboardCycleDeclaration>,
     pub entities: Vec<DashboardEntity>,
@@ -287,6 +289,18 @@ mod tests {
             title: "Project".to_owned(),
             repository_root: "/workspace/project".to_owned(),
             lifecycle_stage: Some("implementation".to_owned()),
+            planning: serde_json::json!({
+                "accepted": null,
+                "candidate": null,
+                "interrupted_stage": null,
+                "session": null,
+            }),
+            closure: serde_json::json!({
+                "sprawl": [],
+                "resolutions": [],
+                "cleanup": [],
+                "finalization": null,
+            }),
             reconciliation: Some(DashboardReconciliation {
                 selected_path: "P01/I01/S01/C01/T01".to_owned(),
                 selected_generation: MAX_SAFE_INTEGER + 3,

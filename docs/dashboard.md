@@ -40,7 +40,10 @@ refresh restore only that exact pair.
 The interface provides keyboard-operable tabs, roving focus, labeled tab
 panels, live status notices, workspace disclosure controls, responsive layout,
 bounded search, assignment and verification views, and Git and generation
-evidence. Dynamic content is written through DOM text properties. It renders
+evidence. Planning and Closure views expose the current planning session,
+initiative sprawl verdicts, resolution targets, cycle-cleanup receipt, and
+project-finalization/version decision as bounded read-only facts. Dynamic
+content is written through DOM text properties. It renders
 facts only and offers no checkout, materialization, reopen, submission,
 document-edit, or publication control.
 
@@ -75,8 +78,9 @@ and issue text must first become canonical planning or an eligible normalized
 one-task brief before implementation.
 
 The selected project projection also shows only bounded current central-loop
-facts: eligible action summaries; current task, cycle, initiative, and project review
-state; reviewed sequence declaration availability/materialization; and direct
+facts: eligible action summaries; current task, cycle, initiative, and project
+review state; reviewed sequence declaration availability/materialization;
+current planning, sprawl, resolution, cleanup, and finalization state; and direct
 reopen reconciliation. These are read-only hints
 derived from the same server projection. The dashboard cannot inspect or
 checkout an action, accept a review, or materialize a cycle; those mutations

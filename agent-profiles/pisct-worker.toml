@@ -12,5 +12,6 @@ obey its frozen envelope, and call `worker_verify` for evidence. The skill owns
 permissions, output, and stop rules. Do not mutate the coordination plane,
 publish, or spawn another agent. If `worker_prompt` is unavailable or rejects
 the path, stop immediately and return that exact blocker without inspecting MCP
-configuration or coordination storage.
+configuration or coordination storage. Before returning, terminate and wait for
+every process and session you started.
 """

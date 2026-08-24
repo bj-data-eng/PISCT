@@ -142,8 +142,26 @@
     };
   }
 
+  function closurePresentation(project) {
+    var planning = project && project.planning && typeof project.planning === "object"
+      ? project.planning
+      : {};
+    var closure = project && project.closure && typeof project.closure === "object"
+      ? project.closure
+      : {};
+    return {
+      planningState: planning.session && planning.session.state || null,
+      candidateSnapshot: planning.candidate && planning.candidate.snapshot_id || null,
+      sprawl: Array.isArray(closure.sprawl) ? closure.sprawl : [],
+      resolutions: Array.isArray(closure.resolutions) ? closure.resolutions : [],
+      cleanup: Array.isArray(closure.cleanup) ? closure.cleanup : [],
+      finalization: closure.finalization || null
+    };
+  }
+
   return {
     centralLoopPresentation: centralLoopPresentation,
+    closurePresentation: closurePresentation,
     issueCountPresentation: issueCountPresentation,
     issueLayout: issueLayout,
     issueRowsForSelection: issueRowsForSelection,

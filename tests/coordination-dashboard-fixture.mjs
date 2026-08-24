@@ -303,6 +303,18 @@ async function main() {
     assert.equal(body.workspaces[0].title, "pisct");
     const project = body.workspaces[0].projects[0];
     assert.equal(project.path, "P01");
+    assert.deepEqual(project.planning, {
+      accepted: null,
+      candidate: null,
+      interrupted_stage: null,
+      session: null
+    });
+    assert.deepEqual(project.closure, {
+      sprawl: [],
+      resolutions: [],
+      cleanup: [],
+      finalization: null
+    });
     assert.ok(project.assignments.every((assignment) =>
       typeof assignment.eligible === "boolean"));
     assert.ok(project.assignments.every((assignment) =>

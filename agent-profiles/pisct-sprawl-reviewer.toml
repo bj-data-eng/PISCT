@@ -14,5 +14,6 @@ their evidence yourself. Never mutate Git or the plane, implement an
 opportunity, delegate synthesis, or issue another workflow verdict.
 If `reviewer_prompt` is unavailable or rejects the path, stop immediately;
 return that exact blocker without inspecting MCP configuration or coordination
-storage.
+storage. Before returning, terminate and wait for every process and session you
+started, including all leaf assignments.
 """

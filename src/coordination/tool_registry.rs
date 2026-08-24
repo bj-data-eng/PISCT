@@ -401,7 +401,7 @@ const COORDINATOR_PUBLISH_USAGE: ToolUsage = ToolUsage::new(
 const COORDINATOR_VERIFY_USAGE: ToolUsage = ToolUsage::new(
     "Exact checked-out coordinator P/I/S/C/T action path; never a Vxx revision path.",
     "Path, generation, context digest, accepted check policy, frozen planning basis, and caller worktree all match.",
-    "Runs selected accepted-tree typed checks and persists a complete required-gate result when one is reached.",
+    "Runs the action's explicit task_focused, cycle_unit, initiative_full, or project_finalization accepted-tree profile and persists a complete exact-basis required-gate result when one is reached.",
     "Read coordinator_status for persisted gate evidence; correct the work or obtain a fresh assignment before rerunning stale guards.",
     r#"{"path":"P01/I01/S01/C01","generation":1,"context_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}"#,
 );
@@ -415,7 +415,7 @@ const COORDINATOR_SUBMIT_USAGE: ToolUsage = ToolUsage::new(
 const COORDINATOR_STATUS_USAGE: ToolUsage = ToolUsage::new(
     "Exactly one workspace, scope, review_records, or recovery concern.",
     "Trusted caller-workspace metadata is present; scoped concerns belong to that registered workspace.",
-    "Returns one bounded concern without mutation; workspace, scope, and review records are concise-only, while recovery is structured.",
+    "Returns one bounded concern without mutation; scoped status includes current planning, sprawl, resolution, cleanup, and finalization facts; workspace, scope, and review records are concise-only, while recovery is structured.",
     "Use only the complete returned continuation or fresh-first-page recovery; status itself is safe to repeat.",
     r#"{"concern":"workspace"}"#,
 );
@@ -436,7 +436,7 @@ const WORKER_PROMPT_USAGE: ToolUsage = ToolUsage::new(
 const WORKER_VERIFY_USAGE: ToolUsage = ToolUsage::new(
     "Exact checked-out worker P/I/S/C/T action path; never a Vxx revision path.",
     "Trusted caller-workspace metadata and the worker assignment, generation, context digest, planning basis, check policy, and Git basis remain exact.",
-    "Runs bounded accepted-tree checks and returns evidence without writing coordination state.",
+    "Runs the selected task_focused accepted-tree checks and returns the exact tree, planning, check-policy, workflow, and command basis without writing coordination state.",
     "Return stale or unavailable verification as a blocker; the coordinator obtains any fresh assignment or plugin action.",
     r#"{"path":"P01/I01/S01/C01/T01","generation":1,"context_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}"#,
 );
@@ -450,7 +450,7 @@ const REVIEWER_PROMPT_USAGE: ToolUsage = ToolUsage::new(
 const REVIEWER_VERIFY_USAGE: ToolUsage = ToolUsage::new(
     "Exact checked-out reviewer P/I/S/C/T action path; never a Vxx revision path.",
     "Trusted caller-workspace metadata and the reviewer assignment, generation, context digest, planning basis, check policy, and Git basis remain exact.",
-    "Runs bounded accepted-tree checks and returns evidence without persisting reviewer identity, evidence, or state.",
+    "Runs the selected boundary verification profile and returns the exact tree, planning, check-policy, workflow, and command basis without persisting reviewer identity, evidence, or state.",
     "Return stale or unavailable verification as a blocker; the coordinator obtains any fresh assignment or plugin action.",
     r#"{"path":"P01/I01/S01/C01/T01","generation":1,"context_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}"#,
 );

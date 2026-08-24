@@ -23,10 +23,10 @@ The running router and public behavior are authority. Scenario source and the
 runner determine current membership; this guide does not duplicate a scenario
 registry, case total, digest, or planning ledger.
 
-The fresh-only catalog is `pisct:coordination:v9`, with compiled schema digest
-`sha256:eadaa23ff498bbd28fadcff3415483f21f385348a1590c99f036109f20cdf21f`.
+The fresh-only catalog is `pisct:coordination:v10`, with compiled schema digest
+`sha256:79842b1989042b5137c1512f40b0398c6f14856c9216a51126306ea42058bad6`.
 Its `workflow_contract_digest` is
-`sha256:ddf8ebcad8f577000cb0c1a29e554cfdc81c4904c73b8c597390f193b1a6756b`,
+`sha256:4ea7509734f026ff6b52925d20501a4f782dcc2f9f2a6436cbdaa76f10891fdc`,
 derived from the validated compiled definition in
 [`../src/coordination/workflow.rs`](../src/coordination/workflow.rs).
 The final MCP `2026-07-28` / RMCP `=3.1.2` contract has exactly one concise or
@@ -133,8 +133,8 @@ to prove a 388-row `issue_create` batch, byte-equivalent retry after progress,
 whole-batch rollback, literal `%`/`_` `issue_search`, copyable continuation,
 expanded `issue_read`, multi-action `issue_update`, stale guards, 1 MiB request
 and result bounds, foreign-workspace isolation, leader replacement, and unchanged
-lifecycle state. Compiled direct catalog tests prove the exact fresh-only v9
-schema/workflow identity and digests and reject every pre-v9 family without
+lifecycle state. Compiled direct catalog tests prove the exact fresh-only v10
+schema/workflow identity and digests and reject every pre-v10 family without
 mutation. Direct/raw and
 Node clients prove the four final closed
 issue schemas, annotations, semantic and CLI help, canonical one-representation

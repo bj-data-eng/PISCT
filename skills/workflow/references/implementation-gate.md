@@ -8,9 +8,10 @@ a fresh `pisct-worker` governed by `$pisct:worker`.
 
 1. The worker calls `worker_prompt`, verifies the frozen Git basis and exact
    write scope, and reads only task-local repository guidance.
-2. Behavior work proves focused RED for the missing behavior, then the smallest
-   complete GREEN. Documentation, mechanical configuration, and generated output
-   use their authoritative deterministic check.
+2. Behavior work proves exact task RED/GREEN for the missing behavior through a
+   real front door, then runs the task's deterministic checks. Documentation,
+   mechanical configuration, and generated output use their authoritative
+   deterministic check.
 3. The worker runs every envelope check with already-present tooling in offline,
    locked, frozen, or no-fetch mode. Required Clippy diagnostics are fixed and
    applicable Advisory output and review markers are inspected. No role changes
@@ -64,7 +65,14 @@ Any actionable finding is not clean:
    coordinator-owned integration work when no task owns it;
 3. repeat every invalidated task review; and
 4. repeat every invalidated containing boundary review with a fresh holistic
-   reviewer over the updated complete evidence.
+reviewer over the updated complete evidence.
+
+Gate breadth follows the boundary exactly: a cycle runs affected component unit
+checks and necessary focused integration; an initiative runs the complete
+configured repository gate; project finalization runs only the applicable
+SemVer, lockfile, manifest, generated-artifact, Git, and publication checks.
+Evidence reuse requires the exact tree, planning snapshot, check-policy digest,
+and toolchain basis. No path-impact graph replaces these explicit tiers.
 
 A disputed finding goes to a fresh `pisct-adjudicator` at its canonical path. It
 applies `$pisct:adjudication` to only the original finding, evidence, and

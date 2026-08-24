@@ -637,6 +637,7 @@ async fn compiled_registry_exposes_twenty_eight_tools() {
         object_property_names(&scoped),
         BTreeSet::from([
             "actions",
+            "closure",
             "current_changes_requested_evidence_count",
             "current_clean_evidence_count",
             "finding_count",
@@ -723,6 +724,70 @@ async fn compiled_registry_exposes_twenty_eight_tools() {
     let help = reopen.compact();
     assert!(help.contains("project, initiative, sequence, cycle, or task"));
     assert!(help.contains("byte-equivalent receipt"));
+}
+
+#[tokio::test]
+async fn router_schema_exposes_exact_unified_closure_contract_without_live_author_values() {
+    let service = provenance_bound_test_service().await;
+    assert_eq!(service.routed_tool_names().len(), 28);
+
+    let mut live_contract = String::new();
+    for (name, route) in &service.tool_router.map {
+        live_contract.push_str(name.as_ref());
+        live_contract.push_str(
+            &serde_json::to_string(route.attr.input_schema.as_ref()).expect("input schema JSON"),
+        );
+        if let Some(output) = &route.attr.output_schema {
+            live_contract
+                .push_str(&serde_json::to_string(output.as_ref()).expect("output schema JSON"));
+        }
+        let tool = name
+            .as_ref()
+            .parse::<ToolName>()
+            .expect("registered tool name");
+        live_contract.push_str(
+            &CoordinationService::describe_tool(tool)
+                .expect("registered tool descriptor")
+                .compact(),
+        );
+    }
+    assert!(!live_contract.contains("\"author\""));
+    assert!(!live_contract.contains("authored_planning"));
+
+    let status =
+        serde_json::Value::Object(
+            rmcp::handler::server::tool::schema_for_output::<
+                crate::coordination::role::ScopedStatusView,
+            >()
+            .as_ref()
+            .clone(),
+        );
+    assert!(status["properties"].get("closure").is_some());
+    let closure = serde_json::Value::Object(
+        rmcp::handler::server::tool::schema_for_output::<
+            crate::coordination::role::ClosureStatusView,
+        >()
+        .as_ref()
+        .clone(),
+    );
+    for field in ["sprawl", "resolutions", "cleanup", "finalization"] {
+        assert!(
+            contains_schema_key(&closure, field),
+            "closure status omitted {field}"
+        );
+    }
+    assert!(contains_string_enum(
+        &closure,
+        &BTreeSet::from(["blocked", "clean", "report", "report_with_escalations",])
+    ));
+    assert!(contains_string_enum(
+        &closure,
+        &BTreeSet::from(["open", "resolved"])
+    ));
+    assert!(contains_string_enum(
+        &closure,
+        &BTreeSet::from(["accepted", "blocked", "invalidated"])
+    ));
 }
 
 fn discriminator_values<'a>(

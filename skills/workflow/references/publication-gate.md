@@ -29,3 +29,13 @@ before another mutation.
 Temporary branches, worktrees, safety refs, and provenance refs are resources,
 not semantic identity. Remove only coordinator-created resources after proving
 they contain no unique work and are no longer needed.
+
+After successful cycle publication and remote readback, confirm every owned
+process is closed, resolve the affected Rust authority root from current
+repository evidence, run `cargo clean` there, and record that cleanup in the
+handoff. A cleanup failure preserves publication but blocks the next transition;
+retry or return its exact blocker without rewriting published history. Cleanup
+is not correctness evidence and never substitutes for testing, review, or
+publication readback. For a non-Rust authority, use only an equivalent cleanup
+command documented by that repository; otherwise record process closure and no
+artifact cleanup command.

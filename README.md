@@ -15,7 +15,8 @@ Turso owns:
 
 - structured project, initiative, sequence, cycle, and task documents;
 - immutable document revisions and generated planning snapshots;
-- current lifecycle, assignment, dependency, finding, issue, verification,
+- current planning session, lifecycle, assignment, dependency, finding, issue,
+  verification, sprawl, resolution, cycle-cleanup, project-finalization,
   generation, publication, and purge state;
 - receipt-backed issue mutations plus immutable issue attachment and history;
 - append-only coordination and Git event ledgers; and
@@ -39,15 +40,15 @@ See [coordination authority](docs/coordination-authority.md), the
 
 ## Server-Owned Hierarchy
 
-The current local schema identity is `pisct:coordination:v9`, with
+The current local schema identity is `pisct:coordination:v10`, with
 compiled schema contract digest
-`sha256:eadaa23ff498bbd28fadcff3415483f21f385348a1590c99f036109f20cdf21f`.
+`sha256:79842b1989042b5137c1512f40b0398c6f14856c9216a51126306ea42058bad6`.
 Family metadata also stores `workflow_contract_digest` as
-`sha256:ddf8ebcad8f577000cb0c1a29e554cfdc81c4904c73b8c597390f193b1a6756b`,
+`sha256:4ea7509734f026ff6b52925d20501a4f782dcc2f9f2a6436cbdaa76f10891fdc`,
 derived from the validated compiled definition in
 [`src/coordination/workflow.rs`](src/coordination/workflow.rs).
 A completely absent database family initializes directly as that exact catalog.
-Every pre-v9, partial, extra, altered, future, unavailable, workflow-mismatched,
+Every pre-v10, partial, extra, altered, future, unavailable, workflow-mismatched,
 or corrupt family
 fails closed without migration, reset, overwrite, or a published store/runtime
 handle. Fresh workspace bootstrap creates its zero issue cursor with the
@@ -143,10 +144,10 @@ resource, tool, and structured tool-failure results carry `resultType:
 "complete"`.
 
 Stateless request envelopes do not create a store per request. One elected leader
-continues to own the v9 Turso writer and dashboard while authenticated followers
+continues to own the v10 Turso writer and dashboard while authenticated followers
 proxy requests. Request cancellation, stdin close, leader failure, replacement,
 and verification cancellation synchronously reap or retain ownership until peers,
-readers, leases, writers, and child processes are terminal. The v9 persistence
+readers, leases, writers, and child processes are terminal. The v10 persistence
 catalog and all 28 tool semantics are identical through leaders and followers.
 
 At every review-decision boundary, `coordinator_submit` records one atomic
@@ -179,6 +180,9 @@ findings, and has no review receipt.
 
 `coordinator_status` selects exactly one concern. `workspace`, `scope`, and
 `review_records` are bounded concise-only reads; `recovery` is structured-only.
+Scoped status and the dashboard include bounded current planning-session,
+sprawl, resolution, cycle-cleanup, and project-finalization facts without
+replacing their ledgers or receipts as authority.
 Review-record pages pin independent finding and evidence traversal to one
 `review_cursor`; omit the whole `page` object for the first page and copy the
 complete `--next coordinator_status` request unchanged. A role mutation makes
@@ -364,7 +368,7 @@ planning ledger.
 
 ## Repository Boundary
 
-This standalone, fresh-only repository owns the MCP implementation, local v9
+This standalone, fresh-only repository owns the MCP implementation, local v10
 storage contract, bundled guidance, profiles, UI assets, focused tests, and its
 independent `main` candidate. Pre-P09 database families have no migration,
 reset, alias, or compatibility mode. The repository adds no target-product

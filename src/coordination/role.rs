@@ -1552,6 +1552,7 @@ pub(super) mod control_contract {
     pub(crate) struct VerificationEvidenceView {
         pub(crate) role: RoleInput,
         pub(crate) stage: LifecycleStageInput,
+        pub(crate) verification_profile: String,
         pub(crate) planning_snapshot_digest: String,
         pub(crate) policy_blob: String,
         pub(crate) policy_digest: String,
@@ -3049,6 +3050,7 @@ pub struct VerificationBundle {
     pub policy_blob: String,
     pub policy_digest: String,
     pub workflow_contract_digest: String,
+    pub verification_profile: String,
     pub repository_basis: RepositoryBasisView,
     pub role: RoleInput,
     pub stage: LifecycleStageInput,
@@ -3205,6 +3207,158 @@ pub struct PlanningStatusView {
     pub session: Option<PlanningSessionView>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SprawlVerdictStatusInput {
+    Clean,
+    Report,
+    ReportWithEscalations,
+    Blocked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EvidenceBasisStatusView {
+    pub repository_digest: String,
+    pub planning_digest: String,
+    pub workflow_digest: String,
+    pub checks_digest: String,
+    pub constraints_digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SprawlStatusView {
+    pub result_id: String,
+    pub initiative_path: String,
+    pub initiative_generation: u64,
+    pub action_generation: u64,
+    pub verdict: SprawlVerdictStatusInput,
+    pub result_digest: String,
+    pub correctness_receipt_id: String,
+    pub correctness_receipt_digest: String,
+    pub basis: EvidenceBasisStatusView,
+    pub context_digest: String,
+    pub recorded_sequence: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanningResolutionStateInput {
+    Open,
+    Resolved,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanningResolutionTargetKindStatusInput {
+    Changed,
+    New,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanningResolutionTargetStatusView {
+    pub path: String,
+    pub generation: u64,
+    pub target_kind: PlanningResolutionTargetKindStatusInput,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanningResolutionStatusView {
+    pub link_id: String,
+    pub source_evidence_id: String,
+    pub source_evidence_digest: String,
+    pub source_initiative_path: String,
+    pub source_initiative_generation: u64,
+    pub planning_snapshot_id: String,
+    pub planning_snapshot_digest: String,
+    pub planning_review_receipt_id: String,
+    pub planning_review_receipt_digest: String,
+    pub link_digest: String,
+    pub state: PlanningResolutionStateInput,
+    #[schemars(length(max = 64))]
+    pub targets: Vec<PlanningResolutionTargetStatusView>,
+    pub recorded_sequence: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CycleCleanupStateInput {
+    Accepted,
+    Blocked,
+    Invalidated,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CycleCleanupStatusView {
+    pub attempt_id: String,
+    pub cycle_path: String,
+    pub cycle_generation: u64,
+    pub action_generation: u64,
+    pub publication_id: String,
+    pub publication_digest: String,
+    pub remote_readback_sha: String,
+    pub state: CycleCleanupStateInput,
+    pub result_digest: String,
+    pub recorded_sequence: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionClassificationStatusInput {
+    Major,
+    Minor,
+    Patch,
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VersionDecisionStatusView {
+    pub decision_id: String,
+    pub classification: VersionClassificationStatusInput,
+    pub prior_version: String,
+    pub result_version: String,
+    pub decision_digest: String,
+    pub basis: EvidenceBasisStatusView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectFinalizationStatusView {
+    pub finalization_id: String,
+    pub project_path: String,
+    pub project_generation: u64,
+    pub git_span_id: String,
+    pub version_path: String,
+    pub changed_paths: Vec<String>,
+    pub closure_evidence: Vec<String>,
+    pub version_decision: VersionDecisionStatusView,
+    pub version_files_digest: String,
+    pub lockfile_digest: String,
+    pub plugin_manifest_digest: String,
+    pub generated_plan_digest: String,
+    pub git_integrity_digest: String,
+    pub finalization_digest: String,
+    pub recorded_sequence: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClosureStatusView {
+    #[schemars(length(max = 256))]
+    pub sprawl: Vec<SprawlStatusView>,
+    #[schemars(length(max = 256))]
+    pub resolutions: Vec<PlanningResolutionStatusView>,
+    #[schemars(length(max = 256))]
+    pub cleanup: Vec<CycleCleanupStatusView>,
+    #[schemars(required)]
+    pub finalization: Option<ProjectFinalizationStatusView>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DependencyEdgeView {
@@ -3241,6 +3395,11 @@ pub struct ReservationStatusView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PersistedGateView {
+    pub verification_profile: String,
+    pub planning_snapshot_digest: String,
+    pub policy_digest: String,
+    pub workflow_contract_digest: String,
+    pub repository_basis: RepositoryBasisView,
     pub bundle_digest: String,
     pub required_gate: RequiredGateOutcome,
     pub git_observation_digest: String,
@@ -3467,6 +3626,7 @@ pub struct ScopedStatusView {
     #[schemars(required)]
     pub reconciliation: Option<direct_reopen_contract::CurrentReconciliationView>,
     pub planning: PlanningStatusView,
+    pub closure: ClosureStatusView,
     pub actions: Vec<ActionStatusView>,
     pub findings: Vec<FindingStatusView>,
     pub finding_count: u64,
@@ -3485,6 +3645,7 @@ pub(super) struct ConcernScopeStatusView {
     pub(super) lifecycle_stage: LifecycleStageInput,
     pub(super) reconciliation: Option<direct_reopen_contract::CurrentReconciliationView>,
     pub(super) planning: PlanningStatusView,
+    pub(super) closure: ClosureStatusView,
     pub(super) actions: Vec<ActionStatusView>,
     pub(super) dependency_edges: Vec<DependencyEdgeView>,
     pub(super) findings: Vec<FindingStatusView>,

@@ -111,6 +111,7 @@ struct ProjectionQueryRecorder {
     reconciliation_receipts: Cell<usize>,
     reconciliation_actions: Cell<usize>,
     cycle_declarations: Cell<usize>,
+    unified_state: Cell<usize>,
     payload_queries: Cell<usize>,
 }
 
@@ -135,6 +136,7 @@ impl ProjectionQueryRecorder {
             ProjectionQueryKind::ReconciliationReceipts => Some(&self.reconciliation_receipts),
             ProjectionQueryKind::ReconciliationActions => Some(&self.reconciliation_actions),
             ProjectionQueryKind::CycleDeclarations => Some(&self.cycle_declarations),
+            ProjectionQueryKind::UnifiedState => Some(&self.unified_state),
         };
         if let Some(category) = category {
             category.set(category.get() + 1);
@@ -162,6 +164,7 @@ pub(super) struct RecordedProjectionQueries {
     pub(super) reconciliation_receipts: usize,
     pub(super) reconciliation_actions: usize,
     pub(super) cycle_declarations: usize,
+    pub(super) unified_state: usize,
     pub(super) payload_queries: usize,
 }
 
@@ -202,6 +205,7 @@ where
                 reconciliation_receipts: recorder.reconciliation_receipts.get(),
                 reconciliation_actions: recorder.reconciliation_actions.get(),
                 cycle_declarations: recorder.cycle_declarations.get(),
+                unified_state: recorder.unified_state.get(),
                 payload_queries: recorder.payload_queries.get(),
             });
             (output, counts)

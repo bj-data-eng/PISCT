@@ -8007,6 +8007,9 @@ impl CoordinationStore {
             current_git_operation(&transaction, workspace_id, &project, "generated_plans").await?;
         let publication =
             current_git_operation(&transaction, workspace_id, &project, "publication").await?;
+        let closure =
+            super::closure_status::read_current(&transaction, &workspace_id.to_string(), scope)
+                .await?;
         let workspace = workspace_status_by_id(&transaction, workspace_id).await?;
         let git_evidence = self.git_evidence(workspace_id, scope).await?;
         let status = StatusView {
@@ -8016,6 +8019,7 @@ impl CoordinationStore {
                 lifecycle_stage: stage.into(),
                 reconciliation,
                 planning,
+                closure,
                 actions: action_views,
                 findings: review_status.findings,
                 finding_count: review_status.finding_count,
@@ -8078,11 +8082,15 @@ impl CoordinationStore {
             read_current_authorized_planning_session(&transaction, workspace_id, &project)
                 .await?
                 .map(|session| session.view());
+        let closure =
+            super::closure_status::read_current(&transaction, &workspace_id.to_string(), scope)
+                .await?;
         let result = ConcernScopeStatusView {
             scope: scope.to_string(),
             lifecycle_stage: stage.into(),
             reconciliation,
             planning,
+            closure,
             actions: action_views,
             dependency_edges,
             findings: review_status.findings,
@@ -15373,6 +15381,11 @@ async fn persisted_gate(
         let bundle =
             serde_json::from_str::<super::role::VerificationBundle>(&row.get::<String>(1)?)?;
         Ok(Some(PersistedGateView {
+            verification_profile: bundle.verification_profile,
+            planning_snapshot_digest: bundle.planning_snapshot_digest,
+            policy_digest: bundle.policy_digest,
+            workflow_contract_digest: bundle.workflow_contract_digest,
+            repository_basis: bundle.repository_basis,
             bundle_digest: row.get::<String>(0)?,
             required_gate: bundle.required_gate,
             git_observation_digest: row.get::<String>(2)?,

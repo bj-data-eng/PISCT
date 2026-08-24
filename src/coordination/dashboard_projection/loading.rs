@@ -117,6 +117,10 @@ pub(super) const GENERATION_PER_PROJECT: SnapshotLimit =
     SnapshotLimit::new("generation records per project", 20);
 pub(super) const GENERATION_TOTAL: SnapshotLimit =
     SnapshotLimit::new("generation records total", 1_024);
+pub(super) const UNIFIED_STATE_PER_PROJECT: SnapshotLimit =
+    SnapshotLimit::new("unified closure records per project", 256);
+pub(super) const UNIFIED_STATE_TOTAL: SnapshotLimit =
+    SnapshotLimit::new("unified closure records total", 4_096);
 
 #[derive(Clone, Copy)]
 pub(super) enum ProjectionQueryKind {
@@ -138,6 +142,7 @@ pub(super) enum ProjectionQueryKind {
     ReconciliationReceipts,
     ReconciliationActions,
     CycleDeclarations,
+    UnifiedState,
 }
 
 pub(super) struct ProjectionQueries<'connection> {
@@ -195,6 +200,8 @@ struct SelectedProject {
 #[derive(Default)]
 struct ProjectPayload {
     lifecycle_stage: Option<String>,
+    planning: Option<JsonValue>,
+    closure: Option<JsonValue>,
     reconciliation: Option<DashboardReconciliation>,
     accepted_reviews: BTreeMap<String, u64>,
     cycle_declarations: Vec<DashboardCycleDeclaration>,
@@ -252,6 +259,22 @@ impl Selection {
                     title: selected.title,
                     repository_root: selected.repository_root,
                     lifecycle_stage: payload.lifecycle_stage,
+                    planning: payload.planning.unwrap_or_else(|| {
+                        serde_json::json!({
+                            "accepted": null,
+                            "candidate": null,
+                            "interrupted_stage": null,
+                            "session": null,
+                        })
+                    }),
+                    closure: payload.closure.unwrap_or_else(|| {
+                        serde_json::json!({
+                            "sprawl": [],
+                            "resolutions": [],
+                            "cleanup": [],
+                            "finalization": null,
+                        })
+                    }),
                     reconciliation: payload.reconciliation,
                     cycle_declarations: payload.cycle_declarations,
                     entities: payload.entities,
@@ -556,6 +579,7 @@ pub(super) async fn load_snapshot(
     load_git(&queries, &selection, &mut payloads, budget, field_budget).await?;
     load_generation(&queries, &selection, &mut payloads, budget, field_budget).await?;
     load_lifecycle_stages(&queries, &selection, &mut payloads, budget, field_budget).await?;
+    load_unified_state(&queries, &selection, &mut payloads, budget, field_budget).await?;
     derive_central_loop_facts(&mut payloads, field_budget)?;
     load_cycle_declarations(&queries, &selection, &mut payloads, budget, field_budget).await?;
     load_reconciliation_states(&queries, &selection, &mut payloads, budget, field_budget).await?;
@@ -567,6 +591,485 @@ pub(super) async fn load_snapshot(
     }
     budget.check()?;
     Ok(selection.into_snapshot(payloads))
+}
+
+fn snapshot_basis_json(
+    id: Option<String>,
+    digest: Option<String>,
+) -> Result<JsonValue, DashboardSnapshotError> {
+    match (id, digest) {
+        (Some(id), Some(digest)) => Ok(serde_json::json!({
+            "snapshot_id": id,
+            "snapshot_digest": digest,
+        })),
+        (None, None) => Ok(JsonValue::Null),
+        _ => Err(corrupt(
+            "dashboard planning snapshot identity and digest disagree",
+        )),
+    }
+}
+
+fn charge_json(
+    field_budget: &mut FieldByteBudget,
+    value: &JsonValue,
+) -> Result<(), DashboardSnapshotError> {
+    match value {
+        JsonValue::String(value) => field_budget.charge(value),
+        JsonValue::Array(values) => {
+            for value in values {
+                charge_json(field_budget, value)?;
+            }
+            Ok(())
+        }
+        JsonValue::Object(values) => {
+            for value in values.values() {
+                charge_json(field_budget, value)?;
+            }
+            Ok(())
+        }
+        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => Ok(()),
+    }
+}
+
+fn closure_collection_mut<'a>(
+    payload: &'a mut ProjectPayload,
+    name: &str,
+) -> Result<&'a mut Vec<JsonValue>, DashboardSnapshotError> {
+    payload
+        .closure
+        .as_mut()
+        .and_then(JsonValue::as_object_mut)
+        .and_then(|closure| closure.get_mut(name))
+        .and_then(JsonValue::as_array_mut)
+        .ok_or_else(|| corrupt("dashboard unified closure accumulator is malformed"))
+}
+
+async fn load_unified_state(
+    queries: &ProjectionQueries<'_>,
+    selection: &Selection,
+    payloads: &mut [ProjectPayload],
+    budget: &ProjectionBudget,
+    field_budget: &mut FieldByteBudget,
+) -> Result<(), DashboardSnapshotError> {
+    for payload in payloads.iter_mut() {
+        payload.closure = Some(serde_json::json!({
+            "sprawl": [],
+            "resolutions": [],
+            "cleanup": [],
+            "finalization": null,
+        }));
+    }
+
+    let sql = format!(
+        "{} SELECT project.workspace_id, project.project_path, project.project_ordinal,
+                   planning.accepted_snapshot_id, planning.accepted_snapshot_digest,
+                   planning.candidate_snapshot_id, planning.candidate_snapshot_digest,
+                   planning.interrupted_stage,
+                   session.session_id, session.generation, session.context_digest,
+                   session.state, session.opened_stage,
+                   session.accepted_snapshot_id, session.accepted_snapshot_digest,
+                   session.candidate_snapshot_id, session.candidate_snapshot_digest,
+                   session.repository_basis_digest, session.allocation_cursor,
+                   session.reopen_authority_json
+             FROM selected_projects project
+             LEFT JOIN coordination_project_planning_projection planning
+               ON planning.workspace_id = project.workspace_id
+              AND planning.project_path = project.project_path
+             LEFT JOIN coordination_planning_session_projection session
+               ON session.workspace_id = project.workspace_id
+              AND session.project_path = project.project_path
+             ORDER BY project.project_ordinal",
+        payload_cte(),
+    );
+    let mut rows = queries
+        .query(ProjectionQueryKind::UnifiedState, &sql, Vec::new())
+        .await?;
+    while let Some(row) = rows.next().await? {
+        budget.check()?;
+        let project_index = selection.project_index(
+            row.get::<String>(0)?,
+            row.get::<String>(1)?,
+            row.get::<i64>(2)?,
+        )?;
+        let accepted =
+            snapshot_basis_json(row.get::<Option<String>>(3)?, row.get::<Option<String>>(4)?)?;
+        let candidate =
+            snapshot_basis_json(row.get::<Option<String>>(5)?, row.get::<Option<String>>(6)?)?;
+        let interrupted_stage = row.get::<Option<String>>(7)?;
+        if let Some(stage) = interrupted_stage.as_deref()
+            && active_workflow()
+                .map_err(|error| corrupt(error.to_string()))?
+                .lifecycle_stage_named(stage)
+                .is_none()
+        {
+            return Err(corrupt(
+                "dashboard planning state has an unknown interrupted stage",
+            ));
+        }
+        let session = match row.get::<Option<String>>(8)? {
+            None => JsonValue::Null,
+            Some(session_id) => {
+                let state = row.get::<String>(11)?;
+                if !matches!(state.as_str(), "drafting" | "candidate_review") {
+                    return Err(corrupt("dashboard planning session has an unknown state"));
+                }
+                let opened_stage = row.get::<String>(12)?;
+                if active_workflow()
+                    .map_err(|error| corrupt(error.to_string()))?
+                    .lifecycle_stage_named(&opened_stage)
+                    .is_none()
+                {
+                    return Err(corrupt(
+                        "dashboard planning session has an unknown opened stage",
+                    ));
+                }
+                let reopen_authority = row
+                    .get::<Option<String>>(19)?
+                    .map(|value| serde_json::from_str::<JsonValue>(&value))
+                    .transpose()
+                    .map_err(|error| {
+                        corrupt(format!("dashboard reopen authority is invalid: {error}"))
+                    })?
+                    .unwrap_or(JsonValue::Null);
+                serde_json::json!({
+                    "session_id": session_id,
+                    "project_path": row.get::<String>(1)?,
+                    "generation": dashboard_u64(row.get::<i64>(9)?, "planning session generation")?,
+                    "context_digest": row.get::<String>(10)?,
+                    "state": state,
+                    "opened_stage": opened_stage,
+                    "accepted_snapshot": snapshot_basis_json(row.get::<Option<String>>(13)?, row.get::<Option<String>>(14)?)?,
+                    "candidate_snapshot": snapshot_basis_json(row.get::<Option<String>>(15)?, row.get::<Option<String>>(16)?)?,
+                    "repository_basis_digest": row.get::<String>(17)?,
+                    "allocation_cursor": dashboard_u64(row.get::<i64>(18)?, "planning allocation cursor")?,
+                    "reopen_authority": reopen_authority,
+                })
+            }
+        };
+        let planning = serde_json::json!({
+            "accepted": accepted,
+            "candidate": candidate,
+            "interrupted_stage": interrupted_stage,
+            "session": session,
+        });
+        charge_json(field_budget, &planning)?;
+        payloads[project_index].planning = Some(planning);
+    }
+
+    let ranked_limit = UNIFIED_STATE_PER_PROJECT.maximum + 1;
+    let total_limit = UNIFIED_STATE_TOTAL.maximum + 1;
+    let sql = format!(
+        r#"{}
+        , candidates AS (
+            SELECT project.workspace_id, project.project_path, project.project_ordinal,
+                   result.result_id, result.initiative_path, result.initiative_generation,
+                   result.action_generation, result.verdict, result.result_digest,
+                   result.correctness_receipt_id, result.correctness_receipt_digest,
+                   result.repository_basis_digest, result.planning_basis_digest,
+                   result.workflow_basis_digest, result.checks_basis_digest,
+                   result.constraints_basis_digest, result.context_digest,
+                   result.recorded_sequence,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY project.workspace_id, project.project_path
+                       ORDER BY result.initiative_path, result.initiative_generation,
+                                result.action_generation
+                   ) AS collection_row
+            FROM selected_projects project
+            JOIN coordination_sprawl_results result
+              ON result.workspace_id = project.workspace_id
+             AND result.current = 1
+             AND (result.initiative_path = project.project_path
+                  OR result.initiative_path LIKE project.project_path || '/%')
+        )
+        SELECT * FROM candidates WHERE collection_row <= {ranked_limit}
+        ORDER BY project_ordinal, collection_row LIMIT {total_limit}"#,
+        payload_cte(),
+    );
+    let mut rows = queries
+        .query(ProjectionQueryKind::UnifiedState, &sql, Vec::new())
+        .await?;
+    let mut total = 0_usize;
+    while let Some(row) = rows.next().await? {
+        budget.check()?;
+        let rank = positive_ordinal(row.get::<i64>(18)?, "sprawl collection row")?;
+        if rank > UNIFIED_STATE_PER_PROJECT.maximum {
+            return Err(UNIFIED_STATE_PER_PROJECT.exceeded());
+        }
+        if total == UNIFIED_STATE_TOTAL.maximum {
+            return Err(UNIFIED_STATE_TOTAL.exceeded());
+        }
+        let project_index = selection.project_index(
+            row.get::<String>(0)?,
+            row.get::<String>(1)?,
+            row.get::<i64>(2)?,
+        )?;
+        let value = serde_json::json!({
+            "result_id": row.get::<String>(3)?,
+            "initiative_path": row.get::<String>(4)?,
+            "initiative_generation": dashboard_u64(row.get::<i64>(5)?, "sprawl generation")?,
+            "action_generation": dashboard_u64(row.get::<i64>(6)?, "sprawl action generation")?,
+            "verdict": row.get::<String>(7)?,
+            "result_digest": row.get::<String>(8)?,
+            "correctness_receipt_id": row.get::<String>(9)?,
+            "correctness_receipt_digest": row.get::<String>(10)?,
+            "basis": {
+                "repository_digest": row.get::<String>(11)?,
+                "planning_digest": row.get::<String>(12)?,
+                "workflow_digest": row.get::<String>(13)?,
+                "checks_digest": row.get::<String>(14)?,
+                "constraints_digest": row.get::<String>(15)?,
+            },
+            "context_digest": row.get::<String>(16)?,
+            "recorded_sequence": dashboard_u64(row.get::<i64>(17)?, "sprawl sequence")?,
+        });
+        charge_json(field_budget, &value)?;
+        closure_collection_mut(&mut payloads[project_index], "sprawl")?.push(value);
+        total += 1;
+    }
+
+    let sql = format!(
+        r#"{}
+        , candidates AS (
+            SELECT project.workspace_id, project.project_path, project.project_ordinal,
+                   link.link_id, link.source_evidence_id, link.source_evidence_digest,
+                   link.source_initiative_path, link.source_initiative_generation,
+                   link.planning_snapshot_id, link.planning_snapshot_digest,
+                   link.planning_review_receipt_id, link.planning_review_receipt_digest,
+                   link.link_digest, link.recorded_sequence,
+                   CASE WHEN EXISTS (
+                       SELECT 1 FROM coordination_planning_resolution_targets unresolved
+                       WHERE unresolved.link_id = link.link_id
+                         AND NOT EXISTS (
+                             SELECT 1 FROM coordination_sprawl_results resolved
+                             WHERE resolved.workspace_id = link.workspace_id
+                               AND resolved.initiative_path = unresolved.target_path
+                               AND resolved.initiative_generation = unresolved.target_generation
+                               AND resolved.current = 1
+                               AND resolved.verdict IN ('clean', 'report')
+                         )
+                   ) THEN 'open' ELSE 'resolved' END AS resolution_state,
+                   (SELECT json_group_array(json_object(
+                        'path', ordered.target_path,
+                        'generation', ordered.target_generation,
+                        'target_kind', ordered.target_kind
+                    )) FROM (
+                        SELECT target_path, target_generation, target_kind
+                        FROM coordination_planning_resolution_targets target
+                        WHERE target.link_id = link.link_id ORDER BY ordinal
+                    ) ordered) AS targets_json,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY project.workspace_id, project.project_path
+                       ORDER BY link.source_initiative_path,
+                                link.source_initiative_generation, link.link_id
+                   ) AS collection_row
+            FROM selected_projects project
+            JOIN coordination_planning_resolution_links link
+              ON link.workspace_id = project.workspace_id
+             AND link.project_path = project.project_path
+             AND link.current = 1
+        )
+        SELECT * FROM candidates WHERE collection_row <= {ranked_limit}
+        ORDER BY project_ordinal, collection_row LIMIT {total_limit}"#,
+        payload_cte(),
+    );
+    let mut rows = queries
+        .query(ProjectionQueryKind::UnifiedState, &sql, Vec::new())
+        .await?;
+    total = 0;
+    while let Some(row) = rows.next().await? {
+        budget.check()?;
+        let rank = positive_ordinal(row.get::<i64>(16)?, "resolution collection row")?;
+        if rank > UNIFIED_STATE_PER_PROJECT.maximum {
+            return Err(UNIFIED_STATE_PER_PROJECT.exceeded());
+        }
+        if total == UNIFIED_STATE_TOTAL.maximum {
+            return Err(UNIFIED_STATE_TOTAL.exceeded());
+        }
+        let project_index = selection.project_index(
+            row.get::<String>(0)?,
+            row.get::<String>(1)?,
+            row.get::<i64>(2)?,
+        )?;
+        let targets =
+            serde_json::from_str::<JsonValue>(&row.get::<String>(15)?).map_err(|error| {
+                corrupt(format!("dashboard resolution targets are invalid: {error}"))
+            })?;
+        let target_count = targets.as_array().map_or(0, Vec::len);
+        if target_count == 0 || target_count > 64 {
+            return Err(corrupt(
+                "dashboard resolution target count is outside 1..=64",
+            ));
+        }
+        let value = serde_json::json!({
+            "link_id": row.get::<String>(3)?,
+            "source_evidence_id": row.get::<String>(4)?,
+            "source_evidence_digest": row.get::<String>(5)?,
+            "source_initiative_path": row.get::<String>(6)?,
+            "source_initiative_generation": dashboard_u64(row.get::<i64>(7)?, "resolution source generation")?,
+            "planning_snapshot_id": row.get::<String>(8)?,
+            "planning_snapshot_digest": row.get::<String>(9)?,
+            "planning_review_receipt_id": row.get::<String>(10)?,
+            "planning_review_receipt_digest": row.get::<String>(11)?,
+            "link_digest": row.get::<String>(12)?,
+            "recorded_sequence": dashboard_u64(row.get::<i64>(13)?, "resolution sequence")?,
+            "state": row.get::<String>(14)?,
+            "targets": targets,
+        });
+        charge_json(field_budget, &value)?;
+        closure_collection_mut(&mut payloads[project_index], "resolutions")?.push(value);
+        total += 1;
+    }
+
+    let sql = format!(
+        r#"{}
+        , latest AS (
+            SELECT project.workspace_id, project.project_path, project.project_ordinal,
+                   attempt.attempt_id, attempt.cycle_path, attempt.cycle_generation,
+                   attempt.action_generation, attempt.publication_id, attempt.outcome,
+                   attempt.attempt_digest, attempt.recorded_sequence,
+                   publication.publication_digest, publication.remote_readback_sha,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY attempt.workspace_id, attempt.cycle_path
+                       ORDER BY attempt.recorded_sequence DESC, attempt.attempt_id
+                   ) AS cycle_row
+            FROM selected_projects project
+            JOIN coordination_cycle_cleanup_attempts attempt
+              ON attempt.workspace_id = project.workspace_id
+             AND (attempt.cycle_path = project.project_path
+                  OR attempt.cycle_path LIKE project.project_path || '/%')
+            JOIN coordination_cycle_publication_receipts publication
+              ON publication.workspace_id = attempt.workspace_id
+             AND publication.publication_id = attempt.publication_id
+             AND publication.current = 1
+        ), candidates AS (
+            SELECT *, ROW_NUMBER() OVER (
+                PARTITION BY workspace_id, project_path ORDER BY cycle_path
+            ) AS collection_row
+            FROM latest WHERE cycle_row = 1
+        )
+        SELECT * FROM candidates WHERE collection_row <= {ranked_limit}
+        ORDER BY project_ordinal, collection_row LIMIT {total_limit}"#,
+        payload_cte(),
+    );
+    let mut rows = queries
+        .query(ProjectionQueryKind::UnifiedState, &sql, Vec::new())
+        .await?;
+    total = 0;
+    while let Some(row) = rows.next().await? {
+        budget.check()?;
+        let rank = positive_ordinal(row.get::<i64>(14)?, "cleanup collection row")?;
+        if rank > UNIFIED_STATE_PER_PROJECT.maximum {
+            return Err(UNIFIED_STATE_PER_PROJECT.exceeded());
+        }
+        if total == UNIFIED_STATE_TOTAL.maximum {
+            return Err(UNIFIED_STATE_TOTAL.exceeded());
+        }
+        let project_index = selection.project_index(
+            row.get::<String>(0)?,
+            row.get::<String>(1)?,
+            row.get::<i64>(2)?,
+        )?;
+        let value = serde_json::json!({
+            "attempt_id": row.get::<String>(3)?,
+            "cycle_path": row.get::<String>(4)?,
+            "cycle_generation": dashboard_u64(row.get::<i64>(5)?, "cleanup cycle generation")?,
+            "action_generation": dashboard_u64(row.get::<i64>(6)?, "cleanup action generation")?,
+            "publication_id": row.get::<String>(7)?,
+            "state": row.get::<String>(8)?,
+            "result_digest": row.get::<String>(9)?,
+            "recorded_sequence": dashboard_u64(row.get::<i64>(10)?, "cleanup sequence")?,
+            "publication_digest": row.get::<String>(11)?,
+            "remote_readback_sha": row.get::<String>(12)?,
+        });
+        charge_json(field_budget, &value)?;
+        closure_collection_mut(&mut payloads[project_index], "cleanup")?.push(value);
+        total += 1;
+    }
+
+    let sql = format!(
+        "{} SELECT project.workspace_id, project.project_path, project.project_ordinal,
+                   finalization.finalization_id, finalization.project_generation,
+                   finalization.git_span_id, finalization.version_path,
+                   finalization.changed_paths_json, finalization.closure_evidence_json,
+                   decision.decision_id, decision.classification, decision.prior_version,
+                   decision.result_version, decision.decision_digest,
+                   decision.repository_basis_digest, decision.planning_basis_digest,
+                   decision.workflow_basis_digest, decision.checks_basis_digest,
+                   decision.constraints_basis_digest, finalization.version_files_digest,
+                   finalization.lockfile_digest, finalization.plugin_manifest_digest,
+                   finalization.generated_plan_digest, finalization.git_integrity_digest,
+                   finalization.finalization_digest, finalization.recorded_sequence
+             FROM selected_projects project
+             JOIN coordination_project_finalization_receipts finalization
+               ON finalization.workspace_id = project.workspace_id
+              AND finalization.project_path = project.project_path
+              AND finalization.current = 1
+             JOIN coordination_version_decisions decision
+               ON decision.workspace_id = finalization.workspace_id
+              AND decision.decision_id = finalization.decision_id
+              AND decision.current = 1
+             ORDER BY project.project_ordinal",
+        payload_cte(),
+    );
+    let mut rows = queries
+        .query(ProjectionQueryKind::UnifiedState, &sql, Vec::new())
+        .await?;
+    while let Some(row) = rows.next().await? {
+        budget.check()?;
+        let project_index = selection.project_index(
+            row.get::<String>(0)?,
+            row.get::<String>(1)?,
+            row.get::<i64>(2)?,
+        )?;
+        let changed_paths =
+            serde_json::from_str::<JsonValue>(&row.get::<String>(7)?).map_err(|error| {
+                corrupt(format!("dashboard finalization paths are invalid: {error}"))
+            })?;
+        let closure_evidence =
+            serde_json::from_str::<JsonValue>(&row.get::<String>(8)?).map_err(|error| {
+                corrupt(format!(
+                    "dashboard finalization evidence is invalid: {error}"
+                ))
+            })?;
+        let value = serde_json::json!({
+            "finalization_id": row.get::<String>(3)?,
+            "project_path": row.get::<String>(1)?,
+            "project_generation": dashboard_u64(row.get::<i64>(4)?, "finalization generation")?,
+            "git_span_id": row.get::<String>(5)?,
+            "version_path": row.get::<String>(6)?,
+            "changed_paths": changed_paths,
+            "closure_evidence": closure_evidence,
+            "version_decision": {
+                "decision_id": row.get::<String>(9)?,
+                "classification": row.get::<String>(10)?,
+                "prior_version": row.get::<String>(11)?,
+                "result_version": row.get::<String>(12)?,
+                "decision_digest": row.get::<String>(13)?,
+                "basis": {
+                    "repository_digest": row.get::<String>(14)?,
+                    "planning_digest": row.get::<String>(15)?,
+                    "workflow_digest": row.get::<String>(16)?,
+                    "checks_digest": row.get::<String>(17)?,
+                    "constraints_digest": row.get::<String>(18)?,
+                },
+            },
+            "version_files_digest": row.get::<String>(19)?,
+            "lockfile_digest": row.get::<String>(20)?,
+            "plugin_manifest_digest": row.get::<String>(21)?,
+            "generated_plan_digest": row.get::<String>(22)?,
+            "git_integrity_digest": row.get::<String>(23)?,
+            "finalization_digest": row.get::<String>(24)?,
+            "recorded_sequence": dashboard_u64(row.get::<i64>(25)?, "finalization sequence")?,
+        });
+        charge_json(field_budget, &value)?;
+        let closure = payloads[project_index]
+            .closure
+            .as_mut()
+            .and_then(JsonValue::as_object_mut)
+            .ok_or_else(|| corrupt("dashboard unified closure accumulator is malformed"))?;
+        closure.insert("finalization".into(), value);
+    }
+    Ok(())
 }
 
 type EntityLocations = BTreeMap<(ProjectKey, String), (usize, usize, String)>;
