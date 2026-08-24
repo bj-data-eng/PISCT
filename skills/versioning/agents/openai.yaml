@@ -1,4 +1,4 @@
 interface:
   display_name: "Versioning"
-  short_description: "Apply an initiative SemVer action"
-  default_prompt: "Use $pisct:versioning to classify and apply this canonical initiative version action."
+  short_description: "Apply the project-finalization SemVer action"
+  default_prompt: "Use $pisct:versioning to classify and apply the plane-selected project-finalization SemVer action."
