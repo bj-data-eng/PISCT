@@ -676,20 +676,6 @@ impl LifecycleScenario {
         self.create_document_with_prompt(path, title, &project)
     }
 
-    pub(crate) fn create_document_from_author(
-        &mut self,
-        path: &str,
-        title: &str,
-        author: &Action,
-    ) -> Result<Value, String> {
-        if author.role != "coordinator" || author.action != "author" {
-            return Err(self.decorate(format!(
-                "child creation requires a coordinator author action: {author:?}"
-            )));
-        }
-        self.create_document_with_prompt(path, title, &author.path)
-    }
-
     fn create_document_with_prompt(
         &mut self,
         path: &str,
