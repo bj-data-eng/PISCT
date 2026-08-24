@@ -2283,15 +2283,12 @@ fn run_fast_non_allocation_public_cursor_stability() {
         .expect("project allocation cursor");
     assert_public_workspace_cursor(&mut scenario, "P01", &started, 1, "coordinator_start")
         .expect("start allocation cursor");
-    let author = scenario.next("P01").expect("initial author checkout");
-    assert_action(
-        &scenario,
-        &author,
-        "P01",
-        "coordinator",
-        "author",
-        "authored_planning",
-    );
+    let planning_prompt =
+        open_public_planning_session(&mut scenario, "P01").expect("initial planning session");
+    let planning_session = planning_prompt
+        .pointer("/creation_authority/authorization")
+        .cloned()
+        .expect("planning session authorization");
     assert_status_workspace_cursor(&mut scenario, "P01", 1)
         .expect("checkout leaves allocation cursor unchanged");
 
@@ -2300,6 +2297,7 @@ fn run_fast_non_allocation_public_cursor_stability() {
             "coordinator_edit",
             json!({
                 "path": "P01",
+                "planning_session": planning_session,
                 "expected_generation": 0,
                 "document_operations": [{
                     "operation": "insert",
@@ -2336,14 +2334,21 @@ fn run_fast_non_allocation_public_cursor_stability() {
     )
     .expect("revision allocation cursor");
 
-    for (path, title, expected_cursor) in [
-        ("P01/I01", "Cursor Initiative", 2),
-        ("P01/I01/S01", "Cursor Sequence", 3),
-        ("P01/I01/S01/C01", "Cursor Cycle", 4),
-        ("P01/I01/S01/C01/T01", "Cursor Task", 5),
+    for (parent, path, title, expected_cursor) in [
+        ("P01", "P01/I01", "Cursor Initiative", 2),
+        ("P01/I01", "P01/I01/S01", "Cursor Sequence", 3),
+        ("P01/I01/S01", "P01/I01/S01/C01", "Cursor Cycle", 4),
+        ("P01/I01/S01/C01", "P01/I01/S01/C01/T01", "Cursor Task", 5),
     ] {
         let created = scenario
-            .create_document(path, title)
+            .call(
+                "coordinator_create",
+                json!({
+                    "operation": "allocate", "parent": parent, "title": title,
+                    "expected_workspace_cursor": expected_cursor - 1,
+                    "authorization": planning_session
+                }),
+            )
             .unwrap_or_else(|error| panic!("{error}"));
         assert_public_workspace_cursor(
             &mut scenario,
@@ -2358,6 +2363,7 @@ fn run_fast_non_allocation_public_cursor_stability() {
                 "coordinator_edit",
                 json!({
                     "path": path,
+                    "planning_session": planning_session,
                     "expected_generation": 0,
                     "document_operations": [{
                         "operation": "insert",
@@ -2408,6 +2414,10 @@ fn run_fast_non_allocation_public_cursor_stability() {
                 "command": {
                     "operation": "planning_snapshot",
                     "path": "P01",
+                    "session_id": planning_session["session_id"],
+                    "generation": planning_session["generation"],
+                    "context_digest": planning_session["context_digest"],
+                    "repository_basis_digest": planning_prompt["session"]["repository_basis_digest"],
                     "revisions": revision_paths("P01", 1, 1)
                 }
             }),
@@ -2415,14 +2425,6 @@ fn run_fast_non_allocation_public_cursor_stability() {
         .expect("planning snapshot");
     assert_public_workspace_cursor(&mut scenario, "P01", &snapshot, 5, "planning_snapshot")
         .expect("snapshot allocation cursor");
-
-    for outcome in ["completed", "accepted"] {
-        let submitted = scenario
-            .submit(&author, outcome)
-            .unwrap_or_else(|error| panic!("{error}"));
-        assert_public_workspace_cursor(&mut scenario, "P01", &submitted, 5, "coordinator_submit")
-            .unwrap_or_else(|error| panic!("{error}"));
-    }
 
     let planning_review = scenario.next("P01").expect("planning review checkout");
     assert_action(
@@ -2538,21 +2540,15 @@ fn prepare_two_task_lifecycle(
     rerun_filter: &'static str,
 ) -> (LifecycleScenario, Action) {
     let mut scenario = LifecycleScenario::new(label, rerun_filter).expect("lifecycle scenario");
-    let author = scenario
-        .start("P01", "Immediate Review Fixture")
-        .expect("initial author checkout");
-    assert_action(
-        &scenario,
-        &author,
-        "P01",
-        "coordinator",
-        "author",
-        "authored_planning",
-    );
-    author_project(&mut scenario, "P01", 2).expect("author two-task project");
     scenario
-        .submit(&author, "completed")
-        .expect("author completion");
+        .create_project("P01", "Immediate Review Fixture")
+        .expect("two-task project");
+    scenario
+        .call("coordinator_start", json!({"path": "P01"}))
+        .expect("two-task lifecycle start");
+    let planning_prompt =
+        open_public_planning_session(&mut scenario, "P01").expect("two-task planning session");
+    plan_project(&mut scenario, "P01", 2, &planning_prompt).expect("plan two-task project");
 
     let first_worker = {
         let planning_review = scenario
@@ -2709,21 +2705,44 @@ fn complete_second_task_normally(scenario: &mut LifecycleScenario, second_worker
 
 // Migration map: `legacy-comprehensive-observability` now proves the same
 // restart/readback invariant exclusively through the concise v8 status and
-// guarded submission tools.
+// guarded planning-session tools.
 fn run_v8_observability_replacement() {
     let mut scenario = LifecycleScenario::new("v8-observability", OBSERVABILITY_COMMAND)
         .expect("v8 observability scenario");
-    let author = scenario
-        .start("P01", "V8 Observability")
-        .expect("real author checkout");
-    assert_action(
-        &scenario,
-        &author,
-        "P01",
-        "coordinator",
-        "author",
-        "authored_planning",
+    scenario
+        .create_project("P01", "V8 Observability")
+        .expect("observability project");
+    scenario
+        .call("coordinator_start", json!({"path": "P01"}))
+        .expect("observability start");
+    let planning_prompt = scenario
+        .call(
+            "coordinator_prompt",
+            json!({"mode": "planning", "path": "P01"}),
+        )
+        .expect("unpublished planning prompt");
+    let planning_prompt: Value = serde_json::from_str(
+        planning_prompt
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .expect("planning prompt concise JSON"),
+    )
+    .expect("planning prompt JSON");
+    scenario_assert_eq!(
+        scenario,
+        planning_prompt.pointer("/mode").and_then(Value::as_str),
+        Some("planning")
     );
+    scenario_assert_eq!(
+        scenario,
+        planning_prompt
+            .pointer("/session/state")
+            .and_then(Value::as_str),
+        Some("drafting")
+    );
+    let session = planning_prompt
+        .get("session")
+        .expect("planning prompt session");
     let before = scenario
         .call("coordinator_status", json!({"concern": "workspace"}))
         .expect("workspace status before restart");
@@ -2738,9 +2757,66 @@ fn run_v8_observability_replacement() {
         .expect("workspace status after restart");
     scenario_assert_eq!(scenario, after, before);
     let returned = scenario
-        .submit(&author, "returned")
-        .expect("real returned-assignment receipt");
-    assert_exact_submission_receipt(&scenario, &returned, "returned_assignment");
+        .call(
+            "coordinator_submit",
+            json!({
+                "path": "P01",
+                "session_id": session["session_id"],
+                "generation": session["generation"],
+                "context_digest": session["context_digest"],
+                "outcome": "return_planning_session"
+            }),
+        )
+        .expect("unpublished planning-session return receipt");
+    scenario_assert_eq!(
+        scenario,
+        returned
+            .pointer("/structuredContent/project_path")
+            .and_then(Value::as_str),
+        Some("P01")
+    );
+    scenario_assert_eq!(
+        scenario,
+        returned
+            .pointer("/structuredContent/session_id")
+            .and_then(Value::as_str),
+        session.get("session_id").and_then(Value::as_str)
+    );
+    scenario_assert_eq!(
+        scenario,
+        returned
+            .pointer("/structuredContent/generation")
+            .and_then(Value::as_u64),
+        session.get("generation").and_then(Value::as_u64)
+    );
+    scenario_assert_eq!(
+        scenario,
+        returned
+            .pointer("/structuredContent/context_digest")
+            .and_then(Value::as_str),
+        session.get("context_digest").and_then(Value::as_str)
+    );
+    scenario_assert_eq!(
+        scenario,
+        returned
+            .pointer("/structuredContent/state")
+            .and_then(Value::as_str),
+        Some("returned")
+    );
+    scenario_assert_eq!(
+        scenario,
+        returned
+            .pointer("/structuredContent/detail")
+            .and_then(Value::as_str),
+        Some("planning_session_returned")
+    );
+    scenario_assert_eq!(
+        scenario,
+        returned
+            .pointer("/structuredContent/workspace_cursor")
+            .and_then(Value::as_u64),
+        Some(1)
+    );
     scenario.finish().expect("v8 observability cleanup");
 }
 
@@ -3050,18 +3126,19 @@ fn run_fast_unbound_same_workspace_edit_and_revision_remain_local() {
     scenario
         .call("coordinator_start", json!({"path": "P01"}))
         .expect("unbound same-workspace project start");
-    let author = scenario
-        .next("P01")
-        .expect("unbound same-workspace coordinator checkout");
-    scenario
-        .prompt(&author)
-        .expect("unbound same-workspace coordinator prompt");
+    let planning_prompt = open_public_planning_session(&mut scenario, "P01")
+        .expect("unbound same-workspace planning prompt");
+    let planning_session = planning_prompt
+        .pointer("/creation_authority/authorization")
+        .cloned()
+        .expect("unbound same-workspace planning authorization");
 
     let edited = scenario
         .call(
             "coordinator_edit",
             json!({
                 "path": "P01",
+                "planning_session": planning_session,
                 "expected_generation": 0,
                 "document_operations": [{
                     "operation": "insert",
@@ -3550,29 +3627,33 @@ fn run_fast_git_inert_start_and_checkout_rollback() {
             "coordinator_status",
             json!({"concern": "scope", "path": "P01"}),
         )
-        .expect("pending foreign lifecycle before failed checkout");
-    scenario_assert_eq!(
+        .expect("foreign planning lifecycle before inspection");
+    scenario_assert!(
         scenario,
-        current_action(&scenario, &pending_before, "P01", "author")
-            .expect("pending author before failed checkout")
-            .state,
-        "pending"
+        pending_before
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .is_some_and(|text| text.starts_with("P01 stage=planning_draft "))
     );
-    let failed_checkout = scenario
-        .call_from_error(
+    let inspected = scenario
+        .call_from(
             &executor_repository,
             "coordinator_next",
-            json!({"path": "P01"}),
+            json!({"mode": "inspect", "scope": "P01"}),
         )
-        .expect("invalid executor policy rejects checkout");
-    scenario_assert_eq!(scenario, failed_checkout.class, FailureClass::McpTool);
+        .expect("planning draft inspection is Git-inert");
+    scenario_assert_eq!(
+        scenario,
+        inspected.pointer("/structuredContent/scope_action"),
+        Some(&Value::Null)
+    );
     let pending_after = scenario
         .call_from(
             &executor_repository,
             "coordinator_status",
             json!({"concern": "scope", "path": "P01"}),
         )
-        .expect("pending foreign lifecycle after failed checkout");
+        .expect("foreign planning lifecycle after inspection");
     scenario_assert_eq!(scenario, pending_after, pending_before);
 
     scenario
@@ -3583,24 +3664,31 @@ fn run_fast_git_inert_start_and_checkout_rollback() {
             "repair executor policy",
         )
         .expect("valid executor policy commit");
-    let checkout = scenario
+    let planning_prompt = scenario
         .call_from(
             &executor_repository,
-            "coordinator_next",
-            json!({"path": "P01"}),
+            "coordinator_prompt",
+            json!({"mode": "planning", "path": "P01"}),
         )
-        .expect("repaired executor performs residue-free checkout");
+        .expect("repaired executor opens bound planning session");
+    let planning_prompt: Value = serde_json::from_str(
+        planning_prompt
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .expect("bound planning prompt concise JSON"),
+    )
+    .expect("bound planning prompt JSON");
     scenario_assert_eq!(
         scenario,
-        checkout
-            .pointer("/structuredContent/repository/worktree_root")
+        planning_prompt
+            .pointer("/creation_authority/target_workspace")
             .and_then(Value::as_str),
-        executor_repository.to_str()
+        Some(executor_workspace.as_str())
     );
     scenario_assert!(
         scenario,
-        checkout
-            .pointer("/structuredContent/context_digest")
+        planning_prompt
+            .pointer("/session/context_digest")
             .and_then(Value::as_str)
             .is_some()
     );
@@ -3923,22 +4011,11 @@ fn run_fast_authorized_cross_workspace_actor_target() {
     scenario
         .restart()
         .expect("owner-selected execution binding survives reopen");
-    let author = scenario
-        .next("P01")
-        .expect("cross-workspace coordinator checkout");
-    assert_action(
-        &scenario,
-        &author,
-        "P01",
-        "coordinator",
-        "author",
-        "authored_planning",
-    );
-    let prompt = scenario
-        .prompt(&author)
-        .expect("cross-workspace coordinator prompt");
-    let creation = super::lifecycle::prompt_operation(&prompt, "coordinator_create")
-        .expect("cross-workspace coordinator_create operation");
+    let prompt = open_public_planning_session(&mut scenario, "P01")
+        .expect("cross-workspace planning prompt");
+    let creation = prompt
+        .pointer("/creation_authority")
+        .expect("cross-workspace creation authority");
     scenario_assert_eq!(
         scenario,
         creation.get("target_workspace").and_then(Value::as_str),
@@ -3959,6 +4036,7 @@ fn run_fast_authorized_cross_workspace_actor_target() {
             "coordinator_create",
             json!({
                 "parent": "P01",
+                "operation": "allocate",
                 "title": "Cross Workspace Initiative",
                 "expected_workspace_cursor": target_cursor,
                 "authorization": authorization
@@ -4015,6 +4093,7 @@ fn run_fast_authorized_cross_workspace_actor_target() {
             "coordinator_edit",
             json!({
                 "path": "P01",
+                "planning_session": authorization,
                 "expected_generation": 0,
                 "document_operations": [{
                     "operation": "insert",
@@ -4273,7 +4352,7 @@ fn run_stress_imperative_overlay() {
             status
                 .pointer("/content/0/text")
                 .and_then(Value::as_str)
-                .is_some_and(|text| text.starts_with("P01 stage=authored_planning ")),
+                .is_some_and(|text| text.starts_with("P01 stage=planning_draft ")),
             "stress process {index} observed divergent state: {status}\n{}\nrerun: {STRESS_COMMAND}",
             metrics.report("stress-seventeen-processes")
         );
@@ -4335,41 +4414,44 @@ fn run_stress_imperative_overlay() {
 }
 
 // Migration map: `legacy-comprehensive-topology` retains its two-repository
-// isolation invariant using only concise v8 status plus the real authored
+// isolation invariant using only concise v8 status plus the real planned
 // documents in each repository.
 fn run_comprehensive_repository_topology_is_isolated() {
     let mut first = LifecycleScenario::new("topology-first", TOPOLOGY_COMMAND)
         .expect("first topology scenario");
     let mut second = LifecycleScenario::new("topology-second", TOPOLOGY_COMMAND)
         .expect("second topology scenario");
-    let first_assignment = first
-        .start("P01", "First Repository Project")
-        .expect("first P01 checkout");
-    let second_assignment = second
-        .start("P01", "Second Repository Project")
-        .expect("second P01 checkout");
-    assert_action(
-        &first,
-        &first_assignment,
-        "P01",
-        "coordinator",
-        "author",
-        "authored_planning",
-    );
-    assert_action(
-        &second,
-        &second_assignment,
-        "P01",
-        "coordinator",
-        "author",
-        "authored_planning",
-    );
     first
-        .insert_objective("P01", "First repository state.")
-        .expect("first repository objective");
+        .create_project("P01", "First Repository Project")
+        .expect("first P01 project");
     second
-        .insert_objective("P01", "Second repository state.")
-        .expect("second repository objective");
+        .create_project("P01", "Second Repository Project")
+        .expect("second P01 project");
+    first
+        .call("coordinator_start", json!({"path": "P01"}))
+        .expect("first P01 start");
+    second
+        .call("coordinator_start", json!({"path": "P01"}))
+        .expect("second P01 start");
+    let first_prompt =
+        open_public_planning_session(&mut first, "P01").expect("first planning session");
+    let second_prompt =
+        open_public_planning_session(&mut second, "P01").expect("second planning session");
+    let first_session = first_prompt
+        .pointer("/creation_authority/authorization")
+        .expect("first planning authorization");
+    let second_session = second_prompt
+        .pointer("/creation_authority/authorization")
+        .expect("second planning authorization");
+    insert_planning_objective(&mut first, "P01", "First repository state.", first_session)
+        .expect("first repository objective");
+    insert_planning_objective(
+        &mut second,
+        "P01",
+        "Second repository state.",
+        second_session,
+    )
+    .expect("second repository objective");
 
     let first_status = first
         .call("coordinator_status", json!({"concern": "workspace"}))
@@ -4395,39 +4477,149 @@ fn run_comprehensive_repository_topology_is_isolated() {
     scenario_assert_eq!(second, second_document, "Second repository state.");
 
     let first_returned = first
-        .submit(&first_assignment, "returned")
-        .expect("first returned receipt");
+        .call(
+            "coordinator_submit",
+            json!({
+                "path": "P01", "session_id": first_session["session_id"],
+                "generation": first_session["generation"],
+                "context_digest": first_session["context_digest"],
+                "outcome": "return_planning_session"
+            }),
+        )
+        .expect("first planning return receipt");
     let second_returned = second
-        .submit(&second_assignment, "returned")
-        .expect("second returned receipt");
-    assert_exact_submission_receipt(&first, &first_returned, "returned_assignment");
-    assert_exact_submission_receipt(&second, &second_returned, "returned_assignment");
+        .call(
+            "coordinator_submit",
+            json!({
+                "path": "P01", "session_id": second_session["session_id"],
+                "generation": second_session["generation"],
+                "context_digest": second_session["context_digest"],
+                "outcome": "return_planning_session"
+            }),
+        )
+        .expect("second planning return receipt");
+    scenario_assert_eq!(
+        first,
+        first_returned
+            .pointer("/structuredContent/detail")
+            .and_then(Value::as_str),
+        Some("planning_session_returned")
+    );
+    scenario_assert_eq!(
+        second,
+        second_returned
+            .pointer("/structuredContent/detail")
+            .and_then(Value::as_str),
+        Some("planning_session_returned")
+    );
     first.finish().expect("first topology cleanup");
     second.finish().expect("second topology cleanup");
 }
 
-fn author_project(
+fn open_public_planning_session(
+    scenario: &mut LifecycleScenario,
+    project: &str,
+) -> Result<Value, String> {
+    let response = scenario.call(
+        "coordinator_prompt",
+        json!({"mode": "planning", "path": project}),
+    )?;
+    let concise = response
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate("planning prompt omitted concise JSON"))?;
+    serde_json::from_str(concise)
+        .map_err(|error| scenario.decorate(format!("planning prompt JSON was invalid: {error}")))
+}
+
+fn plan_project(
     scenario: &mut LifecycleScenario,
     project: &str,
     task_count: usize,
+    planning_prompt: &Value,
 ) -> Result<(), String> {
+    let planning_session = planning_prompt
+        .pointer("/creation_authority/authorization")
+        .cloned()
+        .ok_or_else(|| scenario.decorate("planning prompt omitted session authorization"))?;
     let documents = [
         (format!("{project}/I01"), "Lifecycle"),
         (format!("{project}/I01/S01"), "Immediate Review"),
         (format!("{project}/I01/S01/C01"), "Two Task Cycle"),
     ];
-    scenario.insert_objective(project, "Prove the lifecycle.")?;
+    scenario.call(
+        "coordinator_edit",
+        json!({
+            "path": project,
+            "planning_session": planning_session,
+            "expected_generation": 0,
+            "document_operations": [{
+                "operation": "insert", "parent_section_id": null, "ordinal": 1,
+                "heading": "Objective", "body": "Prove the lifecycle.",
+                "section_kind": "objective"
+            }],
+            "dependency_operations": []
+        }),
+    )?;
+    let mut workspace_cursor = planning_prompt
+        .pointer("/creation_authority/expected_workspace_cursor")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| scenario.decorate("planning prompt omitted workspace cursor"))?;
     for (path, title) in &documents {
-        scenario.create_document(path, title)?;
-        scenario.insert_objective(path, &format!("Complete {path}."))?;
+        let parent = path
+            .rsplit_once('/')
+            .map(|(parent, _)| parent)
+            .ok_or_else(|| scenario.decorate(format!("child path omitted parent: {path}")))?;
+        scenario.call(
+            "coordinator_create",
+            json!({
+                "operation": "allocate", "parent": parent, "title": title,
+                "expected_workspace_cursor": workspace_cursor,
+                "authorization": planning_session
+            }),
+        )?;
+        workspace_cursor += 1;
+        insert_planning_objective(
+            scenario,
+            path,
+            &format!("Complete {path}."),
+            &planning_session,
+        )?;
     }
     for task in 1..=task_count {
         let path = format!("{project}/I01/S01/C01/T{task:02}");
-        scenario.create_document(&path, &format!("Task {task:02}"))?;
-        scenario.insert_objective(&path, &format!("Complete {path}."))?;
+        scenario.call(
+            "coordinator_create",
+            json!({
+                "operation": "allocate", "parent": format!("{project}/I01/S01/C01"),
+                "title": format!("Task {task:02}"),
+                "expected_workspace_cursor": workspace_cursor,
+                "authorization": planning_session
+            }),
+        )?;
+        workspace_cursor += 1;
+        insert_planning_objective(
+            scenario,
+            &path,
+            &format!("Complete {path}."),
+            &planning_session,
+        )?;
     }
     if task_count > 1 {
-        scenario.insert_dependency_section(&format!("{project}/I01/S01"), 1, "T01 -> T02")?;
+        scenario.call(
+            "coordinator_edit",
+            json!({
+                "path": format!("{project}/I01/S01"),
+                "planning_session": planning_session,
+                "expected_generation": 1,
+                "document_operations": [{
+                    "operation": "insert", "parent_section_id": null, "ordinal": 2,
+                    "heading": "Dependencies", "body": "T01 -> T02",
+                    "section_kind": "dependency"
+                }],
+                "dependency_operations": []
+            }),
+        )?;
     }
     let mut document_paths = vec![project.to_owned()];
     document_paths.extend(documents.into_iter().map(|(path, _)| path));
@@ -4440,7 +4632,39 @@ fn author_project(
         };
         scenario.publish_revision(&path, generation)?;
     }
-    scenario.publish_snapshot(project, &revision_paths(project, task_count, 1))
+    scenario.call(
+        "coordinator_publish",
+        json!({"command": {
+            "operation": "planning_snapshot", "path": project,
+            "session_id": planning_session["session_id"],
+            "generation": planning_session["generation"],
+            "context_digest": planning_session["context_digest"],
+            "repository_basis_digest": planning_prompt["session"]["repository_basis_digest"],
+            "revisions": revision_paths(project, task_count, 1)
+        }}),
+    )?;
+    Ok(())
+}
+
+fn insert_planning_objective(
+    scenario: &mut LifecycleScenario,
+    path: &str,
+    body: &str,
+    planning_session: &Value,
+) -> Result<(), String> {
+    scenario.call(
+        "coordinator_edit",
+        json!({
+            "path": path, "planning_session": planning_session,
+            "expected_generation": 0,
+            "document_operations": [{
+                "operation": "insert", "parent_section_id": null, "ordinal": 1,
+                "heading": "Objective", "body": body, "section_kind": "objective"
+            }],
+            "dependency_operations": []
+        }),
+    )?;
+    Ok(())
 }
 
 fn assert_public_rejection_contract(scenario: &mut LifecycleScenario) -> Result<(), String> {

@@ -122,6 +122,9 @@ enum MachineState {
     Worker(ActionSlot),
     TaskReview(ActionSlot),
     Boundary(ReviewLevel),
+    CycleClosure,
+    Sprawl,
+    Finalization,
     Generation,
     Publication,
     SequenceReady,
@@ -154,6 +157,10 @@ enum GeneratedOperation {
         slot: ActionSlot,
     },
     CheckoutBoundary(ReviewLevel),
+    CompleteCycleClosure,
+    CompleteSprawl,
+    CompleteProjectFinalization,
+    CheckoutGeneration,
     ObserveConcern(Concern),
     ExerciseRetry(RetryAxis),
     BootstrapSequence,
@@ -202,6 +209,10 @@ enum SemanticFact {
     EligibleTasks(Vec<String>),
     ReviewAccepted(ReviewLevel),
     ReviewChangesRequested(ReviewLevel),
+    CyclePublicationCompleted,
+    CycleCleanupCompleted,
+    SprawlCompleted,
+    ProjectFinalizationCompleted,
     AssignmentBlocked,
     AssignmentReturned,
     AssignmentCompleted,
@@ -266,6 +277,15 @@ const CONTRACT_PREDICATES: &[ContractPredicate] = &[
                 facts.contains(&SemanticFact::ReviewAccepted(level))
                     && facts.contains(&SemanticFact::ReviewChangesRequested(level))
             })
+        },
+    },
+    ContractPredicate {
+        contract: "P13 closure orders cycle publication and cleanup before sprawl and project finalization",
+        holds: |facts| {
+            facts.contains(&SemanticFact::CyclePublicationCompleted)
+                && facts.contains(&SemanticFact::CycleCleanupCompleted)
+                && facts.contains(&SemanticFact::SprawlCompleted)
+                && facts.contains(&SemanticFact::ProjectFinalizationCompleted)
         },
     },
     ContractPredicate {
@@ -705,47 +725,102 @@ fn compile_steps(axes: SemanticAxes) -> Result<Vec<GeneratedStep>, GeneratedRunE
                 },
                 MachineState::Boundary(ReviewLevel::Cycle),
             ));
-            for (index, level) in [
-                ReviewLevel::Cycle,
-                ReviewLevel::Initiative,
-                ReviewLevel::Project,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                steps.push(step(
-                    MachineState::Boundary(level),
-                    GeneratedOperation::CheckoutBoundary(level),
-                    MachineState::Boundary(level),
-                ));
-                let changes = terminal == TerminalAxis::Changes(level);
-                let next = [
-                    ReviewLevel::Initiative,
-                    ReviewLevel::Project,
-                    ReviewLevel::Project,
-                ][index];
-                steps.push(step(
-                    MachineState::Boundary(level),
-                    GeneratedOperation::DecideReview {
-                        slot: ActionSlot::Boundary(level),
-                        level,
-                        decision: if changes {
-                            Decision::ChangesRequested
-                        } else {
-                            Decision::Accepted
-                        },
-                    },
-                    if changes {
-                        MachineState::Terminal
-                    } else if level == ReviewLevel::Project {
-                        MachineState::Generation
+            steps.push(step(
+                MachineState::Boundary(ReviewLevel::Cycle),
+                GeneratedOperation::CheckoutBoundary(ReviewLevel::Cycle),
+                MachineState::Boundary(ReviewLevel::Cycle),
+            ));
+            let cycle_changes = terminal == TerminalAxis::Changes(ReviewLevel::Cycle);
+            steps.push(step(
+                MachineState::Boundary(ReviewLevel::Cycle),
+                GeneratedOperation::DecideReview {
+                    slot: ActionSlot::Boundary(ReviewLevel::Cycle),
+                    level: ReviewLevel::Cycle,
+                    decision: if cycle_changes {
+                        Decision::ChangesRequested
                     } else {
-                        MachineState::Boundary(next)
+                        Decision::Accepted
                     },
-                ));
-                if changes {
-                    return Ok(steps);
-                }
+                },
+                if cycle_changes {
+                    MachineState::Terminal
+                } else {
+                    MachineState::CycleClosure
+                },
+            ));
+            if cycle_changes {
+                return Ok(steps);
+            }
+            steps.extend([
+                step(
+                    MachineState::CycleClosure,
+                    GeneratedOperation::CompleteCycleClosure,
+                    MachineState::Boundary(ReviewLevel::Initiative),
+                ),
+                step(
+                    MachineState::Boundary(ReviewLevel::Initiative),
+                    GeneratedOperation::CheckoutBoundary(ReviewLevel::Initiative),
+                    MachineState::Boundary(ReviewLevel::Initiative),
+                ),
+            ]);
+            let initiative_changes = terminal == TerminalAxis::Changes(ReviewLevel::Initiative);
+            steps.push(step(
+                MachineState::Boundary(ReviewLevel::Initiative),
+                GeneratedOperation::DecideReview {
+                    slot: ActionSlot::Boundary(ReviewLevel::Initiative),
+                    level: ReviewLevel::Initiative,
+                    decision: if initiative_changes {
+                        Decision::ChangesRequested
+                    } else {
+                        Decision::Accepted
+                    },
+                },
+                if initiative_changes {
+                    MachineState::Terminal
+                } else {
+                    MachineState::Sprawl
+                },
+            ));
+            if initiative_changes {
+                return Ok(steps);
+            }
+            steps.extend([
+                step(
+                    MachineState::Sprawl,
+                    GeneratedOperation::CompleteSprawl,
+                    MachineState::Finalization,
+                ),
+                step(
+                    MachineState::Finalization,
+                    GeneratedOperation::CompleteProjectFinalization,
+                    MachineState::Boundary(ReviewLevel::Project),
+                ),
+                step(
+                    MachineState::Boundary(ReviewLevel::Project),
+                    GeneratedOperation::CheckoutBoundary(ReviewLevel::Project),
+                    MachineState::Boundary(ReviewLevel::Project),
+                ),
+            ]);
+            let project_changes = terminal == TerminalAxis::Changes(ReviewLevel::Project);
+            steps.push(step(
+                MachineState::Boundary(ReviewLevel::Project),
+                GeneratedOperation::DecideReview {
+                    slot: ActionSlot::Boundary(ReviewLevel::Project),
+                    level: ReviewLevel::Project,
+                    decision: if project_changes {
+                        Decision::ChangesRequested
+                    } else {
+                        Decision::Accepted
+                    },
+                },
+                if project_changes {
+                    MachineState::Terminal
+                } else {
+                    MachineState::Generation
+                },
+            ));
+            if project_changes {
+                return Ok(steps);
             }
             for concern in [
                 Concern::Workspace,
@@ -759,6 +834,18 @@ fn compile_steps(axes: SemanticAxes) -> Result<Vec<GeneratedStep>, GeneratedRunE
                     MachineState::Generation,
                 ));
             }
+            steps.extend([
+                step(
+                    MachineState::Generation,
+                    GeneratedOperation::CheckoutGeneration,
+                    MachineState::Publication,
+                ),
+                step(
+                    MachineState::Publication,
+                    GeneratedOperation::ExercisePublication,
+                    MachineState::Terminal,
+                ),
+            ]);
             steps
         }
         ProgramDomain::Retry => {
@@ -895,8 +982,15 @@ struct Interpreter {
     state: MachineState,
     topology: Option<TaskTopology>,
     actions: BTreeMap<ActionSlot, Action>,
+    planning_sessions: BTreeMap<ActionSlot, PlanningSession>,
     paths: BTreeMap<&'static str, PathBuf>,
     observation: CaseObservation,
+}
+
+#[derive(Debug, Clone)]
+struct PlanningSession {
+    authorization: Value,
+    repository_basis_digest: String,
 }
 
 fn execute_program(program: &GeneratedProgram) -> Result<CaseObservation, String> {
@@ -905,6 +999,7 @@ fn execute_program(program: &GeneratedProgram) -> Result<CaseObservation, String
         state: MachineState::Fresh,
         topology: program.axes.topology,
         actions: BTreeMap::new(),
+        planning_sessions: BTreeMap::new(),
         paths: BTreeMap::new(),
         observation: CaseObservation::default(),
     };
@@ -935,17 +1030,49 @@ fn execute_operation(
     let scenario = &mut interpreter.scenario;
     match operation {
         GeneratedOperation::BootstrapImported { topology } => {
+            scenario.commit_implementation(
+                Path::new("Cargo.toml"),
+                "[package]\nname = \"generated-lifecycle\"\nversion = \"1.0.0\"\n",
+                "test(conformance): establish generated lifecycle version",
+            )?;
             scenario.install_strict_import_packet()?;
             let imported = scenario.call(
                 "admin_import",
                 json!({"project_folder":"plans/P01-imported-fixture","expected_workspace_cursor":0}),
             )?;
             require_structured_field(scenario, &imported, "/structuredContent/document_count", 6)?;
+            let started = scenario.call("coordinator_start", json!({"path":"P01"}))?;
+            require_structured_string(
+                scenario,
+                &started,
+                "/structuredContent/operation",
+                "coordinator_start",
+            )?;
+            let planning = scenario.next("P01")?;
+            require_action(scenario, &planning, "reviewer", "review", "planning_review")?;
+            scenario.prompt(&planning)?;
+            scenario.verify(&planning)?;
+            let accepted = scenario.submit(&planning, "accepted")?;
+            validate_review_receipt(scenario, &accepted, ReviewLevel::Planning, "clean", 0)?;
+            let planning_session = open_planning_session(scenario, "P01")?;
+            scenario.call(
+                "coordinator_edit",
+                json!({
+                    "path":"P01","expected_generation":0,
+                    "planning_session":planning_session.authorization,
+                    "document_operations":[{"operation":"insert","parent_section_id":null,
+                        "ordinal":2,"heading":"Generated lifecycle coverage",
+                        "body":"Exercise reviewed generation and publication.",
+                        "section_kind":"acceptance"}],"dependency_operations":[]
+                }),
+            )?;
+            scenario.publish_revision("P01", 1)?;
             if *topology == TaskTopology::Dependent {
                 let edited = scenario.call(
                     "coordinator_edit",
                     json!({
                         "path":"P01/I01/S01","expected_generation":0,
+                        "planning_session":planning_session.authorization,
                         "document_operations":[{"operation":"insert","parent_section_id":null,
                             "ordinal":2,"heading":"Dependencies","body":"T01 -> T02",
                             "section_kind":"dependency"}],"dependency_operations":[]
@@ -958,24 +1085,24 @@ fn execute_operation(
                     "P01/I01/S01",
                 )?;
                 scenario.publish_revision("P01/I01/S01", 1)?;
-                scenario.publish_snapshot(
-                    "P01",
-                    &[
-                        "P01/V01".into(),
-                        "P01/I01/V01".into(),
-                        "P01/I01/S01/V02".into(),
-                        "P01/I01/S01/C01/V01".into(),
-                        "P01/I01/S01/C01/T01/V01".into(),
-                        "P01/I01/S01/C01/T02/V01".into(),
-                    ],
-                )?;
             }
-            let started = scenario.call("coordinator_start", json!({"path":"P01"}))?;
-            require_structured_string(
-                scenario,
-                &started,
-                "/structuredContent/operation",
-                "coordinator_start",
+            let sequence_revision = if *topology == TaskTopology::Dependent {
+                "P01/I01/S01/V02"
+            } else {
+                "P01/I01/S01/V01"
+            };
+            scenario.call(
+                "coordinator_publish",
+                json!({"command":{
+                    "operation":"planning_snapshot","path":"P01",
+                    "session_id":planning_session.authorization["session_id"],
+                    "generation":planning_session.authorization["generation"],
+                    "context_digest":planning_session.authorization["context_digest"],
+                    "repository_basis_digest":planning_session.repository_basis_digest,
+                    "revisions":["P01/V02","P01/I01/V01",sequence_revision,
+                        "P01/I01/S01/C01/V01","P01/I01/S01/C01/T01/V01",
+                    "P01/I01/S01/C01/T02/V01"]
+                }}),
             )?;
             let planning = scenario.next("P01")?;
             require_action(scenario, &planning, "reviewer", "review", "planning_review")?;
@@ -1008,7 +1135,8 @@ fn execute_operation(
                         .record(SemanticFact::ReviewAccepted(*level));
                 }
                 Decision::ChangesRequested => {
-                    let (report, expected_target) = changes_report(scenario, &action, &prompt)?;
+                    let (report, expected_target) =
+                        changes_report(scenario, &action, &prompt, &interpreter.actions)?;
                     let record = scenario.submit_review_recorded(&action, "returned", report)?;
                     let submitted = match record.outcome {
                         super::client::ToolCallOutcome::Success(result) => result,
@@ -1207,6 +1335,41 @@ fn execute_operation(
                 .actions
                 .insert(ActionSlot::Boundary(*level), review);
         }
+        GeneratedOperation::CompleteCycleClosure => {
+            complete_generated_cycle_closure(scenario)?;
+            interpreter
+                .observation
+                .record(SemanticFact::CyclePublicationCompleted);
+            interpreter
+                .observation
+                .record(SemanticFact::CycleCleanupCompleted);
+        }
+        GeneratedOperation::CompleteSprawl => {
+            complete_generated_sprawl(scenario)?;
+            interpreter
+                .observation
+                .record(SemanticFact::SprawlCompleted);
+        }
+        GeneratedOperation::CompleteProjectFinalization => {
+            complete_generated_finalization(scenario)?;
+            interpreter
+                .observation
+                .record(SemanticFact::ProjectFinalizationCompleted);
+        }
+        GeneratedOperation::CheckoutGeneration => {
+            let generation = scenario.next("P01")?;
+            require_action(
+                scenario,
+                &generation,
+                "coordinator",
+                "generate",
+                "generated_planning_snapshot",
+            )?;
+            scenario.prompt(&generation)?;
+            interpreter
+                .actions
+                .insert(ActionSlot::Generation, generation);
+        }
         GeneratedOperation::ObserveConcern(concern) => {
             let (arguments, marker) = match concern {
                 Concern::Workspace => (
@@ -1309,16 +1472,40 @@ fn execute_operation(
             }
         }
         GeneratedOperation::BootstrapSequence => {
-            let author = scenario.start("P01", "Generated Reviewed Sequence")?;
-            scenario.insert_objective("P01", "Review generated sequence declarations.")?;
-            for (path, title) in [("P01/I01", "Initiative"), ("P01/I01/S01", "Sequence")] {
-                scenario.create_document_from_author(path, title, &author)?;
-                scenario.insert_objective(path, &format!("Complete {path}."))?;
+            scenario.create_project("P01", "Generated Reviewed Sequence")?;
+            scenario.call("coordinator_start", json!({"path":"P01"}))?;
+            let planning_session = open_planning_session(scenario, "P01")?;
+            insert_planning_objective(
+                scenario,
+                "P01",
+                "Review generated sequence declarations.",
+                &planning_session.authorization,
+            )?;
+            for (parent, path, title, expected_workspace_cursor) in [
+                ("P01", "P01/I01", "Initiative", 1),
+                ("P01/I01", "P01/I01/S01", "Sequence", 2),
+            ] {
+                let created = scenario.call(
+                    "coordinator_create",
+                    json!({
+                        "operation":"allocate","parent":parent,"title":title,
+                        "expected_workspace_cursor":expected_workspace_cursor,
+                        "authorization":planning_session.authorization
+                    }),
+                )?;
+                require_structured_string(scenario, &created, "/structuredContent/path", path)?;
+                insert_planning_objective(
+                    scenario,
+                    path,
+                    &format!("Complete {path}."),
+                    &planning_session.authorization,
+                )?;
             }
             let edited = scenario.call(
                 "coordinator_edit",
                 json!({
                     "path":"P01/I01/S01","expected_generation":1,
+                    "planning_session":planning_session.authorization,
                     "document_operations":[],"dependency_operations":[],
                     "sequence_operations":[declaration("First"),declaration("Second"),
                         declaration("Dependent"),{"operation":"add_predecessor",
@@ -1330,16 +1517,19 @@ fn execute_operation(
             scenario.publish_revision("P01", 1)?;
             scenario.publish_revision("P01/I01", 1)?;
             scenario.publish_revision("P01/I01/S01", 2)?;
-            scenario.publish_snapshot(
-                "P01",
-                &[
-                    "P01/V01".into(),
-                    "P01/I01/V01".into(),
-                    "P01/I01/S01/V01".into(),
-                ],
+            scenario.call(
+                "coordinator_publish",
+                json!({"command":{
+                    "operation":"planning_snapshot","path":"P01",
+                    "session_id":planning_session.authorization["session_id"],
+                    "generation":planning_session.authorization["generation"],
+                    "context_digest":planning_session.authorization["context_digest"],
+                    "repository_basis_digest":planning_session.repository_basis_digest,
+                    "revisions":["P01/V01","P01/I01/V01","P01/I01/S01/V01"]
+                }}),
             )?;
-            scenario.submit(&author, "completed")?;
             let review = scenario.next("P01")?;
+            require_action(scenario, &review, "reviewer", "review", "planning_review")?;
             scenario.prompt(&review)?;
             scenario.verify(&review)?;
             let accepted = scenario.submit(&review, "accepted")?;
@@ -1454,9 +1644,13 @@ fn execute_operation(
                 .record(SemanticFact::WorkspacePurged);
         }
         GeneratedOperation::BootstrapAuthority => {
-            let author = scenario.start("P01", "Authority")?;
+            scenario.create_project("P01", "Authority")?;
+            scenario.call("coordinator_start", json!({"path":"P01"}))?;
+            let planning_session = open_planning_session(scenario, "P01")?;
             let foreign = scenario.add_repository("foreign-authority")?;
-            interpreter.actions.insert(ActionSlot::Planning, author);
+            interpreter
+                .planning_sessions
+                .insert(ActionSlot::Planning, planning_session);
             interpreter.paths.insert("foreign", foreign);
         }
         GeneratedOperation::ExerciseAuthority(axis) => {
@@ -1481,20 +1675,34 @@ fn execute_operation(
                         .record(SemanticFact::CrossWorkspaceRejected);
                 }
                 AuthorityAxis::WrongActor => {
-                    scenario.create_project_from(&foreign, "P01", "Foreign authority")?;
-                    let author = interpreter
-                        .actions
+                    let foreign_project =
+                        scenario.create_project_from(&foreign, "P01", "Foreign authority")?;
+                    let foreign_cursor = foreign_project
+                        .pointer("/structuredContent/workspace_cursor")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| {
+                            scenario.decorate("foreign project omitted workspace cursor")
+                        })?;
+                    let planning_session = interpreter
+                        .planning_sessions
                         .get(&ActionSlot::Planning)
-                        .ok_or_else(|| scenario.decorate("authority program omitted author"))?;
+                        .ok_or_else(|| {
+                            scenario.decorate("authority program omitted planning session")
+                        })?;
                     let before_denied = public_state_snapshot(scenario)?;
                     let error = scenario.call_from_rejected(
                         &foreign,
-                        "coordinator_prompt",
-                        guard(author),
+                        "coordinator_create",
+                        json!({
+                            "operation":"allocate","parent":"P01",
+                            "title":"Wrong actor child",
+                            "expected_workspace_cursor":foreign_cursor,
+                            "authorization":planning_session.authorization
+                        }),
                     )?;
                     require_failure(scenario, &error, "authorization_denied")?;
                     if public_state_snapshot(scenario)? != before_denied {
-                        return Err(scenario.decorate("wrong-actor prompt changed owner state"));
+                        return Err(scenario.decorate("wrong-actor create changed owner state"));
                     }
                     interpreter
                         .observation
@@ -1503,37 +1711,59 @@ fn execute_operation(
             }
         }
         GeneratedOperation::BootstrapPublication => {
+            scenario.commit_implementation(
+                Path::new("Cargo.toml"),
+                "[package]\nname = \"generated-lifecycle\"\nversion = \"1.0.0\"\n",
+                "test(conformance): establish generated lifecycle version",
+            )?;
             scenario.install_strict_import_packet()?;
             scenario.call(
                 "admin_import",
                 json!({"project_folder":"plans/P01-imported-fixture","expected_workspace_cursor":0}),
             )?;
-            scenario.call(
-                "coordinator_edit",
-                json!({"path":"P01","expected_generation":0,"document_operations":[{
-                    "operation":"insert","parent_section_id":null,"ordinal":2,
-                    "heading":"Generated lifecycle coverage","body":"Exercise publication.",
-                    "section_kind":"acceptance"}],"dependency_operations":[]}),
-            )?;
-            scenario.publish_revision("P01", 1)?;
-            scenario.publish_snapshot(
-                "P01",
-                &[
-                    "P01/V02".into(),
-                    "P01/I01/V01".into(),
-                    "P01/I01/S01/V01".into(),
-                    "P01/I01/S01/C01/V01".into(),
-                    "P01/I01/S01/C01/T01/V01".into(),
-                    "P01/I01/S01/C01/T02/V01".into(),
-                ],
-            )?;
             scenario.call("coordinator_start", json!({"path":"P01"}))?;
             let planning = scenario.next("P01")?;
+            require_action(scenario, &planning, "reviewer", "review", "planning_review")?;
             scenario.prompt(&planning)?;
             scenario.verify(&planning)?;
-            scenario.submit(&planning, "accepted")?;
+            let accepted = scenario.submit(&planning, "accepted")?;
+            validate_review_receipt(scenario, &accepted, ReviewLevel::Planning, "clean", 0)?;
+
+            let planning_session = open_planning_session(scenario, "P01")?;
+            scenario.call(
+                "coordinator_edit",
+                json!({
+                    "path":"P01","expected_generation":0,
+                    "planning_session":planning_session.authorization,
+                    "document_operations":[{"operation":"insert","parent_section_id":null,
+                        "ordinal":2,"heading":"Generated lifecycle coverage",
+                        "body":"Exercise publication.","section_kind":"acceptance"}],
+                    "dependency_operations":[]
+                }),
+            )?;
+            scenario.publish_revision("P01", 1)?;
+            scenario.call(
+                "coordinator_publish",
+                json!({"command":{
+                    "operation":"planning_snapshot","path":"P01",
+                    "session_id":planning_session.authorization["session_id"],
+                    "generation":planning_session.authorization["generation"],
+                    "context_digest":planning_session.authorization["context_digest"],
+                    "repository_basis_digest":planning_session.repository_basis_digest,
+                    "revisions":["P01/V02","P01/I01/V01","P01/I01/S01/V01",
+                        "P01/I01/S01/C01/V01","P01/I01/S01/C01/T01/V01",
+                        "P01/I01/S01/C01/T02/V01"]
+                }}),
+            )?;
+            let planning = scenario.next("P01")?;
+            require_action(scenario, &planning, "reviewer", "review", "planning_review")?;
+            scenario.prompt(&planning)?;
+            scenario.verify(&planning)?;
+            let accepted = scenario.submit(&planning, "accepted")?;
+            validate_review_receipt(scenario, &accepted, ReviewLevel::Planning, "clean", 0)?;
             for suffix in ["one", "two"] {
                 let worker = scenario.next("P01")?;
+                require_action(scenario, &worker, "worker", "implement", "implementation")?;
                 scenario.prompt(&worker)?;
                 scenario.commit_implementation(
                     Path::new(&format!("tests/generated-publication-{suffix}.txt")),
@@ -1543,22 +1773,37 @@ fn execute_operation(
                 scenario.verify(&worker)?;
                 scenario.submit(&worker, "completed")?;
                 let review = scenario.next("P01")?;
+                require_action(scenario, &review, "reviewer", "review", "task_review")?;
                 scenario.prompt(&review)?;
                 scenario.verify(&review)?;
                 scenario.submit(&review, "accepted")?;
             }
-            for scope in ["P01/I01/S01/C01", "P01/I01", "P01"] {
-                let review = scenario.next(scope)?;
-                scenario.prompt(&review)?;
-                scenario.verify(&review)?;
-                scenario.submit(&review, "accepted")?;
-            }
+            accept_generated_boundary(scenario, "P01/I01/S01/C01", ReviewLevel::Cycle)?;
+            complete_generated_cycle_closure(scenario)?;
+            interpreter
+                .observation
+                .record(SemanticFact::CyclePublicationCompleted);
+            interpreter
+                .observation
+                .record(SemanticFact::CycleCleanupCompleted);
+            accept_generated_boundary(scenario, "P01/I01", ReviewLevel::Initiative)?;
+            complete_generated_sprawl(scenario)?;
+            interpreter
+                .observation
+                .record(SemanticFact::SprawlCompleted);
+            complete_generated_finalization(scenario)?;
+            interpreter
+                .observation
+                .record(SemanticFact::ProjectFinalizationCompleted);
+            accept_generated_boundary(scenario, "P01", ReviewLevel::Project)?;
             let generation = scenario.next("P01")?;
-            if generation.stage != "generated_planning_snapshot" {
-                return Err(scenario.decorate(format!(
-                    "expected generation action, observed {generation:?}"
-                )));
-            }
+            require_action(
+                scenario,
+                &generation,
+                "coordinator",
+                "generate",
+                "generated_planning_snapshot",
+            )?;
             scenario.prompt(&generation)?;
             interpreter
                 .actions
@@ -1844,6 +2089,7 @@ fn changes_report(
     scenario: &LifecycleScenario,
     review: &Action,
     prompt: &Value,
+    actions: &BTreeMap<ActionSlot, Action>,
 ) -> Result<(Value, String), String> {
     let text = concise_text(scenario, prompt)?;
     if review.stage == "planning_review" {
@@ -1869,16 +2115,30 @@ fn changes_report(
             review.path.as_str()
         } else {
             text.lines()
-                .find_map(|line| line.strip_prefix("git "))
-                .and_then(|line| line.split_whitespace().next())
+                .filter_map(|line| line.strip_prefix("git "))
+                .filter_map(|line| line.split_whitespace().next())
+                .find(|path| {
+                    actions
+                        .values()
+                        .any(|action| action.stage == "task_review" && action.path == *path)
+                })
                 .ok_or_else(|| scenario.decorate("boundary prompt omitted task Git evidence"))?
         };
+        let task_generation = actions
+            .values()
+            .find(|action| action.stage == "task_review" && action.path == task_path)
+            .map(|action| action.generation)
+            .ok_or_else(|| {
+                scenario.decorate(format!(
+                    "boundary finding target omitted current task review for {task_path}"
+                ))
+            })?;
         Ok((
             json!({"disposition":"changes_requested","findings":[{
-                "task_path":task_path,"task_generation":1,"severity":"high",
+                "task_path":task_path,"task_generation":task_generation,"severity":"high",
                 "summary":"Generated lifecycle correction",
                 "detail":"Observed generated boundary mismatch"}]}),
-            format!("{task_path}/g1"),
+            format!("{task_path}/g{task_generation}"),
         ))
     }
 }
@@ -2027,6 +2287,157 @@ fn changed_review_request(review: &Action, prompt: &Value) -> Result<Value, Stri
         "report":{"kind":"planning","disposition":"changes_requested","findings":[{
             "revision_path":revision_path,"section_id":section_id,"severity":"high",
             "summary":"Changed retry","detail":"Changed occupied retry key"}]}}}))
+}
+
+fn open_planning_session(
+    scenario: &mut LifecycleScenario,
+    project: &str,
+) -> Result<PlanningSession, String> {
+    let response = scenario.call(
+        "coordinator_prompt",
+        json!({"mode":"planning","path":project}),
+    )?;
+    let concise = response
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate("planning prompt omitted concise JSON"))?;
+    let prompt: Value = serde_json::from_str(concise)
+        .map_err(|error| scenario.decorate(format!("planning prompt JSON was invalid: {error}")))?;
+    let authorization = prompt
+        .pointer("/creation_authority/authorization")
+        .cloned()
+        .ok_or_else(|| scenario.decorate("planning prompt omitted session authorization"))?;
+    let repository_basis_digest = prompt
+        .pointer("/session/repository_basis_digest")
+        .and_then(Value::as_str)
+        .filter(|digest| !digest.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| scenario.decorate("planning prompt omitted repository basis digest"))?;
+    Ok(PlanningSession {
+        authorization,
+        repository_basis_digest,
+    })
+}
+
+fn accept_generated_boundary(
+    scenario: &mut LifecycleScenario,
+    scope: &str,
+    level: ReviewLevel,
+) -> Result<(), String> {
+    let review = scenario.next(scope)?;
+    require_action(scenario, &review, "reviewer", "review", review_stage(level))?;
+    scenario.prompt(&review)?;
+    scenario.verify(&review)?;
+    let accepted = scenario.submit(&review, "accepted")?;
+    validate_review_receipt(scenario, &accepted, level, "clean", 0)?;
+    Ok(())
+}
+
+fn complete_generated_cycle_closure(scenario: &mut LifecycleScenario) -> Result<(), String> {
+    let (publication_result, publication) = scenario.next_with_response("P01/I01/S01/C01")?;
+    require_action(
+        scenario,
+        &publication,
+        "coordinator",
+        "publish",
+        "cycle_publication",
+    )?;
+    let snapshot_digest = publication_result
+        .pointer("/structuredContent/assignment/planning_snapshot_digest")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate("cycle publication omitted planning snapshot digest"))?
+        .to_owned();
+    scenario.prompt(&publication)?;
+    let prepared = scenario.call(
+        "coordinator_publish",
+        json!({"command":{
+            "operation":"publication_prepare","path":publication.path,
+            "target":{"target":"fsck"},"snapshot_digest":snapshot_digest
+        }}),
+    )?;
+    let preparation = prepared
+        .pointer("/structuredContent/publication_preparation")
+        .ok_or_else(|| scenario.decorate("cycle publication omitted preparation receipt"))?;
+    let expected_head = preparation
+        .get("expected_head")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate("cycle publication preparation omitted expected head"))?
+        .to_owned();
+    let prepared_operation_digest = preparation
+        .get("prepared_operation_digest")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate("cycle publication preparation omitted digest"))?
+        .to_owned();
+    scenario.call(
+        "coordinator_publish",
+        json!({"command":{
+            "operation":"publication_attestation","path":publication.path,
+            "target":{"target":"fsck"},"snapshot_digest":snapshot_digest,
+            "expected_head":expected_head,
+            "prepared_operation_digest":prepared_operation_digest,
+            "one_use_proof":"generated-v8-cycle-publication"
+        }}),
+    )?;
+    scenario.verify(&publication)?;
+    scenario.submit(&publication, "completed")?;
+
+    let cleanup = scenario.next("P01/I01/S01/C01")?;
+    require_action(scenario, &cleanup, "coordinator", "verify", "cycle_cleanup")?;
+    scenario.verify(&cleanup)?;
+    scenario.submit_cleanup(&cleanup)?;
+    Ok(())
+}
+
+fn complete_generated_sprawl(scenario: &mut LifecycleScenario) -> Result<(), String> {
+    let sprawl = scenario.next("P01/I01")?;
+    require_action(scenario, &sprawl, "reviewer", "review", "sprawl_review")?;
+    scenario.prompt(&sprawl)?;
+    scenario.call("reviewer_verify", guard(&sprawl))?;
+    scenario.verify(&sprawl)?;
+    scenario.submit(&sprawl, "completed")?;
+    Ok(())
+}
+
+fn complete_generated_finalization(scenario: &mut LifecycleScenario) -> Result<(), String> {
+    let finalization = scenario.next("P01")?;
+    require_action(
+        scenario,
+        &finalization,
+        "coordinator",
+        "publish",
+        "project_finalization",
+    )?;
+    scenario.prompt(&finalization)?;
+    scenario.commit_implementation(
+        Path::new("Cargo.toml"),
+        &format!(
+            "[package]\nname = \"generated-lifecycle\"\nversion = \"1.0.{}\"\n",
+            finalization.generation
+        ),
+        "test(conformance): finalize generated lifecycle fixture",
+    )?;
+    scenario.verify(&finalization)?;
+    scenario.submit(&finalization, "completed")?;
+    Ok(())
+}
+
+fn insert_planning_objective(
+    scenario: &mut LifecycleScenario,
+    path: &str,
+    body: &str,
+    planning_session: &Value,
+) -> Result<(), String> {
+    scenario.call(
+        "coordinator_edit",
+        json!({
+            "path":path,"planning_session":planning_session,"expected_generation":0,
+            "document_operations":[{"operation":"insert","parent_section_id":null,
+                "ordinal":1,"heading":"Objective","body":body,
+                "section_kind":"objective"}],
+            "dependency_operations":[]
+        }),
+    )?;
+    Ok(())
 }
 
 fn public_state_snapshot(scenario: &mut LifecycleScenario) -> Result<Value, String> {
