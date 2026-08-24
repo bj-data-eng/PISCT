@@ -11,6 +11,11 @@ cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 
 pub(super) fn run() -> Result<(), String> {
     let mut scenario = LifecycleScenario::new(SCENARIO_ID, RERUN)?;
+    scenario.commit_implementation(
+        Path::new("Cargo.toml"),
+        "[package]\nname = \"selectable-conformance\"\nversion = \"1.0.0\"\n",
+        "test(conformance): establish selectable version",
+    )?;
     scenario.install_strict_import_packet()?;
 
     let workspace = scenario.call("coordinator_status", json!({"concern": "workspace"}))?;

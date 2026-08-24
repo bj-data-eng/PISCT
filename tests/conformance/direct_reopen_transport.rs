@@ -32,6 +32,11 @@ pub(super) fn run() -> Result<(), String> {
 fn exercise_scope(path: &str, kind: &str, generation: u64, opened: &[&str]) -> Result<(), String> {
     let label = format!("direct-reopen-{kind}");
     let mut scenario = LifecycleScenario::new(&label, RERUN)?;
+    scenario.commit_implementation(
+        Path::new("Cargo.toml"),
+        "[package]\nname = \"direct-reopen-fixture\"\nversion = \"1.0.0\"\n",
+        "test(conformance): establish direct reopen version",
+    )?;
     validate_contract(&mut scenario)?;
     prepare_closed_hierarchy(&mut scenario)?;
 

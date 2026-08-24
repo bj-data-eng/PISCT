@@ -417,6 +417,49 @@ impl FinalizationEvidence {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub(super) struct FinalizationVersionSource {
+    pub(super) path: String,
+    pub(super) prior_commit: String,
+    pub(super) prior_tree: String,
+    pub(super) prior_blob: String,
+    pub(super) prior_content_digest: String,
+    pub(super) result_commit: String,
+    pub(super) result_tree: String,
+    pub(super) result_blob: String,
+    pub(super) result_content_digest: String,
+}
+
+impl FinalizationVersionSource {
+    fn validate(&self) -> Result<(), ClosureError> {
+        if normalized_relative_path(&self.path)? != self.path || self.path != "Cargo.toml" {
+            return Err(ClosureError::NonVersionChange(self.path.clone()));
+        }
+        for (field, value) in [
+            ("prior commit", &self.prior_commit),
+            ("prior tree", &self.prior_tree),
+            ("prior version blob", &self.prior_blob),
+            ("result commit", &self.result_commit),
+            ("result tree", &self.result_tree),
+            ("result version blob", &self.result_blob),
+        ] {
+            validate_git_object_id(field, value)?;
+        }
+        validate_digest("prior version content", &self.prior_content_digest)?;
+        validate_digest("result version content", &self.result_content_digest)?;
+        if self.prior_commit == self.result_commit
+            || (self.prior_blob == self.result_blob
+                && self.prior_content_digest != self.result_content_digest)
+        {
+            return Err(ClosureError::NonVersionChange(
+                "version source identities are inconsistent".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(super) struct ProjectFinalizationReceipt {
     pub(super) finalization_id: String,
     pub(super) finalization_digest: String,
@@ -425,6 +468,7 @@ pub(super) struct ProjectFinalizationReceipt {
     pub(super) git_span_id: String,
     pub(super) changed_paths: Vec<String>,
     pub(super) finalization_evidence: FinalizationEvidence,
+    pub(super) version_source: FinalizationVersionSource,
     pub(super) version_decision: VersionDecision,
     pub(super) recorded_sequence: u64,
 }
@@ -444,6 +488,7 @@ pub(super) struct ProjectFinalizationSubmission {
     pub(super) git_span_id: String,
     pub(super) basis: EvidenceBasis,
     pub(super) finalization_evidence: FinalizationEvidence,
+    pub(super) version_source: FinalizationVersionSource,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1069,6 +1114,7 @@ impl ClosureLedger {
         validate_identifier("git_span_id", &submission.git_span_id)?;
         submission.basis.validate()?;
         submission.finalization_evidence.validate()?;
+        submission.version_source.validate()?;
         let project_path = project_path_of(&submission.project_path)?;
         let project = self.project(&project_path)?;
         if let Some(existing) = &project.finalization {
@@ -1111,7 +1157,6 @@ impl ClosureLedger {
             submission.classification,
             &submission.prior_version,
             &submission.result_version,
-            changed.is_empty(),
         )?;
         let receipt = self.finalization_receipt(&submission, self.next_sequence())?;
         self.append(ClosureEvent::ProjectFinalized(Box::new(receipt.clone())))?;
@@ -1571,6 +1616,7 @@ impl ClosureLedger {
                 validate_identifier("git_span_id", &receipt.git_span_id)?;
                 receipt.version_decision.basis.validate()?;
                 receipt.finalization_evidence.validate()?;
+                receipt.version_source.validate()?;
                 let project = self.project(&receipt.project_path)?;
                 let changed_paths = receipt
                     .changed_paths
@@ -1606,6 +1652,7 @@ impl ClosureLedger {
                     git_span_id: receipt.git_span_id.clone(),
                     basis: receipt.version_decision.basis.clone(),
                     finalization_evidence: receipt.finalization_evidence.clone(),
+                    version_source: receipt.version_source.clone(),
                 };
                 let reconstructed = self
                     .finalization_receipt(&reconstruction, receipt.recorded_sequence)
@@ -1628,7 +1675,6 @@ impl ClosureLedger {
                     receipt.version_decision.classification,
                     &receipt.version_decision.prior_version,
                     &receipt.version_decision.result_version,
-                    receipt.changed_paths.is_empty(),
                 )?;
                 let project = self.project_mut(&receipt.project_path)?;
                 project.git_spans.push(GitSpanRecord {
@@ -1833,6 +1879,7 @@ impl ClosureLedger {
             git_span_id: submission.git_span_id.clone(),
             changed_paths: submission.changed_paths.clone(),
             finalization_evidence: FinalizationEvidence::from_basis(&project.basis),
+            version_source: submission.version_source.clone(),
             version_decision: decision,
             recorded_sequence: sequence,
         };
@@ -2165,27 +2212,33 @@ fn validate_version_transition(
     classification: VersionClassification,
     prior: &str,
     result: &str,
-    changed_is_empty: bool,
 ) -> Result<(), ClosureError> {
-    let prior = parse_version(prior)?;
-    let result = parse_version(result)?;
-    let valid = match classification {
-        VersionClassification::None => prior == result && changed_is_empty,
-        VersionClassification::Major => {
-            prior.0.checked_add(1) == Some(result.0) && result.1 == 0 && result.2 == 0
-        }
-        VersionClassification::Minor => {
-            result.0 == prior.0 && prior.1.checked_add(1) == Some(result.1) && result.2 == 0
-        }
-        VersionClassification::Patch => {
-            result.0 == prior.0 && result.1 == prior.1 && prior.2.checked_add(1) == Some(result.2)
-        }
-    };
-    if valid {
+    if classify_version_transition(prior, result)? == classification {
         Ok(())
     } else {
         Err(ClosureError::NonVersionChange(
             "semantic version transition does not match its classification".into(),
+        ))
+    }
+}
+
+pub(super) fn classify_version_transition(
+    prior: &str,
+    result: &str,
+) -> Result<VersionClassification, ClosureError> {
+    let prior = parse_version(prior)?;
+    let result = parse_version(result)?;
+    if prior == result {
+        Ok(VersionClassification::None)
+    } else if result.0 > prior.0 && result.1 == 0 && result.2 == 0 {
+        Ok(VersionClassification::Major)
+    } else if result.0 == prior.0 && result.1 > prior.1 && result.2 == 0 {
+        Ok(VersionClassification::Minor)
+    } else if result.0 == prior.0 && result.1 == prior.1 && result.2 > prior.2 {
+        Ok(VersionClassification::Patch)
+    } else {
+        Err(ClosureError::NonVersionChange(
+            "semantic version transition is not monotonic or normalized".into(),
         ))
     }
 }
@@ -2325,6 +2378,18 @@ fn validate_git_sha(value: &str) -> Result<(), ClosureError> {
         Ok(())
     } else {
         Err(ClosureError::InvalidIdentifier("remote readback SHA"))
+    }
+}
+
+fn validate_git_object_id(field: &'static str, value: &str) -> Result<(), ClosureError> {
+    if matches!(value.len(), 40 | 64)
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        Ok(())
+    } else {
+        Err(ClosureError::InvalidIdentifier(field))
     }
 }
 
@@ -2516,6 +2581,17 @@ mod tests {
             changed_paths: vec!["Cargo.toml".into(), "Cargo.lock".into()],
             git_span_id: "finalization-span".into(),
             finalization_evidence: FinalizationEvidence::from_basis(&basis),
+            version_source: FinalizationVersionSource {
+                path: "Cargo.toml".into(),
+                prior_commit: "1".repeat(40),
+                prior_tree: "2".repeat(40),
+                prior_blob: "3".repeat(40),
+                prior_content_digest: digest("prior-version-content"),
+                result_commit: "4".repeat(40),
+                result_tree: "5".repeat(40),
+                result_blob: "6".repeat(40),
+                result_content_digest: digest("result-version-content"),
+            },
             basis,
         }
     }

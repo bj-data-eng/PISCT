@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use super::support::*;
 use super::*;
+use crate::coordination::closure::ClosureEvent;
 use crate::coordination::role::{
     AcceptedPlanningReferenceInput, PlanningResolutionTargetInput,
     PlanningResolutionTargetKindInput,
@@ -24,6 +25,12 @@ async fn live_front_door_selects_and_submits_the_closure_protocol_in_order() {
         ],
     );
     let (repository, service, workspace_id, project) = submit_project_fixture(&policy).await;
+    std::fs::write(
+        repository.canonical_path().join("Cargo.toml"),
+        "[package]\nname = \"closure-fixture\"\nversion = \"1.5.0\"\n",
+    )
+    .expect("initial version file");
+    repository.commit_all("establish project version");
     let caller = caller_workspace(&repository.canonical_path()).await;
     accept_planning_actions(&service, &workspace_id, &project, &caller).await;
 
@@ -49,16 +56,34 @@ async fn live_front_door_selects_and_submits_the_closure_protocol_in_order() {
         .await
         .expect("project finalization");
     assert_eq!(finalization.stage, LifecycleStage::ProjectFinalization);
+    let prior_commit = repository.head();
+    let prior_tree = git(
+        &repository.canonical_path(),
+        &["rev-parse", &format!("{prior_commit}^{{tree}}")],
+    );
+    let prior_blob = git(
+        &repository.canonical_path(),
+        &["rev-parse", &format!("{prior_commit}:Cargo.toml")],
+    );
     let finalization = service
         .checkout_action(finalization, &caller)
         .await
         .expect("finalization checkout");
     std::fs::write(
         repository.canonical_path().join("Cargo.toml"),
-        "[package]\nname = \"closure-fixture\"\nversion = \"1.0.1\"\n",
+        "[package]\nname = \"closure-fixture\"\nversion = \"1.7.0\"\n",
     )
     .expect("version file");
     repository.commit_all("finalize project version");
+    let result_commit = repository.head();
+    let result_tree = git(
+        &repository.canonical_path(),
+        &["rev-parse", &format!("{result_commit}^{{tree}}")],
+    );
+    let result_blob = git(
+        &repository.canonical_path(),
+        &["rev-parse", &format!("{result_commit}:Cargo.toml")],
+    );
     assert_eq!(
         verify_outcome(&service, &finalization, None).await["state"],
         "passed"
@@ -98,6 +123,77 @@ async fn live_front_door_selects_and_submits_the_closure_protocol_in_order() {
             .get::<Option<i64>>(1)
             .expect("invalidation"),
         None
+    );
+    let mut version_rows = connection
+        .sql_query(
+            "SELECT classification, prior_version, result_version
+             FROM coordination_version_decisions
+             WHERE workspace_id = ? AND project_path = ? AND current = 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project.to_string()),
+            ],
+        )
+        .await
+        .expect("version decision query");
+    let version_row = version_rows
+        .next()
+        .await
+        .expect("version decision row")
+        .expect("version decision exists");
+    assert_eq!(
+        version_row.get::<String>(0).expect("classification"),
+        "minor"
+    );
+    assert_eq!(
+        version_row.get::<String>(1).expect("prior version"),
+        "1.5.0"
+    );
+    assert_eq!(
+        version_row.get::<String>(2).expect("result version"),
+        "1.7.0"
+    );
+    let mut source_rows = connection
+        .sql_query(
+            "SELECT version_path, prior_version_commit, prior_version_tree,
+                    prior_version_blob, prior_version_content_digest,
+                    result_version_commit, result_version_tree, result_version_blob,
+                    result_version_content_digest
+             FROM coordination_project_finalization_receipts
+             WHERE workspace_id = ? AND project_path = ? AND current = 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project.to_string()),
+            ],
+        )
+        .await
+        .expect("immutable version source query");
+    let source = source_rows
+        .next()
+        .await
+        .expect("immutable version source row")
+        .expect("immutable version source exists");
+    assert_eq!(source.get::<String>(0).expect("version path"), "Cargo.toml");
+    assert_eq!(source.get::<String>(1).expect("prior commit"), prior_commit);
+    assert_eq!(source.get::<String>(2).expect("prior tree"), prior_tree);
+    assert_eq!(source.get::<String>(3).expect("prior blob"), prior_blob);
+    assert_eq!(
+        source.get::<String>(4).expect("prior content digest"),
+        crate::coordination::sha256::digest_hex(
+            b"[package]\nname = \"closure-fixture\"\nversion = \"1.5.0\"\n"
+        )
+    );
+    assert_eq!(
+        source.get::<String>(5).expect("result commit"),
+        result_commit
+    );
+    assert_eq!(source.get::<String>(6).expect("result tree"), result_tree);
+    assert_eq!(source.get::<String>(7).expect("result blob"), result_blob);
+    assert_eq!(
+        source.get::<String>(8).expect("result content digest"),
+        crate::coordination::sha256::digest_hex(
+            b"[package]\nname = \"closure-fixture\"\nversion = \"1.7.0\"\n"
+        )
     );
 
     let project_review = service
@@ -182,6 +278,11 @@ async fn live_front_door_selects_and_submits_the_closure_protocol_in_order() {
             "{table}"
         );
     }
+    std::fs::write(
+        repository.canonical_path().join("Cargo.toml"),
+        "[package]\nname = \"closure-fixture\"\nversion = \"9.9.9\"\n",
+    )
+    .expect("worktree-only version value");
     service
         .store
         .rebuild_projections()
@@ -206,6 +307,329 @@ async fn live_front_door_selects_and_submits_the_closure_protocol_in_order() {
             "purged {table}"
         );
     }
+}
+
+#[tokio::test]
+async fn live_project_finalization_classifies_unchanged_version_as_none_for_coupled_file_span() {
+    let policy = required_git_policy(
+        &["closure-git-integrity"],
+        &["worker", "reviewer", "coordinator"],
+        &[
+            "task_focused",
+            "cycle_unit",
+            "initiative_full",
+            "project_finalization",
+        ],
+    );
+    let (repository, service, workspace_id, project) = submit_project_fixture(&policy).await;
+    std::fs::write(
+        repository.canonical_path().join("Cargo.toml"),
+        "[package]\nname = \"closure-fixture\"\nversion = \"2.4.0\"\n",
+    )
+    .expect("initial version file");
+    std::fs::write(
+        repository.canonical_path().join("Cargo.lock"),
+        "version = 3\n",
+    )
+    .expect("initial lockfile");
+    repository.commit_all("establish project version");
+    let caller = caller_workspace(&repository.canonical_path()).await;
+    accept_planning_actions(&service, &workspace_id, &project, &caller).await;
+
+    let sprawl =
+        advance_to_sprawl_action(&repository, &service, &workspace_id, &project, &caller).await;
+    submit_completed_through_closed_front_door(&service, &sprawl, &caller)
+        .await
+        .expect("sprawl closure submission");
+    let finalization = service
+        .store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("project finalization");
+    let finalization = service
+        .checkout_action(finalization, &caller)
+        .await
+        .expect("finalization checkout");
+    std::fs::write(
+        repository.canonical_path().join("Cargo.lock"),
+        "version = 3\n# refreshed coupled metadata\n",
+    )
+    .expect("coupled lockfile change");
+    repository.commit_all("refresh coupled version metadata");
+    assert_eq!(
+        verify_outcome(&service, &finalization, None).await["state"],
+        "passed"
+    );
+    submit_completed_through_closed_front_door(&service, &finalization, &caller)
+        .await
+        .expect("unchanged-version finalization submission");
+
+    let connection = service.store.database.connect().expect("version decision");
+    let mut rows = connection
+        .sql_query(
+            "SELECT classification, prior_version, result_version
+             FROM coordination_version_decisions
+             WHERE workspace_id = ? AND project_path = ? AND current = 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project.to_string()),
+            ],
+        )
+        .await
+        .expect("version decision query");
+    let row = rows
+        .next()
+        .await
+        .expect("version decision row")
+        .expect("version decision exists");
+    assert_eq!(row.get::<String>(0).expect("classification"), "none");
+    assert_eq!(row.get::<String>(1).expect("prior version"), "2.4.0");
+    assert_eq!(row.get::<String>(2).expect("result version"), "2.4.0");
+
+    let mut span_rows = connection
+        .sql_query(
+            "SELECT git_span_id FROM coordination_project_finalization_receipts
+             WHERE workspace_id = ? AND project_path = ? AND current = 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project.to_string()),
+            ],
+        )
+        .await
+        .expect("finalization span query");
+    let span_id = span_rows
+        .next()
+        .await
+        .expect("finalization span row")
+        .expect("finalization span exists")
+        .get::<String>(0)
+        .expect("finalization span id");
+    let wrong_parent = serde_json::to_string(&vec![
+        crate::coordination::domain::GitObjectId::parse("f".repeat(40))
+            .expect("wrong parent identity"),
+    ])
+    .expect("wrong parent JSON");
+    connection
+        .sql_execute(
+            "UPDATE coordination_git_span_commits SET parents_json = ?
+             WHERE git_span_id = ? AND ordinal = 1",
+            vec![Value::Text(wrong_parent), Value::Text(span_id)],
+        )
+        .await
+        .expect("tamper finalization predecessor parent");
+    assert!(
+        service.store.rebuild_projections().await.is_err(),
+        "wrong finalization-span predecessor parent must reject replay"
+    );
+}
+
+#[tokio::test]
+async fn live_project_finalization_rejects_worktree_only_version_atomically() {
+    let policy = required_git_policy(
+        &["closure-git-integrity"],
+        &["worker", "reviewer", "coordinator"],
+        &[
+            "task_focused",
+            "cycle_unit",
+            "initiative_full",
+            "project_finalization",
+        ],
+    );
+    let (repository, service, workspace_id, project) = submit_project_fixture(&policy).await;
+    std::fs::write(
+        repository.canonical_path().join("Cargo.toml"),
+        "[package]\nname = \"closure-fixture\"\nversion = \"1.0.0\"\n",
+    )
+    .expect("initial version file");
+    repository.commit_all("establish project version");
+    let caller = caller_workspace(&repository.canonical_path()).await;
+    accept_planning_actions(&service, &workspace_id, &project, &caller).await;
+    let sprawl =
+        advance_to_sprawl_action(&repository, &service, &workspace_id, &project, &caller).await;
+    submit_completed_through_closed_front_door(&service, &sprawl, &caller)
+        .await
+        .expect("sprawl closure submission");
+    let finalization = service
+        .store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("project finalization");
+    let finalization = service
+        .checkout_action(finalization, &caller)
+        .await
+        .expect("finalization checkout");
+    std::fs::write(
+        repository.canonical_path().join("Cargo.toml"),
+        "[package]\nname = \"closure-fixture\"\nversion = \"1.1.0\"\n",
+    )
+    .expect("committed version file");
+    repository.commit_all("commit finalization version");
+    assert_eq!(
+        verify_outcome(&service, &finalization, None).await["state"],
+        "passed"
+    );
+    std::fs::write(
+        repository.canonical_path().join("Cargo.toml"),
+        "[package]\nname = \"closure-fixture\"\nversion = \"9.9.9\"\n",
+    )
+    .expect("worktree-only version");
+    assert!(
+        submit_completed_through_closed_front_door(&service, &finalization, &caller)
+            .await
+            .is_err(),
+        "dirty worktree-only version must not become finalization authority"
+    );
+    assert_eq!(
+        table_count(&service.store, "coordination_version_decisions").await,
+        0
+    );
+    assert_eq!(
+        table_count(&service.store, "coordination_project_finalization_receipts").await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn tampered_finalization_predecessor_rejects_rebuild_and_restart_atomically() {
+    let root = std::env::temp_dir().join(format!(
+        "pisct-finalization-predecessor-{}",
+        uuid::Uuid::now_v7()
+    ));
+    std::fs::create_dir_all(&root).expect("restart directory");
+    let database = root.join("coordination.db");
+    let policy = required_git_policy(
+        &["closure-git-integrity"],
+        &["worker", "reviewer", "coordinator"],
+        &[
+            "task_focused",
+            "cycle_unit",
+            "initiative_full",
+            "project_finalization",
+        ],
+    );
+    let (repository, service, workspace_id, project) =
+        submit_project_fixture_at_database(&policy, &database).await;
+    std::fs::write(
+        repository.canonical_path().join("Cargo.toml"),
+        "[package]\nname = \"closure-fixture\"\nversion = \"3.2.0\"\n",
+    )
+    .expect("initial version file");
+    repository.commit_all("establish project version");
+    let caller = caller_workspace(&repository.canonical_path()).await;
+    accept_planning_actions(&service, &workspace_id, &project, &caller).await;
+    let sprawl =
+        advance_to_sprawl_action(&repository, &service, &workspace_id, &project, &caller).await;
+    submit_completed_through_closed_front_door(&service, &sprawl, &caller)
+        .await
+        .expect("sprawl closure submission");
+    let finalization = service
+        .store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("project finalization");
+    let expected_predecessor = repository.head();
+    let finalization = service
+        .checkout_action(finalization, &caller)
+        .await
+        .expect("finalization checkout");
+    std::fs::write(
+        repository.canonical_path().join("Cargo.toml"),
+        "[package]\nname = \"closure-fixture\"\nversion = \"4.0.0\"\n",
+    )
+    .expect("major version change");
+    repository.commit_all("finalize major project version");
+    assert_eq!(
+        verify_outcome(&service, &finalization, None).await["state"],
+        "passed"
+    );
+    submit_completed_through_closed_front_door(&service, &finalization, &caller)
+        .await
+        .expect("project finalization submission");
+
+    let connection = service.store.database.connect().expect("tamper connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT sequence, payload_json FROM coordination_closure_events
+             WHERE workspace_id = ? AND kind = 'project_finalized'",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .expect("finalization event query");
+    let row = rows
+        .next()
+        .await
+        .expect("finalization event row")
+        .expect("finalization event exists");
+    let sequence = row.get::<i64>(0).expect("event sequence");
+    let mut event = serde_json::from_str::<ClosureEvent>(
+        &row.get::<String>(1).expect("finalization event payload"),
+    )
+    .expect("typed finalization event");
+    let ClosureEvent::ProjectFinalized(receipt) = &mut event else {
+        panic!("queried event must be project finalization");
+    };
+    assert_eq!(receipt.version_source.prior_commit, expected_predecessor);
+    receipt.version_source.prior_commit = "f".repeat(40);
+    receipt.finalization_digest.clear();
+    receipt.finalization_digest = crate::coordination::sha256::digest_hex(
+        &serde_json::to_vec(&("project-finalization-receipt:v1", receipt.as_ref()))
+            .expect("tampered receipt digest input"),
+    );
+    let payload = serde_json::to_string(&event).expect("tampered event payload");
+    connection
+        .sql_execute_batch("DROP TRIGGER coordination_closure_events_no_update;")
+        .await
+        .expect("drop closure update guard");
+    connection
+        .sql_execute(
+            "UPDATE coordination_closure_events
+             SET payload_json = ?, command_digest = ? WHERE sequence = ?",
+            vec![
+                Value::Text(payload.clone()),
+                Value::Text(crate::coordination::sha256::digest_hex(payload.as_bytes())),
+                Value::Integer(sequence),
+            ],
+        )
+        .await
+        .expect("tamper predecessor evidence");
+
+    assert!(
+        service.store.rebuild_projections().await.is_err(),
+        "rebuild must reject a receipt rebound to a stale predecessor"
+    );
+    let mut projection_rows = connection
+        .sql_query(
+            "SELECT prior_version_commit
+             FROM coordination_project_finalization_receipts
+             WHERE workspace_id = ? AND project_path = ? AND current = 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project.to_string()),
+            ],
+        )
+        .await
+        .expect("preserved projection query");
+    assert_eq!(
+        projection_rows
+            .next()
+            .await
+            .expect("preserved projection row")
+            .expect("preserved finalization projection")
+            .get::<String>(0)
+            .expect("preserved predecessor"),
+        expected_predecessor,
+        "failed rebuild must preserve the last valid projection"
+    );
+    drop(connection);
+    drop(service);
+    assert!(
+        crate::coordination::store::CoordinationStore::open_isolated(&database)
+            .await
+            .is_err(),
+        "restart must reject the stale predecessor evidence"
+    );
+    drop(repository);
+    std::fs::remove_dir_all(root).expect("restart cleanup");
 }
 
 #[test]
@@ -495,6 +919,12 @@ async fn project_review_rejection_invalidates_finalization_and_reopens_implement
         ],
     );
     let (repository, service, workspace_id, project) = submit_project_fixture(&policy).await;
+    std::fs::write(
+        repository.canonical_path().join("Cargo.toml"),
+        "[package]\nname = \"closure-fixture\"\nversion = \"1.0.0\"\n",
+    )
+    .expect("initial version file");
+    repository.commit_all("establish project version");
     let caller = caller_workspace(&repository.canonical_path()).await;
     accept_planning_actions(&service, &workspace_id, &project, &caller).await;
     let review =

@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::Path,
+    path::PathBuf,
 };
 
 use turso::{Connection, Value};
@@ -10,10 +10,11 @@ use super::{
     closure::{
         AcceptedPlanningReference, CleanupRootResult, ClosureEvent, ClosureLedger,
         CycleCleanupOutcome, CycleCleanupSubmission, EvidenceBasis, FinalizationEvidence,
-        PlanningResolutionLink, PlanningResolutionSubmission, ProjectFinalizationSubmission,
-        ResolutionTarget, SprawlSubmission, SprawlVerdict, VersionClassification,
+        FinalizationVersionSource, PlanningResolutionLink, PlanningResolutionSubmission,
+        ProjectFinalizationReceipt, ProjectFinalizationSubmission, ResolutionTarget,
+        SprawlSubmission, SprawlVerdict, VersionClassification, classify_version_transition,
     },
-    domain::WorkspaceId,
+    domain::{GitObjectId, WorkspaceId},
     lifecycle::{ActionRecord, FrozenAssignmentContext, LifecycleError},
     path::{EntityKind, HierarchyPath},
     review_graph::ReviewDecisionFact,
@@ -649,9 +650,10 @@ pub(super) async fn record_simple_acceptance(
             None
         }
         LifecycleStage::ProjectFinalization => {
-            let (git_span_id, changed_paths) = finalization_span(connection, action).await?;
+            let span = finalization_span(connection, action, frozen).await?;
             let authorized_version_paths = version_paths(frozen)?;
-            let unauthorized = changed_paths
+            let unauthorized = span
+                .changed_paths
                 .iter()
                 .find(|path| !authorized_version_paths.contains(path));
             if let Some(path) = unauthorized {
@@ -659,8 +661,10 @@ pub(super) async fn record_simple_acceptance(
                     "project finalization changed unauthorized path '{path}'"
                 )));
             }
-            let result_version = current_version(&frozen.repository_basis.worktree_root)?;
-            let (classification, prior_version) = prior_version_for(&result_version)?;
+            let (version_source, prior_version, result_version) =
+                finalization_versions(&span).await?;
+            let classification =
+                classify_version_transition(&prior_version, &result_version).map_err(corrupt)?;
             let basis = ledger.project_basis(&project).map_err(corrupt)?.clone();
             let project_generation = ledger.project_generation(&project).map_err(corrupt)?;
             ledger
@@ -673,9 +677,10 @@ pub(super) async fn record_simple_acceptance(
                     prior_version,
                     result_version,
                     authorized_version_paths,
-                    changed_paths,
-                    git_span_id,
+                    changed_paths: span.changed_paths,
+                    git_span_id: span.span_id,
                     finalization_evidence: FinalizationEvidence::from_basis(&basis),
+                    version_source,
                     basis,
                 })
                 .map_err(corrupt)?;
@@ -770,25 +775,78 @@ async fn publication_authority(
     Ok(result)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FinalizationSpanEvidence {
+    span_id: String,
+    worktree_root: String,
+    prior_commit: String,
+    prior_tree: String,
+    result_commit: String,
+    result_tree: String,
+    changed_paths: Vec<String>,
+}
+
 async fn finalization_span(
     connection: &Connection,
     action: &ActionRecord,
-) -> Result<(String, Vec<String>), LifecycleError> {
+    frozen: &FrozenAssignmentContext,
+) -> Result<FinalizationSpanEvidence, LifecycleError> {
     let assignment = action
         .assignment_id
         .as_ref()
         .ok_or_else(|| corrupt("project finalization has no assignment"))?;
+    let span = read_finalization_span(
+        connection,
+        "WHERE span.assignment_id = ?",
+        assignment.to_string(),
+    )
+    .await?;
+    if span.prior_commit != frozen.repository_basis.base_commit
+        || span.prior_tree != frozen.repository_basis.base_tree
+        || span.worktree_root != frozen.repository_basis.worktree_root
+    {
+        return Err(corrupt(
+            "project finalization Git span does not match its frozen assignment basis",
+        ));
+    }
+    Ok(span)
+}
+
+async fn finalization_span_by_id(
+    connection: &Connection,
+    span_id: &str,
+) -> Result<FinalizationSpanEvidence, LifecycleError> {
+    read_finalization_span(connection, "WHERE span.git_span_id = ?", span_id.to_owned()).await
+}
+
+async fn read_finalization_span(
+    connection: &Connection,
+    selector: &'static str,
+    value: String,
+) -> Result<FinalizationSpanEvidence, LifecycleError> {
+    let query = format!(
+        "SELECT span.git_span_id, span.head_commit, basis.base_commit, basis.base_tree,
+                worktree.canonical_root, span_commit.ordinal, span_commit.commit_id,
+                span_commit.tree_id, span_commit.parents_json, span_commit.changed_paths_json
+         FROM coordination_git_spans AS span
+         JOIN coordination_git_bases AS basis ON basis.git_basis_id = span.git_basis_id
+         JOIN coordination_git_worktrees AS worktree ON worktree.worktree_id = basis.worktree_id
+         JOIN coordination_git_span_commits AS span_commit
+           ON span_commit.git_span_id = span.git_span_id
+         {selector} ORDER BY span.git_span_id, span_commit.ordinal"
+    );
     let mut rows = connection
-        .sql_query(
-            "SELECT span.git_span_id, span_commit.changed_paths_json
-             FROM coordination_git_spans AS span
-             JOIN coordination_git_span_commits AS span_commit
-               ON span_commit.git_span_id = span.git_span_id
-             WHERE span.assignment_id = ? ORDER BY span_commit.ordinal",
-            vec![Value::Text(assignment.to_string())],
-        )
+        .sql_query(&query, vec![Value::Text(value)])
         .await?;
     let mut span_id = None;
+    let mut head_commit = None;
+    let mut prior_commit = None;
+    let mut prior_tree = None;
+    let mut worktree_root = None;
+    let mut result_commit = None;
+    let mut result_tree = None;
+    let mut expected_ordinal = 1_i64;
+    let mut expected_parent = None;
     let mut paths = BTreeSet::new();
     while let Some(row) = rows.next().await? {
         let observed = row.get::<String>(0)?;
@@ -796,7 +854,54 @@ async fn finalization_span(
             return Err(corrupt("project finalization has ambiguous Git spans"));
         }
         span_id = Some(observed);
-        let value = serde_json::from_str::<serde_json::Value>(&row.get::<String>(1)?)
+        let observed_head = row.get::<String>(1)?;
+        let observed_prior = row.get::<String>(2)?;
+        let observed_prior_tree = row.get::<String>(3)?;
+        let observed_worktree = row.get::<String>(4)?;
+        if head_commit
+            .as_ref()
+            .is_some_and(|current| current != &observed_head)
+            || prior_commit
+                .as_ref()
+                .is_some_and(|current| current != &observed_prior)
+            || prior_tree
+                .as_ref()
+                .is_some_and(|current| current != &observed_prior_tree)
+            || worktree_root
+                .as_ref()
+                .is_some_and(|current| current != &observed_worktree)
+        {
+            return Err(corrupt(
+                "project finalization has ambiguous Git-span authority",
+            ));
+        }
+        head_commit = Some(observed_head);
+        prior_commit = Some(observed_prior.clone());
+        prior_tree = Some(observed_prior_tree);
+        worktree_root = Some(observed_worktree);
+        let ordinal = row.get::<i64>(5)?;
+        if ordinal != expected_ordinal {
+            return Err(corrupt(
+                "project finalization Git span has non-contiguous commits",
+            ));
+        }
+        expected_ordinal = expected_ordinal
+            .checked_add(1)
+            .ok_or_else(|| corrupt("project finalization Git span ordinal overflow"))?;
+        let commit = row.get::<String>(6)?;
+        let tree = row.get::<String>(7)?;
+        let parents = serde_json::from_str::<Vec<GitObjectId>>(&row.get::<String>(8)?)
+            .map_err(|error| corrupt(format!("Git span parents are invalid: {error}")))?;
+        let required_parent = expected_parent.as_ref().unwrap_or(&observed_prior);
+        if parents.first().map(GitObjectId::as_str) != Some(required_parent.as_str()) {
+            return Err(corrupt(
+                "project finalization Git span has the wrong predecessor parent",
+            ));
+        }
+        expected_parent = Some(commit.clone());
+        result_commit = Some(commit);
+        result_tree = Some(tree);
+        let value = serde_json::from_str::<serde_json::Value>(&row.get::<String>(9)?)
             .map_err(|error| corrupt(format!("Git span payload is invalid: {error}")))?;
         let changes = value
             .get("changes")
@@ -810,57 +915,162 @@ async fn finalization_span(
             paths.insert(path.to_owned());
         }
     }
-    Ok((
-        span_id.ok_or_else(|| corrupt("project finalization has no Git span"))?,
-        paths.into_iter().collect(),
-    ))
+    let result_commit =
+        result_commit.ok_or_else(|| corrupt("project finalization has no Git span"))?;
+    let head_commit = head_commit.ok_or_else(|| corrupt("project finalization has no Git head"))?;
+    if result_commit != head_commit {
+        return Err(corrupt(
+            "project finalization Git span head differs from its final commit",
+        ));
+    }
+    Ok(FinalizationSpanEvidence {
+        span_id: span_id.ok_or_else(|| corrupt("project finalization has no Git span"))?,
+        worktree_root: worktree_root
+            .ok_or_else(|| corrupt("project finalization has no Git worktree authority"))?,
+        prior_commit: prior_commit
+            .ok_or_else(|| corrupt("project finalization has no Git predecessor"))?,
+        prior_tree: prior_tree
+            .ok_or_else(|| corrupt("project finalization has no predecessor tree"))?,
+        result_commit,
+        result_tree: result_tree
+            .ok_or_else(|| corrupt("project finalization has no result tree"))?,
+        changed_paths: paths.into_iter().collect(),
+    })
 }
 
-fn current_version(worktree: &str) -> Result<String, LifecycleError> {
-    let manifest = fs::read_to_string(Path::new(worktree).join("Cargo.toml"))
-        .map_err(|error| corrupt(format!("cannot read final Cargo.toml: {error}")))?;
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VersionAtCommit {
+    version: String,
+    blob: String,
+    content_digest: String,
+}
+
+async fn finalization_versions(
+    span: &FinalizationSpanEvidence,
+) -> Result<(FinalizationVersionSource, String, String), LifecycleError> {
+    let span = span.clone();
+    tokio::task::spawn_blocking(move || finalization_versions_blocking(&span))
+        .await
+        .map_err(|error| corrupt(format!("version-source Git read failed: {error}")))?
+}
+
+fn finalization_versions_blocking(
+    span: &FinalizationSpanEvidence,
+) -> Result<(FinalizationVersionSource, String, String), LifecycleError> {
+    let repository = gix::open_opts(
+        PathBuf::from(&span.worktree_root),
+        gix::open::Options::isolated()
+            .strict_config(true)
+            .bail_if_untrusted(true),
+    )
+    .map_err(|error| corrupt(format!("cannot open finalization Git repository: {error}")))?;
+    let prior = version_at_commit(&repository, &span.prior_commit, &span.prior_tree)?;
+    let result = version_at_commit(&repository, &span.result_commit, &span.result_tree)?;
+    let source = FinalizationVersionSource {
+        path: "Cargo.toml".into(),
+        prior_commit: span.prior_commit.clone(),
+        prior_tree: span.prior_tree.clone(),
+        prior_blob: prior.blob,
+        prior_content_digest: prior.content_digest,
+        result_commit: span.result_commit.clone(),
+        result_tree: span.result_tree.clone(),
+        result_blob: result.blob,
+        result_content_digest: result.content_digest,
+    };
+    Ok((source, prior.version, result.version))
+}
+
+fn version_at_commit(
+    repository: &gix::Repository,
+    commit: &str,
+    expected_tree: &str,
+) -> Result<VersionAtCommit, LifecycleError> {
+    let object_id = gix::ObjectId::from_hex(commit.as_bytes())
+        .map_err(|error| corrupt(format!("finalization commit identity is invalid: {error}")))?;
+    let commit = repository
+        .find_commit(object_id)
+        .map_err(|error| corrupt(format!("finalization commit is unavailable: {error}")))?;
+    let tree = commit
+        .tree()
+        .map_err(|error| corrupt(format!("finalization tree is unavailable: {error}")))?;
+    if tree.id().to_string() != expected_tree {
+        return Err(corrupt(
+            "finalization commit does not match its recorded tree",
+        ));
+    }
+    let entry = tree
+        .lookup_entry_by_path("Cargo.toml")
+        .map_err(|error| corrupt(format!("cannot inspect version source: {error}")))?
+        .ok_or_else(|| corrupt("finalization version source is missing"))?;
+    if !entry.mode().is_blob() {
+        return Err(corrupt(
+            "finalization version source is not a regular Git blob",
+        ));
+    }
+    let blob_id = entry.object_id().to_string();
+    let blob = entry
+        .object()
+        .map_err(|error| corrupt(format!("cannot read version-source blob: {error}")))?
+        .try_into_blob()
+        .map_err(|_| corrupt("finalization version source is not a Git blob"))?;
+    Ok(VersionAtCommit {
+        version: package_version_from_manifest(&blob.data)?,
+        blob: blob_id,
+        content_digest: sha256::digest_hex(&blob.data),
+    })
+}
+
+fn package_version_from_manifest(bytes: &[u8]) -> Result<String, LifecycleError> {
+    let manifest = std::str::from_utf8(bytes)
+        .map_err(|_| corrupt("finalization version source is not UTF-8"))?;
+    let mut in_package = false;
+    let mut package_seen = false;
+    let mut version = None;
     for line in manifest.lines() {
         let line = line.trim();
-        if let Some(value) = line.strip_prefix("version = ") {
-            let value = value.trim_matches('"');
-            if value.split('.').count() == 3 {
-                return Ok(value.to_owned());
+        if line.starts_with('[') {
+            if line == "[package]" {
+                if package_seen {
+                    return Err(corrupt("finalization version source is ambiguous"));
+                }
+                package_seen = true;
+                in_package = true;
+            } else {
+                in_package = false;
             }
+            continue;
         }
+        if !in_package || line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, authored)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() != "version" {
+            continue;
+        }
+        if version.is_some() {
+            return Err(corrupt("finalization version source is ambiguous"));
+        }
+        let authored = authored.trim();
+        let Some(rest) = authored.strip_prefix('"') else {
+            return Err(corrupt("finalization package version is malformed"));
+        };
+        let Some(end) = rest.find('"') else {
+            return Err(corrupt("finalization package version is malformed"));
+        };
+        let trailing = rest[end + 1..].trim();
+        if !trailing.is_empty() && !trailing.starts_with('#') {
+            return Err(corrupt("finalization package version is malformed"));
+        }
+        let parsed = &rest[..end];
+        classify_version_transition(parsed, parsed).map_err(corrupt)?;
+        version = Some(parsed.to_owned());
     }
-    Err(corrupt("final Cargo.toml has no semantic package version"))
-}
-
-fn prior_version_for(result: &str) -> Result<(VersionClassification, String), LifecycleError> {
-    let parts = result
-        .split('.')
-        .map(str::parse::<u64>)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| corrupt("final version is not semantic"))?;
-    if parts.len() != 3 {
-        return Err(corrupt("final version is not semantic"));
+    if !package_seen {
+        return Err(corrupt("finalization version source has no package table"));
     }
-    if parts[2] > 0 {
-        return Ok((
-            VersionClassification::Patch,
-            format!("{}.{}.{}", parts[0], parts[1], parts[2] - 1),
-        ));
-    }
-    if parts[1] > 0 {
-        return Ok((
-            VersionClassification::Minor,
-            format!("{}.{}.0", parts[0], parts[1] - 1),
-        ));
-    }
-    if parts[0] > 0 {
-        return Ok((
-            VersionClassification::Major,
-            format!("{}.0.0", parts[0] - 1),
-        ));
-    }
-    Err(corrupt(
-        "0.0.0 cannot represent a version-changing finalization",
-    ))
+    version.ok_or_else(|| corrupt("finalization version source has no semantic package version"))
 }
 
 async fn persist_delta(
@@ -1257,12 +1467,15 @@ async fn apply_projection_event(
                 .sql_execute(
                     "INSERT INTO coordination_project_finalization_receipts (
                     finalization_id, workspace_id, project_path, project_generation, decision_id,
-                    git_span_id, changed_paths_json, closure_evidence_json,
+                    git_span_id, version_path, prior_version_commit, prior_version_tree,
+                    prior_version_blob, prior_version_content_digest, result_version_commit,
+                    result_version_tree, result_version_blob, result_version_content_digest,
+                    changed_paths_json, closure_evidence_json,
                     repository_basis_digest, planning_basis_digest, workflow_basis_digest,
                     checks_basis_digest, constraints_basis_digest, version_files_digest,
                     lockfile_digest, plugin_manifest_digest, generated_plan_digest,
                     git_integrity_digest, finalization_digest, current, recorded_sequence
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
                     vec![
                         Value::Text(value.finalization_id.clone()),
                         workspace,
@@ -1270,6 +1483,15 @@ async fn apply_projection_event(
                         i64_value(value.project_generation)?,
                         Value::Text(decision.decision_id.clone()),
                         Value::Text(value.git_span_id.clone()),
+                        Value::Text(value.version_source.path.clone()),
+                        Value::Text(value.version_source.prior_commit.clone()),
+                        Value::Text(value.version_source.prior_tree.clone()),
+                        Value::Text(value.version_source.prior_blob.clone()),
+                        Value::Text(value.version_source.prior_content_digest.clone()),
+                        Value::Text(value.version_source.result_commit.clone()),
+                        Value::Text(value.version_source.result_tree.clone()),
+                        Value::Text(value.version_source.result_blob.clone()),
+                        Value::Text(value.version_source.result_content_digest.clone()),
                         Value::Text(
                             serde_json::to_string(&value.changed_paths)
                                 .map_err(LifecycleError::Serialize)?,
@@ -1325,7 +1547,50 @@ pub(super) async fn validate_read_only(connection: &Connection) -> Result<(), Li
         .await?;
     while let Some(row) = rows.next().await? {
         let workspace = WorkspaceId::parse(row.get::<String>(0)?).map_err(corrupt)?;
-        let _ = read_ledger(connection, &workspace).await?;
+        let ledger = read_ledger(connection, &workspace).await?;
+        validate_finalization_sources(connection, &ledger).await?;
+    }
+    Ok(())
+}
+
+async fn validate_finalization_sources(
+    connection: &Connection,
+    ledger: &ClosureLedger,
+) -> Result<(), LifecycleError> {
+    for event in ledger.events() {
+        let ClosureEvent::ProjectFinalized(receipt) = event else {
+            continue;
+        };
+        validate_finalization_source(connection, receipt).await?;
+    }
+    Ok(())
+}
+
+async fn validate_finalization_source(
+    connection: &Connection,
+    receipt: &ProjectFinalizationReceipt,
+) -> Result<(), LifecycleError> {
+    let span = finalization_span_by_id(connection, &receipt.git_span_id).await?;
+    if span.prior_commit != receipt.version_source.prior_commit
+        || span.prior_tree != receipt.version_source.prior_tree
+        || span.result_commit != receipt.version_source.result_commit
+        || span.result_tree != receipt.version_source.result_tree
+        || span.changed_paths != receipt.changed_paths
+    {
+        return Err(corrupt(
+            "project finalization version source differs from its immutable Git span",
+        ));
+    }
+    let (source, prior_version, result_version) = finalization_versions(&span).await?;
+    if source != receipt.version_source
+        || prior_version != receipt.version_decision.prior_version
+        || result_version != receipt.version_decision.result_version
+        || classify_version_transition(&prior_version, &result_version).map_err(corrupt)?
+            != receipt.version_decision.classification
+    {
+        return Err(corrupt(
+            "project finalization version source does not reproduce its decision",
+        ));
     }
     Ok(())
 }
@@ -1346,4 +1611,33 @@ pub(super) async fn rebuild_all(connection: &Connection) -> Result<(), Lifecycle
         Box::pin(rebuild_workspace_projection(connection, &workspace)).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::package_version_from_manifest;
+
+    #[test]
+    fn finalization_version_source_requires_one_exact_semantic_package_version() {
+        assert_eq!(
+            package_version_from_manifest(
+                b"# manifest\n[package]\nname = \"fixture\"\nversion = \"1.5.0\" # release\n",
+            )
+            .expect("exact package version"),
+            "1.5.0"
+        );
+        for malformed in [
+            b"[workspace]\nmembers = []\n".as_slice(),
+            b"[package]\nname = \"fixture\"\n".as_slice(),
+            b"[package]\nversion = 1.5\n".as_slice(),
+            b"[package]\nversion = \"01.5.0\"\n".as_slice(),
+            b"[package]\nversion = \"1.5.0\"\nversion = \"1.6.0\"\n".as_slice(),
+            b"[package]\nversion = \"1.5.0\"\n[package]\nversion = \"1.6.0\"\n".as_slice(),
+        ] {
+            assert!(
+                package_version_from_manifest(malformed).is_err(),
+                "malformed, missing, or ambiguous source must fail closed"
+            );
+        }
+    }
 }

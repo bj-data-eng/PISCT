@@ -436,6 +436,54 @@ pub(super) async fn submit_project_fixture_with_entries(
     (repository, service, workspace_id, project)
 }
 
+pub(super) async fn submit_project_fixture_at_database(
+    policy: &[u8],
+    database: &Path,
+) -> (
+    SubmitRepository,
+    CoordinationService,
+    WorkspaceId,
+    HierarchyPath,
+) {
+    let repository = SubmitRepository::new();
+    repository.write_policy(policy);
+    repository.commit_all("accepted policy");
+    let store = crate::coordination::store::CoordinationStore::open_isolated(database)
+        .await
+        .expect("file-backed coordination store");
+    let service = CoordinationService::from_store(
+        store,
+        CoordinationServiceConfig {
+            dashboard: DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/dashboard".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        },
+    )
+    .expect("file-backed coordination service");
+    let project = HierarchyPath::parse("P02").expect("project");
+    let caller = caller_workspace(&repository.canonical_path()).await;
+    let workspace_id = service
+        .create_test_project(&caller)
+        .await
+        .expect("workspace");
+    super::workspace_admission::import_submit_project_with_entries(
+        &service,
+        &workspace_id,
+        &project,
+        bootstrap_entries(),
+        &caller,
+    )
+    .await;
+    service
+        .store
+        .start_project_lifecycle(&workspace_id, &project)
+        .await
+        .expect("lifecycle");
+    (repository, service, workspace_id, project)
+}
+
 pub(super) async fn return_imported_candidate_to_planning(
     service: &CoordinationService,
     workspace_id: &WorkspaceId,
