@@ -4,13 +4,386 @@ use super::support::*;
 use super::*;
 use crate::coordination::closure::ClosureEvent;
 use crate::coordination::role::{
-    AcceptedPlanningReferenceInput, PlanningResolutionTargetInput,
-    PlanningResolutionTargetKindInput,
+    AcceptedPlanningReferenceInput, CycleCleanupStateInput, PlanningResolutionStateInput,
+    PlanningResolutionTargetInput, PlanningResolutionTargetKindInput, SprawlVerdictStatusInput,
     control_contract::{
         CompletedDisposition, CompletedSubmissionInput, SprawlDisposition, SprawlSubmissionInput,
         SprawlVerdictInput,
     },
 };
+
+#[tokio::test]
+async fn populated_closure_status_survives_replay_and_scopes_without_sibling_leakage() {
+    let policy = required_git_policy(
+        &["closure-git-integrity"],
+        &["worker", "reviewer", "coordinator"],
+        &[
+            "task_focused",
+            "cycle_unit",
+            "initiative_full",
+            "project_finalization",
+        ],
+    );
+    let mut entries = bootstrap_entries();
+    entries.extend([
+        (
+            "cycles/P02-I01-S01-C02-status-sibling.md".into(),
+            b"# P02/I01/S01/C02 Status Sibling\n\n## 01. Objective\n\nStay isolated from C01 status.\n".to_vec(),
+        ),
+        (
+            "tasks/P02-I01-S01-C02-T01-status-sibling.md".into(),
+            b"# P02/I01/S01/C02/T01 Status Sibling\n\n## 01. Objective\n\nComplete the sibling cycle.\n".to_vec(),
+        ),
+    ]);
+    let (repository, service, workspace_id, project) =
+        submit_project_fixture_with_entries(&policy, entries).await;
+    std::fs::write(
+        repository.canonical_path().join("Cargo.toml"),
+        "[package]\nname = \"closure-status-fixture\"\nversion = \"1.0.0\"\n",
+    )
+    .expect("initial version file");
+    repository.commit_all("establish status fixture version");
+    let caller = caller_workspace(&repository.canonical_path()).await;
+    accept_planning_actions(&service, &workspace_id, &project, &caller).await;
+
+    let sprawl = advance_two_cycle_initiative_to_sprawl(
+        &repository,
+        &service,
+        &workspace_id,
+        &project,
+        &caller,
+        true,
+    )
+    .await;
+    let escalation = service
+        .submit_closed(
+            FinalCoordinatorSubmitRequest {
+                path: sprawl.path.clone(),
+                session_id: None,
+                generation: sprawl.generation,
+                context_digest: sprawl.context_digest.clone(),
+                outcome: SubmissionOutcomeInput::Sprawl(SprawlSubmissionInput {
+                    disposition: SprawlDisposition::Sprawl,
+                    verdict: SprawlVerdictInput::ReportWithEscalations,
+                    normalized_result:
+                        r#"{"verdict":"report_with_escalations","summary":"revise I01"}"#.into(),
+                }),
+            },
+            &caller,
+        )
+        .await
+        .expect("sprawl escalation");
+    assert_eq!(
+        escalation.outcome,
+        SubmissionDisposition::ReturnedAssignment
+    );
+
+    let escalated = service
+        .store
+        .lifecycle_status(
+            &workspace_id,
+            &HierarchyPath::parse("P02/I01/S01/C01/T01").expect("first task"),
+        )
+        .await
+        .expect("escalated task status")
+        .scope
+        .expect("escalated task scope");
+    assert_eq!(escalated.closure.sprawl.len(), 1);
+    assert_eq!(
+        escalated.closure.sprawl[0].verdict,
+        SprawlVerdictStatusInput::ReportWithEscalations
+    );
+    assert_eq!(escalated.closure.sprawl[0].initiative_generation, 1);
+    assert_eq!(escalated.closure.cleanup.len(), 1);
+    assert_eq!(escalated.closure.cleanup[0].cycle_path, "P02/I01/S01/C01");
+    assert_eq!(
+        escalated.closure.cleanup[0].state,
+        CycleCleanupStateInput::Accepted
+    );
+    assert_closure_concise_equivalent(
+        &escalated,
+        &concise_scope_status(&service, &repository, "P02/I01/S01/C01/T01").await,
+    );
+    let source_evidence_id = escalated.closure.sprawl[0].result_id.clone();
+    let source_evidence_digest = escalated.closure.sprawl[0].result_digest.clone();
+
+    let planning_context =
+        planning_context_for_caller(&service, &workspace_id, &project, &caller).await;
+    let revisions = prepare_revised_document_snapshot(
+        &service,
+        &caller,
+        &workspace_id,
+        &project,
+        &sprawl.path,
+        "Resolve the recorded escalation in a new initiative generation.",
+    )
+    .await;
+    let planning_session = service
+        .store
+        .planning_session_view(&workspace_id, &project)
+        .await
+        .expect("planning session readback")
+        .expect("active planning session");
+    service
+        .publish(
+            CoordinatorPublishRequest {
+                command: CoordinatorPublishOperation::PlanningSnapshot {
+                    path: project.to_string(),
+                    session_id: planning_context.authorization.session_id,
+                    generation: planning_context.authorization.generation,
+                    context_digest: planning_context.authorization.context_digest,
+                    repository_basis_digest: planning_session.repository_basis_digest,
+                    revisions,
+                },
+            },
+            &caller,
+        )
+        .await
+        .expect("replacement planning publication");
+    accept_planning_actions(&service, &workspace_id, &project, &caller).await;
+
+    let planning = latest_accepted_planning_reference(&service, &workspace_id).await;
+    let planning_snapshot_id = planning.snapshot_id.clone();
+    let planning_snapshot_digest = planning.snapshot_digest.clone();
+    service
+        .publish(
+            CoordinatorPublishRequest {
+                command: CoordinatorPublishOperation::PlanningResolution {
+                    path: project.to_string(),
+                    link_id: "status-escalation-resolution".into(),
+                    planning,
+                    source_evidence_id: source_evidence_id.clone(),
+                    source_evidence_digest: source_evidence_digest.clone(),
+                    targets: vec![PlanningResolutionTargetInput {
+                        path: sprawl.path.clone(),
+                        generation: 2,
+                        target_kind: PlanningResolutionTargetKindInput::Changed,
+                    }],
+                },
+            },
+            &caller,
+        )
+        .await
+        .expect("planning resolution");
+
+    let unresolved = service
+        .store
+        .lifecycle_status(&workspace_id, &project)
+        .await
+        .expect("open resolution status")
+        .scope
+        .expect("open resolution scope");
+    assert_eq!(unresolved.closure.resolutions.len(), 1);
+    assert_eq!(
+        unresolved.closure.resolutions[0].state,
+        PlanningResolutionStateInput::Open
+    );
+    assert!(unresolved.closure.sprawl.is_empty());
+    assert_closure_concise_equivalent(
+        &unresolved,
+        &concise_scope_status(&service, &repository, "P02").await,
+    );
+
+    let resolved_sprawl = advance_two_cycle_initiative_to_sprawl(
+        &repository,
+        &service,
+        &workspace_id,
+        &project,
+        &caller,
+        false,
+    )
+    .await;
+    submit_completed_through_closed_front_door(&service, &resolved_sprawl, &caller)
+        .await
+        .expect("resolved sprawl completion");
+
+    let finalization = service
+        .store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("project finalization");
+    assert_eq!(finalization.stage, LifecycleStage::ProjectFinalization);
+    let finalization = service
+        .checkout_action(finalization, &caller)
+        .await
+        .expect("project finalization checkout");
+    std::fs::write(
+        repository.canonical_path().join("Cargo.toml"),
+        "[package]\nname = \"closure-status-fixture\"\nversion = \"1.1.0\"\n",
+    )
+    .expect("result version file");
+    repository.commit_all("finalize populated status fixture");
+    assert_eq!(
+        verify_outcome(&service, &finalization, None).await["state"],
+        "passed"
+    );
+    submit_completed_through_closed_front_door(&service, &finalization, &caller)
+        .await
+        .expect("project finalization submission");
+
+    let project_status = service
+        .store
+        .lifecycle_status(&workspace_id, &project)
+        .await
+        .expect("populated project status");
+    let project_scope = project_status.scope.as_ref().expect("project scope");
+    let accepted = project_scope
+        .planning
+        .accepted
+        .as_ref()
+        .expect("current accepted planning");
+    assert_eq!(accepted.snapshot_id, planning_snapshot_id);
+    assert_eq!(accepted.snapshot_digest, planning_snapshot_digest);
+    assert!(project_scope.planning.candidate.is_none());
+    assert!(project_scope.planning.session.is_none());
+    assert_eq!(project_scope.closure.sprawl.len(), 1);
+    assert_eq!(project_scope.closure.resolutions.len(), 1);
+    assert_eq!(project_scope.closure.cleanup.len(), 2);
+    assert!(project_scope.closure.sprawl.len() <= 256);
+    assert!(project_scope.closure.resolutions.len() <= 256);
+    assert!(project_scope.closure.cleanup.len() <= 256);
+    assert_eq!(
+        project_scope.closure.sprawl[0].verdict,
+        SprawlVerdictStatusInput::Clean
+    );
+    assert_eq!(project_scope.closure.sprawl[0].initiative_generation, 2);
+    assert_eq!(
+        project_scope.closure.resolutions[0].state,
+        PlanningResolutionStateInput::Resolved
+    );
+    assert_eq!(
+        project_scope.closure.resolutions[0].source_evidence_id,
+        source_evidence_id
+    );
+    assert_eq!(
+        project_scope.closure.resolutions[0].source_evidence_digest,
+        source_evidence_digest
+    );
+    assert_eq!(
+        project_scope.closure.resolutions[0].planning_snapshot_id,
+        planning_snapshot_id
+    );
+    assert_eq!(
+        project_scope.closure.resolutions[0].planning_snapshot_digest,
+        planning_snapshot_digest
+    );
+    assert_eq!(
+        project_scope.closure.resolutions[0].targets[0].path,
+        "P02/I01"
+    );
+    assert_eq!(
+        project_scope.closure.resolutions[0].targets[0].generation,
+        2
+    );
+    assert_eq!(
+        project_scope
+            .closure
+            .cleanup
+            .iter()
+            .map(|row| row.cycle_path.as_str())
+            .collect::<Vec<_>>(),
+        ["P02/I01/S01/C01", "P02/I01/S01/C02"]
+    );
+    assert!(
+        project_scope
+            .closure
+            .cleanup
+            .iter()
+            .all(|row| row.state == CycleCleanupStateInput::Accepted)
+    );
+    let finalized = project_scope
+        .closure
+        .finalization
+        .as_ref()
+        .expect("current finalization");
+    assert_eq!(finalized.project_path, project.to_string());
+    assert_eq!(finalized.project_generation, 1);
+    assert_eq!(finalized.version_path, "Cargo.toml");
+    assert_eq!(finalized.version_decision.prior_version, "1.0.0");
+    assert_eq!(finalized.version_decision.result_version, "1.1.0");
+    assert_eq!(
+        finalized.closure_evidence,
+        vec![
+            project_scope.closure.sprawl[0]
+                .correctness_receipt_id
+                .clone(),
+            project_scope.closure.sprawl[0].result_id.clone(),
+        ]
+    );
+    for digest in [
+        &finalized.version_decision.decision_digest,
+        &finalized.version_decision.basis.repository_digest,
+        &finalized.version_decision.basis.planning_digest,
+        &finalized.version_decision.basis.workflow_digest,
+        &finalized.version_decision.basis.checks_digest,
+        &finalized.version_decision.basis.constraints_digest,
+        &finalized.version_files_digest,
+        &finalized.lockfile_digest,
+        &finalized.plugin_manifest_digest,
+        &finalized.generated_plan_digest,
+        &finalized.git_integrity_digest,
+        &finalized.finalization_digest,
+    ] {
+        assert!(
+            digest.starts_with("sha256:") && digest.len() == 71,
+            "invalid persisted evidence digest {digest}"
+        );
+    }
+
+    for (scope, expected_cleanup) in [
+        ("P02", vec!["P02/I01/S01/C01", "P02/I01/S01/C02"]),
+        ("P02/I01", vec!["P02/I01/S01/C01", "P02/I01/S01/C02"]),
+        ("P02/I01/S01", vec!["P02/I01/S01/C01", "P02/I01/S01/C02"]),
+        ("P02/I01/S01/C01", vec!["P02/I01/S01/C01"]),
+        ("P02/I01/S01/C01/T01", vec!["P02/I01/S01/C01"]),
+        ("P02/I01/S01/C02", vec!["P02/I01/S01/C02"]),
+        ("P02/I01/S01/C02/T01", vec!["P02/I01/S01/C02"]),
+    ] {
+        let path = HierarchyPath::parse(scope).expect("status scope");
+        let structured = service
+            .store
+            .lifecycle_status(&workspace_id, &path)
+            .await
+            .expect("structured closure status");
+        let scoped = structured.scope.as_ref().expect("structured scope");
+        assert_eq!(scoped.scope, scope);
+        assert_eq!(scoped.closure.sprawl.len(), 1);
+        assert_eq!(scoped.closure.resolutions.len(), 1);
+        assert_eq!(
+            scoped
+                .closure
+                .cleanup
+                .iter()
+                .map(|row| row.cycle_path.as_str())
+                .collect::<Vec<_>>(),
+            expected_cleanup
+        );
+        assert!(scoped.closure.finalization.is_some());
+        let concise = concise_scope_status(&service, &repository, scope).await;
+        assert_closure_concise_equivalent(scoped, &concise);
+    }
+
+    let before_replay = serde_json::to_value(&project_status).expect("status JSON");
+    let concise_before = concise_scope_status(&service, &repository, "P02").await;
+    service
+        .store
+        .rebuild_projections()
+        .await
+        .expect("closure status projection replay");
+    let after_replay = service
+        .store
+        .lifecycle_status(&workspace_id, &project)
+        .await
+        .expect("replayed project status");
+    assert_eq!(
+        serde_json::to_value(&after_replay).expect("replayed status JSON"),
+        before_replay
+    );
+    assert_eq!(
+        concise_scope_status(&service, &repository, "P02").await,
+        concise_before
+    );
+}
 
 #[tokio::test]
 async fn live_front_door_selects_and_submits_the_closure_protocol_in_order() {
@@ -1745,6 +2118,373 @@ async fn advance_to_project_review(
         "passed"
     );
     review
+}
+
+async fn latest_accepted_planning_reference(
+    service: &CoordinationService,
+    workspace_id: &WorkspaceId,
+) -> AcceptedPlanningReferenceInput {
+    let connection = service
+        .store
+        .database
+        .connect()
+        .expect("accepted planning connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT payload_json FROM coordination_closure_events
+             WHERE workspace_id = ? AND kind = 'planning_accepted'
+             ORDER BY sequence DESC LIMIT 1",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .expect("accepted planning query");
+    let event = serde_json::from_str::<ClosureEvent>(
+        &rows
+            .next()
+            .await
+            .expect("accepted planning row read")
+            .expect("accepted planning row")
+            .get::<String>(0)
+            .expect("accepted planning payload"),
+    )
+    .expect("accepted planning event");
+    let ClosureEvent::PlanningAccepted(planning) = event else {
+        panic!("accepted planning query returned another closure event")
+    };
+    AcceptedPlanningReferenceInput {
+        project_path: planning.project_path,
+        project_generation: planning.project_generation,
+        snapshot_id: planning.snapshot_id,
+        snapshot_digest: planning.snapshot_digest,
+        review_receipt_id: planning.review_receipt_id,
+        review_receipt_digest: planning.review_receipt_digest,
+    }
+}
+
+async fn advance_two_cycle_initiative_to_sprawl(
+    repository: &SubmitRepository,
+    service: &CoordinationService,
+    workspace_id: &WorkspaceId,
+    project: &HierarchyPath,
+    caller: &CallerWorkspace,
+    exercise_blocked_cleanup: bool,
+) -> AssignmentView {
+    let mut blocked_cleanup_exercised = false;
+    loop {
+        let action = service
+            .store
+            .next_action(workspace_id, project)
+            .await
+            .expect("next two-cycle closure action");
+        match action.stage {
+            LifecycleStage::Implementation => {
+                let assignment = service
+                    .checkout_action(action, caller)
+                    .await
+                    .expect("implementation checkout");
+                let file_stem = assignment
+                    .path
+                    .to_ascii_lowercase()
+                    .replace(['/', '-'], "_");
+                let source = repository
+                    .canonical_path()
+                    .join("src")
+                    .join(format!("{file_stem}_g{}.rs", assignment.generation));
+                std::fs::create_dir_all(source.parent().expect("source parent"))
+                    .expect("source directory");
+                std::fs::write(
+                    source,
+                    format!("pub fn {file_stem}_g{}() {{}}\n", assignment.generation),
+                )
+                .expect("implementation source");
+                repository.commit_all("implement status fixture task");
+                assert_eq!(
+                    verify_outcome(service, &assignment, None).await["state"],
+                    "passed"
+                );
+                submit_outcome(service, &assignment, SubmissionOutcome::Completed)
+                    .await
+                    .expect("implementation completion");
+            }
+            LifecycleStage::TaskReview | LifecycleStage::HolisticCycleReview => {
+                let assignment = service
+                    .checkout_action(action, caller)
+                    .await
+                    .expect("cycle review checkout");
+                assert_eq!(
+                    verify_outcome(service, &assignment, None).await["state"],
+                    "passed"
+                );
+                service
+                    .store
+                    .transition_boundary_review_accepted_closed(
+                        workspace_id,
+                        &HierarchyPath::parse(&assignment.path).expect("cycle review path"),
+                        assignment.generation,
+                        &ContextDigest::parse(&assignment.context_digest)
+                            .expect("cycle review context"),
+                        usize::MAX,
+                    )
+                    .await
+                    .expect("cycle review acceptance");
+            }
+            LifecycleStage::CyclePublication => {
+                let assignment = service
+                    .checkout_action(action, caller)
+                    .await
+                    .expect("cycle publication checkout");
+                let verification = verify_outcome(service, &assignment, None).await;
+                assert!(matches!(
+                    verification["state"].as_str(),
+                    Some("passed" | "incomplete")
+                ));
+                let prepared = service
+                    .publish(
+                        CoordinatorPublishRequest {
+                            command: CoordinatorPublishOperation::PublicationPrepare {
+                                path: assignment.path.clone(),
+                                target: PublicationTargetInput::Fsck,
+                                snapshot_digest: assignment.planning_snapshot_digest.clone(),
+                            },
+                        },
+                        caller,
+                    )
+                    .await
+                    .expect("publication prepare")
+                    .publication_preparation
+                    .expect("publication preparation");
+                service
+                    .publish(
+                        CoordinatorPublishRequest {
+                            command: CoordinatorPublishOperation::PublicationAttestation {
+                                path: assignment.path.clone(),
+                                target: PublicationTargetInput::Fsck,
+                                snapshot_digest: assignment.planning_snapshot_digest.clone(),
+                                expected_head: prepared.expected_head,
+                                prepared_operation_digest: prepared.prepared_operation_digest,
+                                one_use_proof: format!(
+                                    "status-readback-{}-{}",
+                                    assignment.path.replace('/', "-"),
+                                    assignment.generation
+                                ),
+                            },
+                        },
+                        caller,
+                    )
+                    .await
+                    .expect("publication attestation");
+                submit_completed_through_closed_front_door(service, &assignment, caller)
+                    .await
+                    .expect("cycle publication completion");
+            }
+            LifecycleStage::CycleCleanup => {
+                let mut assignment = service
+                    .checkout_action(action, caller)
+                    .await
+                    .expect("cycle cleanup checkout");
+                if exercise_blocked_cleanup
+                    && !blocked_cleanup_exercised
+                    && assignment.path == "P02/I01/S01/C01"
+                {
+                    let blocked = service
+                        .submit_closed(
+                            cycle_cleanup_request(service, workspace_id, &assignment, false).await,
+                            caller,
+                        )
+                        .await
+                        .expect("blocked cleanup");
+                    assert_eq!(blocked.outcome, SubmissionDisposition::Blocked);
+                    let blocked_status = service
+                        .store
+                        .lifecycle_status(
+                            workspace_id,
+                            &HierarchyPath::parse(&assignment.path).expect("blocked cleanup path"),
+                        )
+                        .await
+                        .expect("blocked cleanup status")
+                        .scope
+                        .expect("blocked cleanup scope");
+                    assert_eq!(blocked_status.closure.cleanup.len(), 1);
+                    assert_eq!(
+                        blocked_status.closure.cleanup[0].state,
+                        CycleCleanupStateInput::Blocked
+                    );
+                    assert_eq!(
+                        blocked_status.closure.cleanup[0].action_generation,
+                        assignment.generation
+                    );
+                    assert_closure_concise_equivalent(
+                        &blocked_status,
+                        &concise_scope_status(service, repository, &assignment.path).await,
+                    );
+                    service
+                        .admin_correct(
+                            Parameters(AdminCorrectionRequest {
+                                correction: AdminCorrectionOperation::ReturnAssignment {
+                                    path: assignment.path.clone(),
+                                    generation: assignment.generation,
+                                    context_digest: assignment.context_digest.clone(),
+                                    reason: "retry populated status cleanup".into(),
+                                },
+                            }),
+                            caller_metadata(&repository.canonical_path()),
+                        )
+                        .await
+                        .expect("return blocked cleanup");
+                    assignment = checkout_next(
+                        service,
+                        repository,
+                        workspace_id,
+                        &HierarchyPath::parse(&assignment.path).expect("cleanup retry path"),
+                    )
+                    .await;
+                    blocked_cleanup_exercised = true;
+                }
+                let accepted = service
+                    .submit_closed(
+                        cycle_cleanup_request(service, workspace_id, &assignment, true).await,
+                        caller,
+                    )
+                    .await
+                    .expect("accepted cleanup");
+                assert_eq!(accepted.outcome, SubmissionDisposition::Completed);
+            }
+            LifecycleStage::InitiativeReview => {
+                let assignment = service
+                    .checkout_action(action, caller)
+                    .await
+                    .expect("initiative review checkout");
+                assert_eq!(
+                    verify_outcome(service, &assignment, None).await["state"],
+                    "passed"
+                );
+                service
+                    .store
+                    .transition_boundary_review_accepted_closed(
+                        workspace_id,
+                        &HierarchyPath::parse(&assignment.path).expect("initiative path"),
+                        assignment.generation,
+                        &ContextDigest::parse(&assignment.context_digest)
+                            .expect("initiative review context"),
+                        usize::MAX,
+                    )
+                    .await
+                    .expect("initiative review acceptance");
+                let sprawl = service
+                    .store
+                    .next_action(workspace_id, project)
+                    .await
+                    .expect("sprawl action");
+                assert_eq!(sprawl.stage, LifecycleStage::SprawlReview);
+                return service
+                    .checkout_action(sprawl, caller)
+                    .await
+                    .expect("sprawl checkout");
+            }
+            stage => panic!("unexpected two-cycle closure stage {stage:?}"),
+        }
+    }
+}
+
+async fn concise_scope_status(
+    service: &CoordinationService,
+    repository: &SubmitRepository,
+    path: &str,
+) -> String {
+    let response = service
+        .coordinator_status(
+            Parameters(status_scope_request(path)),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+        .expect("concise coordinator status");
+    assert!(response.structured_content.is_none());
+    assert_eq!(response.content.len(), 1);
+    response.content[0]
+        .as_text()
+        .expect("concise coordinator status text")
+        .text
+        .clone()
+}
+
+fn status_token(value: impl serde::Serialize) -> String {
+    serde_json::to_value(value)
+        .expect("status enum JSON")
+        .as_str()
+        .expect("status enum token")
+        .to_owned()
+}
+
+fn assert_closure_concise_equivalent(
+    structured: &crate::coordination::role::ScopedStatusView,
+    concise: &str,
+) {
+    assert!(concise.ends_with('\n'));
+    assert!(!concise.contains('\r'));
+    assert!(
+        concise
+            .lines()
+            .all(|line| line.chars().all(|character| !character.is_control())),
+        "concise status contains a control character: {concise:?}"
+    );
+    let mut expected = Vec::new();
+    for row in &structured.closure.sprawl {
+        expected.push(format!(
+            "sprawl {} generation={} verdict={} result={} correctness={}",
+            row.initiative_path,
+            row.initiative_generation,
+            status_token(row.verdict),
+            row.result_digest,
+            row.correctness_receipt_digest,
+        ));
+    }
+    for row in &structured.closure.resolutions {
+        expected.push(format!(
+            "planning_resolution {} source={} generation={} state={} targets={}",
+            row.link_id,
+            row.source_initiative_path,
+            row.source_initiative_generation,
+            status_token(row.state),
+            row.targets.len(),
+        ));
+    }
+    for row in &structured.closure.cleanup {
+        expected.push(format!(
+            "cycle_cleanup {} generation={} state={} publication={} readback={}",
+            row.cycle_path,
+            row.cycle_generation,
+            status_token(row.state),
+            row.publication_digest,
+            row.remote_readback_sha,
+        ));
+    }
+    if let Some(row) = &structured.closure.finalization {
+        expected.push(format!(
+            "project_finalization {} generation={} version={} prior={} result={} git_span={}",
+            row.project_path,
+            row.project_generation,
+            status_token(row.version_decision.classification),
+            row.version_decision.prior_version,
+            row.version_decision.result_version,
+            row.git_span_id,
+        ));
+    } else {
+        expected.push("project_finalization -".into());
+    }
+    let lines = concise.lines().collect::<Vec<_>>();
+    let positions = expected
+        .iter()
+        .map(|expected| {
+            lines
+                .iter()
+                .position(|line| line == expected)
+                .unwrap_or_else(|| panic!("concise status omitted structured row {expected:?}"))
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "concise closure rows differ from structured deterministic order: {positions:?}"
+    );
 }
 
 async fn advance_to_sprawl_action(
