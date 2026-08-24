@@ -342,6 +342,26 @@ pub(super) async fn derive_generated_recovery_span(
     derive_stable_submission_span_with_status_policy(basis, true, Some(preserved_backup)).await
 }
 
+pub(super) async fn validate_immutable_span(
+    worktree_root: PathBuf,
+    prior_commit: GitObjectId,
+    prior_tree: GitObjectId,
+    head: GitObjectId,
+    recorded_commits: Vec<DerivedCommit>,
+) -> Result<Vec<DerivedCommit>, SpanError> {
+    tokio::task::spawn_blocking(move || {
+        validate_immutable_span_blocking(
+            &worktree_root,
+            &prior_commit,
+            &prior_tree,
+            &head,
+            &recorded_commits,
+        )
+    })
+    .await
+    .map_err(SpanError::Join)?
+}
+
 async fn derive_stable_submission_span_with_status_policy(
     basis: AssignmentGitBasis,
     allow_owned_index_entries: bool,
@@ -514,52 +534,18 @@ fn derive_span_blocking(
         let commit = info
             .object()
             .map_err(|error| SpanError::Open(error.to_string()))?;
-        let tree = commit
-            .tree()
-            .map_err(|error| SpanError::Open(error.to_string()))?;
-        let parents = commit
-            .parent_ids()
-            .map(|id| GitObjectId::parse(id.to_string()).map_err(SpanError::Model))
-            .collect::<Result<Vec<_>, _>>()?;
-        let subject = commit
-            .message()
-            .map_err(|error| SpanError::Open(error.to_string()))?
-            .summary()
-            .to_str()
-            .map_err(|error| SpanError::Open(error.to_string()))?
-            .to_owned();
-        let mut changes = std::collections::BTreeMap::new();
-        if parents.is_empty() {
-            collect_changes(&repository.empty_tree(), &tree, &mut changes)?;
-        } else {
-            for parent in commit.parent_ids() {
-                let parent_object = parent
-                    .object()
-                    .map_err(|error| SpanError::Open(error.to_string()))?;
-                let parent_commit = parent_object
-                    .try_into_commit()
-                    .map_err(|error| SpanError::Open(error.to_string()))?;
-                let parent_tree = parent_commit
-                    .tree()
-                    .map_err(|error| SpanError::Open(error.to_string()))?;
-                collect_changes(&parent_tree, &tree, &mut changes)?;
-            }
-        }
+        let derived = derive_commit_evidence(&repository, commit)?;
+        let changes = derived
+            .changes()
+            .iter()
+            .map(|change| (change.path().clone(), change.kind()))
+            .collect::<std::collections::BTreeMap<_, _>>();
         for changed_path in changes.keys() {
             if !basis.authorized_write_set().owns(changed_path) {
                 return Err(SpanError::OutOfScope(changed_path.clone()));
             }
         }
-        commits.push(DerivedCommit {
-            object_id: GitObjectId::parse(commit.id().to_string()).map_err(SpanError::Model)?,
-            tree_id: GitObjectId::parse(tree.id().to_string()).map_err(SpanError::Model)?,
-            parents,
-            subject,
-            changes: changes
-                .into_iter()
-                .map(|(path, kind)| DerivedPathChange::new(kind, path))
-                .collect(),
-        });
+        commits.push(derived);
     }
     if head_commit.id().to_string() != observed.head_commit().as_str() {
         return Err(SpanError::IdentityChanged("HEAD"));
@@ -567,6 +553,108 @@ fn derive_span_blocking(
     Ok(DerivedGitSpan {
         head: observed.head_commit().clone(),
         commits,
+    })
+}
+
+fn validate_immutable_span_blocking(
+    worktree_root: &Path,
+    prior_commit: &GitObjectId,
+    prior_tree: &GitObjectId,
+    head: &GitObjectId,
+    recorded_commits: &[DerivedCommit],
+) -> Result<Vec<DerivedCommit>, SpanError> {
+    let repository = gix::open_opts(
+        worktree_root,
+        gix::open::Options::isolated()
+            .strict_config(true)
+            .bail_if_untrusted(true),
+    )
+    .map_err(|error| SpanError::Open(error.to_string()))?;
+    let prior_id = gix::ObjectId::from_hex(prior_commit.as_str().as_bytes())
+        .map_err(|error| SpanError::Open(error.to_string()))?;
+    let prior = repository
+        .find_commit(prior_id)
+        .map_err(|error| SpanError::Open(error.to_string()))?;
+    let actual_prior_tree = prior
+        .tree_id()
+        .map_err(|error| SpanError::Open(error.to_string()))?;
+    if actual_prior_tree.to_string() != prior_tree.as_str() {
+        return Err(SpanError::IdentityChanged("recorded predecessor tree"));
+    }
+    if recorded_commits.is_empty() {
+        return Err(SpanError::EmptySpan);
+    }
+
+    let mut expected_parent = prior_commit.clone();
+    let mut actual_commits = Vec::with_capacity(recorded_commits.len());
+    for recorded in recorded_commits {
+        let object_id = gix::ObjectId::from_hex(recorded.object_id().as_str().as_bytes())
+            .map_err(|error| SpanError::Open(error.to_string()))?;
+        let commit = repository
+            .find_commit(object_id)
+            .map_err(|error| SpanError::Open(error.to_string()))?;
+        let actual = derive_commit_evidence(&repository, commit)?;
+        if &actual != recorded {
+            return Err(SpanError::IdentityChanged(
+                "recorded commit object, tree, parents, subject, or changed paths",
+            ));
+        }
+        if actual.parents().first() != Some(&expected_parent) {
+            return Err(SpanError::NonDescendant);
+        }
+        expected_parent = actual.object_id().clone();
+        actual_commits.push(actual);
+    }
+    if &expected_parent != head {
+        return Err(SpanError::IdentityChanged("recorded span head"));
+    }
+    Ok(actual_commits)
+}
+
+fn derive_commit_evidence(
+    repository: &gix::Repository,
+    commit: gix::Commit<'_>,
+) -> Result<DerivedCommit, SpanError> {
+    let tree = commit
+        .tree()
+        .map_err(|error| SpanError::Open(error.to_string()))?;
+    let parents = commit
+        .parent_ids()
+        .map(|id| GitObjectId::parse(id.to_string()).map_err(SpanError::Model))
+        .collect::<Result<Vec<_>, _>>()?;
+    let subject = commit
+        .message()
+        .map_err(|error| SpanError::Open(error.to_string()))?
+        .summary()
+        .to_str()
+        .map_err(|error| SpanError::Open(error.to_string()))?
+        .to_owned();
+    let mut changes = std::collections::BTreeMap::new();
+    if parents.is_empty() {
+        collect_changes(&repository.empty_tree(), &tree, &mut changes)?;
+    } else {
+        for parent in commit.parent_ids() {
+            let parent_object = parent
+                .object()
+                .map_err(|error| SpanError::Open(error.to_string()))?;
+            let parent_commit = parent_object
+                .try_into_commit()
+                .map_err(|error| SpanError::Open(error.to_string()))?;
+            let parent_tree = parent_commit
+                .tree()
+                .map_err(|error| SpanError::Open(error.to_string()))?;
+            collect_changes(&parent_tree, &tree, &mut changes)?;
+        }
+    }
+    Ok(DerivedCommit {
+        object_id: GitObjectId::parse(commit.id().to_string()).map_err(SpanError::Model)?,
+        tree_id: GitObjectId::parse(tree.id().to_string()).map_err(SpanError::Model)?,
+        parents,
+        subject,
+        changes: changes
+            .into_iter()
+            .map(|(path, kind)| DerivedPathChange::new(kind, path))
+            .collect(),
     })
 }
 

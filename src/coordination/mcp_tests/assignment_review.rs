@@ -632,6 +632,463 @@ async fn tampered_finalization_predecessor_rejects_rebuild_and_restart_atomicall
     std::fs::remove_dir_all(root).expect("restart cleanup");
 }
 
+#[tokio::test]
+async fn substituted_finalization_commit_with_forged_parent_rejects_rebuild_and_restart() {
+    let root = std::env::temp_dir().join(format!(
+        "pisct-finalization-object-parent-{}",
+        uuid::Uuid::now_v7()
+    ));
+    std::fs::create_dir_all(&root).expect("restart directory");
+    let database = root.join("coordination.db");
+    let policy = required_git_policy(
+        &["closure-git-integrity"],
+        &["worker", "reviewer", "coordinator"],
+        &[
+            "task_focused",
+            "cycle_unit",
+            "initiative_full",
+            "project_finalization",
+        ],
+    );
+    let (repository, service, workspace_id, project) =
+        submit_project_fixture_at_database(&policy, &database).await;
+    std::fs::write(
+        repository.canonical_path().join("Cargo.toml"),
+        "[package]\nname = \"closure-fixture\"\nversion = \"3.2.0\"\n",
+    )
+    .expect("initial version file");
+    repository.commit_all("establish project version");
+    let caller = caller_workspace(&repository.canonical_path()).await;
+    accept_planning_actions(&service, &workspace_id, &project, &caller).await;
+    let sprawl =
+        advance_to_sprawl_action(&repository, &service, &workspace_id, &project, &caller).await;
+    submit_completed_through_closed_front_door(&service, &sprawl, &caller)
+        .await
+        .expect("sprawl closure submission");
+    let finalization = service
+        .store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("project finalization");
+    let expected_predecessor = repository.head();
+    let different_predecessor = git(
+        &repository.canonical_path(),
+        &["rev-parse", &format!("{expected_predecessor}^")],
+    );
+    let finalization = service
+        .checkout_action(finalization, &caller)
+        .await
+        .expect("finalization checkout");
+    let result_manifest = "[package]\nname = \"closure-fixture\"\nversion = \"4.0.0\"\n";
+    std::fs::write(
+        repository.canonical_path().join("Cargo.toml"),
+        result_manifest,
+    )
+    .expect("major version change");
+    repository.commit_all("finalize major project version");
+    assert_eq!(
+        verify_outcome(&service, &finalization, None).await["state"],
+        "passed"
+    );
+    submit_completed_through_closed_front_door(&service, &finalization, &caller)
+        .await
+        .expect("project finalization submission");
+
+    git(
+        &repository.canonical_path(),
+        &[
+            "switch",
+            "-c",
+            "substituted-finalization",
+            &different_predecessor,
+        ],
+    );
+    std::fs::write(
+        repository.canonical_path().join("Cargo.toml"),
+        result_manifest,
+    )
+    .expect("substituted result manifest");
+    repository.commit_all("substituted finalization object");
+    let substituted_commit = repository.head();
+    let substituted_tree = git(
+        &repository.canonical_path(),
+        &["rev-parse", &format!("{substituted_commit}^{{tree}}")],
+    );
+    let substituted_blob = git(
+        &repository.canonical_path(),
+        &["rev-parse", &format!("{substituted_commit}:Cargo.toml")],
+    );
+    let substituted_change = git(
+        &repository.canonical_path(),
+        &[
+            "diff-tree",
+            "--no-commit-id",
+            "--name-status",
+            "-r",
+            &substituted_commit,
+            "--",
+            "Cargo.toml",
+        ],
+    );
+    let substituted_kind = substituted_change
+        .split_whitespace()
+        .next()
+        .expect("substituted Cargo change kind");
+    let changed_paths_json = serde_json::to_string(&serde_json::json!({
+        "subject": "substituted finalization object",
+        "changes": [{"kind": substituted_kind, "path": "Cargo.toml"}]
+    }))
+    .expect("substituted changed-path evidence");
+    assert_eq!(
+        git(
+            &repository.canonical_path(),
+            &["rev-parse", &format!("{substituted_commit}^")],
+        ),
+        different_predecessor
+    );
+    git(&repository.canonical_path(), &["switch", "main"]);
+
+    let connection = service.store.database.connect().expect("tamper connection");
+    let (span_id, _) = finalization_span_payload(&connection, &workspace_id).await;
+    let forged_parents = serde_json::to_string(&vec![
+        crate::coordination::domain::GitObjectId::parse(expected_predecessor.clone())
+            .expect("expected predecessor identity"),
+    ])
+    .expect("forged parents JSON");
+    connection
+        .sql_execute_batch(
+            "DROP TRIGGER coordination_git_events_no_update;
+             DROP TRIGGER coordination_closure_events_no_update;",
+        )
+        .await
+        .expect("drop immutable-row guards for tamper fixture");
+    connection
+        .sql_execute(
+            "UPDATE coordination_git_span_commits
+             SET commit_id = ?, tree_id = ?, parents_json = ?, changed_paths_json = ?
+             WHERE git_span_id = ? AND ordinal = 1",
+            vec![
+                Value::Text(substituted_commit.clone()),
+                Value::Text(substituted_tree.clone()),
+                Value::Text(forged_parents.clone()),
+                Value::Text(changed_paths_json.clone()),
+                Value::Text(span_id.clone()),
+            ],
+        )
+        .await
+        .expect("substitute persisted finalization commit");
+    connection
+        .sql_execute(
+            "UPDATE coordination_git_spans SET head_commit = ? WHERE git_span_id = ?",
+            vec![
+                Value::Text(substituted_commit.clone()),
+                Value::Text(span_id.clone()),
+            ],
+        )
+        .await
+        .expect("substitute persisted finalization head");
+    tamper_git_checkpoint_span(
+        &connection,
+        &span_id,
+        &substituted_commit,
+        &substituted_tree,
+        &forged_parents,
+        &changed_paths_json,
+    )
+    .await;
+    tamper_finalization_result_receipt(
+        &connection,
+        &workspace_id,
+        &substituted_commit,
+        &substituted_tree,
+        &substituted_blob,
+        result_manifest.as_bytes(),
+    )
+    .await;
+
+    let projection_before = service
+        .store
+        .git_projection_snapshot()
+        .await
+        .expect("tampered projection snapshot")
+        .canonical_bytes()
+        .expect("tampered projection bytes");
+    assert!(
+        service.store.rebuild_projections().await.is_err(),
+        "rebuild must reject a substituted object whose persisted parent was forged"
+    );
+    assert_eq!(
+        service
+            .store
+            .git_projection_snapshot()
+            .await
+            .expect("projection after rejected rebuild")
+            .canonical_bytes()
+            .expect("projection bytes after rejected rebuild"),
+        projection_before,
+        "object validation must fail before rebuilding any Git projection"
+    );
+    drop(connection);
+    drop(service);
+    assert!(
+        crate::coordination::store::CoordinationStore::open_isolated(&database)
+            .await
+            .is_err(),
+        "restart must reject the substituted object's actual parent"
+    );
+    drop(repository);
+    std::fs::remove_dir_all(root).expect("restart cleanup");
+}
+
+#[tokio::test]
+async fn multicommit_finalization_rejects_interior_tree_and_path_evidence_tamper() {
+    let policy = required_git_policy(
+        &["closure-git-integrity"],
+        &["worker", "reviewer", "coordinator"],
+        &[
+            "task_focused",
+            "cycle_unit",
+            "initiative_full",
+            "project_finalization",
+        ],
+    );
+    let (repository, service, workspace_id, project) = submit_project_fixture(&policy).await;
+    std::fs::write(
+        repository.canonical_path().join("Cargo.toml"),
+        "[package]\nname = \"closure-fixture\"\nversion = \"5.0.0\"\n",
+    )
+    .expect("initial version file");
+    std::fs::write(
+        repository.canonical_path().join("Cargo.lock"),
+        "version = 3\n",
+    )
+    .expect("initial lockfile");
+    repository.commit_all("establish project version");
+    let caller = caller_workspace(&repository.canonical_path()).await;
+    accept_planning_actions(&service, &workspace_id, &project, &caller).await;
+    let sprawl =
+        advance_to_sprawl_action(&repository, &service, &workspace_id, &project, &caller).await;
+    submit_completed_through_closed_front_door(&service, &sprawl, &caller)
+        .await
+        .expect("sprawl closure submission");
+    let finalization = service
+        .store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("project finalization");
+    let finalization = service
+        .checkout_action(finalization, &caller)
+        .await
+        .expect("finalization checkout");
+    std::fs::write(
+        repository.canonical_path().join("Cargo.lock"),
+        "version = 3\n# regenerated\n",
+    )
+    .expect("first finalization change");
+    repository.commit_all("refresh version lock metadata");
+    std::fs::write(
+        repository.canonical_path().join("Cargo.toml"),
+        "[package]\nname = \"closure-fixture\"\nversion = \"5.1.0\"\n",
+    )
+    .expect("second finalization change");
+    repository.commit_all("finalize minor project version");
+    assert_eq!(
+        verify_outcome(&service, &finalization, None).await["state"],
+        "passed"
+    );
+    submit_completed_through_closed_front_door(&service, &finalization, &caller)
+        .await
+        .expect("ordinary multi-commit finalization submission");
+
+    let connection = service.store.database.connect().expect("tamper connection");
+    let (span_id, _) = finalization_span_payload(&connection, &workspace_id).await;
+    let mut rows = connection
+        .sql_query(
+            "SELECT tree_id, changed_paths_json FROM coordination_git_span_commits
+             WHERE git_span_id = ? ORDER BY ordinal",
+            vec![Value::Text(span_id.clone())],
+        )
+        .await
+        .expect("multi-commit span query");
+    let first = rows
+        .next()
+        .await
+        .expect("first commit row")
+        .expect("first commit exists");
+    let first_payload = first.get::<String>(1).expect("first change payload");
+    let second = rows
+        .next()
+        .await
+        .expect("second commit row")
+        .expect("second commit exists");
+    let second_tree = second.get::<String>(0).expect("second commit tree");
+    let mut forged_payload = serde_json::from_str::<serde_json::Value>(&first_payload)
+        .expect("typed first change payload");
+    forged_payload["subject"] = serde_json::json!("forged interior evidence");
+    forged_payload["changes"][0]["kind"] = serde_json::json!("T");
+    connection
+        .sql_execute(
+            "UPDATE coordination_git_span_commits SET tree_id = ?, changed_paths_json = ?
+             WHERE git_span_id = ? AND ordinal = 1",
+            vec![
+                Value::Text(second_tree),
+                Value::Text(serde_json::to_string(&forged_payload).expect("forged payload JSON")),
+                Value::Text(span_id),
+            ],
+        )
+        .await
+        .expect("tamper interior tree and path evidence");
+    assert!(
+        service.store.rebuild_projections().await.is_err(),
+        "rebuild must reject coordinated interior tree and changed-path tampering"
+    );
+}
+
+async fn finalization_span_payload(
+    connection: &turso::Connection,
+    workspace_id: &WorkspaceId,
+) -> (String, String) {
+    let mut rows = connection
+        .sql_query(
+            "SELECT receipt.git_span_id, span_commit.changed_paths_json
+             FROM coordination_project_finalization_receipts AS receipt
+             JOIN coordination_git_span_commits AS span_commit
+               ON span_commit.git_span_id = receipt.git_span_id
+             WHERE receipt.workspace_id = ? AND receipt.current = 1
+             ORDER BY span_commit.ordinal LIMIT 1",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .expect("finalization span payload query");
+    let row = rows
+        .next()
+        .await
+        .expect("finalization span payload row")
+        .expect("finalization span payload exists");
+    (
+        row.get::<String>(0).expect("finalization span id"),
+        row.get::<String>(1).expect("finalization changed paths"),
+    )
+}
+
+async fn tamper_git_checkpoint_span(
+    connection: &turso::Connection,
+    span_id: &str,
+    commit_id: &str,
+    tree_id: &str,
+    parents_json: &str,
+    changed_paths_json: &str,
+) {
+    let mut rows = connection
+        .sql_query(
+            "SELECT sequence, content_json FROM coordination_git_events ORDER BY sequence",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("Git checkpoint query");
+    let mut updates = Vec::new();
+    while let Some(row) = rows.next().await.expect("Git checkpoint row") {
+        let sequence = row.get::<i64>(0).expect("Git checkpoint sequence");
+        let mut content = serde_json::from_str::<serde_json::Value>(
+            &row.get::<String>(1).expect("Git checkpoint content"),
+        )
+        .expect("typed Git checkpoint");
+        let mut changed = false;
+        for span in content["projection"]["tables"]["coordination_git_spans"]
+            .as_array_mut()
+            .expect("Git-span checkpoint rows")
+        {
+            if span[0]["value"].as_str() == Some(span_id) {
+                span[5]["value"] = serde_json::json!(commit_id);
+                changed = true;
+            }
+        }
+        for commit in content["projection"]["tables"]["coordination_git_span_commits"]
+            .as_array_mut()
+            .expect("Git-span-commit checkpoint rows")
+        {
+            if commit[0]["value"].as_str() == Some(span_id)
+                && commit[2]["value"].as_i64() == Some(1)
+            {
+                commit[3]["value"] = serde_json::json!(commit_id);
+                commit[4]["value"] = serde_json::json!(tree_id);
+                commit[5]["value"] = serde_json::json!(parents_json);
+                commit[6]["value"] = serde_json::json!(changed_paths_json);
+                changed = true;
+            }
+        }
+        if changed {
+            updates.push((
+                sequence,
+                serde_json::to_string(&content).expect("Git checkpoint JSON"),
+            ));
+        }
+    }
+    for (sequence, content) in updates {
+        connection
+            .sql_execute(
+                "UPDATE coordination_git_events SET content_json = ? WHERE sequence = ?",
+                vec![Value::Text(content), Value::Integer(sequence)],
+            )
+            .await
+            .expect("tamper Git checkpoint span");
+    }
+}
+
+async fn tamper_finalization_result_receipt(
+    connection: &turso::Connection,
+    workspace_id: &WorkspaceId,
+    result_commit: &str,
+    result_tree: &str,
+    result_blob: &str,
+    result_content: &[u8],
+) {
+    let mut rows = connection
+        .sql_query(
+            "SELECT sequence, payload_json FROM coordination_closure_events
+             WHERE workspace_id = ? AND kind = 'project_finalized'",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .expect("finalization event query");
+    let row = rows
+        .next()
+        .await
+        .expect("finalization event row")
+        .expect("finalization event exists");
+    let sequence = row.get::<i64>(0).expect("finalization event sequence");
+    let mut event = serde_json::from_str::<ClosureEvent>(
+        &row.get::<String>(1).expect("finalization event payload"),
+    )
+    .expect("typed finalization event");
+    let ClosureEvent::ProjectFinalized(receipt) = &mut event else {
+        panic!("queried event must be project finalization");
+    };
+    receipt.version_source.result_commit = result_commit.to_owned();
+    receipt.version_source.result_tree = result_tree.to_owned();
+    receipt.version_source.result_blob = result_blob.to_owned();
+    receipt.version_source.result_content_digest =
+        crate::coordination::sha256::digest_hex(result_content);
+    receipt.finalization_digest.clear();
+    receipt.finalization_digest = crate::coordination::sha256::digest_hex(
+        &serde_json::to_vec(&("project-finalization-receipt:v1", receipt.as_ref()))
+            .expect("tampered receipt digest input"),
+    );
+    let payload = serde_json::to_string(&event).expect("tampered event payload");
+    connection
+        .sql_execute(
+            "UPDATE coordination_closure_events SET payload_json = ?, command_digest = ?
+             WHERE sequence = ?",
+            vec![
+                Value::Text(payload.clone()),
+                Value::Text(crate::coordination::sha256::digest_hex(payload.as_bytes())),
+                Value::Integer(sequence),
+            ],
+        )
+        .await
+        .expect("tamper finalization result receipt");
+}
+
 #[test]
 fn closed_submit_admits_typed_cycle_cleanup_evidence() {
     serde_json::from_value::<FinalCoordinatorSubmitRequest>(serde_json::json!({

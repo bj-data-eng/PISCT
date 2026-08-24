@@ -15,6 +15,7 @@ use super::{
         SprawlSubmission, SprawlVerdict, VersionClassification, classify_version_transition,
     },
     domain::{GitObjectId, WorkspaceId},
+    git_span::{DerivedCommit, DerivedPathChange, validate_immutable_span},
     lifecycle::{ActionRecord, FrozenAssignmentContext, LifecycleError},
     path::{EntityKind, HierarchyPath},
     review_graph::ReviewDecisionFact,
@@ -786,6 +787,13 @@ struct FinalizationSpanEvidence {
     changed_paths: Vec<String>,
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredFinalizationCommitEvidence {
+    subject: String,
+    changes: Vec<DerivedPathChange>,
+}
+
 async fn finalization_span(
     connection: &Connection,
     action: &ActionRecord,
@@ -844,10 +852,9 @@ async fn read_finalization_span(
     let mut prior_tree = None;
     let mut worktree_root = None;
     let mut result_commit = None;
-    let mut result_tree = None;
     let mut expected_ordinal = 1_i64;
     let mut expected_parent = None;
-    let mut paths = BTreeSet::new();
+    let mut recorded_commits = Vec::new();
     while let Some(row) = rows.next().await? {
         let observed = row.get::<String>(0)?;
         if span_id.as_ref().is_some_and(|current| current != &observed) {
@@ -899,21 +906,17 @@ async fn read_finalization_span(
             ));
         }
         expected_parent = Some(commit.clone());
-        result_commit = Some(commit);
-        result_tree = Some(tree);
-        let value = serde_json::from_str::<serde_json::Value>(&row.get::<String>(9)?)
-            .map_err(|error| corrupt(format!("Git span payload is invalid: {error}")))?;
-        let changes = value
-            .get("changes")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| corrupt("Git span payload omitted changes"))?;
-        for change in changes {
-            let path = change
-                .get("path")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| corrupt("Git span change omitted path"))?;
-            paths.insert(path.to_owned());
-        }
+        result_commit = Some(commit.clone());
+        let evidence =
+            serde_json::from_str::<StoredFinalizationCommitEvidence>(&row.get::<String>(9)?)
+                .map_err(|error| corrupt(format!("Git span payload is invalid: {error}")))?;
+        recorded_commits.push(DerivedCommit::from_parts(
+            GitObjectId::parse(commit).map_err(corrupt)?,
+            GitObjectId::parse(tree).map_err(corrupt)?,
+            parents,
+            evidence.subject,
+            evidence.changes,
+        ));
     }
     let result_commit =
         result_commit.ok_or_else(|| corrupt("project finalization has no Git span"))?;
@@ -923,17 +926,44 @@ async fn read_finalization_span(
             "project finalization Git span head differs from its final commit",
         ));
     }
+    let span_id = span_id.ok_or_else(|| corrupt("project finalization has no Git span"))?;
+    let worktree_root = worktree_root
+        .ok_or_else(|| corrupt("project finalization has no Git worktree authority"))?;
+    let prior_commit =
+        prior_commit.ok_or_else(|| corrupt("project finalization has no Git predecessor"))?;
+    let prior_tree =
+        prior_tree.ok_or_else(|| corrupt("project finalization has no predecessor tree"))?;
+    let actual_commits = validate_immutable_span(
+        PathBuf::from(&worktree_root),
+        GitObjectId::parse(prior_commit.clone()).map_err(corrupt)?,
+        GitObjectId::parse(prior_tree.clone()).map_err(corrupt)?,
+        GitObjectId::parse(head_commit).map_err(corrupt)?,
+        recorded_commits,
+    )
+    .await
+    .map_err(corrupt)?;
+    let mut paths = BTreeSet::new();
+    for commit in &actual_commits {
+        paths.extend(
+            commit
+                .changes()
+                .iter()
+                .map(|change| change.path().as_str().to_owned()),
+        );
+    }
+    let result_tree = actual_commits
+        .last()
+        .ok_or_else(|| corrupt("project finalization has no Git span"))?
+        .tree_id()
+        .as_str()
+        .to_owned();
     Ok(FinalizationSpanEvidence {
-        span_id: span_id.ok_or_else(|| corrupt("project finalization has no Git span"))?,
-        worktree_root: worktree_root
-            .ok_or_else(|| corrupt("project finalization has no Git worktree authority"))?,
-        prior_commit: prior_commit
-            .ok_or_else(|| corrupt("project finalization has no Git predecessor"))?,
-        prior_tree: prior_tree
-            .ok_or_else(|| corrupt("project finalization has no predecessor tree"))?,
+        span_id,
+        worktree_root,
+        prior_commit,
+        prior_tree,
         result_commit,
-        result_tree: result_tree
-            .ok_or_else(|| corrupt("project finalization has no result tree"))?,
+        result_tree,
         changed_paths: paths.into_iter().collect(),
     })
 }
