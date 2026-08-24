@@ -10,7 +10,7 @@ use super::{
         CheckoutSelectionInput, CleanReviewReportInput, CoordinatorCreateRequest,
         MAX_AUTHORED_LIST_ITEMS, MAX_CONTROL_TEXT_BYTES, MAX_FINDING_DETAIL_BYTES,
         MAX_FINDING_SUMMARY_BYTES, MAX_PREDECESSOR_PUBLICATIONS, PlanningFindingInput,
-        PredecessorPublicationInput, SubmissionOutcomeInput,
+        PredecessorPublicationInput, SprawlVerdictInput, SubmissionOutcomeInput,
     },
     sha256,
 };
@@ -423,11 +423,23 @@ impl NormalizedCheckoutGuard {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "disposition", rename_all = "snake_case")]
 pub(super) enum NormalizedSubmissionOutcome {
-    Blocked { summary: String },
-    ReturnedAssignment { summary: String },
+    Blocked {
+        summary: String,
+    },
+    ReturnedAssignment {
+        summary: String,
+    },
     Completed,
-    Accepted { report_kind: ReviewReportKind },
-    ChangesRequested { report: NormalizedReviewReport },
+    Sprawl {
+        verdict: SprawlVerdictInput,
+        normalized_result: Vec<u8>,
+    },
+    Accepted {
+        report_kind: ReviewReportKind,
+    },
+    ChangesRequested {
+        report: NormalizedReviewReport,
+    },
 }
 
 impl NormalizedSubmissionOutcome {
@@ -440,6 +452,15 @@ impl NormalizedSubmissionOutcome {
                 summary: bounded_text("summary", input.summary, MAX_CONTROL_TEXT_BYTES)?,
             }),
             SubmissionOutcomeInput::Completed(_) => Ok(Self::Completed),
+            SubmissionOutcomeInput::Sprawl(input) => Ok(Self::Sprawl {
+                verdict: input.verdict,
+                normalized_result: bounded_text(
+                    "normalized_result",
+                    input.normalized_result,
+                    65_536,
+                )?
+                .into_bytes(),
+            }),
             SubmissionOutcomeInput::Accepted(input) => Ok(Self::Accepted {
                 report_kind: match input.report {
                     CleanReviewReportInput::Planning(_) => ReviewReportKind::Planning,

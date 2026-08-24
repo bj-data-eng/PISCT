@@ -114,7 +114,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x9f90_5b48_9375_7594,
+        0x4ab6_4b72_b077_b7f8,
         0x68b6_0419_3c8e_a2cc,
     ),
     expected_tool(
@@ -132,7 +132,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         true,
         false,
         true,
-        0x6ff0_cfab_dc0f_8476,
+        0xa0fa_20b2_cce5_17fa,
         0xa031_a1f6_8cfb_2faa,
     ),
     expected_tool(
@@ -168,7 +168,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         false,
         false,
-        0x5dc9_f716_57a0_704a,
+        0x24f8_00c8_b092_593b,
         0x51df_70a0_825f_1d82,
     ),
     expected_tool(
@@ -177,7 +177,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x871c_7648_1003_8b9c,
+        0x50de_a3fa_936c_8778,
         0x8a99_ac48_220f_1b59,
     ),
     expected_tool(
@@ -267,7 +267,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0xe166_c069_9ea7_9a83,
+        0x16ae_9e84_7ec8_1bd5,
         0x9382_d64d_2758_3f2a,
     ),
     expected_tool(
@@ -294,7 +294,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0xfe11_f51b_642a_9d51,
+        0x6b8a_a28c_8f8b_f353,
         0x97d0_1e4e_4260_a2c0,
     ),
 ];
@@ -599,6 +599,7 @@ pub(crate) fn validate_structured_review_shapes(tools_result: &Value) -> Result<
         .map_err(|error| format!("coordinator_submit schema encoding failed: {error}"))?;
     for marker in [
         "returned_assignment",
+        "report_with_escalations",
         "changes_requested",
         "task_generation",
         "revision_path",

@@ -957,6 +957,18 @@ impl CoordinationStore {
                         &payload,
                     )
                     .await?;
+                    let frozen =
+                        read_frozen_context(&transaction, &decision.bindings.assignment_id).await?;
+                    Box::pin(
+                        crate::coordination::closure_storage::record_planning_acceptance(
+                            &transaction,
+                            workspace_id,
+                            &decision.action,
+                            &frozen,
+                            &decision.result.review_report,
+                        ),
+                    )
+                    .await?;
                     Ok(decision.result)
                 }
                 SubmissionOutcome::Blocked | SubmissionOutcome::Completed => unreachable!(),

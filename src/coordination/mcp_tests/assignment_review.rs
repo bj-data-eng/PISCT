@@ -2,6 +2,538 @@ use std::collections::BTreeMap;
 
 use super::support::*;
 use super::*;
+use crate::coordination::role::{
+    AcceptedPlanningReferenceInput, PlanningResolutionTargetInput,
+    PlanningResolutionTargetKindInput,
+    control_contract::{
+        CompletedDisposition, CompletedSubmissionInput, SprawlDisposition, SprawlSubmissionInput,
+        SprawlVerdictInput,
+    },
+};
+
+#[tokio::test]
+async fn live_front_door_selects_and_submits_the_closure_protocol_in_order() {
+    let policy = required_git_policy(
+        &["closure-git-integrity"],
+        &["worker", "reviewer", "coordinator"],
+        &[
+            "task_focused",
+            "cycle_unit",
+            "initiative_full",
+            "project_finalization",
+        ],
+    );
+    let (repository, service, workspace_id, project) = submit_project_fixture(&policy).await;
+    let caller = caller_workspace(&repository.canonical_path()).await;
+    accept_planning_actions(&service, &workspace_id, &project, &caller).await;
+
+    let sprawl =
+        advance_to_sprawl_action(&repository, &service, &workspace_id, &project, &caller).await;
+    submit_completed_through_closed_front_door(&service, &sprawl, &caller)
+        .await
+        .expect("sprawl closure submission");
+
+    let finalization = service
+        .store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("project finalization");
+    assert_eq!(finalization.stage, LifecycleStage::ProjectFinalization);
+    let finalization = service
+        .checkout_action(finalization, &caller)
+        .await
+        .expect("finalization checkout");
+    std::fs::write(
+        repository.canonical_path().join("Cargo.toml"),
+        "[package]\nname = \"closure-fixture\"\nversion = \"1.0.1\"\n",
+    )
+    .expect("version file");
+    repository.commit_all("finalize project version");
+    assert_eq!(
+        verify_outcome(&service, &finalization, None).await["state"],
+        "passed"
+    );
+    submit_completed_through_closed_front_door(&service, &finalization, &caller)
+        .await
+        .expect("finalization submission");
+    let connection = service
+        .store
+        .database
+        .connect()
+        .expect("finalization state");
+    let mut finalization_rows = connection
+        .sql_query(
+            "SELECT state, invalidated_sequence FROM coordination_action_projection
+             WHERE workspace_id = ? AND target_path = ? AND generation = ?
+               AND lifecycle_stage = 'project_finalization'",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(finalization.path.clone()),
+                Value::Integer(i64::try_from(finalization.generation).expect("generation")),
+            ],
+        )
+        .await
+        .expect("finalization state query");
+    let finalization_row = finalization_rows
+        .next()
+        .await
+        .expect("finalization row")
+        .expect("finalization exists");
+    assert_eq!(
+        finalization_row.get::<String>(0).expect("state"),
+        "accepted"
+    );
+    assert_eq!(
+        finalization_row
+            .get::<Option<i64>>(1)
+            .expect("invalidation"),
+        None
+    );
+
+    let project_review = service
+        .store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("project review");
+    assert_eq!(project_review.stage, LifecycleStage::ProjectReview);
+
+    let closure_tables = [
+        ("coordination_closure_events", 10),
+        ("coordination_cycle_publication_receipts", 1),
+        ("coordination_cycle_cleanup_attempts", 1),
+        ("coordination_cycle_cleanup_receipts", 1),
+        ("coordination_sprawl_results", 1),
+        ("coordination_version_decisions", 1),
+        ("coordination_project_finalization_receipts", 1),
+    ];
+    for (table, expected) in closure_tables {
+        assert_eq!(
+            table_count(&service.store, table).await,
+            expected,
+            "{table}"
+        );
+    }
+    service
+        .store
+        .rebuild_projections()
+        .await
+        .expect("typed closure projection rebuild");
+    for (table, expected) in closure_tables {
+        assert_eq!(
+            table_count(&service.store, table).await,
+            expected,
+            "rebuilt {table}"
+        );
+    }
+    service
+        .store
+        .purge_workspace(&workspace_id)
+        .await
+        .expect("typed closure purge");
+    for (table, _) in closure_tables {
+        assert_eq!(
+            table_count(&service.store, table).await,
+            0,
+            "purged {table}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn live_front_door_persists_sprawl_escalation_and_exact_planning_resolution() {
+    let policy = required_git_policy(
+        &["closure-git-integrity"],
+        &["worker", "reviewer", "coordinator"],
+        &[
+            "task_focused",
+            "cycle_unit",
+            "initiative_full",
+            "project_finalization",
+        ],
+    );
+    let (repository, service, workspace_id, project) = submit_project_fixture(&policy).await;
+    let caller = caller_workspace(&repository.canonical_path()).await;
+    accept_planning_actions(&service, &workspace_id, &project, &caller).await;
+    let sprawl =
+        advance_to_sprawl_action(&repository, &service, &workspace_id, &project, &caller).await;
+    let git_spans_before = table_count(&service.store, "coordination_git_spans").await;
+    let receipt = service
+        .submit_closed(
+            FinalCoordinatorSubmitRequest {
+                path: sprawl.path.clone(),
+                session_id: None,
+                generation: sprawl.generation,
+                context_digest: sprawl.context_digest.clone(),
+                outcome: SubmissionOutcomeInput::Sprawl(SprawlSubmissionInput {
+                    disposition: SprawlDisposition::Sprawl,
+                    verdict: SprawlVerdictInput::ReportWithEscalations,
+                    normalized_result:
+                        r#"{"verdict":"report_with_escalations","summary":"split follow-up"}"#
+                            .into(),
+                }),
+            },
+            &caller,
+        )
+        .await
+        .expect("sprawl escalation submission");
+    assert_eq!(receipt.outcome, SubmissionDisposition::ReturnedAssignment);
+    assert!(matches!(
+        service.store.next_action(&workspace_id, &project).await,
+        Err(LifecycleError::NoEligibleAction(_))
+    ));
+
+    let connection = service.store.database.connect().expect("closure read");
+    let mut rows = connection
+        .sql_query(
+            "SELECT result_id, result_digest FROM coordination_sprawl_results
+             WHERE workspace_id = ? AND initiative_path = ? AND current = 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(sprawl.path.clone()),
+            ],
+        )
+        .await
+        .expect("sprawl result query");
+    let row = rows
+        .next()
+        .await
+        .expect("sprawl row")
+        .expect("sprawl result exists");
+    let source_evidence_id = row.get::<String>(0).expect("result id");
+    let source_evidence_digest = row.get::<String>(1).expect("result digest");
+    drop(rows);
+    drop(connection);
+
+    let planning_context =
+        planning_context_for_caller(&service, &workspace_id, &project, &caller).await;
+    let revisions = prepare_revised_document_snapshot(
+        &service,
+        &caller,
+        &workspace_id,
+        &project,
+        &sprawl.path,
+        "Split the escalated follow-up into a revised initiative generation.",
+    )
+    .await;
+    let planning_session = service
+        .store
+        .planning_session_view(&workspace_id, &project)
+        .await
+        .expect("planning session readback")
+        .expect("active planning session");
+    service
+        .publish(
+            CoordinatorPublishRequest {
+                command: CoordinatorPublishOperation::PlanningSnapshot {
+                    path: project.to_string(),
+                    session_id: planning_context.authorization.session_id,
+                    generation: planning_context.authorization.generation,
+                    context_digest: planning_context.authorization.context_digest,
+                    repository_basis_digest: planning_session.repository_basis_digest,
+                    revisions,
+                },
+            },
+            &caller,
+        )
+        .await
+        .expect("replacement planning publication");
+    accept_planning_actions(&service, &workspace_id, &project, &caller).await;
+
+    let connection = service.store.database.connect().expect("closure read");
+    let mut planning_rows = connection
+        .sql_query(
+            "SELECT payload_json FROM coordination_closure_events
+             WHERE workspace_id = ? AND kind = 'planning_accepted' ORDER BY sequence DESC LIMIT 1",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .expect("accepted planning query");
+    let planning_event = serde_json::from_str::<crate::coordination::closure::ClosureEvent>(
+        &planning_rows
+            .next()
+            .await
+            .expect("planning row")
+            .expect("accepted planning exists")
+            .get::<String>(0)
+            .expect("planning payload"),
+    )
+    .expect("accepted planning event");
+    let crate::coordination::closure::ClosureEvent::PlanningAccepted(planning) = planning_event
+    else {
+        panic!("planning query returned a different event")
+    };
+    let exact_planning = AcceptedPlanningReferenceInput {
+        project_path: planning.project_path.clone(),
+        project_generation: planning.project_generation,
+        snapshot_id: planning.snapshot_id.clone(),
+        snapshot_digest: planning.snapshot_digest.clone(),
+        review_receipt_id: planning.review_receipt_id.clone(),
+        review_receipt_digest: planning.review_receipt_digest.clone(),
+    };
+    let operation = CoordinatorPublishOperation::PlanningResolution {
+        path: project.to_string(),
+        link_id: "live-escalation-resolution".into(),
+        planning: exact_planning,
+        source_evidence_id,
+        source_evidence_digest,
+        targets: vec![PlanningResolutionTargetInput {
+            path: sprawl.path.clone(),
+            generation: 2,
+            target_kind: PlanningResolutionTargetKindInput::Changed,
+        }],
+    };
+    let first = service
+        .publish(
+            CoordinatorPublishRequest {
+                command: operation.clone(),
+            },
+            &caller,
+        )
+        .await
+        .expect("planning resolution");
+    let retry = service
+        .publish(CoordinatorPublishRequest { command: operation }, &caller)
+        .await
+        .expect("planning resolution retry");
+    assert_eq!(first, retry);
+    assert_eq!(
+        table_count(&service.store, "coordination_planning_resolution_links").await,
+        1
+    );
+    let events_before_stale = table_count(&service.store, "coordination_closure_events").await;
+    let stale = service
+        .publish(
+            CoordinatorPublishRequest {
+                command: CoordinatorPublishOperation::PlanningResolution {
+                    path: project.to_string(),
+                    link_id: "stale-live-resolution".into(),
+                    planning: AcceptedPlanningReferenceInput {
+                        project_path: planning.project_path,
+                        project_generation: planning.project_generation,
+                        snapshot_id: planning.snapshot_id,
+                        snapshot_digest: format!("sha256:{}", "f".repeat(64)),
+                        review_receipt_id: planning.review_receipt_id,
+                        review_receipt_digest: planning.review_receipt_digest,
+                    },
+                    source_evidence_id: "unrelated".into(),
+                    source_evidence_digest: format!("sha256:{}", "e".repeat(64)),
+                    targets: vec![PlanningResolutionTargetInput {
+                        path: sprawl.path.clone(),
+                        generation: 2,
+                        target_kind: PlanningResolutionTargetKindInput::Changed,
+                    }],
+                },
+            },
+            &caller,
+        )
+        .await;
+    assert!(stale.is_err());
+    assert_eq!(
+        table_count(&service.store, "coordination_closure_events").await,
+        events_before_stale
+    );
+    assert_eq!(
+        table_count(&service.store, "coordination_git_spans").await,
+        git_spans_before
+    );
+
+    service
+        .store
+        .rebuild_projections()
+        .await
+        .expect("sprawl resolution rebuild");
+    assert_eq!(
+        table_count(&service.store, "coordination_planning_resolution_links").await,
+        1
+    );
+    service
+        .store
+        .purge_workspace(&workspace_id)
+        .await
+        .expect("sprawl resolution purge");
+    assert_eq!(
+        table_count(&service.store, "coordination_planning_resolution_links").await,
+        0
+    );
+}
+
+async fn advance_to_sprawl_action(
+    repository: &SubmitRepository,
+    service: &CoordinationService,
+    workspace_id: &WorkspaceId,
+    project: &HierarchyPath,
+    caller: &CallerWorkspace,
+) -> AssignmentView {
+    let worker = service
+        .store
+        .next_action(workspace_id, project)
+        .await
+        .expect("implementation");
+    let worker = service
+        .checkout_action(worker, caller)
+        .await
+        .expect("checkout");
+    repository.commit_source_change();
+    assert_eq!(
+        verify_outcome(service, &worker, None).await["state"],
+        "passed"
+    );
+    submit_outcome(service, &worker, SubmissionOutcome::Completed)
+        .await
+        .expect("implementation completion");
+
+    for expected in [
+        LifecycleStage::TaskReview,
+        LifecycleStage::HolisticCycleReview,
+    ] {
+        let review = service
+            .store
+            .next_action(workspace_id, project)
+            .await
+            .expect("review action");
+        assert_eq!(review.stage, expected);
+        let review = service
+            .checkout_action(review, caller)
+            .await
+            .expect("checkout");
+        assert_eq!(
+            verify_outcome(service, &review, None).await["state"],
+            "passed"
+        );
+        service
+            .store
+            .transition_boundary_review_accepted_closed(
+                workspace_id,
+                &HierarchyPath::parse(&review.path).expect("review path"),
+                review.generation,
+                &ContextDigest::parse(&review.context_digest).expect("review context"),
+                usize::MAX,
+            )
+            .await
+            .expect("review acceptance");
+    }
+
+    for expected in [
+        LifecycleStage::CyclePublication,
+        LifecycleStage::CycleCleanup,
+    ] {
+        let action = service
+            .store
+            .next_action(workspace_id, project)
+            .await
+            .expect("cycle closure action");
+        assert_eq!(action.stage, expected);
+        let action = service
+            .checkout_action(action, caller)
+            .await
+            .expect("checkout");
+        let verification = verify_outcome(service, &action, None).await;
+        assert!(matches!(
+            verification["state"].as_str(),
+            Some("passed" | "incomplete")
+        ));
+        if expected == LifecycleStage::CyclePublication {
+            let prepared = service
+                .publish(
+                    CoordinatorPublishRequest {
+                        command: CoordinatorPublishOperation::PublicationPrepare {
+                            path: action.path.clone(),
+                            target: PublicationTargetInput::Fsck,
+                            snapshot_digest: action.planning_snapshot_digest.clone(),
+                        },
+                    },
+                    caller,
+                )
+                .await
+                .expect("publication prepare")
+                .publication_preparation
+                .expect("publication preparation");
+            service
+                .publish(
+                    CoordinatorPublishRequest {
+                        command: CoordinatorPublishOperation::PublicationAttestation {
+                            path: action.path.clone(),
+                            target: PublicationTargetInput::Fsck,
+                            snapshot_digest: action.planning_snapshot_digest.clone(),
+                            expected_head: prepared.expected_head,
+                            prepared_operation_digest: prepared.prepared_operation_digest,
+                            one_use_proof: "cycle-publication-readback".into(),
+                        },
+                    },
+                    caller,
+                )
+                .await
+                .expect("publication attestation");
+        }
+        submit_completed_through_closed_front_door(service, &action, caller)
+            .await
+            .expect("cycle closure submission");
+    }
+
+    let initiative = service
+        .store
+        .next_action(workspace_id, project)
+        .await
+        .expect("initiative correctness");
+    assert_eq!(initiative.stage, LifecycleStage::InitiativeReview);
+    let initiative = service
+        .checkout_action(initiative, caller)
+        .await
+        .expect("initiative checkout");
+    assert_eq!(
+        verify_outcome(service, &initiative, None).await["state"],
+        "passed"
+    );
+    service
+        .store
+        .transition_boundary_review_accepted_closed(
+            workspace_id,
+            &HierarchyPath::parse(&initiative.path).expect("initiative path"),
+            initiative.generation,
+            &ContextDigest::parse(&initiative.context_digest).expect("initiative context"),
+            usize::MAX,
+        )
+        .await
+        .expect("initiative correctness acceptance");
+
+    let sprawl = service
+        .store
+        .next_action(workspace_id, project)
+        .await
+        .expect("sprawl review");
+    assert_eq!(sprawl.stage, LifecycleStage::SprawlReview);
+    let sprawl = service
+        .checkout_action(sprawl, caller)
+        .await
+        .expect("sprawl checkout");
+    let verification = verify_outcome(service, &sprawl, None).await;
+    assert!(matches!(
+        verification["state"].as_str(),
+        Some("passed" | "incomplete")
+    ));
+    sprawl
+}
+
+async fn submit_completed_through_closed_front_door(
+    service: &CoordinationService,
+    assignment: &AssignmentView,
+    caller: &CallerWorkspace,
+) -> Result<SubmissionReceipt, ToolError> {
+    service
+        .submit_closed(
+            FinalCoordinatorSubmitRequest {
+                path: assignment.path.clone(),
+                session_id: None,
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
+                outcome: SubmissionOutcomeInput::Completed(CompletedSubmissionInput {
+                    disposition: CompletedDisposition::Completed,
+                }),
+            },
+            caller,
+        )
+        .await
+}
 use crate::coordination::{
     issues::NormalizedIssueCreate,
     role::{

@@ -26,10 +26,10 @@ use super::{
         direct_reopen_contract::{CoordinatorReopenRequest, CoordinatorReopenResult},
     },
     role_tests::{
-        PolicyRepository, checkout_lifecycle_action, complete_project,
-        lifecycle_store_isolated_with_task_count, lifecycle_store_with_task_count_and_dependencies,
-        lifecycle_unstarted_store_from, record_passed_lifecycle_verification_with_id,
-        return_lifecycle_action,
+        PolicyRepository, checkout_lifecycle_action, checkout_verified_lifecycle_action,
+        complete_project, lifecycle_store_isolated_with_task_count,
+        lifecycle_store_with_task_count_and_dependencies, lifecycle_unstarted_store_from,
+        record_passed_lifecycle_verification_with_id, return_lifecycle_action,
     },
     sequence::AuthoredSequenceEdits,
     sha256,
@@ -37,6 +37,7 @@ use super::{
     transaction_boundary::{
         InterruptionPoint, MutationClassification, StoreSql as _, with_interruption,
     },
+    workflow::LifecycleStage,
 };
 
 async fn publish_guarded_planning_snapshot(
@@ -707,7 +708,15 @@ async fn reseeded_review_action_id(
         let action = super::lifecycle::read_action(&connection, &row.action_id)
             .await
             .expect("reseeded action");
-        if action.action == StoredActionKind::Review {
+        if action.action == StoredActionKind::Review
+            && matches!(
+                action.stage,
+                LifecycleStage::TaskReview
+                    | LifecycleStage::HolisticCycleReview
+                    | LifecycleStage::InitiativeReview
+                    | LifecycleStage::ProjectReview
+            )
+        {
             matches.push(row.action_id.clone());
         }
     }
@@ -1529,6 +1538,48 @@ pub(super) mod reclosure {
             .0
     }
 
+    async fn accept_closure_action(
+        store: &CoordinationStore,
+        workspace: &WorkspaceId,
+        repository: &PolicyRepository,
+        path: &HierarchyPath,
+        ordinal: usize,
+    ) {
+        let action = store
+            .next_action(workspace, path)
+            .await
+            .expect("fresh closure action");
+        assert_ne!(action.action, StoredActionKind::Implement);
+        let context = checkout_verified_lifecycle_action(
+            store,
+            workspace,
+            repository,
+            action.clone(),
+            ordinal,
+        )
+        .await;
+        store
+            .transition_assignment(
+                workspace,
+                path,
+                action.generation,
+                &context,
+                SubmissionOutcome::Completed,
+            )
+            .await
+            .expect("complete fresh closure action");
+        store
+            .transition_assignment(
+                workspace,
+                path,
+                action.generation,
+                &context,
+                SubmissionOutcome::Accepted,
+            )
+            .await
+            .expect("accept fresh closure action");
+    }
+
     #[tokio::test]
     async fn reclosure_waits_for_fresh_changed_child_receipts() {
         let (store, workspace, project, repository, actor) = completed_fixture(2).await;
@@ -1621,12 +1672,16 @@ pub(super) mod reclosure {
         complete_implementation(&store, &workspace, &repository, &task, 2_101).await;
         accept_review(&store, &workspace, &repository, &task, 2_102).await;
         accept_review(&store, &workspace, &repository, &cycle, 2_103).await;
-        accept_review(&store, &workspace, &repository, &initiative, 2_104).await;
+        accept_closure_action(&store, &workspace, &repository, &cycle, 2_104).await;
+        accept_closure_action(&store, &workspace, &repository, &cycle, 2_105).await;
+        accept_review(&store, &workspace, &repository, &initiative, 2_106).await;
+        accept_closure_action(&store, &workspace, &repository, &initiative, 2_107).await;
+        accept_closure_action(&store, &workspace, &repository, &project, 2_108).await;
         assert!(matches!(
             store.next_action(&workspace, &project).await,
             Ok(action) if action.action == StoredActionKind::Review
         ));
-        accept_review(&store, &workspace, &repository, &project, 2_105).await;
+        accept_review(&store, &workspace, &repository, &project, 2_109).await;
 
         let generation = store
             .next_action(&workspace, &project)
@@ -1634,7 +1689,7 @@ pub(super) mod reclosure {
             .expect("generation after fresh project review");
         assert_eq!(generation.action, StoredActionKind::Generate);
         let generation_context =
-            checkout_lifecycle_action(&store, &repository, generation.clone(), 2_106).await;
+            checkout_lifecycle_action(&store, &repository, generation.clone(), 2_110).await;
         store
             .transition_assignment(
                 &workspace,
@@ -1792,12 +1847,14 @@ pub(super) mod reclosure {
         assert_eq!(initiative_review.target_path, initiative);
         assert_eq!(initiative_review.action, StoredActionKind::Review);
         accept_review(&store, &workspace, &repository, &initiative, 2_201).await;
+        accept_closure_action(&store, &workspace, &repository, &initiative, 2_202).await;
+        accept_closure_action(&store, &workspace, &repository, &project, 2_203).await;
         assert!(matches!(
             store.next_action(&workspace, &project).await,
             Ok(action)
                 if action.target_path == project && action.action == StoredActionKind::Review
         ));
-        accept_review(&store, &workspace, &repository, &project, 2_202).await;
+        accept_review(&store, &workspace, &repository, &project, 2_204).await;
 
         let generation = store
             .next_action(&workspace, &project)
@@ -1805,7 +1862,7 @@ pub(super) mod reclosure {
             .expect("generation after sequence-only initiative and project review");
         assert_eq!(generation.action, StoredActionKind::Generate);
         let generation_context =
-            checkout_lifecycle_action(&store, &repository, generation.clone(), 2_203).await;
+            checkout_lifecycle_action(&store, &repository, generation.clone(), 2_205).await;
         store
             .transition_assignment(
                 &workspace,

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use turso::{Connection, Rows, Value, transaction::Transaction};
@@ -1084,18 +1084,34 @@ async fn validate_historical_closure_authority(
         ));
     }
 
-    let mut expected_reseeded = expected_actions
-        .iter()
-        .map(|action| {
-            Ok((
-                action.path.clone(),
-                action.generation.checked_add(1).ok_or_else(|| {
-                    corrupt(event_sequence, "direct reopen action generation overflow")
-                })?,
-                Vec::<String>::new(),
-            ))
-        })
-        .collect::<Result<Vec<_>, CoordinationStoreError>>()?;
+    let mut reserved_generations = BTreeMap::<(String, String), u64>::new();
+    let mut expected_reseeded = Vec::with_capacity(expected_actions.len());
+    for action in &expected_actions {
+        let key = (action.path.clone(), action.action_kind.clone());
+        let generation = if let Some(previous) = reserved_generations.get(&key) {
+            previous.checked_add(1).ok_or_else(|| {
+                corrupt(event_sequence, "direct reopen action generation overflow")
+            })?
+        } else {
+            let current = scalar_u64(
+                connection,
+                "SELECT COALESCE(MAX(generation), 0)
+                 FROM coordination_action_projection
+                 WHERE workspace_id = ? AND target_path = ? AND action_kind = ?",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(action.path.clone()),
+                    Value::Text(action.action_kind.clone()),
+                ],
+            )
+            .await?;
+            current.checked_add(1).ok_or_else(|| {
+                corrupt(event_sequence, "direct reopen action generation overflow")
+            })?
+        };
+        reserved_generations.insert(key, generation);
+        expected_reseeded.push((action.path.clone(), generation, Vec::<String>::new()));
+    }
     expected_reseeded.sort();
     let mut observed_reseeded = receipt
         .result()

@@ -704,100 +704,6 @@ const PRODUCTION_STAGES: &[AuthoredStageDefinition] = &[
         false,
     ),
     stage(
-        LifecycleStage::InitiativeReview,
-        LifecycleStage::Implementation,
-        EnginePrimitive::BoundaryReview,
-        action(
-            Activation::AcceptedPlanningSnapshot,
-            TargetSelector::EveryInitiative,
-            CoordinationRole::Reviewer,
-            ActionKind::Review,
-            7,
-            DependencySelector::DescendantCycles,
-        ),
-        PROFILE_INITIATIVE_FULL,
-        PLANNING_UPDATE,
-        ReviewKind::Boundary,
-        SubmissionPolicy::NormalRelease,
-        InvalidationClass::Boundary,
-        false,
-    ),
-    stage(
-        LifecycleStage::ProjectReview,
-        LifecycleStage::Implementation,
-        EnginePrimitive::BoundaryReview,
-        action(
-            Activation::AcceptedPlanningSnapshot,
-            TargetSelector::Project,
-            CoordinationRole::Reviewer,
-            ActionKind::Review,
-            8,
-            DependencySelector::DescendantInitiatives,
-        ),
-        PROFILE_PROJECT_FINALIZATION,
-        PLANNING_UPDATE,
-        ReviewKind::Boundary,
-        SubmissionPolicy::NormalRelease,
-        InvalidationClass::Boundary,
-        false,
-    ),
-    stage(
-        LifecycleStage::GeneratedPlanningSnapshot,
-        LifecycleStage::GeneratedPlanningSnapshot,
-        EnginePrimitive::PlanningGeneration,
-        action(
-            Activation::AcceptedPlanningSnapshot,
-            TargetSelector::Project,
-            CoordinationRole::Coordinator,
-            ActionKind::Generate,
-            9,
-            DependencySelector::ProjectBoundary,
-        ),
-        PROFILE_PROJECT_FINALIZATION,
-        PLANNING_UPDATE,
-        ReviewKind::None,
-        SubmissionPolicy::GeneratedPlanningCompletion,
-        InvalidationClass::Generation,
-        false,
-    ),
-    stage(
-        LifecycleStage::AuthorizedPublication,
-        LifecycleStage::AuthorizedPublication,
-        EnginePrimitive::Publication,
-        action(
-            Activation::AcceptedPlanningSnapshot,
-            TargetSelector::Project,
-            CoordinationRole::Coordinator,
-            ActionKind::Publish,
-            10,
-            DependencySelector::ProjectBoundary,
-        ),
-        PROFILE_PROJECT_FINALIZATION,
-        PLANNING_UPDATE,
-        ReviewKind::None,
-        SubmissionPolicy::PublicationCompletion,
-        InvalidationClass::Publication,
-        false,
-    ),
-    stage(
-        LifecycleStage::Complete,
-        LifecycleStage::Complete,
-        EnginePrimitive::Terminal,
-        None,
-        PROFILE_NONE,
-        NO_CAPABILITIES,
-        ReviewKind::None,
-        SubmissionPolicy::Terminal,
-        InvalidationClass::None,
-        true,
-    ),
-];
-
-// These rows are the reusable closure protocols consumed by the closure reducer. They are
-// validated with every compiled workflow, while role-action projection activation remains a
-// separate integration boundary.
-const CLOSURE_PROTOCOL_STAGES: &[AuthoredStageDefinition] = &[
-    stage(
         LifecycleStage::CyclePublication,
         LifecycleStage::Implementation,
         EnginePrimitive::Publication,
@@ -875,7 +781,7 @@ const CLOSURE_PROTOCOL_STAGES: &[AuthoredStageDefinition] = &[
     ),
     stage(
         LifecycleStage::ProjectFinalization,
-        LifecycleStage::ProjectFinalization,
+        LifecycleStage::Implementation,
         EnginePrimitive::Finalization,
         action(
             Activation::ProjectClosureSatisfied,
@@ -894,7 +800,7 @@ const CLOSURE_PROTOCOL_STAGES: &[AuthoredStageDefinition] = &[
     ),
     stage(
         LifecycleStage::ProjectReview,
-        LifecycleStage::ProjectReview,
+        LifecycleStage::Implementation,
         EnginePrimitive::BoundaryReview,
         action(
             Activation::FinalizationAccepted,
@@ -910,6 +816,56 @@ const CLOSURE_PROTOCOL_STAGES: &[AuthoredStageDefinition] = &[
         SubmissionPolicy::NormalRelease,
         InvalidationClass::Boundary,
         false,
+    ),
+    stage(
+        LifecycleStage::GeneratedPlanningSnapshot,
+        LifecycleStage::GeneratedPlanningSnapshot,
+        EnginePrimitive::PlanningGeneration,
+        action(
+            Activation::AcceptedPlanningSnapshot,
+            TargetSelector::Project,
+            CoordinationRole::Coordinator,
+            ActionKind::Generate,
+            110,
+            DependencySelector::ProjectBoundary,
+        ),
+        PROFILE_PROJECT_FINALIZATION,
+        PLANNING_UPDATE,
+        ReviewKind::None,
+        SubmissionPolicy::GeneratedPlanningCompletion,
+        InvalidationClass::Generation,
+        false,
+    ),
+    stage(
+        LifecycleStage::AuthorizedPublication,
+        LifecycleStage::AuthorizedPublication,
+        EnginePrimitive::Publication,
+        action(
+            Activation::AcceptedPlanningSnapshot,
+            TargetSelector::Project,
+            CoordinationRole::Coordinator,
+            ActionKind::Publish,
+            120,
+            DependencySelector::ProjectBoundary,
+        ),
+        PROFILE_PROJECT_FINALIZATION,
+        PLANNING_UPDATE,
+        ReviewKind::None,
+        SubmissionPolicy::PublicationCompletion,
+        InvalidationClass::Publication,
+        false,
+    ),
+    stage(
+        LifecycleStage::Complete,
+        LifecycleStage::Complete,
+        EnginePrimitive::Terminal,
+        None,
+        PROFILE_NONE,
+        NO_CAPABILITIES,
+        ReviewKind::None,
+        SubmissionPolicy::Terminal,
+        InvalidationClass::None,
+        true,
     ),
 ];
 
@@ -1491,8 +1447,6 @@ impl WorkflowDefinition {
             "invalidation-policy",
             INVALIDATION_POLICIES.iter().map(|row| row.id.as_str()),
         )?;
-        validate_closure_protocol_rows()?;
-
         let mut authored_ids = BTreeSet::new();
         let mut stages = Vec::with_capacity(authored_stages.len());
         for authored in authored_stages {
@@ -2121,61 +2075,6 @@ fn resolve_invalidation_policy(
             kind: "invalidation-policy",
             stage: policy.as_str().to_owned(),
         })
-}
-
-fn validate_closure_protocol_rows() -> Result<(), WorkflowDefinitionError> {
-    for authored in CLOSURE_PROTOCOL_STAGES {
-        let stage = DefinitionStageId::from_authored(authored.stage).ok_or_else(|| {
-            WorkflowDefinitionError::Identity {
-                kind: "closure-stage",
-                value: authored.stage.as_str().to_owned(),
-            }
-        })?;
-        let active_project_stage =
-            normalize_stage_reference(authored.active_project_stage, "closure-active-project")?;
-        resolve_profile(authored.verification_profile)?;
-        for capability in authored.capabilities {
-            resolve_capability(*capability)?;
-        }
-        let review_kind = resolve_review_protocol(authored.review_protocol)?;
-        let submission_policy = resolve_submission_policy(authored.submission_policy_id)?;
-        let invalidation_class = resolve_invalidation_policy(authored.invalidation_policy)?;
-        if review_kind != authored.review_kind
-            || submission_policy != authored.submission_policy
-            || invalidation_class != authored.invalidation_class
-        {
-            return Err(WorkflowDefinitionError::Authority(
-                authored.stage.as_str().to_owned(),
-            ));
-        }
-        let action = authored
-            .action
-            .ok_or_else(|| WorkflowDefinitionError::Authority(stage.as_str().to_owned()))?;
-        if resolve_prerequisite(action.prerequisite)? != action.dependency_selector {
-            return Err(WorkflowDefinitionError::Action {
-                stage: authored.stage.as_str().to_owned(),
-                reason: "prerequisite selector conflicts with its declaration",
-            });
-        }
-        let definition = StageDefinition {
-            stage,
-            active_project_stage,
-            engine_primitive: authored.engine_primitive,
-            action: authored.action,
-            verification_profile: authored.verification_profile,
-            capabilities: authored.capabilities,
-            review_protocol: authored.review_protocol,
-            review_kind,
-            submission_policy_id: authored.submission_policy_id,
-            submission_policy,
-            invalidation_policy: authored.invalidation_policy,
-            invalidation_class,
-            terminal: authored.terminal,
-        };
-        validate_authority(&definition)?;
-        validate_action(&definition, action)?;
-    }
-    Ok(())
 }
 
 fn normalize_stage_reference(
@@ -3143,7 +3042,7 @@ static ACTIVE_WORKFLOW: OnceLock<Result<WorkflowDefinition, WorkflowDefinitionEr
 #[cfg(test)]
 pub(super) fn declarative_consumer_fixture(include_boundary_stage: bool) -> WorkflowDefinition {
     let fixture_stage = AuthoredStageId::new("fixture_boundary_review");
-    let mut stages = vec![PRODUCTION_STAGES[3], PRODUCTION_STAGES[10]];
+    let mut stages = vec![PRODUCTION_STAGES[3], PRODUCTION_STAGES[14]];
     let implementation_destination = if include_boundary_stage {
         stages.insert(
             1,
@@ -3246,7 +3145,7 @@ mod tests {
     fn two_stage_authored_fixture() -> AuthoredFixture {
         AuthoredFixture {
             definition_id: "fixture_v1",
-            stages: vec![PRODUCTION_STAGES[1], PRODUCTION_STAGES[10]],
+            stages: vec![PRODUCTION_STAGES[1], PRODUCTION_STAGES[14]],
             transitions: vec![
                 route(
                     TransitionSource::Unstarted,
@@ -3275,7 +3174,7 @@ mod tests {
     fn action_authored_fixture() -> AuthoredFixture {
         AuthoredFixture {
             definition_id: "action_fixture_v1",
-            stages: vec![PRODUCTION_STAGES[3], PRODUCTION_STAGES[10]],
+            stages: vec![PRODUCTION_STAGES[3], PRODUCTION_STAGES[14]],
             transitions: vec![
                 route(
                     TransitionSource::Unstarted,
@@ -3447,7 +3346,7 @@ mod tests {
             stages: vec![
                 PRODUCTION_STAGES[1],
                 PRODUCTION_STAGES[2],
-                PRODUCTION_STAGES[10],
+                PRODUCTION_STAGES[14],
             ],
             transitions: vec![
                 route(
@@ -3748,7 +3647,7 @@ mod tests {
             value[8],
             json!([["cycle", "cycle_unit"], ["project", "project_finalization"]])
         );
-        assert_eq!(value[9].as_array().map(Vec::len), Some(11));
+        assert_eq!(value[9].as_array().map(Vec::len), Some(15));
         assert_eq!(value[10].as_array().map(Vec::len), Some(29));
         assert_eq!(
             sha256::digest_hex(&bytes),
@@ -3816,7 +3715,11 @@ mod tests {
                 "implementation",
                 "task_review",
                 "holistic_cycle_review",
+                "cycle_publication",
+                "cycle_cleanup",
                 "initiative_review",
+                "sprawl_review",
+                "project_finalization",
                 "project_review",
                 "generated_planning_snapshot",
                 "authorized_publication",
@@ -3829,7 +3732,7 @@ mod tests {
     fn workflow_definition_provides_typed_queries_and_stage_json() {
         let workflow = active_workflow().expect("production definition");
         assert_eq!(workflow.definition_id(), PRODUCTION_DEFINITION_ID);
-        assert_eq!(workflow.stages().len(), 11);
+        assert_eq!(workflow.stages().len(), 15);
         assert_eq!(workflow.transitions().len(), 29);
         assert_eq!(
             workflow.active_project_stage(LifecycleStage::TaskReview),
@@ -3877,7 +3780,7 @@ mod tests {
     #[test]
     fn closure_protocol_rows_order_cleanup_sprawl_and_finalization_without_new_action_grammar() {
         assert_eq!(
-            CLOSURE_PROTOCOL_STAGES
+            PRODUCTION_STAGES[6..12]
                 .iter()
                 .map(|row| {
                     let action = row.action.expect("closure action");
@@ -3934,6 +3837,34 @@ mod tests {
                     100,
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn active_workflow_uses_the_single_closure_protocol_tree() {
+        let workflow = active_workflow().expect("production workflow");
+        let stages = workflow
+            .stages()
+            .iter()
+            .map(|stage| stage.stage().as_str())
+            .collect::<Vec<_>>();
+        assert!(stages.contains(&"cycle_publication"));
+        assert!(stages.contains(&"cycle_cleanup"));
+        assert!(stages.contains(&"sprawl_review"));
+        assert!(stages.contains(&"project_finalization"));
+        assert_eq!(
+            workflow
+                .action(LifecycleStage::InitiativeReview)
+                .expect("initiative review")
+                .dependency_selector,
+            DependencySelector::DescendantCycleCleanup
+        );
+        assert_eq!(
+            workflow
+                .action(LifecycleStage::ProjectReview)
+                .expect("project review")
+                .dependency_selector,
+            DependencySelector::ProjectFinalization
         );
     }
 }

@@ -1111,6 +1111,7 @@ CREATE TABLE coordination_closure_events (
     command_digest TEXT NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN (
         'project_declared', 'initiative_declared', 'initiative_revised',
+        'planning_accepted',
         'cycle_declared', 'correctness_accepted', 'cycle_published',
         'cycle_cleanup_blocked', 'cycle_cleanup_reset',
         'cycle_cleanup_accepted', 'sprawl_recorded', 'resolution_bound',
@@ -1206,12 +1207,15 @@ CREATE TABLE coordination_planning_resolution_links (
     source_evidence_digest TEXT NOT NULL,
     source_initiative_path TEXT NOT NULL,
     source_initiative_generation INTEGER NOT NULL CHECK (source_initiative_generation > 0),
-    planning_candidate_id TEXT NOT NULL,
-    planning_candidate_digest TEXT NOT NULL,
+    planning_project_generation INTEGER NOT NULL CHECK (planning_project_generation > 0),
+    planning_snapshot_id TEXT NOT NULL,
+    planning_snapshot_digest TEXT NOT NULL,
+    planning_review_receipt_id TEXT NOT NULL,
+    planning_review_receipt_digest TEXT NOT NULL,
     link_digest TEXT NOT NULL UNIQUE,
     current INTEGER NOT NULL CHECK (current IN (0, 1)),
     recorded_sequence INTEGER NOT NULL,
-    UNIQUE (workspace_id, source_evidence_id, planning_candidate_id)
+    UNIQUE (workspace_id, source_evidence_id, planning_snapshot_id)
 );
 CREATE TABLE coordination_planning_resolution_targets (
     link_id TEXT NOT NULL,

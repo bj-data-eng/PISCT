@@ -479,12 +479,46 @@ async fn boundary_changes_requested_rejects_a_later_current_task_absent_from_the
     accept_task(&store, &workspace_id, &repository, &task, 801).await;
     let cycle = HierarchyPath::parse("P02/I01/S01/C01").expect("cycle");
     accept_boundary(&store, &workspace_id, &repository, &cycle, 803).await;
+    for index in 804..806 {
+        let closure = store
+            .next_action(&workspace_id, &cycle)
+            .await
+            .expect("cycle closure action");
+        let closure_context = checkout_verified_lifecycle_action(
+            &store,
+            &workspace_id,
+            &repository,
+            closure.clone(),
+            index,
+        )
+        .await;
+        store
+            .transition_assignment(
+                &workspace_id,
+                &cycle,
+                closure.generation,
+                &closure_context,
+                SubmissionOutcome::Completed,
+            )
+            .await
+            .expect("cycle closure completion");
+        store
+            .transition_assignment(
+                &workspace_id,
+                &cycle,
+                closure.generation,
+                &closure_context,
+                SubmissionOutcome::Accepted,
+            )
+            .await
+            .expect("cycle closure acceptance");
+    }
     let initiative = HierarchyPath::parse("P02/I01").expect("initiative");
     let review = store
         .next_action(&workspace_id, &initiative)
         .await
         .expect("initiative review");
-    let context = checkout_lifecycle_action(&store, &repository, review.clone(), 805).await;
+    let context = checkout_lifecycle_action(&store, &repository, review.clone(), 807).await;
 
     let late_task = "P02/I01/S01/C01/T02";
     review_graph_storage::persist(
@@ -805,7 +839,8 @@ async fn changes_requested_targets_only_exact_current_tasks() {
              WHERE workspace_id = ? AND invalidated_sequence IS NULL
                AND lifecycle_stage IN (
                    'implementation', 'task_review', 'holistic_cycle_review',
-                   'initiative_review', 'project_review',
+                   'cycle_publication', 'cycle_cleanup', 'initiative_review',
+                   'sprawl_review', 'project_finalization', 'project_review',
                    'generated_planning_snapshot', 'authorized_publication'
                )
              ORDER BY action_id",

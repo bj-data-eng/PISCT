@@ -1067,7 +1067,7 @@ struct LifecycleStep {
     accept: bool,
 }
 
-const LIFECYCLE_STEPS: [LifecycleStep; 8] = [
+const LIFECYCLE_STEPS: [LifecycleStep; 12] = [
     LifecycleStep {
         project_stage: LifecycleStage::PlanningReview,
         action_stage: LifecycleStage::PlanningReview,
@@ -1106,10 +1106,46 @@ const LIFECYCLE_STEPS: [LifecycleStep; 8] = [
     },
     LifecycleStep {
         project_stage: LifecycleStage::Implementation,
+        action_stage: LifecycleStage::CyclePublication,
+        role: CoordinationRole::Coordinator,
+        action: StoredActionKind::Publish,
+        target: "P02/I01/S01/C01",
+        next: LifecycleStage::Implementation,
+        accept: true,
+    },
+    LifecycleStep {
+        project_stage: LifecycleStage::Implementation,
+        action_stage: LifecycleStage::CycleCleanup,
+        role: CoordinationRole::Coordinator,
+        action: StoredActionKind::Verify,
+        target: "P02/I01/S01/C01",
+        next: LifecycleStage::Implementation,
+        accept: true,
+    },
+    LifecycleStep {
+        project_stage: LifecycleStage::Implementation,
         action_stage: LifecycleStage::InitiativeReview,
         role: CoordinationRole::Reviewer,
         action: StoredActionKind::Review,
         target: "P02/I01",
+        next: LifecycleStage::Implementation,
+        accept: true,
+    },
+    LifecycleStep {
+        project_stage: LifecycleStage::Implementation,
+        action_stage: LifecycleStage::SprawlReview,
+        role: CoordinationRole::Reviewer,
+        action: StoredActionKind::Review,
+        target: "P02/I01",
+        next: LifecycleStage::Implementation,
+        accept: true,
+    },
+    LifecycleStep {
+        project_stage: LifecycleStage::Implementation,
+        action_stage: LifecycleStage::ProjectFinalization,
+        role: CoordinationRole::Coordinator,
+        action: StoredActionKind::Publish,
+        target: "P02",
         next: LifecycleStage::Implementation,
         accept: true,
     },

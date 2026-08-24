@@ -421,7 +421,14 @@ async fn validate_readable_family_data(
     super::lifecycle::validate_role_ledger_read_only(connection).await?;
     super::issue_storage::validate_issue_ledger_read_only(connection).await?;
     super::sequence_storage::validate_sequence_ledger_read_only(connection).await?;
-    super::review_graph_storage::validate_read_only(connection).await
+    super::review_graph_storage::validate_read_only(connection).await?;
+    super::closure_storage::validate_read_only(connection)
+        .await
+        .map_err(|error| CoordinationStoreError::CorruptLedger {
+            sequence: 0,
+            reason: error.to_string(),
+        })?;
+    Ok(())
 }
 
 pub(super) async fn validate_relational_ledger_read_only(

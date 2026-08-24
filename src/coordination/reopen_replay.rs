@@ -447,7 +447,13 @@ async fn coherent_fixture_receipt(
     let mut rows = connection
         .sql_query(
             "SELECT action.target_path, action.generation, action.action_id,
-                    action.state, receipt.receipt_id, action.lifecycle_stage
+                    action.state, receipt.receipt_id, action.lifecycle_stage,
+                    action.action_kind,
+                    (SELECT MAX(other.generation)
+                     FROM coordination_action_projection AS other
+                     WHERE other.workspace_id = action.workspace_id
+                       AND other.target_path = action.target_path
+                       AND other.action_kind = action.action_kind)
              FROM coordination_action_projection AS action
              LEFT JOIN coordination_review_receipt_projection AS receipt
                ON receipt.workspace_id = action.workspace_id
@@ -465,6 +471,7 @@ async fn coherent_fixture_receipt(
         .expect("affected action query");
     let mut invalidated = Vec::new();
     let mut reseeded = Vec::new();
+    let mut reserved_generations = std::collections::BTreeMap::new();
     let mut index = 0_u64;
     while let Some(row) = rows.next().await.expect("affected action row") {
         let lifecycle_stage = row.get::<String>(5).expect("action lifecycle stage");
@@ -489,10 +496,21 @@ async fn coherent_fixture_receipt(
             )
             .expect("invalidated action"),
         );
+        let action_kind = row.get::<String>(6).expect("action kind");
+        let generation_key = (path.clone(), action_kind);
+        let replacement_generation =
+            if let Some(previous) = reserved_generations.get(&generation_key) {
+                previous + 1
+            } else {
+                u64::try_from(row.get::<i64>(7).expect("maximum action generation"))
+                    .expect("positive maximum action generation")
+                    + 1
+            };
+        reserved_generations.insert(generation_key, replacement_generation);
         reseeded.push(
             ReseededAction::new(
                 &path,
-                generation + 1,
+                replacement_generation,
                 &format!("reseed-{label}-{index}"),
                 Vec::new(),
             )

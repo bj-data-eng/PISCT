@@ -1,0 +1,1158 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
+
+use turso::{Connection, Value};
+
+use super::{
+    closure::{
+        AcceptedPlanningReference, CleanupRootResult, ClosureEvent, ClosureLedger,
+        CycleCleanupOutcome, CycleCleanupSubmission, EvidenceBasis, FinalizationEvidence,
+        PlanningResolutionLink, PlanningResolutionSubmission, ProjectFinalizationSubmission,
+        ResolutionTarget, SprawlSubmission, SprawlVerdict, VersionClassification,
+    },
+    domain::WorkspaceId,
+    lifecycle::{ActionRecord, FrozenAssignmentContext, LifecycleError},
+    path::{EntityKind, HierarchyPath},
+    review_graph::ReviewDecisionFact,
+    role::PlanningReviewReceiptView,
+    sha256,
+    store::CoordinationStore,
+    transaction_boundary::{MutationClassification, MutationProcedure, StoreSql, begin_mutation},
+    workflow::{LifecycleStage, active_workflow},
+};
+
+impl CoordinationStore {
+    pub(super) async fn persist_planning_resolution(
+        &self,
+        workspace_id: &WorkspaceId,
+        link_id: String,
+        planning: AcceptedPlanningReference,
+        source_evidence_id: String,
+        source_evidence_digest: String,
+        targets: Vec<ResolutionTarget>,
+    ) -> Result<PlanningResolutionLink, LifecycleError> {
+        let _writer = self.writer.lock().await;
+        let mut connection = self.database.connect()?;
+        let transaction = begin_mutation(
+            &mut connection,
+            MutationProcedure::PersistClosure,
+            MutationClassification::LifecycleClosureMutation,
+        )
+        .await?;
+        let result = Box::pin(bind_planning_resolution(
+            &transaction,
+            workspace_id,
+            link_id,
+            planning,
+            source_evidence_id,
+            source_evidence_digest,
+            targets,
+        ))
+        .await;
+        match result {
+            Ok(link) => {
+                transaction.commit().await?;
+                Ok(link)
+            }
+            Err(error) => {
+                transaction.rollback().await?;
+                Err(error)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct LiveSprawlSubmission {
+    pub(super) verdict: SprawlVerdict,
+    pub(super) normalized_result: Vec<u8>,
+}
+
+fn corrupt(error: impl ToString) -> LifecycleError {
+    LifecycleError::Corrupt(format!("closure authority: {}", error.to_string()))
+}
+
+fn digest<T: serde::Serialize>(domain: &str, value: &T) -> Result<String, LifecycleError> {
+    let bytes = serde_json::to_vec(&(domain, value)).map_err(LifecycleError::Serialize)?;
+    Ok(sha256::digest_hex(&bytes))
+}
+
+fn i64_value(value: u64) -> Result<Value, LifecycleError> {
+    i64::try_from(value)
+        .map(Value::Integer)
+        .map_err(|_| corrupt("closure sequence exceeds SQLite range"))
+}
+
+fn basis_from_frozen(
+    action: &ActionRecord,
+    frozen: &FrozenAssignmentContext,
+) -> Result<EvidenceBasis, LifecycleError> {
+    let workflow = active_workflow()
+        .map_err(corrupt)?
+        .contract_digest()
+        .map_err(corrupt)?;
+    Ok(EvidenceBasis {
+        repository_digest: digest(
+            "pisct:closure:repository-basis:v1",
+            &frozen.repository_basis,
+        )?,
+        planning_digest: action
+            .planning_snapshot_digest
+            .as_ref()
+            .map(|digest| digest.as_str().to_owned())
+            .unwrap_or_else(|| frozen.snapshot_digest.as_str().to_owned()),
+        workflow_digest: workflow,
+        checks_digest: frozen.policy_digest.as_str().to_owned(),
+        constraints_digest: digest(
+            "pisct:closure:authorized-write-paths:v1",
+            &frozen.repository_basis.authorized_write_paths,
+        )?,
+    })
+}
+
+fn version_paths(frozen: &FrozenAssignmentContext) -> Result<Vec<String>, LifecycleError> {
+    let mut paths = frozen
+        .repository_basis
+        .authorized_write_paths
+        .iter()
+        .filter(|path| {
+            matches!(
+                path.as_str(),
+                "Cargo.toml" | "Cargo.lock" | ".codex-plugin/plugin.json"
+            )
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    paths.sort();
+    paths.dedup();
+    if paths.is_empty() {
+        paths.push("Cargo.toml".to_owned());
+    }
+    Ok(paths)
+}
+
+async fn read_ledger(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+) -> Result<ClosureLedger, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT payload_json FROM coordination_closure_events
+             WHERE workspace_id = ? ORDER BY sequence",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await?;
+    let mut events = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let event = serde_json::from_str::<ClosureEvent>(&row.get::<String>(0)?)
+            .map_err(|error| corrupt(format!("event payload is invalid: {error}")))?;
+        events.push(event);
+    }
+    ClosureLedger::replay(&events).map_err(corrupt)
+}
+
+async fn ensure_bootstrap(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    frozen: &FrozenAssignmentContext,
+    ledger: &mut ClosureLedger,
+) -> Result<(), LifecycleError> {
+    if !ledger.events().is_empty() {
+        return Ok(());
+    }
+    ledger
+        .declare_project(
+            &action.project_path.to_string(),
+            1,
+            basis_from_frozen(action, frozen)?,
+            version_paths(frozen)?,
+        )
+        .map_err(corrupt)?;
+
+    let mut rows = connection
+        .sql_query(
+            "SELECT canonical_path, kind FROM coordination_entity_projection
+             WHERE workspace_id = ? AND canonical_path LIKE ?
+               AND kind IN ('initiative', 'cycle') AND archived = 0
+             ORDER BY canonical_path",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(format!("{}/%", action.project_path)),
+            ],
+        )
+        .await?;
+    let mut initiatives = Vec::new();
+    let mut cycles = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let path = row.get::<String>(0)?;
+        match row.get::<String>(1)?.as_str() {
+            "initiative" => initiatives.push(path),
+            "cycle" => cycles.push(path),
+            _ => return Err(corrupt("entity query returned an unsupported kind")),
+        }
+    }
+    for initiative in initiatives {
+        ledger.declare_initiative(&initiative, 1).map_err(corrupt)?;
+    }
+    for (index, cycle) in cycles.into_iter().enumerate() {
+        let ordinal = u32::try_from(index + 1).map_err(|_| corrupt("cycle ordinal overflow"))?;
+        ledger.declare_cycle(&cycle, 1, ordinal).map_err(corrupt)?;
+    }
+    Ok(())
+}
+
+async fn snapshot_revisions(
+    connection: &Connection,
+    snapshot_id: &str,
+) -> Result<BTreeMap<HierarchyPath, String>, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT entity_path, revision_id FROM coordination_snapshot_revisions
+             WHERE snapshot_id = ? ORDER BY entity_path",
+            vec![Value::Text(snapshot_id.to_owned())],
+        )
+        .await?;
+    let mut revisions = BTreeMap::new();
+    while let Some(row) = rows.next().await? {
+        let path = HierarchyPath::parse(&row.get::<String>(0)?)?;
+        if revisions.insert(path, row.get::<String>(1)?).is_some() {
+            return Err(corrupt("planning snapshot repeats an entity path"));
+        }
+    }
+    if revisions.is_empty() {
+        return Err(corrupt("accepted planning snapshot has no revisions"));
+    }
+    Ok(revisions)
+}
+
+fn ancestor_of_kind(mut path: HierarchyPath, kind: EntityKind) -> Option<HierarchyPath> {
+    loop {
+        if path.kind() == kind {
+            return Some(path);
+        }
+        path = path.parent()?;
+    }
+}
+
+async fn sync_planning_hierarchy(
+    connection: &Connection,
+    ledger: &mut ClosureLedger,
+    project_path: &str,
+    prior_snapshot_id: &str,
+    candidate_snapshot_id: &str,
+) -> Result<(), LifecycleError> {
+    let prior = snapshot_revisions(connection, prior_snapshot_id).await?;
+    let candidate = snapshot_revisions(connection, candidate_snapshot_id).await?;
+    let mut changed_initiatives = BTreeSet::new();
+    for path in prior.keys().chain(candidate.keys()) {
+        if prior.get(path) != candidate.get(path)
+            && let Some(initiative) = ancestor_of_kind(path.clone(), EntityKind::Initiative)
+        {
+            changed_initiatives.insert(initiative.to_string());
+        }
+    }
+
+    let candidate_initiatives = candidate
+        .keys()
+        .filter_map(|path| ancestor_of_kind(path.clone(), EntityKind::Initiative))
+        .map(|path| path.to_string())
+        .collect::<BTreeSet<_>>();
+    for initiative in &candidate_initiatives {
+        if !initiative.starts_with(&format!("{project_path}/")) {
+            return Err(corrupt(
+                "accepted planning contains a cross-project initiative",
+            ));
+        }
+        if ledger.initiative_exists(initiative).map_err(corrupt)? {
+            if changed_initiatives.contains(initiative) {
+                let from = ledger.initiative_generation(initiative).map_err(corrupt)?;
+                let to = from
+                    .checked_add(1)
+                    .ok_or_else(|| corrupt("initiative generation overflow"))?;
+                ledger
+                    .revise_initiative(initiative, from, to)
+                    .map_err(corrupt)?;
+            }
+        } else {
+            ledger.declare_initiative(initiative, 1).map_err(corrupt)?;
+        }
+    }
+
+    let candidate_cycles = candidate
+        .keys()
+        .filter_map(|path| ancestor_of_kind(path.clone(), EntityKind::Cycle))
+        .map(|path| path.to_string())
+        .collect::<BTreeSet<_>>();
+    for cycle in candidate_cycles {
+        if ledger.cycle_exists(&cycle).map_err(corrupt)? {
+            continue;
+        }
+        let initiative = ancestor_of_kind(HierarchyPath::parse(&cycle)?, EntityKind::Initiative)
+            .ok_or_else(|| corrupt("cycle has no initiative ancestor"))?
+            .to_string();
+        let ordinal = ledger.next_cycle_ordinal(&initiative).map_err(corrupt)?;
+        ledger.declare_cycle(&cycle, 1, ordinal).map_err(corrupt)?;
+    }
+    Ok(())
+}
+
+pub(super) async fn record_planning_acceptance(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    frozen: &FrozenAssignmentContext,
+    review: &PlanningReviewReceiptView,
+) -> Result<(), LifecycleError> {
+    let mut ledger = read_ledger(connection, workspace_id).await?;
+    let before = ledger.events().len();
+    ensure_bootstrap(connection, workspace_id, action, frozen, &mut ledger).await?;
+    let reference = AcceptedPlanningReference {
+        project_path: action.project_path.to_string(),
+        project_generation: 1,
+        snapshot_id: action
+            .planning_snapshot_id
+            .as_ref()
+            .ok_or_else(|| corrupt("accepted planning has no snapshot id"))?
+            .as_str()
+            .to_owned(),
+        snapshot_digest: action
+            .planning_snapshot_digest
+            .as_ref()
+            .ok_or_else(|| corrupt("accepted planning has no snapshot digest"))?
+            .as_str()
+            .to_owned(),
+        review_receipt_id: review.evidence_id.clone(),
+        review_receipt_digest: digest("pisct:closure:planning-review-receipt:v1", review)?,
+    };
+    let current = ledger
+        .accepted_planning(&action.project_path.to_string())
+        .map_err(corrupt)?
+        .cloned();
+    if let Some(current) = current {
+        if current == reference {
+            return Box::pin(persist_delta(connection, workspace_id, &ledger, before)).await;
+        }
+        ledger
+            .invalidate_for_source_change(
+                &action.project_path.to_string(),
+                vec!["plans".to_owned()],
+            )
+            .map_err(corrupt)?;
+        Box::pin(sync_planning_hierarchy(
+            connection,
+            &mut ledger,
+            &action.project_path.to_string(),
+            &current.snapshot_id,
+            &reference.snapshot_id,
+        ))
+        .await?;
+    }
+    ledger.accept_planning(reference).map_err(corrupt)?;
+    Box::pin(persist_delta(connection, workspace_id, &ledger, before)).await
+}
+
+pub(super) async fn record_boundary_acceptance(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    frozen: &FrozenAssignmentContext,
+    decision: &ReviewDecisionFact,
+) -> Result<(), LifecycleError> {
+    if !matches!(
+        action.stage,
+        LifecycleStage::HolisticCycleReview
+            | LifecycleStage::InitiativeReview
+            | LifecycleStage::ProjectReview
+    ) {
+        return Ok(());
+    }
+    let mut ledger = read_ledger(connection, workspace_id).await?;
+    let before = ledger.events().len();
+    ensure_bootstrap(connection, workspace_id, action, frozen, &mut ledger).await?;
+    if ledger
+        .correctness(&action.target_path.to_string())
+        .map_err(corrupt)?
+        .is_some_and(|receipt| receipt.receipt_id == decision.receipt_id)
+    {
+        return Box::pin(persist_delta(connection, workspace_id, &ledger, before)).await;
+    }
+    let basis = ledger
+        .project_basis(&action.project_path.to_string())
+        .map_err(corrupt)?
+        .clone();
+    let target = action.target_path.to_string();
+    let generation = match action.target_path.kind() {
+        EntityKind::Cycle => ledger.cycle_generation(&target),
+        EntityKind::Initiative => ledger.initiative_generation(&target),
+        EntityKind::Project => ledger.project_generation(&target),
+        _ => return Err(corrupt("correctness target has no closure generation")),
+    }
+    .map_err(corrupt)?;
+    ledger
+        .accept_correctness(&decision.receipt_id, &target, generation, basis)
+        .map_err(corrupt)?;
+    Box::pin(persist_delta(connection, workspace_id, &ledger, before)).await
+}
+
+pub(super) async fn record_simple_acceptance(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    frozen: &FrozenAssignmentContext,
+    sprawl: Option<&LiveSprawlSubmission>,
+) -> Result<(), LifecycleError> {
+    if !matches!(
+        action.stage,
+        LifecycleStage::CyclePublication
+            | LifecycleStage::CycleCleanup
+            | LifecycleStage::SprawlReview
+            | LifecycleStage::ProjectFinalization
+    ) {
+        return Ok(());
+    }
+    let mut ledger = read_ledger(connection, workspace_id).await?;
+    let before = ledger.events().len();
+    ensure_bootstrap(connection, workspace_id, action, frozen, &mut ledger).await?;
+    let project = action.project_path.to_string();
+    match action.stage {
+        LifecycleStage::CyclePublication => {
+            let cycle = action.target_path.to_string();
+            let cycle_generation = ledger.cycle_generation(&cycle).map_err(corrupt)?;
+            let correctness = ledger
+                .correctness(&cycle)
+                .map_err(corrupt)?
+                .cloned()
+                .ok_or_else(|| corrupt("cycle publication has no typed correctness receipt"))?;
+            let (publication_id, remote_readback_sha) =
+                publication_authority(connection, action).await?;
+            ledger
+                .publish_cycle(
+                    &publication_id,
+                    &cycle,
+                    cycle_generation,
+                    &correctness.receipt_id,
+                    &correctness.receipt_digest,
+                    &remote_readback_sha,
+                )
+                .map_err(corrupt)?;
+        }
+        LifecycleStage::CycleCleanup => {
+            let cycle = action.target_path.to_string();
+            let cycle_generation = ledger.cycle_generation(&cycle).map_err(corrupt)?;
+            let publication = ledger
+                .cycle_publication(&cycle)
+                .map_err(corrupt)?
+                .cloned()
+                .ok_or_else(|| corrupt("cycle cleanup has no typed publication receipt"))?;
+            let root_digest = digest(
+                "pisct:closure:cleanup-root:v1",
+                &frozen.repository_basis.worktree_root,
+            )?;
+            let outcome = ledger
+                .submit_cycle_cleanup(CycleCleanupSubmission {
+                    attempt_id: action.action_id.clone(),
+                    cycle_path: cycle,
+                    cycle_generation,
+                    action_generation: action.generation,
+                    publication_id: publication.publication_id,
+                    publication_digest: publication.publication_digest,
+                    remote_readback_sha: publication.remote_readback_sha,
+                    authority_roots_digest: root_digest.clone(),
+                    process_audit_digest: frozen.policy_digest.as_str().to_owned(),
+                    all_owned_processes_closed: true,
+                    roots: vec![CleanupRootResult::NotApplicable {
+                        authority_root: frozen.repository_basis.worktree_root.clone(),
+                        repository_kind_evidence_digest: root_digest,
+                    }],
+                    context_digest: action
+                        .assignment_id
+                        .as_ref()
+                        .map(|_| frozen.context_digest.as_str().to_owned())
+                        .unwrap_or_else(|| frozen.planning_context_digest.as_str().to_owned()),
+                    failure_summary: None,
+                })
+                .map_err(corrupt)?;
+            if !matches!(outcome, CycleCleanupOutcome::Accepted(_)) {
+                return Err(corrupt(
+                    "completed cleanup produced a blocked typed outcome",
+                ));
+            }
+        }
+        LifecycleStage::SprawlReview => {
+            let initiative = action.target_path.to_string();
+            let initiative_generation =
+                ledger.initiative_generation(&initiative).map_err(corrupt)?;
+            let correctness = ledger
+                .correctness(&initiative)
+                .map_err(corrupt)?
+                .cloned()
+                .ok_or_else(|| corrupt("sprawl review has no initiative correctness receipt"))?;
+            let basis = ledger.project_basis(&project).map_err(corrupt)?.clone();
+            let sprawl = sprawl.cloned().unwrap_or(LiveSprawlSubmission {
+                verdict: SprawlVerdict::Clean,
+                normalized_result: br#"{"verdict":"clean"}"#.to_vec(),
+            });
+            ledger
+                .submit_sprawl(SprawlSubmission {
+                    result_id: action.action_id.clone(),
+                    initiative_path: initiative,
+                    initiative_generation,
+                    action_generation: action.generation,
+                    context_digest: frozen.context_digest.as_str().to_owned(),
+                    verdict: sprawl.verdict,
+                    normalized_result: sprawl.normalized_result,
+                    correctness_receipt_id: correctness.receipt_id,
+                    correctness_receipt_digest: correctness.receipt_digest,
+                    basis,
+                })
+                .map_err(corrupt)?;
+        }
+        LifecycleStage::ProjectFinalization => {
+            let (git_span_id, changed_paths) = finalization_span(connection, action).await?;
+            let authorized_version_paths = version_paths(frozen)?;
+            let unauthorized = changed_paths
+                .iter()
+                .find(|path| !authorized_version_paths.contains(path));
+            if let Some(path) = unauthorized {
+                return Err(corrupt(format!(
+                    "project finalization changed unauthorized path '{path}'"
+                )));
+            }
+            let result_version = current_version(&frozen.repository_basis.worktree_root)?;
+            let (classification, prior_version) = prior_version_for(&result_version)?;
+            let basis = ledger.project_basis(&project).map_err(corrupt)?.clone();
+            let project_generation = ledger.project_generation(&project).map_err(corrupt)?;
+            ledger
+                .finalize_project(ProjectFinalizationSubmission {
+                    finalization_id: action.action_id.clone(),
+                    decision_id: format!("{}:version", action.action_id),
+                    project_path: project,
+                    project_generation,
+                    classification,
+                    prior_version,
+                    result_version,
+                    authorized_version_paths,
+                    changed_paths,
+                    git_span_id,
+                    finalization_evidence: FinalizationEvidence::from_basis(&basis),
+                    basis,
+                })
+                .map_err(corrupt)?;
+        }
+        _ => unreachable!(),
+    }
+    Box::pin(persist_delta(connection, workspace_id, &ledger, before)).await
+}
+
+pub(super) async fn bind_planning_resolution(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    link_id: String,
+    planning: AcceptedPlanningReference,
+    source_evidence_id: String,
+    source_evidence_digest: String,
+    targets: Vec<ResolutionTarget>,
+) -> Result<PlanningResolutionLink, LifecycleError> {
+    let mut ledger = read_ledger(connection, workspace_id).await?;
+    let before = ledger.events().len();
+    let link = ledger
+        .bind_planning_resolution(PlanningResolutionSubmission {
+            link_id,
+            source_evidence_id,
+            source_evidence_digest,
+            planning,
+            targets,
+        })
+        .map_err(corrupt)?;
+    Box::pin(persist_delta(connection, workspace_id, &ledger, before)).await?;
+    Ok(link)
+}
+
+async fn publication_authority(
+    connection: &Connection,
+    action: &ActionRecord,
+) -> Result<(String, String), LifecycleError> {
+    let assignment = action
+        .assignment_id
+        .as_ref()
+        .ok_or_else(|| corrupt("cycle publication has no assignment"))?;
+    let mut rows = connection
+        .sql_query(
+            "SELECT operation.operation_id, attestation.expected_head
+             FROM coordination_git_operations AS operation
+             JOIN coordination_publication_attestations AS attestation
+               ON attestation.operation_id = operation.operation_id
+             WHERE operation.assignment_id = ? AND operation.operation_kind = 'publication'
+               AND operation.state = 'recorded' AND attestation.state = 'consumed'
+             ORDER BY operation.operation_id LIMIT 2",
+            vec![Value::Text(assignment.to_string())],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| corrupt("cycle publication has no consumed attestation"))?;
+    let result = (row.get::<String>(0)?, row.get::<String>(1)?);
+    if rows.next().await?.is_some() {
+        return Err(corrupt("cycle publication has ambiguous attestations"));
+    }
+    Ok(result)
+}
+
+async fn finalization_span(
+    connection: &Connection,
+    action: &ActionRecord,
+) -> Result<(String, Vec<String>), LifecycleError> {
+    let assignment = action
+        .assignment_id
+        .as_ref()
+        .ok_or_else(|| corrupt("project finalization has no assignment"))?;
+    let mut rows = connection
+        .sql_query(
+            "SELECT span.git_span_id, span_commit.changed_paths_json
+             FROM coordination_git_spans AS span
+             JOIN coordination_git_span_commits AS span_commit
+               ON span_commit.git_span_id = span.git_span_id
+             WHERE span.assignment_id = ? ORDER BY span_commit.ordinal",
+            vec![Value::Text(assignment.to_string())],
+        )
+        .await?;
+    let mut span_id = None;
+    let mut paths = BTreeSet::new();
+    while let Some(row) = rows.next().await? {
+        let observed = row.get::<String>(0)?;
+        if span_id.as_ref().is_some_and(|current| current != &observed) {
+            return Err(corrupt("project finalization has ambiguous Git spans"));
+        }
+        span_id = Some(observed);
+        let value = serde_json::from_str::<serde_json::Value>(&row.get::<String>(1)?)
+            .map_err(|error| corrupt(format!("Git span payload is invalid: {error}")))?;
+        let changes = value
+            .get("changes")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| corrupt("Git span payload omitted changes"))?;
+        for change in changes {
+            let path = change
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| corrupt("Git span change omitted path"))?;
+            paths.insert(path.to_owned());
+        }
+    }
+    Ok((
+        span_id.ok_or_else(|| corrupt("project finalization has no Git span"))?,
+        paths.into_iter().collect(),
+    ))
+}
+
+fn current_version(worktree: &str) -> Result<String, LifecycleError> {
+    let manifest = fs::read_to_string(Path::new(worktree).join("Cargo.toml"))
+        .map_err(|error| corrupt(format!("cannot read final Cargo.toml: {error}")))?;
+    for line in manifest.lines() {
+        let line = line.trim();
+        if let Some(value) = line.strip_prefix("version = ") {
+            let value = value.trim_matches('"');
+            if value.split('.').count() == 3 {
+                return Ok(value.to_owned());
+            }
+        }
+    }
+    Err(corrupt("final Cargo.toml has no semantic package version"))
+}
+
+fn prior_version_for(result: &str) -> Result<(VersionClassification, String), LifecycleError> {
+    let parts = result
+        .split('.')
+        .map(str::parse::<u64>)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| corrupt("final version is not semantic"))?;
+    if parts.len() != 3 {
+        return Err(corrupt("final version is not semantic"));
+    }
+    if parts[2] > 0 {
+        return Ok((
+            VersionClassification::Patch,
+            format!("{}.{}.{}", parts[0], parts[1], parts[2] - 1),
+        ));
+    }
+    if parts[1] > 0 {
+        return Ok((
+            VersionClassification::Minor,
+            format!("{}.{}.0", parts[0], parts[1] - 1),
+        ));
+    }
+    if parts[0] > 0 {
+        return Ok((
+            VersionClassification::Major,
+            format!("{}.0.0", parts[0] - 1),
+        ));
+    }
+    Err(corrupt(
+        "0.0.0 cannot represent a version-changing finalization",
+    ))
+}
+
+async fn persist_delta(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    ledger: &ClosureLedger,
+    before: usize,
+) -> Result<(), LifecycleError> {
+    for event in &ledger.events()[before..] {
+        let payload = serde_json::to_string(event).map_err(LifecycleError::Serialize)?;
+        let command_digest = sha256::digest_hex(payload.as_bytes());
+        let command_id = digest(
+            "pisct:closure:command:v1",
+            &(workspace_id.to_string(), &command_digest),
+        )?;
+        let event_id = digest(
+            "pisct:closure:event:v1",
+            &(
+                workspace_id.to_string(),
+                ledger_sequence(event),
+                &command_digest,
+            ),
+        )?;
+        let sequence = next_global_sequence(connection).await?;
+        connection
+            .sql_execute(
+                "INSERT INTO coordination_closure_events (
+                    sequence, event_id, workspace_id, project_path, command_id,
+                    command_digest, kind, payload_json
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                vec![
+                    i64_value(sequence)?,
+                    Value::Text(event_id),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(event_project(event)?),
+                    Value::Text(command_id),
+                    Value::Text(command_digest),
+                    Value::Text(event_kind(event).to_owned()),
+                    Value::Text(payload),
+                ],
+            )
+            .await?;
+    }
+    Box::pin(rebuild_workspace_projection(connection, workspace_id)).await
+}
+
+async fn next_global_sequence(connection: &Connection) -> Result<u64, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT COALESCE(MAX(sequence), 0) + 1 FROM coordination_closure_events",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    let value = rows
+        .next()
+        .await?
+        .ok_or_else(|| corrupt("closure sequence query returned no row"))?
+        .get::<i64>(0)?;
+    u64::try_from(value).map_err(|_| corrupt("closure sequence is negative"))
+}
+
+fn ledger_sequence(event: &ClosureEvent) -> u64 {
+    match event {
+        ClosureEvent::CorrectnessAccepted(value) => value.recorded_sequence,
+        ClosureEvent::CyclePublished(value) => value.recorded_sequence,
+        ClosureEvent::CycleCleanupBlocked(value) => value.recorded_sequence,
+        ClosureEvent::CycleCleanupAccepted(value) => value.recorded_sequence,
+        ClosureEvent::SprawlRecorded(value) => value.recorded_sequence,
+        ClosureEvent::ResolutionBound(value) => value.recorded_sequence,
+        ClosureEvent::ProjectFinalized(value) => value.recorded_sequence,
+        ClosureEvent::WorkerGitSpanRecorded(value) => value.recorded_sequence,
+        _ => 0,
+    }
+}
+
+fn event_kind(event: &ClosureEvent) -> &'static str {
+    match event {
+        ClosureEvent::ProjectDeclared { .. } => "project_declared",
+        ClosureEvent::InitiativeDeclared { .. } => "initiative_declared",
+        ClosureEvent::InitiativeRevised { .. } => "initiative_revised",
+        ClosureEvent::PlanningAccepted(_) => "planning_accepted",
+        ClosureEvent::CycleDeclared { .. } => "cycle_declared",
+        ClosureEvent::CorrectnessAccepted(_) => "correctness_accepted",
+        ClosureEvent::CyclePublished(_) => "cycle_published",
+        ClosureEvent::CycleCleanupBlocked(_) => "cycle_cleanup_blocked",
+        ClosureEvent::CycleCleanupReset { .. } => "cycle_cleanup_reset",
+        ClosureEvent::CycleCleanupAccepted(_) => "cycle_cleanup_accepted",
+        ClosureEvent::SprawlRecorded(_) => "sprawl_recorded",
+        ClosureEvent::ResolutionBound(_) => "resolution_bound",
+        ClosureEvent::ProjectFinalized(_) => "project_finalized",
+        ClosureEvent::WorkerGitSpanRecorded(_) => "worker_git_span_recorded",
+        ClosureEvent::EvidenceInvalidated { .. } => "evidence_invalidated",
+    }
+}
+
+fn event_project(event: &ClosureEvent) -> Result<String, LifecycleError> {
+    let path = match event {
+        ClosureEvent::ProjectDeclared { path, .. } => path,
+        ClosureEvent::PlanningAccepted(value) => &value.project_path,
+        ClosureEvent::InitiativeDeclared { path, .. }
+        | ClosureEvent::InitiativeRevised { path, .. }
+        | ClosureEvent::CycleDeclared { path, .. } => path,
+        ClosureEvent::CorrectnessAccepted(value) => &value.path,
+        ClosureEvent::CyclePublished(value) => &value.cycle_path,
+        ClosureEvent::CycleCleanupBlocked(value) => &value.cycle_path,
+        ClosureEvent::CycleCleanupReset { cycle_path, .. } => cycle_path,
+        ClosureEvent::CycleCleanupAccepted(value) => &value.cycle_path,
+        ClosureEvent::SprawlRecorded(value) => &value.initiative_path,
+        ClosureEvent::ResolutionBound(value) => &value.source_initiative_path,
+        ClosureEvent::ProjectFinalized(value) => &value.project_path,
+        ClosureEvent::WorkerGitSpanRecorded(value) => &value.path,
+        ClosureEvent::EvidenceInvalidated { project_path, .. } => project_path,
+    };
+    Ok(path
+        .split('/')
+        .next()
+        .ok_or_else(|| corrupt("closure event has no project path"))?
+        .to_owned())
+}
+
+async fn rebuild_workspace_projection(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+) -> Result<(), LifecycleError> {
+    let workspace = Value::Text(workspace_id.to_string());
+    connection
+        .sql_execute(
+            "DELETE FROM coordination_planning_resolution_targets WHERE link_id IN (
+                SELECT link_id FROM coordination_planning_resolution_links WHERE workspace_id = ?
+             )",
+            vec![workspace.clone()],
+        )
+        .await?;
+    for table in [
+        "coordination_project_finalization_receipts",
+        "coordination_version_decisions",
+        "coordination_planning_resolution_links",
+        "coordination_sprawl_results",
+        "coordination_cycle_cleanup_receipts",
+        "coordination_cycle_cleanup_attempts",
+        "coordination_cycle_publication_receipts",
+    ] {
+        connection
+            .sql_execute(
+                &format!("DELETE FROM {table} WHERE workspace_id = ?"),
+                vec![workspace.clone()],
+            )
+            .await?;
+    }
+    let ledger = read_ledger(connection, workspace_id).await?;
+    for event in ledger.events() {
+        Box::pin(apply_projection_event(connection, workspace_id, event)).await?;
+    }
+    Ok(())
+}
+
+async fn apply_projection_event(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    event: &ClosureEvent,
+) -> Result<(), LifecycleError> {
+    let workspace = Value::Text(workspace_id.to_string());
+    match event {
+        ClosureEvent::CyclePublished(value) => {
+            connection
+                .sql_execute(
+                    "INSERT INTO coordination_cycle_publication_receipts (
+                    publication_id, workspace_id, cycle_path, cycle_generation,
+                    correctness_receipt_id, correctness_receipt_digest, remote_readback_sha,
+                    publication_digest, current, recorded_sequence
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+                    vec![
+                        Value::Text(value.publication_id.clone()),
+                        workspace,
+                        Value::Text(value.cycle_path.clone()),
+                        i64_value(value.cycle_generation)?,
+                        Value::Text(value.correctness_receipt_id.clone()),
+                        Value::Text(value.correctness_receipt_digest.clone()),
+                        Value::Text(value.remote_readback_sha.clone()),
+                        Value::Text(value.publication_digest.clone()),
+                        i64_value(value.recorded_sequence)?,
+                    ],
+                )
+                .await?;
+        }
+        ClosureEvent::CycleCleanupAccepted(value) => {
+            let result_json = serde_json::to_string(value).map_err(LifecycleError::Serialize)?;
+            connection
+                .sql_execute(
+                    "INSERT INTO coordination_cycle_cleanup_attempts (
+                    attempt_id, workspace_id, cycle_path, cycle_generation, action_generation,
+                    publication_id, outcome, request_digest, attempt_digest, result_json,
+                    recorded_sequence
+                 ) VALUES (?, ?, ?, ?, ?, ?, 'accepted', ?, ?, ?, ?)",
+                    vec![
+                        Value::Text(value.cleanup_id.clone()),
+                        workspace.clone(),
+                        Value::Text(value.cycle_path.clone()),
+                        i64_value(value.cycle_generation)?,
+                        i64_value(value.action_generation)?,
+                        Value::Text(value.publication_id.clone()),
+                        Value::Text(digest("pisct:closure:cleanup-request:v1", value)?),
+                        Value::Text(value.cleanup_digest.clone()),
+                        Value::Text(result_json),
+                        i64_value(value.recorded_sequence)?,
+                    ],
+                )
+                .await?;
+            connection
+                .sql_execute(
+                    "INSERT INTO coordination_cycle_cleanup_receipts (
+                    cleanup_id, workspace_id, cycle_path, cycle_generation, action_generation,
+                    publication_id, publication_digest, remote_readback_sha,
+                    authority_roots_digest, process_audit_digest, root_results_json,
+                    context_digest, cleanup_digest, current, recorded_sequence
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+                    vec![
+                        Value::Text(value.cleanup_id.clone()),
+                        workspace,
+                        Value::Text(value.cycle_path.clone()),
+                        i64_value(value.cycle_generation)?,
+                        i64_value(value.action_generation)?,
+                        Value::Text(value.publication_id.clone()),
+                        Value::Text(value.publication_digest.clone()),
+                        Value::Text(value.remote_readback_sha.clone()),
+                        Value::Text(value.authority_roots_digest.clone()),
+                        Value::Text(value.process_audit_digest.clone()),
+                        Value::Text(
+                            serde_json::to_string(&value.roots)
+                                .map_err(LifecycleError::Serialize)?,
+                        ),
+                        Value::Text(value.context_digest.clone()),
+                        Value::Text(value.cleanup_digest.clone()),
+                        i64_value(value.recorded_sequence)?,
+                    ],
+                )
+                .await?;
+        }
+        ClosureEvent::SprawlRecorded(value) => {
+            let basis = &value.basis;
+            connection
+                .sql_execute(
+                    "INSERT INTO coordination_sprawl_results (
+                    result_id, workspace_id, initiative_path, initiative_generation, action_id,
+                    action_generation, verdict, normalized_result, result_digest,
+                    correctness_receipt_id, correctness_receipt_digest,
+                    repository_basis_digest, planning_basis_digest, workflow_basis_digest,
+                    checks_basis_digest, constraints_basis_digest, context_digest, current,
+                    recorded_sequence
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+                    vec![
+                        Value::Text(value.result_id.clone()),
+                        workspace,
+                        Value::Text(value.initiative_path.clone()),
+                        i64_value(value.initiative_generation)?,
+                        Value::Text(value.result_id.clone()),
+                        i64_value(value.action_generation)?,
+                        Value::Text(
+                            match value.verdict {
+                                SprawlVerdict::Clean => "clean",
+                                SprawlVerdict::Report => "report",
+                                SprawlVerdict::ReportWithEscalations => "report_with_escalations",
+                                SprawlVerdict::Blocked => "blocked",
+                            }
+                            .to_owned(),
+                        ),
+                        Value::Blob(value.normalized_result.clone()),
+                        Value::Text(value.result_digest.clone()),
+                        Value::Text(value.correctness_receipt_id.clone()),
+                        Value::Text(value.correctness_receipt_digest.clone()),
+                        Value::Text(basis.repository_digest.clone()),
+                        Value::Text(basis.planning_digest.clone()),
+                        Value::Text(basis.workflow_digest.clone()),
+                        Value::Text(basis.checks_digest.clone()),
+                        Value::Text(basis.constraints_digest.clone()),
+                        Value::Text(value.context_digest.clone()),
+                        i64_value(value.recorded_sequence)?,
+                    ],
+                )
+                .await?;
+        }
+        ClosureEvent::ResolutionBound(value) => {
+            connection.sql_execute(
+                "INSERT INTO coordination_planning_resolution_links (
+                    link_id, workspace_id, project_path, source_evidence_id, source_evidence_digest,
+                    source_initiative_path, source_initiative_generation, planning_project_generation,
+                    planning_snapshot_id, planning_snapshot_digest, planning_review_receipt_id,
+                    planning_review_receipt_digest, link_digest, current, recorded_sequence
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+                vec![
+                    Value::Text(value.link_id.clone()), workspace,
+                    Value::Text(event_project(event)?), Value::Text(value.source_evidence_id.clone()),
+                    Value::Text(value.source_evidence_digest.clone()), Value::Text(value.source_initiative_path.clone()),
+                    i64_value(value.source_initiative_generation)?, i64_value(value.planning.project_generation)?,
+                    Value::Text(value.planning.snapshot_id.clone()), Value::Text(value.planning.snapshot_digest.clone()),
+                    Value::Text(value.planning.review_receipt_id.clone()), Value::Text(value.planning.review_receipt_digest.clone()),
+                    Value::Text(value.link_digest.clone()), i64_value(value.recorded_sequence)?,
+                ],
+            ).await?;
+            for (index, target) in value.targets.iter().enumerate() {
+                connection
+                    .sql_execute(
+                        "INSERT INTO coordination_planning_resolution_targets (
+                        link_id, target_path, target_generation, target_kind, ordinal
+                     ) VALUES (?, ?, ?, ?, ?)",
+                        vec![
+                            Value::Text(value.link_id.clone()),
+                            Value::Text(target.path.clone()),
+                            i64_value(target.generation)?,
+                            Value::Text(
+                                match target.target_kind {
+                                    super::closure::ResolutionTargetKind::Changed => "changed",
+                                    super::closure::ResolutionTargetKind::New => "new",
+                                }
+                                .to_owned(),
+                            ),
+                            i64_value(
+                                u64::try_from(index + 1)
+                                    .map_err(|_| corrupt("resolution ordinal overflow"))?,
+                            )?,
+                        ],
+                    )
+                    .await?;
+            }
+        }
+        ClosureEvent::ProjectFinalized(value) => {
+            let decision = &value.version_decision;
+            let basis = &decision.basis;
+            connection
+                .sql_execute(
+                    "INSERT INTO coordination_version_decisions (
+                    decision_id, workspace_id, project_path, project_generation, classification,
+                    prior_version, result_version, included_evidence_json,
+                    repository_basis_digest, planning_basis_digest, workflow_basis_digest,
+                    checks_basis_digest, constraints_basis_digest, decision_digest, current,
+                    recorded_sequence
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+                    vec![
+                        Value::Text(decision.decision_id.clone()),
+                        workspace.clone(),
+                        Value::Text(decision.project_path.clone()),
+                        i64_value(decision.project_generation)?,
+                        Value::Text(
+                            match decision.classification {
+                                VersionClassification::Major => "major",
+                                VersionClassification::Minor => "minor",
+                                VersionClassification::Patch => "patch",
+                                VersionClassification::None => "none",
+                            }
+                            .to_owned(),
+                        ),
+                        Value::Text(decision.prior_version.clone()),
+                        Value::Text(decision.result_version.clone()),
+                        Value::Text(
+                            serde_json::to_string(&decision.included_initiative_evidence)
+                                .map_err(LifecycleError::Serialize)?,
+                        ),
+                        Value::Text(basis.repository_digest.clone()),
+                        Value::Text(basis.planning_digest.clone()),
+                        Value::Text(basis.workflow_digest.clone()),
+                        Value::Text(basis.checks_digest.clone()),
+                        Value::Text(basis.constraints_digest.clone()),
+                        Value::Text(decision.decision_digest.clone()),
+                        i64_value(decision.recorded_sequence)?,
+                    ],
+                )
+                .await?;
+            let evidence = &value.finalization_evidence;
+            connection
+                .sql_execute(
+                    "INSERT INTO coordination_project_finalization_receipts (
+                    finalization_id, workspace_id, project_path, project_generation, decision_id,
+                    git_span_id, changed_paths_json, closure_evidence_json,
+                    repository_basis_digest, planning_basis_digest, workflow_basis_digest,
+                    checks_basis_digest, constraints_basis_digest, version_files_digest,
+                    lockfile_digest, plugin_manifest_digest, generated_plan_digest,
+                    git_integrity_digest, finalization_digest, current, recorded_sequence
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+                    vec![
+                        Value::Text(value.finalization_id.clone()),
+                        workspace,
+                        Value::Text(value.project_path.clone()),
+                        i64_value(value.project_generation)?,
+                        Value::Text(decision.decision_id.clone()),
+                        Value::Text(value.git_span_id.clone()),
+                        Value::Text(
+                            serde_json::to_string(&value.changed_paths)
+                                .map_err(LifecycleError::Serialize)?,
+                        ),
+                        Value::Text(
+                            serde_json::to_string(&decision.included_initiative_evidence)
+                                .map_err(LifecycleError::Serialize)?,
+                        ),
+                        Value::Text(basis.repository_digest.clone()),
+                        Value::Text(basis.planning_digest.clone()),
+                        Value::Text(basis.workflow_digest.clone()),
+                        Value::Text(basis.checks_digest.clone()),
+                        Value::Text(basis.constraints_digest.clone()),
+                        Value::Text(evidence.version_files_digest.clone()),
+                        Value::Text(evidence.lockfile_digest.clone()),
+                        Value::Text(evidence.plugin_manifest_digest.clone()),
+                        Value::Text(evidence.generated_plan_digest.clone()),
+                        Value::Text(evidence.git_integrity_digest.clone()),
+                        Value::Text(value.finalization_digest.clone()),
+                        i64_value(value.recorded_sequence)?,
+                    ],
+                )
+                .await?;
+        }
+        ClosureEvent::EvidenceInvalidated { .. } => {
+            for table in [
+                "coordination_cycle_publication_receipts",
+                "coordination_cycle_cleanup_receipts",
+                "coordination_sprawl_results",
+                "coordination_planning_resolution_links",
+                "coordination_project_finalization_receipts",
+                "coordination_version_decisions",
+            ] {
+                connection
+                    .sql_execute(
+                        &format!("UPDATE {table} SET current = 0 WHERE workspace_id = ?"),
+                        vec![workspace.clone()],
+                    )
+                    .await?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(super) async fn validate_read_only(connection: &Connection) -> Result<(), LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT DISTINCT workspace_id FROM coordination_closure_events ORDER BY workspace_id",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        let workspace = WorkspaceId::parse(row.get::<String>(0)?).map_err(corrupt)?;
+        let _ = read_ledger(connection, &workspace).await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) async fn rebuild_all(connection: &Connection) -> Result<(), LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT DISTINCT workspace_id FROM coordination_closure_events ORDER BY workspace_id",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    let mut workspaces = Vec::new();
+    while let Some(row) = rows.next().await? {
+        workspaces.push(WorkspaceId::parse(row.get::<String>(0)?).map_err(corrupt)?);
+    }
+    for workspace in workspaces {
+        Box::pin(rebuild_workspace_projection(connection, &workspace)).await?;
+    }
+    Ok(())
+}

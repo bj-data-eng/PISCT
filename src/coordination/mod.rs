@@ -8,6 +8,7 @@ mod check_policy;
     )
 )]
 mod closure;
+mod closure_storage;
 mod command_boundary;
 mod commit_message;
 #[expect(

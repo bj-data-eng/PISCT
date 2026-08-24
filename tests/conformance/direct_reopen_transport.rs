@@ -257,15 +257,17 @@ fn reclose_task_in_fresh_order(scenario: &mut LifecycleScenario) -> Result<(), S
 
     implement_and_review(scenario, FIRST_TASK, "src/direct_reopen_first_reclosed.rs")?;
 
-    for (scope, stage) in [
-        (CYCLE, "holistic_cycle_review"),
-        (INITIATIVE, "initiative_review"),
-        (PROJECT, "project_review"),
-    ] {
-        let boundary = scenario.next(scope)?;
-        require_action(scenario, &boundary, scope, "reviewer", "review", stage)?;
-        accept_review(scenario, &boundary)?;
-    }
+    let cycle_review = scenario.next(CYCLE)?;
+    require_action(
+        scenario,
+        &cycle_review,
+        CYCLE,
+        "reviewer",
+        "review",
+        "holistic_cycle_review",
+    )?;
+    accept_review(scenario, &cycle_review)?;
+    complete_closure_protocol(scenario)?;
     complete_generation_and_publication(scenario)
 }
 
@@ -474,17 +476,144 @@ fn prepare_closed_hierarchy(scenario: &mut LifecycleScenario) -> Result<(), Stri
     implement_and_review(scenario, FIRST_TASK, "src/direct_reopen_first.rs")?;
     implement_and_review(scenario, SECOND_TASK, "src/direct_reopen_second.rs")?;
 
-    for (scope, stage) in [
-        (CYCLE, "holistic_cycle_review"),
-        (INITIATIVE, "initiative_review"),
-        (PROJECT, "project_review"),
-    ] {
-        let boundary = scenario.next(scope)?;
-        require_action(scenario, &boundary, scope, "reviewer", "review", stage)?;
-        accept_review(scenario, &boundary)?;
-    }
+    let cycle_review = scenario.next(CYCLE)?;
+    require_action(
+        scenario,
+        &cycle_review,
+        CYCLE,
+        "reviewer",
+        "review",
+        "holistic_cycle_review",
+    )?;
+    accept_review(scenario, &cycle_review)?;
+    complete_closure_protocol(scenario)?;
     complete_generation_and_publication(scenario)?;
     Ok(())
+}
+
+fn complete_closure_protocol(scenario: &mut LifecycleScenario) -> Result<(), String> {
+    let (publication_result, publication) = scenario.next_with_response(CYCLE)?;
+    require_action(
+        scenario,
+        &publication,
+        CYCLE,
+        "coordinator",
+        "publish",
+        "cycle_publication",
+    )?;
+    let snapshot_digest = publication_result
+        .pointer("/structuredContent/assignment/planning_snapshot_digest")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate("cycle publication omitted planning snapshot digest"))?
+        .to_owned();
+    scenario.prompt(&publication)?;
+    let prepared = scenario.call(
+        "coordinator_publish",
+        json!({"command": {
+            "operation": "publication_prepare",
+            "path": CYCLE,
+            "target": {"target": "fsck"},
+            "snapshot_digest": snapshot_digest
+        }}),
+    )?;
+    let preparation = prepared
+        .pointer("/structuredContent/publication_preparation")
+        .ok_or_else(|| scenario.decorate("cycle publication omitted preparation receipt"))?;
+    let expected_head = preparation
+        .get("expected_head")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate("cycle publication preparation omitted expected head"))?
+        .to_owned();
+    let prepared_operation_digest = preparation
+        .get("prepared_operation_digest")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate("cycle publication preparation omitted digest"))?
+        .to_owned();
+    scenario.call(
+        "coordinator_publish",
+        json!({"command": {
+            "operation": "publication_attestation",
+            "path": CYCLE,
+            "target": {"target": "fsck"},
+            "snapshot_digest": snapshot_digest,
+            "expected_head": expected_head,
+            "prepared_operation_digest": prepared_operation_digest,
+            "one_use_proof": "direct-reopen-cycle-publication"
+        }}),
+    )?;
+    scenario.verify(&publication)?;
+    scenario.submit(&publication, "completed")?;
+
+    let cleanup = scenario.next(CYCLE)?;
+    require_action(
+        scenario,
+        &cleanup,
+        CYCLE,
+        "coordinator",
+        "verify",
+        "cycle_cleanup",
+    )?;
+    scenario.prompt(&cleanup)?;
+    scenario.verify(&cleanup)?;
+    scenario.submit(&cleanup, "completed")?;
+
+    let initiative_review = scenario.next(INITIATIVE)?;
+    require_action(
+        scenario,
+        &initiative_review,
+        INITIATIVE,
+        "reviewer",
+        "review",
+        "initiative_review",
+    )?;
+    accept_review(scenario, &initiative_review)?;
+
+    let sprawl = scenario.next(INITIATIVE)?;
+    require_action(
+        scenario,
+        &sprawl,
+        INITIATIVE,
+        "reviewer",
+        "review",
+        "sprawl_review",
+    )?;
+    scenario.prompt(&sprawl)?;
+    scenario.call("reviewer_verify", action_guard(&sprawl))?;
+    scenario.verify(&sprawl)?;
+    scenario.submit(&sprawl, "completed")?;
+
+    let finalization = scenario.next(PROJECT)?;
+    require_action(
+        scenario,
+        &finalization,
+        PROJECT,
+        "coordinator",
+        "publish",
+        "project_finalization",
+    )?;
+    scenario.prompt(&finalization)?;
+    let manifest = format!(
+        "[package]\nname = \"direct-reopen-fixture\"\nversion = \"1.0.{}\"\n",
+        finalization.generation
+    );
+    scenario.commit_implementation(
+        Path::new("Cargo.toml"),
+        &manifest,
+        "test(conformance): finalize direct reopen fixture",
+    )?;
+    scenario.verify(&finalization)?;
+    scenario.submit(&finalization, "completed")?;
+
+    let project_review = scenario.next(PROJECT)?;
+    require_action(
+        scenario,
+        &project_review,
+        PROJECT,
+        "reviewer",
+        "review",
+        "project_review",
+    )?;
+    accept_review(scenario, &project_review)
 }
 
 fn complete_generation_and_publication(scenario: &mut LifecycleScenario) -> Result<(), String> {

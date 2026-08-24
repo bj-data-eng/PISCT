@@ -535,7 +535,7 @@ async fn production_mcp_stage_schema_matches_workflow() {
     let expected = workflow_schema["enum"]
         .as_array()
         .expect("workflow stage enumeration");
-    assert_eq!(expected.len(), 11);
+    assert_eq!(expected.len(), 15);
 
     let service = provenance_bound_test_service().await;
     assert_eq!(service.routed_tool_names().len(), 28);
@@ -608,7 +608,11 @@ async fn compiled_registry_exposes_twenty_eight_tools() {
         "implementation",
         "task_review",
         "holistic_cycle_review",
+        "cycle_publication",
+        "cycle_cleanup",
         "initiative_review",
+        "sprawl_review",
+        "project_finalization",
         "project_review",
         "generated_planning_snapshot",
         "authorized_publication",
@@ -1067,6 +1071,25 @@ async fn submit_schema_and_help_expose_closed_review_report_and_receipt() {
     assert_eq!(
         finding["properties"]["severity"]["enum"],
         serde_json::json!(["low", "medium", "high", "critical"])
+    );
+    let sprawl = object_schema_with_property(&input["properties"]["outcome"], "normalized_result")
+        .expect("closed sprawl submission input");
+    assert_eq!(
+        object_property_names(sprawl),
+        BTreeSet::from(["disposition", "normalized_result", "verdict"])
+    );
+    assert_eq!(
+        required_property_names(sprawl),
+        object_property_names(sprawl)
+    );
+    assert_eq!(sprawl["additionalProperties"], false);
+    assert_eq!(
+        sprawl["properties"]["normalized_result"]["maxLength"],
+        65_536
+    );
+    assert_eq!(
+        sprawl["properties"]["verdict"]["enum"],
+        serde_json::json!(["clean", "report", "report_with_escalations", "blocked"])
     );
 
     let assignment_output = object_schema_with_property(&output, "assignment_id")
@@ -1616,11 +1639,52 @@ async fn router_schemas_are_inlined_closed_and_truthfully_annotated() {
         discriminator_values(&publish_schema, "operation"),
         BTreeSet::from([
             "document_revision",
+            "planning_resolution",
             "planning_snapshot",
             "publication_attestation",
             "publication_prepare",
         ])
     );
+    let resolution = object_schema_with_property(&publish_schema, "source_evidence_id")
+        .expect("closed planning resolution publication input");
+    assert_eq!(
+        object_property_names(resolution),
+        BTreeSet::from([
+            "link_id",
+            "operation",
+            "path",
+            "planning",
+            "source_evidence_digest",
+            "source_evidence_id",
+            "targets",
+        ])
+    );
+    assert_eq!(
+        required_property_names(resolution),
+        object_property_names(resolution)
+    );
+    assert_eq!(resolution["additionalProperties"], false);
+    assert_eq!(resolution["properties"]["targets"]["minItems"], 1);
+    assert_eq!(resolution["properties"]["targets"]["maxItems"], 64);
+    let planning =
+        object_schema_with_property(&resolution["properties"]["planning"], "snapshot_id")
+            .expect("exact accepted planning reference input");
+    assert_eq!(
+        object_property_names(planning),
+        BTreeSet::from([
+            "project_generation",
+            "project_path",
+            "review_receipt_digest",
+            "review_receipt_id",
+            "snapshot_digest",
+            "snapshot_id",
+        ])
+    );
+    assert_eq!(
+        required_property_names(planning),
+        object_property_names(planning)
+    );
+    assert_eq!(planning["additionalProperties"], false);
 }
 
 #[tokio::test]

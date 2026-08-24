@@ -744,6 +744,14 @@ pub(super) async fn table_count(store: &CoordinationStore, table: &str) -> u64 {
             | "coordination_git_operations"
             | "coordination_verification_runs"
             | "coordination_workspace_runtime"
+            | "coordination_closure_events"
+            | "coordination_cycle_publication_receipts"
+            | "coordination_cycle_cleanup_attempts"
+            | "coordination_cycle_cleanup_receipts"
+            | "coordination_sprawl_results"
+            | "coordination_planning_resolution_links"
+            | "coordination_version_decisions"
+            | "coordination_project_finalization_receipts"
     ));
     let connection = store.database.connect().expect("connection");
     let mut rows = connection
@@ -935,6 +943,8 @@ pub(super) async fn accept_planning_actions(
     project: &HierarchyPath,
     caller: &CallerWorkspace,
 ) {
+    let verification_runs_before =
+        table_count(&service.store, "coordination_verification_runs").await;
     let action = service
         .store
         .next_action(workspace_id, project)
@@ -972,7 +982,7 @@ pub(super) async fn accept_planning_actions(
         .expect("planning review acceptance");
     assert_eq!(
         table_count(&service.store, "coordination_verification_runs").await,
-        0,
+        verification_runs_before,
         "stages without required checks must advance without persisted gate evidence"
     );
 }

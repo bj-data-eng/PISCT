@@ -21,6 +21,7 @@ pub(super) enum MutationProcedure {
     MaterializeCycle,
     PersistDirectReopen,
     PersistReviewGraph,
+    PersistClosure,
     #[cfg(test)]
     RegisterGitWorktree,
     #[cfg(test)]
@@ -80,6 +81,7 @@ pub(super) enum MutationClassification {
     LifecycleAcceptedReopened,
     LifecycleIssueMutation,
     LifecycleReviewGraphMutation,
+    LifecycleClosureMutation,
     LifecycleFindingResolved,
     LifecycleVerificationRecorded,
     LifecyclePurgeWorkspace,
@@ -139,6 +141,7 @@ impl MutationClassification {
             Self::LifecycleDirectReopen => Procedure::PersistDirectReopen,
             Self::LifecycleIssueMutation => Procedure::MutateIssue,
             Self::LifecycleReviewGraphMutation => Procedure::PersistReviewGraph,
+            Self::LifecycleClosureMutation => Procedure::PersistClosure,
             Self::LifecyclePurgeWorkspace => Procedure::PurgeWorkspace,
             Self::LifecycleCheckout => Procedure::CheckoutLegalWork,
             Self::LifecycleAssignmentCheckedOut

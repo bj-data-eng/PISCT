@@ -718,6 +718,7 @@ struct AssignmentSubmissionCommand {
     context_digest: ContextDigest,
     disposition: SubmissionDisposition,
     summary: Option<String>,
+    sprawl: Option<super::closure_storage::LiveSprawlSubmission>,
     result_digest: String,
 }
 
@@ -793,11 +794,13 @@ impl CanonicalSubmissionReceipt {
 fn assignment_submission_request_digest(
     disposition: SubmissionDisposition,
     summary: Option<&str>,
+    sprawl: Option<&super::closure_storage::LiveSprawlSubmission>,
 ) -> Result<String, LifecycleError> {
     Ok(sha256::digest_hex(&serde_json::to_vec(&(
         "pisct:coordination:assignment-submission-request:v1",
         disposition,
         summary,
+        sprawl,
     ))?))
 }
 
@@ -2940,6 +2943,7 @@ fn validate_historical_submission_receipt(
             let expected_request_digest = assignment_submission_request_digest(
                 submission.command.disposition,
                 submission.command.summary.as_deref(),
+                submission.command.sprawl.as_ref(),
             )?;
             let expected_retry_key = assignment_submission_retry_key(
                 workspace_id,
@@ -4130,6 +4134,7 @@ async fn prepare_direct_reopen_receipt(
 
     let mut invalidated = Vec::with_capacity(affected_actions.len());
     let mut reseeded = Vec::with_capacity(affected_actions.len());
+    let mut replacement_generations = BTreeMap::<(HierarchyPath, &'static str), u64>::new();
     for action in &affected_actions {
         let review_receipt =
             review_receipt_for_action_in_transaction(connection, workspace_id, &action.action_id)
@@ -4141,12 +4146,20 @@ async fn prepare_direct_reopen_receipt(
             review_receipt.as_deref(),
             action.state.into(),
         )?);
+        let generation_key = (action.target_path.clone(), action.action.as_str());
+        let replacement_generation =
+            if let Some(previous) = replacement_generations.get(&generation_key) {
+                previous
+                    .checked_add(1)
+                    .ok_or(ReopenModelError::GenerationOverflow)?
+            } else {
+                next_action_generation(connection, workspace_id, &action.target_path, action.action)
+                    .await?
+            };
+        replacement_generations.insert(generation_key, replacement_generation);
         reseeded.push(ReseededAction::new(
             &action.target_path.to_string(),
-            action
-                .generation
-                .checked_add(1)
-                .ok_or(ReopenModelError::GenerationOverflow)?,
+            replacement_generation,
             &direct_reseed_action_id(&command, &action.action_id),
             Vec::new(),
         )?);
@@ -5683,11 +5696,17 @@ impl CoordinationStore {
             });
             actions.sort_by(action_order);
             for action in actions {
-                let precedence_satisfied =
-                    matches!(
-                        action.action,
-                        StoredActionKind::Implement | StoredActionKind::Review
-                    ) || lower_precedence_satisfied(&transaction, workspace_id, &action).await?;
+                if action.stage == LifecycleStage::SprawlReview
+                    && terminal_sprawl_result_exists(&transaction, workspace_id, &action).await?
+                {
+                    continue;
+                }
+                let precedence_satisfied = action.action == StoredActionKind::Implement
+                    || matches!(
+                        action.stage,
+                        LifecycleStage::PlanningReview | LifecycleStage::TaskReview
+                    )
+                    || lower_precedence_satisfied(&transaction, workspace_id, &action).await?;
                 if precedence_satisfied
                     && (direct_reopen_planning_accepted
                         || action.stage == LifecycleStage::PlanningReview)
@@ -6366,15 +6385,14 @@ impl CoordinationStore {
                 SubmissionOutcome::Returned | SubmissionOutcome::Accepted
             )
         {
-            return self
-                .transition_planning_snapshot_review(
-                    workspace_id,
-                    path,
-                    generation,
-                    context_digest,
-                    outcome,
-                )
-                .await;
+            return Box::pin(self.transition_planning_snapshot_review(
+                workspace_id,
+                path,
+                generation,
+                context_digest,
+                outcome,
+            ))
+            .await;
         }
         action.state = next_state;
         let review_decision =
@@ -6451,6 +6469,7 @@ impl CoordinationStore {
         context_digest: &ContextDigest,
         disposition: SubmissionDisposition,
         summary: Option<String>,
+        sprawl: Option<super::closure_storage::LiveSprawlSubmission>,
         max_response_bytes: usize,
     ) -> Result<SubmissionReceipt, LifecycleError> {
         if !matches!(
@@ -6463,7 +6482,29 @@ impl CoordinationStore {
                 "simple submission received a review disposition".into(),
             ));
         }
-        let request_digest = assignment_submission_request_digest(disposition, summary.as_deref())?;
+        if sprawl.is_some() && path.kind() != EntityKind::Initiative {
+            return Err(LifecycleError::InvalidReviewDecision(
+                "sprawl result must target an initiative".into(),
+            ));
+        }
+        if let Some(sprawl) = &sprawl {
+            let expected = match sprawl.verdict {
+                super::closure::SprawlVerdict::Clean | super::closure::SprawlVerdict::Report => {
+                    SubmissionDisposition::Completed
+                }
+                super::closure::SprawlVerdict::ReportWithEscalations => {
+                    SubmissionDisposition::ReturnedAssignment
+                }
+                super::closure::SprawlVerdict::Blocked => SubmissionDisposition::Blocked,
+            };
+            if disposition != expected {
+                return Err(LifecycleError::InvalidReviewDecision(
+                    "sprawl verdict conflicts with its lifecycle disposition".into(),
+                ));
+            }
+        }
+        let request_digest =
+            assignment_submission_request_digest(disposition, summary.as_deref(), sprawl.as_ref())?;
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
         let transaction = begin_role_event_mutation(
@@ -6499,6 +6540,11 @@ impl CoordinationStore {
                     .await?;
             validate_assignment_identity(&transaction, &action, generation, context_digest).await?;
             require_action_mutation_allowed(&transaction, &action).await?;
+            if sprawl.is_some() && action.stage != LifecycleStage::SprawlReview {
+                return Err(LifecycleError::InvalidReviewDecision(
+                    "sprawl result requires the frozen sprawl-review action".into(),
+                ));
+            }
             let is_review = is_boundary_review(&action)
                 || (action.stage == LifecycleStage::PlanningReview
                     && action.role == CoordinationRole::Reviewer
@@ -6526,12 +6572,16 @@ impl CoordinationStore {
             action.state = transition_state(action.state, outcome)
                 .ok_or(LifecycleError::InvalidTransition { from, to: outcome })?;
             if disposition == SubmissionDisposition::Completed
-                && action.role == CoordinationRole::Coordinator
-                && matches!(
-                    action.stage,
-                    LifecycleStage::GeneratedPlanningSnapshot
-                        | LifecycleStage::AuthorizedPublication
-                )
+                && (action.stage == LifecycleStage::SprawlReview
+                    || action.role == CoordinationRole::Coordinator
+                        && matches!(
+                            action.stage,
+                            LifecycleStage::CyclePublication
+                                | LifecycleStage::CycleCleanup
+                                | LifecycleStage::ProjectFinalization
+                                | LifecycleStage::GeneratedPlanningSnapshot
+                                | LifecycleStage::AuthorizedPublication
+                        ))
             {
                 action.state = StoredAssignmentState::Accepted;
             }
@@ -6608,6 +6658,7 @@ impl CoordinationStore {
                 context_digest: context_digest.clone(),
                 disposition,
                 summary,
+                sprawl: sprawl.clone(),
                 result_digest: complete_result.result_digest.clone(),
             };
 
@@ -6632,6 +6683,14 @@ impl CoordinationStore {
                     }
                     CoordinationRole::Coordinator | CoordinationRole::Reviewer => {
                         match action.stage {
+                            LifecycleStage::ProjectFinalization => {
+                                self.submit_git_assignment_in_transaction(
+                                    &transaction,
+                                    &assignment_id,
+                                    verification_observation.as_ref(),
+                                )
+                                .await?;
+                            }
                             LifecycleStage::GeneratedPlanningSnapshot => {
                                 self.require_recorded_generated_operation_in_transaction(
                                     &transaction,
@@ -6648,18 +6707,21 @@ impl CoordinationStore {
                             }
                             _ => {}
                         }
-                        release_git_reservation_in_transaction(
-                            &transaction,
-                            &assignment_id,
-                            ReservationRelease::Completion,
-                        )
-                        .await?;
+                        if action.stage != LifecycleStage::ProjectFinalization {
+                            release_git_reservation_in_transaction(
+                                &transaction,
+                                &assignment_id,
+                                ReservationRelease::Completion,
+                            )
+                            .await?;
+                        }
                     }
                 },
                 SubmissionDisposition::Accepted | SubmissionDisposition::ChangesRequested => {
                     unreachable!()
                 }
             }
+            let closure_action = action.clone();
             let submission = AssignmentSubmissionTransition {
                 command: command.clone(),
                 prior_action,
@@ -6683,6 +6745,18 @@ impl CoordinationStore {
                 &payload,
             )
             .await?;
+            if closure_action.state == StoredAssignmentState::Accepted
+                || closure_action.stage == LifecycleStage::SprawlReview && sprawl.is_some()
+            {
+                Box::pin(super::closure_storage::record_simple_acceptance(
+                    &transaction,
+                    workspace_id,
+                    &closure_action,
+                    &frozen,
+                    sprawl.as_ref(),
+                ))
+                .await?;
+            }
             Ok(complete)
         }
         .await;
@@ -6853,7 +6927,7 @@ impl CoordinationStore {
                 .await?;
             }
             let payload = RoleEventPayload::BoundaryReviewAccepted {
-                decision: Box::new(decision),
+                decision: Box::new(decision.clone()),
             };
             let lookup = payload.submission_receipt_lookup().ok_or_else(|| {
                 LifecycleError::Corrupt("boundary acceptance lost retry lookup".into())
@@ -6866,6 +6940,14 @@ impl CoordinationStore {
                 &lookup,
                 &payload,
             )
+            .await?;
+            Box::pin(super::closure_storage::record_boundary_acceptance(
+                &transaction,
+                workspace_id,
+                &decision.action,
+                &frozen,
+                &decision.review_decision,
+            ))
             .await?;
             Ok(complete)
         }
@@ -7353,6 +7435,35 @@ impl CoordinationStore {
                         &payload,
                         &payload,
                     )
+                    .await?;
+                    let assignment_id = action.assignment_id.as_ref().ok_or_else(|| {
+                        LifecycleError::Corrupt("accepted planning review has no assignment".into())
+                    })?;
+                    let frozen = read_frozen_context(&transaction, assignment_id).await?;
+                    let review = super::role::PlanningReviewReceiptView {
+                        evidence_id: sha256::digest_hex(
+                            format!("planning-review:{}", action.action_id).as_bytes(),
+                        ),
+                        snapshot_id: action
+                            .planning_snapshot_id
+                            .as_ref()
+                            .ok_or_else(|| {
+                                LifecycleError::Corrupt(
+                                    "accepted planning review has no snapshot".into(),
+                                )
+                            })?
+                            .as_str()
+                            .to_owned(),
+                        disposition: super::role::PlanningReviewDispositionInput::Clean,
+                        finding_ids: Vec::new(),
+                    };
+                    Box::pin(super::closure_storage::record_planning_acceptance(
+                        &transaction,
+                        workspace_id,
+                        &action,
+                        &frozen,
+                        &review,
+                    ))
                     .await?;
                     Ok((action, cursor))
                 }
@@ -8465,11 +8576,17 @@ async fn inspect_legal_work_in_connection(
         action.state == StoredAssignmentState::Pending
             || action.state == StoredAssignmentState::Returned
     }) {
-        let precedence_satisfied =
-            matches!(
-                action.action,
-                StoredActionKind::Implement | StoredActionKind::Review
-            ) || lower_precedence_satisfied(connection, workspace_id, action).await?;
+        if action.stage == LifecycleStage::SprawlReview
+            && terminal_sprawl_result_exists(connection, workspace_id, action).await?
+        {
+            continue;
+        }
+        let precedence_satisfied = action.action == StoredActionKind::Implement
+            || matches!(
+                action.stage,
+                LifecycleStage::PlanningReview | LifecycleStage::TaskReview
+            )
+            || lower_precedence_satisfied(connection, workspace_id, action).await?;
         if precedence_satisfied
             && (direct_reopen_planning_accepted || action.stage == LifecycleStage::PlanningReview)
             && task_review_implementation_is_complete(connection, workspace_id, action).await?
@@ -8515,6 +8632,24 @@ async fn inspect_legal_work_in_connection(
             .await?
             .get(),
     })
+}
+
+async fn terminal_sprawl_result_exists(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+) -> Result<bool, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT 1 FROM coordination_sprawl_results
+             WHERE workspace_id = ? AND action_id = ? AND current = 1 LIMIT 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(action.action_id.clone()),
+            ],
+        )
+        .await?;
+    Ok(rows.next().await?.is_some())
 }
 
 async fn validate_checkout_legal_work_in_transaction(
@@ -8923,20 +9058,37 @@ impl ValidatedDependencyGraph {
                 return false;
             };
             precedents
-        } else if matches!(
-            action.action,
-            StoredActionKind::Review | StoredActionKind::Generate | StoredActionKind::Publish
-        ) {
-            return action.dependencies.iter().all(|dependency| {
-                current_receipt_matches_action(dependency, actions, accepted_reviews)
-            });
         } else {
-            return true;
+            return action.dependencies.iter().all(|dependency| {
+                closure_dependency_matches(action, dependency, actions, accepted_reviews)
+            });
         };
         dependencies
             .iter()
             .all(|dependency| current_receipt_matches_action(dependency, actions, accepted_reviews))
     }
+}
+
+fn closure_dependency_matches(
+    action: &ActionRecord,
+    dependency: &HierarchyPath,
+    actions: &[ActionRecord],
+    accepted_reviews: &BTreeMap<HierarchyPath, u64>,
+) -> bool {
+    let prerequisite_stage = match action.stage {
+        LifecycleStage::CycleCleanup => Some(LifecycleStage::CyclePublication),
+        LifecycleStage::InitiativeReview => Some(LifecycleStage::CycleCleanup),
+        LifecycleStage::ProjectFinalization => Some(LifecycleStage::SprawlReview),
+        _ => None,
+    };
+    if let Some(stage) = prerequisite_stage {
+        return actions.iter().any(|candidate| {
+            candidate.target_path == *dependency
+                && candidate.stage == stage
+                && candidate.state == StoredAssignmentState::Accepted
+        });
+    }
+    current_receipt_matches_action(dependency, actions, accepted_reviews)
 }
 
 fn current_receipt_matches_action(
@@ -10647,7 +10799,7 @@ async fn seed_planned_actions(
         .collect::<Vec<_>>();
     let topology = planned_action_topology(workflow, project_path, &tasks, &dependency_edges)?;
     let mut actions = Vec::new();
-    let mut reserved_project_review_generation = None;
+    let mut reserved_generations = BTreeMap::<(HierarchyPath, &'static str), u64>::new();
     for planned in topology {
         let definition = planned.definition;
         let stored_action = stored_action_kind(definition.action_kind);
@@ -10657,34 +10809,21 @@ async fn seed_planned_actions(
                 planned.stage.as_str()
             ))
         })?;
-        let generation = if planned.target_path == *project_path
-            && stored_action == StoredActionKind::Review
-            && definition.dependency_selector == DependencySelector::DescendantInitiatives
-        {
-            reserved_project_review_generation.ok_or_else(|| {
-                LifecycleError::Corrupt(
-                    "project boundary review lacks planning-review generation authority".into(),
-                )
-            })?
+        let generation_key = (planned.target_path.clone(), stored_action.as_str());
+        let generation = if let Some(previous) = reserved_generations.get(&generation_key) {
+            previous
+                .checked_add(1)
+                .ok_or_else(|| LifecycleError::Corrupt("action generation overflow".into()))?
         } else {
-            let generation = next_action_generation(
+            next_action_generation(
                 connection,
                 workspace_id,
                 &planned.target_path,
                 stored_action,
             )
-            .await?;
-            if planned.target_path == *project_path
-                && stored_action == StoredActionKind::Review
-                && definition.dependency_selector == DependencySelector::None
-            {
-                reserved_project_review_generation =
-                    Some(generation.checked_add(1).ok_or_else(|| {
-                        LifecycleError::Corrupt("project review generation overflow".into())
-                    })?);
-            }
-            generation
+            .await?
         };
+        reserved_generations.insert(generation_key, generation);
         actions.push(new_action(
             workspace_id,
             project_path,
@@ -10797,7 +10936,7 @@ fn accepted_planning_action_definitions(workflow: &WorkflowDefinition) -> Vec<&S
         .filter(|stage| {
             stage
                 .action
-                .is_some_and(|action| action.activation == Activation::AcceptedPlanningSnapshot)
+                .is_some_and(|action| action.target_selector != TargetSelector::CompletedTask)
         })
         .collect()
 }
@@ -11138,6 +11277,7 @@ async fn prepare_planning_reconciliation(
     preserved_action_ids.sort();
     preserved_action_ids.dedup();
     let mut replacement_actions = Vec::new();
+    let mut replacement_generations = BTreeMap::<(HierarchyPath, &'static str), u64>::new();
     for candidate in desired
         .into_iter()
         .filter(|action| action.stage != LifecycleStage::PlanningReview)
@@ -11152,13 +11292,21 @@ async fn prepare_planning_reconciliation(
         if preserved {
             continue;
         }
-        let generation = next_action_generation(
-            connection,
-            workspace_id,
-            &candidate.target_path,
-            candidate.action,
-        )
-        .await?;
+        let generation_key = (candidate.target_path.clone(), candidate.action.as_str());
+        let generation = if let Some(previous) = replacement_generations.get(&generation_key) {
+            previous
+                .checked_add(1)
+                .ok_or_else(|| LifecycleError::Corrupt("action generation overflow".into()))?
+        } else {
+            next_action_generation(
+                connection,
+                workspace_id,
+                &candidate.target_path,
+                candidate.action,
+            )
+            .await?
+        };
+        replacement_generations.insert(generation_key, generation);
         replacement_actions.push(reseed_action(candidate, generation));
     }
     replacement_actions.sort_by(action_order);
@@ -13895,18 +14043,30 @@ async fn replacement_actions_for_correction(
     let workflow = active_workflow()
         .map_err(|error| LifecycleError::Corrupt(format!("invalid active workflow: {error}")))?;
     let mut contracts = BTreeSet::new();
+    let mut replacement_generations = BTreeMap::<(HierarchyPath, &'static str), u64>::new();
     let mut replacements = Vec::new();
     for action in affected {
         if workflow.is_task_completion_action_stage(action.stage.into()) {
             continue;
         }
-        let contract = (action.target_path.to_string(), action.action.as_str());
+        let contract = (
+            action.target_path.to_string(),
+            action.action.as_str(),
+            action.stage.as_str(),
+        );
         if !contracts.insert(contract) {
             continue;
         }
-        let generation =
+        let generation_key = (action.target_path.clone(), action.action.as_str());
+        let generation = if let Some(previous) = replacement_generations.get(&generation_key) {
+            previous
+                .checked_add(1)
+                .ok_or_else(|| LifecycleError::Corrupt("action generation overflow".into()))?
+        } else {
             next_action_generation(connection, workspace_id, &action.target_path, action.action)
-                .await?;
+                .await?
+        };
+        replacement_generations.insert(generation_key, generation);
         replacements.push(reseed_action(action, generation));
     }
     replacements.sort_by(action_order);

@@ -208,6 +208,17 @@ async fn direct_publication_attestation_rejects_a_non_frozen_snapshot_without_wr
         )
         .await
         .expect("seed publication lifecycle stage");
+    connection
+        .sql_execute(
+            "UPDATE coordination_action_projection SET state = 'accepted'
+             WHERE workspace_id = ? AND lifecycle_stage IN (
+                 'cycle_publication', 'cycle_cleanup', 'initiative_review',
+                 'sprawl_review', 'project_finalization'
+             )",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .expect("seed accepted closure prerequisites");
     let publication = service
         .store
         .next_action(&workspace_id, &project)

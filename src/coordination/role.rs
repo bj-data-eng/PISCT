@@ -1624,6 +1624,7 @@ pub(super) mod control_contract {
         Blocked(BlockedSubmissionInput),
         ReturnedAssignment(ReturnedAssignmentInput),
         Completed(CompletedSubmissionInput),
+        Sprawl(SprawlSubmissionInput),
         Accepted(AcceptedSubmissionInput),
         ChangesRequested(ChangesRequestedSubmissionInput),
         PlanningSession(PlanningSessionSubmitOutcome),
@@ -1675,6 +1676,7 @@ pub(super) mod control_contract {
     disposition_token!(BlockedDisposition, Blocked);
     disposition_token!(ReturnedAssignmentDisposition, ReturnedAssignment);
     disposition_token!(CompletedDisposition, Completed);
+    disposition_token!(SprawlDisposition, Sprawl);
     disposition_token!(AcceptedDisposition, Accepted);
     disposition_token!(ChangesRequestedDisposition, ChangesRequested);
     disposition_token!(PlanningKind, Planning);
@@ -1701,6 +1703,24 @@ pub(super) mod control_contract {
     #[serde(deny_unknown_fields)]
     pub(crate) struct CompletedSubmissionInput {
         pub(crate) disposition: CompletedDisposition,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum SprawlVerdictInput {
+        Clean,
+        Report,
+        ReportWithEscalations,
+        Blocked,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct SprawlSubmissionInput {
+        pub(crate) disposition: SprawlDisposition,
+        pub(crate) verdict: SprawlVerdictInput,
+        #[schemars(length(min = 1, max = 65_536))]
+        pub(crate) normalized_result: String,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2136,6 +2156,15 @@ pub enum CoordinatorPublishOperation {
         repository_basis_digest: String,
         revisions: Vec<String>,
     },
+    PlanningResolution {
+        path: String,
+        link_id: String,
+        planning: AcceptedPlanningReferenceInput,
+        source_evidence_id: String,
+        source_evidence_digest: String,
+        #[schemars(length(min = 1, max = 64))]
+        targets: Vec<PlanningResolutionTargetInput>,
+    },
     PublicationPrepare {
         path: String,
         target: PublicationTargetInput,
@@ -2149,6 +2178,36 @@ pub enum CoordinatorPublishOperation {
         prepared_operation_digest: String,
         one_use_proof: String,
     },
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptedPlanningReferenceInput {
+    pub project_path: String,
+    #[serde(deserialize_with = "deserialize_public_positive")]
+    #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+    pub project_generation: u64,
+    pub snapshot_id: String,
+    pub snapshot_digest: String,
+    pub review_receipt_id: String,
+    pub review_receipt_digest: String,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanningResolutionTargetKindInput {
+    New,
+    Changed,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanningResolutionTargetInput {
+    pub path: String,
+    #[serde(deserialize_with = "deserialize_public_positive")]
+    #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+    pub generation: u64,
+    pub target_kind: PlanningResolutionTargetKindInput,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

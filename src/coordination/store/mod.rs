@@ -1913,7 +1913,13 @@ impl CoordinationStore {
             super::issue_storage::validate_issue_ledger_read_only(&validation_transaction).await?;
             super::sequence_storage::validate_sequence_ledger_read_only(&validation_transaction)
                 .await?;
-            super::review_graph_storage::validate_read_only(&validation_transaction).await
+            super::review_graph_storage::validate_read_only(&validation_transaction).await?;
+            super::closure_storage::validate_read_only(&validation_transaction)
+                .await
+                .map_err(|error| CoordinationStoreError::CorruptLedger {
+                    sequence: 0,
+                    reason: error.to_string(),
+                })
         }
         .await;
         match validation {
@@ -1982,6 +1988,12 @@ impl CoordinationStore {
             )
             .await?;
         apply_replay_events(&transaction, &events).await?;
+        super::closure_storage::rebuild_all(&transaction)
+            .await
+            .map_err(|error| CoordinationStoreError::CorruptLedger {
+                sequence: 0,
+                reason: error.to_string(),
+            })?;
         super::issue_storage::seed_rebuilt_workspaces(&transaction).await?;
         super::review_graph_storage::rebuild_all(&transaction).await?;
         validate_specialized_receipts_read_only(&transaction).await?;

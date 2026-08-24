@@ -266,37 +266,35 @@ pub(super) fn run() -> Result<(), String> {
     accept_review_from(&mut scenario, None, &first_review)?;
     accept_review_from(&mut scenario, Some(&second_worktree), &second_review)?;
 
-    for (scope, role, operation, expected_stage) in [
-        (
-            "P01/I01/S01/C01",
-            "reviewer",
-            "review",
-            "holistic_cycle_review",
-        ),
-        ("P01/I01", "reviewer", "review", "initiative_review"),
-        ("P01", "reviewer", "review", "project_review"),
-    ] {
-        let boundary = checkout_scope_from(&mut scenario, &second_worktree, scope)?;
-        require_action(&scenario, &boundary, role, operation, expected_stage)?;
-        let prompt =
-            scenario.call_from(&second_worktree, "reviewer_prompt", action_guard(&boundary))?;
-        require_concise(
-            &scenario,
-            &prompt,
-            &format!("role={role} action={operation} stage={expected_stage}"),
-        )?;
-        scenario.call_from(&second_worktree, "reviewer_verify", action_guard(&boundary))?;
-        scenario.call_from(
-            &second_worktree,
-            "coordinator_verify",
-            action_guard(&boundary),
-        )?;
-        scenario.call_from(
-            &second_worktree,
-            "coordinator_submit",
-            accepted_review_request(&boundary),
-        )?;
-    }
+    let (_, cycle_review) =
+        checkout_scope_from_with_response(&mut scenario, &second_worktree, "P01/I01/S01/C01")?;
+    accept_boundary_from(
+        &mut scenario,
+        &second_worktree,
+        &cycle_review,
+        "holistic_cycle_review",
+    )?;
+    complete_cycle_closure(&mut scenario, &second_worktree)?;
+
+    let (_, initiative_review) =
+        checkout_scope_from_with_response(&mut scenario, &second_worktree, "P01/I01")?;
+    accept_boundary_from(
+        &mut scenario,
+        &second_worktree,
+        &initiative_review,
+        "initiative_review",
+    )?;
+    complete_sprawl(&mut scenario, &second_worktree)?;
+    complete_finalization(&mut scenario, &second_worktree)?;
+
+    let (_, project_review) =
+        checkout_scope_from_with_response(&mut scenario, &second_worktree, "P01")?;
+    accept_boundary_from(
+        &mut scenario,
+        &second_worktree,
+        &project_review,
+        "project_review",
+    )?;
 
     for (arguments, marker) in [
         (
@@ -532,6 +530,14 @@ fn checkout_scope_from(
     worktree: &Path,
     scope: &str,
 ) -> Result<super::Action, String> {
+    checkout_scope_from_with_response(scenario, worktree, scope).map(|(_, action)| action)
+}
+
+fn checkout_scope_from_with_response(
+    scenario: &mut LifecycleScenario,
+    worktree: &Path,
+    scope: &str,
+) -> Result<(Value, super::Action), String> {
     let inspect = scenario.call_from(
         worktree,
         "coordinator_next",
@@ -544,5 +550,161 @@ fn checkout_scope_from(
         .ok_or_else(|| scenario.decorate(format!("scope inspection omitted action: {inspect}")))?;
     let reserved = scenario.call_from(worktree, "coordinator_next", request)?;
     require_exact_json_mirror(scenario, &reserved)?;
-    super::Action::from_result(&reserved).map_err(|error| scenario.decorate(error))
+    let action = super::Action::from_result(&reserved).map_err(|error| scenario.decorate(error))?;
+    Ok((reserved, action))
+}
+
+fn accept_boundary_from(
+    scenario: &mut LifecycleScenario,
+    worktree: &Path,
+    action: &super::Action,
+    expected_stage: &str,
+) -> Result<(), String> {
+    require_action(scenario, action, "reviewer", "review", expected_stage)?;
+    let prompt = scenario.call_from(worktree, "reviewer_prompt", action_guard(action))?;
+    require_concise(
+        scenario,
+        &prompt,
+        &format!("role=reviewer action=review stage={expected_stage}"),
+    )?;
+    scenario.call_from(worktree, "reviewer_verify", action_guard(action))?;
+    scenario.call_from(worktree, "coordinator_verify", action_guard(action))?;
+    scenario.call_from(
+        worktree,
+        "coordinator_submit",
+        accepted_review_request(action),
+    )?;
+    Ok(())
+}
+
+fn complete_cycle_closure(scenario: &mut LifecycleScenario, worktree: &Path) -> Result<(), String> {
+    let (publication_result, publication) =
+        checkout_scope_from_with_response(scenario, worktree, "P01/I01/S01/C01")?;
+    require_action(
+        scenario,
+        &publication,
+        "coordinator",
+        "publish",
+        "cycle_publication",
+    )?;
+    let snapshot_digest = publication_result
+        .pointer("/structuredContent/assignment/planning_snapshot_digest")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate("cycle publication omitted planning snapshot digest"))?
+        .to_owned();
+    scenario.call_from(
+        worktree,
+        "coordinator_prompt",
+        coordinator_action_guard(&publication),
+    )?;
+    let prepared = scenario.call_from(
+        worktree,
+        "coordinator_publish",
+        json!({"command": {
+            "operation": "publication_prepare",
+            "path": publication.path,
+            "target": {"target": "fsck"},
+            "snapshot_digest": snapshot_digest
+        }}),
+    )?;
+    let preparation = prepared
+        .pointer("/structuredContent/publication_preparation")
+        .ok_or_else(|| scenario.decorate("cycle publication omitted preparation receipt"))?;
+    let expected_head = preparation
+        .get("expected_head")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate("cycle publication preparation omitted expected head"))?
+        .to_owned();
+    let prepared_operation_digest = preparation
+        .get("prepared_operation_digest")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate("cycle publication preparation omitted digest"))?
+        .to_owned();
+    scenario.call_from(
+        worktree,
+        "coordinator_publish",
+        json!({"command": {
+            "operation": "publication_attestation",
+            "path": publication.path,
+            "target": {"target": "fsck"},
+            "snapshot_digest": snapshot_digest,
+            "expected_head": expected_head,
+            "prepared_operation_digest": prepared_operation_digest,
+            "one_use_proof": "selectable-cycle-publication"
+        }}),
+    )?;
+    scenario.call_from(worktree, "coordinator_verify", action_guard(&publication))?;
+    scenario.call_from(
+        worktree,
+        "coordinator_submit",
+        completed_request(&publication),
+    )?;
+
+    let cleanup = checkout_scope_from(scenario, worktree, "P01/I01/S01/C01")?;
+    require_action(scenario, &cleanup, "coordinator", "verify", "cycle_cleanup")?;
+    scenario.call_from(
+        worktree,
+        "coordinator_prompt",
+        coordinator_action_guard(&cleanup),
+    )?;
+    scenario.call_from(worktree, "coordinator_verify", action_guard(&cleanup))?;
+    scenario.call_from(worktree, "coordinator_submit", completed_request(&cleanup))?;
+    Ok(())
+}
+
+fn complete_sprawl(scenario: &mut LifecycleScenario, worktree: &Path) -> Result<(), String> {
+    let sprawl = checkout_scope_from(scenario, worktree, "P01/I01")?;
+    require_action(scenario, &sprawl, "reviewer", "review", "sprawl_review")?;
+    scenario.call_from(worktree, "reviewer_prompt", action_guard(&sprawl))?;
+    scenario.call_from(worktree, "reviewer_verify", action_guard(&sprawl))?;
+    scenario.call_from(worktree, "coordinator_verify", action_guard(&sprawl))?;
+    scenario.call_from(worktree, "coordinator_submit", completed_request(&sprawl))?;
+    Ok(())
+}
+
+fn complete_finalization(scenario: &mut LifecycleScenario, worktree: &Path) -> Result<(), String> {
+    let finalization = checkout_scope_from(scenario, worktree, "P01")?;
+    require_action(
+        scenario,
+        &finalization,
+        "coordinator",
+        "publish",
+        "project_finalization",
+    )?;
+    scenario.call_from(
+        worktree,
+        "coordinator_prompt",
+        coordinator_action_guard(&finalization),
+    )?;
+    scenario.commit_implementation_from(
+        worktree,
+        Path::new("Cargo.toml"),
+        "[package]\nname = \"selectable-conformance\"\nversion = \"1.0.1\"\n",
+        "test(conformance): finalize selectable fixture",
+    )?;
+    scenario.call_from(worktree, "coordinator_verify", action_guard(&finalization))?;
+    scenario.call_from(
+        worktree,
+        "coordinator_submit",
+        completed_request(&finalization),
+    )?;
+    Ok(())
+}
+
+fn completed_request(action: &super::Action) -> Value {
+    json!({
+        "path": action.path,
+        "generation": action.generation,
+        "context_digest": action.context_digest,
+        "outcome": {"disposition": "completed"}
+    })
+}
+
+fn coordinator_action_guard(action: &super::Action) -> Value {
+    json!({
+        "mode": "assignment",
+        "path": action.path,
+        "generation": action.generation,
+        "context_digest": action.context_digest
+    })
 }

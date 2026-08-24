@@ -34,6 +34,7 @@ use turso::Value;
 use super::{
     bootstrap::{BootstrapError, BootstrapPacket, NormalizedBootstrapImport},
     check_policy::load_accepted_policy,
+    closure::{AcceptedPlanningReference, ResolutionTarget, ResolutionTargetKind, SprawlVerdict},
     command_boundary::{
         CoordinationCommandBoundary, PublishDocumentRevision, document_read_anchor,
     },
@@ -111,8 +112,8 @@ use super::{
             MaterializeCycleRequestView, PendingState, PlanningSessionSubmissionReceipt,
             PlanningSessionSubmitOutcome, PredecessorPublicationInput, PromptRequestGuard,
             ReseededActionView, ReviewReceiptDisposition, ReviewReceiptKind, ReviewReceiptView,
-            SubmissionDisposition, SubmissionOutcomeInput, SubmissionReceipt, SubmittedOperation,
-            VerificationReceipt,
+            SprawlVerdictInput, SubmissionDisposition, SubmissionOutcomeInput, SubmissionReceipt,
+            SubmittedOperation, VerificationReceipt,
         },
         direct_reopen_contract::{CoordinatorReopenRequest, CoordinatorReopenResult},
     },
@@ -590,6 +591,14 @@ enum PublicationDecision {
         repository_basis_digest: String,
         revisions: Vec<String>,
     },
+    PlanningResolution {
+        path: String,
+        link_id: String,
+        planning: AcceptedPlanningReference,
+        source_evidence_id: String,
+        source_evidence_digest: String,
+        targets: Vec<ResolutionTarget>,
+    },
     PreparePush {
         path: String,
         target: PublicationTargetInput,
@@ -642,6 +651,42 @@ impl PublicationDecision {
                 context_digest,
                 repository_basis_digest,
                 revisions,
+            },
+            CoordinatorPublishOperation::PlanningResolution {
+                path,
+                link_id,
+                planning,
+                source_evidence_id,
+                source_evidence_digest,
+                targets,
+            } => Self::PlanningResolution {
+                path,
+                link_id,
+                planning: AcceptedPlanningReference {
+                    project_path: planning.project_path,
+                    project_generation: planning.project_generation,
+                    snapshot_id: planning.snapshot_id,
+                    snapshot_digest: planning.snapshot_digest,
+                    review_receipt_id: planning.review_receipt_id,
+                    review_receipt_digest: planning.review_receipt_digest,
+                },
+                source_evidence_id,
+                source_evidence_digest,
+                targets: targets
+                    .into_iter()
+                    .map(|target| ResolutionTarget {
+                        path: target.path,
+                        generation: target.generation,
+                        target_kind: match target.target_kind {
+                            super::role::PlanningResolutionTargetKindInput::New => {
+                                ResolutionTargetKind::New
+                            }
+                            super::role::PlanningResolutionTargetKindInput::Changed => {
+                                ResolutionTargetKind::Changed
+                            }
+                        },
+                    })
+                    .collect(),
             },
             CoordinatorPublishOperation::PublicationPrepare {
                 path,
@@ -3397,6 +3442,49 @@ impl CoordinationService {
         let context = parse_context(&context_digest)?;
         let normalized =
             NormalizedSubmissionOutcome::normalize(outcome.clone()).map_err(invalid)?;
+        if let NormalizedSubmissionOutcome::Sprawl {
+            verdict,
+            normalized_result,
+        } = &normalized
+        {
+            let _planning_transition = self.store.planning_transition_guard().await;
+            let (_, frozen) = self
+                .store
+                .assignment_history_for_request(&workspace_id, &path, generation, &context)
+                .await
+                .map_err(|error| submission_transition_error(error, &path))?;
+            require_same_worktree(&frozen, caller)?;
+            let (disposition, verdict) = match verdict {
+                SprawlVerdictInput::Clean => {
+                    (SubmissionDisposition::Completed, SprawlVerdict::Clean)
+                }
+                SprawlVerdictInput::Report => {
+                    (SubmissionDisposition::Completed, SprawlVerdict::Report)
+                }
+                SprawlVerdictInput::ReportWithEscalations => (
+                    SubmissionDisposition::ReturnedAssignment,
+                    SprawlVerdict::ReportWithEscalations,
+                ),
+                SprawlVerdictInput::Blocked => {
+                    (SubmissionDisposition::Blocked, SprawlVerdict::Blocked)
+                }
+            };
+            return Box::pin(self.store.transition_simple_submission_closed(
+                &workspace_id,
+                &path,
+                generation,
+                &context,
+                disposition,
+                None,
+                Some(super::closure_storage::LiveSprawlSubmission {
+                    verdict,
+                    normalized_result: normalized_result.clone(),
+                }),
+                max_response_bytes,
+            ))
+            .await
+            .map_err(|error| submission_transition_error(error, &path));
+        }
         if let normalized @ (NormalizedSubmissionOutcome::Blocked { .. }
         | NormalizedSubmissionOutcome::ReturnedAssignment { .. }
         | NormalizedSubmissionOutcome::Completed) = normalized
@@ -3416,6 +3504,7 @@ impl CoordinationService {
                     (SubmissionDisposition::ReturnedAssignment, Some(summary))
                 }
                 NormalizedSubmissionOutcome::Completed => (SubmissionDisposition::Completed, None),
+                NormalizedSubmissionOutcome::Sprawl { .. } => unreachable!(),
                 NormalizedSubmissionOutcome::Accepted { .. }
                 | NormalizedSubmissionOutcome::ChangesRequested { .. } => unreachable!(),
             };
@@ -3428,6 +3517,7 @@ impl CoordinationService {
                     &context,
                     disposition,
                     summary,
+                    None,
                     max_response_bytes,
                 )
                 .await
@@ -3630,6 +3720,9 @@ impl CoordinationService {
                     SubmissionDisposition::Completed,
                 )
             }
+            SubmissionOutcomeInput::Sprawl(_) => {
+                unreachable!("closed sprawl submissions return before legacy routing")
+            }
             SubmissionOutcomeInput::Accepted(value) => {
                 if !is_review {
                     return Err(invalid("accepted requires a review-decision assignment"));
@@ -3817,18 +3910,16 @@ impl CoordinationService {
                     .await
                     .map_err(tool_error)?;
             }
-            return self
-                .store
-                .transition_structured_planning_review(
-                    &workspace_id,
-                    &path,
-                    generation,
-                    &context,
-                    outcome,
-                    report,
-                )
-                .await
-                .map_err(planning_review_submission_error);
+            return Box::pin(self.store.transition_structured_planning_review(
+                &workspace_id,
+                &path,
+                generation,
+                &context,
+                outcome,
+                report,
+            ))
+            .await
+            .map_err(planning_review_submission_error);
         }
         NormalizedPlanningReviewReport::for_submission(
             action.stage,
@@ -3909,16 +4000,15 @@ impl CoordinationService {
             | SubmissionMutationDecision::ReturnPlanningReview
             | SubmissionMutationDecision::Accept => {}
         }
-        self.store
-            .transition_assignment(
-                &workspace_id,
-                &path,
-                generation,
-                &context,
-                decision.outcome(),
-            )
-            .await
-            .map_err(tool_error)?;
+        Box::pin(self.store.transition_assignment(
+            &workspace_id,
+            &path,
+            generation,
+            &context,
+            decision.outcome(),
+        ))
+        .await
+        .map_err(tool_error)?;
         let cursor = self
             .store
             .workspace_cursor(&workspace_id)
@@ -4070,6 +4160,38 @@ impl CoordinationService {
                     .map_err(tool_error)?;
                 Ok(operation_result(&path, "planning_snapshot", cursor))
             }
+            PublicationDecision::PlanningResolution {
+                path,
+                link_id,
+                planning,
+                source_evidence_id,
+                source_evidence_digest,
+                targets,
+            } => {
+                let project = parse_project(&path)?;
+                let workspace_id = self.resolve_workspace(caller, &project).await?;
+                let _planning_transition = self.store.planning_transition_guard().await;
+                let link = self
+                    .store
+                    .persist_planning_resolution(
+                        &workspace_id,
+                        link_id,
+                        planning,
+                        source_evidence_id,
+                        source_evidence_digest,
+                        targets,
+                    )
+                    .await
+                    .map_err(tool_error)?;
+                let cursor = self
+                    .store
+                    .workspace_cursor(&workspace_id)
+                    .await
+                    .map_err(tool_error)?;
+                let mut result = operation_result(&project, "planning_resolution", cursor);
+                result.detail = link.link_digest;
+                Ok(result)
+            }
             PublicationDecision::PreparePush {
                 path,
                 target,
@@ -4080,11 +4202,12 @@ impl CoordinationService {
                 target,
                 snapshot_digest,
             } => {
-                let project = parse_project(&path)?;
+                let scope = parse_path(&path)?;
+                let project = project_of(&scope);
                 let workspace_id = self.resolve_workspace(caller, &project).await?;
                 let (action, frozen) = self
                     .store
-                    .current_action_for_role(&workspace_id, &project, CoordinationRole::Coordinator)
+                    .current_action_for_role(&workspace_id, &scope, CoordinationRole::Coordinator)
                     .await
                     .map_err(tool_error)?;
                 require_same_worktree(&frozen, caller)?;
@@ -4151,11 +4274,12 @@ impl CoordinationService {
                 prepared_operation_digest,
                 one_use_proof,
             } => {
-                let project = parse_project(&path)?;
+                let scope = parse_path(&path)?;
+                let project = project_of(&scope);
                 let workspace_id = self.resolve_workspace(caller, &project).await?;
                 let (action, frozen) = self
                     .store
-                    .current_action_for_role(&workspace_id, &project, CoordinationRole::Coordinator)
+                    .current_action_for_role(&workspace_id, &scope, CoordinationRole::Coordinator)
                     .await
                     .map_err(tool_error)?;
                 require_same_worktree(&frozen, caller)?;

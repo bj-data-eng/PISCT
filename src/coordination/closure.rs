@@ -309,6 +309,32 @@ pub(super) struct ResolutionTarget {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub(super) struct AcceptedPlanningReference {
+    pub(super) project_path: String,
+    pub(super) project_generation: u64,
+    pub(super) snapshot_id: String,
+    pub(super) snapshot_digest: String,
+    pub(super) review_receipt_id: String,
+    pub(super) review_receipt_digest: String,
+}
+
+impl AcceptedPlanningReference {
+    fn validate(&self) -> Result<(), ClosureError> {
+        if project_path_of(&self.project_path)? != self.project_path {
+            return Err(ClosureError::InvalidResolution(
+                "planning reference project is not canonical".into(),
+            ));
+        }
+        require_generation(self.project_generation)?;
+        validate_identifier("planning snapshot_id", &self.snapshot_id)?;
+        validate_digest("planning snapshot", &self.snapshot_digest)?;
+        validate_identifier("planning review receipt_id", &self.review_receipt_id)?;
+        validate_digest("planning review receipt", &self.review_receipt_digest)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(super) struct PlanningResolutionLink {
     pub(super) link_id: String,
     pub(super) link_digest: String,
@@ -316,8 +342,7 @@ pub(super) struct PlanningResolutionLink {
     pub(super) source_evidence_digest: String,
     pub(super) source_initiative_path: String,
     pub(super) source_initiative_generation: u64,
-    pub(super) planning_candidate_id: String,
-    pub(super) planning_candidate_digest: String,
+    pub(super) planning: AcceptedPlanningReference,
     pub(super) targets: Vec<ResolutionTarget>,
     pub(super) recorded_sequence: u64,
 }
@@ -328,9 +353,7 @@ pub(super) struct PlanningResolutionSubmission {
     pub(super) link_id: String,
     pub(super) source_evidence_id: String,
     pub(super) source_evidence_digest: String,
-    pub(super) planning_candidate_id: String,
-    pub(super) planning_candidate_digest: String,
-    pub(super) planning_reviewed: bool,
+    pub(super) planning: AcceptedPlanningReference,
     pub(super) targets: Vec<ResolutionTarget>,
 }
 
@@ -360,6 +383,16 @@ pub(super) struct FinalizationEvidence {
 }
 
 impl FinalizationEvidence {
+    pub(super) fn from_basis(basis: &EvidenceBasis) -> Self {
+        Self {
+            version_files_digest: basis.constraints_digest.clone(),
+            lockfile_digest: basis.checks_digest.clone(),
+            plugin_manifest_digest: basis.workflow_digest.clone(),
+            generated_plan_digest: basis.planning_digest.clone(),
+            git_integrity_digest: basis.repository_digest.clone(),
+        }
+    }
+
     fn validate(&self) -> Result<(), ClosureError> {
         for (field, value) in [
             ("version files", &self.version_files_digest),
@@ -432,6 +465,7 @@ pub(super) enum ClosureEvent {
         from_generation: u64,
         to_generation: u64,
     },
+    PlanningAccepted(AcceptedPlanningReference),
     CycleDeclared {
         path: String,
         generation: u64,
@@ -481,6 +515,7 @@ struct ProjectState {
     generation: u64,
     basis: EvidenceBasis,
     authorized_version_paths: BTreeSet<String>,
+    accepted_planning: Option<AcceptedPlanningReference>,
     initiatives: BTreeMap<String, InitiativeState>,
     resolutions: BTreeMap<String, PlanningResolutionLink>,
     finalization: Option<ProjectFinalizationReceipt>,
@@ -516,6 +551,69 @@ impl ClosureLedger {
     pub(super) fn canonical_projection_bytes(&self) -> Result<Vec<u8>, ClosureError> {
         serde_json::to_vec(&self.projection)
             .map_err(|error| ClosureError::Serialize(error.to_string()))
+    }
+
+    pub(super) fn project_basis(&self, project_path: &str) -> Result<&EvidenceBasis, ClosureError> {
+        Ok(&self.project(project_path)?.basis)
+    }
+
+    pub(super) fn accepted_planning(
+        &self,
+        project_path: &str,
+    ) -> Result<Option<&AcceptedPlanningReference>, ClosureError> {
+        Ok(self.project(project_path)?.accepted_planning.as_ref())
+    }
+
+    pub(super) fn project_generation(&self, project_path: &str) -> Result<u64, ClosureError> {
+        Ok(self.project(project_path)?.generation)
+    }
+
+    pub(super) fn initiative_generation(&self, initiative_path: &str) -> Result<u64, ClosureError> {
+        Ok(self.initiative(initiative_path)?.generation)
+    }
+
+    pub(super) fn initiative_exists(&self, initiative_path: &str) -> Result<bool, ClosureError> {
+        let project = self.project(&project_path_of(initiative_path)?)?;
+        Ok(project.initiatives.contains_key(initiative_path))
+    }
+
+    pub(super) fn cycle_generation(&self, cycle_path: &str) -> Result<u64, ClosureError> {
+        Ok(self.cycle(cycle_path)?.generation)
+    }
+
+    pub(super) fn cycle_exists(&self, cycle_path: &str) -> Result<bool, ClosureError> {
+        let initiative = self.initiative(&initiative_parent(cycle_path)?)?;
+        Ok(initiative.cycles.contains_key(cycle_path))
+    }
+
+    pub(super) fn next_cycle_ordinal(&self, initiative_path: &str) -> Result<u32, ClosureError> {
+        self.initiative(initiative_path)?
+            .cycles
+            .values()
+            .map(|cycle| cycle.ordinal)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or(ClosureError::InvalidGeneration)
+    }
+
+    pub(super) fn correctness(
+        &self,
+        path: &str,
+    ) -> Result<Option<&CorrectnessReceipt>, ClosureError> {
+        match path_kind(path)? {
+            super::path::EntityKind::Cycle => Ok(self.cycle(path)?.correctness.as_ref()),
+            super::path::EntityKind::Initiative => Ok(self.initiative(path)?.correctness.as_ref()),
+            super::path::EntityKind::Project => Ok(self.project(path)?.correctness.as_ref()),
+            _ => Err(ClosureError::InvalidPath(path.into())),
+        }
+    }
+
+    pub(super) fn cycle_publication(
+        &self,
+        cycle_path: &str,
+    ) -> Result<Option<&CyclePublicationReceipt>, ClosureError> {
+        Ok(self.cycle(cycle_path)?.publication.as_ref())
     }
 
     pub(super) fn purge_project(&mut self, project_path: &str) -> Result<(), ClosureError> {
@@ -564,6 +662,18 @@ impl ClosureLedger {
         require_generation(generation)?;
         let path = initiative_path_of(path)?;
         self.append(ClosureEvent::InitiativeDeclared { path, generation })
+    }
+
+    pub(super) fn accept_planning(
+        &mut self,
+        reference: AcceptedPlanningReference,
+    ) -> Result<(), ClosureError> {
+        reference.validate()?;
+        let project = self.project(&reference.project_path)?;
+        if project.generation != reference.project_generation {
+            return Err(ClosureError::StalePrerequisite("accepted planning"));
+        }
+        self.append(ClosureEvent::PlanningAccepted(reference))
     }
 
     pub(super) fn declare_cycle(
@@ -697,6 +807,7 @@ impl ClosureLedger {
         submission: CycleCleanupSubmission,
     ) -> Result<CycleCleanupOutcome, ClosureError> {
         validate_identifier("cleanup attempt_id", &submission.attempt_id)?;
+        require_generation(submission.action_generation)?;
         let cycle_path = cycle_path_of(&submission.cycle_path)?;
         if let Some(existing) = self.cleanup_outcome(&submission.attempt_id) {
             return if cleanup_request_matches(&submission, &existing)? {
@@ -711,7 +822,7 @@ impl ClosureLedger {
             .as_ref()
             .ok_or(ClosureError::WrongStage("cycle cleanup"))?;
         if cycle.generation != submission.cycle_generation
-            || cycle.cleanup_generation != submission.action_generation
+            || cycle.cleanup_generation > submission.action_generation
             || publication.publication_id != submission.publication_id
             || publication.publication_digest != submission.publication_digest
             || publication.remote_readback_sha != submission.remote_readback_sha
@@ -863,13 +974,7 @@ impl ClosureLedger {
         submission: PlanningResolutionSubmission,
     ) -> Result<PlanningResolutionLink, ClosureError> {
         validate_identifier("resolution link_id", &submission.link_id)?;
-        validate_identifier("planning candidate_id", &submission.planning_candidate_id)?;
-        validate_digest("planning candidate", &submission.planning_candidate_digest)?;
-        if !submission.planning_reviewed {
-            return Err(ClosureError::InvalidResolution(
-                "only reviewed coordinator planning may bind resolution targets".into(),
-            ));
-        }
+        submission.planning.validate()?;
         if submission.targets.is_empty() || submission.targets.len() > MAX_RESOLUTION_TARGETS {
             return Err(ClosureError::InvalidResolution(
                 "resolution target count is outside 1..=64".into(),
@@ -886,6 +991,11 @@ impl ClosureLedger {
         let project = project_path_of(&link.source_initiative_path)?;
         let mut edges = self.resolution_edges(&project)?;
         for target in &link.targets {
+            if target.path == link.source_initiative_path
+                && target.generation > link.source_initiative_generation
+            {
+                continue;
+            }
             edges
                 .entry(link.source_initiative_path.clone())
                 .or_default()
@@ -957,6 +1067,7 @@ impl ClosureLedger {
         }
         if project.generation != submission.project_generation
             || project.basis != submission.basis
+            || submission.finalization_evidence != FinalizationEvidence::from_basis(&project.basis)
             || !self.project_finalization_eligible(&project_path)?
         {
             return Err(ClosureError::FinalizationUnavailable);
@@ -1081,6 +1192,7 @@ impl ClosureLedger {
                         generation,
                         basis,
                         authorized_version_paths: version_paths,
+                        accepted_planning: None,
                         initiatives: BTreeMap::new(),
                         resolutions: BTreeMap::new(),
                         finalization: None,
@@ -1088,6 +1200,18 @@ impl ClosureLedger {
                         git_spans: Vec::new(),
                     },
                 );
+            }
+            ClosureEvent::PlanningAccepted(reference) => {
+                reference.validate()?;
+                let project = self.project_mut(&reference.project_path)?;
+                if project.generation != reference.project_generation
+                    || project.accepted_planning.as_ref() == Some(&reference)
+                {
+                    return Err(ClosureError::Replay(
+                        "accepted planning reference changed".into(),
+                    ));
+                }
+                project.accepted_planning = Some(reference);
             }
             ClosureEvent::InitiativeDeclared { path, generation } => {
                 require_generation(generation)?;
@@ -1294,7 +1418,7 @@ impl ClosureLedger {
                 expected.cleanup_digest.clear();
                 if receipt.roots.is_empty()
                     || cycle.generation != receipt.cycle_generation
-                    || cycle.cleanup_generation != receipt.action_generation
+                    || cycle.cleanup_generation > receipt.action_generation
                     || cycle.cleanup.is_some()
                     || cycle.cleanup_blocked.is_some()
                     || publication.publication_id != receipt.publication_id
@@ -1308,6 +1432,7 @@ impl ClosureLedger {
                     ));
                 }
                 let cycle = self.cycle_mut(&receipt.cycle_path)?;
+                cycle.cleanup_generation = receipt.action_generation;
                 cycle.cleanup = Some(receipt);
                 cycle.cleanup_blocked = None;
             }
@@ -1357,9 +1482,7 @@ impl ClosureLedger {
                     link_id: link.link_id.clone(),
                     source_evidence_id: link.source_evidence_id.clone(),
                     source_evidence_digest: link.source_evidence_digest.clone(),
-                    planning_candidate_id: link.planning_candidate_id.clone(),
-                    planning_candidate_digest: link.planning_candidate_digest.clone(),
-                    planning_reviewed: true,
+                    planning: link.planning.clone(),
                     targets: link.targets.clone(),
                 };
                 if self.resolution(&link.link_id).is_some()
@@ -1372,6 +1495,11 @@ impl ClosureLedger {
                 let source_project = project_path_of(&link.source_initiative_path)?;
                 let mut edges = self.resolution_edges(&source_project)?;
                 for target in &link.targets {
+                    if target.path == link.source_initiative_path
+                        && target.generation > link.source_initiative_generation
+                    {
+                        continue;
+                    }
                     edges
                         .entry(link.source_initiative_path.clone())
                         .or_default()
@@ -1395,20 +1523,53 @@ impl ClosureLedger {
                 receipt.version_decision.basis.validate()?;
                 receipt.finalization_evidence.validate()?;
                 let project = self.project(&receipt.project_path)?;
-                let mut decision = receipt.version_decision.clone();
-                decision.decision_digest.clear();
-                let mut expected = receipt.clone();
-                expected.finalization_digest.clear();
+                let changed_paths = receipt
+                    .changed_paths
+                    .iter()
+                    .map(|path| normalized_relative_path(path))
+                    .collect::<Result<BTreeSet<_>, _>>()
+                    .map_err(|_| {
+                        ClosureError::Replay("project finalization authority changed".into())
+                    })?;
+                if changed_paths.len() != receipt.changed_paths.len()
+                    || changed_paths
+                        .iter()
+                        .any(|path| !project.authorized_version_paths.contains(path))
+                {
+                    return Err(ClosureError::Replay(
+                        "project finalization authority changed".into(),
+                    ));
+                }
+                let reconstruction = ProjectFinalizationSubmission {
+                    finalization_id: receipt.finalization_id.clone(),
+                    decision_id: receipt.version_decision.decision_id.clone(),
+                    project_path: receipt.project_path.clone(),
+                    project_generation: receipt.project_generation,
+                    classification: receipt.version_decision.classification,
+                    prior_version: receipt.version_decision.prior_version.clone(),
+                    result_version: receipt.version_decision.result_version.clone(),
+                    authorized_version_paths: project
+                        .authorized_version_paths
+                        .iter()
+                        .cloned()
+                        .collect(),
+                    changed_paths: receipt.changed_paths.clone(),
+                    git_span_id: receipt.git_span_id.clone(),
+                    basis: receipt.version_decision.basis.clone(),
+                    finalization_evidence: receipt.finalization_evidence.clone(),
+                };
+                let reconstructed = self
+                    .finalization_receipt(&reconstruction, receipt.recorded_sequence)
+                    .map_err(|_| {
+                        ClosureError::Replay("project finalization authority changed".into())
+                    })?;
                 if project.finalization.is_some()
                     || project.generation != receipt.project_generation
                     || project.basis != receipt.version_decision.basis
                     || receipt.version_decision.project_path != receipt.project_path
                     || receipt.version_decision.project_generation != receipt.project_generation
-                    || canonical_digest("project-version-decision:v1", &decision)?
-                        != receipt.version_decision.decision_digest
-                    || canonical_digest("project-finalization-receipt:v1", &expected)?
-                        != receipt.finalization_digest
                     || !self.project_finalization_eligible(&receipt.project_path)?
+                    || reconstructed != receipt
                 {
                     return Err(ClosureError::Replay(
                         "project finalization authority changed".into(),
@@ -1440,6 +1601,12 @@ impl ClosureLedger {
             ClosureEvent::EvidenceInvalidated { project_path, .. } => {
                 let project = self.project_mut(&project_path)?;
                 for initiative in project.initiatives.values_mut() {
+                    for cycle in initiative.cycles.values_mut() {
+                        cycle.correctness = None;
+                        cycle.publication = None;
+                        cycle.cleanup_blocked = None;
+                        cycle.cleanup = None;
+                    }
                     initiative.correctness = None;
                     initiative.sprawl = None;
                 }
@@ -1502,18 +1669,30 @@ impl ClosureLedger {
         let source = self
             .sprawl_result(&submission.source_evidence_id)
             .ok_or_else(|| ClosureError::InvalidResolution("unknown source evidence".into()))?;
+        let source_is_current = self
+            .initiative(&source.initiative_path)?
+            .sprawl
+            .as_ref()
+            .map(|result| &result.result_id)
+            == Some(&source.result_id);
+        let source_is_revised_target = submission.targets.iter().any(|target| {
+            target.path == source.initiative_path
+                && target.target_kind == ResolutionTargetKind::Changed
+                && target.generation > source.initiative_generation
+        });
         if source.verdict != SprawlVerdict::ReportWithEscalations
             || source.result_digest != submission.source_evidence_digest
-            || self
-                .initiative(&source.initiative_path)?
-                .sprawl
-                .as_ref()
-                .map(|result| &result.result_id)
-                != Some(&source.result_id)
+            || !(source_is_current || source_is_revised_target)
         {
             return Err(ClosureError::StalePrerequisite("sprawl escalation"));
         }
         let source_project = project_path_of(&source.initiative_path)?;
+        if submission.planning.project_path != source_project
+            || self.project(&source_project)?.accepted_planning.as_ref()
+                != Some(&submission.planning)
+        {
+            return Err(ClosureError::StalePrerequisite("accepted planning"));
+        }
         let mut targets = submission.targets.clone();
         targets.sort_by(|left, right| {
             (&left.path, left.generation).cmp(&(&right.path, right.generation))
@@ -1552,8 +1731,7 @@ impl ClosureLedger {
             source_evidence_digest: source.result_digest.clone(),
             source_initiative_path: source.initiative_path.clone(),
             source_initiative_generation: source.initiative_generation,
-            planning_candidate_id: submission.planning_candidate_id.clone(),
-            planning_candidate_digest: submission.planning_candidate_digest.clone(),
+            planning: submission.planning.clone(),
             targets,
             recorded_sequence: sequence,
         };
@@ -1605,7 +1783,7 @@ impl ClosureLedger {
             project_generation: submission.project_generation,
             git_span_id: submission.git_span_id.clone(),
             changed_paths: submission.changed_paths.clone(),
-            finalization_evidence: submission.finalization_evidence.clone(),
+            finalization_evidence: FinalizationEvidence::from_basis(&project.basis),
             version_decision: decision,
             recorded_sequence: sequence,
         };
@@ -1650,6 +1828,11 @@ impl ClosureLedger {
         let mut edges = BTreeMap::<String, BTreeSet<String>>::new();
         for link in self.project(project_path)?.resolutions.values() {
             for target in &link.targets {
+                if target.path == link.source_initiative_path
+                    && target.generation > link.source_initiative_generation
+                {
+                    continue;
+                }
                 edges
                     .entry(link.source_initiative_path.clone())
                     .or_default()
@@ -1685,13 +1868,9 @@ impl ClosureLedger {
     }
 
     fn sprawl_result(&self, id: &str) -> Option<&SprawlReviewResult> {
-        self.projection.projects.values().find_map(|project| {
-            project.initiatives.values().find_map(|initiative| {
-                initiative
-                    .sprawl
-                    .as_ref()
-                    .filter(|result| result.result_id == id)
-            })
+        self.events.iter().find_map(|event| match event {
+            ClosureEvent::SprawlRecorded(result) if result.result_id == id => Some(result),
+            _ => None,
         })
     }
 
@@ -1785,6 +1964,7 @@ fn event_recorded_sequence(event: &ClosureEvent) -> Option<u64> {
         ClosureEvent::ProjectDeclared { .. }
         | ClosureEvent::InitiativeDeclared { .. }
         | ClosureEvent::InitiativeRevised { .. }
+        | ClosureEvent::PlanningAccepted(_)
         | ClosureEvent::CycleDeclared { .. }
         | ClosureEvent::CycleCleanupReset { .. }
         | ClosureEvent::EvidenceInvalidated { .. } => None,
@@ -1889,9 +2069,7 @@ fn resolution_request_matches(
 ) -> bool {
     request.source_evidence_id == link.source_evidence_id
         && request.source_evidence_digest == link.source_evidence_digest
-        && request.planning_candidate_id == link.planning_candidate_id
-        && request.planning_candidate_digest == link.planning_candidate_digest
-        && request.planning_reviewed
+        && request.planning == link.planning
         && request.targets == link.targets
 }
 
@@ -1977,6 +2155,7 @@ fn event_project(event: &ClosureEvent) -> Option<String> {
         | ClosureEvent::EvidenceInvalidated {
             project_path: path, ..
         } => Some(path.clone()),
+        ClosureEvent::PlanningAccepted(reference) => Some(reference.project_path.clone()),
         ClosureEvent::InitiativeDeclared { path, .. }
         | ClosureEvent::InitiativeRevised { path, .. }
         | ClosureEvent::CycleDeclared { path, .. }
@@ -2136,6 +2315,25 @@ mod tests {
         ledger
     }
 
+    fn planning_reference(seed: &str) -> AcceptedPlanningReference {
+        AcceptedPlanningReference {
+            project_path: PROJECT.into(),
+            project_generation: 1,
+            snapshot_id: seed.into(),
+            snapshot_digest: digest(&format!("{seed}:snapshot")),
+            review_receipt_id: format!("{seed}-review"),
+            review_receipt_digest: digest(&format!("{seed}:review")),
+        }
+    }
+
+    fn accept_planning(ledger: &mut ClosureLedger, seed: &str) -> AcceptedPlanningReference {
+        let reference = planning_reference(seed);
+        ledger
+            .accept_planning(reference.clone())
+            .expect("accepted planning");
+        reference
+    }
+
     fn accept_cycle_correctness(
         ledger: &mut ClosureLedger,
         cycle: &str,
@@ -2245,6 +2443,7 @@ mod tests {
     }
 
     fn finalization_submission() -> ProjectFinalizationSubmission {
+        let basis = EvidenceBasis::new("project");
         ProjectFinalizationSubmission {
             finalization_id: "project-finalization".into(),
             decision_id: "project-version-decision".into(),
@@ -2256,14 +2455,8 @@ mod tests {
             authorized_version_paths: version_paths(),
             changed_paths: vec!["Cargo.toml".into(), "Cargo.lock".into()],
             git_span_id: "finalization-span".into(),
-            basis: EvidenceBasis::new("project"),
-            finalization_evidence: FinalizationEvidence {
-                version_files_digest: digest("version-files"),
-                lockfile_digest: digest("lockfile"),
-                plugin_manifest_digest: digest("plugin-manifest"),
-                generated_plan_digest: digest("generated-plan"),
-                git_integrity_digest: digest("git-integrity"),
-            },
+            finalization_evidence: FinalizationEvidence::from_basis(&basis),
+            basis,
         }
     }
 
@@ -2499,13 +2692,12 @@ mod tests {
             .declare_cycle("P01/I02/S01/C01", 1, 1)
             .expect("remediation cycle");
 
+        let planning = accept_planning(&mut ledger, "candidate-one");
         let base = PlanningResolutionSubmission {
             link_id: "resolution-one".into(),
             source_evidence_id: escalation.result_id.clone(),
             source_evidence_digest: escalation.result_digest.clone(),
-            planning_candidate_id: "candidate-one".into(),
-            planning_candidate_digest: digest("candidate-one"),
-            planning_reviewed: true,
+            planning,
             targets: vec![ResolutionTarget {
                 path: "P01/I02".into(),
                 generation: 1,
@@ -2528,13 +2720,9 @@ mod tests {
             ledger.bind_planning_resolution(changed),
             Err(ClosureError::ChangedRetry(_))
         ));
-        let mut unreviewed = base.clone();
-        unreviewed.link_id = "unreviewed".into();
-        unreviewed.planning_reviewed = false;
-        assert!(matches!(
-            ledger.bind_planning_resolution(unreviewed),
-            Err(ClosureError::InvalidResolution(_))
-        ));
+        let mut asserted = serde_json::to_value(&base).expect("submission JSON");
+        asserted["planning_reviewed"] = serde_json::json!(false);
+        assert!(serde_json::from_value::<PlanningResolutionSubmission>(asserted).is_err());
         let mut cycle_target = base.clone();
         cycle_target.link_id = "cycle-target".into();
         cycle_target.targets[0].path = "P01/I02/S01/C01".into();
@@ -2610,14 +2798,13 @@ mod tests {
         ledger
             .revise_initiative(INITIATIVE, 1, 2)
             .expect("newer source generation");
+        let planning = accept_planning(&mut ledger, "candidate-cycle");
         assert!(matches!(
             ledger.bind_planning_resolution(PlanningResolutionSubmission {
                 link_id: "cyclic-resolution".into(),
                 source_evidence_id: remediation_escalation.result_id,
                 source_evidence_digest: remediation_escalation.result_digest,
-                planning_candidate_id: "candidate-cycle".into(),
-                planning_candidate_digest: digest("candidate-cycle"),
-                planning_reviewed: true,
+                planning,
                 targets: vec![ResolutionTarget {
                     path: INITIATIVE.into(),
                     generation: 2,
@@ -2626,6 +2813,106 @@ mod tests {
             }),
             Err(ClosureError::InvalidResolution(reason)) if reason.contains("acyclic")
         ));
+    }
+
+    #[test]
+    fn planning_resolution_rejects_an_asserted_but_unpersisted_candidate() {
+        let mut ledger = fixture(1);
+        let correctness = close_single_initiative(&mut ledger);
+        let escalation = ledger
+            .submit_sprawl(sprawl_submission(
+                "unbound-planning-source",
+                INITIATIVE,
+                1,
+                &correctness,
+                SprawlVerdict::ReportWithEscalations,
+            ))
+            .expect("escalation");
+        ledger.declare_initiative("P01/I02", 1).expect("target");
+
+        let result = ledger.bind_planning_resolution(PlanningResolutionSubmission {
+            link_id: "unbound-planning-link".into(),
+            source_evidence_id: escalation.result_id,
+            source_evidence_digest: escalation.result_digest,
+            planning: planning_reference("caller-invented-candidate"),
+            targets: vec![ResolutionTarget {
+                path: "P01/I02".into(),
+                generation: 1,
+                target_kind: ResolutionTargetKind::New,
+            }],
+        });
+        assert_eq!(
+            result,
+            Err(ClosureError::StalePrerequisite("accepted planning"))
+        );
+    }
+
+    #[test]
+    fn planning_resolution_binds_only_the_exact_current_reviewed_planning_receipt() {
+        let mut ledger = fixture(1);
+        let correctness = close_single_initiative(&mut ledger);
+        let escalation = ledger
+            .submit_sprawl(sprawl_submission(
+                "exact-planning-source",
+                INITIATIVE,
+                1,
+                &correctness,
+                SprawlVerdict::ReportWithEscalations,
+            ))
+            .expect("escalation");
+        ledger.declare_initiative("P01/I02", 1).expect("target");
+        let accepted = accept_planning(&mut ledger, "accepted-candidate");
+        let prepared = PlanningResolutionSubmission {
+            link_id: "exact-planning-link".into(),
+            source_evidence_id: escalation.result_id,
+            source_evidence_digest: escalation.result_digest,
+            planning: accepted.clone(),
+            targets: vec![ResolutionTarget {
+                path: "P01/I02".into(),
+                generation: 1,
+                target_kind: ResolutionTargetKind::New,
+            }],
+        };
+
+        for field in [
+            "project",
+            "generation",
+            "snapshot_id",
+            "snapshot_digest",
+            "receipt_id",
+            "receipt_digest",
+        ] {
+            let mut changed = prepared.clone();
+            changed.link_id = format!("wrong-{field}");
+            match field {
+                "project" => changed.planning.project_path = "P02".into(),
+                "generation" => changed.planning.project_generation = 2,
+                "snapshot_id" => changed.planning.snapshot_id = "unrelated-snapshot".into(),
+                "snapshot_digest" => changed.planning.snapshot_digest = digest("unrelated"),
+                "receipt_id" => changed.planning.review_receipt_id = "unreviewed-receipt".into(),
+                "receipt_digest" => changed.planning.review_receipt_digest = digest("unreviewed"),
+                _ => unreachable!(),
+            }
+            assert_eq!(
+                ledger.bind_planning_resolution(changed),
+                Err(ClosureError::StalePrerequisite("accepted planning")),
+                "wrong {field} planning authority was admitted"
+            );
+        }
+
+        let before = ledger.events().len();
+        ledger
+            .accept_planning(planning_reference("superseding-candidate"))
+            .expect("superseding accepted planning");
+        assert_eq!(
+            ledger.bind_planning_resolution(prepared),
+            Err(ClosureError::StalePrerequisite("accepted planning"))
+        );
+        assert_eq!(
+            ledger.events().len(),
+            before + 1,
+            "candidate supersession and stale bind must remain atomic"
+        );
     }
 
     #[test]
@@ -2645,14 +2932,13 @@ mod tests {
         ledger
             .declare_cycle("P01/I02/S01/C01", 1, 1)
             .expect("target cycle");
+        let planning = accept_planning(&mut ledger, "candidate");
         ledger
             .bind_planning_resolution(PlanningResolutionSubmission {
                 link_id: "resolution".into(),
                 source_evidence_id: escalation.result_id,
                 source_evidence_digest: escalation.result_digest,
-                planning_candidate_id: "candidate".into(),
-                planning_candidate_digest: digest("candidate"),
-                planning_reviewed: true,
+                planning,
                 targets: vec![ResolutionTarget {
                     path: "P01/I02".into(),
                     generation: 1,
@@ -2817,14 +3103,13 @@ mod tests {
             .expect("sprawl");
         assert!(ledger.git_spans(PROJECT).expect("spans").is_empty());
         ledger.declare_initiative("P01/I02", 1).expect("target");
+        let planning = accept_planning(&mut ledger, "candidate");
         ledger
             .bind_planning_resolution(PlanningResolutionSubmission {
                 link_id: "resolution".into(),
                 source_evidence_id: escalation.result_id,
                 source_evidence_digest: escalation.result_digest,
-                planning_candidate_id: "candidate".into(),
-                planning_candidate_digest: digest("candidate"),
-                planning_reviewed: true,
+                planning,
                 targets: vec![ResolutionTarget {
                     path: "P01/I02".into(),
                     generation: 1,
@@ -2880,6 +3165,147 @@ mod tests {
     }
 
     #[test]
+    fn project_finalization_replay_rejects_recomputed_unauthorized_paths() {
+        let mut ledger = fixture(1);
+        let correctness = close_single_initiative(&mut ledger);
+        ledger
+            .submit_sprawl(sprawl_submission(
+                "sprawl",
+                INITIATIVE,
+                1,
+                &correctness,
+                SprawlVerdict::Clean,
+            ))
+            .expect("sprawl");
+        ledger
+            .finalize_project(finalization_submission())
+            .expect("finalization");
+        let mut events = ledger.events().to_vec();
+        let ClosureEvent::ProjectFinalized(receipt) = events.last_mut().expect("event") else {
+            panic!("final event must be project finalization");
+        };
+        receipt.changed_paths.push("src/lib.rs".into());
+        receipt.finalization_digest.clear();
+        receipt.finalization_digest =
+            canonical_digest("project-finalization-receipt:v1", receipt.as_ref()).expect("digest");
+        assert!(matches!(
+            ClosureLedger::replay(&events),
+            Err(ClosureError::Replay(reason)) if reason.contains("finalization authority")
+        ));
+    }
+
+    #[test]
+    fn project_finalization_replay_rejects_recomputed_substituted_closure_evidence() {
+        let mut ledger = fixture(1);
+        let correctness = close_single_initiative(&mut ledger);
+        ledger
+            .submit_sprawl(sprawl_submission(
+                "sprawl",
+                INITIATIVE,
+                1,
+                &correctness,
+                SprawlVerdict::Clean,
+            ))
+            .expect("sprawl");
+        ledger
+            .finalize_project(finalization_submission())
+            .expect("finalization");
+        let mut events = ledger.events().to_vec();
+        let ClosureEvent::ProjectFinalized(receipt) = events.last_mut().expect("event") else {
+            panic!("final event must be project finalization");
+        };
+        receipt.version_decision.included_initiative_evidence = vec![digest("substituted")];
+        receipt.version_decision.decision_digest.clear();
+        receipt.version_decision.decision_digest =
+            canonical_digest("project-version-decision:v1", &receipt.version_decision)
+                .expect("decision digest");
+        receipt.finalization_digest.clear();
+        receipt.finalization_digest =
+            canonical_digest("project-finalization-receipt:v1", receipt.as_ref())
+                .expect("receipt digest");
+        assert!(matches!(
+            ClosureLedger::replay(&events),
+            Err(ClosureError::Replay(reason)) if reason.contains("finalization authority")
+        ));
+    }
+
+    #[test]
+    fn project_finalization_replay_rejects_recomputed_omitted_extra_and_stale_basis() {
+        let mut ledger = fixture(1);
+        let correctness = close_single_initiative(&mut ledger);
+        ledger
+            .submit_sprawl(sprawl_submission(
+                "sprawl",
+                INITIATIVE,
+                1,
+                &correctness,
+                SprawlVerdict::Clean,
+            ))
+            .expect("sprawl");
+        ledger
+            .finalize_project(finalization_submission())
+            .expect("finalization");
+
+        for tamper in [
+            "omitted_evidence",
+            "extra_evidence",
+            "repository_basis",
+            "planning_basis",
+            "checks_basis",
+            "toolchain_basis",
+            "source_basis",
+        ] {
+            let mut events = ledger.events().to_vec();
+            let ClosureEvent::ProjectFinalized(receipt) = events.last_mut().expect("event") else {
+                panic!("final event must be project finalization");
+            };
+            match tamper {
+                "omitted_evidence" => {
+                    receipt
+                        .version_decision
+                        .included_initiative_evidence
+                        .clear();
+                }
+                "extra_evidence" => receipt
+                    .version_decision
+                    .included_initiative_evidence
+                    .push(digest("extra-evidence")),
+                "repository_basis" => {
+                    receipt.version_decision.basis.repository_digest = digest("stale-repository")
+                }
+                "planning_basis" => {
+                    receipt.version_decision.basis.planning_digest = digest("stale-planning")
+                }
+                "checks_basis" => {
+                    receipt.version_decision.basis.checks_digest = digest("stale-checks")
+                }
+                "toolchain_basis" => {
+                    receipt.version_decision.basis.constraints_digest = digest("stale-toolchain")
+                }
+                "source_basis" => {
+                    receipt.finalization_evidence.git_integrity_digest = digest("stale-source")
+                }
+                _ => unreachable!(),
+            }
+            receipt.version_decision.decision_digest.clear();
+            receipt.version_decision.decision_digest =
+                canonical_digest("project-version-decision:v1", &receipt.version_decision)
+                    .expect("decision digest");
+            receipt.finalization_digest.clear();
+            receipt.finalization_digest =
+                canonical_digest("project-finalization-receipt:v1", receipt.as_ref())
+                    .expect("receipt digest");
+            assert!(
+                matches!(
+                    ClosureLedger::replay(&events),
+                    Err(ClosureError::Replay(reason)) if reason.contains("finalization authority")
+                ),
+                "recomputed {tamper} tamper was admitted"
+            );
+        }
+    }
+
+    #[test]
     fn planning_sprawl_cleanup_and_finalization_replay_retry_reopen_and_purge_are_deterministic() {
         let mut ledger = fixture(1);
         let correctness = close_single_initiative(&mut ledger);
@@ -2924,6 +3350,10 @@ mod tests {
             finalization["$defs"]["VersionClassification"]["enum"],
             serde_json::json!(["major", "minor", "patch", "none"])
         );
+        let resolution = serde_json::to_value(schemars::schema_for!(PlanningResolutionSubmission))
+            .expect("resolution schema");
+        assert!(resolution["properties"].get("planning_reviewed").is_none());
+        assert!(resolution["properties"].get("planning").is_some());
         let invalid = serde_json::json!({
             "result_id": "result",
             "initiative_path": INITIATIVE,
