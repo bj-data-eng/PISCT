@@ -170,6 +170,15 @@ impl CompactRead for PromptEnvelope {
                 let _ = writeln!(output, "dependency {dependency}");
             }
         }
+        if let Some(publication) = &self.cycle_cleanup_publication {
+            let _ = writeln!(
+                output,
+                "cleanup_publication {} {} {}",
+                publication.publication_id,
+                publication.publication_digest,
+                publication.remote_readback_sha,
+            );
+        }
         for section in &self.relevant_sections {
             let _ = writeln!(
                 output,

@@ -830,6 +830,8 @@ pub(super) mod control_contract {
     use schemars::JsonSchema;
     use serde::{Deserialize, Serialize};
 
+    use crate::coordination::closure::CycleCleanupOutcome;
+
     use super::{
         ActionInput, AssignmentStateInput, CoordinatorCreateKind, CoordinatorCreateReference,
         FindingSeverityInput, LifecycleStageInput, RepositoryBasisView, RoleInput,
@@ -1624,6 +1626,7 @@ pub(super) mod control_contract {
         Blocked(BlockedSubmissionInput),
         ReturnedAssignment(ReturnedAssignmentInput),
         Completed(CompletedSubmissionInput),
+        CycleCleanup(CycleCleanupSubmissionInput),
         Sprawl(SprawlSubmissionInput),
         Accepted(AcceptedSubmissionInput),
         ChangesRequested(ChangesRequestedSubmissionInput),
@@ -1676,6 +1679,7 @@ pub(super) mod control_contract {
     disposition_token!(BlockedDisposition, Blocked);
     disposition_token!(ReturnedAssignmentDisposition, ReturnedAssignment);
     disposition_token!(CompletedDisposition, Completed);
+    disposition_token!(CycleCleanupDisposition, CycleCleanup);
     disposition_token!(SprawlDisposition, Sprawl);
     disposition_token!(AcceptedDisposition, Accepted);
     disposition_token!(ChangesRequestedDisposition, ChangesRequested);
@@ -1703,6 +1707,63 @@ pub(super) mod control_contract {
     #[serde(deny_unknown_fields)]
     pub(crate) struct CompletedSubmissionInput {
         pub(crate) disposition: CompletedDisposition,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum CycleCleanupResultInput {
+        Accepted,
+        Blocked,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct CycleCleanupPublicationInput {
+        pub(crate) publication_id: String,
+        pub(crate) publication_digest: String,
+        pub(crate) remote_readback_sha: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct CycleCleanupProcessAuditInput {
+        pub(crate) all_owned_processes_closed: bool,
+        #[schemars(length(min = 1, max = 65_536))]
+        pub(crate) evidence: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(tag = "disposition", rename_all = "snake_case", deny_unknown_fields)]
+    pub(crate) enum CycleCleanupRootInput {
+        Cleaned {
+            authority_root: String,
+            cargo_invocation: String,
+            succeeded: bool,
+            #[schemars(length(min = 1, max = 65_536))]
+            outcome_evidence: String,
+        },
+        NotApplicable {
+            authority_root: String,
+            #[schemars(length(min = 1, max = 65_536))]
+            repository_kind_evidence: String,
+        },
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct CycleCleanupSubmissionInput {
+        pub(crate) disposition: CycleCleanupDisposition,
+        pub(crate) result: CycleCleanupResultInput,
+        #[serde(deserialize_with = "deserialize_public_positive")]
+        #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
+        pub(crate) attempt_generation: u64,
+        pub(crate) publication: CycleCleanupPublicationInput,
+        pub(crate) process_audit: CycleCleanupProcessAuditInput,
+        #[schemars(length(min = 1, max = 128))]
+        pub(crate) authority_roots: Vec<CycleCleanupRootInput>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(required, length(min = 1, max = 2_048))]
+        pub(crate) failure_summary: Option<String>,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1826,6 +1887,8 @@ pub(super) mod control_contract {
         pub(crate) workspace_cursor: u64,
         #[schemars(required)]
         pub(crate) review_receipt: Option<ReviewReceiptView>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub(crate) cycle_cleanup: Option<CycleCleanupOutcome>,
         #[schemars(length(max = 4_096))]
         pub(crate) invalidated: Vec<InvalidatedReviewView>,
         #[schemars(length(max = 4_096))]
@@ -2884,6 +2947,14 @@ pub struct ReturnContract {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct CycleCleanupPublicationView {
+    pub publication_id: String,
+    pub publication_digest: String,
+    pub remote_readback_sha: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PromptEnvelope {
     pub path: String,
     pub role: RoleInput,
@@ -2897,6 +2968,7 @@ pub struct PromptEnvelope {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sequence_candidates: Vec<SequenceReviewCandidateView>,
     pub dependencies: Vec<String>,
+    pub cycle_cleanup_publication: Option<CycleCleanupPublicationView>,
     pub repository_basis: RepositoryBasisView,
     pub git_evidence: Option<GitEvidenceSetView>,
     pub checks: Vec<PromptCheck>,

@@ -781,7 +781,7 @@ const PRODUCTION_STAGES: &[AuthoredStageDefinition] = &[
     ),
     stage(
         LifecycleStage::ProjectFinalization,
-        LifecycleStage::Implementation,
+        LifecycleStage::ProjectFinalization,
         EnginePrimitive::Finalization,
         action(
             Activation::ProjectClosureSatisfied,
@@ -800,7 +800,7 @@ const PRODUCTION_STAGES: &[AuthoredStageDefinition] = &[
     ),
     stage(
         LifecycleStage::ProjectReview,
-        LifecycleStage::Implementation,
+        LifecycleStage::ProjectReview,
         EnginePrimitive::BoundaryReview,
         action(
             Activation::FinalizationAccepted,
@@ -1159,6 +1159,18 @@ const PRODUCTION_TRANSITIONS: &[AuthoredTransitionDefinition] = &[
     ),
     normal(
         LifecycleStage::Implementation,
+        TransitionTrigger::StageAccepted,
+        TransitionPredicate::AllActiveActionsAccepted,
+        LifecycleStage::ProjectFinalization,
+    ),
+    normal(
+        LifecycleStage::ProjectFinalization,
+        TransitionTrigger::StageAccepted,
+        TransitionPredicate::AllActiveActionsAccepted,
+        LifecycleStage::ProjectReview,
+    ),
+    normal(
+        LifecycleStage::ProjectReview,
         TransitionTrigger::StageAccepted,
         TransitionPredicate::ProjectBoundaryAccepted,
         LifecycleStage::GeneratedPlanningSnapshot,
@@ -3648,7 +3660,7 @@ mod tests {
             json!([["cycle", "cycle_unit"], ["project", "project_finalization"]])
         );
         assert_eq!(value[9].as_array().map(Vec::len), Some(15));
-        assert_eq!(value[10].as_array().map(Vec::len), Some(29));
+        assert_eq!(value[10].as_array().map(Vec::len), Some(31));
         assert_eq!(
             sha256::digest_hex(&bytes),
             workflow.contract_digest().expect("digest")
@@ -3733,7 +3745,7 @@ mod tests {
         let workflow = active_workflow().expect("production definition");
         assert_eq!(workflow.definition_id(), PRODUCTION_DEFINITION_ID);
         assert_eq!(workflow.stages().len(), 15);
-        assert_eq!(workflow.transitions().len(), 29);
+        assert_eq!(workflow.transitions().len(), 31);
         assert_eq!(
             workflow.active_project_stage(LifecycleStage::TaskReview),
             Some(LifecycleStage::Implementation)

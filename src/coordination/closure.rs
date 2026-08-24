@@ -131,7 +131,7 @@ pub(super) enum ResolutionTargetKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "disposition")]
-pub(super) enum CleanupRootResult {
+pub(crate) enum CleanupRootResult {
     Cleaned {
         authority_root: String,
         cargo_invocation: String,
@@ -213,7 +213,7 @@ pub(super) struct CyclePublicationReceipt {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct CycleCleanupReceipt {
+pub(crate) struct CycleCleanupReceipt {
     pub(super) cleanup_id: String,
     pub(super) cleanup_digest: String,
     pub(super) cycle_path: String,
@@ -231,20 +231,28 @@ pub(super) struct CycleCleanupReceipt {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct CycleCleanupBlocked {
+pub(crate) struct CycleCleanupBlocked {
     pub(super) attempt_id: String,
     pub(super) attempt_digest: String,
     pub(super) request_digest: String,
     pub(super) cycle_path: String,
+    pub(super) cycle_generation: u64,
     pub(super) action_generation: u64,
     pub(super) publication_id: String,
+    pub(super) publication_digest: String,
+    pub(super) remote_readback_sha: String,
+    pub(super) authority_roots_digest: String,
+    pub(super) process_audit_digest: String,
+    pub(super) all_owned_processes_closed: bool,
+    pub(super) roots: Vec<CleanupRootResult>,
+    pub(super) context_digest: String,
     pub(super) summary: String,
     pub(super) recorded_sequence: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "result")]
-pub(super) enum CycleCleanupOutcome {
+pub(crate) enum CycleCleanupOutcome {
     Accepted(CycleCleanupReceipt),
     Blocked(CycleCleanupBlocked),
 }
@@ -885,8 +893,16 @@ impl ClosureLedger {
                 attempt_digest: String::new(),
                 request_digest,
                 cycle_path,
+                cycle_generation: submission.cycle_generation,
                 action_generation: submission.action_generation,
                 publication_id: submission.publication_id,
+                publication_digest: submission.publication_digest,
+                remote_readback_sha: submission.remote_readback_sha,
+                authority_roots_digest: submission.authority_roots_digest,
+                process_audit_digest: submission.process_audit_digest,
+                all_owned_processes_closed: submission.all_owned_processes_closed,
+                roots: submission.roots,
+                context_digest: submission.context_digest,
                 summary,
                 recorded_sequence: sequence,
             };
@@ -1354,6 +1370,19 @@ impl ClosureLedger {
             ClosureEvent::CycleCleanupBlocked(blocked) => {
                 validate_identifier("cleanup attempt_id", &blocked.attempt_id)?;
                 validate_digest("cleanup request", &blocked.request_digest)?;
+                validate_digest("authority roots", &blocked.authority_roots_digest)?;
+                validate_digest("process audit", &blocked.process_audit_digest)?;
+                validate_digest("cleanup context", &blocked.context_digest)?;
+                validate_git_sha(&blocked.remote_readback_sha)?;
+                let mut roots = BTreeSet::new();
+                for root in &blocked.roots {
+                    root.validate()?;
+                    if !roots.insert(root.authority_root()) {
+                        return Err(ClosureError::Replay(
+                            "blocked cleanup contains a duplicate authority root".into(),
+                        ));
+                    }
+                }
                 let mut expected = blocked.clone();
                 expected.attempt_digest.clear();
                 if blocked.summary.is_empty()
@@ -1369,10 +1398,30 @@ impl ClosureLedger {
                 let publication = cycle.publication.as_ref().ok_or_else(|| {
                     ClosureError::Replay("cleanup block precedes publication".into())
                 })?;
-                if cycle.cleanup_generation != blocked.action_generation
+                let reconstructed = CycleCleanupSubmission {
+                    attempt_id: blocked.attempt_id.clone(),
+                    cycle_path: blocked.cycle_path.clone(),
+                    cycle_generation: blocked.cycle_generation,
+                    action_generation: blocked.action_generation,
+                    publication_id: blocked.publication_id.clone(),
+                    publication_digest: blocked.publication_digest.clone(),
+                    remote_readback_sha: blocked.remote_readback_sha.clone(),
+                    authority_roots_digest: blocked.authority_roots_digest.clone(),
+                    process_audit_digest: blocked.process_audit_digest.clone(),
+                    all_owned_processes_closed: blocked.all_owned_processes_closed,
+                    roots: blocked.roots.clone(),
+                    context_digest: blocked.context_digest.clone(),
+                    failure_summary: Some(blocked.summary.clone()),
+                };
+                if canonical_digest("cycle-cleanup-submission:v1", &reconstructed)?
+                    != blocked.request_digest
+                    || cycle.generation != blocked.cycle_generation
+                    || cycle.cleanup_generation != blocked.action_generation
                     || cycle.cleanup.is_some()
                     || cycle.cleanup_blocked.is_some()
                     || publication.publication_id != blocked.publication_id
+                    || publication.publication_digest != blocked.publication_digest
+                    || publication.remote_readback_sha != blocked.remote_readback_sha
                 {
                     return Err(ClosureError::Replay(
                         "blocked cleanup prerequisite changed".into(),
@@ -2057,6 +2106,17 @@ fn cleanup_request_matches(
         }
         CycleCleanupOutcome::Blocked(blocked) => {
             blocked.attempt_id == request.attempt_id
+                && blocked.cycle_path == request.cycle_path
+                && blocked.cycle_generation == request.cycle_generation
+                && blocked.action_generation == request.action_generation
+                && blocked.publication_id == request.publication_id
+                && blocked.publication_digest == request.publication_digest
+                && blocked.remote_readback_sha == request.remote_readback_sha
+                && blocked.authority_roots_digest == request.authority_roots_digest
+                && blocked.process_audit_digest == request.process_audit_digest
+                && blocked.all_owned_processes_closed == request.all_owned_processes_closed
+                && blocked.roots == request.roots
+                && blocked.context_digest == request.context_digest
                 && canonical_digest("cycle-cleanup-submission:v1", request)?
                     == blocked.request_digest
         }

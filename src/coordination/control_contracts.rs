@@ -8,9 +8,10 @@ use super::{
     role::control_contract::{
         AvailableCycleInput, BoundaryFindingInput, ChangesRequestedReviewReportInput,
         CheckoutSelectionInput, CleanReviewReportInput, CoordinatorCreateRequest,
-        MAX_AUTHORED_LIST_ITEMS, MAX_CONTROL_TEXT_BYTES, MAX_FINDING_DETAIL_BYTES,
-        MAX_FINDING_SUMMARY_BYTES, MAX_PREDECESSOR_PUBLICATIONS, PlanningFindingInput,
-        PredecessorPublicationInput, SprawlVerdictInput, SubmissionOutcomeInput,
+        CycleCleanupRootInput, CycleCleanupSubmissionInput, MAX_AUTHORED_LIST_ITEMS,
+        MAX_CONTROL_TEXT_BYTES, MAX_FINDING_DETAIL_BYTES, MAX_FINDING_SUMMARY_BYTES,
+        MAX_PREDECESSOR_PUBLICATIONS, PlanningFindingInput, PredecessorPublicationInput,
+        SprawlVerdictInput, SubmissionOutcomeInput,
     },
     sha256,
 };
@@ -430,6 +431,9 @@ pub(super) enum NormalizedSubmissionOutcome {
         summary: String,
     },
     Completed,
+    CycleCleanup {
+        submission: CycleCleanupSubmissionInput,
+    },
     Sprawl {
         verdict: SprawlVerdictInput,
         normalized_result: Vec<u8>,
@@ -452,6 +456,48 @@ impl NormalizedSubmissionOutcome {
                 summary: bounded_text("summary", input.summary, MAX_CONTROL_TEXT_BYTES)?,
             }),
             SubmissionOutcomeInput::Completed(_) => Ok(Self::Completed),
+            SubmissionOutcomeInput::CycleCleanup(mut input) => {
+                input.process_audit.evidence = bounded_text(
+                    "process_audit.evidence",
+                    input.process_audit.evidence,
+                    65_536,
+                )?;
+                for root in &mut input.authority_roots {
+                    match root {
+                        CycleCleanupRootInput::Cleaned {
+                            outcome_evidence, ..
+                        } => {
+                            *outcome_evidence = bounded_text(
+                                "authority_roots.outcome_evidence",
+                                std::mem::take(outcome_evidence),
+                                65_536,
+                            )?;
+                        }
+                        CycleCleanupRootInput::NotApplicable {
+                            repository_kind_evidence,
+                            ..
+                        } => {
+                            *repository_kind_evidence = bounded_text(
+                                "authority_roots.repository_kind_evidence",
+                                std::mem::take(repository_kind_evidence),
+                                65_536,
+                            )?;
+                        }
+                    }
+                }
+                if input.authority_roots.is_empty()
+                    || input.authority_roots.len() > MAX_AUTHORED_LIST_ITEMS
+                {
+                    return Err(ControlModelError::EmptyList {
+                        field: "authority_roots",
+                    });
+                }
+                input.failure_summary = input
+                    .failure_summary
+                    .map(|summary| bounded_text("failure_summary", summary, MAX_CONTROL_TEXT_BYTES))
+                    .transpose()?;
+                Ok(Self::CycleCleanup { submission: input })
+            }
             SubmissionOutcomeInput::Sprawl(input) => Ok(Self::Sprawl {
                 verdict: input.verdict,
                 normalized_result: bounded_text(

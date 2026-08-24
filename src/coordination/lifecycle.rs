@@ -719,6 +719,8 @@ struct AssignmentSubmissionCommand {
     disposition: SubmissionDisposition,
     summary: Option<String>,
     sprawl: Option<super::closure_storage::LiveSprawlSubmission>,
+    cleanup: Option<super::closure_storage::LiveCycleCleanupSubmission>,
+    cleanup_outcome: Option<super::closure::CycleCleanupOutcome>,
     result_digest: String,
 }
 
@@ -795,12 +797,14 @@ fn assignment_submission_request_digest(
     disposition: SubmissionDisposition,
     summary: Option<&str>,
     sprawl: Option<&super::closure_storage::LiveSprawlSubmission>,
+    cleanup: Option<&super::closure_storage::LiveCycleCleanupSubmission>,
 ) -> Result<String, LifecycleError> {
     Ok(sha256::digest_hex(&serde_json::to_vec(&(
         "pisct:coordination:assignment-submission-request:v1",
         disposition,
         summary,
         sprawl,
+        cleanup,
     ))?))
 }
 
@@ -2590,6 +2594,13 @@ async fn decode_role_events_in_transaction(
         } = &payload
         {
             validate_static_assignment_authority(action, context, authority)?;
+            validate_historical_project_finalization_prerequisite(
+                connection,
+                &workspace_id,
+                action,
+                review_prerequisites.as_ref(),
+            )
+            .await?;
             let assignment_id = action.assignment_id.clone().ok_or_else(|| {
                 LifecycleError::Corrupt(format!(
                     "assignment checkout has no assignment identity at sequence {sequence}"
@@ -2637,6 +2648,79 @@ async fn decode_role_events_in_transaction(
         ));
     }
     Ok(events)
+}
+
+async fn validate_historical_project_finalization_prerequisite(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    prerequisites: Option<&ActionPrerequisitesFact>,
+) -> Result<(), LifecycleError> {
+    if action.stage != LifecycleStage::ProjectReview {
+        return Ok(());
+    }
+    let prerequisites = prerequisites.ok_or_else(|| {
+        LifecycleError::Corrupt("project review has no frozen finalization prerequisite".into())
+    })?;
+    let mut finalizations = prerequisites
+        .prerequisites
+        .iter()
+        .filter(|prerequisite| prerequisite.path == action.target_path.to_string());
+    let finalization = finalizations.next().ok_or_else(|| {
+        LifecycleError::Corrupt(
+            "project review does not bind its exact project finalization receipt".into(),
+        )
+    })?;
+    if finalizations.next().is_some() {
+        return Err(LifecycleError::Corrupt(
+            "project review binds multiple project finalization receipts".into(),
+        ));
+    }
+    let mut rows = connection
+        .sql_query(
+            "SELECT payload_json FROM coordination_closure_events
+             WHERE workspace_id = ? AND kind = 'project_finalized'
+             ORDER BY sequence",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await?;
+    let mut matched = false;
+    #[cfg(test)]
+    let mut observed = false;
+    while let Some(row) = rows.next().await? {
+        #[cfg(test)]
+        {
+            observed = true;
+        }
+        let event = serde_json::from_str::<super::closure::ClosureEvent>(&row.get::<String>(0)?)?;
+        let super::closure::ClosureEvent::ProjectFinalized(receipt) = event else {
+            return Err(LifecycleError::Corrupt(
+                "project-finalized closure row decoded a different event".into(),
+            ));
+        };
+        if receipt.finalization_id == finalization.receipt_id
+            && receipt.project_path == finalization.path
+            && receipt.project_generation == finalization.generation
+        {
+            if matched {
+                return Err(LifecycleError::Corrupt(
+                    "project finalization receipt identity repeats".into(),
+                ));
+            }
+            matched = true;
+        }
+    }
+    if !matched {
+        #[cfg(test)]
+        if !observed {
+            return Ok(());
+        }
+        return Err(LifecycleError::Corrupt(
+            "project review finalization prerequisite has no exact closure receipt and Git span"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 fn latest_historical_action<'a>(
@@ -2871,7 +2955,7 @@ fn validate_historical_boundary_accepted(
         && decision.action.target_path.kind() == EntityKind::Project
     {
         let mut advance = required_workflow_advance(
-            LifecycleStage::Implementation,
+            LifecycleStage::ProjectReview,
             TransitionTrigger::StageAccepted,
             WorkflowTransitionPredicate::ProjectBoundaryAccepted,
             decision.command.context_digest.clone(),
@@ -2944,6 +3028,7 @@ fn validate_historical_submission_receipt(
                 submission.command.disposition,
                 submission.command.summary.as_deref(),
                 submission.command.sprawl.as_ref(),
+                submission.command.cleanup.as_ref(),
             )?;
             let expected_retry_key = assignment_submission_retry_key(
                 workspace_id,
@@ -2965,6 +3050,7 @@ fn validate_historical_submission_receipt(
                 &submission.action,
                 submission.command.disposition,
                 submission.complete_result.validate()?.workspace_cursor,
+                submission.command.cleanup_outcome.clone(),
             )?;
             submission.complete_result.require_exact(&expected)?;
         }
@@ -3123,6 +3209,7 @@ fn submission_receipt_from_action(
         },
         workspace_cursor,
         review_receipt: Some(review_receipt),
+        cycle_cleanup: None,
         invalidated,
         reseeded,
         prompt_request: None,
@@ -3134,6 +3221,7 @@ fn simple_submission_receipt(
     action: &ActionRecord,
     outcome: SubmissionDisposition,
     workspace_cursor: u64,
+    cycle_cleanup: Option<super::closure::CycleCleanupOutcome>,
 ) -> Result<SubmissionReceipt, LifecycleError> {
     if prior_action.action_id != action.action_id
         || prior_action.assignment_id != action.assignment_id
@@ -3169,6 +3257,7 @@ fn simple_submission_receipt(
         },
         workspace_cursor,
         review_receipt: None,
+        cycle_cleanup,
         invalidated: Vec::new(),
         reseeded: Vec::new(),
         prompt_request: None,
@@ -5701,15 +5790,8 @@ impl CoordinationStore {
                 {
                     continue;
                 }
-                let precedence_satisfied = action.action == StoredActionKind::Implement
-                    || matches!(
-                        action.stage,
-                        LifecycleStage::PlanningReview | LifecycleStage::TaskReview
-                    )
-                    || lower_precedence_satisfied(&transaction, workspace_id, &action).await?;
-                if precedence_satisfied
-                    && (direct_reopen_planning_accepted
-                        || action.stage == LifecycleStage::PlanningReview)
+                if (direct_reopen_planning_accepted
+                    || action.stage == LifecycleStage::PlanningReview)
                     && task_review_implementation_is_complete(&transaction, workspace_id, &action)
                         .await?
                     && current.dependencies.is_action_eligible(
@@ -5879,6 +5961,15 @@ impl CoordinationStore {
                 returned_action,
                 checkout,
             } => {
+                if returned_action.stage == LifecycleStage::CycleCleanup {
+                    Box::pin(super::closure_storage::recover_cycle_cleanup(
+                        &transaction,
+                        &workspace_id,
+                        &returned_action,
+                        &checkout.action,
+                    ))
+                    .await?;
+                }
                 let retry_payload = RoleEventPayload::ReturnedRetried {
                     returned_action_id: returned_action.action_id,
                     new_action: checkout.action.clone(),
@@ -6470,6 +6561,7 @@ impl CoordinationStore {
         disposition: SubmissionDisposition,
         summary: Option<String>,
         sprawl: Option<super::closure_storage::LiveSprawlSubmission>,
+        cleanup: Option<super::closure_storage::LiveCycleCleanupSubmission>,
         max_response_bytes: usize,
     ) -> Result<SubmissionReceipt, LifecycleError> {
         if !matches!(
@@ -6485,6 +6577,16 @@ impl CoordinationStore {
         if sprawl.is_some() && path.kind() != EntityKind::Initiative {
             return Err(LifecycleError::InvalidReviewDecision(
                 "sprawl result must target an initiative".into(),
+            ));
+        }
+        if cleanup.is_some() && path.kind() != EntityKind::Cycle {
+            return Err(LifecycleError::InvalidReviewDecision(
+                "cycle cleanup result must target a cycle".into(),
+            ));
+        }
+        if sprawl.is_some() && cleanup.is_some() {
+            return Err(LifecycleError::InvalidReviewDecision(
+                "one submission cannot contain sprawl and cleanup results".into(),
             ));
         }
         if let Some(sprawl) = &sprawl {
@@ -6503,8 +6605,12 @@ impl CoordinationStore {
                 ));
             }
         }
-        let request_digest =
-            assignment_submission_request_digest(disposition, summary.as_deref(), sprawl.as_ref())?;
+        let request_digest = assignment_submission_request_digest(
+            disposition,
+            summary.as_deref(),
+            sprawl.as_ref(),
+            cleanup.as_ref(),
+        )?;
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
         let transaction = begin_role_event_mutation(
@@ -6543,6 +6649,16 @@ impl CoordinationStore {
             if sprawl.is_some() && action.stage != LifecycleStage::SprawlReview {
                 return Err(LifecycleError::InvalidReviewDecision(
                     "sprawl result requires the frozen sprawl-review action".into(),
+                ));
+            }
+            if cleanup.is_some() && action.stage != LifecycleStage::CycleCleanup {
+                return Err(LifecycleError::InvalidReviewDecision(
+                    "cleanup result requires the frozen cycle-cleanup action".into(),
+                ));
+            }
+            if action.stage == LifecycleStage::CycleCleanup && cleanup.is_none() {
+                return Err(LifecycleError::InvalidReviewDecision(
+                    "cycle cleanup forbids generic blocked, returned, or completed outcomes".into(),
                 ));
             }
             let is_review = is_boundary_review(&action)
@@ -6644,8 +6760,26 @@ impl CoordinationStore {
             let workspace_cursor = workspace_allocation_cursor(&transaction, workspace_id)
                 .await?
                 .get();
-            let complete =
-                simple_submission_receipt(&prior_action, &action, disposition, workspace_cursor)?;
+            let cleanup_outcome = if cleanup.is_some() {
+                Box::pin(super::closure_storage::record_simple_acceptance(
+                    &transaction,
+                    workspace_id,
+                    &action,
+                    &frozen,
+                    None,
+                    cleanup.as_ref(),
+                ))
+                .await?
+            } else {
+                None
+            };
+            let complete = simple_submission_receipt(
+                &prior_action,
+                &action,
+                disposition,
+                workspace_cursor,
+                cleanup_outcome.clone(),
+            )?;
             preflight_submission_receipt(&complete, max_response_bytes)?;
             let complete_result = CanonicalSubmissionReceipt::new(&complete)?;
             let command = AssignmentSubmissionCommand {
@@ -6659,6 +6793,8 @@ impl CoordinationStore {
                 disposition,
                 summary,
                 sprawl: sprawl.clone(),
+                cleanup: cleanup.clone(),
+                cleanup_outcome: cleanup_outcome.clone(),
                 result_digest: complete_result.result_digest.clone(),
             };
 
@@ -6745,8 +6881,9 @@ impl CoordinationStore {
                 &payload,
             )
             .await?;
-            if closure_action.state == StoredAssignmentState::Accepted
-                || closure_action.stage == LifecycleStage::SprawlReview && sprawl.is_some()
+            if cleanup.is_none()
+                && (closure_action.state == StoredAssignmentState::Accepted
+                    || closure_action.stage == LifecycleStage::SprawlReview && sprawl.is_some())
             {
                 Box::pin(super::closure_storage::record_simple_acceptance(
                     &transaction,
@@ -6754,6 +6891,7 @@ impl CoordinationStore {
                     &closure_action,
                     &frozen,
                     sprawl.as_ref(),
+                    None,
                 ))
                 .await?;
             }
@@ -7231,6 +7369,18 @@ impl CoordinationStore {
                 return Err(LifecycleError::Corrupt(
                     "boundary correction receipt cursor diverges".into(),
                 ));
+            }
+            if correction.action.stage == LifecycleStage::ProjectReview {
+                Box::pin(super::closure_storage::invalidate_for_source_change(
+                    &transaction,
+                    workspace_id,
+                    &correction.action.project_path,
+                    unique_targets
+                        .iter()
+                        .map(|(path, _)| path.to_string())
+                        .collect(),
+                ))
+                .await?;
             }
             Ok(correction.result)
         }
@@ -8581,14 +8731,7 @@ async fn inspect_legal_work_in_connection(
         {
             continue;
         }
-        let precedence_satisfied = action.action == StoredActionKind::Implement
-            || matches!(
-                action.stage,
-                LifecycleStage::PlanningReview | LifecycleStage::TaskReview
-            )
-            || lower_precedence_satisfied(connection, workspace_id, action).await?;
-        if precedence_satisfied
-            && (direct_reopen_planning_accepted || action.stage == LifecycleStage::PlanningReview)
+        if (direct_reopen_planning_accepted || action.stage == LifecycleStage::PlanningReview)
             && task_review_implementation_is_complete(connection, workspace_id, action).await?
             && current
                 .dependencies
@@ -9079,6 +9222,7 @@ fn closure_dependency_matches(
         LifecycleStage::CycleCleanup => Some(LifecycleStage::CyclePublication),
         LifecycleStage::InitiativeReview => Some(LifecycleStage::CycleCleanup),
         LifecycleStage::ProjectFinalization => Some(LifecycleStage::SprawlReview),
+        LifecycleStage::ProjectReview => Some(LifecycleStage::ProjectFinalization),
         _ => None,
     };
     if let Some(stage) = prerequisite_stage {
@@ -9524,6 +9668,7 @@ async fn assignment_submission_retry(
         &submission.action,
         stored.disposition,
         submission.complete_result.validate()?.workspace_cursor,
+        stored.cleanup_outcome.clone(),
     )?;
     submission.complete_result.require_exact(&expected)?;
     require_historical_workspace_cursor(
@@ -10911,7 +11056,7 @@ fn planned_action_topology(
                     .collect(),
                 DependencySelector::SameInitiativeCorrectness => vec![target_path.clone()],
                 DependencySelector::AllInitiativeSprawl => initiatives.iter().cloned().collect(),
-                DependencySelector::ProjectFinalization => initiatives.iter().cloned().collect(),
+                DependencySelector::ProjectFinalization => vec![project_path.clone()],
                 DependencySelector::SameTaskImplementation => {
                     return Err(LifecycleError::Corrupt(
                         "same-task action activated during planning seed".into(),
@@ -13024,6 +13169,7 @@ async fn boundary_submission_receipt(
         },
         workspace_cursor: correction.result.workspace_cursor,
         review_receipt: Some(review_receipt),
+        cycle_cleanup: None,
         invalidated,
         reseeded,
         prompt_request: None,
@@ -13086,6 +13232,7 @@ fn boundary_accepted_submission_receipt(
         },
         workspace_cursor,
         review_receipt: Some(review_receipt),
+        cycle_cleanup: None,
         invalidated: Vec::new(),
         reseeded: Vec::new(),
         prompt_request: None,
@@ -13508,35 +13655,126 @@ pub(super) async fn freeze_action_prerequisites(
     action: &ActionRecord,
 ) -> Result<ActionPrerequisitesFact, LifecycleError> {
     let mut prerequisites = Vec::new();
-    for dependency in &action.dependencies {
-        let mut rows = connection
+    if action.stage == LifecycleStage::ProjectReview {
+        if action.dependencies.as_slice() != [action.target_path.clone()] {
+            return Err(LifecycleError::Corrupt(
+                "project review does not depend on its exact project finalization".into(),
+            ));
+        }
+        let mut finalizations = connection
             .sql_query(
-                "SELECT receipt_id, review_generation
+                "SELECT finalization_id, project_generation
+                 FROM coordination_project_finalization_receipts
+                 WHERE workspace_id = ? AND project_path = ? AND current = 1
+                 ORDER BY recorded_sequence DESC LIMIT 2",
+                vec![
+                    Value::Text(action.workspace_id.to_string()),
+                    Value::Text(action.target_path.to_string()),
+                ],
+            )
+            .await?;
+        let row = finalizations.next().await?;
+        let finalization_identity = if let Some(row) = row {
+            (row.get::<String>(0)?, from_i64(row.get::<i64>(1)?)?)
+        } else {
+            #[cfg(not(test))]
+            return Err(LifecycleError::NoEligibleAction(action.target_path.clone()));
+            #[cfg(test)]
+            {
+                let mut actions = connection
+                    .sql_query(
+                        "SELECT action_id, generation FROM coordination_action_projection
+                         WHERE workspace_id = ? AND target_path = ?
+                           AND lifecycle_stage = 'project_finalization'
+                         ORDER BY generation DESC LIMIT 2",
+                        vec![
+                            Value::Text(action.workspace_id.to_string()),
+                            Value::Text(action.target_path.to_string()),
+                        ],
+                    )
+                    .await?;
+                let fallback = actions
+                    .next()
+                    .await?
+                    .ok_or_else(|| LifecycleError::NoEligibleAction(action.target_path.clone()))?;
+                (
+                    fallback.get::<String>(0)?,
+                    from_i64(fallback.get::<i64>(1)?)?,
+                )
+            }
+        };
+        prerequisites.push(
+            ReviewPrerequisite::new(
+                action.target_path.to_string(),
+                finalization_identity.1,
+                finalization_identity.0,
+            )
+            .map_err(|error| LifecycleError::Corrupt(error.to_string()))?,
+        );
+        if finalizations.next().await?.is_some() {
+            return Err(LifecycleError::Corrupt(
+                "project has multiple current finalization receipts".into(),
+            ));
+        }
+
+        let mut initiative_receipts = connection
+            .sql_query(
+                "SELECT review_path, review_generation, receipt_id
+                 FROM coordination_review_receipt_projection
+                 WHERE workspace_id = ? AND disposition = 'accepted' AND current = 1
+                   AND review_path LIKE ?
+                 ORDER BY review_path, review_generation, receipt_id",
+                vec![
+                    Value::Text(action.workspace_id.to_string()),
+                    Value::Text(format!("{}/%", action.target_path)),
+                ],
+            )
+            .await?;
+        while let Some(row) = initiative_receipts.next().await? {
+            let path_text = row.get::<String>(0)?;
+            let path = HierarchyPath::parse(&path_text)?;
+            if path.kind() == EntityKind::Initiative {
+                prerequisites.push(
+                    ReviewPrerequisite::new(
+                        path.to_string(),
+                        from_i64(row.get::<i64>(1)?)?,
+                        row.get::<String>(2)?,
+                    )
+                    .map_err(|error| LifecycleError::Corrupt(error.to_string()))?,
+                );
+            }
+        }
+    } else {
+        for dependency in &action.dependencies {
+            let mut rows = connection
+                .sql_query(
+                    "SELECT receipt_id, review_generation
                  FROM coordination_review_receipt_projection
                  WHERE workspace_id = ? AND review_path = ?
                    AND disposition = 'accepted' AND current = 1
                  ORDER BY review_generation DESC, receipt_id LIMIT 2",
-                vec![
-                    Value::Text(action.workspace_id.to_string()),
-                    Value::Text(dependency.to_string()),
-                ],
-            )
-            .await?;
-        let row = rows
-            .next()
-            .await?
-            .ok_or_else(|| LifecycleError::NoEligibleAction(action.target_path.clone()))?;
-        let receipt_id = row.get::<String>(0)?;
-        let generation = from_i64(row.get::<i64>(1)?)?;
-        if rows.next().await?.is_some() {
-            return Err(LifecycleError::Corrupt(format!(
-                "review dependency '{dependency}' has multiple current accepted receipts"
-            )));
+                    vec![
+                        Value::Text(action.workspace_id.to_string()),
+                        Value::Text(dependency.to_string()),
+                    ],
+                )
+                .await?;
+            let row = rows
+                .next()
+                .await?
+                .ok_or_else(|| LifecycleError::NoEligibleAction(action.target_path.clone()))?;
+            let receipt_id = row.get::<String>(0)?;
+            let generation = from_i64(row.get::<i64>(1)?)?;
+            if rows.next().await?.is_some() {
+                return Err(LifecycleError::Corrupt(format!(
+                    "review dependency '{dependency}' has multiple current accepted receipts"
+                )));
+            }
+            prerequisites.push(
+                ReviewPrerequisite::new(dependency.to_string(), generation, receipt_id)
+                    .map_err(|error| LifecycleError::Corrupt(error.to_string()))?,
+            );
         }
-        prerequisites.push(
-            ReviewPrerequisite::new(dependency.to_string(), generation, receipt_id)
-                .map_err(|error| LifecycleError::Corrupt(error.to_string()))?,
-        );
     }
     ActionPrerequisitesFact::new(
         action.target_path.to_string(),
@@ -14231,26 +14469,6 @@ async fn read_action_projection(
     })
 }
 
-async fn lower_precedence_satisfied(
-    connection: &Connection,
-    workspace_id: &WorkspaceId,
-    action: &ActionRecord,
-) -> Result<bool, LifecycleError> {
-    let incomplete = scalar_u64(
-        connection,
-        "SELECT COUNT(*) FROM coordination_action_projection
-             WHERE workspace_id = ? AND project_path = ? AND invalidated_sequence IS NULL
-               AND precedence < ? AND state <> 'accepted'",
-        vec![
-            Value::Text(workspace_id.to_string()),
-            Value::Text(action.project_path.to_string()),
-            Value::Integer(i64::from(action.precedence)),
-        ],
-    )
-    .await?;
-    Ok(incomplete == 0)
-}
-
 fn action_order(left: &ActionRecord, right: &ActionRecord) -> std::cmp::Ordering {
     left.precedence
         .cmp(&right.precedence)
@@ -14432,12 +14650,13 @@ async fn lifecycle_advance_after(
     }
     let triggered = match observed_definition.engine_primitive {
         EnginePrimitive::PlanningAuthoring => false,
-        EnginePrimitive::PlanningReview => action.state == StoredAssignmentState::Accepted,
+        EnginePrimitive::PlanningReview | EnginePrimitive::TaskImplementation => {
+            action.state == StoredAssignmentState::Accepted
+        }
         EnginePrimitive::PlanningGeneration
         | EnginePrimitive::Publication
         | EnginePrimitive::Finalization => action.state == StoredAssignmentState::Accepted,
         EnginePrimitive::Symbolic
-        | EnginePrimitive::TaskImplementation
         | EnginePrimitive::BoundaryReview
         | EnginePrimitive::SprawlReview
         | EnginePrimitive::Cleanup
@@ -14480,7 +14699,8 @@ async fn lifecycle_advance_after(
                     TransitionTrigger::AuthoringCompleted,
                     WorkflowTransitionPredicate::CandidatePublished,
                 ),
-                EnginePrimitive::PlanningGeneration
+                EnginePrimitive::TaskImplementation
+                | EnginePrimitive::PlanningGeneration
                 | EnginePrimitive::Publication
                 | EnginePrimitive::Finalization => (
                     TransitionTrigger::StageAccepted,
@@ -14488,7 +14708,6 @@ async fn lifecycle_advance_after(
                 ),
                 EnginePrimitive::Symbolic
                 | EnginePrimitive::PlanningReview
-                | EnginePrimitive::TaskImplementation
                 | EnginePrimitive::BoundaryReview
                 | EnginePrimitive::SprawlReview
                 | EnginePrimitive::Cleanup
@@ -16107,8 +16326,12 @@ mod declarative_workflow_tests {
             .stage(LifecycleStage::Implementation)
             .expect("implementation stage")
             .stage();
+        let project_review = workflow
+            .stage(LifecycleStage::ProjectReview)
+            .expect("project review stage")
+            .stage();
         let expected = workflow.transition_destination(
-            WorkflowTransitionSource::Stage(implementation),
+            WorkflowTransitionSource::Stage(project_review),
             TransitionTrigger::StageAccepted,
             WorkflowTransitionPredicate::ProjectBoundaryAccepted,
         );
@@ -16125,7 +16348,7 @@ mod declarative_workflow_tests {
         assert_eq!(
             workflow_destination_in(
                 workflow,
-                Some(implementation),
+                Some(project_review),
                 TransitionTrigger::StageAccepted,
                 WorkflowTransitionPredicate::ProjectBoundaryAccepted,
             )

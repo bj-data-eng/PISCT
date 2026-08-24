@@ -1103,6 +1103,7 @@ async fn submit_schema_and_help_expose_closed_review_report_and_receipt() {
             "after",
             "assignment_id",
             "before",
+            "cycle_cleanup",
             "generation",
             "invalidated",
             "operation",

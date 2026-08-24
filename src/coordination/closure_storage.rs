@@ -18,6 +18,9 @@ use super::{
     path::{EntityKind, HierarchyPath},
     review_graph::ReviewDecisionFact,
     role::PlanningReviewReceiptView,
+    role::control_contract::{
+        CycleCleanupResultInput, CycleCleanupRootInput, CycleCleanupSubmissionInput,
+    },
     sha256,
     store::CoordinationStore,
     transaction_boundary::{MutationClassification, MutationProcedure, StoreSql, begin_mutation},
@@ -69,6 +72,134 @@ impl CoordinationStore {
 pub(super) struct LiveSprawlSubmission {
     pub(super) verdict: SprawlVerdict,
     pub(super) normalized_result: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct LiveCycleCleanupSubmission {
+    pub(super) input: CycleCleanupSubmissionInput,
+}
+
+fn live_cleanup_submission(
+    action: &ActionRecord,
+    frozen: &FrozenAssignmentContext,
+    publication: &super::closure::CyclePublicationReceipt,
+    cycle_generation: u64,
+    live: &LiveCycleCleanupSubmission,
+) -> Result<CycleCleanupSubmission, LifecycleError> {
+    let input = &live.input;
+    if input.attempt_generation != action.generation {
+        return Err(corrupt(
+            "cleanup attempt generation does not match the selected action",
+        ));
+    }
+    if input.publication.publication_id != publication.publication_id
+        || input.publication.publication_digest != publication.publication_digest
+        || input.publication.remote_readback_sha != publication.remote_readback_sha
+    {
+        return Err(corrupt(
+            "cleanup publication evidence does not match the selected cycle readback",
+        ));
+    }
+    let worktree = fs::canonicalize(&frozen.repository_basis.worktree_root)
+        .map_err(|error| corrupt(format!("cleanup worktree cannot be resolved: {error}")))?;
+    let mut roots = Vec::with_capacity(input.authority_roots.len());
+    let mut authority_root_names = Vec::with_capacity(input.authority_roots.len());
+    for root in &input.authority_roots {
+        let (authority_root, result) = match root {
+            CycleCleanupRootInput::Cleaned {
+                authority_root,
+                cargo_invocation,
+                succeeded,
+                outcome_evidence,
+            } => {
+                if cargo_invocation != "cargo clean" {
+                    return Err(corrupt(
+                        "cleaned authority root requires the exact cargo clean invocation",
+                    ));
+                }
+                let resolved = fs::canonicalize(authority_root).map_err(|error| {
+                    corrupt(format!(
+                        "cleanup authority root cannot be resolved: {error}"
+                    ))
+                })?;
+                if !resolved.starts_with(&worktree) || !resolved.join("Cargo.toml").is_file() {
+                    return Err(corrupt(
+                        "cleaned authority root must be a Rust Cargo root inside the assigned worktree",
+                    ));
+                }
+                let resolved = resolved.to_string_lossy().into_owned();
+                let outcome_digest = digest(
+                    "pisct:closure:cargo-clean-outcome:v1",
+                    &(cargo_invocation, succeeded, outcome_evidence),
+                )?;
+                (
+                    resolved.clone(),
+                    CleanupRootResult::Cleaned {
+                        authority_root: resolved,
+                        cargo_invocation: cargo_invocation.clone(),
+                        succeeded: *succeeded,
+                        outcome_digest,
+                    },
+                )
+            }
+            CycleCleanupRootInput::NotApplicable {
+                authority_root,
+                repository_kind_evidence,
+            } => {
+                let resolved = fs::canonicalize(authority_root).map_err(|error| {
+                    corrupt(format!(
+                        "cleanup authority root cannot be resolved: {error}"
+                    ))
+                })?;
+                if !resolved.starts_with(&worktree) || resolved.join("Cargo.toml").is_file() {
+                    return Err(corrupt(
+                        "not_applicable cleanup requires a non-Rust root inside the assigned worktree",
+                    ));
+                }
+                let resolved = resolved.to_string_lossy().into_owned();
+                let repository_kind_evidence_digest = digest(
+                    "pisct:closure:repository-kind-evidence:v1",
+                    repository_kind_evidence,
+                )?;
+                (
+                    resolved.clone(),
+                    CleanupRootResult::NotApplicable {
+                        authority_root: resolved,
+                        repository_kind_evidence_digest,
+                    },
+                )
+            }
+        };
+        authority_root_names.push(authority_root);
+        roots.push(result);
+    }
+    authority_root_names.sort();
+    let authority_roots_digest = digest(
+        "pisct:closure:cleanup-authority-roots:v1",
+        &authority_root_names,
+    )?;
+    let process_audit_digest = digest(
+        "pisct:closure:process-audit:v1",
+        &(
+            input.process_audit.all_owned_processes_closed,
+            &input.process_audit.evidence,
+        ),
+    )?;
+    Ok(CycleCleanupSubmission {
+        attempt_id: action.action_id.clone(),
+        cycle_path: action.target_path.to_string(),
+        cycle_generation,
+        action_generation: action.generation,
+        publication_id: publication.publication_id.clone(),
+        publication_digest: publication.publication_digest.clone(),
+        remote_readback_sha: publication.remote_readback_sha.clone(),
+        authority_roots_digest,
+        process_audit_digest,
+        all_owned_processes_closed: input.process_audit.all_owned_processes_closed,
+        roots,
+        context_digest: frozen.context_digest.as_str().to_owned(),
+        failure_summary: input.failure_summary.clone(),
+    })
 }
 
 fn corrupt(error: impl ToString) -> LifecycleError {
@@ -398,13 +529,28 @@ pub(super) async fn record_boundary_acceptance(
     Box::pin(persist_delta(connection, workspace_id, &ledger, before)).await
 }
 
+pub(super) async fn invalidate_for_source_change(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    changed_paths: Vec<String>,
+) -> Result<(), LifecycleError> {
+    let mut ledger = read_ledger(connection, workspace_id).await?;
+    let before = ledger.events().len();
+    ledger
+        .invalidate_for_source_change(&project_path.to_string(), changed_paths)
+        .map_err(corrupt)?;
+    Box::pin(persist_delta(connection, workspace_id, &ledger, before)).await
+}
+
 pub(super) async fn record_simple_acceptance(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     action: &ActionRecord,
     frozen: &FrozenAssignmentContext,
     sprawl: Option<&LiveSprawlSubmission>,
-) -> Result<(), LifecycleError> {
+    cleanup: Option<&LiveCycleCleanupSubmission>,
+) -> Result<Option<CycleCleanupOutcome>, LifecycleError> {
     if !matches!(
         action.stage,
         LifecycleStage::CyclePublication
@@ -412,13 +558,13 @@ pub(super) async fn record_simple_acceptance(
             | LifecycleStage::SprawlReview
             | LifecycleStage::ProjectFinalization
     ) {
-        return Ok(());
+        return Ok(None);
     }
     let mut ledger = read_ledger(connection, workspace_id).await?;
     let before = ledger.events().len();
     ensure_bootstrap(connection, workspace_id, action, frozen, &mut ledger).await?;
     let project = action.project_path.to_string();
-    match action.stage {
+    let cleanup_outcome = match action.stage {
         LifecycleStage::CyclePublication => {
             let cycle = action.target_path.to_string();
             let cycle_generation = ledger.cycle_generation(&cycle).map_err(corrupt)?;
@@ -439,6 +585,7 @@ pub(super) async fn record_simple_acceptance(
                     &remote_readback_sha,
                 )
                 .map_err(corrupt)?;
+            None
         }
         LifecycleStage::CycleCleanup => {
             let cycle = action.target_path.to_string();
@@ -448,39 +595,28 @@ pub(super) async fn record_simple_acceptance(
                 .map_err(corrupt)?
                 .cloned()
                 .ok_or_else(|| corrupt("cycle cleanup has no typed publication receipt"))?;
-            let root_digest = digest(
-                "pisct:closure:cleanup-root:v1",
-                &frozen.repository_basis.worktree_root,
-            )?;
-            let outcome = ledger
-                .submit_cycle_cleanup(CycleCleanupSubmission {
-                    attempt_id: action.action_id.clone(),
-                    cycle_path: cycle,
-                    cycle_generation,
-                    action_generation: action.generation,
-                    publication_id: publication.publication_id,
-                    publication_digest: publication.publication_digest,
-                    remote_readback_sha: publication.remote_readback_sha,
-                    authority_roots_digest: root_digest.clone(),
-                    process_audit_digest: frozen.policy_digest.as_str().to_owned(),
-                    all_owned_processes_closed: true,
-                    roots: vec![CleanupRootResult::NotApplicable {
-                        authority_root: frozen.repository_basis.worktree_root.clone(),
-                        repository_kind_evidence_digest: root_digest,
-                    }],
-                    context_digest: action
-                        .assignment_id
-                        .as_ref()
-                        .map(|_| frozen.context_digest.as_str().to_owned())
-                        .unwrap_or_else(|| frozen.planning_context_digest.as_str().to_owned()),
-                    failure_summary: None,
-                })
-                .map_err(corrupt)?;
-            if !matches!(outcome, CycleCleanupOutcome::Accepted(_)) {
+            let cleanup = cleanup.ok_or_else(|| {
+                corrupt("cycle cleanup requires typed process, root, and publication evidence")
+            })?;
+            let submission =
+                live_cleanup_submission(action, frozen, &publication, cycle_generation, cleanup)?;
+            let outcome = ledger.submit_cycle_cleanup(submission).map_err(corrupt)?;
+            let outcome_matches = matches!(
+                (&cleanup.input.result, &outcome),
+                (
+                    CycleCleanupResultInput::Accepted,
+                    CycleCleanupOutcome::Accepted(_)
+                ) | (
+                    CycleCleanupResultInput::Blocked,
+                    CycleCleanupOutcome::Blocked(_)
+                )
+            );
+            if !outcome_matches {
                 return Err(corrupt(
-                    "completed cleanup produced a blocked typed outcome",
+                    "cleanup result conflicts with its concrete evidence",
                 ));
             }
+            Some(outcome)
         }
         LifecycleStage::SprawlReview => {
             let initiative = action.target_path.to_string();
@@ -510,6 +646,7 @@ pub(super) async fn record_simple_acceptance(
                     basis,
                 })
                 .map_err(corrupt)?;
+            None
         }
         LifecycleStage::ProjectFinalization => {
             let (git_span_id, changed_paths) = finalization_span(connection, action).await?;
@@ -542,8 +679,38 @@ pub(super) async fn record_simple_acceptance(
                     basis,
                 })
                 .map_err(corrupt)?;
+            None
         }
         _ => unreachable!(),
+    };
+    Box::pin(persist_delta(connection, workspace_id, &ledger, before)).await?;
+    Ok(cleanup_outcome)
+}
+
+pub(super) async fn recover_cycle_cleanup(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    returned: &ActionRecord,
+    retry: &ActionRecord,
+) -> Result<(), LifecycleError> {
+    if returned.stage != LifecycleStage::CycleCleanup
+        || retry.stage != LifecycleStage::CycleCleanup
+        || returned.target_path != retry.target_path
+        || returned.generation.checked_add(1) != Some(retry.generation)
+    {
+        return Err(corrupt(
+            "cleanup recovery does not bind one fresh action generation",
+        ));
+    }
+    let mut ledger = read_ledger(connection, workspace_id).await?;
+    let before = ledger.events().len();
+    let generation = ledger
+        .recover_cycle_cleanup(&returned.target_path.to_string())
+        .map_err(corrupt)?;
+    if generation != retry.generation {
+        return Err(corrupt(
+            "cleanup recovery generation differs from lifecycle action generation",
+        ));
     }
     Box::pin(persist_delta(connection, workspace_id, &ledger, before)).await
 }
@@ -874,6 +1041,30 @@ async fn apply_projection_event(
                         Value::Text(value.correctness_receipt_digest.clone()),
                         Value::Text(value.remote_readback_sha.clone()),
                         Value::Text(value.publication_digest.clone()),
+                        i64_value(value.recorded_sequence)?,
+                    ],
+                )
+                .await?;
+        }
+        ClosureEvent::CycleCleanupBlocked(value) => {
+            let result_json = serde_json::to_string(value).map_err(LifecycleError::Serialize)?;
+            connection
+                .sql_execute(
+                    "INSERT INTO coordination_cycle_cleanup_attempts (
+                    attempt_id, workspace_id, cycle_path, cycle_generation, action_generation,
+                    publication_id, outcome, request_digest, attempt_digest, result_json,
+                    recorded_sequence
+                 ) VALUES (?, ?, ?, ?, ?, ?, 'blocked', ?, ?, ?, ?)",
+                    vec![
+                        Value::Text(value.attempt_id.clone()),
+                        workspace,
+                        Value::Text(value.cycle_path.clone()),
+                        i64_value(value.cycle_generation)?,
+                        i64_value(value.action_generation)?,
+                        Value::Text(value.publication_id.clone()),
+                        Value::Text(value.request_digest.clone()),
+                        Value::Text(value.attempt_digest.clone()),
+                        Value::Text(result_json),
                         i64_value(value.recorded_sequence)?,
                     ],
                 )

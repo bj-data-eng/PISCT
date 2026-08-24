@@ -168,7 +168,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         false,
         false,
-        0x24f8_00c8_b092_593b,
+        0x4b4d_b1df_65f9_dd2b,
         0x51df_70a0_825f_1d82,
     ),
     expected_tool(
@@ -599,6 +599,10 @@ pub(crate) fn validate_structured_review_shapes(tools_result: &Value) -> Result<
         .map_err(|error| format!("coordinator_submit schema encoding failed: {error}"))?;
     for marker in [
         "returned_assignment",
+        "cycle_cleanup",
+        "attempt_generation",
+        "process_audit",
+        "authority_roots",
         "report_with_escalations",
         "changes_requested",
         "task_generation",
@@ -619,6 +623,7 @@ pub(crate) fn validate_structured_review_shapes(tools_result: &Value) -> Result<
             "after",
             "assignment_id",
             "before",
+            "cycle_cleanup",
             "generation",
             "invalidated",
             "operation",

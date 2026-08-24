@@ -17,8 +17,9 @@ use super::{
     lifecycle::{ActionRecord, StoredActionKind, dependency_edges_from_body},
     path::{EntityKind, HierarchyPath},
     role::{
-        CheckDispositionInput, GitEvidenceSetView, PromptCheck, PromptEnvelope, PromptSection,
-        RepositoryBasisView, ReturnContract, SectionKindInput, SequenceReviewCandidateView,
+        CheckDispositionInput, CycleCleanupPublicationView, GitEvidenceSetView, PromptCheck,
+        PromptEnvelope, PromptSection, RepositoryBasisView, ReturnContract, SectionKindInput,
+        SequenceReviewCandidateView,
     },
     store::CoordinationStore,
     workflow::{EnginePrimitive, ReviewKind, TargetSelector, active_workflow},
@@ -30,6 +31,7 @@ pub(super) enum PromptError {
     Serialize(serde_json::Error),
     Model(super::domain::ModelError),
     MissingSnapshot,
+    MissingCleanupPublication,
     MissingDependencyRevision(String),
     InvalidSectionGraph,
     SequenceCandidate(String),
@@ -45,6 +47,9 @@ impl fmt::Display for PromptError {
             Self::Model(error) => error.fmt(formatter),
             Self::MissingSnapshot => {
                 formatter.write_str("assignment has no frozen planning snapshot")
+            }
+            Self::MissingCleanupPublication => {
+                formatter.write_str("cycle cleanup has no exact current publication readback")
             }
             Self::MissingDependencyRevision(path) => {
                 write!(
@@ -105,6 +110,7 @@ struct ContextInputs<'a> {
     sections: &'a [PromptSection],
     sequence_candidates: &'a [SequenceReviewCandidateView],
     dependencies: &'a [String],
+    cycle_cleanup_publication: &'a Option<CycleCleanupPublicationView>,
     git_evidence: &'a Option<GitEvidenceSetView>,
     checks: &'a [PromptCheck],
 }
@@ -159,6 +165,36 @@ pub(super) async fn compile_prompt(
     let sequence_candidates = planning.sequence_candidates;
     let sections = planning.sections;
     let dependencies = planning.dependencies;
+    let cycle_cleanup_publication = if action.stage == super::workflow::LifecycleStage::CycleCleanup
+    {
+        let mut rows = connection
+            .sql_query(
+                "SELECT publication_id, publication_digest, remote_readback_sha
+                 FROM coordination_cycle_publication_receipts
+                 WHERE workspace_id = ? AND cycle_path = ? AND current = 1
+                 ORDER BY recorded_sequence DESC LIMIT 2",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(action.target_path.to_string()),
+                ],
+            )
+            .await?;
+        let row = rows
+            .next()
+            .await?
+            .ok_or(PromptError::MissingCleanupPublication)?;
+        let view = CycleCleanupPublicationView {
+            publication_id: row.get::<String>(0)?,
+            publication_digest: row.get::<String>(1)?,
+            remote_readback_sha: row.get::<String>(2)?,
+        };
+        if rows.next().await?.is_some() {
+            return Err(PromptError::MissingCleanupPublication);
+        }
+        Some(view)
+    } else {
+        None
+    };
     let objective = sections
         .iter()
         .find(|section| {
@@ -241,6 +277,7 @@ pub(super) async fn compile_prompt(
         sections: &sections,
         sequence_candidates: &sequence_candidates,
         dependencies: &dependencies,
+        cycle_cleanup_publication: &cycle_cleanup_publication,
         git_evidence: &git_evidence,
         checks: &checks,
     };
@@ -271,6 +308,7 @@ pub(super) async fn compile_prompt(
             relevant_sections: sections,
             sequence_candidates,
             dependencies,
+            cycle_cleanup_publication,
             repository_basis,
             git_evidence,
             checks,

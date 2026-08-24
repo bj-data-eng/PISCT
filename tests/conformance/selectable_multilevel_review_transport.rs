@@ -642,13 +642,26 @@ fn complete_cycle_closure(scenario: &mut LifecycleScenario, worktree: &Path) -> 
 
     let cleanup = checkout_scope_from(scenario, worktree, "P01/I01/S01/C01")?;
     require_action(scenario, &cleanup, "coordinator", "verify", "cycle_cleanup")?;
-    scenario.call_from(
+    let cleanup_prompt = scenario.call_from(
         worktree,
         "coordinator_prompt",
         coordinator_action_guard(&cleanup),
     )?;
     scenario.call_from(worktree, "coordinator_verify", action_guard(&cleanup))?;
-    scenario.call_from(worktree, "coordinator_submit", completed_request(&cleanup))?;
+    scenario.call_from(
+        worktree,
+        "coordinator_submit",
+        json!({
+            "path": cleanup.path,
+            "generation": cleanup.generation,
+            "context_digest": cleanup.context_digest,
+            "outcome": super::lifecycle::cleanup_submission_outcome(
+                &cleanup,
+                &cleanup_prompt,
+                worktree,
+            )?
+        }),
+    )?;
     Ok(())
 }
 

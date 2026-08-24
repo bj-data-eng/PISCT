@@ -20,6 +20,7 @@ fn prompt_is_concise_and_points_to_exact_guarded_calls() {
         relevant_sections: Vec::new(),
         sequence_candidates: Vec::new(),
         dependencies: Vec::new(),
+        cycle_cleanup_publication: None,
         repository_basis: RepositoryBasisView {
             repository_root: "/repo/.git".into(),
             worktree_root: "/repo".into(),

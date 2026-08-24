@@ -292,7 +292,25 @@ impl LifecycleScenario {
     }
 
     pub(crate) fn submit(&mut self, action: &Action, outcome: &str) -> Result<Value, String> {
+        if action.stage == "cycle_cleanup" && outcome == "completed" {
+            return self.submit_cleanup(action);
+        }
         let outcome = submission_outcome(action, outcome, None);
+        self.call(
+            "coordinator_submit",
+            json!({
+                "path": action.path,
+                "generation": action.generation,
+                "context_digest": action.context_digest,
+                "outcome": outcome
+            }),
+        )
+    }
+
+    pub(crate) fn submit_cleanup(&mut self, action: &Action) -> Result<Value, String> {
+        let repository = self.repository().to_path_buf();
+        let prompt = self.prompt(action)?;
+        let outcome = cleanup_submission_outcome(action, &prompt, &repository)?;
         self.call(
             "coordinator_submit",
             json!({
@@ -1462,6 +1480,66 @@ fn submission_outcome(action: &Action, disposition: &str, report: Option<Value>)
         (_, "completed", _) => json!({"disposition": "completed"}),
         (_, other, _) => json!({"disposition": other}),
     }
+}
+
+pub(super) fn cleanup_submission_outcome(
+    action: &Action,
+    prompt: &Value,
+    authority_root: &Path,
+) -> Result<Value, String> {
+    let text = prompt
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "cycle-cleanup prompt omitted concise text".to_owned())?;
+    let publication = text
+        .lines()
+        .find_map(|line| line.strip_prefix("cleanup_publication "))
+        .ok_or_else(|| "cycle-cleanup prompt omitted publication authority".to_owned())?;
+    let mut fields = publication.split_whitespace();
+    let publication_id = fields
+        .next()
+        .ok_or_else(|| "cleanup publication omitted identity".to_owned())?;
+    let publication_digest = fields
+        .next()
+        .ok_or_else(|| "cleanup publication omitted digest".to_owned())?;
+    let remote_readback_sha = fields
+        .next()
+        .ok_or_else(|| "cleanup publication omitted remote readback".to_owned())?;
+    if fields.next().is_some() {
+        return Err("cleanup publication authority has extra fields".into());
+    }
+    let root = authority_root.to_string_lossy();
+    let root_result = if authority_root.join("Cargo.toml").is_file() {
+        json!({
+            "disposition": "cleaned",
+            "authority_root": root,
+            "cargo_invocation": "cargo clean",
+            "succeeded": true,
+            "outcome_evidence": "conformance cleanup completed successfully"
+        })
+    } else {
+        json!({
+            "disposition": "not_applicable",
+            "authority_root": root,
+            "repository_kind_evidence": "accepted conformance repository has no Cargo.toml"
+        })
+    };
+    Ok(json!({
+        "disposition": "cycle_cleanup",
+        "result": "accepted",
+        "attempt_generation": action.generation,
+        "publication": {
+            "publication_id": publication_id,
+            "publication_digest": publication_digest,
+            "remote_readback_sha": remote_readback_sha
+        },
+        "process_audit": {
+            "all_owned_processes_closed": true,
+            "evidence": "the conformance scenario owns no live worker or reviewer processes"
+        },
+        "authority_roots": [root_result],
+        "failure_summary": null
+    }))
 }
 
 fn workspace_cursor(result: &Value) -> Result<u64, String> {

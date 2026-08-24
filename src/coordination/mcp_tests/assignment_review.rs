@@ -33,6 +33,16 @@ async fn live_front_door_selects_and_submits_the_closure_protocol_in_order() {
         .await
         .expect("sprawl closure submission");
 
+    let status = service
+        .store
+        .lifecycle_status(&workspace_id, &project)
+        .await
+        .expect("project finalization lifecycle status");
+    assert_eq!(
+        status.scope.expect("project scope").lifecycle_stage,
+        LifecycleStageInput::from_stage(LifecycleStage::ProjectFinalization)
+    );
+
     let finalization = service
         .store
         .next_action(&workspace_id, &project)
@@ -96,9 +106,68 @@ async fn live_front_door_selects_and_submits_the_closure_protocol_in_order() {
         .await
         .expect("project review");
     assert_eq!(project_review.stage, LifecycleStage::ProjectReview);
+    assert_eq!(project_review.target_path, project);
+    assert_eq!(project_review.dependencies, vec![project.clone()]);
+    let project_review = service
+        .checkout_action(project_review, &caller)
+        .await
+        .expect("project review checkout");
+    let reviewer_prompt = service
+        .reviewer_prompt(
+            Parameters(PromptRequest {
+                path: project_review.path.clone(),
+                generation: project_review.generation,
+                context_digest: project_review.context_digest.clone(),
+            }),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+        .expect("project review prompt");
+    assert!(reviewer_prompt.structured_content.is_none());
+    assert_eq!(
+        verify_outcome(&service, &project_review, None).await["state"],
+        "passed"
+    );
+    service
+        .submit_closed(
+            serde_json::from_value(serde_json::json!({
+                "path": project_review.path,
+                "session_id": null,
+                "generation": project_review.generation,
+                "context_digest": project_review.context_digest,
+                "outcome": {
+                    "disposition": "accepted",
+                    "report": {"kind": "boundary", "disposition": "clean"}
+                }
+            }))
+            .expect("project review acceptance request"),
+            &caller,
+        )
+        .await
+        .expect("project review acceptance");
+    let status = service
+        .store
+        .lifecycle_status(&workspace_id, &project)
+        .await
+        .expect("generation lifecycle status");
+    assert_eq!(
+        status.scope.expect("project scope").lifecycle_stage,
+        LifecycleStageInput::from_stage(LifecycleStage::GeneratedPlanningSnapshot)
+    );
+    let generation = service
+        .store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("generation action");
+    assert_eq!(generation.stage, LifecycleStage::GeneratedPlanningSnapshot);
+    assert_eq!(generation.dependencies, vec![project.clone()]);
+    assert_eq!(
+        action_dependencies(&service.store, &workspace_id, &project.to_string()).await,
+        vec![project.to_string()]
+    );
 
     let closure_tables = [
-        ("coordination_closure_events", 10),
+        ("coordination_closure_events", 11),
         ("coordination_cycle_publication_receipts", 1),
         ("coordination_cycle_cleanup_attempts", 1),
         ("coordination_cycle_cleanup_receipts", 1),
@@ -137,6 +206,388 @@ async fn live_front_door_selects_and_submits_the_closure_protocol_in_order() {
             "purged {table}"
         );
     }
+}
+
+#[test]
+fn closed_submit_admits_typed_cycle_cleanup_evidence() {
+    serde_json::from_value::<FinalCoordinatorSubmitRequest>(serde_json::json!({
+        "path": "P02/I01/S01/C01",
+        "session_id": null,
+        "generation": 1,
+        "context_digest": format!("sha256:{}", "a".repeat(64)),
+        "outcome": {
+            "disposition": "cycle_cleanup",
+            "result": "blocked",
+            "attempt_generation": 1,
+            "publication": {
+                "publication_id": "cycle-publication-1",
+                "publication_digest": format!("sha256:{}", "b".repeat(64)),
+                "remote_readback_sha": "1".repeat(40)
+            },
+            "process_audit": {
+                "all_owned_processes_closed": false,
+                "evidence": "reviewer process 42 remained live"
+            },
+            "authority_roots": [{
+                "disposition": "cleaned",
+                "authority_root": "/tmp/pisct-cleanup-root",
+                "cargo_invocation": "cargo clean",
+                "succeeded": false,
+                "outcome_evidence": "cargo clean exited with status 1"
+            }],
+            "failure_summary": "owned process and cargo cleanup remain incomplete"
+        }
+    }))
+    .expect("typed cycle-cleanup coordinator submission");
+
+    assert!(
+        serde_json::from_value::<FinalCoordinatorSubmitRequest>(serde_json::json!({
+            "path": "P02/I01/S01/C01",
+            "session_id": null,
+            "generation": 1,
+            "context_digest": format!("sha256:{}", "a".repeat(64)),
+            "outcome": {
+                "disposition": "cycle_cleanup",
+                "result": "blocked",
+                "attempt_generation": 1,
+                "publication": {
+                    "publication_id": "cycle-publication-1",
+                    "publication_digest": format!("sha256:{}", "b".repeat(64)),
+                    "remote_readback_sha": "1".repeat(40)
+                },
+                "authority_roots": [],
+                "failure_summary": "missing process evidence"
+            }
+        }))
+        .is_err(),
+        "cleanup process evidence is required by the closed union"
+    );
+}
+
+#[tokio::test]
+async fn live_front_door_blocks_cleanup_until_an_admin_returns_a_fresh_generation() {
+    let policy = required_git_policy(
+        &["closure-git-integrity"],
+        &["worker", "reviewer", "coordinator"],
+        &[
+            "task_focused",
+            "cycle_unit",
+            "initiative_full",
+            "project_finalization",
+        ],
+    );
+    let (repository, service, workspace_id, project) = submit_project_fixture(&policy).await;
+    let caller = caller_workspace(&repository.canonical_path()).await;
+    accept_planning_actions(&service, &workspace_id, &project, &caller).await;
+    let cleanup =
+        advance_to_cycle_cleanup(&repository, &service, &workspace_id, &project, &caller).await;
+    let cleanup_prompt = frozen_prompt_for_assignment(&service, &workspace_id, &cleanup).await;
+    let cleanup_publication = cleanup_prompt
+        .cycle_cleanup_publication
+        .expect("cleanup prompt publication readback");
+    assert_eq!(cleanup_publication.remote_readback_sha.len(), 40);
+
+    let generic = submit_completed_through_closed_front_door(&service, &cleanup, &caller)
+        .await
+        .expect_err("cleanup must reject the generic completed outcome");
+    assert!(generic.into_failure().message.contains("cleanup"));
+
+    let blocked_request = cycle_cleanup_request(&service, &workspace_id, &cleanup, false).await;
+    let mut wrong_value = serde_json::to_value(&blocked_request).expect("cleanup request JSON");
+    wrong_value["outcome"]["publication"]["publication_digest"] =
+        serde_json::Value::String(format!("sha256:{}", "f".repeat(64)));
+    let wrong = service
+        .submit_closed(
+            serde_json::from_value(wrong_value).expect("wrong publication request"),
+            &caller,
+        )
+        .await
+        .expect_err("wrong cleanup publication must fail");
+    assert!(
+        wrong
+            .into_failure()
+            .message
+            .contains("publication evidence")
+    );
+    assert_eq!(
+        table_count(&service.store, "coordination_cycle_cleanup_attempts").await,
+        0
+    );
+
+    let blocked = service
+        .submit_closed(blocked_request.clone(), &caller)
+        .await
+        .expect("blocked cleanup receipt");
+    assert_eq!(blocked.outcome, SubmissionDisposition::Blocked);
+    assert!(matches!(
+        blocked.cycle_cleanup,
+        Some(crate::coordination::closure::CycleCleanupOutcome::Blocked(
+            _
+        ))
+    ));
+    let exact_retry = service
+        .submit_closed(blocked_request.clone(), &caller)
+        .await
+        .expect("exact blocked cleanup retry");
+    assert_eq!(blocked, exact_retry);
+    let mut changed_value = serde_json::to_value(&blocked_request).expect("blocked request JSON");
+    changed_value["outcome"]["failure_summary"] =
+        serde_json::Value::String("a different failure under the reused generation".into());
+    service
+        .submit_closed(
+            serde_json::from_value(changed_value).expect("changed blocked request"),
+            &caller,
+        )
+        .await
+        .expect_err("changed blocked cleanup retry must fail");
+    assert_eq!(
+        table_count(&service.store, "coordination_cycle_cleanup_attempts").await,
+        1
+    );
+    assert_eq!(
+        table_count(&service.store, "coordination_cycle_cleanup_receipts").await,
+        0
+    );
+    assert_eq!(
+        table_count(&service.store, "coordination_cycle_publication_receipts").await,
+        1,
+        "blocked cleanup preserves publication evidence"
+    );
+    assert!(matches!(
+        service.store.next_action(&workspace_id, &project).await,
+        Ok(action) if action.stage == LifecycleStage::CycleCleanup
+            && action.state == StoredAssignmentState::Blocked
+    ));
+
+    let inspected = service
+        .coordinator_next(
+            Parameters(CoordinatorNextRequest::Inspect {
+                scope: cleanup.path.clone(),
+            }),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+        .expect("inspect blocked cleanup");
+    let inspected = serde_json::to_value(inspected.0).expect("inspection JSON");
+    let selection = inspected["scope_action"]["checkout_request"]["selection"].clone();
+    let resume = service
+        .coordinator_next(
+            Parameters(CoordinatorNextRequest::Checkout {
+                scope: cleanup.path.clone(),
+                selection: serde_json::from_value(selection).expect("blocked selection"),
+            }),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+        .err()
+        .expect("blocked cleanup cannot resume the same generation");
+    assert!(
+        resume
+            .into_failure()
+            .message
+            .contains("administrative return")
+    );
+
+    service
+        .admin_correct(
+            Parameters(AdminCorrectionRequest {
+                correction: AdminCorrectionOperation::ReturnAssignment {
+                    path: cleanup.path.clone(),
+                    generation: cleanup.generation,
+                    context_digest: cleanup.context_digest.clone(),
+                    reason: "retry cleanup after closing the owned process".into(),
+                },
+            }),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+        .expect("return blocked cleanup");
+    let cleanup_path = HierarchyPath::parse(&cleanup.path).expect("cleanup path");
+    let retry = checkout_next(&service, &repository, &workspace_id, &cleanup_path).await;
+    assert_eq!(
+        retry.stage,
+        LifecycleStageInput::from_stage(LifecycleStage::CycleCleanup)
+    );
+    assert_eq!(retry.generation, cleanup.generation + 1);
+
+    let accepted_request = cycle_cleanup_request(&service, &workspace_id, &retry, true).await;
+    let accepted = service
+        .submit_closed(accepted_request.clone(), &caller)
+        .await
+        .expect("fresh cleanup succeeds");
+    assert_eq!(accepted.outcome, SubmissionDisposition::Completed);
+    assert!(matches!(
+        accepted.cycle_cleanup,
+        Some(crate::coordination::closure::CycleCleanupOutcome::Accepted(
+            _
+        ))
+    ));
+    assert_eq!(
+        service
+            .submit_closed(accepted_request, &caller)
+            .await
+            .expect("accepted cleanup exact retry"),
+        accepted
+    );
+    assert_eq!(
+        service
+            .submit_closed(blocked_request, &caller)
+            .await
+            .expect("blocked cleanup retry remains receipt-first after recovery"),
+        blocked
+    );
+    assert_eq!(
+        table_count(&service.store, "coordination_cycle_cleanup_attempts").await,
+        2
+    );
+    assert_eq!(
+        table_count(&service.store, "coordination_cycle_cleanup_receipts").await,
+        1
+    );
+    assert_eq!(
+        service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("later gate after cleanup")
+            .stage,
+        LifecycleStage::InitiativeReview
+    );
+
+    service
+        .store
+        .rebuild_projections()
+        .await
+        .expect("blocked and accepted cleanup rebuild");
+    assert_eq!(
+        table_count(&service.store, "coordination_cycle_cleanup_attempts").await,
+        2
+    );
+    assert_eq!(
+        table_count(&service.store, "coordination_cycle_cleanup_receipts").await,
+        1
+    );
+    service
+        .store
+        .purge_workspace(&workspace_id)
+        .await
+        .expect("cleanup purge");
+    assert_eq!(
+        table_count(&service.store, "coordination_cycle_cleanup_attempts").await,
+        0
+    );
+    assert_eq!(
+        table_count(&service.store, "coordination_cycle_cleanup_receipts").await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn project_review_rejection_invalidates_finalization_and_reopens_implementation() {
+    let policy = required_git_policy(
+        &["closure-git-integrity"],
+        &["worker", "reviewer", "coordinator"],
+        &[
+            "task_focused",
+            "cycle_unit",
+            "initiative_full",
+            "project_finalization",
+        ],
+    );
+    let (repository, service, workspace_id, project) = submit_project_fixture(&policy).await;
+    let caller = caller_workspace(&repository.canonical_path()).await;
+    accept_planning_actions(&service, &workspace_id, &project, &caller).await;
+    let review =
+        advance_to_project_review(&repository, &service, &workspace_id, &project, &caller).await;
+
+    let receipt = service
+        .submit_closed(
+            serde_json::from_value(serde_json::json!({
+                "path": review.path,
+                "session_id": null,
+                "generation": review.generation,
+                "context_digest": review.context_digest,
+                "outcome": {
+                    "disposition": "changes_requested",
+                    "report": {
+                        "kind": "boundary",
+                        "disposition": "changes_requested",
+                        "findings": [{
+                            "task_path": "P02/I01/S01/C01/T01",
+                            "task_generation": 1,
+                            "severity": "high",
+                            "summary": "Project closure needs correction.",
+                            "detail": "The exact task evidence in the finalized project span is rejected."
+                        }]
+                    }
+                }
+            }))
+            .expect("project changes-request request"),
+            &caller,
+        )
+        .await
+        .expect("project review rejection");
+    assert_eq!(receipt.outcome, SubmissionDisposition::ChangesRequested);
+    let status = service
+        .store
+        .lifecycle_status(&workspace_id, &project)
+        .await
+        .expect("reopened implementation status");
+    assert_eq!(
+        status.scope.expect("project status").lifecycle_stage,
+        LifecycleStageInput::from_stage(LifecycleStage::Implementation)
+    );
+    let connection = service
+        .store
+        .database
+        .connect()
+        .expect("finalization query");
+    let mut rows = connection
+        .sql_query(
+            "SELECT current FROM coordination_project_finalization_receipts
+             WHERE workspace_id = ? AND project_path = ?",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project.to_string()),
+            ],
+        )
+        .await
+        .expect("finalization invalidation query");
+    assert_eq!(
+        rows.next()
+            .await
+            .expect("finalization row")
+            .expect("finalization receipt")
+            .get::<i64>(0)
+            .expect("current"),
+        0
+    );
+    assert_eq!(
+        service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("reseeded implementation")
+            .stage,
+        LifecycleStage::Implementation
+    );
+    service
+        .store
+        .rebuild_projections()
+        .await
+        .expect("project rejection rebuild");
+    let status = service
+        .store
+        .lifecycle_status(&workspace_id, &project)
+        .await
+        .expect("rebuilt implementation status");
+    assert_eq!(
+        status
+            .scope
+            .expect("rebuilt project status")
+            .lifecycle_stage,
+        LifecycleStageInput::from_stage(LifecycleStage::Implementation)
+    );
 }
 
 #[tokio::test]
@@ -357,7 +808,120 @@ async fn live_front_door_persists_sprawl_escalation_and_exact_planning_resolutio
     );
 }
 
+async fn advance_to_project_review(
+    repository: &SubmitRepository,
+    service: &CoordinationService,
+    workspace_id: &WorkspaceId,
+    project: &HierarchyPath,
+    caller: &CallerWorkspace,
+) -> AssignmentView {
+    let sprawl = advance_to_sprawl_action(repository, service, workspace_id, project, caller).await;
+    submit_completed_through_closed_front_door(service, &sprawl, caller)
+        .await
+        .expect("sprawl closure submission");
+    let finalization = service
+        .store
+        .next_action(workspace_id, project)
+        .await
+        .expect("project finalization");
+    assert_eq!(finalization.stage, LifecycleStage::ProjectFinalization);
+    let finalization = service
+        .checkout_action(finalization, caller)
+        .await
+        .expect("project finalization checkout");
+    std::fs::write(
+        repository.canonical_path().join("Cargo.toml"),
+        "[package]\nname = \"closure-fixture\"\nversion = \"1.0.1\"\n",
+    )
+    .expect("project version change");
+    repository.commit_all("finalize project before rejection");
+    assert_eq!(
+        verify_outcome(service, &finalization, None).await["state"],
+        "passed"
+    );
+    submit_completed_through_closed_front_door(service, &finalization, caller)
+        .await
+        .expect("project finalization submission");
+    let review = service
+        .store
+        .next_action(workspace_id, project)
+        .await
+        .expect("project review");
+    assert_eq!(review.stage, LifecycleStage::ProjectReview);
+    assert_eq!(review.dependencies, vec![project.clone()]);
+    let review = service
+        .checkout_action(review, caller)
+        .await
+        .expect("project review checkout");
+    assert_eq!(
+        verify_outcome(service, &review, None).await["state"],
+        "passed"
+    );
+    review
+}
+
 async fn advance_to_sprawl_action(
+    repository: &SubmitRepository,
+    service: &CoordinationService,
+    workspace_id: &WorkspaceId,
+    project: &HierarchyPath,
+    caller: &CallerWorkspace,
+) -> AssignmentView {
+    let cleanup =
+        advance_to_cycle_cleanup(repository, service, workspace_id, project, caller).await;
+    service
+        .submit_closed(
+            cycle_cleanup_request(service, workspace_id, &cleanup, true).await,
+            caller,
+        )
+        .await
+        .expect("cycle cleanup submission");
+
+    let initiative = service
+        .store
+        .next_action(workspace_id, project)
+        .await
+        .expect("initiative correctness");
+    assert_eq!(initiative.stage, LifecycleStage::InitiativeReview);
+    let initiative = service
+        .checkout_action(initiative, caller)
+        .await
+        .expect("initiative checkout");
+    assert_eq!(
+        verify_outcome(service, &initiative, None).await["state"],
+        "passed"
+    );
+    service
+        .store
+        .transition_boundary_review_accepted_closed(
+            workspace_id,
+            &HierarchyPath::parse(&initiative.path).expect("initiative path"),
+            initiative.generation,
+            &ContextDigest::parse(&initiative.context_digest).expect("initiative context"),
+            usize::MAX,
+        )
+        .await
+        .expect("initiative correctness acceptance");
+
+    let sprawl = service
+        .store
+        .next_action(workspace_id, project)
+        .await
+        .expect("sprawl review");
+    assert_eq!(sprawl.stage, LifecycleStage::SprawlReview);
+    let sprawl = service
+        .checkout_action(sprawl, caller)
+        .await
+        .expect("sprawl checkout");
+    let verification = verify_outcome(service, &sprawl, None).await;
+    assert!(matches!(
+        verification["state"].as_str(),
+        Some("passed" | "incomplete")
+    ));
+    sprawl
+}
+
+async fn advance_to_cycle_cleanup(
     repository: &SubmitRepository,
     service: &CoordinationService,
     workspace_id: &WorkspaceId,
@@ -464,54 +1028,100 @@ async fn advance_to_sprawl_action(
                 )
                 .await
                 .expect("publication attestation");
+            submit_completed_through_closed_front_door(service, &action, caller)
+                .await
+                .expect("cycle publication submission");
+        } else {
+            return action;
         }
-        submit_completed_through_closed_front_door(service, &action, caller)
-            .await
-            .expect("cycle closure submission");
     }
+    unreachable!("cycle-cleanup stage is part of the workflow")
+}
 
-    let initiative = service
+async fn cycle_cleanup_request(
+    service: &CoordinationService,
+    workspace_id: &WorkspaceId,
+    assignment: &AssignmentView,
+    succeeds: bool,
+) -> FinalCoordinatorSubmitRequest {
+    let connection = service
         .store
-        .next_action(workspace_id, project)
-        .await
-        .expect("initiative correctness");
-    assert_eq!(initiative.stage, LifecycleStage::InitiativeReview);
-    let initiative = service
-        .checkout_action(initiative, caller)
-        .await
-        .expect("initiative checkout");
-    assert_eq!(
-        verify_outcome(service, &initiative, None).await["state"],
-        "passed"
-    );
-    service
-        .store
-        .transition_boundary_review_accepted_closed(
-            workspace_id,
-            &HierarchyPath::parse(&initiative.path).expect("initiative path"),
-            initiative.generation,
-            &ContextDigest::parse(&initiative.context_digest).expect("initiative context"),
-            usize::MAX,
+        .database
+        .connect()
+        .expect("cleanup request connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT publication_id, publication_digest, remote_readback_sha
+             FROM coordination_cycle_publication_receipts
+             WHERE workspace_id = ? AND cycle_path = ? AND current = 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(assignment.path.clone()),
+            ],
         )
         .await
-        .expect("initiative correctness acceptance");
-
-    let sprawl = service
-        .store
-        .next_action(workspace_id, project)
+        .expect("cleanup publication query");
+    let row = rows
+        .next()
         .await
-        .expect("sprawl review");
-    assert_eq!(sprawl.stage, LifecycleStage::SprawlReview);
-    let sprawl = service
-        .checkout_action(sprawl, caller)
-        .await
-        .expect("sprawl checkout");
-    let verification = verify_outcome(service, &sprawl, None).await;
-    assert!(matches!(
-        verification["state"].as_str(),
-        Some("passed" | "incomplete")
-    ));
-    sprawl
+        .expect("cleanup publication row")
+        .expect("cleanup publication exists");
+    let publication_id = row.get::<String>(0).expect("publication id");
+    let publication_digest = row.get::<String>(1).expect("publication digest");
+    let remote_readback_sha = row.get::<String>(2).expect("readback SHA");
+    let root = if std::path::Path::new(&assignment.repository.worktree_root)
+        .join("Cargo.toml")
+        .is_file()
+    {
+        serde_json::json!({
+            "disposition": "cleaned",
+            "authority_root": assignment.repository.worktree_root,
+            "cargo_invocation": "cargo clean",
+            "succeeded": succeeds,
+            "outcome_evidence": if succeeds {
+                "cargo clean exited successfully"
+            } else {
+                "cargo clean exited unsuccessfully"
+            }
+        })
+    } else {
+        serde_json::json!({
+            "disposition": "not_applicable",
+            "authority_root": assignment.repository.worktree_root,
+            "repository_kind_evidence": "the accepted repository basis has no Cargo.toml"
+        })
+    };
+    serde_json::from_value(serde_json::json!({
+        "path": assignment.path,
+        "session_id": null,
+        "generation": assignment.generation,
+        "context_digest": assignment.context_digest,
+        "outcome": {
+            "disposition": "cycle_cleanup",
+            "result": if succeeds { "accepted" } else { "blocked" },
+            "attempt_generation": assignment.generation,
+            "publication": {
+                "publication_id": publication_id,
+                "publication_digest": publication_digest,
+                "remote_readback_sha": remote_readback_sha
+            },
+            "process_audit": {
+                "all_owned_processes_closed": succeeds,
+                "evidence": if succeeds {
+                    "all known worker, reviewer, and coordinator processes are closed"
+                } else {
+                    "one known coordinator-owned process remains live"
+                }
+            },
+            "authority_roots": [root],
+            "failure_summary": if succeeds {
+                serde_json::Value::Null
+            } else {
+                serde_json::Value::String("owned process and cargo cleanup remain incomplete".into())
+            }
+        }
+    }))
+    .expect("typed cleanup request")
 }
 
 async fn submit_completed_through_closed_front_door(

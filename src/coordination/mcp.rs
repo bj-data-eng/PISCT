@@ -107,13 +107,14 @@ use super::{
             CoordinatorCreateResult, CoordinatorNextOutcome, CoordinatorNextRequest,
             CoordinatorNextResult, CoordinatorStatusRequest, CoordinatorStatusResult,
             CoordinatorSubmitRequest as FinalCoordinatorSubmitRequest, CoordinatorSubmitResult,
-            CycleMaterializedReceipt, InvalidatedReviewView, MAX_ASSIGNMENT_EXCERPT_BYTES,
-            MAX_INVENTORY_ITEMS, MAX_PUBLIC_PAYLOAD_BYTES, MaterializeCycleOperation,
-            MaterializeCycleRequestView, PendingState, PlanningSessionSubmissionReceipt,
-            PlanningSessionSubmitOutcome, PredecessorPublicationInput, PromptRequestGuard,
-            ReseededActionView, ReviewReceiptDisposition, ReviewReceiptKind, ReviewReceiptView,
-            SprawlVerdictInput, SubmissionDisposition, SubmissionOutcomeInput, SubmissionReceipt,
-            SubmittedOperation, VerificationReceipt,
+            CycleCleanupResultInput, CycleMaterializedReceipt, InvalidatedReviewView,
+            MAX_ASSIGNMENT_EXCERPT_BYTES, MAX_INVENTORY_ITEMS, MAX_PUBLIC_PAYLOAD_BYTES,
+            MaterializeCycleOperation, MaterializeCycleRequestView, PendingState,
+            PlanningSessionSubmissionReceipt, PlanningSessionSubmitOutcome,
+            PredecessorPublicationInput, PromptRequestGuard, ReseededActionView,
+            ReviewReceiptDisposition, ReviewReceiptKind, ReviewReceiptView, SprawlVerdictInput,
+            SubmissionDisposition, SubmissionOutcomeInput, SubmissionReceipt, SubmittedOperation,
+            VerificationReceipt,
         },
         direct_reopen_contract::{CoordinatorReopenRequest, CoordinatorReopenResult},
     },
@@ -1241,6 +1242,12 @@ impl CoordinationService {
                 .await
             }
             StoredAssignmentState::Blocked => {
+                if selected.stage == LifecycleStage::CycleCleanup {
+                    return Err(tool_error(LifecycleError::InvalidReviewDecision(
+                        "blocked cycle cleanup requires an administrative return before a fresh attempt generation"
+                            .into(),
+                    )));
+                }
                 let current = self
                     .store
                     .assignment_view_for_action(&selected)
@@ -3480,6 +3487,35 @@ impl CoordinationService {
                     verdict,
                     normalized_result: normalized_result.clone(),
                 }),
+                None,
+                max_response_bytes,
+            ))
+            .await
+            .map_err(|error| submission_transition_error(error, &path));
+        }
+        if let NormalizedSubmissionOutcome::CycleCleanup { submission } = &normalized {
+            let _planning_transition = self.store.planning_transition_guard().await;
+            let (_, frozen) = self
+                .store
+                .assignment_history_for_request(&workspace_id, &path, generation, &context)
+                .await
+                .map_err(|error| submission_transition_error(error, &path))?;
+            require_same_worktree(&frozen, caller)?;
+            let disposition = match submission.result {
+                CycleCleanupResultInput::Accepted => SubmissionDisposition::Completed,
+                CycleCleanupResultInput::Blocked => SubmissionDisposition::Blocked,
+            };
+            return Box::pin(self.store.transition_simple_submission_closed(
+                &workspace_id,
+                &path,
+                generation,
+                &context,
+                disposition,
+                None,
+                None,
+                Some(super::closure_storage::LiveCycleCleanupSubmission {
+                    input: submission.clone(),
+                }),
                 max_response_bytes,
             ))
             .await
@@ -3504,6 +3540,7 @@ impl CoordinationService {
                     (SubmissionDisposition::ReturnedAssignment, Some(summary))
                 }
                 NormalizedSubmissionOutcome::Completed => (SubmissionDisposition::Completed, None),
+                NormalizedSubmissionOutcome::CycleCleanup { .. } => unreachable!(),
                 NormalizedSubmissionOutcome::Sprawl { .. } => unreachable!(),
                 NormalizedSubmissionOutcome::Accepted { .. }
                 | NormalizedSubmissionOutcome::ChangesRequested { .. } => unreachable!(),
@@ -3517,6 +3554,7 @@ impl CoordinationService {
                     &context,
                     disposition,
                     summary,
+                    None,
                     None,
                     max_response_bytes,
                 )
@@ -3720,6 +3758,9 @@ impl CoordinationService {
                     SubmissionDisposition::Completed,
                 )
             }
+            SubmissionOutcomeInput::CycleCleanup(_) => {
+                unreachable!("closed cleanup submissions return before legacy routing")
+            }
             SubmissionOutcomeInput::Sprawl(_) => {
                 unreachable!("closed sprawl submissions return before legacy routing")
             }
@@ -3824,6 +3865,7 @@ impl CoordinationService {
             },
             workspace_cursor: legacy.workspace_cursor,
             review_receipt,
+            cycle_cleanup: None,
             invalidated: Vec::new(),
             reseeded: Vec::new(),
             prompt_request: None,

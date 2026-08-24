@@ -629,6 +629,33 @@ async fn action_prerequisites(
     (set_count, prerequisites)
 }
 
+async fn latest_project_finalization_action_id(
+    store: &CoordinationStore,
+    workspace: &WorkspaceId,
+    project: &str,
+) -> String {
+    let connection = store.database.connect().expect("finalization connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT action_id FROM coordination_action_projection
+             WHERE workspace_id = ? AND target_path = ?
+               AND lifecycle_stage = 'project_finalization'
+             ORDER BY generation DESC, action_id LIMIT 1",
+            vec![
+                Value::Text(workspace.to_string()),
+                Value::Text(project.to_owned()),
+            ],
+        )
+        .await
+        .expect("finalization action query");
+    rows.next()
+        .await
+        .expect("finalization action row")
+        .expect("finalization action exists")
+        .get::<String>(0)
+        .expect("finalization action id")
+}
+
 async fn accept_reseeded_review(
     store: &CoordinationStore,
     workspace: &WorkspaceId,
@@ -1300,8 +1327,18 @@ pub(super) mod scope {
         );
         assert_eq!(
             action_prerequisites(&store, &workspace, &project_after.1).await,
-            (1, vec![(initiative.into(), initiative_after.0.clone())]),
-            "project review freezes only the fresh initiative receipt"
+            (
+                1,
+                vec![
+                    (
+                        project_path.into(),
+                        latest_project_finalization_action_id(&store, &workspace, project_path,)
+                            .await,
+                    ),
+                    (initiative.into(), initiative_after.0.clone()),
+                ],
+            ),
+            "project review freezes exact finalization and fresh initiative evidence"
         );
 
         direct_reopen_storage::validate_read_only(

@@ -464,6 +464,7 @@ pub(in crate::coordination::lifecycle) async fn planning_submission_receipt(
         },
         workspace_cursor: result.workspace_cursor,
         review_receipt: Some(review_receipt),
+        cycle_cleanup: None,
         invalidated,
         reseeded,
         prompt_request: None,

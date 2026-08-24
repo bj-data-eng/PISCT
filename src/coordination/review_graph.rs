@@ -1174,6 +1174,9 @@ fn frozen_prerequisite_receipt_closure(
         if !closure.insert(prerequisite.receipt_id.clone()) {
             continue;
         }
+        if canonical_path(prerequisite.path.clone())?.kind() == EntityKind::Project {
+            continue;
+        }
         validate_referenced_receipts(state, workspace_id, std::slice::from_ref(&prerequisite))?;
         let receipt = state
             .receipts
@@ -1268,7 +1271,13 @@ fn validate_complete_boundary_prerequisites(
         })
         .collect::<Vec<_>>();
     expected.sort();
-    if expected != fact.prerequisites {
+    let actual = fact
+        .prerequisites
+        .iter()
+        .filter(|prerequisite| prerequisite.path != fact.path)
+        .cloned()
+        .collect::<Vec<_>>();
+    if expected != actual {
         return Err(ReviewGraphModelError::BasisMismatch(
             "action does not freeze the complete prerequisite receipt set".into(),
         ));
@@ -1376,6 +1385,18 @@ fn validate_referenced_receipts(
     prerequisites: &[ReviewPrerequisite],
 ) -> Result<(), ReviewGraphModelError> {
     for prerequisite in prerequisites {
+        if prerequisite
+            .path
+            .parse::<HierarchyPath>()
+            .is_ok_and(|path| {
+                path.kind() == EntityKind::Project
+                    && prerequisites
+                        .iter()
+                        .any(|candidate| candidate.path == prerequisite.path)
+            })
+        {
+            continue;
+        }
         let receipt = state
             .receipts
             .get(&receipt_key(workspace_id, &prerequisite.receipt_id))
@@ -1425,8 +1446,10 @@ fn normalize_prerequisites(
     }
     for prerequisite in &prerequisites {
         let path = prerequisite.validate()?;
-        if Some(BoundaryLevel::for_path(&path)?) != level.prerequisite()
-            || review_parent(&path).as_ref() != Some(boundary)
+        let is_project_finalization = level == BoundaryLevel::Project && path == *boundary;
+        if !is_project_finalization
+            && (Some(BoundaryLevel::for_path(&path)?) != level.prerequisite()
+                || review_parent(&path).as_ref() != Some(boundary))
         {
             return Err(ReviewGraphModelError::InvalidBoundary(path.to_string()));
         }

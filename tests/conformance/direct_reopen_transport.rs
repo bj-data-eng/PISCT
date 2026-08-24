@@ -553,9 +553,8 @@ fn complete_closure_protocol(scenario: &mut LifecycleScenario) -> Result<(), Str
         "verify",
         "cycle_cleanup",
     )?;
-    scenario.prompt(&cleanup)?;
     scenario.verify(&cleanup)?;
-    scenario.submit(&cleanup, "completed")?;
+    scenario.submit_cleanup(&cleanup)?;
 
     let initiative_review = scenario.next(INITIATIVE)?;
     require_action(
