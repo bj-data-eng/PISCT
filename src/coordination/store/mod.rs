@@ -1952,6 +1952,14 @@ impl CoordinationStore {
                  DELETE FROM coordination_planning_session_projection;
                  DELETE FROM coordination_planning_session_history;
                  DELETE FROM coordination_project_planning_projection;
+                 DELETE FROM coordination_planning_resolution_targets;
+                 DELETE FROM coordination_planning_resolution_links;
+                 DELETE FROM coordination_project_finalization_receipts;
+                 DELETE FROM coordination_version_decisions;
+                 DELETE FROM coordination_sprawl_results;
+                 DELETE FROM coordination_cycle_cleanup_receipts;
+                 DELETE FROM coordination_cycle_cleanup_attempts;
+                 DELETE FROM coordination_cycle_publication_receipts;
                  DELETE FROM coordination_allocation_history;
                  DELETE FROM coordination_workspace_cursor;
                  DELETE FROM coordination_workspace_runtime;

@@ -8319,6 +8319,9 @@ impl CoordinationStore {
             "DELETE FROM coordination_action_dependencies WHERE action_id IN (
                 SELECT action_id FROM coordination_action_projection WHERE workspace_id = ?
             )",
+            "DELETE FROM coordination_planning_resolution_targets WHERE link_id IN (
+                SELECT link_id FROM coordination_planning_resolution_links WHERE workspace_id = ?
+            )",
             "DELETE FROM coordination_revision_sections WHERE revision_id IN (
                 SELECT revision_id FROM coordination_document_revisions WHERE workspace_id = ?
             )",
@@ -8357,6 +8360,12 @@ impl CoordinationStore {
             "coordination_planning_session_history",
             "coordination_project_planning_projection",
             "coordination_version_decisions",
+            "coordination_cycle_publication_receipts",
+            "coordination_cycle_cleanup_attempts",
+            "coordination_cycle_cleanup_receipts",
+            "coordination_sprawl_results",
+            "coordination_planning_resolution_links",
+            "coordination_project_finalization_receipts",
             "coordination_document_projection",
             "coordination_allocation_history",
             "coordination_entity_projection",
@@ -8367,6 +8376,7 @@ impl CoordinationStore {
             "coordination_workspace_runtime",
             "coordination_command_receipts",
             "coordination_role_events",
+            "coordination_closure_events",
             "coordination_events",
             "coordination_workspace_projection",
         ] {
@@ -10753,6 +10763,16 @@ fn planned_action_topology(
                     .cloned()
                     .collect(),
                 DependencySelector::ProjectBoundary => vec![project_path.clone()],
+                DependencySelector::SameCycleCorrectness
+                | DependencySelector::SameCyclePublication => vec![target_path.clone()],
+                DependencySelector::DescendantCycleCleanup => cycles
+                    .iter()
+                    .filter(|cycle| cycle.is_descendant_of(&target_path))
+                    .cloned()
+                    .collect(),
+                DependencySelector::SameInitiativeCorrectness => vec![target_path.clone()],
+                DependencySelector::AllInitiativeSprawl => initiatives.iter().cloned().collect(),
+                DependencySelector::ProjectFinalization => initiatives.iter().cloned().collect(),
                 DependencySelector::SameTaskImplementation => {
                     return Err(LifecycleError::Corrupt(
                         "same-task action activated during planning seed".into(),
@@ -14253,12 +14273,14 @@ async fn lifecycle_advance_after(
     let triggered = match observed_definition.engine_primitive {
         EnginePrimitive::PlanningAuthoring => false,
         EnginePrimitive::PlanningReview => action.state == StoredAssignmentState::Accepted,
-        EnginePrimitive::PlanningGeneration | EnginePrimitive::Publication => {
-            action.state == StoredAssignmentState::Accepted
-        }
+        EnginePrimitive::PlanningGeneration
+        | EnginePrimitive::Publication
+        | EnginePrimitive::Finalization => action.state == StoredAssignmentState::Accepted,
         EnginePrimitive::Symbolic
         | EnginePrimitive::TaskImplementation
         | EnginePrimitive::BoundaryReview
+        | EnginePrimitive::SprawlReview
+        | EnginePrimitive::Cleanup
         | EnginePrimitive::Terminal => false,
     };
     if !triggered {
@@ -14298,7 +14320,9 @@ async fn lifecycle_advance_after(
                     TransitionTrigger::AuthoringCompleted,
                     WorkflowTransitionPredicate::CandidatePublished,
                 ),
-                EnginePrimitive::PlanningGeneration | EnginePrimitive::Publication => (
+                EnginePrimitive::PlanningGeneration
+                | EnginePrimitive::Publication
+                | EnginePrimitive::Finalization => (
                     TransitionTrigger::StageAccepted,
                     WorkflowTransitionPredicate::AllActiveActionsAccepted,
                 ),
@@ -14306,6 +14330,8 @@ async fn lifecycle_advance_after(
                 | EnginePrimitive::PlanningReview
                 | EnginePrimitive::TaskImplementation
                 | EnginePrimitive::BoundaryReview
+                | EnginePrimitive::SprawlReview
+                | EnginePrimitive::Cleanup
                 | EnginePrimitive::Terminal => return Ok(None),
             }
         };

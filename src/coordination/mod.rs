@@ -1,5 +1,13 @@
 mod bootstrap;
 mod check_policy;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the closure reducer and wire models precede their T4 projection and transport activation"
+    )
+)]
+mod closure;
 mod command_boundary;
 mod commit_message;
 #[expect(

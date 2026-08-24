@@ -197,9 +197,13 @@ pub(super) const TABLES: &[&str] = &[
     "coordination_assignments",
     "coordination_bootstrap_packets",
     "coordination_boundary_review_basis_projection",
+    "coordination_closure_events",
     "coordination_command_receipts",
     "coordination_create_receipts",
+    "coordination_cycle_cleanup_attempts",
+    "coordination_cycle_cleanup_receipts",
     "coordination_cycle_materialization_projection",
+    "coordination_cycle_publication_receipts",
     "coordination_direct_reopen_action_prerequisite_projection",
     "coordination_direct_reopen_action_projection",
     "coordination_direct_reopen_currentness_projection",
@@ -230,11 +234,14 @@ pub(super) const TABLES: &[&str] = &[
     "coordination_issue_references",
     "coordination_issue_search_projection",
     "coordination_lifecycle_decisions",
+    "coordination_planning_resolution_links",
+    "coordination_planning_resolution_targets",
     "coordination_planning_review_evidence",
     "coordination_planning_review_report_findings",
     "coordination_planning_session_history",
     "coordination_planning_session_projection",
     "coordination_planning_snapshots",
+    "coordination_project_finalization_receipts",
     "coordination_project_planning_projection",
     "coordination_project_repository_projection",
     "coordination_projection_metadata",
@@ -257,6 +264,7 @@ pub(super) const TABLES: &[&str] = &[
     "coordination_sequence_projection",
     "coordination_sequence_receipts",
     "coordination_snapshot_revisions",
+    "coordination_sprawl_results",
     "coordination_verification_definitions",
     "coordination_verification_evidence",
     "coordination_verification_runs",
@@ -1075,12 +1083,172 @@ CREATE TABLE coordination_planning_session_projection (
 CREATE TABLE coordination_version_decisions (
     decision_id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL,
-    initiative_path TEXT NOT NULL,
+    project_path TEXT NOT NULL,
+    project_generation INTEGER NOT NULL CHECK (project_generation > 0),
     classification TEXT NOT NULL CHECK (classification IN ('major', 'minor', 'patch', 'none')),
-    package_version TEXT NOT NULL,
-    evidence_digest TEXT NOT NULL,
+    prior_version TEXT NOT NULL,
+    result_version TEXT NOT NULL,
+    included_evidence_json TEXT NOT NULL,
+    repository_basis_digest TEXT NOT NULL,
+    planning_basis_digest TEXT NOT NULL,
+    workflow_basis_digest TEXT NOT NULL,
+    checks_basis_digest TEXT NOT NULL,
+    constraints_basis_digest TEXT NOT NULL,
+    decision_digest TEXT NOT NULL UNIQUE,
+    current INTEGER NOT NULL CHECK (current IN (0, 1)),
     recorded_sequence INTEGER NOT NULL
 );
+CREATE UNIQUE INDEX coordination_version_decisions_one_current
+    ON coordination_version_decisions (workspace_id, project_path, project_generation)
+    WHERE current = 1;
+
+CREATE TABLE coordination_closure_events (
+    sequence INTEGER PRIMARY KEY,
+    event_id TEXT NOT NULL UNIQUE,
+    workspace_id TEXT NOT NULL,
+    project_path TEXT NOT NULL,
+    command_id TEXT NOT NULL,
+    command_digest TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN (
+        'project_declared', 'initiative_declared', 'initiative_revised',
+        'cycle_declared', 'correctness_accepted', 'cycle_published',
+        'cycle_cleanup_blocked', 'cycle_cleanup_reset',
+        'cycle_cleanup_accepted', 'sprawl_recorded', 'resolution_bound',
+        'project_finalized', 'worker_git_span_recorded', 'evidence_invalidated'
+    )),
+    payload_json TEXT NOT NULL,
+    UNIQUE (workspace_id, command_id)
+);
+CREATE TRIGGER coordination_closure_events_no_update
+BEFORE UPDATE ON coordination_closure_events
+BEGIN
+    SELECT RAISE(ABORT, 'coordination closure events are append-only');
+END;
+CREATE TRIGGER coordination_closure_events_no_delete
+BEFORE DELETE ON coordination_closure_events
+WHEN NOT EXISTS (SELECT 1 FROM coordination_purge_guard)
+BEGIN
+    SELECT RAISE(ABORT, 'coordination closure events are append-only');
+END;
+
+CREATE TABLE coordination_cycle_publication_receipts (
+    publication_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    cycle_path TEXT NOT NULL,
+    cycle_generation INTEGER NOT NULL CHECK (cycle_generation > 0),
+    correctness_receipt_id TEXT NOT NULL,
+    correctness_receipt_digest TEXT NOT NULL,
+    remote_readback_sha TEXT NOT NULL,
+    publication_digest TEXT NOT NULL UNIQUE,
+    current INTEGER NOT NULL CHECK (current IN (0, 1)),
+    recorded_sequence INTEGER NOT NULL
+);
+CREATE TABLE coordination_cycle_cleanup_attempts (
+    attempt_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    cycle_path TEXT NOT NULL,
+    cycle_generation INTEGER NOT NULL CHECK (cycle_generation > 0),
+    action_generation INTEGER NOT NULL CHECK (action_generation > 0),
+    publication_id TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('blocked', 'accepted', 'invalidated')),
+    request_digest TEXT NOT NULL UNIQUE,
+    attempt_digest TEXT NOT NULL UNIQUE,
+    result_json TEXT NOT NULL,
+    recorded_sequence INTEGER NOT NULL,
+    UNIQUE (workspace_id, cycle_path, action_generation)
+);
+CREATE TABLE coordination_cycle_cleanup_receipts (
+    cleanup_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    cycle_path TEXT NOT NULL,
+    cycle_generation INTEGER NOT NULL CHECK (cycle_generation > 0),
+    action_generation INTEGER NOT NULL CHECK (action_generation > 0),
+    publication_id TEXT NOT NULL,
+    publication_digest TEXT NOT NULL,
+    remote_readback_sha TEXT NOT NULL,
+    authority_roots_digest TEXT NOT NULL,
+    process_audit_digest TEXT NOT NULL,
+    root_results_json TEXT NOT NULL,
+    context_digest TEXT NOT NULL,
+    cleanup_digest TEXT NOT NULL UNIQUE,
+    current INTEGER NOT NULL CHECK (current IN (0, 1)),
+    recorded_sequence INTEGER NOT NULL
+);
+CREATE TABLE coordination_sprawl_results (
+    result_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    initiative_path TEXT NOT NULL,
+    initiative_generation INTEGER NOT NULL CHECK (initiative_generation > 0),
+    action_id TEXT NOT NULL,
+    action_generation INTEGER NOT NULL CHECK (action_generation > 0),
+    verdict TEXT NOT NULL CHECK (verdict IN (
+        'clean', 'report', 'report_with_escalations', 'blocked'
+    )),
+    normalized_result BLOB NOT NULL CHECK (length(normalized_result) BETWEEN 1 AND 65536),
+    result_digest TEXT NOT NULL UNIQUE,
+    correctness_receipt_id TEXT NOT NULL,
+    correctness_receipt_digest TEXT NOT NULL,
+    repository_basis_digest TEXT NOT NULL,
+    planning_basis_digest TEXT NOT NULL,
+    workflow_basis_digest TEXT NOT NULL,
+    checks_basis_digest TEXT NOT NULL,
+    constraints_basis_digest TEXT NOT NULL,
+    context_digest TEXT NOT NULL,
+    current INTEGER NOT NULL CHECK (current IN (0, 1)),
+    recorded_sequence INTEGER NOT NULL,
+    UNIQUE (workspace_id, initiative_path, initiative_generation, action_generation)
+);
+CREATE TABLE coordination_planning_resolution_links (
+    link_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    project_path TEXT NOT NULL,
+    source_evidence_id TEXT NOT NULL,
+    source_evidence_digest TEXT NOT NULL,
+    source_initiative_path TEXT NOT NULL,
+    source_initiative_generation INTEGER NOT NULL CHECK (source_initiative_generation > 0),
+    planning_candidate_id TEXT NOT NULL,
+    planning_candidate_digest TEXT NOT NULL,
+    link_digest TEXT NOT NULL UNIQUE,
+    current INTEGER NOT NULL CHECK (current IN (0, 1)),
+    recorded_sequence INTEGER NOT NULL,
+    UNIQUE (workspace_id, source_evidence_id, planning_candidate_id)
+);
+CREATE TABLE coordination_planning_resolution_targets (
+    link_id TEXT NOT NULL,
+    target_path TEXT NOT NULL,
+    target_generation INTEGER NOT NULL CHECK (target_generation > 0),
+    target_kind TEXT NOT NULL CHECK (target_kind IN ('changed', 'new')),
+    ordinal INTEGER NOT NULL CHECK (ordinal > 0),
+    PRIMARY KEY (link_id, target_path, target_generation),
+    UNIQUE (link_id, ordinal)
+);
+CREATE TABLE coordination_project_finalization_receipts (
+    finalization_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    project_path TEXT NOT NULL,
+    project_generation INTEGER NOT NULL CHECK (project_generation > 0),
+    decision_id TEXT NOT NULL UNIQUE,
+    git_span_id TEXT NOT NULL UNIQUE,
+    changed_paths_json TEXT NOT NULL,
+    closure_evidence_json TEXT NOT NULL,
+    repository_basis_digest TEXT NOT NULL,
+    planning_basis_digest TEXT NOT NULL,
+    workflow_basis_digest TEXT NOT NULL,
+    checks_basis_digest TEXT NOT NULL,
+    constraints_basis_digest TEXT NOT NULL,
+    version_files_digest TEXT NOT NULL,
+    lockfile_digest TEXT NOT NULL,
+    plugin_manifest_digest TEXT NOT NULL,
+    generated_plan_digest TEXT NOT NULL,
+    git_integrity_digest TEXT NOT NULL,
+    finalization_digest TEXT NOT NULL UNIQUE,
+    current INTEGER NOT NULL CHECK (current IN (0, 1)),
+    recorded_sequence INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX coordination_project_finalization_one_current
+    ON coordination_project_finalization_receipts (
+        workspace_id, project_path, project_generation
+    ) WHERE current = 1;
 
 CREATE TABLE coordination_workspace_runtime (
     workspace_id TEXT PRIMARY KEY,

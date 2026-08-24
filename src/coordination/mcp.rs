@@ -809,14 +809,20 @@ impl SubmissionMutationDecision {
                 | SubmissionPolicy::WorkerGitCompletion
                 | SubmissionPolicy::GeneratedPlanningCompletion
                 | SubmissionPolicy::PublicationCompletion
+                | SubmissionPolicy::CleanupResult
+                | SubmissionPolicy::SprawlDecision
+                | SubmissionPolicy::FinalizationGitCompletion
                 | SubmissionPolicy::Terminal => Self::ReturnAndRelease,
             },
             SubmissionOutcome::Completed => match policy {
                 SubmissionPolicy::WorkerGitCompletion => Self::CompleteWorkerGit,
                 SubmissionPolicy::GeneratedPlanningCompletion => Self::CompleteGeneratedPlanning,
                 SubmissionPolicy::PublicationCompletion => Self::CompletePublication,
+                SubmissionPolicy::FinalizationGitCompletion => Self::CompleteWorkerGit,
                 SubmissionPolicy::NormalRelease
                 | SubmissionPolicy::PlanningReviewReturn
+                | SubmissionPolicy::CleanupResult
+                | SubmissionPolicy::SprawlDecision
                 | SubmissionPolicy::Terminal => Self::CompleteAndRelease,
             },
         }

@@ -25,6 +25,9 @@ pub(super) enum EnginePrimitive {
     PlanningReview,
     TaskImplementation,
     BoundaryReview,
+    SprawlReview,
+    Cleanup,
+    Finalization,
     PlanningGeneration,
     Publication,
     Terminal,
@@ -37,6 +40,11 @@ pub(super) enum Activation {
     NormalStageAcceptance,
     Replanning,
     DirectReopen,
+    CycleReviewAccepted,
+    CyclePublicationVerified,
+    InitiativeReviewAccepted,
+    ProjectClosureSatisfied,
+    FinalizationAccepted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +65,12 @@ pub(super) enum DependencySelector {
     DescendantInitiatives,
     SameTaskImplementation,
     ProjectBoundary,
+    SameCycleCorrectness,
+    SameCyclePublication,
+    DescendantCycleCleanup,
+    SameInitiativeCorrectness,
+    AllInitiativeSprawl,
+    ProjectFinalization,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +78,7 @@ pub(super) enum ReviewKind {
     None,
     Planning,
     Boundary,
+    Sprawl,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +88,9 @@ pub(super) enum SubmissionPolicy {
     WorkerGitCompletion,
     GeneratedPlanningCompletion,
     PublicationCompletion,
+    CleanupResult,
+    SprawlDecision,
+    FinalizationGitCompletion,
     Terminal,
 }
 
@@ -84,6 +102,9 @@ pub(super) enum InvalidationClass {
     Boundary,
     Generation,
     Publication,
+    Cleanup,
+    Sprawl,
+    Finalization,
 }
 
 macro_rules! definition_id {
@@ -236,7 +257,11 @@ impl LifecycleStage {
     pub(super) const Implementation: Self = Self("implementation");
     pub(super) const TaskReview: Self = Self("task_review");
     pub(super) const HolisticCycleReview: Self = Self("holistic_cycle_review");
+    pub(super) const CyclePublication: Self = Self("cycle_publication");
+    pub(super) const CycleCleanup: Self = Self("cycle_cleanup");
     pub(super) const InitiativeReview: Self = Self("initiative_review");
+    pub(super) const SprawlReview: Self = Self("sprawl_review");
+    pub(super) const ProjectFinalization: Self = Self("project_finalization");
     pub(super) const ProjectReview: Self = Self("project_review");
     pub(super) const GeneratedPlanningSnapshot: Self = Self("generated_planning_snapshot");
     pub(super) const AuthorizedPublication: Self = Self("authorized_publication");
@@ -372,6 +397,30 @@ const PREREQUISITES: &[PrerequisiteDefinition] = &[
         id: PrerequisiteId::new("project_boundary"),
         selector: DependencySelector::ProjectBoundary,
     },
+    PrerequisiteDefinition {
+        id: PrerequisiteId::new("same_cycle_correctness"),
+        selector: DependencySelector::SameCycleCorrectness,
+    },
+    PrerequisiteDefinition {
+        id: PrerequisiteId::new("same_cycle_publication"),
+        selector: DependencySelector::SameCyclePublication,
+    },
+    PrerequisiteDefinition {
+        id: PrerequisiteId::new("descendant_cycle_cleanup"),
+        selector: DependencySelector::DescendantCycleCleanup,
+    },
+    PrerequisiteDefinition {
+        id: PrerequisiteId::new("same_initiative_correctness"),
+        selector: DependencySelector::SameInitiativeCorrectness,
+    },
+    PrerequisiteDefinition {
+        id: PrerequisiteId::new("all_initiative_sprawl"),
+        selector: DependencySelector::AllInitiativeSprawl,
+    },
+    PrerequisiteDefinition {
+        id: PrerequisiteId::new("project_finalization"),
+        selector: DependencySelector::ProjectFinalization,
+    },
 ];
 
 const REVIEW_PROTOCOLS: &[ReviewProtocolDefinition] = &[
@@ -386,6 +435,10 @@ const REVIEW_PROTOCOLS: &[ReviewProtocolDefinition] = &[
     ReviewProtocolDefinition {
         id: ReviewProtocolId::new("boundary"),
         kind: ReviewKind::Boundary,
+    },
+    ReviewProtocolDefinition {
+        id: ReviewProtocolId::new("sprawl"),
+        kind: ReviewKind::Sprawl,
     },
 ];
 
@@ -409,6 +462,18 @@ const SUBMISSION_POLICIES: &[SubmissionPolicyDefinition] = &[
     SubmissionPolicyDefinition {
         id: SubmissionPolicyId::new("publication_completion"),
         policy: SubmissionPolicy::PublicationCompletion,
+    },
+    SubmissionPolicyDefinition {
+        id: SubmissionPolicyId::new("cleanup_result"),
+        policy: SubmissionPolicy::CleanupResult,
+    },
+    SubmissionPolicyDefinition {
+        id: SubmissionPolicyId::new("sprawl_decision"),
+        policy: SubmissionPolicy::SprawlDecision,
+    },
+    SubmissionPolicyDefinition {
+        id: SubmissionPolicyId::new("finalization_git_completion"),
+        policy: SubmissionPolicy::FinalizationGitCompletion,
     },
     SubmissionPolicyDefinition {
         id: SubmissionPolicyId::new("terminal"),
@@ -440,6 +505,18 @@ const INVALIDATION_POLICIES: &[InvalidationPolicyDefinition] = &[
     InvalidationPolicyDefinition {
         id: InvalidationPolicyId::new("publication"),
         class: InvalidationClass::Publication,
+    },
+    InvalidationPolicyDefinition {
+        id: InvalidationPolicyId::new("cleanup"),
+        class: InvalidationClass::Cleanup,
+    },
+    InvalidationPolicyDefinition {
+        id: InvalidationPolicyId::new("sprawl"),
+        class: InvalidationClass::Sprawl,
+    },
+    InvalidationPolicyDefinition {
+        id: InvalidationPolicyId::new("finalization"),
+        class: InvalidationClass::Finalization,
     },
 ];
 
@@ -713,6 +790,126 @@ const PRODUCTION_STAGES: &[AuthoredStageDefinition] = &[
         SubmissionPolicy::Terminal,
         InvalidationClass::None,
         true,
+    ),
+];
+
+// These rows are the reusable closure protocols consumed by the closure reducer. They are
+// validated with every compiled workflow, while role-action projection activation remains a
+// separate integration boundary.
+const CLOSURE_PROTOCOL_STAGES: &[AuthoredStageDefinition] = &[
+    stage(
+        LifecycleStage::CyclePublication,
+        LifecycleStage::Implementation,
+        EnginePrimitive::Publication,
+        action(
+            Activation::CycleReviewAccepted,
+            TargetSelector::EveryCycle,
+            CoordinationRole::Coordinator,
+            ActionKind::Publish,
+            50,
+            DependencySelector::SameCycleCorrectness,
+        ),
+        PROFILE_CYCLE_UNIT,
+        PLANNING_UPDATE,
+        ReviewKind::None,
+        SubmissionPolicy::PublicationCompletion,
+        InvalidationClass::Publication,
+        false,
+    ),
+    stage(
+        LifecycleStage::CycleCleanup,
+        LifecycleStage::Implementation,
+        EnginePrimitive::Cleanup,
+        action(
+            Activation::CyclePublicationVerified,
+            TargetSelector::EveryCycle,
+            CoordinationRole::Coordinator,
+            ActionKind::Verify,
+            60,
+            DependencySelector::SameCyclePublication,
+        ),
+        PROFILE_NONE,
+        PLANNING_UPDATE,
+        ReviewKind::None,
+        SubmissionPolicy::CleanupResult,
+        InvalidationClass::Cleanup,
+        false,
+    ),
+    stage(
+        LifecycleStage::InitiativeReview,
+        LifecycleStage::Implementation,
+        EnginePrimitive::BoundaryReview,
+        action(
+            Activation::AcceptedPlanningSnapshot,
+            TargetSelector::EveryInitiative,
+            CoordinationRole::Reviewer,
+            ActionKind::Review,
+            70,
+            DependencySelector::DescendantCycleCleanup,
+        ),
+        PROFILE_INITIATIVE_FULL,
+        PLANNING_UPDATE,
+        ReviewKind::Boundary,
+        SubmissionPolicy::NormalRelease,
+        InvalidationClass::Boundary,
+        false,
+    ),
+    stage(
+        LifecycleStage::SprawlReview,
+        LifecycleStage::Implementation,
+        EnginePrimitive::SprawlReview,
+        action(
+            Activation::InitiativeReviewAccepted,
+            TargetSelector::EveryInitiative,
+            CoordinationRole::Reviewer,
+            ActionKind::Review,
+            80,
+            DependencySelector::SameInitiativeCorrectness,
+        ),
+        PROFILE_NONE,
+        PLANNING_UPDATE,
+        ReviewKind::Sprawl,
+        SubmissionPolicy::SprawlDecision,
+        InvalidationClass::Sprawl,
+        false,
+    ),
+    stage(
+        LifecycleStage::ProjectFinalization,
+        LifecycleStage::ProjectFinalization,
+        EnginePrimitive::Finalization,
+        action(
+            Activation::ProjectClosureSatisfied,
+            TargetSelector::Project,
+            CoordinationRole::Coordinator,
+            ActionKind::Publish,
+            90,
+            DependencySelector::AllInitiativeSprawl,
+        ),
+        PROFILE_PROJECT_FINALIZATION,
+        PLANNING_UPDATE,
+        ReviewKind::None,
+        SubmissionPolicy::FinalizationGitCompletion,
+        InvalidationClass::Finalization,
+        false,
+    ),
+    stage(
+        LifecycleStage::ProjectReview,
+        LifecycleStage::ProjectReview,
+        EnginePrimitive::BoundaryReview,
+        action(
+            Activation::FinalizationAccepted,
+            TargetSelector::Project,
+            CoordinationRole::Reviewer,
+            ActionKind::Review,
+            100,
+            DependencySelector::ProjectFinalization,
+        ),
+        PROFILE_PROJECT_FINALIZATION,
+        PLANNING_UPDATE,
+        ReviewKind::Boundary,
+        SubmissionPolicy::NormalRelease,
+        InvalidationClass::Boundary,
+        false,
     ),
 ];
 
@@ -1294,6 +1491,7 @@ impl WorkflowDefinition {
             "invalidation-policy",
             INVALIDATION_POLICIES.iter().map(|row| row.id.as_str()),
         )?;
+        validate_closure_protocol_rows()?;
 
         let mut authored_ids = BTreeSet::new();
         let mut stages = Vec::with_capacity(authored_stages.len());
@@ -1925,6 +2123,61 @@ fn resolve_invalidation_policy(
         })
 }
 
+fn validate_closure_protocol_rows() -> Result<(), WorkflowDefinitionError> {
+    for authored in CLOSURE_PROTOCOL_STAGES {
+        let stage = DefinitionStageId::from_authored(authored.stage).ok_or_else(|| {
+            WorkflowDefinitionError::Identity {
+                kind: "closure-stage",
+                value: authored.stage.as_str().to_owned(),
+            }
+        })?;
+        let active_project_stage =
+            normalize_stage_reference(authored.active_project_stage, "closure-active-project")?;
+        resolve_profile(authored.verification_profile)?;
+        for capability in authored.capabilities {
+            resolve_capability(*capability)?;
+        }
+        let review_kind = resolve_review_protocol(authored.review_protocol)?;
+        let submission_policy = resolve_submission_policy(authored.submission_policy_id)?;
+        let invalidation_class = resolve_invalidation_policy(authored.invalidation_policy)?;
+        if review_kind != authored.review_kind
+            || submission_policy != authored.submission_policy
+            || invalidation_class != authored.invalidation_class
+        {
+            return Err(WorkflowDefinitionError::Authority(
+                authored.stage.as_str().to_owned(),
+            ));
+        }
+        let action = authored
+            .action
+            .ok_or_else(|| WorkflowDefinitionError::Authority(stage.as_str().to_owned()))?;
+        if resolve_prerequisite(action.prerequisite)? != action.dependency_selector {
+            return Err(WorkflowDefinitionError::Action {
+                stage: authored.stage.as_str().to_owned(),
+                reason: "prerequisite selector conflicts with its declaration",
+            });
+        }
+        let definition = StageDefinition {
+            stage,
+            active_project_stage,
+            engine_primitive: authored.engine_primitive,
+            action: authored.action,
+            verification_profile: authored.verification_profile,
+            capabilities: authored.capabilities,
+            review_protocol: authored.review_protocol,
+            review_kind,
+            submission_policy_id: authored.submission_policy_id,
+            submission_policy,
+            invalidation_policy: authored.invalidation_policy,
+            invalidation_class,
+            terminal: authored.terminal,
+        };
+        validate_authority(&definition)?;
+        validate_action(&definition, action)?;
+    }
+    Ok(())
+}
+
 fn normalize_stage_reference(
     authored: AuthoredStageId,
     kind: &'static str,
@@ -2091,6 +2344,24 @@ fn validate_authority(stage: &StageDefinition) -> Result<(), WorkflowDefinitionE
                 && stage.submission_policy == SubmissionPolicy::NormalRelease
                 && stage.invalidation_class == InvalidationClass::Boundary
         }
+        EnginePrimitive::SprawlReview => {
+            !stage.terminal
+                && stage.review_kind == ReviewKind::Sprawl
+                && stage.submission_policy == SubmissionPolicy::SprawlDecision
+                && stage.invalidation_class == InvalidationClass::Sprawl
+        }
+        EnginePrimitive::Cleanup => {
+            !stage.terminal
+                && stage.review_kind == ReviewKind::None
+                && stage.submission_policy == SubmissionPolicy::CleanupResult
+                && stage.invalidation_class == InvalidationClass::Cleanup
+        }
+        EnginePrimitive::Finalization => {
+            !stage.terminal
+                && stage.review_kind == ReviewKind::None
+                && stage.submission_policy == SubmissionPolicy::FinalizationGitCompletion
+                && stage.invalidation_class == InvalidationClass::Finalization
+        }
         EnginePrimitive::PlanningGeneration => {
             !stage.terminal
                 && stage.review_kind == ReviewKind::None
@@ -2181,11 +2452,67 @@ fn validate_action(
                         DependencySelector::DescendantCycles
                     ) | (
                         Activation::AcceptedPlanningSnapshot,
+                        TargetSelector::EveryInitiative,
+                        DependencySelector::DescendantCycleCleanup
+                    ) | (
+                        Activation::AcceptedPlanningSnapshot,
                         TargetSelector::Project,
                         DependencySelector::DescendantInitiatives
+                    ) | (
+                        Activation::FinalizationAccepted,
+                        TargetSelector::Project,
+                        DependencySelector::ProjectFinalization
                     )
                 )
         }
+        EnginePrimitive::SprawlReview => matches!(
+            (
+                value.activation,
+                value.target_selector,
+                value.role,
+                value.action_kind,
+                value.dependency_selector
+            ),
+            (
+                Activation::InitiativeReviewAccepted,
+                TargetSelector::EveryInitiative,
+                CoordinationRole::Reviewer,
+                ActionKind::Review,
+                DependencySelector::SameInitiativeCorrectness
+            )
+        ),
+        EnginePrimitive::Cleanup => matches!(
+            (
+                value.activation,
+                value.target_selector,
+                value.role,
+                value.action_kind,
+                value.dependency_selector
+            ),
+            (
+                Activation::CyclePublicationVerified,
+                TargetSelector::EveryCycle,
+                CoordinationRole::Coordinator,
+                ActionKind::Verify,
+                DependencySelector::SameCyclePublication
+            )
+        ),
+        EnginePrimitive::Finalization => matches!(
+            (
+                value.activation,
+                value.target_selector,
+                value.role,
+                value.action_kind,
+                value.dependency_selector
+            ),
+            (
+                Activation::ProjectClosureSatisfied,
+                TargetSelector::Project,
+                CoordinationRole::Coordinator,
+                ActionKind::Publish,
+                DependencySelector::AllInitiativeSprawl
+            )
+        ),
         EnginePrimitive::PlanningGeneration => matches!(
             (
                 value.activation,
@@ -2216,6 +2543,12 @@ fn validate_action(
                 CoordinationRole::Coordinator,
                 ActionKind::Publish,
                 DependencySelector::ProjectBoundary
+            ) | (
+                Activation::CycleReviewAccepted,
+                TargetSelector::EveryCycle,
+                CoordinationRole::Coordinator,
+                ActionKind::Publish,
+                DependencySelector::SameCycleCorrectness
             )
         ),
         EnginePrimitive::Symbolic | EnginePrimitive::Terminal => false,
@@ -2626,6 +2959,9 @@ const fn primitive_text(value: EnginePrimitive) -> &'static str {
         EnginePrimitive::PlanningReview => "planning_review",
         EnginePrimitive::TaskImplementation => "task_implementation",
         EnginePrimitive::BoundaryReview => "boundary_review",
+        EnginePrimitive::SprawlReview => "sprawl_review",
+        EnginePrimitive::Cleanup => "cleanup",
+        EnginePrimitive::Finalization => "finalization",
         EnginePrimitive::PlanningGeneration => "planning_generation",
         EnginePrimitive::Publication => "publication",
         EnginePrimitive::Terminal => "terminal",
@@ -2638,6 +2974,11 @@ const fn activation_text(value: Activation) -> &'static str {
         Activation::NormalStageAcceptance => "normal_stage_acceptance",
         Activation::Replanning => "replanning",
         Activation::DirectReopen => "direct_reopen",
+        Activation::CycleReviewAccepted => "cycle_review_accepted",
+        Activation::CyclePublicationVerified => "cycle_publication_verified",
+        Activation::InitiativeReviewAccepted => "initiative_review_accepted",
+        Activation::ProjectClosureSatisfied => "project_closure_satisfied",
+        Activation::FinalizationAccepted => "finalization_accepted",
     }
 }
 const fn target_text(value: TargetSelector) -> &'static str {
@@ -2658,6 +2999,12 @@ const fn dependency_text(value: DependencySelector) -> &'static str {
         DependencySelector::DescendantInitiatives => "descendant_initiatives",
         DependencySelector::SameTaskImplementation => "same_task_implementation",
         DependencySelector::ProjectBoundary => "project_boundary",
+        DependencySelector::SameCycleCorrectness => "same_cycle_correctness",
+        DependencySelector::SameCyclePublication => "same_cycle_publication",
+        DependencySelector::DescendantCycleCleanup => "descendant_cycle_cleanup",
+        DependencySelector::SameInitiativeCorrectness => "same_initiative_correctness",
+        DependencySelector::AllInitiativeSprawl => "all_initiative_sprawl",
+        DependencySelector::ProjectFinalization => "project_finalization",
     }
 }
 const fn review_text(value: ReviewKind) -> &'static str {
@@ -2665,6 +3012,7 @@ const fn review_text(value: ReviewKind) -> &'static str {
         ReviewKind::None => "none",
         ReviewKind::Planning => "planning",
         ReviewKind::Boundary => "boundary",
+        ReviewKind::Sprawl => "sprawl",
     }
 }
 const fn submission_text(value: SubmissionPolicy) -> &'static str {
@@ -2674,6 +3022,9 @@ const fn submission_text(value: SubmissionPolicy) -> &'static str {
         SubmissionPolicy::WorkerGitCompletion => "worker_git_completion",
         SubmissionPolicy::GeneratedPlanningCompletion => "generated_planning_completion",
         SubmissionPolicy::PublicationCompletion => "publication_completion",
+        SubmissionPolicy::CleanupResult => "cleanup_result",
+        SubmissionPolicy::SprawlDecision => "sprawl_decision",
+        SubmissionPolicy::FinalizationGitCompletion => "finalization_git_completion",
         SubmissionPolicy::Terminal => "terminal",
     }
 }
@@ -2685,6 +3036,9 @@ const fn invalidation_text(value: InvalidationClass) -> &'static str {
         InvalidationClass::Boundary => "boundary",
         InvalidationClass::Generation => "generation",
         InvalidationClass::Publication => "publication",
+        InvalidationClass::Cleanup => "cleanup",
+        InvalidationClass::Sprawl => "sprawl",
+        InvalidationClass::Finalization => "finalization",
     }
 }
 const fn publication_kind_text(value: PublicationKind) -> &'static str {
@@ -3518,5 +3872,68 @@ mod tests {
         );
         assert_eq!(activation_text(Activation::Replanning), "replanning");
         assert_eq!(activation_text(Activation::DirectReopen), "direct_reopen");
+    }
+
+    #[test]
+    fn closure_protocol_rows_order_cleanup_sprawl_and_finalization_without_new_action_grammar() {
+        assert_eq!(
+            CLOSURE_PROTOCOL_STAGES
+                .iter()
+                .map(|row| {
+                    let action = row.action.expect("closure action");
+                    (
+                        row.stage.as_str(),
+                        row.engine_primitive,
+                        action.action_kind,
+                        action.dependency_selector,
+                        action.precedence,
+                    )
+                })
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    "cycle_publication",
+                    EnginePrimitive::Publication,
+                    ActionKind::Publish,
+                    DependencySelector::SameCycleCorrectness,
+                    50,
+                ),
+                (
+                    "cycle_cleanup",
+                    EnginePrimitive::Cleanup,
+                    ActionKind::Verify,
+                    DependencySelector::SameCyclePublication,
+                    60,
+                ),
+                (
+                    "initiative_review",
+                    EnginePrimitive::BoundaryReview,
+                    ActionKind::Review,
+                    DependencySelector::DescendantCycleCleanup,
+                    70,
+                ),
+                (
+                    "sprawl_review",
+                    EnginePrimitive::SprawlReview,
+                    ActionKind::Review,
+                    DependencySelector::SameInitiativeCorrectness,
+                    80,
+                ),
+                (
+                    "project_finalization",
+                    EnginePrimitive::Finalization,
+                    ActionKind::Publish,
+                    DependencySelector::AllInitiativeSprawl,
+                    90,
+                ),
+                (
+                    "project_review",
+                    EnginePrimitive::BoundaryReview,
+                    ActionKind::Review,
+                    DependencySelector::ProjectFinalization,
+                    100,
+                ),
+            ]
+        );
     }
 }
