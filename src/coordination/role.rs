@@ -2666,7 +2666,6 @@ pub struct DocumentSearchPositionInput {
     pub rank: u8,
     pub source: DocumentSourceInput,
     #[serde(rename = "section_id")]
-    #[cfg_attr(test, serde(alias = "locator"))]
     #[schemars(rename = "section_id")]
     pub locator: String,
 }

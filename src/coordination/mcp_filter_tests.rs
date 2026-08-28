@@ -496,9 +496,8 @@ pub(super) mod document_tools {
             );
         }
 
-        #[test]
-        fn document_search_draft_continuation_stales_on_basis_change() {
-            let request = serde_json::json!({
+        fn complete_draft_continuation() -> serde_json::Value {
+            serde_json::json!({
                 "basis": {"kind": "drafts", "scope": "P01"},
                 "scope": "P01",
                 "query": {"kind": "literal", "value": "needle"},
@@ -516,13 +515,35 @@ pub(super) mod document_tools {
                             "generation": 1,
                             "basis_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
                         },
-                        "locator": "01"
+                        "section_id": "00000000-0000-7000-8000-000000000001"
                     }
                 }
-            });
+            })
+        }
+
+        #[test]
+        fn document_search_draft_continuation_stales_on_basis_change() {
             assert!(
-                serde_json::from_value::<DocumentSearchInput>(request).is_ok(),
+                serde_json::from_value::<DocumentSearchInput>(complete_draft_continuation())
+                    .is_ok(),
                 "document_search must accept its complete guarded continuation shape"
+            );
+        }
+
+        #[test]
+        fn document_search_wire_input_rejects_legacy_locator() {
+            let mut request = complete_draft_continuation();
+            let after = request["continuation"]["after"]
+                .as_object_mut()
+                .expect("continuation position object");
+            let section_id = after.remove("section_id").expect("canonical section ID");
+            after.insert("locator".into(), section_id);
+
+            let error = serde_json::from_value::<DocumentSearchInput>(request)
+                .expect_err("legacy locator wire input must be rejected");
+            assert!(
+                error.to_string().contains("unknown field `locator`"),
+                "{error}"
             );
         }
 
