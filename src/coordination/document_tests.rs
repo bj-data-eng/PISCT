@@ -12,7 +12,7 @@ use super::domain::{
     SectionId, Title, WorkspaceId,
 };
 use super::path::{HierarchyPath, RevisionPath};
-use super::planning_store::load_revision_by_path;
+use super::planning_store::{load_document, load_revision_by_path};
 use super::role::{
     CoordinatorEditRequest, CoordinatorEditResult, DocumentEditInput, DocumentSearchArchivedInput,
     DocumentSearchFieldInput, DocumentSourceInput, SectionKindInput,
@@ -158,7 +158,9 @@ async fn document_mutation_receipts_preserve_operation_order_and_retry_identity(
             ("P02", root.as_str(), 2),
             ("P02", child.as_str(), 2),
             ("P02", root.as_str(), 2),
+            ("P02", child.as_str(), 2),
             ("P02", root.as_str(), 2),
+            ("P02", child.as_str(), 2),
         ]
     );
     let first_encoding = serde_json::to_vec(&result).expect("first receipt encoding");
@@ -180,7 +182,12 @@ async fn document_mutation_receipts_preserve_operation_order_and_retry_identity(
             ),
         }],
     );
-    let first_receipts = document_section_receipts(&retry_command, &path("P02"), 3);
+    let connection = store.database.connect().expect("retry basis connection");
+    let (_, retry_basis) = load_document(&connection, &workspace_id, &path("P02"))
+        .await
+        .expect("retry receipt basis");
+    let first_receipts = document_section_receipts(&retry_command, &path("P02"), &retry_basis)
+        .expect("first section receipts");
     let first = store
         .execute(&retry_command)
         .await
@@ -190,7 +197,8 @@ async fn document_mutation_receipts_preserve_operation_order_and_retry_identity(
         .execute(&retry_command)
         .await
         .expect("exact edit retry");
-    let retry_receipts = document_section_receipts(&retry_command, &path("P02"), 3);
+    let retry_receipts = document_section_receipts(&retry_command, &path("P02"), &retry_basis)
+        .expect("retry section receipts");
     assert_eq!(retry, first);
     assert_eq!(
         serde_json::to_vec(&retry_receipts).expect("retry receipt bytes"),
@@ -201,6 +209,213 @@ async fn document_mutation_receipts_preserve_operation_order_and_retry_identity(
         event_count,
         "exact retry wrote another event"
     );
+}
+
+#[tokio::test]
+async fn indirect_section_receipts_include_nested_archive_restore_changes_in_deterministic_operation_order()
+ {
+    let (store, workspace_id) = store_with_project().await;
+    let root = SectionId::generate();
+    let child = SectionId::generate();
+    let grandchild = SectionId::generate();
+    let sibling = SectionId::generate();
+    store
+        .execute(&edit_command(
+            CommandId::generate(),
+            &workspace_id,
+            2,
+            "P02",
+            0,
+            vec![
+                insert(root.clone(), None, 1, "Root", "Root body"),
+                insert(child.clone(), Some(root.clone()), 1, "Child", "Child body"),
+                insert(
+                    grandchild.clone(),
+                    Some(child.clone()),
+                    1,
+                    "Grandchild",
+                    "Grandchild body",
+                ),
+                insert(
+                    sibling.clone(),
+                    Some(root.clone()),
+                    2,
+                    "Sibling",
+                    "Sibling body",
+                ),
+            ],
+        ))
+        .await
+        .expect("nested receipt fixture");
+
+    let result = CoordinationCommandBoundary::new(store)
+        .edit_in_workspace(
+            &workspace_id,
+            CoordinatorEditRequest {
+                path: "P02".into(),
+                planning_session: None,
+                expected_generation: 1,
+                document_operations: vec![
+                    DocumentEditInput::Archive {
+                        section_id: root.to_string(),
+                    },
+                    DocumentEditInput::Restore {
+                        section_id: root.to_string(),
+                        parent_section_id: None,
+                        ordinal: 1,
+                    },
+                ],
+                dependency_operations: Vec::new(),
+                sequence_operations: Vec::new(),
+                expected_workspace_cursor: None,
+            },
+        )
+        .await
+        .expect("archive and restore nested subtree");
+
+    let mut operation_order = vec![
+        root.to_string(),
+        child.to_string(),
+        grandchild.to_string(),
+        sibling.to_string(),
+    ];
+    operation_order.sort();
+    assert_eq!(
+        receipt_section_ids(&result),
+        [operation_order.clone(), operation_order].concat()
+    );
+}
+
+#[tokio::test]
+async fn indirect_section_receipts_include_old_and_new_sibling_reindexes_for_move() {
+    let (store, workspace_id) = store_with_project().await;
+    let left = SectionId::generate();
+    let moved = SectionId::generate();
+    let old_sibling = SectionId::generate();
+    let right = SectionId::generate();
+    let fixed_new_sibling = SectionId::generate();
+    let shifted_new_sibling = SectionId::generate();
+    store
+        .execute(&edit_command(
+            CommandId::generate(),
+            &workspace_id,
+            2,
+            "P02",
+            0,
+            vec![
+                insert(left.clone(), None, 1, "Left", "Left body"),
+                insert(moved.clone(), Some(left.clone()), 1, "Moved", "Moved body"),
+                insert(
+                    old_sibling.clone(),
+                    Some(left.clone()),
+                    2,
+                    "Old sibling",
+                    "Old sibling body",
+                ),
+                insert(right.clone(), None, 2, "Right", "Right body"),
+                insert(
+                    fixed_new_sibling,
+                    Some(right.clone()),
+                    1,
+                    "Fixed new sibling",
+                    "Fixed new sibling body",
+                ),
+                insert(
+                    shifted_new_sibling.clone(),
+                    Some(right.clone()),
+                    2,
+                    "Shifted new sibling",
+                    "Shifted new sibling body",
+                ),
+            ],
+        ))
+        .await
+        .expect("sibling reindex receipt fixture");
+
+    let result = CoordinationCommandBoundary::new(store)
+        .edit_in_workspace(
+            &workspace_id,
+            CoordinatorEditRequest {
+                path: "P02".into(),
+                planning_session: None,
+                expected_generation: 1,
+                document_operations: vec![DocumentEditInput::Move {
+                    section_id: moved.to_string(),
+                    parent_section_id: Some(right.to_string()),
+                    ordinal: 2,
+                }],
+                dependency_operations: Vec::new(),
+                sequence_operations: Vec::new(),
+                expected_workspace_cursor: None,
+            },
+        )
+        .await
+        .expect("move across sibling groups");
+
+    let mut operation_order = vec![
+        old_sibling.to_string(),
+        moved.to_string(),
+        shifted_new_sibling.to_string(),
+    ];
+    operation_order.sort();
+    assert_eq!(receipt_section_ids(&result), operation_order);
+}
+
+#[tokio::test]
+async fn indirect_section_receipts_failed_batch_writes_nothing() {
+    let (store, workspace_id) = store_with_project().await;
+    let root = SectionId::generate();
+    let child = SectionId::generate();
+    store
+        .execute(&edit_command(
+            CommandId::generate(),
+            &workspace_id,
+            2,
+            "P02",
+            0,
+            vec![
+                insert(root.clone(), None, 1, "Root", "Root body"),
+                insert(child, Some(root.clone()), 1, "Child", "Child body"),
+            ],
+        ))
+        .await
+        .expect("failed indirect receipt fixture");
+    let event_count = store.event_count().await.expect("fixture event count");
+
+    let failure = CoordinationCommandBoundary::new(store.clone())
+        .edit_in_workspace(
+            &workspace_id,
+            CoordinatorEditRequest {
+                path: "P02".into(),
+                planning_session: None,
+                expected_generation: 1,
+                document_operations: vec![
+                    DocumentEditInput::Archive {
+                        section_id: root.to_string(),
+                    },
+                    DocumentEditInput::Move {
+                        section_id: SectionId::generate().to_string(),
+                        parent_section_id: None,
+                        ordinal: 1,
+                    },
+                ],
+                dependency_operations: Vec::new(),
+                sequence_operations: Vec::new(),
+                expected_workspace_cursor: None,
+            },
+        )
+        .await;
+    assert!(failure.is_err());
+    assert_eq!(
+        store.event_count().await.expect("failed batch event count"),
+        event_count
+    );
+    let draft = store
+        .read_document(&workspace_id, &path("P02"), 0, 10, 1024)
+        .await
+        .expect("unchanged draft");
+    assert_eq!(draft.generation(), Some(1));
+    assert!(draft.sections().iter().all(|section| !section.archived()));
 }
 
 fn insert_input(
@@ -221,6 +436,20 @@ fn insert_input(
 fn document_receipt_json(result: &CoordinatorEditResult) -> serde_json::Value {
     assert!(matches!(result, CoordinatorEditResult::Document(_)));
     serde_json::to_value(result).expect("document receipt JSON")
+}
+
+fn receipt_section_ids(result: &CoordinatorEditResult) -> Vec<String> {
+    document_receipt_json(result)["section_receipts"]
+        .as_array()
+        .expect("section receipts")
+        .iter()
+        .map(|receipt| {
+            receipt["section_id"]
+                .as_str()
+                .expect("receipt section ID")
+                .to_owned()
+        })
+        .collect()
 }
 #[test]
 fn failed_multi_operation_edit_preserves_the_complete_draft() {

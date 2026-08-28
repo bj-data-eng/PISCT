@@ -384,10 +384,6 @@ impl DocumentEditBatch {
             operations,
         })
     }
-
-    pub(super) fn operations(&self) -> &[DocumentEditOperation] {
-        &self.operations
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -426,6 +422,15 @@ impl DocumentDraft {
         batch: &DocumentEditBatch,
         event_sequence: u64,
     ) -> Result<Self, DocumentError> {
+        self.edited_with_effects(batch, event_sequence)
+            .map(|(candidate, _)| candidate)
+    }
+
+    pub(super) fn edited_with_effects(
+        &self,
+        batch: &DocumentEditBatch,
+        event_sequence: u64,
+    ) -> Result<(Self, Vec<SectionId>), DocumentError> {
         if batch.expected_generation != self.generation {
             return Err(DocumentError::GenerationMismatch {
                 expected: batch.expected_generation,
@@ -433,8 +438,11 @@ impl DocumentDraft {
             });
         }
         let mut candidate = self.clone();
+        let mut affected_sections = Vec::new();
         for operation in &batch.operations {
+            let before = candidate.clone();
             candidate.apply(operation, event_sequence)?;
+            affected_sections.extend(candidate.affected_section_ids(&before, operation)?);
         }
         validate_document(&candidate.sections)?;
         candidate.generation =
@@ -445,7 +453,47 @@ impl DocumentDraft {
                     expected: batch.expected_generation,
                     actual: candidate.generation,
                 })?;
-        Ok(candidate)
+        Ok((candidate, affected_sections))
+    }
+
+    fn affected_section_ids(
+        &self,
+        before: &Self,
+        operation: &DocumentEditOperation,
+    ) -> Result<Vec<SectionId>, DocumentError> {
+        match operation {
+            DocumentEditOperation::Insert { section_id, .. }
+            | DocumentEditOperation::Replace { section_id, .. } => Ok(vec![section_id.clone()]),
+            DocumentEditOperation::Archive { .. } | DocumentEditOperation::Restore { .. } => {
+                let mut affected = self
+                    .sections
+                    .iter()
+                    .filter(|section| {
+                        before
+                            .section(&section.section_id)
+                            .is_ok_and(|prior| prior.archived != section.archived)
+                    })
+                    .map(|section| section.section_id.clone())
+                    .collect::<Vec<_>>();
+                affected.sort();
+                Ok(affected)
+            }
+            DocumentEditOperation::Move { .. } => {
+                let mut affected = self
+                    .sections
+                    .iter()
+                    .filter(|section| {
+                        before.section(&section.section_id).is_ok_and(|prior| {
+                            prior.parent_section_id != section.parent_section_id
+                                || prior.ordinal != section.ordinal
+                        })
+                    })
+                    .map(|section| section.section_id.clone())
+                    .collect::<Vec<_>>();
+                affected.sort();
+                Ok(affected)
+            }
+        }
     }
 
     fn apply(

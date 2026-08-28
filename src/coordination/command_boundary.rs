@@ -10,7 +10,7 @@ use super::{
     dashboard_projection::{self, DashboardSnapshotError, SerializedDashboardSnapshot},
     document::{
         ClosedDocumentReadItem, ClosedDocumentReadLocator, ClosedDocumentReadRequest,
-        ClosedDocumentReadSelection, ClosedDocumentReadSource, DocumentEditBatch,
+        ClosedDocumentReadSelection, ClosedDocumentReadSource, DocumentDraft, DocumentEditBatch,
         DocumentEditOperation, NormalizedEditDocument, NormalizedPublishRevision,
         ResolvedDocumentRead, ResolvedDocumentReadRow, SectionContent, SectionPlacement,
     },
@@ -24,6 +24,7 @@ use super::{
         parse_document_address, parse_path, status_error, tool_error,
     },
     path::{EntityKind, HierarchyPath, RevisionPath},
+    planning_store::load_document,
     review_status::ReviewStatusError,
     role::{
         CoordinatorEditRequest, CoordinatorEditResult, DependencyEditInput,
@@ -1587,6 +1588,15 @@ impl CoordinationCommandBoundary {
             let result = result.map_err(|error| super::mcp::sequence_edit_error(error, &path))?;
             return Ok(result.into());
         }
+        let section_receipts = if let Some(command) = document_command.as_ref() {
+            let connection = self.store.database.connect().map_err(tool_error)?;
+            let (_, draft) = load_document(&connection, workspace_id, &path)
+                .await
+                .map_err(tool_error)?;
+            Some(document_section_receipts(command, &path, &draft))
+        } else {
+            None
+        };
         match (
             document_command.as_ref(),
             additions.is_empty() && removals.is_empty(),
@@ -1624,9 +1634,10 @@ impl CoordinationCommandBoundary {
             }
             (None, true) => unreachable!("empty edit batch rejected before normalization"),
         }
-        let section_receipts = document_command.as_ref().map_or_else(Vec::new, |command| {
-            document_section_receipts(command, &path, expected_generation + 1)
-        });
+        let section_receipts = section_receipts
+            .transpose()
+            .map_err(|error| super::mcp::command_error(error.into()))?
+            .unwrap_or_default();
         let cursor = self
             .store
             .workspace_cursor(workspace_id)
@@ -2112,26 +2123,21 @@ impl CoordinationCommandBoundary {
 pub(super) fn document_section_receipts(
     command: &NormalizedCommand,
     path: &HierarchyPath,
-    generation: u64,
-) -> Vec<DocumentSectionReceipt> {
+    draft: &DocumentDraft,
+) -> Result<Vec<DocumentSectionReceipt>, super::document::DocumentError> {
     match command {
-        NormalizedCommand::EditDocument(command) => command
-            .batch()
-            .operations()
-            .iter()
-            .map(|operation| DocumentSectionReceipt {
-                path: path.to_string(),
-                section_id: match operation {
-                    DocumentEditOperation::Insert { section_id, .. }
-                    | DocumentEditOperation::Replace { section_id, .. }
-                    | DocumentEditOperation::Move { section_id, .. }
-                    | DocumentEditOperation::Archive { section_id }
-                    | DocumentEditOperation::Restore { section_id } => section_id.to_string(),
-                },
-                generation,
-            })
-            .collect(),
-        _ => Vec::new(),
+        NormalizedCommand::EditDocument(command) => {
+            let (candidate, affected_sections) = draft.edited_with_effects(command.batch(), 0)?;
+            Ok(affected_sections
+                .into_iter()
+                .map(|section_id| DocumentSectionReceipt {
+                    path: path.to_string(),
+                    section_id: section_id.to_string(),
+                    generation: candidate.generation(),
+                })
+                .collect())
+        }
+        _ => Ok(Vec::new()),
     }
 }
 
