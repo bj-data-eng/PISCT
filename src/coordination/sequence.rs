@@ -833,22 +833,6 @@ impl StoredSpecificationSectionBinding {
     }
 }
 
-#[cfg(test)]
-impl From<&str> for StoredSpecificationSectionBinding {
-    fn from(value: &str) -> Self {
-        let project = value.split('-').next().unwrap_or("P09");
-        Self {
-            path: project.to_owned(),
-            document_id: "00000000-0000-7000-8000-000000000002".to_owned(),
-            section_id: "00000000-0000-7000-8000-000000000001".to_owned(),
-            generation: 1,
-            basis_digest: sha256::digest_hex(b"basis"),
-            section_digest: sha256::digest_hex(value.as_bytes()),
-            source_revision_path: format!("{project}/V01"),
-        }
-    }
-}
-
 fn normalize_specification_sections(
     inputs: Vec<SpecificationSectionInput>,
 ) -> Result<Vec<StoredSpecificationSectionBinding>, SequenceModelError> {
@@ -1557,6 +1541,18 @@ mod tests {
     use super::super::role::SequenceEditInput;
     use super::*;
 
+    fn bound_specification_section_fixture() -> StoredSpecificationSectionBinding {
+        StoredSpecificationSectionBinding {
+            path: "P09".to_owned(),
+            document_id: "01991f29-7c00-7000-8000-000000000002".to_owned(),
+            section_id: "01991f29-7c00-7000-8000-000000000001".to_owned(),
+            generation: 1,
+            basis_digest: sha256::digest_hex(b"typed specification document fixture"),
+            section_digest: sha256::digest_hex(b"typed specification section fixture"),
+            source_revision_path: "P09/V01".to_owned(),
+        }
+    }
+
     #[test]
     fn sequence_models_close_bounds_and_unknown_fields() {
         let input = serde_json::json!({
@@ -1748,7 +1744,7 @@ mod tests {
                     title: "Cycle".into(),
                     outcome: "Outcome".into(),
                     repository: "pisct".into(),
-                    specification_sections: vec!["P09-S09.2".into()],
+                    specification_sections: vec![bound_specification_section_fixture()],
                     entry_conditions: vec!["Reviewed plan".into()],
                     exit_evidence: vec!["Focused tests pass".into()],
                     handoff: "Candidate".into(),
@@ -1924,7 +1920,7 @@ mod tests {
                 title: format!("Cycle {index}"),
                 outcome: outcome.into(),
                 repository: "pisct".into(),
-                specification_sections: vec!["P09-S09.2".into()],
+                specification_sections: vec![bound_specification_section_fixture()],
                 entry_conditions: vec!["Reviewed plan".into()],
                 exit_evidence: vec!["Focused tests pass".into()],
                 handoff: "Candidate".into(),

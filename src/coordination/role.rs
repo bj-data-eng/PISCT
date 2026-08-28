@@ -2190,22 +2190,6 @@ impl Ord for FrozenSpecificationSectionTarget {
     }
 }
 
-#[cfg(test)]
-impl From<&str> for FrozenSpecificationSectionTarget {
-    fn from(value: &str) -> Self {
-        let project = value.split('-').next().unwrap_or("P09");
-        Self {
-            revision_path: format!("{project}/V01"),
-            section_id: "00000000-0000-7000-8000-000000000001".to_owned(),
-            path: Some(project.to_owned()),
-            document_id: Some("00000000-0000-7000-8000-000000000002".to_owned()),
-            generation: Some(1),
-            basis_digest: Some(crate::coordination::sha256::digest_hex(b"basis")),
-            section_digest: Some(crate::coordination::sha256::digest_hex(value.as_bytes())),
-        }
-    }
-}
-
 impl std::borrow::Borrow<str> for FrozenSpecificationSectionTarget {
     fn borrow(&self) -> &str {
         &self.revision_path

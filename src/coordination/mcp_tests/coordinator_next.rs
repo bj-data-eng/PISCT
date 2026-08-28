@@ -2,10 +2,13 @@ use super::support::*;
 use super::*;
 use crate::coordination::domain::DocumentRevisionId;
 use crate::coordination::{
-    lifecycle::{CheckoutReceiptTestCorruption, corrupt_latest_checkout_receipt_for_test},
+    lifecycle::{
+        CheckoutReceiptTestCorruption, corrupt_latest_checkout_receipt_for_test,
+        sequence::specification_section_digest,
+    },
     path::{HierarchyPath, RevisionPath},
     renderer::render_sequence_candidate_markdown,
-    role::control_contract::CoordinatorNextRequest,
+    role::{FrozenSpecificationSectionTarget, control_contract::CoordinatorNextRequest},
     role_tests::{accept_initial_imported_planning, lifecycle_store_isolated},
     sequence::{FrozenSequenceCandidate, StoredSequenceDeclaration, validate_stored_graph},
 };
@@ -20,13 +23,17 @@ fn independent_task_entries() -> Vec<(String, Vec<u8>)> {
     entries
 }
 
-fn declaration(path: &str, title: &str) -> StoredSequenceDeclaration {
+fn declaration(
+    path: &str,
+    title: &str,
+    specification_target: &FrozenSpecificationSectionTarget,
+) -> StoredSequenceDeclaration {
     StoredSequenceDeclaration {
         path: path.to_owned(),
         title: title.to_owned(),
         outcome: format!("Deliver {title}"),
         repository: "pisct".into(),
-        specification_sections: vec!["P09-S06.2".into()],
+        specification_sections: vec![specification_target.clone()],
         entry_conditions: vec!["Reviewed sequence".into()],
         exit_evidence: vec!["Focused checks pass".into()],
         handoff: "Return the bounded candidate".into(),
@@ -38,9 +45,19 @@ async fn install_ready_cycles(
     workspace_id: &WorkspaceId,
     sequence: &HierarchyPath,
 ) {
+    let specification_target =
+        authoritative_specification_target(service, workspace_id, "P02").await;
     let declarations = vec![
-        declaration(&format!("{sequence}/C02"), "Second cycle"),
-        declaration(&format!("{sequence}/C03"), "Third cycle"),
+        declaration(
+            &format!("{sequence}/C02"),
+            "Second cycle",
+            &specification_target,
+        ),
+        declaration(
+            &format!("{sequence}/C03"),
+            "Third cycle",
+            &specification_target,
+        ),
     ];
     let digest = validate_stored_graph(sequence, declarations.clone(), Vec::new())
         .expect("valid declaration graph")
@@ -110,6 +127,68 @@ async fn install_ready_cycles(
         )
         .await
         .expect("candidate projection");
+}
+
+async fn authoritative_specification_target(
+    service: &CoordinationService,
+    workspace_id: &WorkspaceId,
+    path: &str,
+) -> FrozenSpecificationSectionTarget {
+    let connection = service.store.database.connect().expect("connection");
+    let document_path = HierarchyPath::parse(path).expect("specification document path");
+    let (document_id, draft) = crate::coordination::planning_store::load_document(
+        &connection,
+        workspace_id,
+        &document_path,
+    )
+    .await
+    .expect("authoritative specification document");
+    let section = draft
+        .sections()
+        .iter()
+        .find(|section| !section.archived())
+        .expect("active specification section");
+    let basis_digest = draft
+        .content_digest()
+        .expect("specification document digest");
+    let section_digest = specification_section_digest(
+        section.parent_section_id().map(ToString::to_string),
+        section.ordinal().get(),
+        section.heading().as_str(),
+        section.body().as_str(),
+        section.kind(),
+        section.archived(),
+    )
+    .expect("specification section digest");
+    let mut rows = connection
+        .sql_query(
+            "SELECT revision_path
+             FROM coordination_document_revisions
+             WHERE workspace_id = ? AND document_id = ?
+             ORDER BY revision_number DESC LIMIT 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(document_id.to_string()),
+            ],
+        )
+        .await
+        .expect("specification revision query");
+    let revision_path = rows
+        .next()
+        .await
+        .expect("specification revision read")
+        .expect("published specification revision")
+        .get::<String>(0)
+        .expect("specification revision path");
+    FrozenSpecificationSectionTarget {
+        revision_path,
+        section_id: section.section_id().to_string(),
+        path: Some(document_path.to_string()),
+        document_id: Some(document_id.to_string()),
+        generation: Some(draft.generation()),
+        basis_digest: Some(basis_digest.as_str().to_owned()),
+        section_digest: Some(section_digest),
+    }
 }
 
 async fn fixture() -> (

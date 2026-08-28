@@ -722,7 +722,7 @@ pub(in crate::coordination) mod tests {
     use crate::coordination::{
         lifecycle::sequence_materialization::AuthoredCycleMaterialization,
         role::{
-            CoordinatorCreateReference,
+            CoordinatorCreateReference, FrozenSpecificationSectionTarget,
             control_contract::{CycleMaterializedOperation, PredecessorPublicationInput},
         },
     };
@@ -1582,6 +1582,46 @@ pub(in crate::coordination) mod tests {
         operation_id: String,
     }
 
+    struct SpecificationDocumentFixture {
+        path: String,
+        document_id: String,
+        section_id: String,
+        generation: u64,
+        basis_digest: String,
+        section_digest: String,
+        revision_path: String,
+    }
+
+    impl SpecificationDocumentFixture {
+        fn new() -> Self {
+            Self {
+                path: "P09".to_owned(),
+                document_id: "01991f29-7c00-7000-8000-000000000002".to_owned(),
+                section_id: "01991f29-7c00-7000-8000-000000000001".to_owned(),
+                generation: 1,
+                basis_digest: crate::coordination::sha256::digest_hex(
+                    b"availability specification document fixture",
+                ),
+                section_digest: crate::coordination::sha256::digest_hex(
+                    b"availability specification section fixture",
+                ),
+                revision_path: "P09/V01".to_owned(),
+            }
+        }
+
+        fn bound_target(&self) -> FrozenSpecificationSectionTarget {
+            FrozenSpecificationSectionTarget {
+                revision_path: self.revision_path.clone(),
+                section_id: self.section_id.clone(),
+                path: Some(self.path.clone()),
+                document_id: Some(self.document_id.clone()),
+                generation: Some(self.generation),
+                basis_digest: Some(self.basis_digest.clone()),
+                section_digest: Some(self.section_digest.clone()),
+            }
+        }
+    }
+
     impl AvailabilityFixture {
         async fn new(edges: &[(&str, &str)]) -> Self {
             let store = CoordinationStore::open_memory_isolated().await.unwrap();
@@ -1592,9 +1632,15 @@ pub(in crate::coordination) mod tests {
                 .flat_map(|(cycle, predecessor)| [*cycle, *predecessor])
                 .chain(["C01", "C02"])
                 .collect::<BTreeSet<_>>();
+            let specification_document = SpecificationDocumentFixture::new();
             let declarations = declaration_names
                 .iter()
-                .map(|name| declaration(&format!("{sequence}/{name}")))
+                .map(|name| {
+                    declaration(
+                        &format!("{sequence}/{name}"),
+                        specification_document.bound_target(),
+                    )
+                })
                 .collect::<Vec<_>>();
             let edges = edges
                 .iter()
@@ -3160,13 +3206,16 @@ pub(in crate::coordination) mod tests {
         }
     }
 
-    fn declaration(path: &str) -> StoredSequenceDeclaration {
+    fn declaration(
+        path: &str,
+        specification_target: FrozenSpecificationSectionTarget,
+    ) -> StoredSequenceDeclaration {
         StoredSequenceDeclaration {
             path: path.into(),
             title: format!("Declared {path}"),
             outcome: "Outcome".into(),
             repository: "pisct".into(),
-            specification_sections: vec!["P09-S09.2".into()],
+            specification_sections: vec![specification_target],
             entry_conditions: vec!["Reviewed plan".into()],
             exit_evidence: vec!["Focused tests".into()],
             handoff: "Candidate".into(),

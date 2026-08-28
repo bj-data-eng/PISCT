@@ -642,14 +642,30 @@ mod tests {
     use crate::coordination::{
         domain::{LifecycleStage, SectionId},
         role::{
-            CoordinatorSubmitRequest, FindingSeverityInput, PlanningReviewDispositionInput,
-            PlanningReviewFindingInput, PlanningReviewReceiptView, PlanningReviewReportInput,
-            SubmissionOutcome,
+            CoordinatorSubmitRequest, FindingSeverityInput, FrozenSpecificationSectionTarget,
+            PlanningReviewDispositionInput, PlanningReviewFindingInput, PlanningReviewReceiptView,
+            PlanningReviewReportInput, SubmissionOutcome,
         },
     };
 
     const SECTION_1: &str = "018f0000-0000-7000-8000-000000000001";
     const SECTION_2: &str = "018f0000-0000-7000-8000-000000000002";
+
+    fn bound_specification_target_fixture() -> FrozenSpecificationSectionTarget {
+        FrozenSpecificationSectionTarget {
+            revision_path: "P09/V01".to_owned(),
+            section_id: SECTION_1.to_owned(),
+            path: Some("P09".to_owned()),
+            document_id: Some("01991f29-7c00-7000-8000-000000000002".to_owned()),
+            generation: Some(1),
+            basis_digest: Some(crate::coordination::sha256::digest_hex(
+                b"typed specification document fixture",
+            )),
+            section_digest: Some(crate::coordination::sha256::digest_hex(
+                b"typed specification section fixture",
+            )),
+        }
+    }
 
     fn finding(
         revision_path: impl Into<String>,
@@ -1330,7 +1346,7 @@ mod tests {
                 title: "Second".into(),
                 outcome: "Second outcome".into(),
                 repository: "pisct".into(),
-                specification_sections: vec!["P09-S09.2".into()],
+                specification_sections: vec![bound_specification_target_fixture()],
                 entry_conditions: vec!["First published".into()],
                 exit_evidence: vec!["Second verified".into()],
                 handoff: "Complete".into(),
@@ -1340,7 +1356,7 @@ mod tests {
                 title: "First".into(),
                 outcome: "First outcome".into(),
                 repository: "pisct".into(),
-                specification_sections: vec!["P09-S09.2".into()],
+                specification_sections: vec![bound_specification_target_fixture()],
                 entry_conditions: vec!["Reviewed plan".into()],
                 exit_evidence: vec!["First verified".into()],
                 handoff: "Second".into(),
