@@ -80,10 +80,11 @@
 
 - Files/area: document search/read command inputs, `search.rs`, `read_output.rs`,
   `concise_output.rs`, MCP schema/help/tool registry, and exact focused document
-  unit/MCP/runtime-contract tests. Guarded edit command and `lifecycle.rs` routing
-  may change only when the fixed public state matrix exposes a C01-owned defect.
-  Do not edit prompt, renderer, sequence, event, replay, database-family,
-  dashboard, issue, or verification code.
+  unit/MCP/runtime-contract tests. The request-filter test and existing raw
+  concise-document conformance scenario own exact production-wire parity. Guarded
+  edit command and `lifecycle.rs` routing may change only when the fixed public
+  state matrix exposes a C01-owned defect. Do not edit prompt, renderer, sequence,
+  event, replay, database-family, dashboard, issue, or verification code.
 - Intended outcome: section search rows, outline rows, body frames, section-read
   requests, and continuations use lowercase UUIDv7 `section_id`; title rows use
   `outline`; outline rows expose parent UUID or `root`; numeric, heading, and body
@@ -110,7 +111,10 @@
     | direct-reopen draft | replace active section | body contains replaced content at new draft basis |
 
   - prove candidate-review immutability and stale, wrong-source, wrong-generation,
-    and numeric identities remain rejection paths rather than matrix successes.
+    and numeric identities remain rejection paths rather than matrix successes;
+  - prove test-built request deserialization rejects retired `locator` exactly as
+    production does, and prove the existing raw conformance scenario is RED while
+    it still sends that retired field.
 - Acceptance:
   - the exact P14-S03.1 grammars and field names are used with unchanged UTF-8,
     ordering, counted-body, paging, continuation integrity, and byte accounting;
@@ -122,7 +126,9 @@
   - returning an unpublished session produces a usable next planning prompt;
     candidate review stays immutable and exact accepted retries stay deterministic;
   - schemas/help and runtime contract retain exactly 28 operation names, expose no
-    second selector, and add no C02-owned receipt or renderer field.
+    second selector, and add no C02-owned receipt or renderer field;
+  - direct, test-built, and raw release-transport requests share the exact
+    `section_id` wire contract with no test-only alias or legacy fixture.
 - Exact commands:
   - `cargo test --offline --locked document`
   - `cargo test --offline --locked read_output`
@@ -132,7 +138,9 @@
   - `cargo test --offline --locked mcp_tests::document_tools`
   - `cargo test --offline --locked mcp_tests::planning_session`
   - `cargo test --offline --locked mcp_tests::router_schema`
+  - `cargo test --offline --locked document_search_wire_input_rejects_legacy_locator`
   - `cargo test --offline --locked --test coordination_runtime_contract`
+  - `cargo test --offline --locked --test mcp_conformance concise_document_evidence_transport`
   - `cargo fmt --check`
 - Dependencies: reviewed specification and sequence only.
 - Intended commit: `feat(coordination)!: expose stable section selectors` with a
@@ -154,12 +162,14 @@ cargo test --offline --locked planning_session
 cargo test --offline --locked direct_reopen
 cargo test --offline --locked mcp_tests::document_tools
 cargo test --offline --locked mcp_tests::router_schema
+cargo test --offline --locked document_search_wire_input_rejects_legacy_locator
 cargo test --offline --locked --test coordination_runtime_contract
+cargo test --offline --locked --test mcp_conformance concise_document_evidence_transport
 cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
 cargo build --offline --locked --release --bin pisct-mcp
 git diff --check 3d3f0afa45b132e846de3dccdc74367a1bb7c528..HEAD
 pisct_c01_paths=$(git diff --name-only 3d3f0afa45b132e846de3dccdc74367a1bb7c528..HEAD) || exit 1
-pisct_c01_disallowed=$(printf '%s\n' "$pisct_c01_paths" | rg -v '^(plans/(cycles/p14-mcp-operability-corrections-c01-operable-coordination-surface|sequences/p14-mcp-operability-corrections)\.md|src/coordination/(command_boundary|concise_output|document|document_tests|direct_reopen_tests|lifecycle|mcp|read_output|role|search|tests|tool_registry)\.rs|src/coordination/mcp_tests/(document_tools|planning_session|router_schema)\.rs|tests/coordination_runtime_contract\.rs)$')
+pisct_c01_disallowed=$(printf '%s\n' "$pisct_c01_paths" | rg -v '^(plans/(cycles/p14-mcp-operability-corrections-c01-operable-coordination-surface|sequences/p14-mcp-operability-corrections)\.md|src/coordination/(command_boundary|concise_output|document|document_tests|direct_reopen_tests|lifecycle|mcp|mcp_filter_tests|read_output|role|search|tests|tool_registry)\.rs|src/coordination/mcp_tests/(document_tools|planning_session|router_schema)\.rs|tests/(coordination_runtime_contract|conformance/scenarios)\.rs)$')
 pisct_c01_inventory_status=$?
 test "$pisct_c01_inventory_status" -eq 0 -o "$pisct_c01_inventory_status" -eq 1
 test -z "$pisct_c01_disallowed"
