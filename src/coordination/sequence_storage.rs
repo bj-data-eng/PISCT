@@ -279,13 +279,15 @@ pub(super) async fn validate_sequence_ledger_read_only(
         let sequence_path = HierarchyPath::parse(&sequence)
             .map_err(LifecycleError::from)
             .map_err(as_corrupt)?;
-        let actual = projection_bytes_for_authority(
-            connection,
-            Some((&workspace_id, &sequence_path)),
-            &state,
-        )
-        .await
-        .map_err(as_corrupt)?;
+        let actual = if scoped.iter().any(|event| event.kind == "reopened") {
+            projection_bytes_for_sequence(connection, &workspace_id, &sequence_path)
+                .await
+                .map_err(as_corrupt)?
+        } else {
+            projection_bytes_for_authority(connection, Some((&workspace_id, &sequence_path)))
+                .await
+                .map_err(as_corrupt)?
+        };
         if expected != actual {
             return Err(corrupt(0, "sequence authority and projection differ"));
         }
@@ -303,9 +305,11 @@ pub(super) async fn validated_current_graph(
     let events = read_sequence_events(connection, workspace_id, sequence_path).await?;
     let state = reduce_events(&events)?;
     let expected = projection_bytes_from_state(&state)?;
-    let actual =
-        projection_bytes_for_authority(connection, Some((workspace_id, sequence_path)), &state)
-            .await?;
+    let actual = if events.iter().any(|event| event.kind == "reopened") {
+        projection_bytes_for_sequence(connection, workspace_id, sequence_path).await?
+    } else {
+        projection_bytes_for_authority(connection, Some((workspace_id, sequence_path))).await?
+    };
     if expected != actual {
         return Err(LifecycleError::Corrupt(
             "sequence authority and projection differ".into(),
@@ -834,7 +838,7 @@ pub(super) async fn insert_frozen_candidate(
         &candidate.edges,
     );
     candidate.validate(&expected)?;
-    let graph = validated_graph_at_generation(
+    let graph = validated_current_graph(
         connection,
         workspace_id,
         &candidate.sequence_path,
@@ -2076,22 +2080,21 @@ async fn projection_bytes_for_sequence(
 async fn projection_bytes_for_authority(
     connection: &Connection,
     scope: Option<(&WorkspaceId, &HierarchyPath)>,
-    state: &ReducedSequenceState,
 ) -> Result<Vec<u8>, LifecycleError> {
-    projection_bytes_scoped_with_materialization_normalization(connection, scope, Some(state)).await
+    projection_bytes_scoped_with_materialization_normalization(connection, scope, true).await
 }
 
 async fn projection_bytes_scoped(
     connection: &Connection,
     scope: Option<(&WorkspaceId, &HierarchyPath)>,
 ) -> Result<Vec<u8>, LifecycleError> {
-    projection_bytes_scoped_with_materialization_normalization(connection, scope, None).await
+    projection_bytes_scoped_with_materialization_normalization(connection, scope, false).await
 }
 
 async fn projection_bytes_scoped_with_materialization_normalization(
     connection: &Connection,
     scope: Option<(&WorkspaceId, &HierarchyPath)>,
-    authority: Option<&ReducedSequenceState>,
+    normalize_materializations: bool,
 ) -> Result<Vec<u8>, LifecycleError> {
     let mut graphs = Vec::new();
     let (sql, values) = projection_query(
@@ -2114,41 +2117,46 @@ async fn projection_bytes_scoped_with_materialization_normalization(
         }));
     }
     let mut declarations = Vec::new();
-    let declaration_query = "SELECT workspace_id, sequence_path, cycle_path, declaration_json,
+    let declaration_query = if normalize_materializations {
+        "SELECT declaration.workspace_id, declaration.sequence_path,
+                declaration.cycle_path, declaration.declaration_json,
+                CASE declaration.status WHEN 'materialized' THEN 'declared'
+                     ELSE declaration.status END,
+                declaration.sequence_generation, declaration.sequence_digest,
+                CASE declaration.status WHEN 'materialized' THEN NULL
+                     ELSE declaration.materialized_cycle_generation END,
+                CASE declaration.status WHEN 'materialized' THEN NULL
+                     ELSE declaration.publication_basis_json END,
+                CASE declaration.status WHEN 'materialized' THEN (
+                    SELECT event.sequence FROM coordination_sequence_events event
+                    WHERE event.workspace_id = declaration.workspace_id
+                      AND event.sequence_path = declaration.sequence_path
+                      AND event.generation = declaration.sequence_generation
+                      AND event.sequence_digest = declaration.sequence_digest
+                    LIMIT 1
+                ) ELSE declaration.last_event_sequence END
+         FROM coordination_sequence_declaration_projection declaration"
+    } else {
+        "SELECT workspace_id, sequence_path, cycle_path, declaration_json,
                 status, sequence_generation, sequence_digest,
                 materialized_cycle_generation, publication_basis_json,
                 last_event_sequence
-         FROM coordination_sequence_declaration_projection";
+         FROM coordination_sequence_declaration_projection"
+    };
     let (sql, values) = projection_query(declaration_query, "workspace_id, cycle_path", scope);
     let mut rows = connection.sql_query(&sql, values).await?;
     while let Some(row) = rows.next().await? {
-        let workspace_id = row.get::<String>(0)?;
-        let cycle_path = row.get::<String>(2)?;
-        let mut status = row.get::<String>(4)?;
-        let mut materialized_cycle_generation = row.get::<Option<i64>>(7)?;
-        let mut publication_basis_json = row.get::<Option<String>>(8)?;
-        let mut last_event_sequence = row.get::<i64>(9)?;
-        let key = format!("{workspace_id}\u{0}{cycle_path}");
-        if status == "materialized"
-            && let Some(expected) = authority.and_then(|state| state.declarations.get(&key))
-            && expected.status == "declared"
-        {
-            status = "declared".into();
-            materialized_cycle_generation = None;
-            publication_basis_json = None;
-            last_event_sequence = to_i64(expected.last_event_sequence)?;
-        }
         declarations.push(serde_json::json!({
-            "workspace_id": workspace_id,
+            "workspace_id": row.get::<String>(0)?,
             "sequence_path": row.get::<String>(1)?,
-            "cycle_path": cycle_path,
+            "cycle_path": row.get::<String>(2)?,
             "declaration_json": row.get::<String>(3)?,
-            "status": status,
+            "status": row.get::<String>(4)?,
             "sequence_generation": row.get::<i64>(5)?,
             "sequence_digest": row.get::<String>(6)?,
-            "materialized_cycle_generation": materialized_cycle_generation,
-            "publication_basis_json": publication_basis_json,
-            "last_event_sequence": last_event_sequence,
+            "materialized_cycle_generation": row.get::<Option<i64>>(7)?,
+            "publication_basis_json": row.get::<Option<String>>(8)?,
+            "last_event_sequence": row.get::<i64>(9)?,
         }));
     }
     let mut edges = Vec::new();
@@ -2247,7 +2255,7 @@ async fn validate_candidate_projection(
         let workspace_id = WorkspaceId::parse(workspace_id)
             .map_err(LifecycleError::from)
             .map_err(as_corrupt)?;
-        let graph = validated_graph_at_generation(
+        let graph = validated_current_graph(
             connection,
             &workspace_id,
             &candidate.sequence_path,
@@ -2263,44 +2271,6 @@ async fn validate_candidate_projection(
         }
     }
     Ok(())
-}
-
-async fn validated_graph_at_generation(
-    connection: &Connection,
-    workspace_id: &WorkspaceId,
-    sequence_path: &HierarchyPath,
-    generation: u64,
-) -> Result<ValidatedSequenceGraph, LifecycleError> {
-    let events = read_sequence_events(connection, workspace_id, sequence_path).await?;
-    if events.is_empty() {
-        return Ok(ValidatedSequenceGraph {
-            generation: 0,
-            sequence_digest: String::new(),
-            declarations: Vec::new(),
-            edges: Vec::new(),
-        });
-    }
-    let event_index = events
-        .iter()
-        .position(|event| event.generation == generation)
-        .ok_or_else(|| {
-            LifecycleError::Corrupt(
-                "frozen sequence candidate has no typed draft authority generation".into(),
-            )
-        })?;
-    let state = reduce_events(&events[..=event_index])?;
-    let graph_key = format!("{}\u{0}{}", workspace_id, sequence_path);
-    let graph = state.graphs.get(&graph_key).ok_or_else(|| {
-        LifecycleError::Corrupt(
-            "frozen sequence candidate has no typed draft authority at publication".into(),
-        )
-    })?;
-    Ok(ValidatedSequenceGraph {
-        generation: graph.generation,
-        sequence_digest: graph.sequence_digest.clone(),
-        declarations: graph.declarations.clone(),
-        edges: graph.edges.clone(),
-    })
 }
 
 fn projection_query(
