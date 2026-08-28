@@ -663,12 +663,29 @@ fn run_concise_document_evidence_transport() {
     let first_row = first_search_text.lines().next().expect("first search row");
     let mut columns = first_row.splitn(3, ' ');
     let source_token = columns.next().expect("search source");
-    let locator = columns.next().expect("search locator");
+    let section_id = columns.next().expect("search section_id");
+    let parsed_section_id = uuid::Uuid::parse_str(section_id).expect("canonical search section_id");
+    scenario_assert_eq!(scenario, parsed_section_id.get_version_num(), 7);
+    scenario_assert_eq!(scenario, parsed_section_id.to_string(), section_id);
     let draft_source = draft_source_from_token(source_token).expect("copyable draft source");
+    let legacy_locator = scenario
+        .call_rejected(
+            "document_read",
+            json!({
+                "selection": {
+                    "kind": "sections",
+                    "items": [{"source": draft_source.clone(), "locator": section_id}]
+                },
+                "limit": 1
+            }),
+        )
+        .expect("legacy locator selector is rejected");
+    require_tool_failure(&scenario, &legacy_locator, "invalid_input", false)
+        .expect("legacy locator failure");
     let read_request = json!({
         "selection": {
             "kind": "sections",
-            "items": [{"source": draft_source, "locator": locator}]
+            "items": [{"source": draft_source, "section_id": section_id}]
         },
         "limit": 1
     });
@@ -709,7 +726,7 @@ fn run_concise_document_evidence_transport() {
             "kind": "sections",
             "items": [{
                 "source": {"kind": "revision", "revision_path": "P01/V01"},
-                "locator": locator
+                "section_id": section_id
             }]
         },
         "limit": 1
@@ -772,8 +789,8 @@ fn run_concise_document_evidence_transport() {
                 "selection": {
                     "kind": "sections",
                     "items": [
-                        {"source": {"kind": "revision", "revision_path": "P01/V01"}, "locator": locator},
-                        {"source": {"kind": "revision", "revision_path": "P01/V01"}, "locator": locator}
+                        {"source": {"kind": "revision", "revision_path": "P01/V01"}, "section_id": section_id},
+                        {"source": {"kind": "revision", "revision_path": "P01/V01"}, "section_id": section_id}
                     ]
                 },
                 "limit": 2
@@ -781,13 +798,13 @@ fn run_concise_document_evidence_transport() {
             "invalid_input",
         ),
         (
-            "missing locator",
+            "missing section_id",
             json!({
                 "selection": {
                     "kind": "sections",
                     "items": [{
                         "source": {"kind": "revision", "revision_path": "P01/V01"},
-                        "locator": "9999"
+                        "section_id": "00000000-0000-7000-8000-000000000099"
                     }]
                 },
                 "limit": 1
@@ -821,6 +838,43 @@ fn run_concise_document_evidence_transport() {
             }),
         )
         .expect("bounded response limit fixture");
+    let oversized_search = scenario
+        .call(
+            "document_search",
+            json!({
+                "basis": {"kind": "drafts", "scope": "P01"},
+                "scope": "P01",
+                "query": {"kind": "literal", "value": "response-too-large-marker"},
+                "fields": ["body"],
+                "section_kinds": null,
+                "archived": "exclude",
+                "limit": 1
+            }),
+        )
+        .expect("oversized section public selector");
+    let oversized_search_text = response_text(
+        &scenario,
+        &oversized_search,
+        "oversized section document_search",
+    )
+    .expect("oversized section search text");
+    let oversized_row = oversized_search_text
+        .lines()
+        .next()
+        .expect("oversized section search row");
+    let mut oversized_columns = oversized_row.splitn(3, ' ');
+    oversized_columns.next().expect("oversized section source");
+    let oversized_section_id = oversized_columns
+        .next()
+        .expect("oversized section section_id");
+    let parsed_oversized_section_id =
+        uuid::Uuid::parse_str(oversized_section_id).expect("canonical oversized section_id");
+    scenario_assert_eq!(scenario, parsed_oversized_section_id.get_version_num(), 7);
+    scenario_assert_eq!(
+        scenario,
+        parsed_oversized_section_id.to_string(),
+        oversized_section_id
+    );
     for index in 0_u32..7 {
         let broad_body = format!("query-too-broad-marker-{index} {}", "x".repeat(1_100_000));
         scenario
@@ -877,7 +931,7 @@ fn run_concise_document_evidence_transport() {
                     "kind": "sections",
                     "items": [{
                         "source": {"kind": "revision", "revision_path": "P01/V02"},
-                        "locator": "04"
+                        "section_id": oversized_section_id
                     }]
                 },
                 "limit": 1
