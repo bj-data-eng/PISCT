@@ -38,7 +38,10 @@ P14 corrects:
 - millisecond-scale local command completion without retained locks after client
   timeout or cancellation; and
 - workspace-scoped section identity that permits the same immutable planning
-  packet in distinct authorized workspaces without cross-workspace collision.
+  packet in distinct authorized workspaces without cross-workspace collision;
+  and
+- repository check applicability that keeps the complete Rust suite at the
+  initiative gate instead of applying it to every task and cycle.
 
 P14 does not change path grammar, add or rename MCP operations, grant reviewers
 write authority, weaken stale guards, retain numbered document-section selectors,
@@ -79,6 +82,7 @@ corrections, and tracked smoke-fixture baseline.
 | `P14-D14` | open | `admin_import` for a missing source path returned retryable `backend_error` with an operating-system message. | Missing, malformed, wrong-kind, or unreadable import inputs return closed input-specific errors; only genuinely transient storage/runtime failures are retryable backend errors. | Automation cannot distinguish a corrected request from a retry and receives an unstable host diagnostic as the public contract. |
 | `P14-D15` | open | After two reviewed cycles were materialized and their cycle documents were legitimately edited, restarting the exact release server rejected durable event 29 as `corrupt_ledger: materialized cycle entity or document diverges`. | Every accepted event sequence reopens and rebuilds deterministically after later valid mutations. Historical materialization validation distinguishes immutable entity identity from the document's legitimate later generation and sequence. | Accepted coordination state is usable only for the lifetime of one process; a restart converts ordinary planning progress into an unrecoverable ledger-admission failure. |
 | `P14-D16` | open | The required all-targets gate imports the same canonical packet into two distinct authorized workspaces and deterministically fails `UNIQUE constraint failed: coordination_document_sections.section_id`. The v11 table makes `section_id` process-global even though every selector and parent/document check is request-workspace scoped. | A section UUID identifies one logical section within one document lineage. The same UUID is preserved between that lineage's mutable document and immutable revisions and may occur independently in distinct workspaces; reuse by a different document lineage in the same workspace fails closed. Every lookup binds the workspace and expected mutable-document or revision source. | A valid multi-workspace import crashes three existing isolation tests and blocks every configured task/cycle gate after C02. The schema correction requires a fresh v12 family with no migration or alias. |
+| `P14-D17` | open | The accepted P13 verification model and current public docs assign exact RED/GREEN to `task_focused`, affected unit/integration coverage to `cycle_unit`, and the complete repository gate to `initiative_full`, but `.pisct/checks.json` assigns `rust-test-all-targets` to all three profiles. | The complete all-targets suite is selected only by `initiative_full`. Reviewed task plans name exact focused tests, reviewed cycle plans name affected unit and necessary integration tests, and their ordinary format/Clippy/Git checks remain registered at those profiles. | Independent D16 and C04 defects mutually block each other's task/cycle all-targets gate even though each focused correction is green. The overbroad configuration defeats lifecycle test tiers and makes narrow serial correction cycles impossible to close. |
 
 ### P14-S02.1 Reproduction details
 
@@ -199,12 +203,22 @@ workspace and source-document authority. The failed C04-T1 patch was committed a
 `c91af76` so this schema correction can receive its own reviewed cycle before C04
 resumes. Neither commit is accepted C04 implementation evidence.
 
-`P14-C11` owns only D16: workspace-scoped section identity and the fresh v12
-family. It is the immediate post-C02 corrective cycle and a technical gate
-prerequisite for every later P14 cycle because the configured all-targets check
-cannot close while D16 remains. C03 and C04 stay paused until C11 is published
-and remotely read back. This ordering does not merge D16 into either cycle or
-create a semantic dependency between their planning-mutation and replay work.
+`P14-C12` owns only D17 and is the immediate post-C02 check-policy correction.
+`P14-C11` then owns only D16: workspace-scoped section identity and the fresh v12
+family. C03 and C04 stay paused until C11 is published and remotely read back.
+This ordering does not merge D16 into either cycle or create a semantic dependency
+between their planning-mutation and replay work; it restores the declared gate
+tier so each narrow cycle can prove its own affected boundary before the eventual
+initiative-wide composition gate.
+
+For `P14-D17`, C11-T1 made all three D16 regressions green, then the configured
+task gate reached four already-isolated C04 direct-reopen failures. Reversing the
+order cannot help: the unchanged D16 failures block C04's same all-targets task
+gate. The deadlock is created by check applicability, not either correction.
+P13-S03.2 and the repository's `docs/how-to.md` and `docs/explanation.md` already
+define the intended lifecycle tiers. `P14-C12` therefore corrects only the
+repository check-policy profile membership before C11 resumes; it neither waives
+nor repairs any test failure.
 
 The plane issue UUIDs created during diagnosis are trace evidence:
 
@@ -579,6 +593,16 @@ check applies, the verifier records why and returns gate-satisfying
 `incomplete` with those exact omissions. Empty omissions and zero required
 checks cannot produce `incomplete`.
 
+Repository check applicability follows the declared lifecycle tiers. The exact
+task RED/GREEN commands come from the reviewed task packet; the affected unit and
+necessary integration commands come from the reviewed cycle packet. Registered
+format, required Clippy, and Git-integrity checks remain applicable at those
+boundaries. The repository-wide `cargo test --offline --locked --all-targets`
+check belongs only to `initiative_full`, alongside the other complete-gate
+backstops. Removing it from task and cycle profiles is not a waiver: every named
+focused/affected command remains mandatory, and the initiative full gate must
+eventually compose all corrections without exclusions.
+
 Stale generations, cursors, contexts, and retry tokens use retryable stale-state
 errors with exact current-inspection recovery. Authority errors identify a real
 scope, role, repository, or capability violation and are nonretryable until
@@ -659,6 +683,8 @@ project finalization under existing versioning authority.
 | missing, duplicate, or invalid shipped profile source | PISCT plugin validation fails closed | none |
 | wrong-role verification call | role error before check selection | none |
 | correct role with no applicable checks | explicit gate-satisfying not-applicable evidence | evidence only as owned by that boundary |
+| task or cycle verification policy selection | exact plan-owned focused/affected tests plus registered ordinary boundary checks; no repository-wide all-targets selection | evidence only |
+| initiative verification policy selection | complete repository all-targets check selected | evidence only |
 | stale allocation cursor | retryable stale result with inspect/retry recovery | none |
 | missing import source | closed missing-input error | none |
 | cancelled request while waiting or mutating | rollback, owned-process cleanup, all guards released | none retained |
@@ -704,6 +730,7 @@ Named proof obligations:
 - `shipped_pisct_profile_source_set_is_exact_and_valid`;
 - `unavailable_host_profile_dispatch_fails_without_generic_fallback`;
 - `verification_rejects_wrong_assignment_role`;
+- `repository_all_targets_check_is_initiative_only`;
 - `zero_applicable_checks_return_explicit_gate_satisfying_evidence`;
 - `stale_materialization_cursor_is_retryable_and_recoverable`;
 - `admin_import_classifies_missing_source_as_input_error`;
@@ -763,7 +790,8 @@ P14 is complete only when:
    document generations and exact current state without false corruption;
 14. server restart reopens durable state while in-session Codex transport rebind
    remains explicit external blocker `P14-EXT02` rather than PISCT-owned work;
-15. focused and complete repository gates required by the eventual cycle plans
-   pass without network acquisition; and
+15. task-focused and cycle-affected commands pass without network acquisition,
+   `rust-test-all-targets` is selected only by `initiative_full`, and the final
+   complete repository gate passes without exclusions; and
 16. installed skills, `no-mcp/`, unrelated plans, dependencies, features, MSRV,
    versions, migrations, and public Rust front-door ownership remain unchanged.
