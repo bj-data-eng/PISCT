@@ -1755,6 +1755,29 @@ async fn router_schemas_are_inlined_closed_and_truthfully_annotated() {
 
 #[tokio::test]
 async fn document_schemas_and_help_expose_one_section_id_selector() {
+    fn object_schema_with_const_property<'a>(
+        value: &'a serde_json::Value,
+        property: &str,
+        expected: &str,
+    ) -> Option<&'a serde_json::Value> {
+        if value
+            .pointer(&format!("/properties/{property}/const"))
+            .and_then(serde_json::Value::as_str)
+            == Some(expected)
+        {
+            return Some(value);
+        }
+        match value {
+            serde_json::Value::Object(object) => object
+                .values()
+                .find_map(|nested| object_schema_with_const_property(nested, property, expected)),
+            serde_json::Value::Array(values) => values
+                .iter()
+                .find_map(|nested| object_schema_with_const_property(nested, property, expected)),
+            _ => None,
+        }
+    }
+
     let service = provenance_bound_test_service().await;
     for name in ["document_read", "document_search"] {
         let route = service
@@ -1788,6 +1811,21 @@ async fn document_schemas_and_help_expose_one_section_id_selector() {
         .map
         .get("coordinator_edit")
         .expect("coordinator_edit route");
+    let input = serde_json::Value::Object(edit.attr.input_schema.as_ref().clone());
+    let insert = object_schema_with_const_property(&input, "operation", "insert")
+        .expect("closed insert operation schema");
+    assert_eq!(
+        object_property_names(insert),
+        BTreeSet::from([
+            "body",
+            "heading",
+            "operation",
+            "ordinal",
+            "parent_section_id",
+            "section_kind",
+        ]),
+        "clients cannot choose an inserted section UUID"
+    );
     let output = serde_json::Value::Object(
         edit.attr
             .output_schema
@@ -1796,12 +1834,26 @@ async fn document_schemas_and_help_expose_one_section_id_selector() {
             .as_ref()
             .clone(),
     );
-    assert!(
-        !serde_json::to_string(&output)
-            .expect("coordinator_edit output JSON")
-            .contains("section_receipt"),
-        "C01 must not add C02-owned edit receipt fields"
+    assert_closed_schema(&output, "coordinator_edit");
+    let document_receipt = object_schema_with_property(&output, "section_receipts")
+        .expect("binding-ready document receipt schema");
+    assert_eq!(document_receipt["additionalProperties"], false);
+    assert!(required_property_names(document_receipt).contains("section_receipts"));
+    assert_eq!(
+        document_receipt["properties"]["section_receipts"]["maxItems"],
+        128
     );
+    let section_receipt = object_schema_with_property(document_receipt, "section_id")
+        .expect("closed section receipt schema");
+    assert_eq!(
+        object_property_names(section_receipt),
+        BTreeSet::from(["generation", "path", "section_id"])
+    );
+    assert_eq!(
+        required_property_names(section_receipt),
+        object_property_names(section_receipt)
+    );
+    assert_eq!(section_receipt["additionalProperties"], false);
 }
 
 #[tokio::test]

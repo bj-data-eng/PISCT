@@ -384,6 +384,10 @@ impl DocumentEditBatch {
             operations,
         })
     }
+
+    pub(super) fn operations(&self) -> &[DocumentEditOperation] {
+        &self.operations
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

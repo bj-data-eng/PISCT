@@ -27,10 +27,11 @@ use super::{
     review_status::ReviewStatusError,
     role::{
         CoordinatorEditRequest, CoordinatorEditResult, DependencyEditInput,
-        DocumentBodyContinuationInput, DocumentEditInput, DocumentReadContinuationInput,
-        DocumentReadInput, DocumentReadItemInput, DocumentReadRequest, DocumentReadSelectionInput,
-        DocumentReadView, DocumentSearchArchivedInput, DocumentSearchBasisInput,
-        DocumentSearchInput, DocumentSearchQueryInput, DocumentSearchView, DocumentSourceInput,
+        DocumentBodyContinuationInput, DocumentEditInput, DocumentEditResult,
+        DocumentReadContinuationInput, DocumentReadInput, DocumentReadItemInput,
+        DocumentReadRequest, DocumentReadSelectionInput, DocumentReadView,
+        DocumentSearchArchivedInput, DocumentSearchBasisInput, DocumentSearchInput,
+        DocumentSearchQueryInput, DocumentSearchView, DocumentSectionReceipt, DocumentSourceInput,
         DocumentView, GitEvidenceContinuationInput, GitEvidenceReadView, GitEvidenceRequest,
         OperationResult, ReviewPageInput, SectionKindInput, StatusRequest, StatusView,
         control_contract::{
@@ -1623,19 +1624,25 @@ impl CoordinationCommandBoundary {
             }
             (None, true) => unreachable!("empty edit batch rejected before normalization"),
         }
+        let section_receipts = document_command.as_ref().map_or_else(Vec::new, |command| {
+            document_section_receipts(command, &path, expected_generation + 1)
+        });
         let cursor = self
             .store
             .workspace_cursor(workspace_id)
             .await
             .map_err(tool_error)?;
-        Ok(OperationResult {
-            path: path.to_string(),
-            operation: "coordinator_edit".into(),
-            workspace_cursor: cursor,
-            context_digest: None,
-            detail: "typed edit applied".into(),
-            review_report: None,
-            publication_preparation: None,
+        Ok(DocumentEditResult {
+            result: OperationResult {
+                path: path.to_string(),
+                operation: "coordinator_edit".into(),
+                workspace_cursor: cursor,
+                context_digest: None,
+                detail: "typed edit applied".into(),
+                review_report: None,
+                publication_preparation: None,
+            },
+            section_receipts,
         }
         .into())
     }
@@ -2099,6 +2106,32 @@ impl CoordinationCommandBoundary {
             return Err(invalid("canonical project path is not registered"));
         }
         Ok(())
+    }
+}
+
+pub(super) fn document_section_receipts(
+    command: &NormalizedCommand,
+    path: &HierarchyPath,
+    generation: u64,
+) -> Vec<DocumentSectionReceipt> {
+    match command {
+        NormalizedCommand::EditDocument(command) => command
+            .batch()
+            .operations()
+            .iter()
+            .map(|operation| DocumentSectionReceipt {
+                path: path.to_string(),
+                section_id: match operation {
+                    DocumentEditOperation::Insert { section_id, .. }
+                    | DocumentEditOperation::Replace { section_id, .. }
+                    | DocumentEditOperation::Move { section_id, .. }
+                    | DocumentEditOperation::Archive { section_id }
+                    | DocumentEditOperation::Restore { section_id } => section_id.to_string(),
+                },
+                generation,
+            })
+            .collect(),
+        _ => Vec::new(),
     }
 }
 

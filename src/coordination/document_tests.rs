@@ -1,4 +1,5 @@
 use super::bootstrap_tests::{canonical_projects, import_entry, strict_packet};
+use super::command_boundary::{CoordinationCommandBoundary, document_section_receipts};
 use super::document::{
     ClosedDocumentReadItem, ClosedDocumentReadLocator, ClosedDocumentReadRequest,
     ClosedDocumentReadSelection, ClosedDocumentReadSource, DocumentDraft, DocumentEditBatch,
@@ -12,7 +13,10 @@ use super::domain::{
 };
 use super::path::{HierarchyPath, RevisionPath};
 use super::planning_store::load_revision_by_path;
-use super::role::{DocumentSearchArchivedInput, DocumentSearchFieldInput, DocumentSourceInput};
+use super::role::{
+    CoordinatorEditRequest, CoordinatorEditResult, DocumentEditInput, DocumentSearchArchivedInput,
+    DocumentSearchFieldInput, DocumentSourceInput, SectionKindInput,
+};
 use super::search::{
     ClosedDocumentSearchBasis, ClosedDocumentSearchRequest, DocumentSearchRequest,
     SectionDocumentSelector, SectionReadRequest,
@@ -20,6 +24,204 @@ use super::search::{
 use super::store::{CoordinationStore, CoordinationStoreError};
 use super::transaction_boundary::StoreSql as _;
 use turso::Value;
+
+#[tokio::test]
+async fn section_insert_receipt_supplies_sequence_binding_identity() {
+    let (store, workspace_id) = store_with_project().await;
+    let result = CoordinationCommandBoundary::new(store.clone())
+        .edit_in_workspace(
+            &workspace_id,
+            CoordinatorEditRequest {
+                path: "P02".into(),
+                planning_session: None,
+                expected_generation: 0,
+                document_operations: vec![
+                    insert_input(None, 1, "First", "First body"),
+                    insert_input(None, 2, "Second", "Second body"),
+                ],
+                dependency_operations: Vec::new(),
+                sequence_operations: Vec::new(),
+                expected_workspace_cursor: None,
+            },
+        )
+        .await
+        .expect("insert document sections");
+    let receipt = document_receipt_json(&result);
+    let section_receipts = receipt["section_receipts"]
+        .as_array()
+        .expect("binding-ready section receipts");
+    assert_eq!(section_receipts.len(), 2);
+
+    let draft = store
+        .read_document(&workspace_id, &path("P02"), 0, 10, 1024)
+        .await
+        .expect("inserted draft");
+    let draft_ids = draft
+        .sections()
+        .iter()
+        .map(|section| section.section_id().to_string())
+        .collect::<Vec<_>>();
+    for (index, section_receipt) in section_receipts.iter().enumerate() {
+        assert_eq!(section_receipt["path"], "P02");
+        assert_eq!(section_receipt["generation"], 1);
+        assert_eq!(section_receipt["section_id"], draft_ids[index]);
+        assert_eq!(
+            section_receipt
+                .as_object()
+                .expect("closed section receipt")
+                .len(),
+            3
+        );
+    }
+}
+
+#[tokio::test]
+async fn document_mutation_receipts_preserve_operation_order_and_retry_identity() {
+    let (store, workspace_id) = store_with_project().await;
+    let boundary = CoordinationCommandBoundary::new(store.clone());
+    boundary
+        .edit_in_workspace(
+            &workspace_id,
+            CoordinatorEditRequest {
+                path: "P02".into(),
+                planning_session: None,
+                expected_generation: 0,
+                document_operations: vec![
+                    insert_input(None, 1, "Root", "Root body"),
+                    insert_input(None, 2, "Child", "Child body"),
+                ],
+                dependency_operations: Vec::new(),
+                sequence_operations: Vec::new(),
+                expected_workspace_cursor: None,
+            },
+        )
+        .await
+        .expect("insert receipt fixture");
+    let draft = store
+        .read_document(&workspace_id, &path("P02"), 0, 10, 1024)
+        .await
+        .expect("receipt fixture draft");
+    let root = draft.sections()[0].section_id().to_string();
+    let child = draft.sections()[1].section_id().to_string();
+
+    let result = boundary
+        .edit_in_workspace(
+            &workspace_id,
+            CoordinatorEditRequest {
+                path: "P02".into(),
+                planning_session: None,
+                expected_generation: 1,
+                document_operations: vec![
+                    DocumentEditInput::Replace {
+                        section_id: root.clone(),
+                        heading: "Replaced root".into(),
+                        body: "Replacement".into(),
+                        section_kind: SectionKindInput::Evidence,
+                    },
+                    DocumentEditInput::Move {
+                        section_id: child.clone(),
+                        parent_section_id: Some(root.clone()),
+                        ordinal: 1,
+                    },
+                    DocumentEditInput::Archive {
+                        section_id: root.clone(),
+                    },
+                    DocumentEditInput::Restore {
+                        section_id: root.clone(),
+                        parent_section_id: None,
+                        ordinal: 1,
+                    },
+                ],
+                dependency_operations: Vec::new(),
+                sequence_operations: Vec::new(),
+                expected_workspace_cursor: None,
+            },
+        )
+        .await
+        .expect("replace, move, archive, and restore");
+    let receipt = document_receipt_json(&result);
+    let actual = receipt["section_receipts"]
+        .as_array()
+        .expect("operation receipts")
+        .iter()
+        .map(|item| {
+            (
+                item["path"].as_str().expect("receipt path"),
+                item["section_id"].as_str().expect("receipt section"),
+                item["generation"].as_u64().expect("receipt generation"),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actual,
+        vec![
+            ("P02", root.as_str(), 2),
+            ("P02", child.as_str(), 2),
+            ("P02", root.as_str(), 2),
+            ("P02", root.as_str(), 2),
+        ]
+    );
+    let first_encoding = serde_json::to_vec(&result).expect("first receipt encoding");
+    let retry_encoding = serde_json::to_vec(&result).expect("retry receipt encoding");
+    assert_eq!(retry_encoding, first_encoding);
+
+    let retry_command = edit_command(
+        CommandId::generate(),
+        &workspace_id,
+        4,
+        "P02",
+        2,
+        vec![DocumentEditOperation::Replace {
+            section_id: SectionId::parse(root).expect("root section ID"),
+            content: SectionContent::new(
+                Title::normalize("Exact retry").expect("retry heading"),
+                Body::normalize("Exact retry body").expect("retry body"),
+                SectionKind::Evidence,
+            ),
+        }],
+    );
+    let first_receipts = document_section_receipts(&retry_command, &path("P02"), 3);
+    let first = store
+        .execute(&retry_command)
+        .await
+        .expect("first edit attempt");
+    let event_count = store.event_count().await.expect("first event count");
+    let retry = store
+        .execute(&retry_command)
+        .await
+        .expect("exact edit retry");
+    let retry_receipts = document_section_receipts(&retry_command, &path("P02"), 3);
+    assert_eq!(retry, first);
+    assert_eq!(
+        serde_json::to_vec(&retry_receipts).expect("retry receipt bytes"),
+        serde_json::to_vec(&first_receipts).expect("first receipt bytes")
+    );
+    assert_eq!(
+        store.event_count().await.expect("retry event count"),
+        event_count,
+        "exact retry wrote another event"
+    );
+}
+
+fn insert_input(
+    parent_section_id: Option<String>,
+    ordinal: u32,
+    heading: &str,
+    body: &str,
+) -> DocumentEditInput {
+    DocumentEditInput::Insert {
+        parent_section_id,
+        ordinal,
+        heading: heading.into(),
+        body: body.into(),
+        section_kind: SectionKindInput::Objective,
+    }
+}
+
+fn document_receipt_json(result: &CoordinatorEditResult) -> serde_json::Value {
+    assert!(matches!(result, CoordinatorEditResult::Document(_)));
+    serde_json::to_value(result).expect("document receipt JSON")
+}
 #[test]
 fn failed_multi_operation_edit_preserves_the_complete_draft() {
     let draft = DocumentDraft::empty(Title::normalize("Directive").expect("title"));

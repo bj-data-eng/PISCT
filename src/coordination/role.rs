@@ -2742,6 +2742,24 @@ pub struct OperationResult {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct DocumentSectionReceipt {
+    pub path: String,
+    pub section_id: String,
+    #[schemars(range(max = 9_223_372_036_854_775_807_u64))]
+    pub generation: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentEditResult {
+    #[serde(flatten)]
+    pub result: OperationResult,
+    #[schemars(length(max = 128))]
+    pub section_receipts: Vec<DocumentSectionReceipt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SequenceEditResult {
     pub operation: String,
     pub path: String,
@@ -2761,7 +2779,7 @@ pub struct SequenceEditResult {
 #[serde(untagged)]
 pub enum CoordinatorEditResult {
     Sequence(SequenceEditResult),
-    Document(OperationResult),
+    Document(DocumentEditResult),
 }
 
 impl From<SequenceEditResult> for CoordinatorEditResult {
@@ -2770,8 +2788,8 @@ impl From<SequenceEditResult> for CoordinatorEditResult {
     }
 }
 
-impl From<OperationResult> for CoordinatorEditResult {
-    fn from(result: OperationResult) -> Self {
+impl From<DocumentEditResult> for CoordinatorEditResult {
+    fn from(result: DocumentEditResult) -> Self {
         Self::Document(result)
     }
 }
