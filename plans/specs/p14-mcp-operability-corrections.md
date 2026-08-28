@@ -36,7 +36,9 @@ P14 corrects:
 - bounded verification behavior when a profile selects no configured checks;
 - retryable stale-state and input-specific administrative error semantics; and
 - millisecond-scale local command completion without retained locks after client
-  timeout or cancellation.
+  timeout or cancellation; and
+- workspace-scoped section identity that permits the same immutable planning
+  packet in distinct authorized workspaces without cross-workspace collision.
 
 P14 does not change path grammar, add or rename MCP operations, grant reviewers
 write authority, weaken stale guards, retain numbered document-section selectors,
@@ -76,6 +78,7 @@ corrections, and tracked smoke-fixture baseline.
 | `P14-D13` | open with external host blocker | A planning-session `coordinator_edit` containing a task dependency exceeded the 120-second transport timeout while the outer command held the global planning-transition mutex and the dependency primitive tried to reacquire it. Cancellation left the server future alive, later mutations queued indefinitely, and reads still returned in 17–28 ms. On an independent fresh database, the first document-only planning edit also failed to return within six seconds. Terminating the installed process left Codex's plugin transport closed rather than reconnecting in-session. | No edit path reacquires a non-reentrant guard it already owns or blocks on hidden background work. Local control meets the exact 500/750 ms deadlines, observes cancellation, rolls back, releases every guard, and permits later calls. A fresh server reopens durable state. In-session Codex transport rebind remains external blocker `P14-EXT02`. | A single schema-valid edit can permanently disable planning mutation and force an application restart; even an otherwise empty fresh plane cannot reliably author its first planning document. |
 | `P14-D14` | open | `admin_import` for a missing source path returned retryable `backend_error` with an operating-system message. | Missing, malformed, wrong-kind, or unreadable import inputs return closed input-specific errors; only genuinely transient storage/runtime failures are retryable backend errors. | Automation cannot distinguish a corrected request from a retry and receives an unstable host diagnostic as the public contract. |
 | `P14-D15` | open | After two reviewed cycles were materialized and their cycle documents were legitimately edited, restarting the exact release server rejected durable event 29 as `corrupt_ledger: materialized cycle entity or document diverges`. | Every accepted event sequence reopens and rebuilds deterministically after later valid mutations. Historical materialization validation distinguishes immutable entity identity from the document's legitimate later generation and sequence. | Accepted coordination state is usable only for the lifetime of one process; a restart converts ordinary planning progress into an unrecoverable ledger-admission failure. |
+| `P14-D16` | open | The required all-targets gate imports the same canonical packet into two distinct authorized workspaces and deterministically fails `UNIQUE constraint failed: coordination_document_sections.section_id`. The v11 table makes `section_id` process-global even though every selector and parent/document check is request-workspace scoped. | A section UUID identifies one logical section within one document lineage. The same UUID is preserved between that lineage's mutable document and immutable revisions and may occur independently in distinct workspaces; reuse by a different document lineage in the same workspace fails closed. Every lookup binds the workspace and expected mutable-document or revision source. | A valid multi-workspace import crashes three existing isolation tests and blocks every configured task/cycle gate after C02. The schema correction requires a fresh v12 family with no migration or alias. |
 
 ### P14-S02.1 Reproduction details
 
@@ -183,6 +186,26 @@ so restart validation compares final mutable projection state with an earlier
 event's initial state and falsely declares corruption. This is a replay/projection
 validation mismatch, not a SQLite failure.
 
+For `P14-D16`, C04's first required `cargo test --offline --locked --all-targets`
+gate passed 862 tests but failed three existing cross-workspace isolation tests.
+Each failure reproduces alone before C04 behavior and stops at
+`coordination_document_sections.section_id`. The strict bootstrap fixtures
+intentionally reuse one canonical packet across separate repositories/workspaces;
+the packet's immutable UUIDv7 section IDs are therefore equal while its workspace
+authority is distinct. `section_id TEXT PRIMARY KEY` is the only global boundary:
+document/revision selectors, parent validation, and public mutation already carry
+workspace and source-document authority. The failed C04-T1 patch was committed as
+`abc6c0acc5e9ae4161b69881817e21845e9f70f1` and reverted byte-for-byte at
+`c91af76` so this schema correction can receive its own reviewed cycle before C04
+resumes. Neither commit is accepted C04 implementation evidence.
+
+`P14-C11` owns only D16: workspace-scoped section identity and the fresh v12
+family. It is the immediate post-C02 corrective cycle and a technical gate
+prerequisite for every later P14 cycle because the configured all-targets check
+cannot close while D16 remains. C03 and C04 stay paused until C11 is published
+and remotely read back. This ordering does not merge D16 into either cycle or
+create a semantic dependency between their planning-mutation and replay work.
+
 The plane issue UUIDs created during diagnosis are trace evidence:
 
 - `01a046a0-47ae-7910-ae55-d3e9f3033cb0` for `P14-D01`;
@@ -274,6 +297,17 @@ response accounting charges each UUID and parent token. Page reduction, body
 chunking, and the one-MiB ceiling otherwise remain unchanged. Numeric locators,
 `S01`-style authored section labels, headings, and body text never identify a
 section.
+
+Section identity is scoped by the request-authorized workspace and owning
+document lineage. Import preserves the packet's canonical UUIDv7 bytes, so the
+same packet may carry the same `section_id` values in distinct workspaces without
+collision or cross-workspace visibility. Within one workspace, one section UUID
+may appear in the lineage's mutable document and every immutable revision derived
+from it, preserving the frozen target identity required by P14-S03.4; the UUID
+cannot be reused by a different document lineage. Every read, continuation,
+binding, parent lookup, edit, replay, and purge query includes the workspace and
+expected mutable-document or revision source guard rather than relying on
+process-global UUID uniqueness.
 
 ### P14-S03.2 Guard composition
 
@@ -579,17 +613,19 @@ catalog/contract digest and use the repository's breaking-commit convention.
 Plugin cachebuster/version synchronization remains project-finalization work;
 do not create a second output representation for compatibility.
 
-P14 introduces the exact next fresh database family
-`pisct:coordination:v11`. It stores typed draft bindings and frozen revision
-targets directly; no persisted declaration field accepts a legacy string label.
-There is no migration, compatibility decoder, alias, reset, or best-effort
-resolution. A v10, partial-v11, extra-object, or digest-mismatched store is
-rejected byte-preserved before MCP publication. The live P03 reproduction and
-all other v10 state remain evidence only and are not imported.
+P14's final exact fresh database family is `pisct:coordination:v12`. It retains
+v11 typed draft bindings and frozen revision targets, and replaces the v11
+process-global section primary key with workspace-scoped section identity. No
+persisted declaration field accepts a legacy string label. There is no migration,
+compatibility decoder, alias, reset, or best-effort resolution. A v10, v11,
+partial-v12, extra-object, or digest-mismatched store is rejected byte-preserved
+before MCP publication. The live P03 reproduction, intermediate v11 state, and
+all v10 state remain evidence only and are not imported.
 
 Append-only history, immutable candidates, replay, rebuild, retry, purge, and
-readback guarantees apply inside v11. Because a v11 server never admits v10
-records, legacy numeric/prose labels cannot reappear through status, dashboard,
+readback guarantees apply inside v12. Because a v12 server never admits v10 or
+v11 records, legacy numeric/prose labels and global-section-key assumptions cannot
+reappear through status, dashboard,
 candidate, available-cycle, generated-plan, or renderer paths. Dependencies,
 features, MSRV, public Rust front-door modules, and `unsafe` policy remain
 unchanged. Package/plugin version and cachebuster synchronization occurs only at
@@ -603,6 +639,9 @@ project finalization under existing versioning authority.
 | immutable revision read | canonical `section_id` selector; immutable source remains read-only | none |
 | edit with current returned ID and guards | new draft generation/receipt | one atomic batch |
 | edit with numeric label, malformed ID, archived/stale ID, or wrong project/generation | closed specific error | none |
+| same canonical packet imported into distinct authorized workspaces | both imports preserve the same UUID bytes under separate workspace authority | one atomic batch per workspace |
+| same section identity in one lineage's mutable document and derived immutable revisions | identity preserved; each access binds the expected mutable-document or revision source | only the authorized revision/publication write |
+| duplicate section identity in a different document lineage within one workspace | closed lineage/identity collision | none from rejected import/edit |
 | sequence declaration with current project-local section targets | declaration stores typed targets; publication freezes revision targets | one atomic batch |
 | sequence declaration with prose, missing, archived, duplicate, stale, or cross-project target | closed specific error | none |
 | bound specification source changes before candidate publication | stale binding; coordinator must rebind against current draft | none from publication |
@@ -639,6 +678,9 @@ Named proof obligations:
 - `public_document_read_exposes_editable_section_identity`;
 - `public_section_identity_round_trips_through_guarded_replace_move_archive`;
 - `numeric_section_labels_are_rejected_across_read_edit_and_declaration`;
+- `same_section_identity_is_scoped_by_workspace_and_document_lineage`;
+- `section_identity_survives_mutable_to_immutable_revision_freeze`;
+- `duplicate_section_identity_across_same_workspace_lineages_fails_atomically`;
 - `planning_update_round_trip_from_each_drafting_capable_state`;
 - `candidate_review_remains_immutable_until_withdrawal_or_review_return`;
 - `section_insert_receipt_supplies_sequence_binding_identity`;
@@ -648,8 +690,8 @@ Named proof obligations:
 - `sequence_binding_stales_after_any_bound_source_generation_change`;
 - `candidate_publication_rejects_archive_replace_move_and_revision_races`;
 - `review_prompt_and_generated_plan_emit_no_numeric_section_labels`;
-- `v11_rejects_v10_sequence_string_records_byte_preserved`;
-- `v11_replay_and_rebuild_preserve_only_typed_section_targets`;
+- `v12_rejects_v10_and_v11_families_byte_preserved`;
+- `v12_replay_and_rebuild_preserve_typed_targets_and_workspace_scoped_sections`;
 - `returned_or_withdrawn_session_has_canonical_next_operation`;
 - `empty_issue_search_returns_cursor_and_no_rows`;
 - `exact_missing_issue_read_remains_not_found`;
@@ -690,7 +732,8 @@ P14 is complete only when:
    planning through public MCP operations in every specified drafting-capable
    state while candidate review remains immutable;
 2. stale, archived, cross-project, wrong-generation, and numeric-label document
-   mutation still fail closed;
+   mutation still fail closed, while the same immutable section UUID may exist
+   independently in distinct authorized workspaces without collision;
 3. sequence declarations bind exact candidate section records and cannot accept
    plausible free-text labels or stale/cross-project identities;
 4. empty issue search returns a usable current cursor and exact missing issue
