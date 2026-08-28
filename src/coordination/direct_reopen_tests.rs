@@ -21,7 +21,7 @@ use super::{
     review_graph_storage,
     role::{
         CoordinatorCreateReference, CoordinatorEditRequest, LifecycleStageInput,
-        PlanningSessionStateInput, SequenceEditInput, SubmissionOutcome,
+        PlanningSessionStateInput, SequenceEditInput, SpecificationSectionInput, SubmissionOutcome,
         control_contract::PredecessorPublicationInput,
         direct_reopen_contract::{CoordinatorReopenRequest, CoordinatorReopenResult},
     },
@@ -39,6 +39,25 @@ use super::{
     },
     workflow::LifecycleStage,
 };
+
+async fn specification_section_binding(
+    store: &CoordinationStore,
+    workspace: &WorkspaceId,
+    path: &HierarchyPath,
+) -> SpecificationSectionInput {
+    let draft = store
+        .read_document(workspace, path, 0, 1, 1)
+        .await
+        .expect("authored specification section readback");
+    let section = draft
+        .sections()
+        .first()
+        .expect("authored specification section");
+    SpecificationSectionInput {
+        path: path.to_string(),
+        section_id: section.section_id().to_string(),
+    }
+}
 
 async fn publish_guarded_planning_snapshot(
     store: &CoordinationStore,
@@ -124,26 +143,33 @@ async fn accepted_sequence_fixture_from(
         .expect("initial imported planning review");
     return_lifecycle_action(&store, &workspace, &repository, imported_review, 0).await;
     let sequence = HierarchyPath::parse("P02/I01/S01").expect("sequence path");
+    let project_binding = specification_section_binding(&store, &workspace, &project).await;
+    let initiative_binding = specification_section_binding(
+        &store,
+        &workspace,
+        &HierarchyPath::parse("P02/I01").expect("initiative path"),
+    )
+    .await;
     let cursor = store
         .workspace_cursor(&workspace)
         .await
         .expect("workspace cursor");
     let operation = |value| serde_json::from_value::<SequenceEditInput>(value).unwrap();
-    let declaration = |title: &str| {
+    let declaration = |title: &str, binding: SpecificationSectionInput| {
         operation(serde_json::json!({
             "operation": "declare_cycle",
             "title": title,
             "outcome": "Implement the reviewed future cycle",
             "repository": "pisct",
-            "specification_sections": ["P09-S09.2"],
+            "specification_sections": [binding],
             "entry_conditions": ["Reviewed predecessor authority"],
             "exit_evidence": ["Published immutable candidate"],
             "handoff": "Next reviewed declaration"
         }))
     };
     let edits = AuthoredSequenceEdits::new(vec![
-        declaration("Materialized reviewed cycle"),
-        declaration("Future reviewed cycle"),
+        declaration("Materialized reviewed cycle", project_binding),
+        declaration("Future reviewed cycle", initiative_binding),
         operation(serde_json::json!({
             "operation": "add_predecessor",
             "cycle_path": "P02/I01/S01/C03",
@@ -1849,10 +1875,18 @@ pub(super) mod reclosure {
             "sequence reopen must seed no cycle or task work"
         );
 
-        let edits = AuthoredSequenceEdits::new(vec![super::sequence::future_revision()])
-            .unwrap()
-            .normalize(&sequence)
-            .unwrap();
+        let edits = AuthoredSequenceEdits::new(vec![super::sequence::future_revision(vec![
+            specification_section_binding(&store, &workspace, &project).await,
+            specification_section_binding(
+                &store,
+                &workspace,
+                &HierarchyPath::parse("P02/I01").expect("initiative path"),
+            )
+            .await,
+        ])])
+        .unwrap()
+        .normalize(&sequence)
+        .unwrap();
         store
             .edit_sequence(
                 &workspace,
@@ -2381,14 +2415,16 @@ pub(super) mod sequence {
         actions
     }
 
-    pub(super) fn future_revision() -> SequenceEditInput {
+    pub(super) fn future_revision(
+        specification_sections: Vec<SpecificationSectionInput>,
+    ) -> SequenceEditInput {
         serde_json::from_value(serde_json::json!({
             "operation": "revise_cycle",
             "path": "P02/I01/S01/C03",
             "title": "Reconciled future reviewed cycle",
             "outcome": "Implement only future reviewed authority",
             "repository": "pisct",
-            "specification_sections": ["P09-S09.2", "P09-S09.3"],
+            "specification_sections": specification_sections,
             "entry_conditions": ["Reviewed predecessor remains immutable"],
             "exit_evidence": ["Fresh sequence candidate accepted"],
             "handoff": "Reconciled initiative review"
@@ -2616,6 +2652,13 @@ pub(super) mod sequence {
         )
         .await;
 
+        let materialized_binding = specification_section_binding(
+            &store,
+            &workspace,
+            &HierarchyPath::parse("P02").expect("project path"),
+        )
+        .await;
+
         let revise_materialized = AuthoredSequenceEdits::new(vec![
             serde_json::from_value(serde_json::json!({
                 "operation": "revise_cycle",
@@ -2623,7 +2666,7 @@ pub(super) mod sequence {
                 "title": "Forbidden materialized rewrite",
                 "outcome": "Must fail",
                 "repository": "pisct",
-                "specification_sections": ["P09-S09.2"],
+                "specification_sections": [materialized_binding],
                 "entry_conditions": ["Materialized"],
                 "exit_evidence": ["No mutation"],
                 "handoff": "None"
@@ -2968,10 +3011,23 @@ pub(super) mod sequence {
                 .all(|row| !row.path.contains("/C") && !row.path.contains("/T"))
         );
 
-        let edits = AuthoredSequenceEdits::new(vec![future_revision()])
-            .unwrap()
-            .normalize(&HierarchyPath::parse("P02/I01/S01").unwrap())
-            .unwrap();
+        let edits = AuthoredSequenceEdits::new(vec![future_revision(vec![
+            specification_section_binding(
+                &store,
+                &workspace,
+                &HierarchyPath::parse("P02").expect("project path"),
+            )
+            .await,
+            specification_section_binding(
+                &store,
+                &workspace,
+                &HierarchyPath::parse("P02/I01").expect("initiative path"),
+            )
+            .await,
+        ])])
+        .unwrap()
+        .normalize(&HierarchyPath::parse("P02/I01/S01").unwrap())
+        .unwrap();
         store
             .edit_sequence(
                 &workspace,
