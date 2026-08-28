@@ -17,7 +17,10 @@ use super::{
     },
     domain::{ContentDigest, WorkspaceId},
     path::{EntityKind, HierarchyPath},
-    role::{GenerationApplyBasis, GenerationDriftFact, GenerationDriftKind},
+    role::{
+        FrozenSpecificationSectionTarget, GenerationApplyBasis, GenerationDriftFact,
+        GenerationDriftKind,
+    },
     search::ValidatedProjectSnapshotRead,
     sequence::{StoredSequenceDeclaration, StoredSequenceEdge},
     store::{CoordinationStore, CoordinationStoreError},
@@ -57,10 +60,15 @@ pub(super) fn render_sequence_candidate_markdown(
             json_text(&declaration.repository),
             json_text(&declaration.handoff),
         ));
+        let specification_sections = declaration
+            .specification_sections
+            .iter()
+            .map(render_frozen_specification_target)
+            .collect::<Vec<_>>();
         append_numbered_values(
             &mut output,
             "Specification sections",
-            &declaration.specification_sections,
+            &specification_sections,
         );
         append_numbered_values(
             &mut output,
@@ -85,14 +93,14 @@ pub(super) fn render_sequence_candidate_markdown(
     output
 }
 
-fn append_numbered_values<T: std::borrow::Borrow<str>>(
-    output: &mut String,
-    heading: &str,
-    values: &[T],
-) {
+fn render_frozen_specification_target(target: &FrozenSpecificationSectionTarget) -> String {
+    format!("{}#{}", target.revision_path, target.section_id)
+}
+
+fn append_numbered_values(output: &mut String, heading: &str, values: &[String]) {
     output.push_str(&format!("#### {heading}\n\n"));
     for (index, value) in values.iter().enumerate() {
-        output.push_str(&format!("{}. {}\n", index + 1, json_text(value.borrow())));
+        output.push_str(&format!("{}. {}\n", index + 1, json_text(value)));
     }
     output.push('\n');
 }

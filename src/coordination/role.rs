@@ -2190,12 +2190,6 @@ impl Ord for FrozenSpecificationSectionTarget {
     }
 }
 
-impl std::borrow::Borrow<str> for FrozenSpecificationSectionTarget {
-    fn borrow(&self) -> &str {
-        &self.revision_path
-    }
-}
-
 /// Authored sequence edits. The operation is normalized into the private
 /// sequence model before any graph can be constructed or mutated.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -19,11 +19,68 @@ use super::{
     drift::DriftError,
     path::{HierarchyPath, RevisionPath},
     read_output::CompactRead as _,
-    renderer::{RenderError, candidate_rejects_paths},
+    renderer::{RenderError, candidate_rejects_paths, render_sequence_candidate_markdown},
+    role::FrozenSpecificationSectionTarget,
+    sequence::StoredSequenceDeclaration,
     store::{CoordinationStore, CoordinationStoreError},
 };
 
 const PROJECT_FOLDER: &str = "plans/P02-coordination-plane";
+
+#[test]
+fn sequence_renderer_preserves_exact_frozen_section_identity() {
+    let revision_path = "P14/V11";
+    let first_section_id = "01890f4e-7b6a-7c5d-8e9f-0123456789ab";
+    let second_section_id = "01890f4e-7b6a-7c5d-8e9f-0123456789ac";
+    for section_id in [first_section_id, second_section_id] {
+        assert_eq!(
+            uuid::Uuid::parse_str(section_id)
+                .expect("UUIDv7 section identity")
+                .get_version_num(),
+            7
+        );
+    }
+    let declaration = StoredSequenceDeclaration {
+        path: "P14/I01/S01/C02".to_owned(),
+        title: "Typed bindings".to_owned(),
+        outcome: "Preserve frozen target identity".to_owned(),
+        repository: "pisct".to_owned(),
+        specification_sections: vec![
+            FrozenSpecificationSectionTarget::frozen(
+                revision_path.to_owned(),
+                first_section_id.to_owned(),
+            ),
+            FrozenSpecificationSectionTarget::frozen(
+                revision_path.to_owned(),
+                second_section_id.to_owned(),
+            ),
+        ],
+        entry_conditions: vec!["Typed declarations published".to_owned()],
+        exit_evidence: vec!["Rendered targets remain exact".to_owned()],
+        handoff: "Return the reviewed candidate".to_owned(),
+    };
+
+    let markdown = render_sequence_candidate_markdown(
+        &path("P14/I01/S01"),
+        1,
+        &RevisionPath::parse("P14/I01/S01/V01").expect("sequence revision"),
+        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        &[declaration],
+        &[],
+    );
+
+    let first_target = format!("{revision_path}#{first_section_id}");
+    let second_target = format!("{revision_path}#{second_section_id}");
+    assert_eq!(
+        markdown.matches(&format!("1. \"{first_target}\"")).count(),
+        1
+    );
+    assert_eq!(
+        markdown.matches(&format!("2. \"{second_target}\"")).count(),
+        1
+    );
+    assert_ne!(first_target, second_target);
+}
 
 #[tokio::test]
 async fn committed_bootstrap_snapshot_renders_all_markdown_byte_for_byte() {
