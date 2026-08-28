@@ -441,8 +441,12 @@ impl DocumentDraft {
         let mut affected_sections = Vec::new();
         for operation in &batch.operations {
             let before = candidate.clone();
-            candidate.apply(operation, event_sequence)?;
-            affected_sections.extend(candidate.affected_section_ids(&before, operation)?);
+            let reindexed_section_ids = candidate.apply(operation, event_sequence)?;
+            affected_sections.extend(candidate.affected_section_ids(
+                &before,
+                operation,
+                reindexed_section_ids,
+            )?);
         }
         validate_document(&candidate.sections)?;
         candidate.generation =
@@ -460,6 +464,7 @@ impl DocumentDraft {
         &self,
         before: &Self,
         operation: &DocumentEditOperation,
+        mut reindexed_section_ids: Vec<SectionId>,
     ) -> Result<Vec<SectionId>, DocumentError> {
         match operation {
             DocumentEditOperation::Insert { section_id, .. }
@@ -479,19 +484,8 @@ impl DocumentDraft {
                 Ok(affected)
             }
             DocumentEditOperation::Move { .. } => {
-                let mut affected = self
-                    .sections
-                    .iter()
-                    .filter(|section| {
-                        before.section(&section.section_id).is_ok_and(|prior| {
-                            prior.parent_section_id != section.parent_section_id
-                                || prior.ordinal != section.ordinal
-                        })
-                    })
-                    .map(|section| section.section_id.clone())
-                    .collect::<Vec<_>>();
-                affected.sort();
-                Ok(affected)
+                reindexed_section_ids.sort();
+                Ok(reindexed_section_ids)
             }
         }
     }
@@ -500,7 +494,7 @@ impl DocumentDraft {
         &mut self,
         operation: &DocumentEditOperation,
         event_sequence: u64,
-    ) -> Result<(), DocumentError> {
+    ) -> Result<Vec<SectionId>, DocumentError> {
         match operation {
             DocumentEditOperation::Insert {
                 section_id,
@@ -525,6 +519,7 @@ impl DocumentDraft {
                     event_sequence,
                 ));
                 self.place(section_id, placement, event_sequence)?;
+                Ok(Vec::new())
             }
             DocumentEditOperation::Replace {
                 section_id,
@@ -535,11 +530,12 @@ impl DocumentDraft {
                 section.body = content.body.clone();
                 section.kind = content.kind;
                 section.last_sequence = event_sequence;
+                Ok(Vec::new())
             }
             DocumentEditOperation::Move {
                 section_id,
                 placement,
-            } => self.place(section_id, placement, event_sequence)?,
+            } => self.place(section_id, placement, event_sequence),
             DocumentEditOperation::Archive { section_id } => {
                 let subtree = self.subtree(section_id)?;
                 for section in &mut self.sections {
@@ -548,6 +544,7 @@ impl DocumentDraft {
                         section.last_sequence = event_sequence;
                     }
                 }
+                Ok(Vec::new())
             }
             DocumentEditOperation::Restore { section_id } => {
                 let subtree = self.subtree(section_id)?;
@@ -564,9 +561,9 @@ impl DocumentDraft {
                         section.last_sequence = event_sequence;
                     }
                 }
+                Ok(Vec::new())
             }
         }
-        Ok(())
     }
 
     fn place(
@@ -574,7 +571,7 @@ impl DocumentDraft {
         section_id: &SectionId,
         placement: &SectionPlacement,
         event_sequence: u64,
-    ) -> Result<(), DocumentError> {
+    ) -> Result<Vec<SectionId>, DocumentError> {
         let old_parent = self.section(section_id)?.parent_section_id.clone();
         let new_parent = placement.parent_id.clone();
         let mut siblings = self
@@ -603,7 +600,8 @@ impl DocumentDraft {
             section.parent_section_id.clone_from(&new_parent);
             section.last_sequence = event_sequence;
         }
-        self.reindex_siblings(new_parent.as_ref(), &siblings, event_sequence)?;
+        let mut reindexed_section_ids =
+            self.reindex_siblings(new_parent.as_ref(), &siblings, event_sequence)?;
         if old_parent != new_parent {
             let mut old_siblings = self
                 .sections
@@ -612,9 +610,13 @@ impl DocumentDraft {
                 .map(|section| (section.ordinal, section.section_id.clone()))
                 .collect::<Vec<_>>();
             old_siblings.sort();
-            self.reindex_siblings(old_parent.as_ref(), &old_siblings, event_sequence)?;
+            reindexed_section_ids.extend(self.reindex_siblings(
+                old_parent.as_ref(),
+                &old_siblings,
+                event_sequence,
+            )?);
         }
-        Ok(())
+        Ok(reindexed_section_ids)
     }
 
     fn reindex_siblings(
@@ -622,14 +624,16 @@ impl DocumentDraft {
         parent_id: Option<&SectionId>,
         siblings: &[(SectionOrdinal, SectionId)],
         event_sequence: u64,
-    ) -> Result<(), DocumentError> {
+    ) -> Result<Vec<SectionId>, DocumentError> {
+        let mut reindexed_section_ids = Vec::with_capacity(siblings.len());
         for (index, (_, section_id)) in siblings.iter().enumerate() {
             let section = self.section_mut(section_id)?;
             section.ordinal = SectionOrdinal::new(u32::try_from(index + 1).unwrap_or(u32::MAX))?;
             section.last_sequence = event_sequence;
             debug_assert_eq!(section.parent_section_id.as_ref(), parent_id);
+            reindexed_section_ids.push(section_id.clone());
         }
-        Ok(())
+        Ok(reindexed_section_ids)
     }
 
     fn section(&self, section_id: &SectionId) -> Result<&SectionSnapshot, DocumentError> {

@@ -156,6 +156,7 @@ async fn document_mutation_receipts_preserve_operation_order_and_retry_identity(
         actual,
         vec![
             ("P02", root.as_str(), 2),
+            ("P02", root.as_str(), 2),
             ("P02", child.as_str(), 2),
             ("P02", root.as_str(), 2),
             ("P02", child.as_str(), 2),
@@ -314,7 +315,7 @@ async fn indirect_section_receipts_include_old_and_new_sibling_reindexes_for_mov
                 ),
                 insert(right.clone(), None, 2, "Right", "Right body"),
                 insert(
-                    fixed_new_sibling,
+                    fixed_new_sibling.clone(),
                     Some(right.clone()),
                     1,
                     "Fixed new sibling",
@@ -355,6 +356,7 @@ async fn indirect_section_receipts_include_old_and_new_sibling_reindexes_for_mov
     let mut operation_order = vec![
         old_sibling.to_string(),
         moved.to_string(),
+        fixed_new_sibling.to_string(),
         shifted_new_sibling.to_string(),
     ];
     operation_order.sort();
