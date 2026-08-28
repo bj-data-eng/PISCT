@@ -8,9 +8,9 @@
 - Reviewed specification:
   `plans/specs/p14-mcp-operability-corrections.md`
 - Reviewed specification commit:
-  `3085f7c6a11441c180414cbbd397d367c282cbcc`
+  `d5ca4b03a7a2610e53b476ecff099a0a5b4d55de`
 - Reviewed specification normalized SHA-256:
-  `e9e1adba4e0d77302e0a1a99c7275b32f53f03317bfd76779da373af9c8216a6`
+  `2c057fa7d2c68148eb3f6c2ff8bac8dc5170c0cfb0fca57b4a504fd83e268957`
 - Initiative boundary: one standalone PISCT repository initiative covering the
   MCP coordination core, event/projection persistence, dashboard, conformance,
   bundled PISCT guidance, and source-owned agent profiles. Codex host changes,
@@ -22,13 +22,13 @@
 The semantic dependency graph is:
 
 ```text
-P14-C01 -> P14-C02 -> P14-C11 -> P14-C03 -> P14-C10
-                               -> P14-C04 -> P14-C10
-                               -> P14-C05 -> P14-C10
-                               -> P14-C06 -> P14-C10
-                               -> P14-C07 -> P14-C10
-                               -> P14-C08 -> P14-C10
-                               -> P14-C09 -> P14-C10
+P14-C01 -> P14-C02 -> P14-C12 -> P14-C11 -> P14-C03 -> P14-C10
+                                          -> P14-C04 -> P14-C10
+                                          -> P14-C05 -> P14-C10
+                                          -> P14-C06 -> P14-C10
+                                          -> P14-C07 -> P14-C10
+                                          -> P14-C08 -> P14-C10
+                                          -> P14-C09 -> P14-C10
 ```
 
 Each cycle owns one narrow observable boundary and reaches its own clean task
@@ -38,14 +38,14 @@ published, remotely read back, and handed off. A cycle may preserve an explicit
 intermediate representation when its successor owns the breaking persistence
 cutover; it must not partially implement the successor's behavior.
 
-C11 is the immediate post-C02 corrective cycle. Its workspace-scoped section
-identity and fresh v12 family remove a deterministic all-targets failure, so no
-later P14 cycle may close its configured gate before C11 is published and
-remotely read back. C03 through C09 retain their independent semantic boundaries;
-their C11 edge is technical gate ordering, not permission to absorb D16. This
-repository publishes one authority `main` lineage, so ready candidates are
-implemented and published serially. C10 begins only after C01 through C09 and
-C11 are published and remotely verified.
+C12 is the immediate post-C02 correction for the overbroad repository check
+profile. It restores the accepted task/cycle/initiative test tiers without
+waiving a failure. C11 then owns only workspace-scoped section identity and the
+fresh v12 family. C03 through C09 retain their independent semantic boundaries;
+their C11 edge is publication ordering, not permission to absorb D16. This
+repository publishes one authority `main` lineage, so candidates are implemented
+and published serially. C10 begins only after C01 through C09, C11, and C12 are
+published and remotely verified.
 
 The uncommitted interrupted implementation attempt that followed the superseded
 one-cycle plan is evidence, not accepted implementation. The P14-C01 coordinator
@@ -102,8 +102,33 @@ generic role substitutes for the required task and holistic reviews.
   receipts, prompt, generated plan, status/dashboard, replay, purge, schema/help,
   renderer output, and declaration digests agree on typed targets; affected
   complete checks pass.
-- Handoff: publish and provide C11 the intermediate v11 event/projection identity,
-  typed target contracts, and remote SHA. No later cycle closes against v11.
+- Handoff: publish and provide C12 the intermediate v11 event/projection identity,
+  typed target contracts, and remote SHA. No later behavior cycle closes against
+  v11.
+
+## P14-C12 Lifecycle-tiered repository check applicability
+
+- Owning repository: `PISCT`
+- Specification sections: P14-S01 D17 boundary; P14-S02 evidence for D17;
+  P14-S07.3 verification applicability; D17 cases in P14-S08; applicable P14-S09
+  policy obligation; P14-S10 clause 15.
+- Prerequisites: P14-C02 is published and remotely verified. The parked C11-T1
+  source diff is evidence only and remains outside this cycle.
+- Entry state: `.pisct/checks.json` selects `rust-test-all-targets` for
+  `task_focused`, `cycle_unit`, and `initiative_full`, contradicting the accepted
+  lifecycle tiers and making independent correction cycles mutually blocking.
+- Bounded outcome: only `initiative_full` selects the complete all-targets Rust
+  suite. Reviewed task packets continue to require exact focused RED/GREEN;
+  reviewed cycle packets continue to require affected unit and necessary
+  integration commands; registered format, required Clippy, and Git-integrity
+  checks remain at their existing ordinary boundaries.
+- Exit evidence: policy parsing and role/profile selection prove task and cycle do
+  not select the repository-wide test while initiative does; the exact reviewed
+  focused commands for this configuration change pass; no production lifecycle,
+  verification engine, check provider, failure classification, or test result is
+  changed or waived.
+- Handoff: publish and provide C11 the corrected check-policy digest, exact
+  profile-selection evidence, and remote SHA.
 
 ## P14-C11 Workspace-scoped section identity and fresh v12 family
 
@@ -112,8 +137,9 @@ generic role substitutes for the required task and holistic reviews.
   P14-S03.1 lineage identity; P14-S03.4 frozen targets; P14-S07.4 final-family
   compatibility; D16 cases in P14-S08; applicable P14-S09 v12 obligations;
   P14-S10 clauses 2, 8, 15, and 16.
-- Prerequisites: P14-C02 is published and remotely verified on intermediate v11.
-  C04's first implementation attempt and its exact revert remain history only.
+- Prerequisites: P14-C12 is published and remotely verified with lifecycle-tiered
+  check applicability. C04's first implementation attempt and exact revert remain
+  history only.
 - Entry state: `coordination_document_sections.section_id` is process-global, so
   importing the same canonical packet into two authorized workspaces fails and
   blocks the configured all-targets gate.
@@ -128,9 +154,9 @@ generic role substitutes for the required task and holistic reviews.
   lineage/revision collision cases prove lawful reuse and atomic rejection;
   replay, rebuild, retry, purge, status/dashboard, and renderer consumers retain
   exact source guards; v10 and v11 stores reject byte-preserved; the configured
-  complete cycle gate passes.
+  task-focused and affected cycle commands pass.
 - Handoff: publish and provide C03 through C10 the v12 identity/family contract,
-  complete-gate evidence, and remote SHA.
+  affected-boundary evidence, and remote SHA.
 
 ## P14-C03 Cancellation-safe planning mutation
 
@@ -281,8 +307,8 @@ generic role substitutes for the required task and holistic reviews.
 - Specification sections: complete P14-S00 through P14-S10 contract, emphasizing
   P14-S07.2 deadlines, P14-S07.4 compatibility, P14-S09 complete proof outline,
   and every P14-S10 acceptance clause.
-- Prerequisites: P14-C01 through P14-C09 and P14-C11 are each published and
-  remotely verified with their exact handoff evidence.
+- Prerequisites: P14-C01 through P14-C09, P14-C11, and P14-C12 are each published
+  and remotely verified with their exact handoff evidence.
 - Entry state: focused corrections exist, but no one release-transport proof has
   exercised every operation/variant, maximum-bound case, cancellation follow-up,
   and source-owned public contract under the hard local deadlines.
