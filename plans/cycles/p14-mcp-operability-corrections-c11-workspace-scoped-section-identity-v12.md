@@ -4,16 +4,16 @@
 
 - Cycle ID: `P14-C11`
 - Owning repository: `PISCT`
-- Status: `in_progress`
-- Cycle base: `df9297f3b782c0e23a5cf8950b025f3e5c0d24f5`
+- Status: `reviewed`
+- Cycle base: `f76534e90c1d9766d0ac27442d7c2834065b3e88`
 - Reviewed specification: `plans/specs/p14-mcp-operability-corrections.md`
 - Specification revision: normalized SHA-256
-  `e9e1adba4e0d77302e0a1a99c7275b32f53f03317bfd76779da373af9c8216a6`,
-  committed at `3085f7c6a11441c180414cbbd397d367c282cbcc`
+  `2c057fa7d2c68148eb3f6c2ff8bac8dc5170c0cfb0fca57b4a504fd83e268957`,
+  committed at `d5ca4b03a7a2610e53b476ecff099a0a5b4d55de`
 - Reviewed sequence: `plans/sequences/p14-mcp-operability-corrections.md`
 - Sequence revision: normalized SHA-256
-  `b9421ee6cb0578d047f4d6271c9d927e8b06dc575ade5907d0ed4ce68da39420`,
-  committed at `df9297f3b782c0e23a5cf8950b025f3e5c0d24f5`
+  `1df239d3e129490e14475ac50abe85a282e905634dad2702dfc5637a4120bd82`,
+  committed at `2ff1cbfcd95112ead6f448d5e662860ef8751f6b`
 - Sequence entry: `P14-C11 Workspace-scoped section identity and fresh v12
   family`
 - Specification sections: P14-S01 D16 boundary; P14-S02 D16 evidence;
@@ -46,6 +46,11 @@
 - C04's attempted T1 commit `abc6c0acc5e9ae4161b69881817e21845e9f70f1`
   was reverted byte-for-byte by `c91af76`; neither commit is accepted C04
   evidence. C03's draft remains parked until this cycle closes.
+- C12 is published and remotely read back at
+  `f76534e90c1d9766d0ac27442d7c2834065b3e88`. Its accepted-tree check-policy
+  digest is `c0c2e42882298cdf6fc5711a24ce8d025be7213b6179a7941756b176b4b3f430`:
+  task and cycle selection omit `rust-test-all-targets`, initiative selection
+  retains it, and post-publication cleanup removed 20,788 files (26.4 GiB).
 
 ### Identity and source contract
 
@@ -118,7 +123,8 @@
   - `cargo test --offline --locked database_family`
   - `cargo test --offline --locked schema`
   - `cargo fmt --all -- --check`
-- Dependencies: reviewed C11 plan and published C02/v11 handoff.
+- Dependencies: reviewed C11 plan and published C12 check-policy handoff on the
+  C02/v11 product basis.
 - Intended commit: `fix(storage): scope mutable section identity by workspace`.
 
 ### T2 Guard every mutable-section access by workspace and document
@@ -216,14 +222,12 @@ required `task_focused` checks on that task head:
 
 ```sh
 cargo fmt --all -- --check
-cargo test --offline --locked --all-targets
 cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
 git fsck --no-dangling
 ```
 
-No task may classify a configured-gate failure as pre-existing. The task remains
-in progress until its change and all earlier C11 changes compose with the
-unqualified gate.
+Every task's named focused tests remain mandatory. No task may waive, ignore, or
+reclassify a failure in its focused commands or configured boundary checks.
 
 ## Completion
 
@@ -241,13 +245,11 @@ cargo test --offline --locked database_family
 cargo test --offline --locked purge
 cargo test --offline --locked workspace_admission
 cargo test --offline --locked --test coordination_runtime_contract
-cargo test --offline --locked --all-targets
 cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
 git fsck --no-dangling
-cargo build --offline --locked --release --bin pisct-mcp
 if git ls-files -z --cached --others --exclude-standard -- '*.rs' | xargs -0 rg -n --pcre2 '#!?\s*\[\s*(?:unsafe\s*\(|no_mangle\b|export_name\b|link_section\b|naked\b)|(?:allow|expect)\s*\([^)]*\b(?:unsafe_code|unsafe_op_in_unsafe_fn)\b|\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)|\bstatic\s+mut\b|\bextern\s*(?:"[^"]*")?\s*\{'; then exit 1; else pisct_c11_unsafe_status=$?; test "$pisct_c11_unsafe_status" -eq 1; fi
-git diff --check df9297f3b782c0e23a5cf8950b025f3e5c0d24f5..HEAD
-pisct_c11_paths=$(git diff --name-only df9297f3b782c0e23a5cf8950b025f3e5c0d24f5..HEAD) || exit 1
+git diff --check f76534e90c1d9766d0ac27442d7c2834065b3e88..HEAD
+pisct_c11_paths=$(git diff --name-only f76534e90c1d9766d0ac27442d7c2834065b3e88..HEAD) || exit 1
 pisct_c11_disallowed=$(printf '%s\n' "$pisct_c11_paths" | rg -v '^(plans/cycles/p14-mcp-operability-corrections-c11-workspace-scoped-section-identity-v12\.md|src/coordination/(database_family|document_tests|lifecycle|planning_review_replay_tests|planning_store|prompt|renderer_tests|review_status|schema|search|sequence_replay|tests|transaction_boundary_tests)\.rs|src/coordination/(lifecycle/sequence|lifecycle/reducer/planning_review|mcp_tests/(assignment_review|sequence_edit|status_readback|workspace_admission)|store/mod)\.rs|tests/coordination_runtime_contract\.rs)$')
 pisct_c11_inventory_status=$?
 test "$pisct_c11_inventory_status" -eq 0 -o "$pisct_c11_inventory_status" -eq 1
