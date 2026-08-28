@@ -711,7 +711,7 @@ impl CoordinationStore {
             DatabaseFamilyState::FamilyAbsent => {
                 Self::initialize_path(path, repository_mutations, &workflow_digest).await
             }
-            DatabaseFamilyState::ExactV11 => {
+            DatabaseFamilyState::ExactV12 => {
                 Self::open_exact_path(path, repository_mutations).await
             }
             _ => Err(CoordinationStoreError::DatabaseFamily(Box::new(
@@ -750,7 +750,7 @@ impl CoordinationStore {
             Ok(store) => Ok(store),
             Err(initialization_error) => {
                 let classification = database_family::classify(path).await;
-                if classification.validated_state().ok() == Some(DatabaseFamilyState::ExactV11) {
+                if classification.validated_state().ok() == Some(DatabaseFamilyState::ExactV12) {
                     Self::open_exact_path(path, repository_mutations).await
                 } else {
                     Err(initialization_error)

@@ -50,7 +50,7 @@ pub(super) enum DatabaseFamilyState {
     MissingIdentity,
     IdentityMismatch,
     StructureMismatch,
-    ExactV11,
+    ExactV12,
 }
 
 impl DatabaseFamilyState {
@@ -66,7 +66,7 @@ impl DatabaseFamilyState {
             Self::MissingIdentity => "missing_identity",
             Self::IdentityMismatch => "identity_mismatch",
             Self::StructureMismatch => "structure_mismatch",
-            Self::ExactV11 => "exact_v12",
+            Self::ExactV12 => "exact_v12",
         }
     }
 }
@@ -155,7 +155,7 @@ impl DatabaseFamilyClassification {
                 ))
             }
             Self::Family {
-                state: DatabaseFamilyState::FamilyAbsent | DatabaseFamilyState::ExactV11,
+                state: DatabaseFamilyState::FamilyAbsent | DatabaseFamilyState::ExactV12,
                 ..
             } => None,
             Self::Family {
@@ -406,7 +406,7 @@ async fn classify_readable_family(database_path: &Path) -> DatabaseFamilyClassif
     let validation = validate_readable_family_data(&transaction).await;
     match validation {
         Ok(()) => match transaction.commit().await {
-            Ok(()) => DatabaseFamilyClassification::new(DatabaseFamilyState::ExactV11),
+            Ok(()) => DatabaseFamilyClassification::new(DatabaseFamilyState::ExactV12),
             Err(_) => DatabaseFamilyClassification::new(DatabaseFamilyState::FamilyUnavailable),
         },
         Err(error) => {
@@ -2819,7 +2819,7 @@ END;
 
         assert_eq!(
             super::classify(&database).await.state(),
-            Some(super::DatabaseFamilyState::ExactV11)
+            Some(super::DatabaseFamilyState::ExactV12)
         );
         let reopened = CoordinationStore::open_isolated(&database)
             .await
@@ -3738,7 +3738,7 @@ END;
             .expect("deleted v4 family recreates as exact v12");
         assert_eq!(
             super::classify(&database).await.state(),
-            Some(super::DatabaseFamilyState::ExactV11)
+            Some(super::DatabaseFamilyState::ExactV12)
         );
         drop(store);
     }
