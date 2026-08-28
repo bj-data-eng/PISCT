@@ -96,8 +96,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         false,
         false,
-        0xdef9_042e_acec_d9f7,
-        0xbf01_dce9_b995_3a59,
+        0xcc6a_669e_8224_38c6,
+        0xe850_d6ab_dec7_8ba6,
     ),
     expected_tool(
         "coordinator_generate",
@@ -114,7 +114,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x4ab6_4b72_b077_b7f8,
+        0xb1d2_3ef2_79fb_b1ac,
         0x68b6_0419_3c8e_a2cc,
     ),
     expected_tool(
@@ -762,6 +762,30 @@ pub(crate) fn validate_sequence_shapes(tools_result: &Value) -> Result<(), Strin
             "coordinator_edit sequence operation union drift: {operation_values:?}"
         ));
     }
+    let sequence_items = input
+        .pointer("/properties/sequence_operations/items")
+        .ok_or_else(|| "coordinator_edit omitted sequence operation items".to_owned())?;
+    let declaration = object_schema_with_property(sequence_items, "specification_sections")?;
+    require_array_bounds(
+        declaration,
+        "specification_sections",
+        1,
+        128,
+        "coordinator_edit specification_sections",
+    )?;
+    let target = declaration
+        .pointer("/properties/specification_sections/items")
+        .ok_or_else(|| "coordinator_edit omitted typed specification target".to_owned())?;
+    require_property_names(
+        target,
+        &["path", "section_id"],
+        "coordinator_edit specification target",
+    )?;
+    require_required_names(
+        target,
+        &["path", "section_id"],
+        "coordinator_edit specification target",
+    )?;
 
     let output = edit
         .get("outputSchema")
@@ -801,6 +825,7 @@ pub(crate) fn validate_sequence_shapes(tools_result: &Value) -> Result<(), Strin
             "path",
             "publication_preparation",
             "review_report",
+            "section_receipts",
             "workspace_cursor",
         ],
         "coordinator_edit document receipt",

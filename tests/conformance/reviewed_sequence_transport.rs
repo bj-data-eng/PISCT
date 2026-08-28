@@ -34,7 +34,8 @@ pub(super) fn run() -> Result<(), String> {
         .pointer("/creation_authority/authorization")
         .cloned()
         .ok_or_else(|| scenario.decorate("planning prompt omitted session authorization"))?;
-    author_fixture(&mut scenario, &planning_session)?;
+    let specification_section_id = author_fixture(&mut scenario, &planning_session)?;
+    scenario.publish_revision("P01", 1)?;
 
     let follower = scenario.spawn_peer()?;
     let edit_request = json!({
@@ -51,9 +52,9 @@ pub(super) fn run() -> Result<(), String> {
         }],
         "dependency_operations": [],
         "sequence_operations": [
-            declaration("Foundation closure", "First reviewed cycle"),
-            declaration("Transport closure", "First handoff"),
-            declaration("Availability closure", "Published predecessor handoff"),
+            declaration("Foundation closure", "First reviewed cycle", &specification_section_id),
+            declaration("Transport closure", "First handoff", &specification_section_id),
+            declaration("Availability closure", "Published predecessor handoff", &specification_section_id),
             {
                 "operation": "add_predecessor",
                 "cycle_path": "P01/I01/S01/C03",
@@ -164,7 +165,10 @@ pub(super) fn run() -> Result<(), String> {
                 "title": "Availability closure after replay",
                 "outcome": "Prove exact receipt-backed readiness partitions",
                 "repository": "pisct",
-                "specification_sections": ["P09-S09.2"],
+                "specification_sections": [{
+                    "path": "P01",
+                    "section_id": specification_section_id
+                }],
                 "entry_conditions": ["Reviewed predecessor graph"],
                 "exit_evidence": ["Verified publication basis"],
                 "handoff": "C05 receives availability only"
@@ -177,7 +181,7 @@ pub(super) fn run() -> Result<(), String> {
         return Err(scenario.decorate("semantic revision retained the prior graph digest"));
     }
 
-    for (path, generation) in [("P01", 1), ("P01/I01", 1), ("P01/I01/S01", 3)] {
+    for (path, generation) in [("P01/I01", 1), ("P01/I01/S01", 3)] {
         scenario.publish_revision(path, generation)?;
     }
     scenario.call(
@@ -197,7 +201,12 @@ pub(super) fn run() -> Result<(), String> {
     require_action(&scenario, &review, "reviewer", "review", "planning_review")?;
     let prompt = scenario.prompt(&review)?;
     let frozen = sequence_candidate(&scenario, &prompt)?;
-    validate_frozen_candidate(&scenario, &frozen, &revised_digest)?;
+    validate_frozen_candidate(
+        &scenario,
+        &frozen,
+        &revised_digest,
+        &specification_section_id,
+    )?;
     scenario.restart()?;
     let restarted_prompt = scenario.prompt(&review)?;
     let restarted = sequence_candidate(&scenario, &restarted_prompt)?;
@@ -334,8 +343,8 @@ fn validate_contract(scenario: &mut LifecycleScenario) -> Result<(), String> {
 fn author_fixture(
     scenario: &mut LifecycleScenario,
     planning_session: &Value,
-) -> Result<(), String> {
-    scenario.call(
+) -> Result<String, String> {
+    let project_edit = scenario.call(
         "coordinator_edit",
         json!({
             "path": "P01",
@@ -352,6 +361,11 @@ fn author_fixture(
             "dependency_operations": []
         }),
     )?;
+    let specification_section_id = project_edit
+        .pointer("/structuredContent/section_receipts/0/section_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate("project edit omitted binding-ready section identity"))?
+        .to_owned();
     for (parent, path, title, expected_workspace_cursor) in [
         ("P01", "P01/I01", "Sequence Initiative", 1),
         ("P01/I01", "P01/I01/S01", "Reviewed Sequence", 2),
@@ -391,16 +405,19 @@ fn author_fixture(
             }),
         )?;
     }
-    Ok(())
+    Ok(specification_section_id)
 }
 
-fn declaration(title: &str, handoff: &str) -> Value {
+fn declaration(title: &str, handoff: &str, specification_section_id: &str) -> Value {
     json!({
         "operation": "declare_cycle",
         "title": title,
         "outcome": "Implement one bounded reviewed cycle",
         "repository": "pisct",
-        "specification_sections": ["P09-S09.2"],
+        "specification_sections": [{
+            "path": "P01",
+            "section_id": specification_section_id
+        }],
         "entry_conditions": ["Reviewed declaration graph"],
         "exit_evidence": ["Published authority main"],
         "handoff": handoff
@@ -514,6 +531,7 @@ fn validate_frozen_candidate(
     scenario: &LifecycleScenario,
     candidate: &ConciseSequenceCandidate,
     expected_digest: &str,
+    specification_section_id: &str,
 ) -> Result<(), String> {
     if candidate.sequence_path != "P01/I01/S01"
         || candidate.generation != 3
@@ -532,6 +550,7 @@ fn validate_frozen_candidate(
     if first >= second
         || !markdown.contains("1. `P01/I01/S01/C03` depends on `P01/I01/S01/C02`")
         || !markdown.contains(expected_digest)
+        || !markdown.contains(&format!("P01/V01#{specification_section_id}"))
     {
         return Err(scenario.decorate(format!("sequence rendering drifted: {markdown}")));
     }

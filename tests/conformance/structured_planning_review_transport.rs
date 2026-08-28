@@ -298,9 +298,8 @@ fn objective_section(
     text.lines()
         .filter_map(|line| line.strip_prefix("evidence "))
         .find_map(|line| {
-            let mut fields = line.splitn(6, ' ');
+            let mut fields = line.splitn(5, ' ');
             let observed_revision = fields.next()?;
-            let _number = fields.next()?;
             let kind = fields.next()?;
             let section_id = fields.next()?;
             (observed_revision == revision && kind == "objective").then(|| section_id.to_owned())

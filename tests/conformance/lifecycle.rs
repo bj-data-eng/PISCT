@@ -1622,13 +1622,12 @@ fn validate_evidence_line(line: &str) -> Result<(), String> {
     let rest = line
         .strip_prefix("evidence ")
         .ok_or_else(|| "prompt evidence line omitted prefix".to_owned())?;
-    let mut fields = rest.splitn(5, ' ');
+    let mut fields = rest.splitn(4, ' ');
     let revision = fields.next().unwrap_or_default();
-    let number = fields.next().unwrap_or_default();
     let kind = fields.next().unwrap_or_default();
     let section = fields.next().unwrap_or_default();
     let strings = fields.next().unwrap_or_default();
-    if revision.is_empty() || number.is_empty() || kind.is_empty() || section.is_empty() {
+    if revision.is_empty() || kind.is_empty() || section.is_empty() {
         return Err(format!(
             "prompt evidence line omitted canonical fields: {line}"
         ));

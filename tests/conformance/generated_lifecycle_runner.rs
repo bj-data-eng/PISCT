@@ -1475,12 +1475,13 @@ fn execute_operation(
             scenario.create_project("P01", "Generated Reviewed Sequence")?;
             scenario.call("coordinator_start", json!({"path":"P01"}))?;
             let planning_session = open_planning_session(scenario, "P01")?;
-            insert_planning_objective(
+            let specification_section_id = insert_planning_objective(
                 scenario,
                 "P01",
                 "Review generated sequence declarations.",
                 &planning_session.authorization,
             )?;
+            scenario.publish_revision("P01", 1)?;
             for (parent, path, title, expected_workspace_cursor) in [
                 ("P01", "P01/I01", "Initiative", 1),
                 ("P01/I01", "P01/I01/S01", "Sequence", 2),
@@ -1494,7 +1495,7 @@ fn execute_operation(
                     }),
                 )?;
                 require_structured_string(scenario, &created, "/structuredContent/path", path)?;
-                insert_planning_objective(
+                let _ = insert_planning_objective(
                     scenario,
                     path,
                     &format!("Complete {path}."),
@@ -1507,14 +1508,16 @@ fn execute_operation(
                     "path":"P01/I01/S01","expected_generation":1,
                     "planning_session":planning_session.authorization,
                     "document_operations":[],"dependency_operations":[],
-                    "sequence_operations":[declaration("First"),declaration("Second"),
-                        declaration("Dependent"),{"operation":"add_predecessor",
+                    "sequence_operations":[
+                        declaration("First", &specification_section_id),
+                        declaration("Second", &specification_section_id),
+                        declaration("Dependent", &specification_section_id),
+                        {"operation":"add_predecessor",
                         "cycle_path":"P01/I01/S01/C03","depends_on":"P01/I01/S01/C01"}],
                     "expected_workspace_cursor":3
                 }),
             )?;
             require_structured_string(scenario, &edited, "/structuredContent/path", "P01/I01/S01")?;
-            scenario.publish_revision("P01", 1)?;
             scenario.publish_revision("P01/I01", 1)?;
             scenario.publish_revision("P01/I01/S01", 2)?;
             scenario.call(
@@ -2097,9 +2100,8 @@ fn changes_report(
             .lines()
             .find_map(|line| line.strip_prefix("evidence "))
             .ok_or_else(|| scenario.decorate("planning prompt omitted evidence"))?;
-        let mut fields = evidence.splitn(5, ' ');
+        let mut fields = evidence.splitn(4, ' ');
         let revision_path = fields.next().unwrap_or_default();
-        let _number = fields.next();
         let _kind = fields.next();
         let section_id = fields.next().unwrap_or_default();
         let target = format!("{revision_path}#{section_id}");
@@ -2279,7 +2281,6 @@ fn changed_review_request(review: &Action, prompt: &Value) -> Result<Value, Stri
         .ok_or("prompt omitted evidence")?;
     let mut fields = evidence.split_whitespace();
     let revision_path = fields.next().ok_or("evidence omitted revision")?;
-    let _number = fields.next();
     let _kind = fields.next();
     let section_id = fields.next().ok_or("evidence omitted section")?;
     Ok(json!({"path":review.path,"generation":review.generation,
@@ -2426,8 +2427,8 @@ fn insert_planning_objective(
     path: &str,
     body: &str,
     planning_session: &Value,
-) -> Result<(), String> {
-    scenario.call(
+) -> Result<String, String> {
+    let edited = scenario.call(
         "coordinator_edit",
         json!({
             "path":path,"planning_session":planning_session,"expected_generation":0,
@@ -2437,7 +2438,11 @@ fn insert_planning_objective(
             "dependency_operations":[]
         }),
     )?;
-    Ok(())
+    edited
+        .pointer("/structuredContent/section_receipts/0/section_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| scenario.decorate("planning edit omitted binding-ready section identity"))
 }
 
 fn public_state_snapshot(scenario: &mut LifecycleScenario) -> Result<Value, String> {
@@ -2543,10 +2548,11 @@ fn require_verification_result(scenario: &LifecycleScenario, result: &Value) -> 
     Ok(())
 }
 
-fn declaration(title: &str) -> Value {
+fn declaration(title: &str, specification_section_id: &str) -> Value {
     json!({"operation":"declare_cycle","title":title,
         "outcome":"Execute generated lifecycle coverage","repository":"pisct",
-        "specification_sections":["P09-S09.2"],"entry_conditions":["Reviewed sequence"],
+        "specification_sections":[{"path":"P01","section_id":specification_section_id}],
+        "entry_conditions":["Reviewed sequence"],
         "exit_evidence":["Observed public state"],"handoff":"Generated successor"})
 }
 

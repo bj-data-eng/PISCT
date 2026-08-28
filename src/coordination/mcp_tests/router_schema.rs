@@ -409,7 +409,26 @@ pub(crate) fn verify_sequence_operation_schema_is_closed_bounded_and_exact() {
     assert!(contains_schema_key(&schema, "maxLength"));
     let encoded = schema.to_string();
     assert!(!encoded.contains("additionalProperties\":true"));
-    assert_eq!(encoded.matches("additionalProperties\":false").count(), 6);
+    assert_eq!(encoded.matches("additionalProperties\":false").count(), 7);
+    let declaration = object_schema_with_property(&schema, "specification_sections")
+        .expect("declare_cycle schema");
+    assert_eq!(
+        declaration.pointer("/properties/specification_sections/items/$ref"),
+        Some(&serde_json::json!("#/$defs/SpecificationSectionInput"))
+    );
+    let target = schema
+        .pointer("/$defs/SpecificationSectionInput")
+        .expect("typed specification target schema");
+    assert_eq!(
+        object_property_names(target),
+        BTreeSet::from(["path", "section_id"])
+    );
+    assert_eq!(target["additionalProperties"], false);
+    assert_eq!(
+        required_property_names(target),
+        BTreeSet::from(["path", "section_id"])
+    );
+    assert!(!encoded.contains("P09-S09.2"));
 }
 
 #[test]

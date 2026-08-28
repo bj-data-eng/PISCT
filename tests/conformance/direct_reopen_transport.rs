@@ -15,6 +15,7 @@ const SEQUENCE: &str = "P01/I01/S01";
 const CYCLE: &str = "P01/I01/S01/C01";
 const FIRST_TASK: &str = "P01/I01/S01/C01/T01";
 const SECOND_TASK: &str = "P01/I01/S01/C01/T02";
+const SPECIFICATION_SECTION_ID: &str = "01890f4e-7b6a-7001-8000-000000000001";
 
 pub(super) fn run() -> Result<(), String> {
     for (path, kind, generation, opened) in [
@@ -374,7 +375,6 @@ fn prepare_closed_hierarchy(scenario: &mut LifecycleScenario) -> Result<(), Stri
     let revision_path = evidence_fields
         .next()
         .ok_or_else(|| scenario.decorate("imported evidence omitted revision"))?;
-    let _number = evidence_fields.next();
     let _kind = evidence_fields.next();
     let section_id = evidence_fields
         .next()
@@ -425,6 +425,7 @@ fn prepare_closed_hierarchy(scenario: &mut LifecycleScenario) -> Result<(), Stri
             "dependency_operations": []
         }),
     )?;
+    scenario.publish_revision(PROJECT, 1)?;
     scenario.call(
         "coordinator_edit",
         json!({
@@ -439,14 +440,16 @@ fn prepare_closed_hierarchy(scenario: &mut LifecycleScenario) -> Result<(), Stri
                 "title": "Reviewed direct reopen follow-up",
                 "outcome": "Prove direct sequence reopen over accepted graph authority",
                 "repository": "pisct",
-                "specification_sections": ["P09-S09.2"],
+                "specification_sections": [{
+                    "path": PROJECT,
+                    "section_id": SPECIFICATION_SECTION_ID
+                }],
                 "entry_conditions": ["Reviewed direct reopen conformance"],
                 "exit_evidence": ["Durable direct sequence reopen receipt"],
                 "handoff": "Retain the materialized imported cycle"
             }]
         }),
     )?;
-    scenario.publish_revision(PROJECT, 1)?;
     scenario.publish_revision(SEQUENCE, 1)?;
     scenario.call(
         "coordinator_publish",
